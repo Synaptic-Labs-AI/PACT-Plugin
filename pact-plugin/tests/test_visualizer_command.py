@@ -201,6 +201,24 @@ class TestLaunchInstructions:
             "it is known, so a peer session in the same project is not opened"
         )
 
+    def test_session_id_comes_from_the_running_session(self):
+        """The id must be this session's own: the session-context line, or
+        the session's pact-session-context.json. A CLAUDE.md Resume: line
+        names whichever session last wrote the file."""
+        lines = [
+            line for line in _body().splitlines()
+            if "--session '<session id>'" in line
+        ]
+        assert len(lines) == 1
+        line = lines[0]
+        assert "`Running session id:`" in line, (
+            "the --session instruction must name the running session id line"
+        )
+        assert "Never take the id from a `Resume:` line" in line, (
+            "the --session instruction must forbid the CLAUDE.md Resume: line"
+        )
+        assert "launch without `--session`" in line
+
     def test_session_id_is_validated_before_use(self):
         """The id comes from a file the model reads, and a quote in it would
         break the single-quoted argument before the CLI could reject it, so
@@ -252,9 +270,9 @@ class TestLaunchInstructions:
             "visualize.md must tell the model to report a stop-it-first "
             "refusal and leave the running server alone"
         )
-        assert "`Stop:`" in lines[0] and "`pact-viz:`" in lines[0], (
+        assert "`pact-viz:`" in lines[0] and "stop command it names" in lines[0], (
             "the refusal instruction must say to report the pact-viz: line "
-            "together with the Stop: command"
+            "with the stop command it names (a refusal prints no Stop: line)"
         )
 
     def test_url_is_reported_with_its_key(self):

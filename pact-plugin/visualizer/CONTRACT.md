@@ -174,8 +174,8 @@ Errors are `{"ok": false, "error": "<short reason>"}` with 400 (bad
 parameters), 401 (`key required`: the `X-PACT-Key` header is missing or wrong;
 checked right after the Host check, before any route work, on every `/api/*`
 route including health), 403 (a `Host` header other than exactly
-`127.0.0.1` or `localhost` with an optional `:port`), 404, 405 (any method but
-GET, and HEAD on `/api/*`), or 500 (an unhandled handler error). `limit` must be
+`127.0.0.1` or `localhost` with an optional `:port`), 404, 405 (POST, PUT, DELETE, PATCH, OPTIONS, and HEAD on
+`/api/*`), 501 (any other method, answered by the same JSON error path), or 500 (an unhandled handler error). `limit` must be
 ASCII digits. An HTTP/0.9 request line is closed with no response. JSON never
 carries NaN or Infinity; they become `null`.
 
@@ -288,9 +288,10 @@ Run status — one rule, shared by the list and the full model:
   (`session_end`, `cleanup_summary`) follow it. Then `status` is `paused` or
   `refreshed` when a `session_paused` / `session_refreshed` lies after the
   newest `session_start`, else `ended`; `ended_by` is `session_end`.
-- Otherwise the activity clock decides: the newest mtime of the journal,
-  `tasks/<team>/` and its task files, and `teams/<team>/config.json` and
-  `pact-roster.jsonl` (paths the containment rule accepts). Within 300 s of
+- Otherwise the activity clock decides: the newest mtime of the journal, the
+  session's `pact-session-context.json`, `tasks/<team>/` and its task files,
+  and `teams/<team>/config.json` and `pact-roster.jsonl` (paths the
+  containment rule accepts). Within 300 s of
   now the run is `live` with `ended_by: null`; later it is `ended` with
   `ended_by: "idle"`, and it returns to `live` when activity resumes.
 - A resumed or compacted session appends `session_start` to the same journal
@@ -316,7 +317,7 @@ status flips (for example, a quiet run crossing the live window). When `since`
 equals the current token, return:
 
 ```json
-{"ok": true, "unchanged": true, "etag": "1780000000000000000-10193885-1780000000000000000-ended-session_end-0.1.0"}
+{"ok": true, "unchanged": true, "etag": "1780000000000000000-10193885-1780000000000000000-ended-session_end-4.9.0"}
 ```
 
 The JSON `etag` field carries the bare token; the HTTP `ETag` header carries
@@ -327,8 +328,8 @@ Otherwise return the full model:
 ```json
 {
   "ok": true,
-  "version": "0.1.0",
-  "etag": "1780000000000000000-10193885-1780000000000000000-ended-session_end-0.1.0",
+  "version": "4.9.0",
+  "etag": "1780000000000000000-10193885-1780000000000000000-ended-session_end-4.9.0",
   "source": {
     "kind": "real",
     "root": "~/.claude",
@@ -532,8 +533,8 @@ Field rules:
 - `session_end`: a bare record (the SessionEnd hook, a process exit) has
   category `session`, severity `muted` and title `Session process ended`. A
   record with `source` `wrap-up` has category `pr`, icon `pr`,
-  `wrapup: true`, and title `SHIPPED · wrap-up recorded` when the PR is
-  MERGED, else `Wrap-up recorded` (detail `no PR` for NONE/UNKNOWN).
+  `wrapup: true`, and title `SHIPPED · wrap-up recorded PR <n>` (` PR <n>` only
+  when the record carries a number) when the PR is MERGED, else `Wrap-up recorded` (detail `no PR` for NONE/UNKNOWN).
 - `dispatch_site` renders as `Dispatch site · task #<id>`, with detail
   `variety <total>` when it carries one.
 - Writer field names, as emitted: a `commit` detail is its `note`; a
@@ -659,10 +660,12 @@ Available even when no real sessions exist. Deterministic except base time.
 IDs and their owners:
 
 ```
+#app                     the page root
 #topbar                  static frame
   #root-select           app.js populates
   #project-select        app.js populates
   #session-select        app.js populates
+  #list-note             app.js sets ("showing N of total")
   #btn-refresh #btn-random #btn-demo #btn-crew #btn-comms #btn-sound
   #btn-fullscreen #btn-help #btn-about #btn-show-all
   #live-badge #mission-clock
@@ -678,7 +681,10 @@ IDs and their owners:
 #toast-root              panels.js/app.js appends
 #live-announcer          app.js announces through it (visually hidden)
 #loading                 app.js shows/hides
+  #loading-sub           app.js sets the loading detail
 #error-banner            app.js shows/hides
+  #error-text            app.js sets the message
+  #error-retry #error-demo   app.js binds
 ```
 
 Header controls are bound by `app.js`; panels/timeline/stage **must not** query

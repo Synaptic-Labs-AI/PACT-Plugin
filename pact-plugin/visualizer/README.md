@@ -32,8 +32,8 @@ chosen by its URL (`?demo=1`, `?project=…`, `?session=…`), so a demo launch,
 a launch for another project and a launch from another session all reuse the
 same running server. The printed URL ends in `#k=…`: that fragment is the
 page's access key for this server start. Open the URL as printed; a bookmark
-without the fragment shows "This page needs its launch link" and
-`pact-viz --status` prints the full URL again.
+without the fragment shows "This page needs its launch link", and running the
+launcher with `--status` (the path on its `Stop:` line) prints the full URL again.
 
 ## Quick launch
 
@@ -154,7 +154,7 @@ the same journal events. Roughly:
 | `finding` / bug | Bug sprite and severity badge; findings tab of the debrief |
 | `pr` | Pull-request badge in the run summary and debrief |
 | `gate` | Gate turnstiles; allowed/advisory counts and top rules in the governance tab |
-| `alert` | Siren and flash; alert entry in the feed. Fed by `algedonic_signal` and `blocker_raised` journal events; no current PACT writer emits those (algedonic signals travel as task metadata), so alerts are demo-only unless a journal carries the events |
+| `alert` | Siren and flash; alert entry in the feed and the alerts list. Fed by blocker and algedonic task records (live task files and task snapshots), and by the forward-compatible `algedonic_signal` / `blocker_raised` journal events |
 | `checkpoint` | Save flag on the floor; phase-completion checkpoint |
 | `session` | Start/end markers and the mission clock |
 | `compact` | Screen wipe; context-compaction entry |
@@ -211,9 +211,10 @@ pasted in any shell. `--stop` prints one `Stop: ...` line:
 - **Read-only.** Mission Control never writes into `pact-sessions/`, `teams/`,
   `tasks/`, or `pact-memory/`. It writes only inside its own state directory
   `<config>/pact-viz/` (`0700`): the state file `server.json` (`0600`), used to
-  find and health-check a detached instance; `server.log`, the detached
-  server's stderr; and `launch.html` (`0600`), the browser redirect `--open`
-  uses. `--stop` removes the instance and its files; you may delete a stale
+  find and health-check a detached instance, written atomically through a
+  short-lived `.server-*.json.tmp`; `server.log`, the detached server's
+  stderr; `.launch.lock`, the launch lock; and `launch.html` (`0600`), the
+  browser redirect `--open` uses. `--stop` removes the instance and its files; you may delete a stale
   state file by hand.
 - **A per-launch key guards the API.** Each server start mints a random key.
   Every API request must carry it, so another web page in your browser cannot
@@ -287,8 +288,9 @@ module boundaries. Change it before changing an interface.
 ## Remote sessions (SSH / EC2)
 
 Run the viewer **on the machine that holds the journals** and forward its
-loopback port. The server has no remote mode and no authentication; do not bind
-it to a public interface or open the port in a cloud security group.
+loopback port. The server has no remote mode: it binds loopback only, and its
+per-launch key is the only access control, so do not forward it to a public
+interface or open the port in a cloud security group.
 
 On the remote host (for example an EC2 instance running Claude Code), from the
 plugin root (the installed plugin's version directory, or `pact-plugin/` in a
@@ -338,7 +340,8 @@ first with the printed command.
 
 **"This page needs its launch link."** The page was opened without its `#k=…`
 fragment (a bookmark, a typed URL) or the server restarted with a new key. Run
-`pact-viz --status` and open the URL it prints.
+the launcher with `--status` (the path on its `Stop:` line) and open the URL it
+prints.
 
 **`--stop` reports no running instance.** `Stop: not running` is success, not an
 error: no healthy detached instance was found, and any stale state file was
