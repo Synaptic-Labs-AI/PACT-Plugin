@@ -577,7 +577,7 @@ import { log } from "./stubs.js";
 export class Stage {
   constructor(_canvas, opts) { log.stageOpts = opts; }
   setModel(m) { log.stage.push(m ? `${m.source.kind}:${m.source.session_id}:${m.etag}` : "null"); }
-  setCursor() {}
+  setCursor(_index, opts) { log.stageLive = Boolean(opts && opts.live); }
   setSelectedAgent() {}
   resize() {}
 }
@@ -939,6 +939,67 @@ await tick();
 check("a resumed run says so", log.toasts.includes("Run resumed"));
 check("a resumed run is polled fast again", pendingTimers().at(-1).ms === 1200);
 check("only one poll is ever scheduled", pendingTimers().length === 1);
+""", tmp_path)
+
+
+def test_a_run_that_ends_stops_saying_live_on_the_stage_and_in_the_list(tmp_path):
+    """The end of a followed run clears LIVE from the stage and the run list."""
+    _run_app_scenario(r"""
+api.sessionsData = { roots: [{ id: "r", label: "r" }], sessions: [live], default_root: "r" };
+await import("./app.js");
+await tick();
+const events = (n) => Array.from({ length: n }, (_, i) => ({ seq: i, ts: "2026-11-01T00:00:01Z" }));
+pending.session.shift().resolve(Object.assign(model("real", "L1", "e1", "live"), { events: events(3) }));
+await tick();
+const option = () => document.getElementById("session-select").options.find((o) => o.value === "r::p::L1");
+check("a followed live run draws the stage as live", log.stageLive === true);
+check("the run list says live", option().textContent.includes("live"));
+
+firePoll();
+await tick();
+pending.session.shift().resolve(Object.assign(model("real", "L1", "e2", "ended"), { events: events(4) }));
+await tick();
+check("an ended run draws the stage as not live", log.stageLive === false);
+check("the run list says ended", option().textContent.includes("ended") && !option().textContent.includes("live"));
+
+firePoll();
+await tick();
+pending.session.shift().resolve(Object.assign(model("real", "L1", "e3", "live"), { events: events(5) }));
+await tick();
+check("a resumed run at the head draws the stage as live again", log.stageLive === true);
+check("the run list says live again", option().textContent.includes("live"));
+""", tmp_path)
+
+
+def test_a_resumed_run_is_followed_only_from_its_head(tmp_path):
+    """A run that resumes is followed again only if the reader was at its head."""
+    _run_app_scenario(r"""
+api.sessionsData = { roots: [{ id: "r", label: "r" }], sessions: [live], default_root: "r" };
+await import("./app.js");
+await tick();
+const events = (n) => Array.from({ length: n }, (_, i) => ({ seq: i, ts: "2026-11-01T00:00:01Z" }));
+let etag = 0;
+const answer = async (status, n) => {
+  firePoll();
+  await tick();
+  etag += 1;
+  pending.session.shift().resolve(Object.assign(model("real", "L1", `e${etag}`, status), { events: events(n) }));
+  await tick();
+};
+pending.session.shift().resolve(Object.assign(model("real", "L1", "e0", "live"), { events: events(3) }));
+await tick();
+
+/* At the head when it resumes: followed again. */
+await answer("ended", 4);
+check("an ended run is not followed", log.modes.at(-1).live === false);
+await answer("live", 5);
+check("a run resumed with the reader at its head is followed", log.modes.at(-1).live === true);
+
+/* Off the head when it resumes: not followed. */
+await answer("ended", 6);
+fireWindow("keydown", { key: "ArrowLeft", target: { tagName: "DIV" } });
+await answer("live", 7);
+check("a run resumed with the reader off its head is not followed", log.modes.at(-1).live === false);
 """, tmp_path)
 
 

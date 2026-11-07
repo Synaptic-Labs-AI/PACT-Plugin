@@ -379,13 +379,15 @@ async function pollLive() {
     }
     const nowLive = Boolean(data.meta && data.meta.status === "live");
     state.current.is_live = nowLive;
+    syncListedStatus(ref.key, data.meta);
     if (nowLive !== wasLive) {
       /* A run that resumes is followed again only if the reader was at its
        * head; one that ends drops to replay. The toast root is a polite live
        * region, so each toast is also the announcement. */
       state.mode = nowLive ? "live" : "replay";
       state.followLive = nowLive && atHead && !state.playing;
-      if (state.followLive) setCursor(total, { animate: false });
+      /* Redraw at the new mode: the cursor above was drawn while LIVE. */
+      setCursor(state.followLive ? total : state.cursor, { animate: false });
       setModeLabel();
       if (panels) panels.setLive(following());
       updateTimeline();
@@ -545,16 +547,28 @@ function populateSessions(rootId, slug) {
   const list = sessionsFor(rootId, slug);
   clear(els.session);
   for (const s of list) {
-    const status = s.status || (s.is_live ? "live" : "ended");
-    const bits = [fmtDateShort(s.updated_at), s.session_id.slice(0, 8), status, s.last_phase || s.run_kind || ""];
-    els.session.appendChild(
-      el("option", {
-        value: sessionKey(s),
-        text: bits.filter(Boolean).join(" · "),
-      })
-    );
+    els.session.appendChild(el("option", { value: sessionKey(s), text: sessionLabel(s) }));
   }
   if (list.length) els.session.value = sessionKey(list[0]);
+}
+
+function sessionLabel(s) {
+  const status = s.status || (s.is_live ? "live" : "ended");
+  const bits = [fmtDateShort(s.updated_at), s.session_id.slice(0, 8), status, s.last_phase || s.run_kind || ""];
+  return bits.filter(Boolean).join(" · ");
+}
+
+/* The run list is fetched once, so a poll that sees the open run change
+ * status rewrites that run's entry and its option to match. */
+function syncListedStatus(key, meta) {
+  const status = meta && meta.status;
+  if (!status) return;
+  const entry = state.sessions.find((s) => sessionKey(s) === key);
+  if (!entry || entry.status === status) return;
+  entry.status = status;
+  entry.is_live = status === "live";
+  const option = [...els.session.options].find((o) => o.value === key);
+  if (option) option.textContent = sessionLabel(entry);
 }
 
 function fmtDateShort(iso) {
