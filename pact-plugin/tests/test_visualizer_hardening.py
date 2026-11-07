@@ -1791,6 +1791,15 @@ class TestCliChangesOnlyWhatItOwns:
             listener.close()
 
     def test_stop_keeps_the_record_of_a_silent_live_server(self, tmp_path, capsys, monkeypatch):
+        """The record names a live pid (this worker's) that health cannot
+        confirm. --stop must keep the record and send no signal. os.kill is
+        replaced so a regression that signals is reported, not suffered."""
+        signals: list[tuple[int, int]] = []
+
+        def fake_kill(pid: int, sig: int) -> None:
+            signals.append((pid, sig))
+
+        monkeypatch.setattr(cli.os, "kill", fake_kill)
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
         listener.listen(4)
@@ -1802,6 +1811,7 @@ class TestCliChangesOnlyWhatItOwns:
             assert cli.main(["--stop", "--state-dir", str(state_dir)]) == 1
             assert "Stop: unconfirmed pid" in capsys.readouterr().out
             assert cli.read_state(state_dir) is not None
+            assert [sig for _pid, sig in signals if sig != 0] == []
         finally:
             listener.close()
 
