@@ -24,7 +24,6 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from .settings import (
-    JOURNAL_FILENAME,
     LIVE_WINDOW_S,
     MAX_JOURNAL_BYTES,
     MAX_WARNINGS,
@@ -816,15 +815,3 @@ def _iso_from_mtime(mtime: float) -> str | None:
         )
     except (OverflowError, OSError, ValueError):
         return None
-
-
-def journal_relative_path(slug: str, session_id: str) -> str:
-    """The journal path as shown in the model's source block.
-
-    Location: journal.journal_relative_path.
-    Summary: ``pact-sessions/<slug>/<session_id>/session-journal.jsonl`` — a
-             root-relative POSIX path, never an absolute one, so the payload
-             does not leak the operator's home directory.
-    Used by: model.build_model.
-    """
-    return f"pact-sessions/{slug}/{session_id}/{JOURNAL_FILENAME}"
