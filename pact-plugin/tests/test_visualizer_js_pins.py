@@ -1879,5 +1879,12 @@ def test_missing_node_fails_under_ci(monkeypatch):
     _clear_ci(monkeypatch)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setattr(visualizer_node.shutil, "which", lambda name: None)
-    with pytest.raises(pytest.fail.Exception):
+    # A skip escapes pytest.raises and reports this test SKIPPED, which reads
+    # as green; catch it so a gate that skips under CI fails here.
+    try:
         require_node("the probe")
+    except pytest.fail.Exception:
+        return
+    except pytest.skip.Exception as skipped:
+        pytest.fail(f"require_node skipped under CI instead of failing: {skipped}")
+    pytest.fail("require_node returned under CI with no node on PATH")
