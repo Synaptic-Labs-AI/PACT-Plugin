@@ -266,10 +266,16 @@ def test_bin_pact_viz_refuses_an_interpreter_below_the_floor(tmp_path):
     fake = tmp_path / "python3"
     fake.write_text(FAKE_OLD_PYTHON, encoding="utf-8")
     fake.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
     proc = subprocess.run(
         ["bash", str(BIN_PACT_VIZ), "--version"],
         check=False, capture_output=True, text=True, timeout=60,
-        env={"PATH": os.environ.get("PATH", ""), "PACT_VIZ_PYTHON": str(fake)},
+        env={
+            "HOME": str(home),
+            "PATH": os.environ.get("PATH", ""),
+            "PACT_VIZ_PYTHON": str(fake),
+        },
     )
     assert proc.returncode == 1, f"rc={proc.returncode}\nstderr:\n{proc.stderr}"
     assert "Python 3.12+ is required (found 3.11.9)" in proc.stderr, proc.stderr
