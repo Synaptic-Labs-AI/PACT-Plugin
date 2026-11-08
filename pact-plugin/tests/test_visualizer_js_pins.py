@@ -1134,6 +1134,27 @@ check("the banner and its retry survive the fallback demo", banner.hidden === fa
 """, tmp_path)
 
 
+def test_a_retry_that_finds_no_match_replaces_the_fallback_demo(tmp_path):
+    """A retried load whose launch filter matches nothing says so instead of keeping the demo."""
+    _run_app_scenario(r"""
+api.sessions = () => Promise.reject(new Error("list unavailable"));
+await import("./app.js");
+await tick();
+pending.demo.shift().resolve(model("demo", "demo", "demo-v1"));
+await tick();
+check("the fallback demo renders", log.stage.at(-1) === "demo:demo:demo-v1");
+api.sessions = () => Promise.resolve({
+  roots: [{ id: "r", label: "r" }], sessions: [], filters: { project: "zz" }, default_root: "r",
+});
+document.getElementById("error-retry").onclick();
+await tick();
+await tick();
+check("the demo is cleared", log.stage.at(-1) === "null");
+check("the empty-filter notice is set", String(log.notices.at(-1)).includes("No sessions for project zz"));
+check("the badge leaves DEMO", !document.getElementById("live-badge").textContent.includes("DEMO"));
+""", tmp_path)
+
+
 def test_a_failed_fallback_demo_keeps_the_list_retry(tmp_path):
     """When the list and then the fallback demo both fail, the list banner and
     its reload retry stay; the demo failure is added to its text."""

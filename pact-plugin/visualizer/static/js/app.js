@@ -743,8 +743,12 @@ async function loadInitial() {
         await openSession(choice);
       } else {
         selectRoot(rootId, { open: false });
-        if (state.requestedFilter) showEmptyFilter(state.requestedFilter);
-        else await openDemo();
+        if (state.requestedFilter) {
+          /* A retry can land here with the fallback demo open; the notice
+           * shows only on an empty view, as on a root change. */
+          if (state.model) clearRunView();
+          showEmptyFilter(state.requestedFilter);
+        } else await openDemo();
       }
     }
   } catch (err) {
