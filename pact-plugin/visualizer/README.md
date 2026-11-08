@@ -33,7 +33,8 @@ a launch for another project and a launch from another session all reuse the
 same running server. The printed URL ends in `#k=…`: that fragment is the
 page's access key for this server start. Open the URL as printed; a bookmark
 without the fragment shows "This page needs its launch link", and running the
-launcher with `--status` (the path on its `Stop:` line) prints the full URL again.
+command on its `Stop:` line with `--status` in place of `--stop` prints the full
+URL again.
 
 ## Quick launch
 
@@ -340,8 +341,8 @@ first with the printed command.
 
 **"This page needs its launch link."** The page was opened without its `#k=…`
 fragment (a bookmark, a typed URL) or the server restarted with a new key. Run
-the launcher with `--status` (the path on its `Stop:` line) and open the URL it
-prints.
+the command on its `Stop:` line with `--status` in place of `--stop`, and open
+the URL it prints.
 
 **`--stop` reports no running instance.** `Stop: not running` is success, not an
 error: no healthy detached instance was found, and any stale state file was

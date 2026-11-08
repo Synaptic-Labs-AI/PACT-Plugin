@@ -610,7 +610,7 @@ export const api = {
     "api.js": r"""
 import { api } from "./stubs.js";
 export const USE_MOCK = false;
-export const KEY_REQUIRED_MESSAGE = "This page needs its launch link. Run the launcher with --status (the path on its Stop: line) to print it.";
+export const KEY_REQUIRED_MESSAGE = "This page needs its launch link. Run the command on its Stop: line with --status in place of --stop to print it.";
 export const takeLaunchKey = () => api.key;
 export const setKeyRejectedHandler = (fn) => { api.keyRejected = fn; };
 export const sessions = (...a) => api.sessions(...a);
@@ -1071,7 +1071,7 @@ def test_a_401_shows_the_launch_link_banner_and_it_stays(tmp_path):
 api.sessionsData = { roots: [{ id: "r", label: "r" }], sessions: [ended], default_root: "r" };
 await import("./app.js");
 await tick();
-const rejected = new Error("This page needs its launch link. Run the launcher with --status (the path on its Stop: line) to print it.");
+const rejected = new Error("This page needs its launch link. Run the command on its Stop: line with --status in place of --stop to print it.");
 rejected.status = 401;
 api.keyRejected();
 pending.session.shift().reject(rejected);
@@ -1435,8 +1435,8 @@ globalThis.fetch = async (url, init) => {
   return { ok: status === 200, status, json: async () => ({ ok: status === 200, sessions: [] }) };
 };
 const api = await import("./api.js");
-check("the key message points at the launcher's own --status, not a bare command",
-  api.KEY_REQUIRED_MESSAGE === "This page needs its launch link. Run the launcher with --status (the path on its Stop: line) to print it.");
+check("the key message points at the Stop: line's own command with --status, not a bare command",
+  api.KEY_REQUIRED_MESSAGE === "This page needs its launch link. Run the command on its Stop: line with --status in place of --stop to print it.");
 check("the fragment key is taken", api.takeLaunchKey() === "secret-key-1");
 check("the key moves to this tab's storage", stored.get("pact-viz-key") === "secret-key-1");
 check("the fragment is stripped and the query kept", replaced.at(-1) === "/?project=p");
