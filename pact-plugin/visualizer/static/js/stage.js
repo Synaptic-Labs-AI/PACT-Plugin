@@ -189,6 +189,9 @@ function mixColor(a, b, t) {
 /* Event categories that keep a reviewer on the review deck. */
 const REVIEW_CATEGORIES = new Set(["review", "finding"]);
 
+/* phase_transition statuses that start a phase, as the journal writes them. */
+const PHASE_START_STATUSES = new Set(["started", "active"]);
+
 /* The room an event places its agent in: its phase_family when that is one
  * of the four rooms, else its own phase. REVIEW and OTHER name no room. */
 function roomFamilyOf(event) {
@@ -629,15 +632,23 @@ export class Stage {
 
   /* Per agent, up to the cursor: its latest event and that event's index,
    * the last of the four rooms its events placed it in, and the index of the
-   * latest review_dispatch that named it as a reviewer. */
+   * latest review_dispatch that named it as a reviewer. Also the index of the
+   * latest phase start outside REVIEW: a transition whose status is started or
+   * active. A completion does not count, so a phase finishing while a reviewer
+   * is still working leaves it on the deck. */
   _lastEventsByAgent() {
     const lastByName = new Map();
     const lastIdxByName = new Map();
     const lastRoomByName = new Map();
     const reviewIdxByName = new Map();
+    let phaseIdx = -1;
     for (let i = 0; i < this.cursor && i < this.events.length; i += 1) {
       const event = this.events[i];
       if (!event) continue;
+      if (event.type === "phase_transition" && event.phase_family !== "REVIEW"
+        && PHASE_START_STATUSES.has(String((event.raw && event.raw.status) || "").toLowerCase())) {
+        phaseIdx = i;
+      }
       if (event.type === "review_dispatch" && Array.isArray(event.agents)) {
         for (const reviewer of event.agents) if (reviewer) reviewIdxByName.set(String(reviewer), i);
       }
@@ -647,7 +658,7 @@ export class Stage {
       const room = roomFamilyOf(event);
       if (room) lastRoomByName.set(event.agent, room);
     }
-    return { lastByName, lastIdxByName, lastRoomByName, reviewIdxByName };
+    return { lastByName, lastIdxByName, lastRoomByName, reviewIdxByName, phaseIdx };
   }
 
   /* The run's lifecycle as of the cursor, walked over the events shown so
@@ -673,7 +684,7 @@ export class Stage {
   }
 
   _computeViews() {
-    const { lastByName, lastIdxByName, lastRoomByName, reviewIdxByName } = this._lastEventsByAgent();
+    const { lastByName, lastIdxByName, lastRoomByName, reviewIdxByName, phaseIdx } = this._lastEventsByAgent();
     const lifecycle = this._lifecycleAtCursor();
     this.endEventIdx = lifecycle.endIdx;
     this.cursorWrapup = lifecycle.wrapup;
@@ -704,12 +715,13 @@ export class Stage {
          * deck while its latest event is a review or a finding, or while a
          * review_dispatch names it and it has done nothing since. Real
          * reviews rarely open a REVIEW phase, so their events inherit TEST:
-         * the category, not the phase family, keeps a reviewer on the deck. */
+         * the category, not the phase family, keeps a reviewer on the deck.
+         * A phase start after its latest review event ends the stand. */
         family = roomFamilyOf(latest) || lastRoomByName.get(name) || "";
         const phaseDone = Boolean(family && completed.has(family));
         const reviewIdx = reviewIdxByName.has(name) ? reviewIdxByName.get(name) : -1;
-        const isReview = Boolean(latest && (REVIEW_CATEGORIES.has(latest.category) || latest.phase_family === "REVIEW"))
-          || reviewIdx > latestIdx;
+        const latestIsReview = Boolean(latest && (REVIEW_CATEGORIES.has(latest.category) || latest.phase_family === "REVIEW"));
+        const isReview = (latestIsReview && latestIdx > phaseIdx) || (reviewIdx > latestIdx && reviewIdx > phaseIdx);
         if (ended) {
           zone = "lounge";
         } else if (isReview) {

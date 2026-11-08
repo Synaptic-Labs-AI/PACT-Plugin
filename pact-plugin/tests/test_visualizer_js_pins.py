@@ -445,6 +445,22 @@ const check = (name, ok) => { if (!ok) failed.push(name); };
   check("an OTHER-family event keeps the last room",
     zones([dispatch, { type: "commit", agent: "reviewer-1", phase_family: "CODE" }, { type: "checkpoint", agent: "reviewer-1", phase_family: "OTHER" }], 3).family === "CODE");
 
+  /* A later phase start ends a reviewer's stand: a finding followed by a
+   * CODE start no longer holds it on the deck, while a REVIEW start or a
+   * phase completion does not release it. */
+  const finding = { type: "review_finding", agent: "reviewer-1", category: "finding", phase_family: "TEST" };
+  const starts = (family) => ({ type: "phase_transition", category: "phase", phase_family: family, raw: { status: "started" } });
+  check("a finding followed by a later phase leaves the deck",
+    zones([dispatch, finding, starts("CODE")], 3).zone !== "review");
+  check("a dispatch followed by a later phase leaves the deck",
+    zones([dispatch, starts("CODE")], 2).zone !== "review");
+  check("a REVIEW phase transition keeps the reviewer on the deck",
+    zones([dispatch, finding, starts("REVIEW")], 3).zone === "review");
+  check("a finding after the latest phase keeps it on the deck",
+    zones([starts("TEST"), dispatch, finding], 3).zone === "review");
+  check("a phase completing keeps a dispatched reviewer on the deck",
+    zones([dispatch, { type: "phase_transition", category: "phase", phase_family: "CODE", raw: { status: "completed" } }], 2).zone === "review");
+
   /* Every agent on the deck or in the lounge gets its own spot: five or more
    * reviewers, or a lounge past its slotted rows, never stack. */
   const seated = (count, zoneEvents) => {
