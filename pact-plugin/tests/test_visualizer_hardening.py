@@ -2277,3 +2277,37 @@ class TestPhaseRunsKeepEveryPass:
         assert len(code["runs"]) == 3 and code["run"] == 5
         assert code["runs"][-1]["ended_seq"] == code["ended_seq"]
         assert "phase_runs" in payload["truncated_by"]
+
+
+class TestReopenedPhaseItemMirrorsItsNewestRun:
+    """A phase started again after it ended is open: the item's own fields
+    are runs[-1]'s, never the previous pass's end."""
+
+    @staticmethod
+    def _item(transitions):
+        from visualizer import journal, model
+
+        events = [journal.RawEvent(seq=index, data={"type": "phase_transition", "phase": "CODE",
+                                                     "status": status, "ts": f"t{index}",
+                                                     "skip_reason": "not needed"})
+                  for index, status in enumerate(transitions)]
+        return next(item for item in model.derive_phases(events)["items"] if item["name"] == "CODE")
+
+    def test_a_reopened_phase_has_no_end(self):
+        item = self._item(["started", "completed", "started"])
+        assert (item["status"], item["started_seq"], item["ended_seq"],
+                item["started_at"], item["ended_at"], item["run"]) == (
+                    "active", 2, None, "t2", None, 2)
+
+    def test_every_item_field_equals_the_newest_run(self):
+        for transitions in (["started", "skipped", "started"],
+                            ["skipped", "started", "completed"],
+                            ["started", "completed", "started", "completed", "started"]):
+            item = self._item(transitions)
+            newest = item["runs"][-1]
+            for field in ("status", "started_seq", "ended_seq", "started_at", "ended_at"):
+                assert item[field] == newest[field], (transitions, field)
+
+    def test_a_reopened_skipped_phase_drops_its_skip_reason(self):
+        assert self._item(["skipped", "started"])["skip_reason"] == ""
+        assert self._item(["started", "skipped"])["skip_reason"] == "not needed"

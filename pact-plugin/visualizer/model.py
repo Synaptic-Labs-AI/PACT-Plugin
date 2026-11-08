@@ -246,9 +246,7 @@ def _phase_items(events: Sequence[journal.RawEvent]) -> dict:
                 continue
             runs.append({"started_seq": raw.seq, "ended_seq": None, "started_at": ts,
                          "ended_at": None, "status": "active"})
-            item["started_seq"] = raw.seq
-            item["started_at"] = ts
-            item["status"] = "active"
+            item["skip_reason"] = ""
         elif status in {"completed", "skipped"}:
             open_run = next((run for run in reversed(runs) if run["ended_seq"] is None), None)
             if open_run is None and runs:
@@ -261,13 +259,17 @@ def _phase_items(events: Sequence[journal.RawEvent]) -> dict:
                             "ended_at": None, "status": status}
                 runs.append(open_run)
             open_run.update({"ended_seq": raw.seq, "ended_at": ts, "status": status})
-            item["ended_seq"] = raw.seq
-            item["ended_at"] = ts
-            item["status"] = status
-            if status == "skipped":
-                item["skip_reason"] = _text(
-                    data.get("skip_reason") or data.get("reason"), MAX_FIELD_CHARS
-                )
+            item["skip_reason"] = (
+                _text(data.get("skip_reason") or data.get("reason"), MAX_FIELD_CHARS)
+                if status == "skipped" else ""
+            )
+        else:
+            continue
+        # The item's own fields are always runs[-1]'s, so a re-opened phase
+        # never keeps the previous pass's end.
+        newest = runs[-1]
+        for field in ("started_seq", "ended_seq", "started_at", "ended_at", "status"):
+            item[field] = newest[field]
         item["run"] = len(runs)
     phase_items: list[dict] = []
     runs_cut = False

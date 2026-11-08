@@ -536,7 +536,8 @@ Field rules:
   likewise a repeated start marker and is ignored, so at most one pass is open,
   and it is the last. `run` counts every pass, including any the cap dropped,
   and the item's own `started_seq`/`ended_seq`/`started_at`/`ended_at`/`status`
-  are the last pass's values. At most the newest 50 passes are kept; a cut adds
+  are the last pass's values; its `skip_reason` is non-empty only while the
+  last pass is skipped. At most the newest 50 passes are kept; a cut adds
   `phase_runs` to `truncated_by`.
 - The stage and the timeline read the pass that contains the cursor
   (`dom.phasePasses(item)`; an item without `runs` reads as one pass from its
