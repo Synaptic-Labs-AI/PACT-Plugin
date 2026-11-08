@@ -636,8 +636,8 @@ def _scan_back(path: Path, size: int, wanted: frozenset[str]) -> dict[str, dict]
 # --- Run status: one rule for the summary and the full model ---------------
 
 LIFECYCLE_TYPES = frozenset({"session_start", "session_end"})
-# What the SessionEnd hook may write after its own session_end.
-END_TRAILER_TYPES = frozenset({"session_end", "cleanup_summary"})
+# Events written after a session_end that close it rather than reopen it.
+END_TRAILER_TYPES = frozenset({"session_end", "cleanup_summary", "session_consolidated"})
 _PAUSE_STATUS = {"session_paused": "paused", "session_refreshed": "refreshed"}
 
 

@@ -23,7 +23,7 @@
  * this module touches.
  */
 
-import { runKey, phasePasses, isWrapupEvent as isWrapup, wrapupFromEvent as wrapupOf } from "./dom.js";
+import { runKey, phasePasses, isWrapupEvent as isWrapup, wrapupFromEvent as wrapupOf, END_TRAILERS } from "./dom.js";
 import {
   SPRITE_W,
   SPRITE_H,
@@ -669,8 +669,8 @@ export class Stage {
 
   /* The run's lifecycle as of the cursor, walked over the events shown so
    * far, with the server's rule: the run reads ended only while its latest
-   * session_end is followed by nothing but end trailers (session_end,
-   * cleanup_summary). Any other event after it, a session_start included,
+   * session_end is followed by nothing but further session_end events and
+   * END_TRAILERS. Any other event after it, a session_start included,
    * reopens the run. The wrap-up is the latest wrap-up session_end at or
    * before the cursor, never the final one from the whole journal. */
   _lifecycleAtCursor() {
@@ -682,7 +682,7 @@ export class Stage {
       if (event.type === "session_end") {
         endIdx = i;
         if (isWrapup(event)) wrapup = wrapupOf(event);
-      } else if (event.type !== "cleanup_summary") {
+      } else if (!END_TRAILERS.has(event.type)) {
         endIdx = -1;
       }
     }

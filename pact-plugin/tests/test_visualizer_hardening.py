@@ -871,6 +871,17 @@ class TestRunStatusOneRule:
             ("ended", "session_end"), ("ended", "session_end"),
         )
 
+    @pytest.mark.parametrize(
+        "after, expected",
+        [({"type": "session_consolidated"}, ("ended", "session_end")),
+         (_START, ("live", None))],
+        ids=["consolidated-closes", "start-reopens"],
+    )
+    def test_consolidation_after_end_closes_and_a_start_reopens(self, tmp_path, after, expected):
+        root_dir = tmp_path / "root"
+        _write_session(root_dir, [_START, _END, after])
+        assert _both_views(root_dir, tmp_path) == (expected, expected)
+
     def test_paused_before_exit_reads_paused(self, tmp_path):
         root_dir = tmp_path / "root"
         _write_session(root_dir, [_START, {"type": "session_paused", "pr_number": 1}, _END])

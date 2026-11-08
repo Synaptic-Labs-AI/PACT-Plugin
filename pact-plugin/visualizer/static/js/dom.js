@@ -310,9 +310,13 @@ export function wrapupAtCursor(events, cursor) {
   return wrapup;
 }
 
+/* Events the server lets follow a run's session_end without reopening the
+ * run. The stage reads the same set. */
+export const END_TRAILERS = new Set(["cleanup_summary", "session_consolidated"]);
+
 /* Whether the run reads ended at the cursor, by the server's rule: its latest
- * session_end is followed by nothing but end trailers (session_end,
- * cleanup_summary). Any other event after it reopens the run. */
+ * session_end is followed by nothing but further session_end events and
+ * END_TRAILERS. Any other event after it reopens the run. */
 export function endedAtCursor(events, cursor) {
   const list = Array.isArray(events) ? events : [];
   let ended = false;
@@ -320,7 +324,7 @@ export function endedAtCursor(events, cursor) {
     const event = list[i];
     if (!event) continue;
     if (event.type === "session_end") ended = true;
-    else if (event.type !== "cleanup_summary") ended = false;
+    else if (!END_TRAILERS.has(event.type)) ended = false;
   }
   return ended;
 }

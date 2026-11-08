@@ -367,7 +367,9 @@ Run status — one rule, shared by the list and the full model:
 
 - The run is ended by its own `session_end` only when that is the newest
   lifecycle event (`session_start` / `session_end`) and only end trailers
-  (`session_end`, `cleanup_summary`) follow it. Then `status` is `paused` or
+  (`session_end`, `cleanup_summary`, `session_consolidated`) follow it: a
+  `session_consolidated` after a `session_end` closes the run, and wrap-up is
+  the only command that writes one after an end. Then `status` is `paused` or
   `refreshed` when a `session_paused` / `session_refreshed` lies after the
   newest `session_start`, else `ended`; `ended_by` is `session_end`.
 - Otherwise the activity clock decides: the newest mtime of the journal, the
@@ -779,6 +781,7 @@ the header. They only render their own roots and call callbacks.
 
 ```js
 export const PROJECT_ALTERED_NOTE;  // user-facing explanation for a sanitised project label
+export const END_TRAILERS;          // event types that may follow a session_end without reopening the run (the server's set, less session_end)
 export function el(tag, props = {}, children = []); // props: class, text, attrs, on, style, dataset, value (unknown props throw)
 export function clear(node);
 export function toggleClass(node, name, on);
@@ -840,8 +843,8 @@ export class Stage {
 derive room/agent state; `setModel` + `setCursor` are the only state inputs.
 Lifecycle and wrap-up are evaluated AT THE CURSOR: the crew goes to the lounge
 only while the newest lifecycle event at or before the cursor is a
-`session_end` and only end trailers (`session_end`, `cleanup_summary`) follow
-it up to the cursor, the same rule as the server's run status (a later
+`session_end` and only end trailers (`session_end`, `cleanup_summary`,
+`session_consolidated`) follow it up to the cursor, the same rule as the server's run status (a later
 `session_start` or any other event brings it back); the SHIPPED stamp
 fires only for a wrap-up `session_end` (`source` is `wrap-up`), the PR stamp
 uses the wrap-up at or before the cursor, and confetti only a MERGED one.

@@ -372,9 +372,11 @@ const check = (name, ok) => { if (!ok) failed.push(name); };
   check("a bare session_end ends the run at the cursor", life([start, bare], 2).endIdx === 1);
   check("a later session_start reopens the run", life([start, bare, start], 3).endIdx === -1);
   check("any event other than an end trailer reopens the run",
-    life([start, bare, { type: "session_consolidated" }], 3).endIdx === -1);
+    life([start, bare, { type: "commit" }], 3).endIdx === -1);
   check("end trailers keep the run ended",
     life([start, bare, { type: "cleanup_summary" }, bare], 4).endIdx === 3);
+  check("session_consolidated after a wrap-up keeps the run ended and the wrap-up shown",
+    (() => { const at = life([start, wrap, { type: "session_consolidated" }], 3); return at.endIdx === 1 && at.wrapup !== null; })());
   check("a bare session_end is not a wrap-up", life([start, bare], 2).wrapup === null);
   check("a wrap-up after the cursor is not shown yet", life([start, bare, wrap], 2).wrapup === null);
   const shown = life([start, wrap], 2).wrapup;
@@ -1763,6 +1765,14 @@ globalThis.Node = Object;
   host.cursor = 3;
   host._updateCursorBits();
   check("a run reopened after its wrap-up shows no PR state", pill.textContent === "NO WRAP-UP");
+  /* session_consolidated is an end trailer: it follows a wrap-up without
+   * reopening the run, so the pill keeps the PR state while replaying. */
+  const consolidated = Object.assign(Object.create(Panels.prototype), {
+    _nodes: {}, _phaseRows: [], cursor: 3,
+    model: { events: [events[0], events[1], { seq: 3, type: "session_consolidated", raw: {} }, { seq: 4, type: "commit", raw: {} }], metrics: {} },
+  });
+  check("session_consolidated after a wrap-up keeps its PR state on the pill",
+    consolidated._wrapupPill(consolidated.model, {}).textContent === "PR 4 · OPEN");
   host.model = Object.assign({}, host.model, {
     events: events.concat([{ seq: 5, type: "commit", raw: {} }]),
     meta: { status: "live", ended_by: null },
@@ -1963,6 +1973,28 @@ def test_the_privacy_text_names_everything_the_page_stores():
     for store in used:
         assert store in text, f"the page uses {store}, but the privacy card does not say so"
     assert "launch key" in text, "the privacy card does not name the launch key it keeps"
+
+
+TRAILER_SCRIPT = r"""
+const { END_TRAILERS } = await import("./dom.js");
+console.log(JSON.stringify([...END_TRAILERS].sort()));
+"""
+
+
+def test_the_page_and_the_server_share_one_end_trailer_set():
+    """The page's end trailers are the server's, less session_end itself."""
+    from visualizer import journal
+
+    node = _require_node()
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", TRAILER_SCRIPT],
+        check=False, cwd=STATIC_JS_DIR, capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    page = set(json.loads(proc.stdout))
+    assert page == set(journal.END_TRAILER_TYPES) - {"session_end"}, (
+        f"page trailers {sorted(page)} differ from the server's {sorted(journal.END_TRAILER_TYPES)}"
+    )
 
 
 def test_role_matching_is_word_anchored():
