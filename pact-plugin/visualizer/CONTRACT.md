@@ -38,6 +38,11 @@ it describes.
   `cookie` or `cookies`; or when two adjacent segments are `api`+`key`,
   `access`+`key` or `private`+`key`. So `cookies_enabled` keeps its value,
   while `api_token`, `token_count`, `Set-Cookie` and `session_cookies` do not.
+  Names, in text and as keys, are compared after case folding (`casefold`,
+  with the dotted I's combining dot dropped and the dotless I read as `i`), so
+  `ſ` reads as `s`, `ß` as `ss` and the Kelvin sign as `k` (`paſſword=`,
+  `DB_PAßWORD=`, `prıvate_key=`); a name in text may hold any word character
+  (`Straße_password=`).
   A key whose whole last segment is `tokens` (`api_tokens`, `auth_tokens`,
   `tokens`) withholds its value when the value holds text: a string, or a list
   or object with a string in it. Numbers and lists of numbers are kept

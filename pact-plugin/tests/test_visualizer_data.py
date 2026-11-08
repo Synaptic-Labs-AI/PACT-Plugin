@@ -2765,3 +2765,36 @@ class TestRedactionPreCheckCoversEveryPattern:
         uncovered = [pattern.pattern for pattern in patterns
                      if not any(pattern.search(text) for text in corpus)]
         assert uncovered == []
+
+
+class TestCredentialNamesFoldTheirLetters:
+    """A credential name spelled with a long s, a sharp s, a dotted or dotless
+    I, or the Kelvin sign is judged by the same credential words, in mapping
+    keys and in text; ordinary non-ASCII prose is left alone."""
+
+    @pytest.mark.parametrize(
+        "name",
+        ["pa\u017f\u017fword", "DB_PA\u017f\u017fWORD", "\u017fecret", "api_\u017fecret",
+         "pa\u00dfword", "DB_PA\u00dfWORD", "acce\u00df_key", "to\u212aen", "pr\u0131vate_key",
+         "DB_PA\u00df"],
+    )
+    def test_a_folded_credential_name_is_withheld(self, name):
+        assert classify.trim_raw({name: "Fo1dVal"}) == {name: classify.REDACTED}
+        assert "Fo1dVal" not in classify.redact(name + "=Fo1dVal")
+        assert "Fo1dVal" not in classify.redact('{"' + name + '": "Fo1dVal"}')
+
+    def test_a_name_after_a_non_ascii_letter_is_still_one_name(self):
+        assert "Fo1dVal" not in classify.redact("Stra\u00dfe_password=Fo1dVal")
+
+    @pytest.mark.parametrize("name", ["passes", "max_tokens", "phase_pass_count"])
+    def test_folding_keeps_non_credential_names(self, name):
+        assert classify.trim_raw({name: 3}) == {name: 3}
+
+    @pytest.mark.parametrize(
+        "prose",
+        ["Stra\u00dfe caf\u00e9 na\u00efve r\u00e9sum\u00e9 \u017ftate of the art",
+         "Gro\u00dfstra\u00dfe=Hauptstra\u00dfe 12",
+         "Ma\u00dfe: 3 cm, Fu\u00dfweg=frei"],
+    )
+    def test_non_ascii_prose_is_unchanged(self, prose):
+        assert classify.redact(prose) == prose

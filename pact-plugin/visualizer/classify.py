@@ -94,7 +94,7 @@ _URL_USERINFO = re.compile(r"(://[^/\s:@]+:)[^@\s/]+@")
 
 # ``--password <v>`` / ``--token=<v>`` command-line flags.
 _SECRET_FLAG = re.compile(
-    r"(?i)(--(?:password|passwd|token|secret|api[_-]?key|access[_-]?token"
+    r"(?i)(--(?:pa(?:ss|\u00df)word|pa(?:ss|\u00df)wd|token|secret|api[_-]?key|acce(?:ss|\u00df)[_-]?token"
     r"|auth[_-]?token|client[_-]?secret|private[_-]?key))(=|[ \t]+)(?![-\s])(\"[^\"]*\"|'[^']*'|\S+)"
 )
 
@@ -105,10 +105,12 @@ _SECRET_FLAG = re.compile(
 # value goes. An unquoted value runs to the next whitespace, so a secret
 # holding ``, ; & /`` is withheld whole; a NON-secret name's value is
 # rescanned instead (_redact_assignment), so ``max_tokens=4096,password=v``
-# still loses the password.
+# still loses the password. Name characters are any word characters, so a
+# name holding a non-ASCII letter (Straße_password, DB_PAſſWORD) is still
+# one name, and "ss" also matches a sharp s (paßword).
 _SECRET_ASSIGNMENT = re.compile(
-    r"(?i)\b([A-Za-z0-9_.-]*?(?:pass|secret|token|api[_-]?key"
-    r"|access[_-]?key|private[_-]?key|credential|cookie)[A-Za-z0-9_.-]*[\"']?)"
+    r"(?i)\b([\w.-]*?(?:pa(?:ss|\u00df)|secret|token|api[_-]?key"
+    r"|acce(?:ss|\u00df)[_-]?key|private[_-]?key|credential|cookie)[\w.-]*[\"']?)"
     r"(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|\S+)"
 )
 
@@ -159,7 +161,7 @@ _REDACTION_TRIGGERS: tuple[str, ...] = (
 # Kelvin sign to "k" and the dotted I to "i" plus a combining dot, so the
 # pre-check also maps the rest (plain str.replace is C-fast, translate is not).
 _ASCII_CASE_FOLDS = {"\u0130": "i", "\u0131": "i", "\u017f": "s", "\u212a": "k"}
-_LOWER_FOLD_FIXES = (("\u0307", ""), ("\u0131", "i"), ("\u017f", "s"))
+_LOWER_FOLD_FIXES = (("\u0307", ""), ("\u0131", "i"), ("\u017f", "s"), ("\u00df", "ss"))
 
 
 def _may_hold_secret(text: str) -> bool:
@@ -175,8 +177,18 @@ _SEGMENT_SPLIT = re.compile(r"[^a-z0-9]+")
 
 
 def _name_segments(name: str) -> list[str]:
-    """Split an identifier into lower-case segments at ``_ - .`` and camelCase."""
-    return [seg for seg in _SEGMENT_SPLIT.split(_CAMEL_BOUNDARY.sub("_", name).lower()) if seg]
+    """Split an identifier into folded segments at ``_ - .`` and camelCase.
+
+    The fold is casefold (so the long s and the Kelvin sign become s and k, and
+    a sharp s becomes ss) with the dotted I's combining dot dropped and the
+    dotless I mapped to i, so a name the passes match case-insensitively is
+    judged by the same credential words.
+    """
+    return [seg for seg in _SEGMENT_SPLIT.split(_fold_name(_CAMEL_BOUNDARY.sub("_", name))) if seg]
+
+
+def _fold_name(name: str) -> str:
+    return name.casefold().replace("\u0307", "").replace("\u0131", "i")
 
 
 def redact(text: str) -> str:
@@ -204,8 +216,10 @@ def redact(text: str) -> str:
 # A model build redacts the same field text many times over (the raw copy,
 # the title, the derived panels), and a poll rebuilds it all again. Two
 # bounded caches: many short strings, and a few long ones (handoff prose,
-# long commands). Worst case 16384 x 4 KiB + 512 x 64 KiB characters, about
-# 96 MiB; longer strings are never cached.
+# long commands). Worst case 16384 x 4096 + 512 x 65536 characters, about
+# 96 Mi characters (more in bytes: a non-ASCII str stores up to 4 bytes a
+# character, and a redacted output is held beside its input); longer strings
+# are never cached.
 _REDACT_CACHE_MAX_CHARS = 4096
 _REDACT_CACHE_ENTRIES = 16384
 _REDACT_LONG_CACHE_MAX_CHARS = 65536
