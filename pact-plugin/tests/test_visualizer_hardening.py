@@ -2322,3 +2322,23 @@ class TestReopenedPhaseItemMirrorsItsNewestRun:
     def test_a_reopened_skipped_phase_drops_its_skip_reason(self):
         assert self._item(["skipped", "started"])["skip_reason"] == ""
         assert self._item(["started", "skipped"])["skip_reason"] == "not needed"
+
+
+class TestSessionRouteEncodeFailure:
+    """/api/session answers an encode failure with its 500, never a 200 model."""
+
+    def test_an_unencodable_model_is_a_500_without_an_etag(self, live_server, tmp_path, monkeypatch):
+        from visualizer import model
+
+        _write_session(tmp_path / "root", [_START])
+        monkeypatch.setattr(model, "build_model", lambda ref, now=None: {"bad": object()})
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{live_server.server_port}/api/session?slug=proj&session_id=s1",
+            headers={settings.KEY_HEADER: live_server.key},
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            opener.open(request, timeout=5)
+        assert caught.value.code == 500
+        assert caught.value.headers.get("ETag") is None
+        assert json.loads(caught.value.read().decode("utf-8"))["ok"] is False

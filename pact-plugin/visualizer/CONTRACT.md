@@ -254,7 +254,9 @@ parameters), 401 (`key required`: the `X-PACT-Key` header is missing or wrong;
 checked right after the Host check, before any route work, on every `/api/*`
 route including health), 403 (a `Host` header other than exactly
 `127.0.0.1` or `localhost` with an optional `:port`), 404, 405 (POST, PUT, DELETE, PATCH, OPTIONS, and HEAD on
-`/api/*`), 501 (any other method, answered by the same JSON error path), or 500 (an unhandled handler error). `limit` must be
+`/api/*`), 501 (any other method, answered by the same JSON error path), or 500 (an unhandled handler error, or a payload that cannot be encoded:
+`{"ok": false, "error": "serialization error"}` with no `ETag`, and nothing
+cached for a later `since`). `limit` must be
 ASCII digits. An HTTP/0.9 request line is closed with no response. JSON never
 carries NaN or Infinity; they become `null`.
 

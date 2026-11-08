@@ -563,9 +563,13 @@ class MissionControlHandler(BaseHTTPRequestHandler):
             with server.build_slots:
                 payload = model.build_model(ref, now=_now())
             body, status = _encode_json(payload, 200)
+            if status != 200:
+                # An encode failure is an error, never a model: no ETag, so
+                # the page cannot later be told it is "unchanged".
+                self._send_body(status, body)
+                return
             current_etag = str(payload.get("etag", current_etag))
-            if status == 200:
-                server.remember_body((str(ref.journal), current_etag), body)
+            server.remember_body((str(ref.journal), current_etag), body)
         self._send_body(200, body, extra_headers=(("ETag", _quoted(current_etag)),))
 
     def _serve_demo(self, query: str) -> None:
