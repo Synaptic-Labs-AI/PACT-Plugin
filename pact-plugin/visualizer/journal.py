@@ -14,6 +14,7 @@ instead of silently dropping data.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
@@ -267,6 +268,11 @@ class _ParseState:
     offset: int
     next_index: int
     read: JournalRead
+    # sha1 of the parsed prefix [0, offset). A resume re-hashes that prefix
+    # from the file, so any in-place change to it, or a new file on a reused
+    # inode, is parsed again instead of served stale. Change detection only,
+    # not a security boundary.
+    digest: bytes
 
 
 # Per-journal parse of every COMPLETE line read so far, so a poll of a growing
@@ -274,6 +280,7 @@ class _ParseState:
 # large, and only the runs a page has open are read repeatedly.
 _PARSE_CACHE: "OrderedDict[str, _ParseState]" = OrderedDict()
 _PARSE_CACHE_MAX = 4
+_DIGEST_CHUNK_BYTES = 1 << 20
 _PARSE_LOCK = threading.Lock()
 
 
@@ -297,10 +304,13 @@ def _read_incremental(path: Path, status: os.stat_result, result: JournalRead) -
     Location: journal._read_incremental.
     Summary: The cached state holds the parse of every complete line up to a
              byte offset. A journal with the same device and inode that has
-             not shrunk resumes from that offset; anything else (a new file,
-             a rotation, a truncation) is parsed in full. A trailing fragment
-             without its newline is parsed for this read only, never cached,
-             because the writer may still be completing it.
+             not shrunk, and whose parsed prefix still hashes to the stored
+             digest, resumes from that offset; anything else (a new file, a
+             rotation, a truncation, any in-place change to the parsed bytes,
+             a recreated file on a reused inode) is parsed in full. A
+             trailing fragment without its newline is parsed for this read
+             only, never cached, because the writer may still be completing
+             it.
     Used by: read_journal.
     """
     key = str(path)
@@ -308,18 +318,14 @@ def _read_incremental(path: Path, status: os.stat_result, result: JournalRead) -
         state = _PARSE_CACHE.get(key)
         if state is not None:
             _PARSE_CACHE.move_to_end(key)
-    same_file = (
-        state is not None
-        and state.device == int(status.st_dev)
-        and state.inode == int(status.st_ino)
-        and int(status.st_size) >= state.offset
-    )
-    if same_file:
-        base = _copy_read(state.read)
-        offset, next_index = state.offset, state.next_index
-    else:
-        base, offset, next_index = JournalRead(), 0, 0
     with path.open("rb") as handle:
+        prefix_hash = _resume_hash(handle, state, status)
+        if prefix_hash is not None:
+            base = _copy_read(state.read)
+            offset, next_index = state.offset, state.next_index
+        else:
+            base, offset, next_index = JournalRead(), 0, 0
+            prefix_hash = hashlib.sha1(usedforsecurity=False)
         handle.seek(offset)
         data = handle.read()
     cut = data.rfind(b"\n") + 1
@@ -327,9 +333,11 @@ def _read_incremental(path: Path, status: os.stat_result, result: JournalRead) -
     for line_offset, raw_line in _iter_lines(complete):
         _fold_line(base, next_index + line_offset, raw_line)
     next_index += complete.count(b"\n")
+    prefix_hash.update(complete)
     with _PARSE_LOCK:
         _PARSE_CACHE[key] = _ParseState(
-            int(status.st_dev), int(status.st_ino), offset + cut, next_index, _copy_read(base)
+            int(status.st_dev), int(status.st_ino), offset + cut, next_index, _copy_read(base),
+            prefix_hash.digest(),
         )
         _PARSE_CACHE.move_to_end(key)
         while len(_PARSE_CACHE) > _PARSE_CACHE_MAX:
@@ -338,6 +346,30 @@ def _read_incremental(path: Path, status: os.stat_result, result: JournalRead) -
         _fold_line(base, next_index, fragment)
     base.mtime, base.size = result.mtime, result.size
     return base
+
+
+def _resume_hash(handle, state: _ParseState | None, status: os.stat_result):
+    """The running sha1 of the parsed prefix when ``state`` still describes it, else None.
+
+    Same device and inode, not shrunk, and the bytes [0, state.offset) hash to
+    the stored digest: an append keeps all of that, while any in-place change
+    to the parsed bytes, or a new file on a reused inode, changes the digest.
+    The returned hash continues over the bytes parsed next.
+    """
+    if state is None or state.device != int(status.st_dev) or state.inode != int(status.st_ino):
+        return None
+    if int(status.st_size) < state.offset:
+        return None
+    running = hashlib.sha1(usedforsecurity=False)
+    handle.seek(0)
+    remaining = state.offset
+    while remaining > 0:
+        chunk = handle.read(min(remaining, _DIGEST_CHUNK_BYTES))
+        if not chunk:
+            return None
+        running.update(chunk)
+        remaining -= len(chunk)
+    return running if running.digest() == state.digest else None
 
 
 def _read_tail_lines(path: Path, start: int) -> tuple[bytes, int]:

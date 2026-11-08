@@ -217,8 +217,9 @@ unkeyed requests can also be evicted, including the page's static assets on
 its first load. Keyed `/api` requests always get through, so a page that is
 already open keeps updating. A journal is parsed
 incrementally: a poll reads only the bytes appended since the last parse of
-the same file (same device and inode), and reparses in full when the file
-shrinks or is replaced. The `Server` header is `pact-mission-control/<version>`.
+the same file (same device and inode), and only while a SHA-1 digest of
+everything already parsed is unchanged; any change to those bytes, a shrink,
+or a replaced file re-reads it from the start. The `Server` header is `pact-mission-control/<version>`.
 
 ### GET /api/health
 

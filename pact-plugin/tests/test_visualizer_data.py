@@ -2497,3 +2497,65 @@ class TestRedactionCoversRealCredentialShapes:
         payload = json.dumps(model.build_model(first_ref(root, tmp_path)))
         for _, secret in shapes:
             assert secret not in payload, secret
+
+
+class TestIncrementalReadSeesRewrites:
+    """The incremental cache resumes only on a pure append. A rewrite in
+    place, or a new file on the same inode, must read as the file now is."""
+
+    @staticmethod
+    def _line(index: int, tag: str = "a") -> bytes:
+        return (json.dumps({"v": 1, "type": "phase_transition", "ts": stamp(index),
+                            "phase": "CODE", "status": "started", "tag": tag}) + "\n").encode()
+
+    @staticmethod
+    def _tags(read: journal.JournalRead) -> list[str]:
+        return [event.data["tag"] for event in read.events]
+
+    @pytest.fixture(autouse=True)
+    def _empty_cache(self, monkeypatch):
+        monkeypatch.setattr(journal, "_PARSE_CACHE", type(journal._PARSE_CACHE)())
+
+    def test_a_same_size_rewrite_in_place_is_reread(self, tmp_path):
+        path = write_journal(make_root(tmp_path), "proj", "sess", b"")
+        path.write_bytes(b"".join(self._line(i, "a") for i in range(3)))
+        assert self._tags(journal.read_journal(path)) == ["a", "a", "a"]
+        inode = path.stat().st_ino
+        with path.open("r+b") as handle:
+            handle.write(b"".join(self._line(i, "b") for i in range(3)))
+        assert path.stat().st_ino == inode
+        assert self._tags(journal.read_journal(path)) == ["b", "b", "b"]
+
+    def test_a_same_size_change_between_untouched_ends_is_reread(self, tmp_path):
+        path = write_journal(make_root(tmp_path), "proj", "sess", b"")
+        lines = [self._line(i, "a") for i in range(400)]
+        path.write_bytes(b"".join(lines))
+        assert len(path.read_bytes()) > 3 * 4096
+        journal.read_journal(path)
+        middle = 200
+        changed = lines[:middle] + [self._line(middle, "b")] + lines[middle + 1:]
+        assert len(b"".join(changed)) == len(b"".join(lines))
+        with path.open("r+b") as handle:
+            handle.write(b"".join(changed))
+        tags = self._tags(journal.read_journal(path))
+        assert tags[middle] == "b" and tags.count("b") == 1
+
+    def test_a_longer_file_on_the_same_inode_is_reread(self, tmp_path):
+        path = write_journal(make_root(tmp_path), "proj", "sess", b"")
+        path.write_bytes(b"".join(self._line(i, "a") for i in range(2)))
+        journal.read_journal(path)
+        inode = path.stat().st_ino
+        with path.open("wb") as handle:
+            handle.write(b"".join(self._line(i, "b") for i in range(4)))
+        assert path.stat().st_ino == inode
+        assert self._tags(journal.read_journal(path)) == ["b", "b", "b", "b"]
+
+    def test_an_append_still_resumes(self, tmp_path):
+        path = write_journal(make_root(tmp_path), "proj", "sess", b"")
+        path.write_bytes(self._line(0, "a"))
+        journal.read_journal(path)
+        with path.open("ab") as handle:
+            handle.write(self._line(1, "b"))
+        read = journal.read_journal(path)
+        assert self._tags(read) == ["a", "b"]
+        assert [event.seq for event in read.events] == [0, 1]
