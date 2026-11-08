@@ -1716,10 +1716,12 @@ def test_panels_speak_the_writers_vocabulary():
 def test_every_finding_severity_has_a_style():
     """Each severity in the panels order has its own chip rule."""
     panels = (STATIC_JS_DIR / "panels.js").read_text(encoding="utf-8")
-    order = re.search(r"const SEVERITY_ORDER = \[([^\]]*)\]", panels)
+    order = re.search(r"const SEVERITY_ORDER\s*=\s*\[([^\]]*)\]", panels)
     assert order, "SEVERITY_ORDER not found"
+    severities = re.findall(r"[\"'`]([a-z]+)[\"'`]", order.group(1))
+    assert len(severities) >= 3, f"SEVERITY_ORDER parsed to {severities}; the check would pass on nothing"
     css = (STATIC_JS_DIR.parent / "css" / "panels.css").read_text(encoding="utf-8")
-    for severity in re.findall(r'"([a-z]+)"', order.group(1)):
+    for severity in severities:
         assert f".sev-chip.sev-{severity}" in css, f"no chip rule for severity {severity}"
 
 
@@ -1792,12 +1794,23 @@ def test_no_stage_blink_changes_more_than_three_times_a_second():
     sprite frame counters are not blinks (their slowest visible change is far
     below 3/s), and smooth Math.sin pulses are not matched."""
     source = (STATIC_JS_DIR / "stage.js").read_text(encoding="utf-8")
-    rates = []
+    # The two sprite frame counters are excused by the name they are assigned
+    # to, never by a word on the line, so a blink cannot hide beside one.
+    frame_counters = {"mascotFrame", "frame"}
+    rates, excused = [], []
     for line in source.splitlines():
-        if "frame" in line.lower():
+        found = [float(rate) for rate in re.findall(r"Math\.floor\(\s*(?:this\.)?(?:time|t)\s*\*\s*([0-9.]+)", line)]
+        if not found:
             continue
-        rates += [float(rate) for rate in re.findall(r"Math\.floor\((?:this\.)?(?:time|t) \* ([0-9.]+)\)", line)]
-    assert len(rates) >= 6, f"the blink scan found too few rates to be meaningful: {rates}"
+        target = re.match(r"\s*(?:const|let)\s+(\w+)\s*=\s*Math\.floor\(", line)
+        if target and target.group(1) in frame_counters and len(found) == 1:
+            excused.append(target.group(1))
+            continue
+        rates += found
+    assert sorted(excused) == sorted(frame_counters), (
+        f"the excused frame counters changed: {excused}; re-check that each is a sprite frame, not a blink"
+    )
+    assert len(rates) >= 8, f"the blink scan found too few rates to be meaningful: {rates}"
     assert max(rates) <= 3, f"stage.js blinks or reseeds at {sorted(rates)} changes a second"
 
 
@@ -2009,21 +2022,37 @@ def test_the_named_empty_label_comes_only_from_the_server_echo():
     )
 
 
-def test_only_the_stage_writes_the_caption():
-    """app.js must not write #stage-caption, or the caption flips format."""
-    source = (STATIC_JS_DIR / "app.js").read_text(encoding="utf-8")
-    code = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
-    assert "stage-caption" not in code and "stageCaption" not in code, (
-        "app.js writes the stage caption; the stage is its only writer"
-    )
+def test_only_the_stage_writes_the_caption(tmp_path):
+    """app.js never writes #stage-caption, or the caption flips format.
+
+    The stage is stubbed here, so any write the caption node sees came from app.js.
+    """
+    _run_app_scenario(r"""
+api.sessionsData = { roots: [{ id: "r", label: "r" }], sessions: [live], default_root: "r" };
+const caption = document.getElementById("stage-caption");
+caption.setAttribute = (k) => { caption.attrs.written = k; };
+await import("./app.js");
+await tick();
+pending.session.shift().resolve(Object.assign(model("real", "L1", "e1", "live"), {
+  events: [{ seq: 1, ts: "2026-11-01T00:00:01Z" }, { seq: 2, ts: "2026-11-01T00:00:02Z" }],
+}));
+await tick();
+fireWindow("keydown", { key: "ArrowLeft", target: { tagName: "DIV" } });
+firePoll();
+await tick();
+pending.session.shift().resolve(model("real", "L1", "e2", "ended"));
+await tick();
+check("app.js leaves the caption text alone", caption.textContent === "");
+check("app.js sets no caption attribute", caption.attrs.written === undefined);
+""", tmp_path)
 
 
 def test_poll_path_uses_the_banner_rules():
     """The pure banner rules only matter if the poll path calls them.
 
-    app.js is not importable without a DOM, so the behaviour pins never reach
-    this wiring; a future edit could drop either call and leave the rules
-    green while the poll steals or erases another banner.
+    The app-harness scenarios drive pollLive only for the banner sources they
+    set up, so this reads the pollLive body itself: a dropped or negated call
+    fails here whichever sources the scenarios cover.
     """
     source = (STATIC_JS_DIR / "app.js").read_text(encoding="utf-8")
     # Narrow to the pollLive body and drop comments, so a call moved elsewhere
