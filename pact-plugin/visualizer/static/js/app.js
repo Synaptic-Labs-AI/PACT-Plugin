@@ -385,7 +385,7 @@ async function pollLive() {
        * head; one that ends drops to replay. The toast root is a polite live
        * region, so each toast is also the announcement. */
       state.mode = nowLive ? "live" : "replay";
-      state.followLive = nowLive && atHead && !state.playing;
+      state.followLive = nowLive && atHead;
       /* Redraw at the new mode: the cursor above was drawn while LIVE. */
       setCursor(state.followLive ? total : state.cursor, { animate: false });
       setModeLabel();
