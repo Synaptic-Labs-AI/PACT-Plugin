@@ -10,7 +10,7 @@ const params = new URLSearchParams(window.location.search);
 export const USE_MOCK = params.get("mock") === "1";
 
 export const KEY_STORAGE = "pact-viz-key";
-export const KEY_REQUIRED_MESSAGE = "This page needs its launch link. Run pact-viz --status to print it.";
+export const KEY_REQUIRED_MESSAGE = "This page needs its launch link. Run the launcher with --status (the path on its Stop: line) to print it.";
 
 let launchKey = "";
 let onKeyRejected = null;
