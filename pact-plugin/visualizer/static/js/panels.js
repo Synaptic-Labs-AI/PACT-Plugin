@@ -16,6 +16,7 @@ import {
   runKey,
   feedKey,
   wrapupAtCursor,
+  endedAtCursor,
   debounce,
   PROJECT_ALTERED_NOTE,
 } from "./dom.js";
@@ -799,11 +800,16 @@ export class Panels {
   /* The wrap-up the pill reports. At the head of the run it is the whole
    * run's latest; while replaying it is the latest at or before the cursor,
    * the same selection the stage draws, so a scrub shows the PR state of that
-   * moment, not the final one. */
+   * moment, not the final one. Like the stage, it reports a wrap-up only while
+   * the run is ended there: a run reopened after its wrap-up has not shipped. */
   _wrapupPillState(model, metrics) {
     const events = asArray(model.events);
     const atHead = this.cursor >= events.length;
-    const wrapup = atHead ? model.wrapup || null : wrapupAtCursor(events, this.cursor);
+    const meta = model.meta && typeof model.meta === "object" ? model.meta : null;
+    const reopened = atHead
+      ? Boolean(meta && "ended_by" in meta && meta.ended_by !== "session_end")
+      : !endedAtCursor(events, this.cursor);
+    const wrapup = reopened ? null : atHead ? model.wrapup || null : wrapupAtCursor(events, this.cursor);
     const prReady = atHead
       ? firstNumber(metrics.prs_ready) > 0
       : events.slice(0, this.cursor).some((event) => event && event.type === "pr_ready");

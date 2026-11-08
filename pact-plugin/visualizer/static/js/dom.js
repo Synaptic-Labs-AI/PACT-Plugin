@@ -310,6 +310,21 @@ export function wrapupAtCursor(events, cursor) {
   return wrapup;
 }
 
+/* Whether the run reads ended at the cursor, by the server's rule: its latest
+ * session_end is followed by nothing but end trailers (session_end,
+ * cleanup_summary). Any other event after it reopens the run. */
+export function endedAtCursor(events, cursor) {
+  const list = Array.isArray(events) ? events : [];
+  let ended = false;
+  for (let i = 0; i < cursor && i < list.length; i += 1) {
+    const event = list[i];
+    if (!event) continue;
+    if (event.type === "session_end") ended = true;
+    else if (event.type !== "cleanup_summary") ended = false;
+  }
+  return ended;
+}
+
 /* The passes of one phase item, oldest first, each {start, end} as journal
  * seqs or null. phases.items[].runs lists every pass; an item without it is
  * one pass made of its own boundaries. A pass with no start is a phase

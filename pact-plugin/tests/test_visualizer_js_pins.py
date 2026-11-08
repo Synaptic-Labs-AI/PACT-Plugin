@@ -1756,6 +1756,18 @@ globalThis.Node = Object;
   host.cursor = 4;
   host._updateCursorBits();
   check("at the head the pill shows the run's final wrap-up", pill.textContent === "SHIPPED · PR 4");
+  /* A run reopened after a wrap-up has not shipped: replaying past the
+   * reopening event, or at the head of a run whose meta says it is live. */
+  host.cursor = 3;
+  host._updateCursorBits();
+  check("a run reopened after its wrap-up shows no PR state", pill.textContent === "NO WRAP-UP");
+  host.model = Object.assign({}, host.model, {
+    events: events.concat([{ seq: 5, type: "commit", raw: {} }]),
+    meta: { status: "live", ended_by: null },
+  });
+  host.cursor = 5;
+  const reopenedPill = host._wrapupPill(host.model, {});
+  check("at the head of a reopened run the pill does not say SHIPPED", !reopenedPill.textContent.includes("SHIPPED"));
   if (failed.length) { console.error("FAILED PINS: " + failed.join("; ")); process.exit(1); }
   console.log("PINS OK");
 })().catch((err) => { console.error("PIN SCRIPT ERROR: " + (err && err.stack ? err.stack : err)); process.exit(1); });
