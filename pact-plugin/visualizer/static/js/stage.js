@@ -88,6 +88,16 @@ const LOUNGE_SLOTS = [
   { x: 183, y: PLAZA_AGENT_Y - 19 }, { x: 233, y: PLAZA_AGENT_Y - 19 },
 ];
 const REVIEW_SLOT_X = [374, 424, 474, 524];
+
+/* The index-th spot in a block of rows that are `xs.length` wide. Each row
+ * sits 19px behind the one before and shifts by `shift`, so every index gets
+ * its own spot instead of wrapping onto an earlier one. */
+/* Rows grow without bound: past about 20 agents in one block they stand above the floor art. */
+function rowSlot(index, xs, baseY, shift) {
+  const row = Math.floor(index / xs.length);
+  return { x: xs[index % xs.length] + (row % 2) * shift, y: baseY - row * 19 };
+}
+const LOUNGE_OVERFLOW_X = [60, 114, 168, 222];
 const TOWER_SLOTS = [
   { x: TOWER_X - 20, y: TOWER_DECK_Y },
   { x: TOWER_X + 20, y: TOWER_DECK_Y },
@@ -783,15 +793,14 @@ export class Stage {
       assign(view, slot.x, slot.y);
     });
     buckets.review.forEach((view, index) => {
-      assign(view, REVIEW_SLOT_X[index % REVIEW_SLOT_X.length], PLAZA_AGENT_Y);
+      const slot = rowSlot(index, REVIEW_SLOT_X, PLAZA_AGENT_Y, 25);
+      assign(view, slot.x, slot.y);
     });
     buckets.lounge.forEach((view, index) => {
-      if (index < LOUNGE_SLOTS.length) {
-        const slot = LOUNGE_SLOTS[index];
-        assign(view, slot.x, slot.y);
-      } else {
-        assign(view, 60 + ((index - LOUNGE_SLOTS.length) % 4) * 54, PLAZA_AGENT_Y - 36);
-      }
+      const slot = index < LOUNGE_SLOTS.length
+        ? LOUNGE_SLOTS[index]
+        : rowSlot(index - LOUNGE_SLOTS.length, LOUNGE_OVERFLOW_X, PLAZA_AGENT_Y - 36, 27);
+      assign(view, slot.x, slot.y);
     });
 
     for (const view of views) {

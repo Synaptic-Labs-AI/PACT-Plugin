@@ -445,6 +445,22 @@ const check = (name, ok) => { if (!ok) failed.push(name); };
   check("an OTHER-family event keeps the last room",
     zones([dispatch, { type: "commit", agent: "reviewer-1", phase_family: "CODE" }, { type: "checkpoint", agent: "reviewer-1", phase_family: "OTHER" }], 3).family === "CODE");
 
+  /* Every agent on the deck or in the lounge gets its own spot: five or more
+   * reviewers, or a lounge past its slotted rows, never stack. */
+  const seated = (count, zoneEvents) => {
+    const roster = Array.from({ length: count }, (_, i) => ({ name: `agent-${i}`, role: "security-engineer" }));
+    const host = Object.assign(Object.create(Stage.prototype), {
+      model: {}, roster, agents: new Map(), events: zoneEvents(roster), cursor: zoneEvents(roster).length,
+      phaseState: { current: "", completed: new Set() },
+    });
+    host._syncAgents(false);
+    return host.views.filter((v) => v.present).map((v) => `${v.agent.x},${v.agent.y}`);
+  };
+  const onDeck = seated(9, (roster) => [{ type: "review_dispatch", category: "review", agents: roster.map((r) => r.name), phase_family: "REVIEW" }]);
+  check("nine reviewers take nine deck spots", onDeck.length === 9 && new Set(onDeck).size === 9);
+  const inLounge = seated(18, (roster) => roster.map((r) => ({ type: "checkpoint", agent: r.name, phase_family: "OTHER" })));
+  check("eighteen idle agents take eighteen lounge spots", inLounge.length === 18 && new Set(inLounge).size === 18);
+
   /* The canvas label carries where the crew stands, which is otherwise
    * drawn only on the canvas. */
   const labelled = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
