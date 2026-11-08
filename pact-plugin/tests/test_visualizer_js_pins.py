@@ -1923,6 +1923,7 @@ const { normalizeRole } = await import("./sprites.js");
 const cases = [
   ["latest-bot", "unknown"], ["contest", "unknown"],
   ["pact-test-engineer", "test-engineer"], ["test-engineer", "test-engineer"], ["unrestricted-pytest", "test-engineer"],
+  ["unprepared-bot", "unknown"], ["pact-preparer", "preparer"], ["preparer", "preparer"],
 ];
 const wrong = cases.filter(([name, role]) => normalizeRole(name) !== role);
 if (wrong.length) { console.error("FAILED PINS: role matching: " + JSON.stringify(wrong)); process.exit(1); }
@@ -1952,7 +1953,7 @@ def test_the_privacy_text_names_everything_the_page_stores():
 
 
 def test_role_matching_is_word_anchored():
-    """'test' inside another word does not make an agent a test engineer."""
+    """'test' or 'prepar' inside another word does not give an agent that role."""
     node = _require_node()
     proc = subprocess.run(
         [node, "--input-type=module", "-e", ROLE_SCRIPT],

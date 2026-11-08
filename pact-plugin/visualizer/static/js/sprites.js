@@ -160,7 +160,7 @@ export function colorForSeed(seed) {
 
 const ROLE_PATTERNS = [
   ["lead", /team[-_ ]?lead|orchestrat|^lead$|\blead\b/],
-  ["preparer", /prepar/],
+  ["preparer", /\bprepar/],
   ["architect", /architect/],
   ["database-engineer", /database|db[-_ ]?(?:eng|coder|admin)|data[-_ ]?engineer/],
   ["backend-coder", /back[-_ ]?end|backend|server[-_ ]?coder/],
