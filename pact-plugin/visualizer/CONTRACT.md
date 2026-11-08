@@ -57,7 +57,19 @@ it describes.
   scheme word. A span that itself ends in a credential name and its separator
   takes the next token as well (`Authorization: abc123 password: v`,
   `password=a,token= v`); one ending in a non-credential name
-  (`password=ab;c= d`) keeps `d`. A raw mapping key withholds its
+  (`password=ab;c= d`) keeps `d`. Under any credential name, when whitespace
+  follows the separator, the value's first word is read as a scheme and the
+  token after it is withheld with it, as for an authorization header:
+  `password: Basic v`, `X-Api-Key: Token v`, `DB_PASS: Custom v` and
+  `client_secret= Digest v` all lose `v`, and `password: hunter2 retry` also
+  loses `retry` (accepted over-redaction). When the token after the scheme word
+  holds a credential pair of its own (a credential name and its separator),
+  the value is the first word only and that pair keeps its own rule:
+  `password: Basic abc,token=""" v"` becomes
+  `password: [redacted] abc,token=[redacted]`. A value glued to its separator stays
+  one word (`password:hunter2 retry` keeps `retry`), and neither a quoted
+  value nor empty quotes count as a scheme word (`password='' next` keeps
+  `next`). A raw mapping key withholds its
   whole value when, split into segments at `_`, `-`, `.` and camelCase, a
   segment ends in `token`, `apikey`, `accesskey` or `privatekey`, or in
   `secret`, `password` or `credential` with or without a plural `s`, or in

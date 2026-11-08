@@ -626,6 +626,27 @@ class _ValueEnds:
             self._stops = [m.start() for m in _SPACE_OR_QUOTE.finditer(self._text)]
         return self.extend(start, self._next(self._stops, start, bound), bound)
 
+    def after_space(self, start: int) -> bool:
+        return start > 0 and self._text[start - 1].isspace()
+
+    def scheme_and_plain(self, start: int, bound: int) -> int | None:
+        """End of a first word and the plain value after it, or None if no
+        such word starts at ``start``. A word followed by a separator is a
+        name, not a scheme."""
+        scheme = _SCHEME_WORD.match(self._text, start, bound)
+        if scheme is None or self._text.startswith((":", "="), scheme.end()):
+            return None
+        end = self.plain(scheme.end(), bound)
+        pair = self.search(_NAME_AND_SEPARATOR, scheme.end(), bound)
+        if end is not None and pair is not None and pair.start() < end:
+            name = pair.group(1).rstrip("\"'").lstrip(".-")
+            if _is_credential_name(name):
+                # The word after the scheme holds a credential pair of its own
+                # ("Basic abc,token=v"): that pair is judged on its own, so
+                # its value ends by its own rule, not inside this token.
+                return None
+        return end
+
     def header(self, start: int, bound: int) -> int | None:
         """End of an optional scheme word plus its credential at ``start``."""
         scheme = _SCHEME_WORD.match(self._text, start, bound)
@@ -744,6 +765,12 @@ def _assignment_value(name: str, ends: _ValueEnds, start: int, bound: int):
             # keep it, and scan the rest of its value token on its own.
             return ("isolate", number.end(), end)
     if is_secret_key(name) or _is_string_secret_name(name):
+        # After a separator and whitespace ("password: Basic v"), any first
+        # word may be a scheme, as for an Authorization header: the word and
+        # the token after it both go. A value glued to its separator
+        # ("password=a token= b") is one word, as in a shell assignment.
+        if ends.after_space(start):
+            return ("redact", ends.scheme_and_plain(start, bound) or end)
         return ("redact", end)
     # A rejected name (max_tokens, tokenizer, passes): its own value token is
     # scanned on its own, so a word inside it never becomes a name that

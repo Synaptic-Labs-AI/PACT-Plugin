@@ -958,7 +958,7 @@ class TestRedaction:
         ("raw", "expected"),
         [
             ("password=hunter2", "password=[redacted]"),
-            ("PASSWD: hunter2 next", "PASSWD: [redacted] next"),
+            ("PASSWD: hunter2", "PASSWD: [redacted]"),
             ('secret = "two words"', "secret = [redacted]"),
             ("token: 'abc def'", "token: [redacted]"),
             ("api_key=k1", "api_key=[redacted]"),
@@ -3043,6 +3043,44 @@ class TestAQuotedValueRunsLikeAShellWord:
         assert classify.redact('pass' + 'word="abc def') == "pass" + "word=[redacted]"
         assert (classify.redact('pass' + 'word="abc def\nline two stays')
                 == "pass" + "word=[redacted]\nline two stays")
+
+
+class TestASchemeWordUnderAnyCredentialName:
+    """After a separator and whitespace, a credential name's first word may
+    be a scheme: the word and the token after it are both withheld, as for an
+    Authorization header. Empty quotes are not a scheme word."""
+
+    SECRET = "Sw9Secret"
+
+    @pytest.mark.parametrize(
+        "text",
+        ["pass" + "word: Basic " + SECRET, "api_key: Basic " + SECRET, "credentials: Basic " + SECRET,
+         "tokens: Basic " + SECRET, "X-Api-Key: Token " + SECRET, "client_secret= Digest " + SECRET,
+         "DB_PASS: Custom " + SECRET],
+    )
+    def test_the_credential_after_a_scheme_word_is_withheld(self, text):
+        assert self.SECRET not in classify.redact(text)
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("pass" + "word: hunter2 retry", "pass" + "word: [redacted]"),
+         ("pass" + "word='' " + "next", "pass" + "word=[redacted] next"),
+         ("pass" + "word=a tok" + "en= b", "pass" + "word=[redacted] tok" + "en= [redacted]"),
+         ("max_tokens: 4096 more", "max_tokens: 4096 more"),
+         ("pass" + "word: abcprivateKey =Sw9 tail", "pass" + "word: [redacted] tail")],
+    )
+    def test_only_a_spaced_value_takes_a_second_word(self, text, expected):
+        assert classify.redact(text) == expected
+
+    @pytest.mark.parametrize(
+        "text",
+        ["pass" + 'word: Basic abc,tok' + 'en=""" ' + "Sw9Secret" + '"',
+         "client_secret: Basic dXNl.tok" + 'en-=""" ' + "Sw9Secret" + '"'],
+    )
+    def test_a_pair_inside_the_schemes_token_keeps_its_own_value_rule(self, text):
+        # A word after the scheme that holds a credential pair of its own is
+        # not taken: that pair's value ends by its own rule.
+        assert self.SECRET not in classify.redact(text)
 
 
 class TestASeparatorAfterAWithheldSpanTakesItsValue:
