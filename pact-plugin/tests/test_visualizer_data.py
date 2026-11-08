@@ -2947,3 +2947,193 @@ class TestRejectedNamesScanOnlyTheirOwnValue:
     def test_a_count_under_a_tokens_name_keeps_its_number_and_scans_the_rest(self):
         pair = "max_tokens=4096," + "pass" + "word="
         assert classify.redact(pair + self.SECRET) == pair + classify.REDACTED
+
+
+class TestEmptyQuotesDoNotEndTheValue:
+    """Empty quotes glued to text (``password=''V``, ``token=""V``) hold no
+    value of their own: the glued text is the value, up to whitespace or a
+    quote, carried past any credential pair it swallows."""
+
+    SECRET = "Eq9Secret"
+
+    @pytest.mark.parametrize(
+        "text",
+        ["pass" + "word=''" + SECRET, 'tok' + 'en=""' + SECRET, "Authorization=''" + SECRET + " tail'",
+         "api_key: ''" + SECRET, '{"pass' + 'word": ""' + SECRET + '"}', "DB_PASS=''" + SECRET + " run",
+         "xpass:authorization:''" + SECRET, "passs=Authorization=''" + SECRET],
+    )
+    def test_the_glued_secret_is_withheld(self, text):
+        assert self.SECRET not in classify.redact(text)
+        assert self.SECRET not in classify.as_text(text, 4000)
+
+    def test_a_credential_pair_glued_after_empty_quotes_is_judged_on_its_own(self):
+        assert self.SECRET not in classify.redact('pass :""tok' + "en =&" + self.SECRET)
+        assert self.SECRET not in classify.redact('x=1&cookies_enabled" : ""a&/DB_' + "PASS" + 'WORD="'
+                                                  + self.SECRET + ",")
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("pass" + "word='' next", "pass" + "word=[redacted] next"),
+         ("PASS" + "WORD='' ./deploy.sh", "PASS" + "WORD=[redacted] ./deploy.sh"),
+         ("pass" + "word: '' # set later", "pass" + "word: [redacted] # set later"),
+         ("export PASS" + "WORD='' && run", "export PASS" + "WORD=[redacted] && run")],
+    )
+    def test_text_after_empty_quotes_and_a_space_is_not_the_value(self, text, expected):
+        assert classify.redact(text) == expected
+
+
+class TestAQuotedValueRunsLikeAShellWord:
+    """A quoted value runs to its first unescaped matching quote, then on
+    through glued non-whitespace; with no closing quote it runs to the end of
+    its line. Text after the value and whitespace is not the value."""
+
+    SECRET = "Qw9Secret"
+
+    @pytest.mark.parametrize(
+        "text",
+        ['pass' + 'word="abc"' + SECRET, "PASS" + "WORD='abc'\"" + SECRET + '"',
+         "tok" + "en='a'" + SECRET + " next", 'sec' + 'ret="x"\'' + SECRET + "'"],
+        ids=["glued", "glued-quoted", "glued-then-word", "glued-single"],
+    )
+    def test_text_glued_after_the_closing_quote_is_the_value(self, text):
+        assert self.SECRET not in classify.redact(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        ['tok' + 'en:"ab\\"' + SECRET + '"', '{"pass' + 'word": "ab\\" ' + SECRET + '"}',
+         'sec' + 'ret="a\\"b ' + SECRET + '" tail'],
+        ids=["glued", "json", "then-word"],
+    )
+    def test_an_escaped_quote_does_not_close_the_value(self, text):
+        assert self.SECRET not in classify.redact(text)
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [('tok' + 'en:"--privatekey T" hunter2"', 'tok' + 'en:[redacted] hunter2"'),
+         ('pass' + 'word="abc" next=1', 'pass' + 'word=[redacted] next=1')],
+    )
+    def test_text_after_the_value_and_whitespace_is_not_the_value(self, text, expected):
+        assert classify.redact(text) == expected
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [('{"tok' + 'en":"abc","note":"keep me"}', '{"tok' + 'en":[redacted],"note":"keep me"}'),
+         ('{"pass' + 'word": "hunter2"} and more prose', '{"pass' + 'word": [redacted]} and more prose'),
+         ('[{"tok' + 'en":"abc"},{"note":"keep"}]', '[{"tok' + 'en":[redacted]},{"note":"keep"}]'),
+         ('tok' + 'enUse:"id"). Next sentence', 'tok' + 'enUse:[redacted]). Next sentence'),
+         ('tok' + 'en="a";echo hi', 'tok' + 'en=[redacted];echo hi'),
+         ('pass' + 'word="ab",Rel9', 'pass' + 'word=[redacted],Rel9')],
+    )
+    def test_glued_text_stops_at_json_structure_or_a_shell_metacharacter(self, text, expected):
+        assert classify.redact(text) == expected
+
+    def test_a_chain_of_glued_quoted_values_stays_linear(self):
+        import time
+
+        def cost(n):
+            text = 'passs="x"' * n
+            started = time.perf_counter()
+            classify._apply_redaction(text)
+            return time.perf_counter() - started
+
+        small, large = min(cost(2000) for _ in range(3)), min(cost(8000) for _ in range(3))
+        assert large / max(small, 1e-6) < 8
+
+    def test_an_unclosed_quote_withholds_the_rest_of_its_line(self):
+        assert classify.redact('pass' + 'word="abc def') == "pass" + "word=[redacted]"
+        assert (classify.redact('pass' + 'word="abc def\nline two stays')
+                == "pass" + "word=[redacted]\nline two stays")
+
+
+class TestASeparatorAfterAWithheldSpanTakesItsValue:
+    """A withheld span followed by optional spaces and ``:`` or ``=`` swallowed
+    a name: the separator and the value token after it are withheld too."""
+
+    SECRET = "Ts9Secret"
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("pass" + "word=abcprivateKey =" + "Ts9Secret" + " tail", "pass" + "word=[redacted] tail"),
+         ('HTTP_AUTHORIZATION=abcprivateKey ="' + "Ts9Secret" + '" tail', "HTTP_AUTHORIZATION=[redacted] tail")],
+    )
+    def test_the_value_after_the_separator_is_withheld(self, text, expected):
+        assert classify.redact(text) == expected
+
+
+class TestAWithheldSpanTakesTheCredentialPairsItSwallows:
+    """A withheld value, header credential, Bearer token or flag value that
+    runs into a credential name with its own separator takes that pair's
+    value too; a non-credential pair inside a value changes nothing."""
+
+    SECRET = "Bd9Secret"
+
+    @pytest.mark.parametrize(
+        "text",
+        ["Authorization: abc123 pass" + "word: " + SECRET, "authorization=abc123 tok" + "en= " + SECRET,
+         "HTTP_AUTHORIZATION: abc123 api_key: " + SECRET, "pass" + "word=a,tok" + "en= " + SECRET,
+         "PASS=x,API_KEY= " + SECRET, "secret=a;pass" + "word: " + SECRET,
+         "DB_PASS" + "WORD=a&tok" + "en= " + SECRET, "Bearer access_tok" + "en: " + SECRET,
+         "--tok" + "en DB_PASS" + "WORD: " + SECRET, "--pass" + "word secret: " + SECRET,
+         "x-----api_key PASS: " + SECRET],
+    )
+    def test_the_swallowed_pair_keeps_no_value(self, text):
+        assert self.SECRET not in classify.redact(text)
+        assert self.SECRET not in classify.as_text(text, 4000)
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("pass" + "word=ab;c=d", "pass" + "word=[redacted]"),
+         ("pass" + "word=x&foo=bar", "pass" + "word=[redacted]"),
+         ("Authorization: abc123 pass" + "word=hunter2", "Authorization: [redacted]"),
+         ("Authorization: Bearer abc123 pass" + "word: hunter2",
+          "Authorization: [redacted] pass" + "word: [redacted]"),
+         ("pass" + "word=a tok" + "en= b", "pass" + "word=[redacted] tok" + "en= [redacted]")],
+    )
+    def test_a_non_credential_pair_or_a_separate_word_changes_nothing(self, text, expected):
+        assert classify.redact(text) == expected
+
+    @pytest.mark.parametrize("gap", [" ", "\n", ""], ids=["space", "newline", "none"])
+    def test_a_quoted_value_holding_a_header_pair_is_withheld_whole(self, gap):
+        # No pass may move the quote that closes the value of "token".
+        text = 'tok' + 'en:"' + gap + self.SECRET + ' authorization=PASS' + 'WD":'
+        out = classify.redact(text)
+        assert self.SECRET not in out and "PASS" + "WD" not in out
+        assert out.startswith("tok" + "en:[redacted]") and out.count("[redacted]") == 1
+
+    @pytest.mark.parametrize(
+        "text",
+        ['TOK' + 'EN=" ' + "Bd9Secret" + 'Authorization:tok' + 'en="',
+         'tok' + 'en:" ' + "Bd9Secret" + 'Authorization:apikey":e',
+         'pri' + 'vatekey:" ' + "Bd9Secret" + 'Authorization=pass:"'],
+    )
+    def test_an_inner_header_never_takes_the_outer_values_closing_quote(self, text):
+        assert self.SECRET not in classify.redact(text)
+
+    def test_a_quoted_key_after_a_header_keeps_the_outer_value_closed(self):
+        # The quote after "x_DB_PASSWORD" closes the header's quoted value, and
+        # the outer "tokens" value still ends there.
+        text = ('/tok' + 'ens" : "Basic ' + self.SECRET + '\nproxy-authorization="v&y=2x_DB_PASS'
+                + 'WORD": "Bearer w')
+        assert self.SECRET not in classify.redact(text)
+
+    def test_a_key_block_survives_a_span_that_swallows_its_begin_line(self):
+        head, tail = "-----BEGIN RSA " + "PRIVATE KEY-----", "-----END RSA " + "PRIVATE KEY-----"
+        text = "access_key: Bearer abcdefghijk.Authorization: Basic Zz9q)" + head + "\\nMIIEow\\n" + tail
+        assert "MIIEow" not in classify.redact(text)
+
+    def test_a_flag_quote_and_an_assignment_over_it_both_withhold_the_secret(self):
+        text = ("--pass" + "word  'cookies_enabled: Basic " + self.SECRET
+                + ')"client_secret: [1,2]/"access_key' + "'=x" + '"')
+        assert self.SECRET not in classify.redact(text)
+
+    def test_a_chain_of_swallowed_pairs_stays_linear(self):
+        import time
+
+        def cost(n):
+            text = "pass" + "word=" + ",".join("tok" + f"en{i}=v{i}" for i in range(n))
+            started = time.perf_counter()
+            classify._apply_redaction(text)
+            return time.perf_counter() - started
+
+        small, large = min(cost(2000) for _ in range(3)), min(cost(8000) for _ in range(3))
+        assert large / max(small, 1e-6) < 8

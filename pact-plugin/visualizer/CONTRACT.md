@@ -36,9 +36,28 @@ it describes.
   scanned again instead, and prose with no separator after the word
   (`authorization failed`) is unchanged. This also withholds some plain
   values (`authorizationType=NONE`, or the next words of `authorization: step
-  passed`); that over-redaction is accepted. A redacted value runs to the next
-  whitespace, and the value of a non-credential name is scanned again, so
-  `note=GITHUB_TOKEN=x` still loses `x`. A raw mapping key withholds its
+  passed`); that over-redaction is accepted. An unquoted redacted value runs to the
+  next whitespace. A quoted one runs like a shell word: to its first unescaped
+  matching quote, then on through glued text, quoted parts included, up to
+  whitespace, a JSON `,` `}` `]` or a shell `;` `&` `|` `(` `)` `<` `>`. So
+  `password="ab"cd next` and `password="a\"b" next` both keep only `next`,
+  and `{"token":"abc","note":"keep me"}` keeps `,"note":"keep me"}`. An
+  unclosed quote withholds the rest of its line and no more. Text after the
+  value and whitespace is not part of it (`password="ab" next` keeps `next`).
+  A pattern inside a value cannot end it early: `token:" v authorization=x":`
+  loses everything after `token:`. The value of a non-credential name is
+  scanned again, so
+  `note=GITHUB_TOKEN=x` still loses `x`. Empty quotes glued directly to text
+  do not end the value (`password=''v` loses `v`); empty quotes followed by
+  whitespace are a complete empty value (`password='' v` keeps `v`). A withheld span
+  followed, after optional spaces, by `:` or `=` has swallowed a name, so that
+  separator and the next token are withheld too: `password=abcprivateKey =v`,
+  `HTTP_AUTHORIZATION=abcprivateKey ="v"` and `--password api_key =v` all lose
+  `v`. A word followed by `:` or `=` is therefore a name, not an authorization
+  scheme word. A span that itself ends in a credential name and its separator
+  takes the next token as well (`Authorization: abc123 password: v`,
+  `password=a,token= v`); one ending in a non-credential name
+  (`password=ab;c= d`) keeps `d`. A raw mapping key withholds its
   whole value when, split into segments at `_`, `-`, `.` and camelCase, a
   segment ends in `token`, `apikey`, `accesskey` or `privatekey`, or in
   `secret`, `password` or `credential` with or without a plural `s`, or in
