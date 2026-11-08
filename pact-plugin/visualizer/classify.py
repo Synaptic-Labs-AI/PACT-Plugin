@@ -347,7 +347,10 @@ def _extended_spans(
         if match is None:
             return spans
         start = match.start(group)
-        spans.append((start, ends.extend(start, match.end(group), len(text))))
+        end = match.end(group)
+        if pattern is _SECRET_FLAG:
+            end = ends.flag_value_end(start, end, len(text))
+        spans.append((start, ends.extend(start, end, len(text))))
         search = match.end()
 
 # ``name = value`` / ``name: value`` / ``"name": value`` assignments and
@@ -376,7 +379,7 @@ _SPACE_OR_QUOTE = re.compile(r"[\s'\"]")
 # What ends text glued after a closing quote: whitespace, a quote (a further
 # quoted part), JSON structure, or a shell metacharacter.
 _GLUE_ENDS = ",}];&|()<>"
-_GLUE_STOP = re.compile(r"[\s'\",}\];&|()<>]")
+_GLUE_STOP = re.compile(r"[\s'\",}\];&|()<>\\]")
 # A separator that follows a withheld span: the span swallowed a name.
 _TRAILING_SEPARATOR = re.compile(r"[ \t]*[:=][ \t]*")
 
@@ -434,6 +437,7 @@ class _ValueEnds:
         self._extended: dict[tuple[int, int], tuple[int, int]] = {}
         self._words: dict[tuple[int, int], int] = {}
         self._glue_stops: list[int] | None = None
+        self._unescaped: dict[tuple[int, int, int], int] = {}
 
     @staticmethod
     def _next(stops: list[int], position: int, bound: int) -> int:
@@ -498,6 +502,11 @@ class _ValueEnds:
             if position >= bound or self._text[position].isspace() or self._text[position] in _GLUE_ENDS:
                 end = position
                 break
+            if self._text[position] == "\\":
+                # Outside quotes a backslash makes the next character part of
+                # the word, as in a shell: \' is a literal quote, "\ " a space.
+                position += 2
+                continue
             if self._text[position] in "\"'":
                 close = self._closing(position, bound)
                 if close < 0:
@@ -595,7 +604,25 @@ class _ValueEnds:
             return start
         if self._spaces is None:
             self._spaces = [m.start() for m in _SPACE.finditer(self._text)]
-        return self._next(self._spaces, start, bound)
+        return self._unescaped_stop(self._spaces, start, bound)
+
+    def flag_value_end(self, start: int, end: int, bound: int) -> int:
+        """End of a secret flag's value matched as ``text[start:end]``.
+
+        A quoted value continues only across a backslash glued to its closing
+        quote, and an unquoted one does not stop at an escaped space.
+        """
+        if self._text[start] in "\"'":
+            # Only an escape glued to the closing quote ('a' then \' then 'b v')
+            # continues the value, as one shell word; other glued text, such as
+            # a separator, stays the trailing-value rule's.
+            close = self._closing(start, bound)
+            if 0 <= close < bound - 1 and self._text[close + 1] == "\\":
+                return max(end, self._word_end(close + 1, bound))
+            return end
+        if self._spaces is None:
+            self._spaces = [m.start() for m in _SPACE.finditer(self._text)]
+        return max(end, self._unescaped_stop(self._spaces, start, bound))
 
     def plain(self, start: int, bound: int) -> int | None:
         """End of ``"..."``, ``'...'`` or a run of non-space at ``start``."""
@@ -612,7 +639,42 @@ class _ValueEnds:
             return None
         if self._spaces is None:
             self._spaces = [m.start() for m in _SPACE.finditer(self._text)]
-        return self.extend(start, self._next(self._spaces, start, bound), bound)
+        return self.extend(start, self._unescaped_stop(self._spaces, start, bound), bound)
+
+    def _unescaped_stop(self, stops: list[int], start: int, bound: int) -> int:
+        """The first stop at or after ``start`` that no backslash escapes.
+
+        As in a shell, a backslash makes the next character part of the word,
+        so an escaped space or quote does not end the token.
+        """
+        end = self._next(stops, start, bound)
+        if end >= bound or not self._escaped(start, end):
+            return end
+        # Past the first stop, a backslash run cannot reach back before
+        # ``start`` (a stop lies between), so each later stop's answer is the
+        # same for every start: remember it, and a chain stays linear.
+        position = end + 1
+        visited: list[int] = []
+        while True:
+            end = self._next(stops, position, bound)
+            known = self._unescaped.get((id(stops), end, bound))
+            if known is not None:
+                end = known
+                break
+            if end >= bound or not self._escaped(0, end):
+                break
+            visited.append(end)
+            position = end + 1
+        for stop in visited:
+            self._unescaped[(id(stops), stop, bound)] = end
+        return end
+
+    def _escaped(self, start: int, position: int) -> bool:
+        """True when an odd run of backslashes ends just before ``position``."""
+        slashes = 0
+        while position - slashes - 1 >= start and self._text[position - slashes - 1] == "\\":
+            slashes += 1
+        return slashes % 2 == 1
 
     def _credential(self, start: int, bound: int) -> int | None:
         if start >= bound:
@@ -624,7 +686,7 @@ class _ValueEnds:
             return None
         if self._stops is None:
             self._stops = [m.start() for m in _SPACE_OR_QUOTE.finditer(self._text)]
-        return self.extend(start, self._next(self._stops, start, bound), bound)
+        return self.extend(start, self._unescaped_stop(self._stops, start, bound), bound)
 
     def after_space(self, start: int) -> bool:
         return start > 0 and self._text[start - 1].isspace()

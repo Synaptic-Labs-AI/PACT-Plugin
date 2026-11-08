@@ -39,7 +39,15 @@ it describes.
   passed`); that over-redaction is accepted. An unquoted redacted value runs to the
   next whitespace. A quoted one runs like a shell word: to its first unescaped
   matching quote, then on through glued text, quoted parts included, up to
-  whitespace, a JSON `,` `}` `]` or a shell `;` `&` `|` `(` `)` `<` `>`. So
+  whitespace, a JSON `,` `}` `]` or a shell `;` `&` `|` `(` `)` `<` `>`. Outside
+  quotes, a backslash makes the next character part of every value: an
+  unquoted value, glued text after a closing quote, an authorization
+  credential, a secret flag's value and a swallowed pair's token (`\'` is a
+  literal quote, `\ ` a literal space). So `password='it'\''s v' tail` and
+  `password=it\'s\ v tail` are both withheld up to ` tail`, and
+  `Authorization: Basic a\ v`, `--password it\'s\ v` and
+  `password=a,token= it\'s\ v` all lose `v`. A quoted flag value continues
+  only across a backslash glued to its closing quote. So
   `password="ab"cd next` and `password="a\"b" next` both keep only `next`,
   and `{"token":"abc","note":"keep me"}` keeps `,"note":"keep me"}`. An
   unclosed quote withholds the rest of its line and no more. Text after the

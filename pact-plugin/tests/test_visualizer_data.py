@@ -3039,6 +3039,49 @@ class TestAQuotedValueRunsLikeAShellWord:
         small, large = min(cost(2000) for _ in range(3)), min(cost(8000) for _ in range(3))
         assert large / max(small, 1e-6) < 8
 
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("pass" + "word='it'" + "\\''s " + "Qw9Secret' tail", "pass" + "word=[redacted] tail"),
+         ("export PGPASS" + "WORD='a'" + "\\''b " + "Qw9Secret'", "export PGPASS" + "WORD=[redacted]"),
+         ("pass" + "word=it\\'s\\ " + "Qw9Secret", "pass" + "word=[redacted]"),
+         ("Authorization: a\\ b\\ " + "Qw9Secret", "Authorization: [redacted]"),
+         ("Authorization: Basic a\\ " + "Qw9Secret", "Authorization: [redacted]"),
+         ("--pass" + "word it\\'s\\ " + "Qw9Secret", "--pass" + "word [redacted]"),
+         ("--tok" + "en 'a'" + "\\''b " + "Qw9Secret'", "--tok" + "en [redacted]"),
+         ("pass" + "word=a,tok" + "en= it\\'s\\ " + "Qw9Secret", "pass" + "word=[redacted]")],
+        ids=["escaped-quote-mid-word", "export", "escaped-space", "header", "header-scheme",
+             "flag-escaped-space", "flag-quoted", "swallowed-pair"],
+    )
+    def test_a_backslash_outside_quotes_glues_the_next_character(self, text, expected):
+        # As in a shell: outside quotes \' is a literal quote and "\ " a space.
+        assert classify.redact(text) == expected
+
+    @pytest.mark.parametrize(
+        "text",
+        ["authorizationType=a\\ b\\ " + "Qw9Secret",
+         "x-api-key: abc&private_key = it\\'s\\ " + "Qw9Secret",
+         "api_key: Token x\\ " + "Qw9Secret",
+         "x-authorization: Basic x\\ " + "Qw9Secret tail",
+         "pass" + "word=a,api_key= x\\ \\ " + "Qw9Secret tail",
+         "--private-key x\\'\\ " + "Qw9Secret"],
+        ids=["authorization-type", "extension-after-name", "scheme-path", "authorization-scheme",
+             "extension-two-escapes", "flag-quote-then-space"],
+    )
+    def test_every_value_end_continues_past_an_escape(self, text):
+        assert "Qw9Secret" not in classify.redact(text)
+
+    def test_a_chain_of_escaped_spaces_stays_linear(self):
+        import time
+
+        def cost(n):
+            text = ("pass" + "word=it\\ ") * n
+            started = time.perf_counter()
+            classify._apply_redaction(text)
+            return time.perf_counter() - started
+
+        small, large = min(cost(2000) for _ in range(3)), min(cost(8000) for _ in range(3))
+        assert large / max(small, 1e-6) < 8
+
     def test_an_unclosed_quote_withholds_the_rest_of_its_line(self):
         assert classify.redact('pass' + 'word="abc def') == "pass" + "word=[redacted]"
         assert (classify.redact('pass' + 'word="abc def\nline two stays')
