@@ -258,15 +258,23 @@ def _apply_redaction(text: str) -> str:
     # A second round over the replaced text can only withhold more: a marker
     # now joins text glued after a closed value ('--secret="["v') to it.
     for _ in range(2):
-        text = _replace_spans(text, _with_trailing_values(text, _name_spans(text)))
+        # One _ValueEnds per text: every name pass shares its match indexes.
+        ends = _ValueEnds(text)
+        spans = _with_trailing_values(text, _name_spans(text, ends), ends)
+        if not spans:
+            # Nothing withheld leaves the text as it was, so a second round
+            # would find nothing either.
+            break
+        text = _replace_spans(text, spans)
     return text.replace(_CLOSED_MARK, REDACTED)
 
 
-def _with_trailing_values(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+def _with_trailing_values(
+    text: str, spans: list[tuple[int, int]], ends: _ValueEnds
+) -> list[tuple[int, int]]:
     """Each span, carried over a separator that directly follows it and the
     value token after that separator ('password=abcprivateKey =V'): the span
     swallowed a name, whose value goes too."""
-    ends = _ValueEnds(text)
     carried: list[tuple[int, int]] = []
     for start, end in spans:
         separator = _TRAILING_SEPARATOR.match(text, end)
@@ -278,13 +286,13 @@ def _with_trailing_values(text: str, spans: list[tuple[int, int]]) -> list[tuple
     return carried
 
 
-def _name_spans(text: str) -> list[tuple[int, int]]:
+def _name_spans(text: str, ends: _ValueEnds) -> list[tuple[int, int]]:
     """The Bearer, Authorization, URL password, assignment and flag value spans."""
-    spans = _extended_spans(text, _BEARER, 0)
-    _scan_names(text, _authorization_value, spans)
+    spans = _extended_spans(text, _BEARER, 0, ends)
+    _scan_names(text, _authorization_value, spans, ends)
     spans.extend((match.end(1), match.end() - 1) for match in _URL_USERINFO.finditer(text))
-    _scan_names(text, _assignment_value, spans)
-    spans.extend(_extended_spans(text, _SECRET_FLAG, 3))
+    _scan_names(text, _assignment_value, spans, ends)
+    spans.extend(_extended_spans(text, _SECRET_FLAG, 3, ends))
     return spans
 
 
@@ -323,7 +331,9 @@ def _replace_spans(text: str, spans: list[tuple[int, int]]) -> str:
     return "".join(out)
 
 
-def _extended_spans(text: str, pattern: re.Pattern[str], group: int) -> list[tuple[int, int]]:
+def _extended_spans(
+    text: str, pattern: re.Pattern[str], group: int, ends: _ValueEnds
+) -> list[tuple[int, int]]:
     """The span of ``group`` in each ``pattern`` match, carried past swallowed pairs.
 
     A span ends where the match does, unless it runs into a credential name
@@ -332,7 +342,6 @@ def _extended_spans(text: str, pattern: re.Pattern[str], group: int) -> list[tup
     """
     spans: list[tuple[int, int]] = []
     search = 0
-    ends = _ValueEnds(text)
     while True:
         match = pattern.search(text, search)
         if match is None:
@@ -537,8 +546,8 @@ class _ValueEnds:
                 end = known[1]
                 break
             visited.append((search, end))
-            pair = self._search(_NAME_AND_SEPARATOR, search, bound)
-            flag = self._search(_SECRET_FLAG, search, bound)
+            pair = self.search(_NAME_AND_SEPARATOR, search, bound)
+            flag = self.search(_SECRET_FLAG, search, bound)
             if flag is not None and flag.start() < end and (pair is None or flag.start() < pair.start()):
                 end = max(end, flag.end())
                 search = flag.start(3)
@@ -559,7 +568,8 @@ class _ValueEnds:
             self._extended[(state_search, bound)] = (state_end, end)
         return end
 
-    def _search(self, pattern: re.Pattern[str], position: int, bound: int) -> re.Match[str] | None:
+    def search(self, pattern: re.Pattern[str], position: int, bound: int) -> re.Match[str] | None:
+        """``pattern.search(text, position, bound)``, from a per-bound index."""
         index = self._indexes.get((pattern, bound))
         if index is None:
             index = self._indexes[(pattern, bound)] = _MatchIndex(pattern, self._text, bound, position)
@@ -628,7 +638,9 @@ class _ValueEnds:
         return self._credential(start, bound)
 
 
-def _scan_names(text: str, judge, found: list[tuple[int, int]] | None = None) -> str:
+def _scan_names(
+    text: str, judge, found: list[tuple[int, int]] | None = None, ends: _ValueEnds | None = None
+) -> str:
     """Apply ``judge`` to every ``name<sep>`` in ``text``, left to right.
 
     ``judge(name, ends, value_start, bound)`` sees one name whose value
@@ -646,7 +658,8 @@ def _scan_names(text: str, judge, found: list[tuple[int, int]] | None = None) ->
     position = 0
     search_from = 0
     bounds: list[tuple[int, object, bool]] = [(len(text), judge, False)]
-    ends = _ValueEnds(text)
+    if ends is None:
+        ends = _ValueEnds(text)
     def leave_region() -> int:
         end, _, header_tail = bounds.pop()
         if header_tail:
@@ -668,7 +681,7 @@ def _scan_names(text: str, judge, found: list[tuple[int, int]] | None = None) ->
         while len(bounds) > 1 and search_from >= bounds[-1][0]:
             search_from = leave_region()
         bound, active, _ = bounds[-1]
-        match = _NAME_AND_SEPARATOR.search(text, search_from, bound)
+        match = ends.search(_NAME_AND_SEPARATOR, search_from, bound)
         if match is None:
             if len(bounds) == 1:
                 break

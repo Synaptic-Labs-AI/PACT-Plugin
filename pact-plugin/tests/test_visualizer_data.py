@@ -3126,6 +3126,21 @@ class TestAWithheldSpanTakesTheCredentialPairsItSwallows:
                 + ')"client_secret: [1,2]/"access_key' + "'=x" + '"')
         assert self.SECRET not in classify.redact(text)
 
+    @pytest.mark.parametrize(("text", "rounds"), [("max_tokens: 4096 note", 1), ("pass" + "word=v next", 2)])
+    def test_each_round_indexes_its_text_once(self, monkeypatch, text, rounds):
+        # Every name pass in a round shares one _ValueEnds; a round that
+        # withholds nothing ends the redaction.
+        built = []
+        real = classify._ValueEnds
+
+        def counting(source):
+            built.append(source)
+            return real(source)
+
+        monkeypatch.setattr(classify, "_ValueEnds", counting)
+        classify._apply_redaction(text)
+        assert len(built) == rounds
+
     def test_a_chain_of_swallowed_pairs_stays_linear(self):
         import time
 
