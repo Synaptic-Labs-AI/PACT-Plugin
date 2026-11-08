@@ -964,7 +964,7 @@ class TestRedaction:
             ("api_key=k1", "api_key=[redacted]"),
             ("api-key=k1", "api-key=[redacted]"),
             ("apikey=k1", "apikey=[redacted]"),
-            ("Authorization: Basic", "Authorization: [redacted]"),
+            ("Authorization: Basic " + "dXNlcjpw" + "YXNz", "Authorization: [redacted]"),
             ("access_token=t1", "access_token=[redacted]"),
             ("client-secret=c1", "client-secret=[redacted]"),
         ],
@@ -2294,3 +2294,206 @@ class TestIncrementalRead:
         read = journal.read_journal(path)
         assert folded == [50]
         assert [event.seq for event in read.events][-1] == 50
+
+
+class TestRedactionCoversRealCredentialShapes:
+    """Each shape leaked whole or in part before the redaction rules matched
+    UPPER_SNAKE names, quoted names, Basic credentials, URL userinfo, secret
+    flags and npm auth tokens. Every secret is built from fragments, and the
+    assertion is that the SECRET is absent, never only that the text changed:
+    a scheme-only redaction changes the text and still leaks the credential."""
+
+    AWS = "wJalrXUtn" + "FEMIK7MDENG" + "bPxRfiCYEXAMPLEKEY"
+    GITHUB = "abcdef0123" + "456789abcdef" + "0123456789"
+    DB = "s3cr3t" + "value"
+    JSON_PW = "hunt" + "er2"
+    JSON_KEY = "abc123" + "def456"
+    BASIC = "dXNlcjpz" + "M2NyM3RwYXNz"
+    FLAG = "fl4g" + "secret"
+    URL_PW = "s3cr3t" + "passw0rd"
+    NPM = "npm_" + "ABCDEFGHIJKLMNOP" + "QRSTUVWXYZ0123456789"
+
+    def shapes(self) -> list[tuple[str, str]]:
+        return [
+            ("export AWS_SECRET_" + "ACCESS_KEY=" + self.AWS, self.AWS),
+            ("GITHUB_" + "TOKEN=" + self.GITHUB, self.GITHUB),
+            ("DB_PASS" + "WORD=" + self.DB, self.DB),
+            ('{"pass' + 'word": "' + self.JSON_PW + '", "api_key": "' + self.JSON_KEY + '"}',
+             self.JSON_PW),
+            ('{"pass' + 'word": "' + self.JSON_PW + '", "api_key": "' + self.JSON_KEY + '"}',
+             self.JSON_KEY),
+            ("Authorization: Basic " + self.BASIC, self.BASIC),
+            ("mysql --pass" + "word " + self.FLAG + " -u root", self.FLAG),
+            ("mysql --pass" + "word=" + self.FLAG, self.FLAG),
+            ("tool --tok" + "en " + self.FLAG, self.FLAG),
+            ("git clone https://user:" + self.URL_PW + "@github.com/x/y", self.URL_PW),
+            ("//registry.npmjs.org/:_auth" + "Token=" + self.NPM, self.NPM),
+        ]
+
+    def test_each_secret_is_absent_after_redaction(self):
+        for text, secret in self.shapes():
+            assert secret not in classify.redact(text), text
+
+    def test_a_private_key_assignment_loses_its_value(self):
+        for name in ("PRIVATE_" + "KEY=", "private-" + "key="):
+            assert self.AWS not in classify.redact("export " + name + self.AWS), name
+            assert classify.redact(name + self.AWS) == name + classify.REDACTED
+
+    @pytest.mark.parametrize(
+        ("text", "secret", "kept"),
+        [
+            ("tokenizer:bert;pass" + "word:" + "Aud1Pw", "Aud1Pw", "tokenizer:bert;"),
+            ("max_tokens=4096,pass" + "word=" + "Aud2Pw", "Aud2Pw", "max_tokens=4096,"),
+            ("passes:3;sec" + "ret:" + "Aud3Sc", "Aud3Sc", "passes:3;"),
+            ("secretsmanager:x/sec" + "ret:" + "Aud4Sc", "Aud4Sc", "secretsmanager:x/"),
+            ("cookies_enabled=1&tok" + "en=" + "Aud5Tk", "Aud5Tk", "cookies_enabled=1&"),
+        ],
+    )
+    def test_a_non_secret_name_never_hides_a_later_pair(self, text, secret, kept):
+        redacted = classify.redact(text)
+        assert secret not in redacted
+        assert redacted.startswith(kept)
+
+    def test_a_secret_value_with_separators_is_withheld_whole(self):
+        value = "ab,cd;ef&gh/ij"
+        name = "pass" + "word="
+        assert classify.redact(name + value) == name + classify.REDACTED
+
+    @pytest.mark.parametrize(
+        ("text", "tail"),
+        [
+            ("DB_PASS" + "WORD=ab," + "TAILSECRET1", "TAILSECRET1"),
+            ("pass" + "word=ab;" + "TAILSECRET2 next", "TAILSECRET2"),
+            ("tok" + "en=ab&" + "TAILSECRET3", "TAILSECRET3"),
+            ("API_" + "KEY=k1;k2" + "TAILSECRET6", "TAILSECRET6"),
+        ],
+    )
+    def test_a_secret_value_keeps_no_tail_after_a_separator(self, text, tail):
+        assert tail not in classify.redact(text)
+
+    def test_a_private_key_flag_loses_its_value(self):
+        for text in ("tool --private-" + "key pkFl4gVal --verbose",
+                     "tool --private-" + "key=pkFl4gVal"):
+            assert "pkFl4gVal" not in classify.redact(text), text
+        assert classify.redact("tool --private-" + "key pkFl4gVal --verbose").endswith(" --verbose")
+
+    @pytest.mark.parametrize("key", ["cookie", "Cookie", "session_cookie", "cookies",
+                                     "Set-Cookie"])
+    def test_a_cookie_as_the_last_segment_is_withheld(self, key):
+        assert classify.trim_raw({key: 1}) == {key: classify.REDACTED}
+
+    def test_a_cookie_segment_followed_by_another_keeps_its_value(self):
+        assert classify.trim_raw({"cookies_enabled": 1}) == {"cookies_enabled": 1}
+        assert classify.redact("cookies_enabled=1") == "cookies_enabled=1"
+
+    def test_the_url_keeps_its_user_and_host(self):
+        text = classify.redact("git clone https://user:" + self.URL_PW + "@github.com/x/y")
+        assert text == "git clone https://user:[redacted]@github.com/x/y"
+
+    def test_a_flag_followed_by_another_flag_keeps_it(self):
+        assert classify.redact("tool --token --verbose") == "tool --token --verbose"
+
+    @pytest.mark.parametrize(
+        "key",
+        ["max_tokens", "input_tokens", "output_tokens", "cache_read_input_tokens", "maxTokens"],
+    )
+    def test_a_token_count_key_keeps_its_value(self, key):
+        assert classify.trim_raw({key: 4096}) == {key: 4096}
+
+    @pytest.mark.parametrize(
+        "key",
+        ["token", "api_token", "access_token", "authToken", "GITHUB_TOKEN", "authorization",
+         "Set-Cookie", "cookie", "credential", "credentials", "password", "client_secret",
+         "x-api-key", "apikey", "AWS_SECRET_ACCESS_KEY"],
+    )
+    def test_a_credential_key_is_still_withheld(self, key):
+        assert classify.trim_raw({key: "v"}) == {key: classify.REDACTED}
+
+    @pytest.mark.parametrize("key", ["DB_PASS", "PASS", "db_pass", "pass", "dbPass"])
+    def test_a_string_under_a_whole_last_pass_segment_is_withheld(self, key):
+        assert classify.trim_raw({key: "v"}) == {key: classify.REDACTED}
+
+    def test_an_integer_pass_number_keeps_its_value(self):
+        event = {"type": "session_consolidated", "pass": 2, "task_count": 36}
+        assert classify.trim_raw(event) == event
+        assert classify.trim_raw({"DB_PASS": "s3cr3t"}) == {"DB_PASS": classify.REDACTED}
+
+    @pytest.mark.parametrize("key", ["passes", "phase_pass_count", "bypass", "passed", "compass"])
+    def test_pass_anywhere_but_the_whole_last_segment_keeps_its_value(self, key):
+        assert classify.trim_raw({key: 3}) == {key: 3}
+
+    def test_a_pass_assignment_in_text_loses_its_value(self):
+        assert classify.redact("DB_PASS=" + self.DB) == "DB_PASS=[redacted]"
+        assert classify.redact("passes: 3") == "passes: 3"
+
+    def test_a_tokens_name_withholds_text_and_keeps_counts(self):
+        trimmed = classify.trim_raw({
+            "api_tokens": ["Tok3nListValA", "Tok3nListValB"],
+            "auth_tokens": "Auth70kensVal",
+            "tokens": "Plain70kensVal",
+            "max_tokens": 4096,
+            "total_tokens": 99,
+        })
+        assert trimmed == {"api_tokens": classify.REDACTED, "auth_tokens": classify.REDACTED,
+                           "tokens": classify.REDACTED, "max_tokens": 4096, "total_tokens": 99}
+
+    def test_a_tokens_assignment_in_text_loses_text_and_keeps_counts(self):
+        for text, secret in (('api_tok' + 'ens=["Tok3nTxtA"]', "Tok3nTxtA"),
+                             ('tok' + 'ens="Tok3nTxtB"', "Tok3nTxtB")):
+            assert secret not in classify.redact(text), text
+        assert classify.redact("total_tokens=99 max_tokens=4096") == "total_tokens=99 max_tokens=4096"
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("tok" + "ens=1abcDEF", "tokens=[redacted]"),
+            ("pa" + "ss=9Xy7", "pass=[redacted]"),
+            ("tok" + "ens=3,sec" + "ret=Zz9", "tokens=3,secret=[redacted]"),
+            ("max_tokens=4096", "max_tokens=4096"),
+        ],
+    )
+    def test_only_a_whole_number_is_kept_in_text(self, text, expected):
+        assert classify.redact(text) == expected
+
+    @pytest.mark.parametrize("name", ["DB_PASS", "db_pass", "dbPass", "MYSQL_PASS"])
+    def test_a_prefixed_pass_name_withholds_numbers_too(self, name):
+        assert classify.trim_raw({name: 123456}) == {name: classify.REDACTED}
+        assert classify.redact(name + "=123456") == name + "=" + classify.REDACTED
+        assert classify.redact(name + "=42") == name + "=" + classify.REDACTED
+
+    def test_only_the_lowercase_bare_pass_keeps_a_number(self):
+        assert classify.trim_raw({"pass": 2}) == {"pass": 2}
+        assert classify.redact("pass=2") == "pass=2"
+        assert classify.trim_raw({"pass": "s3cr3t"}) == {"pass": classify.REDACTED}
+
+    @pytest.mark.parametrize(("name", "number"), [("PASS", 4), ("Pass", 3)])
+    def test_a_capitalised_bare_pass_withholds_numbers(self, name, number):
+        assert classify.trim_raw({name: number}) == {name: classify.REDACTED}
+
+    @pytest.mark.parametrize("text", ["PASS=8", "Pass=7"])
+    def test_a_capitalised_bare_pass_in_text_loses_a_number(self, text):
+        assert classify.redact(text) == text.split("=")[0] + "=" + classify.REDACTED
+
+    def test_a_count_assignment_in_text_keeps_its_value(self):
+        assert classify.redact("max_tokens: 4096") == "max_tokens: 4096"
+
+    def test_no_planted_secret_reaches_the_session_payload(self, tmp_path):
+        root = make_root(tmp_path)
+        shapes = self.shapes()
+        planted = " ; ".join(text for text, _ in shapes)
+        handoff = census.full_handoff()
+        handoff["produced"] = planted
+        write_journal(
+            root,
+            "proj",
+            "sess-1",
+            [
+                census.session_start(stamp(0)),
+                census.event("unflagged_background_wait", stamp(1), agent="backend-coder",
+                             registered_at=stamp(1), task_ids=["7"], command=planted),
+                census.agent_handoff(stamp(2), "backend-coder", "7", "work", handoff),
+            ],
+        )
+        payload = json.dumps(model.build_model(first_ref(root, tmp_path)))
+        for _, secret in shapes:
+            assert secret not in payload, secret

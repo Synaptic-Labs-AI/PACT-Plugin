@@ -81,16 +81,72 @@ _SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
-# ``name = value`` / ``name: value`` assignments: the name stays, the value goes.
-_SECRET_ASSIGNMENT = re.compile(
-    r"(?i)\b(password|passwd|secret|token|api[_-]?key|authorization|access[_-]?token"
-    r"|client[_-]?secret)\b(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|\S+)"
+# An Authorization header loses its scheme AND its credential: ``Basic
+# <b64>`` would otherwise keep the credential after the scheme word.
+_AUTHORIZATION_HEADER = re.compile(
+    r"(?i)\b((?:proxy-)?authorization[\"']?\s*[:=]\s*)"
+    r"(?:[A-Za-z][A-Za-z0-9-]*[ \t]+)?(\"[^\"]*\"|'[^']*'|[^\s'\"]+)"
 )
 
-# Mapping keys whose whole value is withheld, whatever its type.
-_SECRET_KEY = re.compile(
-    r"(?i)token|secret|password|passwd|authorization|api[_-]?key|credential|cookie"
+# ``scheme://user:password@host``: the user and host stay, the password goes.
+_URL_USERINFO = re.compile(r"(://[^/\s:@]+:)[^@\s/]+@")
+
+# ``--password <v>`` / ``--token=<v>`` command-line flags.
+_SECRET_FLAG = re.compile(
+    r"(?i)(--(?:password|passwd|token|secret|api[_-]?key|access[_-]?token"
+    r"|auth[_-]?token|client[_-]?secret|private[_-]?key))(=|[ \t]+)(?![-\s])(\"[^\"]*\"|'[^']*'|\S+)"
 )
+
+# ``name = value`` / ``name: value`` / ``"name": value`` assignments. The name
+# is any identifier carrying a credential word (UPPER_SNAKE, camelCase, an
+# npm ``:_authToken``); is_secret_key then decides by name segment, so a
+# count such as ``max_tokens: 4096`` keeps its value. The name stays, the
+# value goes. An unquoted value runs to the next whitespace, so a secret
+# holding ``, ; & /`` is withheld whole; a NON-secret name's value is
+# rescanned instead (_redact_assignment), so ``max_tokens=4096,password=v``
+# still loses the password.
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)\b([A-Za-z0-9_.-]*?(?:pass|secret|token|api[_-]?key"
+    r"|access[_-]?key|private[_-]?key|credential|cookie)[A-Za-z0-9_.-]*[\"']?)"
+    r"(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|\S+)"
+)
+
+# Name segments that mark a credential when a segment ENDS with one (so
+# ``authtoken`` and ``GITHUB_TOKEN`` match, ``max_tokens`` does not).
+_SECRET_SEGMENT_SUFFIXES: tuple[str, ...] = (
+    "token", "secret", "secrets", "password", "passwords", "passwd",
+    "credential", "credentials", "apikey", "accesskey", "privatekey",
+)
+# Segments that mark a credential anywhere in a name.
+_SECRET_SEGMENTS = frozenset({"authorization"})
+# Segments that mark a credential only as the LAST segment of a name, for any
+# value: ``cookie``, ``Set-Cookie`` and ``session_cookies`` are withheld,
+# ``cookies_enabled`` is not.
+_SECRET_LAST_SEGMENTS = frozenset({"cookie", "cookies"})
+# ``tokens`` as the whole LAST segment (api_tokens, tokens), and the exact
+# lowercase name ``pass``, withhold only a value that holds text: a string, or
+# a list/object with a string in it. A number is kept, so
+# session_consolidated's integer ``pass`` and counts such as
+# ``max_tokens: 4096`` stay visible. Any other name whose last segment is
+# ``pass`` (PASS, Pass, DB_PASS, dbPass, MYSQL_PASS) is a credential for every
+# value, numbers included. ``passes`` and ``phase_pass_count`` are never
+# credential names.
+_STRING_SECRET_LAST_SEGMENTS = frozenset({"tokens"})
+_STRING_SECRET_NAMES = frozenset({"pass"})
+_SECRET_LAST_SEGMENT_AFTER_A_PREFIX = frozenset({"pass"})
+# A leading number in an assignment's value, ending at the value's end or a
+# separator: ``4096`` in ``max_tokens=4096,password=v``.
+_LEADING_NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?=$|[,;&])")
+# Adjacent segment pairs that spell a credential: ``api_key``, ``x-api-key``.
+_SECRET_SEGMENT_PAIRS = frozenset({("api", "key"), ("access", "key"), ("private", "key")})
+
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_SEGMENT_SPLIT = re.compile(r"[^a-z0-9]+")
+
+
+def _name_segments(name: str) -> list[str]:
+    """Split an identifier into lower-case segments at ``_ - .`` and camelCase."""
+    return [seg for seg in _SEGMENT_SPLIT.split(_CAMEL_BOUNDARY.sub("_", name).lower()) if seg]
 
 
 def redact(text: str) -> str:
@@ -99,8 +155,10 @@ def redact(text: str) -> str:
     Location: classify.redact.
     Summary: Applied to every payload string before it is bounded, so a
              truncation can never cut a secret into a shape the patterns no
-             longer match. Value patterns are replaced whole; assignments
-             keep the name and lose the value. Pure; never raises.
+             longer match. Value patterns are replaced whole; an
+             Authorization header loses scheme and credential; URL userinfo
+             loses its password; secret flags and assignments keep the name
+             and lose the value. Pure; never raises.
     Used by: as_text, trim_raw (every string leaf, at any depth), model
              (session-list project_dir), roster loaders through as_text.
     """
@@ -108,12 +166,86 @@ def redact(text: str) -> str:
         return text
     for pattern in _SECRET_VALUE_PATTERNS:
         text = pattern.sub(REDACTED, text)
-    return _SECRET_ASSIGNMENT.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text)
+    text = _AUTHORIZATION_HEADER.sub(lambda m: f"{m.group(1)}{REDACTED}", text)
+    text = _URL_USERINFO.sub(lambda m: f"{m.group(1)}{REDACTED}@", text)
+    text = _SECRET_FLAG.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text)
+    return _SECRET_ASSIGNMENT.sub(_redact_assignment, text)
+
+
+def _redact_assignment(match: re.Match[str]) -> str:
+    name, separator = match.group(1), match.group(2)
+    bare = name.strip("\"'")
+    value = match.group(3)
+    number = _LEADING_NUMBER.match(value) if _is_string_secret_name(bare) else None
+    if number is not None:
+        # A count under a pass/tokens name (max_tokens=4096) is not text: keep
+        # it, and rescan whatever follows it in the value.
+        return f"{name}{separator}{number.group(0)}{redact(value[number.end():])}"
+    if not (is_secret_key(bare) or _is_string_secret_name(bare)):
+        # Not a credential name (max_tokens, tokenizer): keep it, and rescan
+        # its value, which can still hold a later pair (``x/secret:v``).
+        return f"{name}{separator}{redact(match.group(3))}"
+    return f"{name}{separator}{REDACTED}"
 
 
 def is_secret_key(key: object) -> bool:
-    """True when a mapping key names a credential, so its value is withheld."""
-    return isinstance(key, str) and bool(_SECRET_KEY.search(key))
+    """True when a mapping key names a credential, so its value is withheld.
+
+    Location: classify.is_secret_key.
+    Summary: Matches credential words as name SEGMENTS, not substrings, so a
+             count field such as ``max_tokens`` or ``input_tokens`` keeps its
+             value while ``token``, ``api_token``, ``GITHUB_TOKEN``,
+             ``authToken``, ``x-api-key`` and ``Set-Cookie`` are withheld.
+    Used by: trim_raw, _without_secret_keys, redact (assignment names).
+    """
+    if not isinstance(key, str):
+        return False
+    segments = _name_segments(key)
+    if segments and segments[-1] in _SECRET_LAST_SEGMENTS:
+        return True
+    if segments and segments[-1] in _SECRET_LAST_SEGMENT_AFTER_A_PREFIX \
+            and key not in _STRING_SECRET_NAMES:
+        return True
+    if any(seg in _SECRET_SEGMENTS for seg in segments):
+        return True
+    if any(seg.endswith(_SECRET_SEGMENT_SUFFIXES) for seg in segments):
+        return True
+    return any(pair in _SECRET_SEGMENT_PAIRS for pair in zip(segments, segments[1:]))
+
+
+def _is_string_secret_name(key: object) -> bool:
+    """True for a name whose value is withheld only when it holds text (``DB_PASS``)."""
+    if not isinstance(key, str):
+        return False
+    segments = _name_segments(key)
+    if key in _STRING_SECRET_NAMES:
+        return True
+    return bool(segments) and segments[-1] in _STRING_SECRET_LAST_SEGMENTS
+
+
+def withholds(key: object, value: Any) -> bool:
+    """True when a mapping entry's whole value is replaced by ``[redacted]``.
+
+    Location: classify.withholds.
+    Summary: A credential-named key withholds any value; a ``pass``- or
+             ``tokens``-named key (the whole last segment) withholds a value
+             that holds text (a string, or a list/object with a string leaf).
+    Used by: trim_raw, _without_secret_keys.
+    """
+    return is_secret_key(key) or (_holds_text(value) and _is_string_secret_name(key))
+
+
+def _holds_text(value: Any, depth: int = 0) -> bool:
+    """True for a string, or a list/object with a string anywhere in it (bounded)."""
+    if isinstance(value, str):
+        return True
+    if depth >= 5:
+        return isinstance(value, (Mapping, list, tuple))
+    if isinstance(value, Mapping):
+        return any(_holds_text(item, depth + 1) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_holds_text(item, depth + 1) for item in value)
+    return False
 
 
 SEVERITIES = frozenset({"info", "success", "warning", "danger", "muted"})
@@ -293,7 +425,7 @@ def _trim_mapping(data: Mapping[str, Any], depth: int) -> dict:
         if index >= 40:
             out["_truncated_keys"] = True
             break
-        out[str(key)[:200]] = REDACTED if is_secret_key(key) else _trim_value(value, depth)
+        out[str(key)[:200]] = REDACTED if withholds(key, value) else _trim_value(value, depth)
     return out
 
 
@@ -325,7 +457,7 @@ def _without_secret_keys(value: Any, depth: int = 0) -> Any:
                 while f"{name} {number}" in out:
                     number += 1
                 name = f"{name} {number}"
-            out[name] = REDACTED if is_secret_key(key) else _without_secret_keys(item, depth + 1)
+            out[name] = REDACTED if withholds(key, item) else _without_secret_keys(item, depth + 1)
         return out
     if isinstance(value, list):
         return [_without_secret_keys(item, depth + 1) for item in value[:40]]

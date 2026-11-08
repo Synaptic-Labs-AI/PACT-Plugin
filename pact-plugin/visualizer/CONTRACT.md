@@ -21,10 +21,37 @@ it describes.
   (titles, details, subjects, handoff fields, raw payloads, the session list's
   `team` and `project_dir`) passes `classify.redact` before it is bounded: credential-shaped values (GitHub, Anthropic/OpenAI-style,
   AWS, Slack tokens, bearer tokens, PEM private keys) become `[redacted]`,
-  `name=value` assignments for password/secret/token/api key/authorization
-  names keep the name and lose the value, and a raw mapping key naming a
-  credential (token, secret, password, authorization, api key, credential,
-  cookie) has its whole value replaced. A structured value rendered as
+  and assignments keep the name and lose the value. That covers credential
+  names in any case or style (`AWS_SECRET_ACCESS_KEY=`, `GITHUB_TOKEN=`,
+  `DB_PASSWORD=`, `DB_PASS=`, `PRIVATE_KEY=`, `apiKey:`, npm `_authToken=`), a quote between
+  the name and the separator (`"password": "…"`), the flags `--password`,
+  `--passwd`, `--token`, `--secret`, `--api-key`, `--access-token`,
+  `--auth-token`, `--client-secret` and `--private-key` followed by `=v` or ` v`, URL userinfo
+  (`://user:[redacted]@host`), and an `Authorization:` header, whose scheme and
+  credential together become `[redacted]`. A redacted value runs to the next
+  whitespace, and the value of a non-credential name is scanned again, so
+  `note=GITHUB_TOKEN=x` still loses `x`. A raw mapping key withholds its
+  whole value when, split into segments at `_`, `-`, `.` and camelCase, a
+  segment ends in `token`, `apikey`, `accesskey` or `privatekey`, or in
+  `secret`, `password` or `credential` with or without a plural `s`, or in
+  `passwd`; when a segment equals `authorization`; when the LAST segment is
+  `cookie` or `cookies`; or when two adjacent segments are `api`+`key`,
+  `access`+`key` or `private`+`key`. So `cookies_enabled` keeps its value,
+  while `api_token`, `token_count`, `Set-Cookie` and `session_cookies` do not.
+  A key whose whole last segment is `tokens` (`api_tokens`, `auth_tokens`,
+  `tokens`) withholds its value when the value holds text: a string, or a list
+  or object with a string in it. Numbers and lists of numbers are kept
+  (`max_tokens: 4096`, `total_tokens: 99`, `api_tokens: [1, 2]`). Only the exact
+  lowercase name `pass` keeps a numeric value (`"pass": 2`) and withholds a
+  string; any other name whose last segment is `pass` (`PASS`, `Pass`,
+  `DB_PASS`, `db_pass`, `dbPass`, `MYSQL_PASS`) withholds every value, numbers
+  included. In text, a
+  lowercase `pass` or a `tokens` value is kept only
+  when it is a whole number (an optionally signed integer or decimal ending at
+  whitespace, `,`, `;`, `&` or the end of the text), and anything after it is
+  still scanned: `max_tokens=4096,password=v` keeps `4096` and loses `v`, while
+  `tokens=1abcDEF` and `tokens=1.2.3` are withheld whole. `pass` inside
+  another word (`bypass`, `phase_pass_count`) is not a credential word. A structured value rendered as
   compact JSON (a dict, or dicts inside a list, in a handoff field) has every
   string leaf and every key redacted before it is encoded, and the encoded text
   is redacted again, so a secret holding whitespace that JSON would escape
