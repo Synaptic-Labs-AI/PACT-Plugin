@@ -2559,3 +2559,41 @@ class TestIncrementalReadSeesRewrites:
         read = journal.read_journal(path)
         assert self._tags(read) == ["a", "b"]
         assert [event.seq for event in read.events] == [0, 1]
+
+
+class TestIncrementalReadIsBounded:
+    """An incremental read stops at the size its stat reported, and the
+    cache's parses together cover at most its byte budget."""
+
+    @staticmethod
+    def _line(index: int, tag: str = "a") -> bytes:
+        return (json.dumps({"v": 1, "type": "phase_transition", "ts": stamp(index),
+                            "phase": "CODE", "status": "started", "tag": tag}) + "\n").encode()
+
+    @staticmethod
+    def _tags(read: journal.JournalRead) -> list[str]:
+        return [event.data["tag"] for event in read.events]
+
+    @pytest.fixture(autouse=True)
+    def _empty_cache(self, monkeypatch):
+        monkeypatch.setattr(journal, "_PARSE_CACHE", type(journal._PARSE_CACHE)())
+
+    def test_the_read_stops_at_the_stat_size(self, tmp_path):
+        path = write_journal(make_root(tmp_path), "proj", "sess", b"")
+        first = self._line(0, "a")
+        path.write_bytes(first + self._line(1, "late"))
+        real = os.stat(path)
+        fields = list(real)
+        fields[6] = len(first)
+        status = os.stat_result(fields)
+        read = journal._read_incremental(path, status, journal.JournalRead())
+        assert self._tags(read) == ["a"]
+
+    def test_the_cache_holds_at_most_its_byte_budget(self, tmp_path, monkeypatch):
+        root = make_root(tmp_path)
+        line = self._line(0, "a")
+        monkeypatch.setattr(journal, "_PARSE_CACHE_MAX_BYTES", len(line) * 3, raising=False)
+        paths = [write_journal(root, "proj", f"sess-{n}", line * 2) for n in range(3)]
+        for path in paths:
+            journal.read_journal(path)
+        assert list(journal._PARSE_CACHE) == [str(paths[-1])]

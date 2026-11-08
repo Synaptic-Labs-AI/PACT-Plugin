@@ -219,7 +219,9 @@ already open keeps updating. A journal is parsed
 incrementally: a poll reads only the bytes appended since the last parse of
 the same file (same device and inode), and only while a SHA-1 digest of
 everything already parsed is unchanged; any change to those bytes, a shrink,
-or a replaced file re-reads it from the start. The `Server` header is `pact-mission-control/<version>`.
+or a replaced file re-reads it from the start. A read stops at the size
+the check saw, and the cached parses together cover at most one capped
+journal's worth of journal bytes (64 MiB). The `Server` header is `pact-mission-control/<version>`.
 
 ### GET /api/health
 

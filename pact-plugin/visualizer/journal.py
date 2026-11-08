@@ -280,6 +280,9 @@ class _ParseState:
 # large, and only the runs a page has open are read repeatedly.
 _PARSE_CACHE: "OrderedDict[str, _ParseState]" = OrderedDict()
 _PARSE_CACHE_MAX = 4
+# The cached parses together cover at most this many journal bytes, so the
+# worst case is one capped journal, not _PARSE_CACHE_MAX of them.
+_PARSE_CACHE_MAX_BYTES = MAX_JOURNAL_BYTES
 _DIGEST_CHUNK_BYTES = 1 << 20
 _PARSE_LOCK = threading.Lock()
 
@@ -307,10 +310,11 @@ def _read_incremental(path: Path, status: os.stat_result, result: JournalRead) -
              not shrunk, and whose parsed prefix still hashes to the stored
              digest, resumes from that offset; anything else (a new file, a
              rotation, a truncation, any in-place change to the parsed bytes,
-             a recreated file on a reused inode) is parsed in full. A
-             trailing fragment without its newline is parsed for this read
-             only, never cached, because the writer may still be completing
-             it.
+             a recreated file on a reused inode) is parsed in full. The read
+             stops at the stat's size, so bytes appended after the stat wait
+             for the next read. A trailing fragment without its newline is
+             parsed for this read only, never cached, because the writer may
+             still be completing it.
     Used by: read_journal.
     """
     key = str(path)
@@ -318,6 +322,7 @@ def _read_incremental(path: Path, status: os.stat_result, result: JournalRead) -
         state = _PARSE_CACHE.get(key)
         if state is not None:
             _PARSE_CACHE.move_to_end(key)
+    size = int(status.st_size)
     with path.open("rb") as handle:
         prefix_hash = _resume_hash(handle, state, status)
         if prefix_hash is not None:
@@ -327,7 +332,7 @@ def _read_incremental(path: Path, status: os.stat_result, result: JournalRead) -
             base, offset, next_index = JournalRead(), 0, 0
             prefix_hash = hashlib.sha1(usedforsecurity=False)
         handle.seek(offset)
-        data = handle.read()
+        data = handle.read(size - offset)
     cut = data.rfind(b"\n") + 1
     complete, fragment = data[:cut], data[cut:]
     for line_offset, raw_line in _iter_lines(complete):
@@ -340,7 +345,10 @@ def _read_incremental(path: Path, status: os.stat_result, result: JournalRead) -
             prefix_hash.digest(),
         )
         _PARSE_CACHE.move_to_end(key)
-        while len(_PARSE_CACHE) > _PARSE_CACHE_MAX:
+        while len(_PARSE_CACHE) > _PARSE_CACHE_MAX or (
+            len(_PARSE_CACHE) > 1
+            and sum(entry.offset for entry in _PARSE_CACHE.values()) > _PARSE_CACHE_MAX_BYTES
+        ):
             _PARSE_CACHE.popitem(last=False)
     if fragment:
         _fold_line(base, next_index, fragment)
