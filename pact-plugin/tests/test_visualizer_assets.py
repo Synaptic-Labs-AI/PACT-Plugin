@@ -605,6 +605,24 @@ def test_text_tokens_meet_contrast_on_the_panel_backgrounds():
     )
 
 
+def test_the_live_badge_text_meets_contrast_on_its_own_background():
+    """The badge is a button, so it sets its own background; each mode's text clears 4.5:1 on it."""
+    css = _css_text()
+    tokens = dict(re.findall(r"--([a-z0-9-]+):\s*(#[0-9a-fA-F]{6})\b", css))
+    rules: dict[str, str] = {}
+    for selector, body in re.findall(r"(\.live-badge[^{,]*)\{([^}]*)\}", css):
+        rules[selector.strip()] = rules.get(selector.strip(), "") + body
+    background = re.search(r"(?<![-\w])background:\s*var\(--([a-z0-9-]+)\)", rules.get(".live-badge", ""))
+    assert background, ".live-badge sets no background token, so it shows the browser's button grey"
+    variants = {".live-badge": "dim", ".live-badge.is-live": "danger",
+                ".live-badge.is-replay": "warning", ".live-badge.is-demo": "violet"}
+    for selector, expected in variants.items():
+        colour = re.search(r"(?<![-\w])color:\s*var\(--([a-z0-9-]+)\)", rules.get(selector, ""))
+        assert colour and colour.group(1) == expected, f"{selector} text colour is not --{expected}"
+        ratio = _contrast(tokens[colour.group(1)], tokens[background.group(1)])
+        assert ratio >= 4.5, f"{selector} is {ratio:.2f}:1 on --{background.group(1)}"
+
+
 def test_reduced_motion_is_respected():
     css = "\n".join(
         path.read_text(encoding="utf-8")

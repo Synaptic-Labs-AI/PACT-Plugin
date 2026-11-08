@@ -247,6 +247,8 @@ a { color: var(--accent); }
   padding: 0 9px;
   border-radius: 999px;
   border: 1px solid var(--line);
+  /* A button with no background gets the browser's light grey. */
+  background: var(--panel-2);
   color: var(--dim);
   font-size: 11px;
   letter-spacing: 0.12em;
