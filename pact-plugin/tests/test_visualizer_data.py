@@ -2798,3 +2798,51 @@ class TestCredentialNamesFoldTheirLetters:
     )
     def test_non_ascii_prose_is_unchanged(self, prose):
         assert classify.redact(prose) == prose
+
+
+class TestAuthorizationNamesInTextLoseSchemeAndCredential:
+    """Any name whose segments include "authorization" (prefixed, suffixed,
+    camelCase, UPPER_SNAKE) loses its scheme and credential in text, as the
+    key path already withholds it; prose without a separator is untouched."""
+
+    CRED = "dXNlcjpBdXRoWjk"
+
+    @pytest.mark.parametrize(
+        "name",
+        ["HTTP_AUTHORIZATION", "http_authorization", "X_AUTHORIZATION",
+         "HTTP_PROXY_AUTHORIZATION", "x_proxy_authorization", "requestAuthorization",
+         "headers_Authorization", "AUTHORIZATION_HEADER", "Authorization_1",
+         "authorization-value", "proxy_authorization_token", "Authorization",
+         "Proxy-Authorization", "x-authorization", "upstream.authorization"],
+    )
+    def test_the_scheme_and_credential_both_go(self, name):
+        for text in (name + ": Basic " + self.CRED, name + "=" + self.CRED,
+                     '{"' + name + '": "Basic ' + self.CRED + '"}'):
+            redacted = classify.redact(text)
+            assert self.CRED not in redacted, text
+            assert "Basic" not in redacted, text
+
+    def test_a_count_under_an_authorization_name_is_withheld_like_its_key(self):
+        assert classify.redact("authorization_count: 3") == "authorization_count: [redacted]"
+        assert classify.trim_raw({"authorization_count": 3}) == {
+            "authorization_count": classify.REDACTED}
+
+    @pytest.mark.parametrize(
+        "text",
+        ["unauthorization=ok", "authorization failed for user bob",
+         "see the authorization docs at https://h/a", "unauthorized: 401",
+         "AuthorizationPolicy is enabled"],
+    )
+    def test_names_and_prose_without_the_segment_are_unchanged(self, text):
+        assert classify.redact(text) == text
+
+    def test_any_first_word_is_taken_as_a_scheme_so_custom_schemes_never_leak(self):
+        # Over-redaction is the accepted direction: an enum value after an
+        # authorization name goes, with the word after it, so that a custom
+        # scheme's credential ("Customscheme abc123") never stays visible.
+        assert "abc123" not in classify.redact("Authorization: Customscheme abc123")
+        assert classify.redact("authorizationType=NONE with an authorizer") == (
+            "authorizationType=[redacted] an authorizer")
+
+    def test_a_rejected_name_still_rescans_its_value(self):
+        assert "Zz9q" not in classify.redact("unauthorization=password=Zz9q")

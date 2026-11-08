@@ -83,10 +83,15 @@ _SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 # An Authorization header loses its scheme AND its credential: ``Basic
-# <b64>`` would otherwise keep the credential after the scheme word.
+# <b64>`` would otherwise keep the credential after the scheme word. The
+# name is any identifier whose segments include "authorization"
+# (HTTP_AUTHORIZATION, requestAuthorization, AUTHORIZATION_HEADER,
+# x-authorization); _redact_authorization decides by segment, so
+# ``unauthorization=ok`` is only rescanned. A separator must follow the
+# name, so prose such as "authorization failed" never matches.
 _AUTHORIZATION_HEADER = re.compile(
-    r"(?i)\b((?:proxy-)?authorization[\"']?\s*[:=]\s*)"
-    r"(?:[A-Za-z][A-Za-z0-9-]*[ \t]+)?(\"[^\"]*\"|'[^']*'|[^\s'\"]+)"
+    r"(?i)\b([\w.-]*?authorization[\w.-]*[\"']?\s*[:=]\s*)"
+    r"((?:[A-Za-z][A-Za-z0-9-]*[ \t]+)?(?:\"[^\"]*\"|'[^']*'|[^\s'\"]+))"
 )
 
 # ``scheme://user:password@host``: the user and host stay, the password goes.
@@ -244,10 +249,18 @@ def _apply_redaction(text: str) -> str:
     """Every redaction pass, with no pre-check (tests compare it against redact)."""
     for pattern in _SECRET_VALUE_PATTERNS:
         text = pattern.sub(REDACTED, text)
-    text = _AUTHORIZATION_HEADER.sub(lambda m: f"{m.group(1)}{REDACTED}", text)
+    text = _AUTHORIZATION_HEADER.sub(_redact_authorization, text)
     text = _URL_USERINFO.sub(lambda m: f"{m.group(1)}{REDACTED}@", text)
     text = _SECRET_FLAG.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text)
     return _SECRET_ASSIGNMENT.sub(_redact_assignment, text)
+
+
+def _redact_authorization(match: re.Match[str]) -> str:
+    prefix, value = match.group(1), match.group(2)
+    name = re.split(r"[\"'\s:=]", prefix, maxsplit=1)[0]
+    if "authorization" in _name_segments(name):
+        return f"{prefix}{REDACTED}"
+    return f"{prefix}{redact(value)}"
 
 
 def _redact_assignment(match: re.Match[str]) -> str:

@@ -27,8 +27,16 @@ it describes.
   the name and the separator (`"password": "…"`), the flags `--password`,
   `--passwd`, `--token`, `--secret`, `--api-key`, `--access-token`,
   `--auth-token`, `--client-secret` and `--private-key` followed by `=v` or ` v`, URL userinfo
-  (`://user:[redacted]@host`), and an `Authorization:` header, whose scheme and
-  credential together become `[redacted]`. A redacted value runs to the next
+  (`://user:[redacted]@host`), and an authorization header under any name whose
+  segments include `authorization` (`Authorization:`, `Proxy-Authorization:`,
+  `HTTP_AUTHORIZATION:`, `requestAuthorization=`, `x-authorization:`): after
+  its `:` or `=`, a word and the token that follows it become `[redacted]`
+  together, so the credential of any scheme, known or custom, is withheld. A
+  name that only contains the letters (`unauthorization=`) has its value
+  scanned again instead, and prose with no separator after the word
+  (`authorization failed`) is unchanged. This also withholds some plain
+  values (`authorizationType=NONE`, or the next words of `authorization: step
+  passed`); that over-redaction is accepted. A redacted value runs to the next
   whitespace, and the value of a non-credential name is scanned again, so
   `note=GITHUB_TOKEN=x` still loses `x`. A raw mapping key withholds its
   whole value when, split into segments at `_`, `-`, `.` and camelCase, a
