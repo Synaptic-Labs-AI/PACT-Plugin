@@ -2386,6 +2386,27 @@ class TestRedactionCoversRealCredentialShapes:
         assert classify.trim_raw({"cookies_enabled": 1}) == {"cookies_enabled": 1}
         assert classify.redact("cookies_enabled=1") == "cookies_enabled=1"
 
+    @pytest.mark.parametrize(
+        ("text", "secret"),
+        [
+            ("https://u:Hunt3rZz@h.example/x", "Hunt3rZz"),
+            ("PRIVATE_" + "KEY=Pk1Val", "Pk1Val"),
+            ("private-" + "key: Pk2Val", "Pk2Val"),
+            ("privateKey=Pk3Val", "Pk3Val"),
+            ("--private-" + "key Pk4Val", "Pk4Val"),
+            ("access_" + "key=Ak1Val", "Ak1Val"),
+            ("accessKey=Ak2Val", "Ak2Val"),
+            ("access-" + "key=Ak3Val", "Ak3Val"),
+            ("api-" + "key=Ap1Val", "Ap1Val"),
+            ("apikey=Ap2Val", "Ap2Val"),
+            ("cookie=Ck1Val", "Ck1Val"),
+            ("credential=Cr1Val", "Cr1Val"),
+            ("passwd=Pw1Val", "Pw1Val"),
+        ],
+    )
+    def test_each_credential_word_alone_is_redacted(self, text, secret):
+        assert secret not in classify.redact(text)
+
     def test_the_url_keeps_its_user_and_host(self):
         text = classify.redact("git clone https://user:" + self.URL_PW + "@github.com/x/y")
         assert text == "git clone https://user:[redacted]@github.com/x/y"
@@ -2597,3 +2618,150 @@ class TestIncrementalReadIsBounded:
         for path in paths:
             journal.read_journal(path)
         assert list(journal._PARSE_CACHE) == [str(paths[-1])]
+
+
+class TestRebuildCostFollowsTheAppend:
+    """A rebuild after an append classifies only the new lines, raw copies
+    are trimmed only when read, and the result equals a fresh build."""
+
+    @staticmethod
+    def _events(count: int) -> list[dict]:
+        events = [census.session_start(stamp(0))]
+        for index in range(count):
+            events.append(census.phase_transition(stamp(1, index), "CODE",
+                                                  "started" if index % 2 == 0 else "completed"))
+        return events
+
+    @staticmethod
+    def _fresh_payload(ref, monkeypatch) -> str:
+        with monkeypatch.context() as patch:
+            patch.setattr(journal, "_PARSE_CACHE", type(journal._PARSE_CACHE)())
+            return json.dumps(model.build_model(ref, now=datetime(2026, 11, 8, tzinfo=UTC)),
+                              sort_keys=True)
+
+    def test_an_append_classifies_only_the_new_line(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(journal, "_PARSE_CACHE", type(journal._PARSE_CACHE)())
+        root = make_root(tmp_path)
+        path = write_journal(root, "proj", "sess-1", self._events(20))
+        ref = first_ref(root, tmp_path)
+        model.build_model(ref)
+        calls: list = []
+        real = classify.classify_event
+        monkeypatch.setattr(classify, "classify_event",
+                            lambda *args, **kwargs: calls.append(1) or real(*args, **kwargs))
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(census.phase_transition(stamp(9), "TEST", "started")) + "\n")
+        model.build_model(ref)
+        assert len(calls) == 1
+
+    def test_a_rebuild_after_an_append_equals_a_fresh_build(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(journal, "_PARSE_CACHE", type(journal._PARSE_CACHE)())
+        root = make_root(tmp_path)
+        path = write_journal(root, "proj", "sess-1", self._events(20))
+        ref = first_ref(root, tmp_path)
+        model.build_model(ref)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(census.phase_transition(stamp(9), "TEST", "started")) + "\n")
+        warm = json.dumps(model.build_model(ref, now=datetime(2026, 11, 8, tzinfo=UTC)),
+                          sort_keys=True)
+        assert warm == self._fresh_payload(ref, monkeypatch)
+
+    def test_events_past_the_feed_cap_are_never_trimmed(self, tmp_path, monkeypatch):
+        root = make_root(tmp_path)
+        write_journal(root, "proj", "sess-1", self._events(30))
+        monkeypatch.setattr(model, "MAX_EVENTS", 5)
+        trimmed: list = []
+        real = classify.trim_raw
+        monkeypatch.setattr(classify, "trim_raw",
+                            lambda data: trimmed.append(data.get("type")) or real(data))
+        payload = model.build_model(first_ref(root, tmp_path))
+        assert len(payload["events"]) == 5
+        assert all(isinstance(event["raw"], dict) for event in payload["events"])
+        assert len(trimmed) <= 5
+
+
+class TestRedactionPreCheckCoversEveryPattern:
+    """redact skips every pass for a string the substring pre-check rejects,
+    so a pattern the pre-check does not cover would leak silently. Every
+    redaction test input, in every case, must reach the passes when they
+    would change it, and every pattern must have such an input here."""
+
+    @staticmethod
+    def _corpus() -> list[str]:
+        texts: list[str] = []
+        for cls in (TestRedaction, TestRedactionCoversRealCredentialShapes):
+            for name in dir(cls):
+                for mark in getattr(getattr(cls, name), "pytestmark", []):
+                    if mark.name != "parametrize":
+                        continue
+                    for values in mark.args[1]:
+                        for value in values if isinstance(values, tuple) else (values,):
+                            if isinstance(value, str):
+                                texts.append(value)
+        texts += [text for text, _ in TestRedactionCoversRealCredentialShapes().shapes()]
+        return [variant for text in texts for variant in (text, text.upper(), text.lower())]
+
+    def test_every_input_the_passes_change_passes_the_pre_check(self):
+        missed = [text for text in self._corpus()
+                  if classify._apply_redaction(text) != text
+                  and not classify._may_hold_secret(text)]
+        assert missed == []
+
+    def test_redact_equals_the_unchecked_passes_on_the_corpus(self):
+        for text in self._corpus():
+            assert classify.redact(text) == classify._apply_redaction(text), text
+
+    @pytest.mark.parametrize(
+        "text",
+        ["ap\u0130_key=Zz9q", "Author\u0131zation: Basic Zz9q", "Author\u0130zation: Basic Zz9q",
+         "\u017fecret=Zz9q", "api_\u212aey=Zz9q"],
+    )
+    def test_unicode_case_folding_never_skips_the_passes(self, text):
+        if classify._apply_redaction(text) != text:
+            assert classify._may_hold_secret(text)
+        assert classify.redact(text) == classify._apply_redaction(text)
+
+    def test_the_fold_table_covers_every_unicode_fold_onto_ascii(self):
+        import sys
+
+        folded = {chr(cp) for cp in range(0x80, sys.maxunicode + 1)
+                  if re.fullmatch("(?i)[a-z]", chr(cp))}
+        assert folded == set(classify._ASCII_CASE_FOLDS)
+        for char, letter in classify._ASCII_CASE_FOLDS.items():
+            for trigger in classify._REDACTION_TRIGGERS:
+                for index, current in enumerate(trigger):
+                    if current == letter:
+                        variant = trigger[:index] + char + trigger[index + 1:]
+                        assert classify._may_hold_secret(variant), (trigger, hex(ord(char)))
+
+    @pytest.mark.parametrize("word", ["Authorization", "api-key", "private-key", "password",
+                                      "secret", "token"])
+    @pytest.mark.parametrize("char", ["\u0130", "\u0131"])
+    def test_a_dotted_or_dotless_i_never_skips_the_passes(self, word, char):
+        for index, current in enumerate(word):
+            if current.lower() != "i":
+                continue
+            name = word[:index] + char + word[index + 1:]
+            for text in (name + ": Basic Zz9qVal9", name + "=Zz9qVal9"):
+                assert classify.redact(text) == classify._apply_redaction(text), text
+
+    def test_the_redaction_caches_are_bounded(self):
+        assert classify._REDACT_CACHE_MAX_CHARS == 4096
+        worst = (classify._REDACT_CACHE_MAX_CHARS * classify._REDACT_CACHE_ENTRIES
+                 + classify._REDACT_LONG_CACHE_MAX_CHARS * classify._REDACT_LONG_CACHE_ENTRIES)
+        assert worst <= 96 * 2**20
+        classify._redact_cached.cache_clear()
+        classify._redact_long_cached.cache_clear()
+        classify.redact("x" * 4096)
+        classify.redact("y" * 4097)
+        classify.redact("z" * (classify._REDACT_LONG_CACHE_MAX_CHARS + 1))
+        assert classify._redact_cached.cache_info().currsize == 1
+        assert classify._redact_long_cached.cache_info().currsize == 1
+
+    def test_every_pattern_has_an_input_in_the_corpus(self):
+        patterns = [*classify._SECRET_VALUE_PATTERNS, classify._AUTHORIZATION_HEADER,
+                    classify._URL_USERINFO, classify._SECRET_FLAG, classify._SECRET_ASSIGNMENT]
+        corpus = self._corpus()
+        uncovered = [pattern.pattern for pattern in patterns
+                     if not any(pattern.search(text) for text in corpus)]
+        assert uncovered == []

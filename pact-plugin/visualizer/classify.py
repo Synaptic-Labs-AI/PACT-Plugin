@@ -15,6 +15,7 @@ here, because the page renders these strings with textContent.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from collections.abc import Mapping
@@ -140,6 +141,35 @@ _LEADING_NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?=$|[,;&])")
 # Adjacent segment pairs that spell a credential: ``api_key``, ``x-api-key``.
 _SECRET_SEGMENT_PAIRS = frozenset({("api", "key"), ("access", "key"), ("private", "key")})
 
+# Lower-case substrings that every redaction pass above needs to match
+# first: a string holding none of them has nothing any pass could replace, so
+# it returns without running them (a plain substring test is several times
+# cheaper than one regex search). Keep it a superset of every pattern.
+_REDACTION_TRIGGERS: tuple[str, ...] = (
+    "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-", "akia", "asia", "xox",
+    "bearer", "authorization", "://", "--", "pass", "secret", "token",
+    "apikey", "api_key", "api-key", "accesskey", "access_key", "access-key",
+    "privatekey", "private_key", "private-key",
+    "credential", "cookie",
+)
+
+
+# The only non-ASCII characters the passes' (?i) matching folds onto an ASCII
+# letter: dotted I, dotless I, long s and the Kelvin sign. lower() maps the
+# Kelvin sign to "k" and the dotted I to "i" plus a combining dot, so the
+# pre-check also maps the rest (plain str.replace is C-fast, translate is not).
+_ASCII_CASE_FOLDS = {"\u0130": "i", "\u0131": "i", "\u017f": "s", "\u212a": "k"}
+_LOWER_FOLD_FIXES = (("\u0307", ""), ("\u0131", "i"), ("\u017f", "s"))
+
+
+def _may_hold_secret(text: str) -> bool:
+    lowered = text.lower()
+    if not text.isascii():
+        for old, new in _LOWER_FOLD_FIXES:
+            lowered = lowered.replace(old, new)
+    return any(trigger in lowered for trigger in _REDACTION_TRIGGERS)
+
+
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _SEGMENT_SPLIT = re.compile(r"[^a-z0-9]+")
 
@@ -164,6 +194,40 @@ def redact(text: str) -> str:
     """
     if not isinstance(text, str) or not text:
         return text
+    if len(text) <= _REDACT_CACHE_MAX_CHARS:
+        return _redact_cached(text)
+    if len(text) <= _REDACT_LONG_CACHE_MAX_CHARS:
+        return _redact_long_cached(text)
+    return _redact_uncached(text)
+
+
+# A model build redacts the same field text many times over (the raw copy,
+# the title, the derived panels), and a poll rebuilds it all again. Two
+# bounded caches: many short strings, and a few long ones (handoff prose,
+# long commands). Worst case 16384 x 4 KiB + 512 x 64 KiB characters, about
+# 96 MiB; longer strings are never cached.
+_REDACT_CACHE_MAX_CHARS = 4096
+_REDACT_CACHE_ENTRIES = 16384
+_REDACT_LONG_CACHE_MAX_CHARS = 65536
+_REDACT_LONG_CACHE_ENTRIES = 512
+
+
+@functools.lru_cache(maxsize=_REDACT_CACHE_ENTRIES)
+def _redact_cached(text: str) -> str:
+    return _redact_uncached(text)
+
+
+@functools.lru_cache(maxsize=_REDACT_LONG_CACHE_ENTRIES)
+def _redact_long_cached(text: str) -> str:
+    return _redact_uncached(text)
+
+
+def _redact_uncached(text: str) -> str:
+    return _apply_redaction(text) if _may_hold_secret(text) else text
+
+
+def _apply_redaction(text: str) -> str:
+    """Every redaction pass, with no pre-check (tests compare it against redact)."""
     for pattern in _SECRET_VALUE_PATTERNS:
         text = pattern.sub(REDACTED, text)
     text = _AUTHORIZATION_HEADER.sub(lambda m: f"{m.group(1)}{REDACTED}", text)
@@ -198,8 +262,12 @@ def is_secret_key(key: object) -> bool:
              ``authToken``, ``x-api-key`` and ``Set-Cookie`` are withheld.
     Used by: trim_raw, _without_secret_keys, redact (assignment names).
     """
-    if not isinstance(key, str):
-        return False
+    return isinstance(key, str) and _is_secret_name(key)
+
+
+@functools.lru_cache(maxsize=4096)
+def _is_secret_name(key: str) -> bool:
+    """is_secret_key for a string; cached, because journals repeat their keys."""
     segments = _name_segments(key)
     if segments and segments[-1] in _SECRET_LAST_SEGMENTS:
         return True
@@ -215,8 +283,11 @@ def is_secret_key(key: object) -> bool:
 
 def _is_string_secret_name(key: object) -> bool:
     """True for a name whose value is withheld only when it holds text (``DB_PASS``)."""
-    if not isinstance(key, str):
-        return False
+    return isinstance(key, str) and _ends_in_string_secret(key)
+
+
+@functools.lru_cache(maxsize=4096)
+def _ends_in_string_secret(key: str) -> bool:
     segments = _name_segments(key)
     if key in _STRING_SECRET_NAMES:
         return True
@@ -405,6 +476,42 @@ def trim_raw(data: Mapping[str, Any]) -> dict:
     return _trim_mapping(data, depth=0)
 
 
+class LazyRaw(Mapping):
+    """A read-only view that equals ``trim_raw(data)``, computed on first read.
+
+    Location: classify.LazyRaw.
+    Summary: Redacting and bounding every event's raw copy is most of a model
+             build, while the payload keeps only the newest events and the
+             derivations read the raw fields of some types only. Every read
+             sees exactly trim_raw's output, so a derivation cannot tell this
+             view from the eager copy.
+    Used by: classify_event (trim=False), model.derive_model.
+    """
+
+    __slots__ = ("_data", "_trimmed")
+
+    def __init__(self, data: Mapping[str, Any]) -> None:
+        self._data = data
+        self._trimmed: dict | None = None
+
+    def _view(self) -> dict:
+        if self._trimmed is None:
+            self._trimmed = trim_raw(self._data)
+        return self._trimmed
+
+    def __getitem__(self, key: str) -> Any:
+        return self._view()[key]
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self._view().get(key, default)
+
+    def __iter__(self):
+        return iter(self._view())
+
+    def __len__(self) -> int:
+        return len(self._view())
+
+
 def _trim_value(value: Any, depth: int) -> Any:
     if depth >= 5 and isinstance(value, (Mapping, list, tuple)):
         return "[truncated]"
@@ -557,7 +664,7 @@ def handoff_schema_complete_raw(handoff: object) -> bool:
 
 
 def classify_event(
-    raw: RawEvent, context: Mapping[str, Any] | None = None
+    raw: RawEvent, context: Mapping[str, Any] | None = None, *, trim: bool = True
 ) -> dict | None:
     """Classify one raw journal event into the contract's event shape.
 
@@ -565,6 +672,10 @@ def classify_event(
     Summary: Looks the type up in EVENT_TYPE_INFO (unknown -> None), renders
              title/detail from the event's own fields, derives severity, agent
              and task_id, bounds every string, and attaches a trimmed raw copy.
+             With ``trim=False`` ``raw`` is a LazyRaw that runs trim_raw on
+             first read, for a caller that reads only some events' raw
+             fields; that caller must replace it with ``dict(raw)`` on every
+             event it emits.
     Used by: model.build_model, demo, tests.
     """
     data = raw.data
@@ -590,7 +701,7 @@ def classify_event(
         "detail": trim_text(detail, MAX_DETAIL_CHARS),
         "severity": severity if severity in SEVERITIES else default_severity,
         "icon": icon,
-        "raw": trim_raw(data),
+        "raw": trim_raw(data) if trim else LazyRaw(data),
     }
     if event_type == "session_end" and as_text(data.get("source"), 40) == "wrap-up":
         event["wrapup"] = True

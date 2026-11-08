@@ -1619,6 +1619,29 @@ def _build_meta(
     return meta
 
 
+def _classify_once(
+    raw: journal.RawEvent, render_context: Mapping[str, Any], context_key: tuple
+) -> dict | None:
+    """classify_event for one journal line, computed once per line and context.
+
+    Location: model._classify_once.
+    Summary: The journal cache keeps the same RawEvent objects across polls,
+             so a rebuild after an append classifies only the new lines. The
+             memo lives on the RawEvent and dies with it. The raw copy is a
+             LazyRaw, trimmed and redacted on first read, so lines whose raw
+             fields nothing reads are never trimmed. Each call returns a
+             shallow copy, because the derivations set top-level keys
+             (phase_family, agent) per build.
+    Used by: derive_model.
+    """
+    memo = raw.__dict__.get("_classified")
+    if memo is None or memo[0] != context_key:
+        memo = (context_key, classify.classify_event(raw, render_context, trim=False))
+        object.__setattr__(raw, "_classified", memo)
+    event = memo[1]
+    return dict(event) if event is not None else None
+
+
 def derive_model(
     events: Sequence[journal.RawEvent],
     *,
@@ -1677,8 +1700,9 @@ def derive_model(
 
     classified: list[dict] = []
     unknown_types: Counter[str] = Counter()
+    context_key = tuple(sorted(render_context.items()))
     for raw in events:
-        event = classify.classify_event(raw, render_context)
+        event = _classify_once(raw, render_context, context_key)
         if event is None:
             event_type = _text(raw.data.get("type"), 80) or "(missing type)"
             unknown_types[event_type] += 1
@@ -1791,6 +1815,7 @@ def derive_model(
         "variety_total": int((variety["latest"] or {}).get("total", 0)),
     }
     meta["warnings"] = collected_warnings[:MAX_WARNINGS]
+    visible = [{**event, "raw": dict(event["raw"])} for event in visible]
 
     return {
         "ok": True,
