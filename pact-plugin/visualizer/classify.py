@@ -15,6 +15,7 @@ here, because the page renders these strings with textContent.
 
 from __future__ import annotations
 
+import bisect
 import functools
 import json
 import re
@@ -77,22 +78,30 @@ _SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}"),
     re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}"),
-    re.compile(
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
-    ),
 )
 
-# An Authorization header loses its scheme AND its credential: ``Basic
-# <b64>`` would otherwise keep the credential after the scheme word. The
-# name is any identifier whose segments include "authorization"
-# (HTTP_AUTHORIZATION, requestAuthorization, AUTHORIZATION_HEADER,
-# x-authorization); _redact_authorization decides by segment, so
-# ``unauthorization=ok`` is only rescanned. A separator must follow the
-# name, so prose such as "authorization failed" never matches.
-_AUTHORIZATION_HEADER = re.compile(
-    r"(?i)\b([\w.-]*?authorization[\w.-]*[\"']?\s*[:=]\s*)"
-    r"((?:[A-Za-z][A-Za-z0-9-]*[ \t]+)?(?:\"[^\"]*\"|'[^']*'|[^\s'\"]+))"
-)
+# A PEM private key block, from its BEGIN line to the nearest END line. Found
+# by _redact_pem_blocks with two forward searches per block, not by a lazy
+# ``[\s\S]*?`` that rescans to the end of the text from every BEGIN.
+_PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+_PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+
+
+def _redact_pem_blocks(text: str) -> str:
+    out: list[str] = []
+    position = 0
+    while True:
+        begin = _PEM_BEGIN.search(text, position)
+        if begin is None:
+            break
+        end = _PEM_END.search(text, begin.end())
+        if end is None:
+            break
+        out.append(text[position:begin.start()])
+        out.append(REDACTED)
+        position = end.end()
+    out.append(text[position:])
+    return "".join(out)
 
 # ``scheme://user:password@host``: the user and host stay, the password goes.
 _URL_USERINFO = re.compile(r"(://[^/\s:@]+:)[^@\s/]+@")
@@ -101,22 +110,6 @@ _URL_USERINFO = re.compile(r"(://[^/\s:@]+:)[^@\s/]+@")
 _SECRET_FLAG = re.compile(
     r"(?i)(--(?:pa(?:ss|\u00df)word|pa(?:ss|\u00df)wd|token|secret|api[_-]?key|acce(?:ss|\u00df)[_-]?token"
     r"|auth[_-]?token|client[_-]?secret|private[_-]?key))(=|[ \t]+)(?![-\s])(\"[^\"]*\"|'[^']*'|\S+)"
-)
-
-# ``name = value`` / ``name: value`` / ``"name": value`` assignments. The name
-# is any identifier carrying a credential word (UPPER_SNAKE, camelCase, an
-# npm ``:_authToken``); is_secret_key then decides by name segment, so a
-# count such as ``max_tokens: 4096`` keeps its value. The name stays, the
-# value goes. An unquoted value runs to the next whitespace, so a secret
-# holding ``, ; & /`` is withheld whole; a NON-secret name's value is
-# rescanned instead (_redact_assignment), so ``max_tokens=4096,password=v``
-# still loses the password. Name characters are any word characters, so a
-# name holding a non-ASCII letter (Straße_password, DB_PAſſWORD) is still
-# one name, and "ss" also matches a sharp s (paßword).
-_SECRET_ASSIGNMENT = re.compile(
-    r"(?i)\b([\w.-]*?(?:pa(?:ss|\u00df)|secret|token|api[_-]?key"
-    r"|acce(?:ss|\u00df)[_-]?key|private[_-]?key|credential|cookie)[\w.-]*[\"']?)"
-    r"(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|\S+)"
 )
 
 # Name segments that mark a credential when a segment ENDS with one (so
@@ -249,34 +242,220 @@ def _apply_redaction(text: str) -> str:
     """Every redaction pass, with no pre-check (tests compare it against redact)."""
     for pattern in _SECRET_VALUE_PATTERNS:
         text = pattern.sub(REDACTED, text)
-    text = _AUTHORIZATION_HEADER.sub(_redact_authorization, text)
+    text = _redact_pem_blocks(text)
+    text = _scan_names(text, _authorization_value)
     text = _URL_USERINFO.sub(lambda m: f"{m.group(1)}{REDACTED}@", text)
     text = _SECRET_FLAG.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text)
-    return _SECRET_ASSIGNMENT.sub(_redact_assignment, text)
+    return _scan_names(text, _assignment_value)
 
 
-def _redact_authorization(match: re.Match[str]) -> str:
-    prefix, value = match.group(1), match.group(2)
-    name = re.split(r"[\"'\s:=]", prefix, maxsplit=1)[0]
+# ``name = value`` / ``name: value`` / ``"name": value`` assignments and
+# Authorization headers under any name. The name stays; the value goes. An
+# assignment's name must hold a credential word (_ASSIGNMENT_WORDS) and is then
+# judged by segment (is_secret_key), so ``max_tokens: 4096`` keeps its value
+# and its value is scanned as ordinary text. An unquoted value runs to the next
+# whitespace. An Authorization name (any name with an "authorization" segment)
+# loses the word after the separator AND the token after it, so a custom
+# scheme's credential never stays visible.
+#
+# Every ``name<sep>`` in a text, found in one linear pass: a name is a maximal
+# run of ``[\w.-]`` (the look-behind starts it only where a run begins, and
+# the look-ahead-then-backreference takes the whole run atomically, so it is
+# never given back character by character), optionally closed by a
+# quote, then ``:`` or ``=``. Judging the name in code, instead of a lazy
+# ``\b[\w.-]*?word`` that restarts at every word boundary, keeps a long run of
+# short words linear.
+_NAME_AND_SEPARATOR = re.compile(
+    r"(?<![\w.-])((?=(?P<run>[\w.-]+))(?P=run)[\"']?)(\s*[:=]\s*)"
+)
+# (?i) as in the passes: a scheme word may hold a letter that folds to ASCII.
+_SCHEME_WORD = re.compile(r"(?i)[A-Za-z][A-Za-z0-9-]*[ \t]+")
+_SPACE = re.compile(r"\s")
+_SPACE_OR_QUOTE = re.compile(r"[\s'\"]")
+
+
+class _ValueEnds:
+    """Where a value that starts at a given offset ends, without rescanning.
+
+    The scanner may ask for many values that run to the same far-away
+    whitespace (a chain of rejected names); the stop positions are indexed
+    once per text and found by bisection, so each answer costs O(log n).
+    Quoted values end at their closing quote; unquoted ones at the next
+    whitespace (plain) or the next whitespace or quote (header credential).
+    """
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._spaces: list[int] | None = None
+        self._stops: list[int] | None = None
+
+    @staticmethod
+    def _next(stops: list[int], position: int, bound: int) -> int:
+        index = bisect.bisect_left(stops, position)
+        return min(stops[index], bound) if index < len(stops) else bound
+
+    def _quoted(self, start: int, bound: int) -> int | None:
+        quote = self._text[start]
+        if quote not in "\"'":
+            return None
+        close = self._text.find(quote, start + 1, bound)
+        return None if close < 0 else close + 1
+
+    def plain(self, start: int, bound: int) -> int | None:
+        """End of ``"..."``, ``'...'`` or a run of non-space at ``start``."""
+        if start >= bound:
+            return None
+        quoted = self._quoted(start, bound)
+        if quoted is not None:
+            return quoted
+        if self._text[start].isspace():
+            return None
+        if self._spaces is None:
+            self._spaces = [m.start() for m in _SPACE.finditer(self._text)]
+        return self._next(self._spaces, start, bound)
+
+    def _credential(self, start: int, bound: int) -> int | None:
+        if start >= bound:
+            return None
+        quoted = self._quoted(start, bound)
+        if quoted is not None:
+            return quoted
+        if self._text[start] in "\"'" or self._text[start].isspace():
+            return None
+        if self._stops is None:
+            self._stops = [m.start() for m in _SPACE_OR_QUOTE.finditer(self._text)]
+        return self._next(self._stops, start, bound)
+
+    def header(self, start: int, bound: int) -> int | None:
+        """End of an optional scheme word plus its credential at ``start``."""
+        scheme = _SCHEME_WORD.match(self._text, start, bound)
+        if scheme is not None:
+            end = self._credential(scheme.end(), bound)
+            if end is not None:
+                return end
+        return self._credential(start, bound)
+
+
+def _scan_names(text: str, judge) -> str:
+    """Apply ``judge`` to every ``name<sep>`` in ``text``, left to right.
+
+    ``judge(name, ends, value_start, bound)`` sees one name whose value
+    starts at ``value_start`` and may not reach past ``bound``. It returns:
+    None to leave the name alone (scanning resumes after its separator);
+    ``("redact", end)`` to replace ``text[value_start:end]``; or
+    ``("isolate", keep, end)`` to keep ``text[value_start:keep]`` and scan
+    ``text[keep:end]`` on its own, so no name inside it reaches past ``end``.
+    Inside an isolated span both kinds of name are judged (_judge_any), as a
+    rejected value was once redacted whole on its own. Isolated spans nest
+    inside one another and are scanned in place, never by recursion, so a
+    chain of rejected names stays linear and cannot exhaust the stack.
+    """
+    out: list[str] = []
+    position = 0
+    search_from = 0
+    bounds: list[tuple[int, object, bool]] = [(len(text), judge, False)]
+    ends = _ValueEnds(text)
+    def leave_region() -> int:
+        end, _, header_tail = bounds.pop()
+        if header_tail:
+            # The value's last word may be a header name whose separator lies
+            # just past the value: resume there when that name is redacted.
+            start = end
+            while start > position and (text[start - 1].isalnum() or text[start - 1] in "_.-"):
+                start -= 1
+            outer_bound = bounds[-1][0]
+            match = _NAME_AND_SEPARATOR.match(text, start, outer_bound) if start < end else None
+            if match is not None:
+                name = match.group(1).rstrip("\"'").lstrip(".-")
+                verdict = _authorization_value(name, ends, match.end(), outer_bound)
+                if verdict is not None and verdict[0] == "redact":
+                    return start
+        return end
+
+    while True:
+        while len(bounds) > 1 and search_from >= bounds[-1][0]:
+            search_from = leave_region()
+        bound, active, _ = bounds[-1]
+        match = _NAME_AND_SEPARATOR.search(text, search_from, bound)
+        if match is None:
+            if len(bounds) == 1:
+                break
+            search_from = leave_region()
+            continue
+        # A leading "-" or "." is punctuation, not part of the name (--pass,
+        # .token): the name starts at its first word character.
+        name = match.group(1).rstrip("\"'").lstrip(".-")
+        verdict = active(name, ends, match.end(), bound)
+        if verdict is None:
+            search_from = match.end()
+        elif verdict[0] == "redact":
+            out.append(text[position:match.end()])
+            out.append(REDACTED)
+            position = search_from = verdict[1]
+        else:
+            kind, keep, end = verdict
+            search_from = keep
+            if end > keep:
+                bounds.append((end, _judge_any, kind == "isolate-header"))
+    out.append(text[position:])
+    return "".join(out)
+
+
+def _authorization_value(name: str, ends: _ValueEnds, start: int, bound: int):
+    if "authorization" not in _fold_name(name):
+        return None
+    end = ends.header(start, bound)
+    if end is None:
+        return None
     if "authorization" in _name_segments(name):
-        return f"{prefix}{REDACTED}"
-    return f"{prefix}{redact(value)}"
+        return ("redact", end)
+    # A rejected name (unauthorization): its own value is scanned on its own,
+    # and a header name that ends it ("no Authorization : V") is still caught.
+    return ("isolate-header", start, end)
 
 
-def _redact_assignment(match: re.Match[str]) -> str:
-    name, separator = match.group(1), match.group(2)
-    bare = name.strip("\"'")
-    value = match.group(3)
-    number = _LEADING_NUMBER.match(value) if _is_string_secret_name(bare) else None
-    if number is not None:
-        # A count under a pass/tokens name (max_tokens=4096) is not text: keep
-        # it, and rescan whatever follows it in the value.
-        return f"{name}{separator}{number.group(0)}{redact(value[number.end():])}"
-    if not (is_secret_key(bare) or _is_string_secret_name(bare)):
-        # Not a credential name (max_tokens, tokenizer): keep it, and rescan
-        # its value, which can still hold a later pair (``x/secret:v``).
-        return f"{name}{separator}{redact(match.group(3))}"
-    return f"{name}{separator}{REDACTED}"
+# The credential words a name must contain to be judged as an assignment
+# (after folding, so DB_PAſſWORD and paßword qualify). An authorization name
+# is the header pass's, never this one's.
+_ASSIGNMENT_WORDS: tuple[str, ...] = (
+    "pass", "secret", "token", "apikey", "api_key", "api-key", "accesskey", "access_key",
+    "access-key", "privatekey", "private_key", "private-key", "credential", "cookie",
+)
+
+
+def _assignment_value(name: str, ends: _ValueEnds, start: int, bound: int):
+    folded = _fold_name(name)
+    if not any(word in folded for word in _ASSIGNMENT_WORDS):
+        return None
+    end = ends.plain(start, bound)
+    if end is None:
+        return None
+    if _is_string_secret_name(name):
+        number = _LEADING_NUMBER.match(ends._text, start, end)
+        if number is not None:
+            # A count under a pass/tokens name (max_tokens=4096) is not text:
+            # keep it, and scan the rest of its value token on its own.
+            return ("isolate", number.end(), end)
+    if is_secret_key(name) or _is_string_secret_name(name):
+        return ("redact", end)
+    # A rejected name (max_tokens, tokenizer, passes): its own value token is
+    # scanned on its own, so a word inside it never becomes a name that
+    # reaches past it.
+    return ("isolate", start, end)
+
+
+def _judge_any(name: str, ends: _ValueEnds, start: int, bound: int):
+    """Inside an isolated value: either rule may claim the name.
+
+    An Authorization name that the header rule redacts wins; otherwise the
+    assignment rule decides, as a rejected value once went through every pass
+    on its own. A rejected header here claims nothing, so the names in its
+    value stay visible to both rules.
+    """
+    header = _authorization_value(name, ends, start, bound)
+    if header is not None and header[0] == "redact":
+        return header
+    return _assignment_value(name, ends, start, bound)
 
 
 def is_secret_key(key: object) -> bool:

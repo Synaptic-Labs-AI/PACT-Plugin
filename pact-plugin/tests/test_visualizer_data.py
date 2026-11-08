@@ -2759,12 +2759,16 @@ class TestRedactionPreCheckCoversEveryPattern:
         assert classify._redact_long_cached.cache_info().currsize == 1
 
     def test_every_pattern_has_an_input_in_the_corpus(self):
-        patterns = [*classify._SECRET_VALUE_PATTERNS, classify._AUTHORIZATION_HEADER,
-                    classify._URL_USERINFO, classify._SECRET_FLAG, classify._SECRET_ASSIGNMENT]
+        patterns = [*classify._SECRET_VALUE_PATTERNS, classify._PEM_BEGIN, classify._PEM_END,
+                    classify._URL_USERINFO, classify._SECRET_FLAG]
         corpus = self._corpus()
         uncovered = [pattern.pattern for pattern in patterns
                      if not any(pattern.search(text) for text in corpus)]
         assert uncovered == []
+        folded = [classify._fold_name(text) for text in corpus]
+        assert [word for word in classify._ASSIGNMENT_WORDS
+                if not any(word in text for text in folded)] == []
+        assert any("authorization" in text for text in folded)
 
 
 class TestCredentialNamesFoldTheirLetters:
@@ -2846,3 +2850,100 @@ class TestAuthorizationNamesInTextLoseSchemeAndCredential:
 
     def test_a_rejected_name_still_rescans_its_value(self):
         assert "Zz9q" not in classify.redact("unauthorization=password=Zz9q")
+
+
+class TestRedactionStaysLinear:
+    """Redaction runs before truncation, so a long run of short words must not
+    make any pass rescan the text from every word boundary."""
+
+    SHAPES = {
+        "token-run": lambda n: "token " + "a." * (n // 2),
+        "run-token": lambda n: "a." * (n // 2) + " token",
+        "authorization-run": lambda n: "authorization " + "a-" * (n // 2),
+        "pem-without-end": lambda n: ("-----BEGIN RSA " + "PRIVATE KEY-----") * (n // 31),
+        "pairs": lambda n: "k=v," * (n // 4) + "password=Zz9q",
+        "dotted-token": lambda n: "x " + "a.token." * (n // 8),
+    }
+
+    @staticmethod
+    def _fastest(text: str) -> float:
+        import time
+
+        best = float("inf")
+        for _ in range(5):
+            started = time.perf_counter()
+            classify._apply_redaction(text)
+            best = min(best, time.perf_counter() - started)
+            if best > 0.5:
+                break  # far too slow already: more runs only add to the wait
+        return best
+
+    @pytest.mark.parametrize("shape", sorted(SHAPES))
+    def test_four_times_the_text_costs_well_under_sixteen_times_the_time(self, shape):
+        # Linear work scales by about 4 when the text grows 4x, quadratic by
+        # 16. The bound of 8 sits between them, so it does not depend on how
+        # fast the machine is.
+        make = self.SHAPES[shape]
+        small, large = self._fastest(make(16 * 1024)), self._fastest(make(64 * 1024))
+        assert large / max(small, 1e-6) < 8, (shape, small, large)
+
+    def test_no_pattern_needs_a_newer_regex_engine_than_the_floor_check(self):
+        # Possessive quantifiers and atomic groups compile only on Python
+        # 3.11+, at import, so they would fail before cli's floor check can
+        # print its message on an older interpreter.
+        import re as regex
+
+        sources = [value.pattern for value in vars(classify).values()
+                   if isinstance(value, regex.Pattern)]
+        sources += [pattern.pattern for pattern in classify._SECRET_VALUE_PATTERNS]
+        newer = [source for source in sources
+                 if regex.search(r"(?<!\\)[*+?}]\+|\(\?>", source)]
+        assert sources and newer == []
+
+    def test_a_name_of_any_length_is_still_judged(self):
+        assert "Zz9q" not in classify.redact("a" * 40000 + "_password=Zz9q")
+        assert "Zz9q" not in classify.redact("x_" * 300 + "AUTHORIZATION: Basic Zz9q")
+
+    def test_a_pem_block_after_an_unterminated_one_is_still_redacted(self):
+        head, tail = "-----BEGIN RSA " + "PRIVATE KEY-----", "-----END RSA " + "PRIVATE KEY-----"
+        text = head + " partial " + head + "\nMIIEow\n" + tail + " after"
+        assert classify.redact(text) == classify.REDACTED + " after"
+
+
+class TestRejectedNamesScanOnlyTheirOwnValue:
+    """A name that holds a credential word but is not a credential (passs,
+    cookied, unauthorization) has only its own value token scanned for names,
+    in place and without recursion; a later pair keeps its own judgment."""
+
+    SECRET = "Rj9Secret"
+
+    @pytest.mark.parametrize(
+        "text",
+        ['cookied:"token"=credential: ' + SECRET, "passs:'cookie:'pass='" + SECRET,
+         "passs:apiKey :privateKey =" + SECRET],
+        ids=["quoted-token-in-value", "quoted-cookie-in-value", "camel-names-in-value"],
+    )
+    def test_a_name_inside_a_rejected_value_never_shows_the_real_secret(self, text):
+        assert self.SECRET not in classify.redact(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        ["unauthorization= false HTTP_AUTHORIZATION =Basic " + SECRET,
+         "unauthorization= no Authorization : " + SECRET,
+         "preauthorization=x token= " + SECRET],
+    )
+    def test_a_header_name_after_a_rejected_authorization_name_is_caught(self, text):
+        assert self.SECRET not in classify.redact(text)
+
+    def test_a_long_chain_of_rejected_names_neither_recurses_nor_stalls(self):
+        import time
+
+        text = "passs:" * 4000 + "pass" + "word=" + self.SECRET
+        started = time.perf_counter()
+        assert self.SECRET not in classify.redact(text)
+        assert self.SECRET not in json.dumps(classify.trim_raw({"x": text}))
+        assert time.perf_counter() - started < 5.0
+
+    def test_a_count_under_a_tokens_name_keeps_its_number_and_scans_the_rest(self):
+        pair = "max_tokens=4096," + "pass" + "word="
+        assert classify.redact(pair + self.SECRET) == pair + classify.REDACTED
