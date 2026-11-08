@@ -89,13 +89,19 @@ const LOUNGE_SLOTS = [
 ];
 const REVIEW_SLOT_X = [374, 424, 474, 524];
 
+const CREW_SCALE = 1.34;
+const ROW_STEP = 19;
+
 /* The index-th spot in a block of rows that are `xs.length` wide. Each row
- * sits 19px behind the one before and shifts by `shift`, so every index gets
- * its own spot instead of wrapping onto an earlier one. */
-/* Rows grow without bound: past about 20 agents in one block they stand above the floor art. */
+ * sits ROW_STEP behind the one before and shifts by `shift`, so every index
+ * gets its own spot instead of wrapping onto an earlier one. Past about 20
+ * agents in one block they stand above the floor art. The rows stop at the
+ * last one whose crew sprite still fits below the world's top edge (y = 0),
+ * so any further agents share that row instead of leaving the stage. */
 function rowSlot(index, xs, baseY, shift) {
-  const row = Math.floor(index / xs.length);
-  return { x: xs[index % xs.length] + (row % 2) * shift, y: baseY - row * 19 };
+  const maxRow = Math.max(0, Math.floor((baseY - SPRITE_H * CREW_SCALE) / ROW_STEP));
+  const row = Math.min(Math.floor(index / xs.length), maxRow);
+  return { x: xs[index % xs.length] + (row % 2) * shift, y: baseY - row * ROW_STEP };
 }
 const LOUNGE_OVERFLOW_X = [60, 114, 168, 222];
 const TOWER_SLOTS = [
@@ -737,7 +743,7 @@ export class Stage {
         }
       }
 
-      const scale = role === "lead" ? 1.46 : 1.34;
+      const scale = role === "lead" ? 1.46 : CREW_SCALE;
       views.push({
         name,
         role,

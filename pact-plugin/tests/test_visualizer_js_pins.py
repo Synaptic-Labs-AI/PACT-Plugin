@@ -476,6 +476,18 @@ const check = (name, ok) => { if (!ok) failed.push(name); };
   check("nine reviewers take nine deck spots", onDeck.length === 9 && new Set(onDeck).size === 9);
   const inLounge = seated(18, (roster) => roster.map((r) => ({ type: "checkpoint", agent: r.name, phase_family: "OTHER" })));
   check("eighteen idle agents take eighteen lounge spots", inLounge.length === 18 && new Set(inLounge).size === 18);
+  /* At the model's 200-agent cap every crew sprite still fits on the stage:
+   * past the last row that fits, agents share it instead of climbing off. */
+  const { SPRITE_H } = await import("./sprites.js");
+  const onStage = (spots) => spots.every((spot) => {
+    const [x, y] = spot.split(",").map(Number);
+    return x >= 0 && x <= 960 && y - SPRITE_H * 1.34 >= 0 && y <= 440;
+  });
+  const fullDeck = seated(200, (roster) => [{ type: "review_dispatch", category: "review", agents: roster.map((r) => r.name), phase_family: "REVIEW" }]);
+  check("two hundred reviewers all stand on the stage", fullDeck.length === 200 && onStage(fullDeck));
+  check("the deck still gives eighty reviewers their own spots", new Set(fullDeck.slice(0, 80)).size === 80);
+  const fullLounge = seated(200, (roster) => roster.map((r) => ({ type: "checkpoint", agent: r.name, phase_family: "OTHER" })));
+  check("two hundred idle agents all stand on the stage", fullLounge.length === 200 && onStage(fullLounge));
 
   /* The canvas label carries where the crew stands, which is otherwise
    * drawn only on the canvas. */
