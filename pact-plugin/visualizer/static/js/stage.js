@@ -110,7 +110,6 @@ const TOWER_SLOTS = [
   { x: TOWER_X, y: TOWER_DECK_Y - 4 },
 ];
 
-
 const FONT_STACK = 'ui-monospace, "SF Mono", Menlo, Consolas, monospace';
 const ACCENT = "#a3e635";
 
@@ -143,7 +142,6 @@ const MASCOT_LINES = [
 ];
 
 /* ---- small helpers ----------------------------------------------------- */
-
 
 function clamp(value, lo, hi) {
   const n = Number(value);

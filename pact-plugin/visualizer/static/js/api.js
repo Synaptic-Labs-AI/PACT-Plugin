@@ -118,7 +118,6 @@ export async function health() {
  * ones in the response's `filters`. */
 export async function sessions(filters = {}) {
   if (USE_MOCK) {
-
     const model = await mockModel();
     const meta = model.meta || {};
     return {
