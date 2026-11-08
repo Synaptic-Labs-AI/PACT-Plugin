@@ -70,7 +70,7 @@ PACT Mission Control turns the session journal into a live control room: a loopb
 - The panels use the writers' vocabulary: findings sort in the reviewers' severity order (blocking, high, medium, minor, suggestion, low, nitpick, nit, future, info, unknown last) with a chip style for each, a wrap-up without a PR reads `NO PR`, and pin events show under the SESSION filter and in the timeline's ops lane. Labels say what is shown: the raw payload is a trimmed, redacted copy of the journal event, the variety-history chart has a short summary label, and achievement toasts use the achievement style. An error banner names the HTTP status of a non-JSON response.
 - When the run list cannot be read, the fallback demo keeps the error banner and its retry, and a failure of the demo itself is added to that banner.
 - Crew sprites match roles on word boundaries, so a name like `latest-bot` does not draw the test-engineer sprite.
-- Accessibility and comfort: reduced motion takes effect at once and holds the tower beacon steady, no blink changes more than 3 times a second, muted rows keep readable contrast, a saved sound preference resumes on the first gesture, the variety charts redraw on resize, and achievements unlock only by the rule their name states.
+- Accessibility and comfort: reduced motion takes effect at once and holds the tower beacon steady, no blink changes more than 3 times a second, muted rows keep readable contrast, a saved sound preference resumes on the first gesture, the variety charts redraw on resize, a keyboard-focused feed row keeps focus when the feed is rebuilt (on the same event, or the newest row once that event leaves the window), and achievements unlock only by the rule their name states.
 
 ### Why
 

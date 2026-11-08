@@ -1101,8 +1101,10 @@ export class Panels {
 
   _feedRow(event, index) {
     const severity = ["info", "success", "warning", "danger", "muted"].includes(event.severity) ? event.severity : "info";
+    const seq = Number(event.seq);
     const row = el("div", {
       class: `feed-row sev-${severity}`,
+      dataset: { focusKey: Number.isFinite(seq) ? `feed:${seq}` : `feed-index:${index}` },
       attrs: {
         role: "button",
         tabindex: "0",
@@ -1150,6 +1152,9 @@ export class Panels {
 
   _rebuildFeed(feed) {
     if (!feed) return;
+    /* A rebuild replaces every row, so focus goes back to the same event, or
+     * to the newest row if that event has left the window. */
+    const focusKey = this._focusKeyWithin(feed);
     clear(feed);
     const events = asArray(this.model && this.model.events);
     const end = clamp(this.cursor, 0, events.length);
@@ -1180,6 +1185,13 @@ export class Panels {
       this._ensureCapNote();
     }
     this._updateFeedCount();
+    if (focusKey) {
+      this._restoreFocusWithin(feed, focusKey);
+      const newest = feed.firstChild;
+      if (!feed.contains(document.activeElement) && newest && newest.dataset && newest.dataset.focusKey) {
+        this._restoreFocusWithin(feed, newest.dataset.focusKey);
+      }
+    }
   }
 
   _ensureCapNote() {

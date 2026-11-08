@@ -244,6 +244,7 @@ const check = (name, ok) => { if (!ok) failed.push(name); };
     _feedRow: (event) => ({ seq: event.seq }),
     _ensureCapNote: () => {},
     _updateFeedCount: () => {},
+    _focusKeyWithin: () => "",
   };
   Panels.prototype._rebuildFeed.call(rebuildThis, rebuiltFeed);
   check("a rebuild renders the feed newest-first",
@@ -497,6 +498,7 @@ const check = (name, ok) => { if (!ok) failed.push(name); };
     _feedRow: (event) => ({ seq: event.seq }),
     _ensureCapNote: () => {},
     _updateFeedCount: () => {},
+    _focusKeyWithin: () => "",
   }, memoryFeed);
   check("the SESSION filter shows memory events",
     JSON.stringify(memoryFeed.nodes.map((node) => node.seq)) === JSON.stringify([1]));
@@ -1270,6 +1272,69 @@ def test_toasts_hold_for_the_reader_and_keep_focus():
     )
     assert proc.returncode == 0 and "PINS OK" in proc.stdout, (
         f"toast pins failed:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    )
+
+
+FEED_FOCUS_SCRIPT = r"""
+const failed = [];
+const check = (name, ok) => { if (!ok) failed.push(name); };
+function node(tag) {
+  return {
+    tagName: tag.toUpperCase(), children: [], attrs: {}, parentNode: null, style: {}, dataset: {},
+    className: "", textContent: "",
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    addEventListener() {},
+    appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+    removeChild(child) { this.children.splice(this.children.indexOf(child), 1); child.parentNode = null; return child; },
+    get firstChild() { return this.children[0] || null; },
+    get lastChild() { return this.children.at(-1) || null; },
+    contains(other) { return other === this || this.children.some((c) => c.contains && c.contains(other)); },
+    querySelectorAll() { return this.children.filter((c) => c.dataset && c.dataset.focusKey); },
+    focus() { globalThis.document.activeElement = this; },
+  };
+}
+globalThis.document = { activeElement: null, createElement: node, createTextNode: (text) => ({ textContent: text }) };
+globalThis.Node = Object;
+const { Panels } = await import("./panels.js");
+const feed = node("div");
+const panels = Object.create(Panels.prototype);
+Object.assign(panels, { filter: "all", _nodes: { feed, feedCount: node("span") }, _feed: {} });
+const events = (from, to) => Array.from({ length: to - from }, (_, i) => ({ seq: from + i, ts: "2026-11-01T00:00:01Z", category: "session", title: `e${from + i}` }));
+/* Rows are found by their title, not their focus key, so the check is about focus alone. */
+const titleOf = (row) => (((row.children[2] || {}).children || [])[0] || {}).textContent;
+const rowFor = (seq) => feed.children.find((c) => titleOf(c) === `e${seq}`);
+panels.model = { events: events(100, 110) };
+panels.cursor = 10;
+panels._rebuildFeed(feed);
+rowFor(105).focus();
+/* The window slides by two events and the feed is rebuilt. */
+panels.model = { events: events(102, 112) };
+panels._rebuildFeed(feed);
+check("focus returns to the same event after a rebuild", document.activeElement === rowFor(105));
+/* The focused event leaves the window: focus stays in the feed, on the newest row. */
+rowFor(102).focus();
+panels.model = { events: events(104, 114) };
+panels._rebuildFeed(feed);
+check("focus falls back to the newest row when its event is gone", document.activeElement === rowFor(113));
+/* Control: a rebuild with focus elsewhere does not take focus. */
+const outside = node("button");
+outside.focus();
+panels._rebuildFeed(feed);
+check("a rebuild never steals focus from outside the feed", document.activeElement === outside);
+if (failed.length) { console.error("FAILED PINS: " + failed.join("; ")); process.exit(1); }
+console.log("PINS OK");
+"""
+
+
+def test_feed_rows_keep_keyboard_focus_across_a_rebuild():
+    """A rebuilt feed puts focus back on the same event, by seq."""
+    node = _require_node()
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", FEED_FOCUS_SCRIPT],
+        check=False, cwd=STATIC_JS_DIR, capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0 and "PINS OK" in proc.stdout, (
+        f"feed focus pins failed:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
     )
 
 
