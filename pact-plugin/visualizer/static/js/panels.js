@@ -2091,7 +2091,7 @@ export class Panels {
     }));
     privacy.appendChild(el("p", {
       class: "privacy-text",
-      text: "The Python server binds 127.0.0.1 only. The only things this page stores are your sound preference and achievement unlocks, kept in this browser's localStorage. The demo is synthetic sample data.",
+      text: "The Python server binds 127.0.0.1 only. The only things this page stores are your sound preference and achievement unlocks, kept in this browser's localStorage, and the launch key, kept in this tab's sessionStorage until the tab closes. The demo is synthetic sample data.",
     }));
     privacy.appendChild(el("p", {
       class: "privacy-text",

@@ -1918,6 +1918,27 @@ console.log("PINS OK");
 """
 
 
+def test_the_privacy_text_names_everything_the_page_stores():
+    """The DATA & PRIVACY card names each browser store any page script uses."""
+    panels = (STATIC_JS_DIR / "panels.js").read_text(encoding="utf-8")
+    text = next((s for s in re.findall(r'text: "([^"]*)"', panels) if "only things this page stores" in s), "")
+    assert text, "the privacy card no longer says what the page stores"
+    # Every page script, with comments and the card's own sentence removed,
+    # so a store counts only where code uses it.
+    code = ""
+    for path in sorted(STATIC_JS_DIR.glob("*.js")):
+        source = path.read_text(encoding="utf-8").replace(text, "")
+        source = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+        code += re.sub(r"(?m)^\s*//.*$", "", source) + "\n"
+    used = [store for store in ("localStorage", "sessionStorage", "indexedDB") if store in code]
+    assert "localStorage" in used and "sessionStorage" in used, (
+        f"the scan found only {used}; it no longer sees the page's stores"
+    )
+    for store in used:
+        assert store in text, f"the page uses {store}, but the privacy card does not say so"
+    assert "launch key" in text, "the privacy card does not name the launch key it keeps"
+
+
 def test_role_matching_is_word_anchored():
     """'test' inside another word does not make an agent a test engineer."""
     node = _require_node()
