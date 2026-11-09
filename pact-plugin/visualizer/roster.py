@@ -137,8 +137,9 @@ class TeamInfo:
              ``members`` the local config members; ``intents`` the cloud roster
              spawn intents; ``tasks`` the task-store records; ``cloud`` is True
              when ``teams/<team>/pact-roster.jsonl`` exists as a regular file
-             (a config-less team dir alone is what a local team leaves behind,
-             so it is never cloud); ``config_present``/``roster_present`` are
+             AND the team has no config.json (a config-less team dir alone is
+             what a local team leaves behind, so it is never cloud; a config
+             means a local team); ``config_present``/``roster_present`` are
              kept for diagnostics and tests.
     Used by: model, server, demo.
     """
@@ -470,8 +471,8 @@ def load_team(config_root: Path, team_name: str) -> TeamInfo:
              ``<root>/teams/<team>/pact-roster.jsonl`` and
              ``<root>/tasks/<team>/*.json``. Invalid team names and missing
              files yield an empty TeamInfo; ``cloud`` is set when the team
-             directory exists but has no config.json (the same switch
-             hooks/shared/cloud_roster.py uses). Never raises.
+             directory holds a roster file and no config.json. Never
+             raises.
     Used by: model.build_model, tests.
     """
     info = TeamInfo(name=team_name if isinstance(team_name, str) else "")
@@ -500,7 +501,7 @@ def load_team(config_root: Path, team_name: str) -> TeamInfo:
     # holds no config.json at all (a config present means a local team).
     if info.roster_present and not os.path.lexists(config_path):
         info.intents = _load_roster_intents(roster_path)
-    info.cloud = info.roster_present
+        info.cloud = True
     # Load the task store even when the team directory itself is gone: the
     # platform reaper can remove teams/ before tasks/, and losing the tasks
     # because of an unrelated directory is silent data loss.

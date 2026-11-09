@@ -108,7 +108,7 @@ Under each root it reads:
 | --- | --- |
 | `<root>/pact-sessions/<slug>/<session_id>/session-journal.jsonl` | The run itself: phase transitions, dispatches, handoffs, commits, reviews, findings, gates, alerts, checkpoints, wrap-up |
 | `<root>/teams/<team>/config.json` | Team roster and teammate identities |
-| `<root>/teams/<team>/pact-roster.jsonl` | Cloud roster. Its presence marks a cloud team; its records supply the crew when that team directory has no `config.json` |
+| `<root>/teams/<team>/pact-roster.jsonl` | Cloud roster. When that team directory has no `config.json`, its records supply the crew, and it marks the run cloud if the run records no lead address |
 | `<root>/tasks/<team>/*.json` | Task records, when present; journal cues fill the gaps |
 | `<root>/pact-sessions/<slug>/<session_id>/pact-session-context.json` | The session's team name, project directory and lead address, when the journal does not carry them |
 

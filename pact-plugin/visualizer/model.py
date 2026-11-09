@@ -1556,7 +1556,11 @@ def _build_meta(
                     break
     if not lead_address:
         lead_address = _text(session_context.get("lead_address"), 200)
-    cloud = bool(seed.get("cloud")) or lead_address == "main" or team_info.cloud
+    # A recorded lead address decides (a cloud run resumed locally reads
+    # local); only a run that records none falls back to the team's files.
+    cloud = bool(seed.get("cloud")) or (
+        lead_address == "main" if lead_address else team_info.cloud
+    )
 
     ended_at = _text(seed.get("ended_at"), 64) or _text(session_end.get("ts"), 64)
     started_at = _text(seed.get("started_at"), 64) or _text(session_start.get("ts"), 64)

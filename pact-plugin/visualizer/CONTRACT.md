@@ -657,9 +657,11 @@ Field rules:
   clock as ISO UTC, or null.
 - `meta.cloud` is true when the LATEST `session_start` that carries a
   `lead_address` has `"main"` (the session context's `lead_address` decides
-  only when no start carries one), or when `teams/<team>/pact-roster.jsonl`
-  exists as a regular file the containment rule accepts. A cloud run resumed
-  locally is a local run. `"team-lead"` or no address means local, and a team
+  only when no start carries one). A recorded lead address always decides, so
+  a cloud run resumed locally is a local run. Only a run that records no lead
+  address falls back to its team's files: it is cloud when
+  `teams/<team>/pact-roster.jsonl` exists as a regular file the containment
+  rule accepts AND the team has no `config.json`. `"team-lead"` or no address means local, and a team
   directory without `config.json` is never cloud on its own.
 - Cloud crew: when the team directory holds `pact-roster.jsonl` and no
   `config.json`, the crew comes from the roster's `v: 1` records. The kind is

@@ -2620,6 +2620,50 @@ class TestIncrementalReadIsBounded:
         assert list(journal._PARSE_CACHE) == [str(paths[-1])]
 
 
+class TestCloudFlagFollowsTheRecordedLeadAddress:
+    """A run is cloud when its latest recorded lead address is "main"; only a
+    run that records none falls back to a roster file with no team config."""
+
+    TEAM = "session-abc12345"
+
+    def _cloud(self, tmp_path, starts, *, roster_file: bool, config: bool) -> bool:
+        root = make_root(tmp_path)
+        team_dir = root / "teams" / self.TEAM
+        team_dir.mkdir(parents=True)
+        if roster_file:
+            census.write_lines(team_dir / "pact-roster.jsonl",
+                               [census.roster_intent("toolu_1", "preparer", "pact-preparer",
+                                                     stamp(0))])
+        if config:
+            census.write_team_config(root, self.TEAM, [("preparer", "pact-preparer")])
+        write_journal(root, "proj", "sess-1", starts)
+        return model.build_model(first_ref(root, tmp_path))["meta"]["cloud"]
+
+    def test_a_main_lead_address_is_cloud(self, tmp_path):
+        starts = [census.session_start(stamp(0), lead_address="main")]
+        assert self._cloud(tmp_path, starts, roster_file=False, config=False) is True
+
+    def test_a_cloud_run_resumed_locally_reads_local(self, tmp_path):
+        starts = [census.session_start(stamp(0), lead_address="main"),
+                  census.session_start(stamp(5), source="resume", lead_address="team-lead")]
+        assert self._cloud(tmp_path, starts, roster_file=True, config=False) is False
+
+    def test_no_lead_address_with_a_roster_and_no_config_is_cloud(self, tmp_path):
+        starts = [census.session_start(stamp(0), lead_address=None)]
+        assert self._cloud(tmp_path, starts, roster_file=True, config=False) is True
+
+    def test_no_lead_address_with_a_roster_and_a_config_is_local(self, tmp_path):
+        starts = [census.session_start(stamp(0), lead_address=None)]
+        assert self._cloud(tmp_path, starts, roster_file=True, config=True) is False
+
+    def test_a_roster_beside_a_config_is_not_a_cloud_team(self, tmp_path):
+        root = make_root(tmp_path)
+        census.write_team_config(root, self.TEAM, [("preparer", "pact-preparer")])
+        census.write_lines(root / "teams" / self.TEAM / "pact-roster.jsonl",
+                           [census.roster_intent("toolu_1", "preparer", "pact-preparer", stamp(0))])
+        assert roster.load_team(root, self.TEAM).cloud is False
+
+
 class TestRebuildCostFollowsTheAppend:
     """A rebuild after an append classifies only the new lines, raw copies
     are trimmed only when read, and the result equals a fresh build."""
