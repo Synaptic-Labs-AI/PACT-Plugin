@@ -201,7 +201,8 @@ pasted in any shell. `--stop` prints one `Stop: ...` line:
   exit.
 - `Stop: refused` — the server answers with this instance's key and id but
   under another pid or start time. Nothing is signalled, the next line names
-  both pids and the state file, and the state file is deliberately kept:
+  the field that differed (both pids, or the recorded and live start times)
+  and the state file, and the state file is deliberately kept:
   deleting the record would turn a recoverable mismatch into a server nothing
   can stop. Exit 1.
 

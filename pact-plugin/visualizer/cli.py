@@ -510,7 +510,7 @@ def _our_instance(state: dict, timeout: float = 1.0) -> dict | None:
              AND pid, and, when a start time was recorded, the live process
              must still have that start time. Anything else — a 401, another
              instance, a reused pid — reads as "not our instance".
-    Used by: cmd_status, cmd_stop, _reuse_if_running, detach.
+    Used by: cmd_status, _reuse_if_running, detach.
     """
     health = health_check(int(state["port"]), str(state["key"]), timeout=timeout)
     if health is None:
@@ -526,6 +526,32 @@ def _our_instance(state: dict, timeout: float = 1.0) -> dict | None:
     # With no recorded start time (not Linux) the instance_id + pid match
     # above is the whole identity check.
     return health
+
+
+def _identity_mismatch(state: dict, health: dict | None) -> str:
+    """Which recorded identity field the answering server contradicts ("" if none).
+
+    Location: cli._identity_mismatch.
+    Summary: Only meaningful once health answered with the recorded
+             instance_id: then a differing pid, or a recorded pid_start that
+             the live pid's start time does not match, means the record names
+             another process. The text names the field that differed.
+    Used by: cmd_stop.
+    """
+    if health is None or health.get("instance_id") != state.get("instance_id"):
+        return ""
+    pid = state.get("pid")
+    if health.get("pid") != pid:
+        return f"state file pid {pid} does not match the server's pid {health.get('pid')!r}"
+    recorded_start = state.get("pid_start")
+    if isinstance(recorded_start, str) and recorded_start:
+        live_start = pid_start_time(int(pid))
+        if live_start != recorded_start:
+            return (
+                f"state file pid_start {recorded_start} does not match the start time "
+                f"{live_start!r} of pid {pid}"
+            )
+    return ""
 
 
 def _instance_gone(state: dict) -> bool:
@@ -873,13 +899,13 @@ def cmd_stop(args: argparse.Namespace) -> int:
         print("Stop: not running")
         print("PACT Mission Control: not running (stale state file cleaned)")
         return 0
-    if _our_instance(state) is None:
+    mismatch = _identity_mismatch(state, health)
+    if mismatch:
         # The instance answers with our token but under another pid or start
         # time; signalling the recorded pid would hit an unrelated process.
         print("Stop: refused")
         print(
-            f"PACT Mission Control: state file pid {pid} does not match the "
-            f"server's pid {health.get('pid')!r}; refusing to signal — delete "
+            f"PACT Mission Control: {mismatch}; refusing to signal — delete "
             f"{shlex.quote(str(settings.state_file(state_dir)))} to clear "
             "the record"
         )

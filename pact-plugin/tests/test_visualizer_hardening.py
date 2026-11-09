@@ -2399,6 +2399,36 @@ class TestLaunchPageInPrivateDirectory:
         assert planted.read_text() == "keep"
 
 
+class TestIdentityMismatchNamesTheField:
+    """Every refusal on a contradicted record names the field that differed."""
+
+    def _record(self, tmp_path, *, pid_start=None):
+        state_dir = tmp_path / "state"
+        state = _state(12345, pid=4242, instance_id="instance-ok")
+        state["pid_start"] = pid_start
+        cli.write_state(state_dir, state)
+        return state_dir
+
+    def test_a_start_time_mismatch_names_pid_start(self, tmp_path, monkeypatch, capsys):
+        state_dir = self._record(tmp_path, pid_start="111")
+        monkeypatch.setattr(cli, "health_check", _fake_health("instance-ok", 4242))
+        monkeypatch.setattr(cli, "pid_start_time", lambda pid: "222")
+        monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+        args = cli.build_parser().parse_args(["--stop", "--state-dir", str(state_dir)])
+        assert cli.cmd_stop(args) == 1
+        out = capsys.readouterr().out
+        assert "pid_start 111" in out and "'222'" in out
+        assert "server's pid" not in out
+
+    def test_a_pid_mismatch_names_the_pid(self, tmp_path, monkeypatch, capsys):
+        state_dir = self._record(tmp_path)
+        monkeypatch.setattr(cli, "health_check", _fake_health("instance-ok", 777))
+        monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+        args = cli.build_parser().parse_args(["--stop", "--state-dir", str(state_dir)])
+        assert cli.cmd_stop(args) == 1
+        assert "state file pid 4242 does not match the server's pid 777" in capsys.readouterr().out
+
+
 class TestListHasNoCap:
     def test_every_session_is_listed(self, tmp_path, monkeypatch, capsys):
         root_dir = tmp_path / "root"

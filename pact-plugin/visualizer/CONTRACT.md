@@ -197,10 +197,13 @@ starts a fresh server, and its record replaces the old one.
     `PACT Mission Control: stop was signalled but the process did not confirm
     exit`.
 - `Stop: refused`. The server answers with this instance's key and id but
-  under another pid or start time. Nothing is signalled; the next line is
-  `PACT Mission Control: state file pid <state-pid> does not match the
-  server's pid <server-pid>; refusing to signal — delete <state-file> to clear
-  the record` (the path is shell-quoted). The state file is kept; exit 1.
+  under another pid or start time. Nothing is signalled; the next line names
+  the field that differed: `PACT Mission Control: state file pid <state-pid>
+  does not match the server's pid <server-pid>; refusing to signal — delete
+  <state-file> to clear the record`, or, when only the start time differs,
+  `PACT Mission Control: state file pid_start <recorded> does not match the
+  start time <live> of pid <pid>; refusing to signal — delete <state-file> to
+  clear the record` (the path is shell-quoted). The state file is kept; exit 1.
   Also `Stop: refused` when `server.json` exists but is not trusted (below):
   the next line is `PACT Mission Control: <state-file> is not a private file of
   this user, so it was neither used nor removed`; exit 1.
