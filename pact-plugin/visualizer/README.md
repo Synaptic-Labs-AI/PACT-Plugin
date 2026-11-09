@@ -179,7 +179,7 @@ the same journal events. Roughly:
 | `--detach` | Start in the background, print the URL, and return only after a health check confirms it is reachable |
 | `--stop` | Stop the detached instance recorded in the state file; idempotent |
 | `--status` | Report whether a detached instance is running, with its full URL (key included), PID, and instance id |
-| `--list` | List the sessions discovered in the selected roots as a plain-text table (roots numbered `#1`, `#2`, …) and exit |
+| `--list` | List every session discovered in the selected roots, with no cap, as a plain-text table (roots numbered `#1`, `#2`, …) and exit |
 | `--state-dir <path>` | Keep the detached-instance state file elsewhere. A new directory is created 0700. An existing one is used as it is: it must be a real directory you own and not world-writable (that is refused until you run `chmod go-w` on it). A group-writable one, such as a `0775` directory from a plain `mkdir` under umask `002`, gets a warning suggesting `chmod go-w` and is still used |
 | `--verbose` | More logging on stderr |
 | `--version` | Print the version and exit |

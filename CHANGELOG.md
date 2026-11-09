@@ -48,7 +48,7 @@ PACT Mission Control turns the session journal into a live control room: a loopb
   - A stop on a live but silent server keeps its record, and `--stop` refuses an untrusted record instead of deleting it.
   - The launch lock must be the user's own.
   - An early child exit or an odd `--root` gets a clear message.
-  - `--list` and `--status` strip terminal control characters, and `--list | head` exits quietly.
+  - `--list` prints one row for every session that matches its filters, with no cap, and `--list` and `--status` strip terminal control characters; `--list | head` exits quietly.
 
 **Reading the real writers**
 

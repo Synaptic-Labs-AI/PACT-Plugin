@@ -2356,3 +2356,18 @@ class TestSessionRouteEncodeFailure:
         assert caught.value.code == 500
         assert caught.value.headers.get("ETag") is None
         assert json.loads(caught.value.read().decode("utf-8"))["ok"] is False
+
+
+class TestListHasNoCap:
+    def test_every_session_is_listed(self, tmp_path, monkeypatch, capsys):
+        root_dir = tmp_path / "root"
+        for index in range(7):
+            _write_session(root_dir, [_START], session_id=f"s{index:07d}")
+        monkeypatch.setattr(settings, "DEFAULT_SESSIONS_LIMIT", 3)
+        from visualizer import model
+
+        monkeypatch.setattr(model, "DEFAULT_SESSIONS_LIMIT", 3)
+        args = cli.build_parser().parse_args(["--list", "--root", str(root_dir)])
+        assert cli.cmd_list(args) == 0
+        out = capsys.readouterr().out
+        assert sum(f"s{index:07d}" in out for index in range(7)) == 7

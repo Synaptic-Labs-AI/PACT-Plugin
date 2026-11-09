@@ -732,15 +732,16 @@ def cmd_list(args: argparse.Namespace) -> int:
 
     Location: cli.cmd_list.
     Summary: A compact plain-text table: root, project, session id, updated,
-             status and size. --project/--project-dir/--session filter with
-             the same matcher /api/sessions uses. Reads only the bounded
+             status and size, one row for every session (no cap).
+             --project/--project-dir/--session filter with the same matcher
+             /api/sessions uses. Reads only the bounded
              head/tail summaries and never starts a listener.
     Used by: main, tests.
     """
     roots = _resolve_roots(args)
     payload = model.build_sessions_list(
         roots,
-        limit=settings.DEFAULT_SESSIONS_LIMIT,
+        limit=sys.maxsize,
         project_filter=str(getattr(args, "selected_project", None) or ""),
         session_filter=str(getattr(args, "session", None) or ""),
         show_all=True,
