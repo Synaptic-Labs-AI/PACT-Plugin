@@ -2664,6 +2664,58 @@ class TestCloudFlagFollowsTheRecordedLeadAddress:
         assert roster.load_team(root, self.TEAM).cloud is False
 
 
+class TestActivityClockSkipsMissingPaths:
+    """A listed run whose team and task directories are gone costs no
+    containment walks, while a present symlink is still refused."""
+
+    def _counting(self, monkeypatch) -> list:
+        calls: list = []
+        real = discovery.contained
+
+        def counted(base, path):
+            calls.append(path)
+            return real(base, path)
+
+        monkeypatch.setattr(roster, "contained", counted)
+        monkeypatch.setattr(discovery, "contained", counted)
+        return calls
+
+    def test_a_dead_team_costs_no_containment_walk(self, tmp_path, monkeypatch):
+        root = make_root(tmp_path)
+        write_journal(root, "proj", "sess-1", [census.session_start(stamp(0))])
+        ref = first_ref(root, tmp_path)
+        calls = self._counting(monkeypatch)
+        assert model.session_activity_ns(ref, "session-gone1234") == 0
+        assert calls == []
+
+    def test_a_listed_session_costs_no_containment_walk(self, tmp_path, monkeypatch):
+        root = make_root(tmp_path)
+        write_journal(root, "proj", "sess-1", [census.session_start(stamp(0))])
+        calls = self._counting(monkeypatch)
+        assert len(discovery.discover_sessions(roots_for(root, tmp_path))) == 1
+        assert calls == []
+
+    def test_a_symlinked_team_dir_is_still_refused(self, tmp_path):
+        root = make_root(tmp_path)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "config.json").write_text("{}", encoding="utf-8")
+        (root / "teams").mkdir()
+        (root / "teams" / "session-abc12345").symlink_to(outside, target_is_directory=True)
+        write_journal(root, "proj", "sess-1", [census.session_start(stamp(0))])
+        ref = first_ref(root, tmp_path)
+        assert model.session_activity_ns(ref, "session-abc12345") == 0
+
+    def test_a_symlinked_journal_is_not_listed(self, tmp_path):
+        root = make_root(tmp_path)
+        real = write_journal(root, "proj", "sess-1", [census.session_start(stamp(0))])
+        other = root / "pact-sessions" / "proj" / "sess-2"
+        other.mkdir()
+        (other / "session-journal.jsonl").symlink_to(real)
+        refs = discovery.discover_sessions(roots_for(root, tmp_path))
+        assert [ref.session_id for ref in refs] == ["sess-1"]
+
+
 class TestRebuildCostFollowsTheAppend:
     """A rebuild after an append classifies only the new lines, raw copies
     are trimmed only when read, and the result equals a fresh build."""

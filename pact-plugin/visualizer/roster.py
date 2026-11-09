@@ -534,15 +534,20 @@ def activity_mtime_ns(config_root: Path, team_name: str) -> int:
     root = Path(config_root)
     newest = 0
     teams_dir = root / TEAMS_DIRNAME
-    for path in (
-        teams_dir / team_name / TEAM_CONFIG_FILENAME,
-        teams_dir / team_name / ROSTER_FILENAME,
-    ):
-        if contained(teams_dir, path):
-            newest = max(newest, _mtime_ns(path))
+    # An lstat first: most listed runs name a team whose directories are long
+    # gone, and resolving containment for a path that does not exist is the
+    # bulk of a cold session list. A symlink still exists here and still
+    # meets the containment check below.
+    if os.path.lexists(teams_dir / team_name):
+        for path in (
+            teams_dir / team_name / TEAM_CONFIG_FILENAME,
+            teams_dir / team_name / ROSTER_FILENAME,
+        ):
+            if os.path.lexists(path) and contained(teams_dir, path):
+                newest = max(newest, _mtime_ns(path))
     tasks_root = root / TASKS_DIRNAME
     tasks_dir = tasks_root / team_name
-    if not contained(tasks_root, tasks_dir):
+    if not os.path.lexists(tasks_dir) or not contained(tasks_root, tasks_dir):
         return newest
     newest = max(newest, _mtime_ns(tasks_dir))
     for entry in task_files(tasks_root, team_name):

@@ -154,10 +154,12 @@ def discover_root(root: RootSpec) -> list[SessionRef]:
         slug = slug_dir.name
         for session_dir in _safe_dirs(slug_dir):
             journal = session_dir / JOURNAL_FILENAME
-            if not contained(sessions_root, journal):
-                continue
+            # _safe_dirs already refused a symlinked slug or session dir and
+            # any name with a separator, so only the journal itself can still
+            # be a symlink: one lstat is the whole of contained() here, without
+            # its two resolve() walks per session.
             try:
-                if not journal.is_file():
+                if journal.is_symlink() or not journal.is_file():
                     continue
             except OSError:
                 continue

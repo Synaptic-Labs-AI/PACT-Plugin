@@ -12,6 +12,7 @@ Every function is pure over its inputs: no network, no writes, and the
 
 from __future__ import annotations
 
+import os
 import re
 from collections import Counter
 from datetime import datetime, timezone
@@ -1908,7 +1909,7 @@ def session_activity_ns(ref: discovery.SessionRef, team_name: str) -> int:
     """
     newest = roster.activity_mtime_ns(ref.root.path, team_name) if team_name else 0
     context = ref.session_dir / "pact-session-context.json"
-    if discovery.contained(ref.root.path / "pact-sessions", context):
+    if os.path.lexists(context) and discovery.contained(ref.root.path / "pact-sessions", context):
         try:
             newest = max(newest, int(context.stat().st_mtime_ns))
         except OSError:
