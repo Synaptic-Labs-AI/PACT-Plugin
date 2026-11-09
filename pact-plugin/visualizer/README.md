@@ -214,8 +214,8 @@ pasted in any shell. `--stop` prints one `Stop: ...` line:
   `<config>/pact-viz/` (`0700`): the state file `server.json` (`0600`), used to
   find and health-check a detached instance, written atomically through a
   short-lived `.server-*.json.tmp`; `server.log`, the detached server's
-  stderr; `.launch.lock`, the launch lock; and `launch.html` (`0600`), the
-  browser redirect `--open` uses. `--stop` removes the instance and its files; you may delete a stale
+  stderr; `.launch.lock`, the launch lock; and `launch-<random>/launch.html`
+  (`0600`, in its own `0700` directory), the browser redirect `--open` uses. `--stop` removes the instance and its files; you may delete a stale
   state file by hand.
 - **A per-launch key guards the API.** Each server start mints a random key.
   Every API request must carry it, so another web page in your browser cannot
@@ -224,7 +224,8 @@ pasted in any shell. `--stop` prints one `Stop: ...` line:
   never send to the server. Static page files need no key; they hold no run
   data. A web page can still tell that a viewer is listening on a port.
 - **Where the key is visible to you.** As your own user, you can find it in:
-  the state file (`0600`); the `launch.html` redirect (`0600`); the browser
+  the state file (`0600`); the `launch-<random>/launch.html` redirect
+  (`0600`); the browser
   history entry from before the page strips the fragment; the tab's
   `sessionStorage`; the detached server's `/proc/<pid>/environ` on Linux
   (owner-only, and it holds the same key as the state file); and, when you

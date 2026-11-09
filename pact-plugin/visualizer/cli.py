@@ -62,6 +62,7 @@ _INSTANCE_ENV = "PACT_VIZ_INSTANCE_ID"
 
 _LOG_FILENAME = "server.log"
 _LAUNCH_FILENAME = "launch.html"
+_LAUNCH_DIR_PREFIX = "launch-"
 _LOCK_FILENAME = ".launch.lock"
 _BROWSER_WAIT_S = 3.0
 _LOCK_WAIT_S = 5.0
@@ -417,11 +418,39 @@ def _remove_residue(state_dir: Path) -> None:
     unconfirmed-exit case an unlink only orphans the child's open fd. A later
     launch recreates them.
     """
-    for name in (_LOG_FILENAME, _LAUNCH_FILENAME):
+    try:
+        (state_dir / _LOG_FILENAME).unlink(missing_ok=True)
+    except OSError:
+        pass
+    _remove_launch_pages(state_dir)
+
+
+def _remove_launch_pages(state_dir: Path) -> None:
+    """Remove this user's launch-page directories (and a legacy launch.html).
+
+    Only a real directory this user owns is touched, and only its
+    launch.html: a look-alike another user planted in a shared state
+    directory is left alone. Never raises.
+    """
+    try:
+        (state_dir / _LAUNCH_FILENAME).unlink(missing_ok=True)
+    except OSError:
+        pass
+    try:
+        candidates = list(state_dir.glob(_LAUNCH_DIR_PREFIX + "*"))
+    except OSError:
+        return
+    for directory in candidates:
         try:
-            (state_dir / name).unlink(missing_ok=True)
+            info = os.lstat(directory)
+            if not stat_module.S_ISDIR(info.st_mode):
+                continue
+            if hasattr(os, "getuid") and info.st_uid != os.getuid():
+                continue
+            (directory / _LAUNCH_FILENAME).unlink(missing_ok=True)
+            directory.rmdir()
         except OSError:
-            pass
+            continue
 
 
 def pid_start_time(pid: int) -> str | None:
@@ -602,27 +631,25 @@ def open_browser(url: str) -> bool:
 
 
 def _write_launch_page(state_dir: Path, url: str) -> Path:
-    """Write ``<state-dir>/launch.html``, a redirect to the keyed URL (0600).
+    """Write ``<state-dir>/launch-<random>/launch.html``, a redirect to the keyed URL.
 
     Location: cli._write_launch_page.
     Summary: The browser is opened on this file instead of the keyed URL, so
              the key never appears in a process argument list, which other
-             local users can read. Opened O_NOFOLLOW so a planted symlink is
-             refused rather than followed; rewritten on every launch.
+             local users can read. The file (0600) is created O_EXCL |
+             O_NOFOLLOW inside a fresh mkdtemp directory (0700), so in a
+             group-writable state directory nobody else can replace it
+             between the write and the browser's read. The previous launch's
+             directory is removed first.
     Used by: _open_keyed.
     """
-    path = state_dir / _LAUNCH_FILENAME
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        pass
+    _remove_launch_pages(state_dir)
+    path = Path(tempfile.mkdtemp(prefix=_LAUNCH_DIR_PREFIX, dir=str(state_dir))) / _LAUNCH_FILENAME
     body = (
         "<!doctype html>\n<meta charset=\"utf-8\">\n"
         f"<meta http-equiv=\"refresh\" content=\"0;url={html.escape(url, quote=True)}\">\n"
         "<title>PACT Mission Control</title>\n"
     ).encode("utf-8")
-    # O_EXCL after the unlink: if anything reappeared at the path in between,
-    # the open fails instead of writing the keyed URL into it.
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     descriptor = os.open(path, flags, 0o600)
     try:

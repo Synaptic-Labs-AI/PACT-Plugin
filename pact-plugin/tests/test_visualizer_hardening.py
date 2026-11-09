@@ -485,7 +485,7 @@ class TestLaunchPage:
         monkeypatch.setattr(cli, "_headless", lambda: False)
         monkeypatch.setattr(cli.webbrowser, "open", lambda target: opened.append(target) or True)
         assert cli._open_keyed(state_dir, "http://127.0.0.1:5/#k=SECRETKEY")
-        assert opened == [(state_dir / "launch.html").as_uri()]
+        assert opened == [page.as_uri() for page in state_dir.glob("launch-*/launch.html")]
         assert "SECRETKEY" not in opened[0]
 
     def test_a_planted_symlink_is_replaced_not_followed(self, tmp_path):
@@ -1769,19 +1769,23 @@ class TestCliChangesOnlyWhatItOwns:
                 assert err == ""
         assert (shared.stat().st_mode & 0o7777) == mode
 
-    def test_launch_page_open_is_exclusive_after_the_unlink(self, tmp_path, monkeypatch):
+    def test_launch_page_open_is_exclusive_inside_its_directory(self, tmp_path, monkeypatch):
         state_dir = tmp_path / "state"
         state_dir.mkdir(mode=0o700)
-        real_unlink = cli.Path.unlink
+        real_mkdtemp = cli.tempfile.mkdtemp
+        planted: list = []
 
-        def unlink_then_race(self, missing_ok=False):
-            real_unlink(self, missing_ok=missing_ok)
-            self.write_text("planted by someone else")
+        def mkdtemp_then_race(*args, **kwargs):
+            directory = real_mkdtemp(*args, **kwargs)
+            page = cli.Path(directory) / "launch.html"
+            page.write_text("planted by someone else")
+            planted.append(page)
+            return directory
 
-        monkeypatch.setattr(cli.Path, "unlink", unlink_then_race)
+        monkeypatch.setattr(cli.tempfile, "mkdtemp", mkdtemp_then_race)
         with pytest.raises(FileExistsError):
             cli._write_launch_page(state_dir, "http://127.0.0.1:5/#k=SECRET")
-        assert "SECRET" not in (state_dir / "launch.html").read_text()
+        assert "SECRET" not in planted[0].read_text()
 
     def test_bool_pid_or_port_is_not_a_state_file(self, tmp_path):
         for broken in ({"pid": True}, {"port": True}):
@@ -2356,6 +2360,43 @@ class TestSessionRouteEncodeFailure:
         assert caught.value.code == 500
         assert caught.value.headers.get("ETag") is None
         assert json.loads(caught.value.read().decode("utf-8"))["ok"] is False
+
+
+class TestLaunchPageInPrivateDirectory:
+    """launch.html is written inside a fresh mkdtemp (0700) directory of the
+    state dir, and a later launch or a stop removes the previous one."""
+
+    def test_the_page_sits_in_a_fresh_private_directory(self, tmp_path):
+        state_dir = tmp_path / "state"
+        state_dir.mkdir(mode=0o770)
+        page = cli._write_launch_page(state_dir, "http://127.0.0.1:5/#k=K")
+        assert page.parent.parent == state_dir and page.parent != state_dir
+        assert (page.parent.stat().st_mode & 0o777) == 0o700
+        assert (page.stat().st_mode & 0o777) == 0o600
+
+    def test_a_relaunch_replaces_the_previous_directory(self, tmp_path):
+        state_dir = tmp_path / "state"
+        state_dir.mkdir(mode=0o700)
+        first = cli._write_launch_page(state_dir, "http://127.0.0.1:5/#k=ONE")
+        second = cli._write_launch_page(state_dir, "http://127.0.0.1:5/#k=TWO")
+        assert first.parent != second.parent
+        assert not first.parent.exists()
+        assert "TWO" in second.read_text()
+
+    def test_stop_residue_removal_takes_the_directory(self, tmp_path):
+        state_dir = tmp_path / "state"
+        state_dir.mkdir(mode=0o700)
+        page = cli._write_launch_page(state_dir, "http://127.0.0.1:5/#k=K")
+        cli._remove_residue(state_dir)
+        assert not page.parent.exists()
+
+    def test_a_look_alike_file_is_left_alone(self, tmp_path):
+        state_dir = tmp_path / "state"
+        state_dir.mkdir(mode=0o700)
+        planted = state_dir / "launch-not-a-dir"
+        planted.write_text("keep")
+        cli._remove_residue(state_dir)
+        assert planted.read_text() == "keep"
 
 
 class TestListHasNoCap:

@@ -150,9 +150,10 @@ A successful launch prints, on stdout: a banner line, `URL: <url>` and
 `http://127.0.0.1:<port>/?project=<label>#k=<key>`. The Stop command is
 runnable in any shell: the launcher's absolute path, or the interpreter form
 when the module was run directly, plus `--stop --state-dir <absolute dir>`,
-every part shell-quoted. `--open` writes `<state-dir>/launch.html` (0600), a
-redirect to the keyed URL, and opens that file, so the key never appears in a
-process argument list.
+every part shell-quoted. `--open` writes
+`<state-dir>/launch-<random>/launch.html` (0600) in a fresh `mkdtemp`
+directory (0700), a redirect to the keyed URL, and opens that file, so the key
+never appears in a process argument list.
 
 Reuse, when a confirmed instance is already recorded:
 
@@ -233,8 +234,12 @@ directory`, `… is not owned by this user`, or `… is world-writable (mode
 <mode>); run chmod go-w <dir>` (a `1777` directory included). A group-writable
 one is accepted with one stderr line, `pact-viz: warning: state directory <dir>
 is group-writable (mode <mode>); run chmod go-w <dir>`, and the launch
-continues. The launch page `launch.html` is
-unlinked and recreated with `O_EXCL | O_NOFOLLOW`, mode 0600.
+continues. The launch page is created with `O_EXCL | O_NOFOLLOW`, mode 0600,
+inside a new `launch-<random>` directory (0700), so in a group-writable state
+directory nobody else can replace it between the write and the browser's
+read. Each launch first removes the previous launch directories, and `--stop`
+removes them too, but only a real directory this user owns (and a legacy
+`<state-dir>/launch.html`).
 
 `--open` is skipped on a headless session (`SSH_CONNECTION` or `SSH_TTY` set,
 or Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY`) and never holds the CLI
