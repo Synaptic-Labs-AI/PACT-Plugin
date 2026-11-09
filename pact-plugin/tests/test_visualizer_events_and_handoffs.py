@@ -913,6 +913,39 @@ class TestTaskStatus:
         assert "status" not in agent
 
 
+class TestCheckpointTasks:
+    """A checkpoint names who works each task and in which phase."""
+
+    @staticmethod
+    def _checkpoint(ts: str, phase: str, agents: list[dict]) -> dict:
+        return census.event("checkpoint", ts, phase=phase, completed_phases=[],
+                            pending_phases=[], safe_to_retry=True, variety=None,
+                            active_agents=agents)
+
+    def test_a_checkpoint_gives_an_unknown_task_its_owner_and_phase(self, tmp_path):
+        payload = _task_payload(make_root(tmp_path), [
+            self._checkpoint(_t(1), "CODE", [{"name": "auditor", "status": "observing",
+                                              "task_id": "9"}]),
+        ])
+        card = _by_key(payload)["9:"]
+        assert card["owner"] == "auditor"
+        assert card["phase"] == "CODE"
+
+    def test_a_checkpoint_never_overwrites_a_known_phase(self, tmp_path):
+        payload = _task_payload(make_root(tmp_path), [
+            census.agent_dispatch(_t(1), "preparer", "10", "PREPARE"),
+            self._checkpoint(_t(2), "CODE", [{"name": "preparer", "status": "done",
+                                              "task_id": "10"}]),
+        ])
+        assert _by_key(payload)["10:"]["phase"] == "PREPARE"
+
+    def test_an_agent_without_a_task_id_names_no_card(self, tmp_path):
+        payload = _task_payload(make_root(tmp_path), [
+            self._checkpoint(_t(1), "CODE", [{"name": "auditor", "status": "observing"}]),
+        ])
+        assert payload["tasks"] == []
+
+
 class TestAlertsFromSignalTasks:
     def test_an_algedonic_task_is_an_alert_in_the_contract_shape(self, tmp_path):
         root = make_root(tmp_path)
