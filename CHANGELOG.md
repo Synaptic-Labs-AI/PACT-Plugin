@@ -43,7 +43,7 @@ PACT Mission Control turns the session journal into a live control room: a loopb
 - The CLI changes nothing it does not own and never hangs:
   - An existing `--state-dir` is not chmod-ed; a symlinked, foreign-owned or world-writable one is refused, and a group-writable one gets a warning.
   - State files are opened without blocking, and one that is not a private regular file of the user is ignored with a warning and never reused or signalled from.
-  - Launches share one server through a 5-second launch lock.
+  - Launches share one server through a 5-second launch lock, which foreground launches take as well as `--detach` ones, so two foreground launches at once no longer both start a server. A browser open never runs under the lock, so a launch waiting on it never waits on a browser.
   - `--open` is skipped when headless and waits at most 3 s.
   - A stop on a live but silent server keeps its record, and `--stop` refuses an untrusted record instead of deleting it. A stop refused because the answering server runs under another process names the field that differed: the pid, or the recorded and live start times. A launch refuses that record the same way instead of starting a second server and orphaning the first; a record whose server does not answer still starts fresh. `--status` agrees with `--stop`: an untrusted or contradicted record reads `refused`, a live pid whose health check does not answer reads `unconfirmed`, and only an absent or stale record reads `not running`.
   - The launch lock must be the user's own.

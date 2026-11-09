@@ -1021,7 +1021,7 @@ def _reuse_if_running(
     _print_url(url)
     _print_stop_line(state_dir)
     if getattr(args, "open_browser", False):
-        _open_keyed(state_dir, url)
+        _open_after_lock(state_dir, url, warn=False)
     return True
 
 
@@ -1031,6 +1031,8 @@ def serve_foreground(
     state_dir: Path,
     instance_id: str,
     key: str,
+    *,
+    take_lock: bool = False,
 ) -> int:
     """Run the server in the foreground until interrupted.
 
@@ -1039,11 +1041,38 @@ def serve_foreground(
              the state file (with the key, plugin root and own start time),
              prints the URL/Stop lines, optionally opens the browser, and
              serves until SIGINT/SIGTERM (both trigger a clean shutdown that
-             removes only this instance's state file).
+             removes only this instance's state file). With ``take_lock``
+             the reuse check, bind and state write run under the launch
+             lock, as a --detach launch's do; the detached child passes
+             False, because its parent already holds that lock. The browser
+             opens only after the lock is released.
     Used by: main, tests.
     """
-    if _reuse_if_running(state_dir, args, roots):
+    if take_lock:
+        prepare_state_dir(state_dir)
+        with _launch_lock(state_dir):
+            bound = _bind_and_record(args, roots, state_dir, instance_id, key)
+    else:
+        bound = _bind_and_record(args, roots, state_dir, instance_id, key)
+    if bound is None:
         return 0
+    server, url = bound
+    if getattr(args, "open_browser", False):
+        _open_after_lock(state_dir, url, warn=True)
+    return _serve_until_stopped(server, state_dir, instance_id)
+
+
+def _bind_and_record(
+    args: argparse.Namespace,
+    roots: Sequence[RootSpec],
+    state_dir: Path,
+    instance_id: str,
+    key: str,
+):
+    """Reuse a running instance (None) or bind, record and announce a new one,
+    returning the server and its keyed URL."""
+    if _reuse_if_running(state_dir, args, roots):
+        return None
     port = int(getattr(args, "port", 0) or 0)
     try:
         server = server_module.create_server(
@@ -1079,9 +1108,11 @@ def serve_foreground(
     print(f"{APP_LABEL} {VERSION} · {_state_roots_label(roots)}")
     _print_url(url)
     _print_stop_line(state_dir)
-    if getattr(args, "open_browser", False):
-        if not _open_keyed(state_dir, url):
-            print("pact-viz: could not open a browser; use the URL above", file=sys.stderr)
+    return server, url
+
+
+def _serve_until_stopped(server, state_dir: Path, instance_id: str) -> int:
+    """Serve until SIGINT/SIGTERM, then remove only this instance's state file."""
 
     def _request_shutdown(_signum: int, _frame: Any) -> None:
         # shutdown() blocks until serve_forever returns; a signal handler runs
@@ -1176,8 +1207,46 @@ def detach(
         return _detach_locked(args, roots, state_dir)
 
 
+# Browser opens asked for while the launch lock is held; None outside it.
+_deferred_opens: list[tuple[Path, str, bool]] | None = None
+
+
+def _open_after_lock(state_dir: Path, url: str, *, warn: bool) -> None:
+    """Open the keyed URL now, or, under the launch lock, once it is released.
+
+    A browser open can take seconds, and the lock never covers one: a
+    launch waiting on the lock would wait on the browser too.
+    """
+    if _deferred_opens is not None:
+        _deferred_opens.append((state_dir, url, warn))
+        return
+    if not _open_keyed(state_dir, url) and warn:
+        print("pact-viz: could not open a browser; use the URL above", file=sys.stderr)
+
+
 @contextlib.contextmanager
 def _launch_lock(state_dir: Path):
+    """Hold the launch lock, then open any browser asked for under it.
+
+    Location: cli._launch_lock.
+    Summary: Takes the exclusive lock (_flock); browser opens requested
+             inside it are queued and run only after it is released. On an
+             error inside the lock, nothing is opened.
+    Used by: detach, serve_foreground, tests.
+    """
+    global _deferred_opens
+    outer, _deferred_opens = _deferred_opens, []
+    try:
+        with _flock(state_dir):
+            yield
+    finally:
+        queued, _deferred_opens = _deferred_opens, outer
+    for queued_dir, url, warn in queued:
+        _open_after_lock(queued_dir, url, warn=warn)
+
+
+@contextlib.contextmanager
+def _flock(state_dir: Path):
     """An exclusive advisory lock on ``<state-dir>/.launch.lock`` (POSIX)."""
     try:
         import fcntl
@@ -1327,8 +1396,7 @@ def _detach_locked(
     _print_url(url)
     _print_stop_line(state_dir)
     if getattr(args, "open_browser", False):
-        if not _open_keyed(state_dir, url):
-            print("pact-viz: could not open a browser; use the URL above", file=sys.stderr)
+        _open_after_lock(state_dir, url, warn=True)
     return 0
 
 
@@ -1449,7 +1517,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return detach(args, roots, state_dir)
         instance_id = inherited_instance or secrets.token_hex(16)
         key = inherited_key or secrets.token_urlsafe(32)
-        return serve_foreground(args, roots, state_dir, instance_id, key)
+        return serve_foreground(
+            args, roots, state_dir, instance_id, key, take_lock=inherited_instance is None
+        )
     except CliError as error:
         print(f"pact-viz: {error}", file=sys.stderr)
         return 1

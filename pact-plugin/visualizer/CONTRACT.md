@@ -224,9 +224,16 @@ Each exits 0.
   this user, so it was neither used nor removed`; exit 1.
 
 One recorded instance per state directory is deliberate; a second would
-overwrite the record and orphan the first. Launches take an exclusive lock on
-`<state-dir>/.launch.lock`, so concurrent `--detach` runs share one server. The
-lock file must be owned by the user (else `lock file <path> is not owned by
+overwrite the record and orphan the first. Launches, foreground and
+`--detach` alike, take an exclusive lock on `<state-dir>/.launch.lock` across
+the reuse check, the bind and the state-file write, so concurrent launches
+share one server. A foreground launch releases it before serving; a detached
+child does not take it, because its parent holds it. No browser open runs
+under the lock: every `--open`, for a new server, a reused one or `--detach`,
+runs after the lock is released, so a launch waiting on the lock never waits
+on a browser, and a launch that fails inside the lock opens nothing. The lock
+file must be
+owned by the user (else `lock file <path> is not owned by
 this user; remove it`), and a launch waits at most 5 s for it, then exits 1
 with `another launch holds <path>; retry in a moment, or stop the process
 holding it`.

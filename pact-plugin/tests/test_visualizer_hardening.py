@@ -513,7 +513,7 @@ class TestKeyStaysOutOfArgv:
         monkeypatch.setenv("PACT_VIZ_INSTANCE_ID", "inherited-instance")
         seen: dict = {}
 
-        def fake_serve(args, roots, state_dir, instance_id, key):
+        def fake_serve(args, roots, state_dir, instance_id, key, take_lock=False):
             seen.update(instance_id=instance_id, key=key,
                         env_key=os.environ.get(settings.KEY_ENV),
                         env_instance=os.environ.get("PACT_VIZ_INSTANCE_ID"))
@@ -2509,3 +2509,93 @@ class TestListHasNoCap:
         assert cli.cmd_list(args) == 0
         out = capsys.readouterr().out
         assert sum(f"s{index:07d}" in out for index in range(7)) == 7
+
+
+class TestForegroundLaunchTakesTheLock:
+    def test_a_foreground_launch_runs_under_the_launch_lock(self, tmp_path, monkeypatch):
+        state_dir = tmp_path / "state"
+        held: list[bool] = []
+        real_lock = cli._launch_lock
+        inside = {"value": False}
+
+        import contextlib
+
+        @contextlib.contextmanager
+        def tracking_lock(directory):
+            with real_lock(directory):
+                inside["value"] = True
+                try:
+                    yield
+                finally:
+                    inside["value"] = False
+
+        monkeypatch.setattr(cli, "_launch_lock", tracking_lock)
+        monkeypatch.setattr(cli, "_bind_and_record",
+                            lambda *a, **k: held.append(inside["value"]) or None)
+        args = cli.build_parser().parse_args(["--state-dir", str(state_dir)])
+        assert cli.serve_foreground(args, [], state_dir, "i", "k", take_lock=True) == 0
+        assert held == [True]
+
+    def test_the_browser_opens_after_the_lock_is_released(self, tmp_path, monkeypatch):
+        state_dir = tmp_path / "state"
+        events: list[str] = []
+        real_lock = cli._launch_lock
+
+        import contextlib
+
+        @contextlib.contextmanager
+        def tracking_lock(directory):
+            with real_lock(directory):
+                events.append("lock")
+                try:
+                    yield
+                finally:
+                    events.append("release")
+
+        monkeypatch.setattr(cli, "_launch_lock", tracking_lock)
+        monkeypatch.setattr(cli, "_bind_and_record",
+                            lambda *a, **k: events.append("bind") or ("server", "http://x/#k"))
+        monkeypatch.setattr(cli, "_open_keyed", lambda d, url: events.append("open") or True)
+        monkeypatch.setattr(cli, "_serve_until_stopped", lambda *a: events.append("serve") or 0)
+        args = cli.build_parser().parse_args(["--state-dir", str(state_dir), "--open"])
+        assert cli.serve_foreground(args, [], state_dir, "i", "k", take_lock=True) == 0
+        assert events == ["lock", "bind", "release", "open", "serve"]
+
+    def test_a_reused_instance_opens_the_browser_after_the_lock(self, tmp_path, monkeypatch):
+        state_dir = tmp_path / "state"
+        cli.write_state(state_dir, {**_state(5555, pid=4242, instance_id="i1", key="stored-key"),
+                                    "roots": []})
+        monkeypatch.setattr(cli, "health_check", _fake_health("i1", 4242))
+        events: list[str] = []
+        real_lock = cli._launch_lock
+
+        import contextlib
+
+        @contextlib.contextmanager
+        def tracking_lock(directory):
+            with real_lock(directory):
+                events.append("lock")
+                try:
+                    yield
+                finally:
+                    events.append("release")
+
+        monkeypatch.setattr(cli, "_launch_lock", tracking_lock)
+        monkeypatch.setattr(cli, "_open_keyed", lambda d, url: events.append("open") or True)
+        args = cli.build_parser().parse_args(["--state-dir", str(state_dir), "--open"])
+        assert cli.serve_foreground(args, [], state_dir, "i", "k", take_lock=True) == 0
+        assert events == ["lock", "release", "open"]
+        events.clear()
+        monkeypatch.setattr(cli, "_detach_locked", lambda *a: cli._reuse_if_running(state_dir, args, []) and 0)
+        assert cli.detach(args, [], state_dir) == 0
+        assert events == ["lock", "release", "open"]
+
+    def test_main_takes_the_lock_only_outside_a_detached_child(self, tmp_path, monkeypatch):
+        seen: list[bool] = []
+        monkeypatch.setattr(cli, "serve_foreground",
+                            lambda *a, take_lock=False, **k: seen.append(take_lock) or 0)
+        state = str(tmp_path / "state")
+        assert cli.main(["--state-dir", state, "--root", str(tmp_path)]) == 0
+        monkeypatch.setenv(cli._INSTANCE_ENV, "inherited")
+        assert cli.main(["--state-dir", state, "--root", str(tmp_path)]) == 0
+        assert seen == [True, False]
