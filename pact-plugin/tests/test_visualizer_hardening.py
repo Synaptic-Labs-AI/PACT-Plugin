@@ -829,9 +829,10 @@ class TestTerminalOutputStripsControls:
         cli.write_state(state_dir, {"pid": os.getpid(), "port": 1, "url": "http://x/\x1b]0;t\x07",
                                     "instance_id": "i\x9b1", "key": "k\x1b[2J",
                                     "roots": ["r\x1bx"]})
-        monkeypatch.setattr(cli, "_our_instance", lambda *a, **k: {"pid": os.getpid()})
+        monkeypatch.setattr(cli, "health_check", _fake_health("i\x9b1", os.getpid()))
         rc = cli.main(["--status", "--state-dir", str(state_dir)])
         out = capsys.readouterr().out
+        assert "running" in out and "not running" not in out
         assert rc == 0
         assert not any(ch in out for ch in ("\x1b", "\x07", "\x9b"))
 
@@ -2454,6 +2455,45 @@ class TestIdentityMismatchNamesTheField:
         args = cli.build_parser().parse_args(["--state-dir", str(state_dir)])
         assert cli._reuse_if_running(state_dir, args, []) is False
         assert len(calls) == 1
+
+
+class TestStatusAgreesWithStop:
+    """--status classifies a record exactly as --stop does."""
+
+    def _status(self, state_dir, capsys) -> str:
+        args = cli.build_parser().parse_args(["--status", "--state-dir", str(state_dir)])
+        assert cli.cmd_status(args) == 0
+        return capsys.readouterr().out
+
+    def test_a_mismatched_record_is_refused(self, tmp_path, monkeypatch, capsys):
+        state_dir = tmp_path / "state"
+        cli.write_state(state_dir, _state(12345, pid=4242, instance_id="instance-ok"))
+        monkeypatch.setattr(cli, "health_check", _fake_health("instance-ok", 777))
+        out = self._status(state_dir, capsys)
+        assert "refused" in out and "not running" not in out
+
+    def test_an_unanswering_live_server_is_unconfirmed(self, tmp_path, monkeypatch, capsys):
+        state_dir = tmp_path / "state"
+        cli.write_state(state_dir, _state(12345, pid=4242, instance_id="instance-ok"))
+        monkeypatch.setattr(cli, "health_check", lambda port, key, timeout=1.0: None)
+        monkeypatch.setattr(cli, "_pid_gone", lambda pid: False)
+        monkeypatch.setattr(cli, "_port_accepts", lambda port: True)
+        out = self._status(state_dir, capsys)
+        assert "unconfirmed pid 4242" in out and "not running" not in out
+
+    def test_a_record_of_another_user_is_refused(self, tmp_path, capsys):
+        state_dir = tmp_path / "state"
+        cli.write_state(state_dir, _state(12345, pid=4242, instance_id="instance-ok"))
+        os.chmod(settings.state_file(state_dir), 0o666)
+        out = self._status(state_dir, capsys)
+        assert "refused" in out and "not running" not in out
+
+    def test_a_dead_record_is_still_not_running(self, tmp_path, monkeypatch, capsys):
+        state_dir = tmp_path / "state"
+        cli.write_state(state_dir, _state(12345, pid=4242, instance_id="instance-ok"))
+        monkeypatch.setattr(cli, "health_check", lambda port, key, timeout=1.0: None)
+        monkeypatch.setattr(cli, "_pid_gone", lambda pid: True)
+        assert "not running (stale state file)" in self._status(state_dir, capsys)
 
 
 class TestListHasNoCap:

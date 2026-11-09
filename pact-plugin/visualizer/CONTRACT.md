@@ -182,9 +182,19 @@ shell-quoted). An instance that keyed health cannot confirm otherwise (no
 answer, a 401, or another instance id) is never reused and never refused: the
 CLI starts a fresh server, and its record replaces the old one.
 
-`--status` prints `PACT Mission Control: running`, the keyed `URL:`, `PID:`
-(from the server's own health answer) and `Instance:`, or
-`PACT Mission Control: not running`.
+`--status` makes one keyed health request and classifies the record exactly as
+`--stop` does. It prints one of:
+- `PACT Mission Control: running`, then the keyed `URL:`, `PID:` (from the
+  server's own health answer) and `Instance:`;
+- `PACT Mission Control: refused — <state-file> is not a private file of this
+  user`, or `PACT Mission Control: refused — <the field that differed, as
+  --stop words it>` when the server answers under another pid or start time;
+- `PACT Mission Control: unconfirmed pid <pid> — the server did not answer its
+  health check`, for a live pid on an accepting port;
+- `PACT Mission Control: not running`, or `… not running (stale state file)`,
+  only for an absent or stale record.
+
+Each exits 0.
 
 `--stop` acts only on the recorded instance and prints exactly one `Stop:` line:
 

@@ -540,7 +540,7 @@ def _identity_mismatch(state: dict, health: dict | None) -> str:
              instance_id: then a differing pid, or a recorded pid_start that
              the live pid's start time does not match, means the record names
              another process. The text names the field that differed.
-    Used by: cmd_stop, _reuse_if_running.
+    Used by: cmd_stop, cmd_status, _reuse_if_running.
     """
     if health is None or health.get("instance_id") != state.get("instance_id"):
         return ""
@@ -556,6 +556,19 @@ def _identity_mismatch(state: dict, health: dict | None) -> str:
                 f"{live_start!r} of pid {pid}"
             )
     return ""
+
+
+def _health_unanswered_but_alive(state: dict, health: dict | None) -> bool:
+    """True when health did not answer while the pid lives and the port accepts.
+
+    A stopped or overloaded server: its record is the only way to stop it
+    later, so it is kept and reported as unconfirmed, never as not running.
+    """
+    return (
+        health is None
+        and not _pid_gone(int(state["pid"]))
+        and _port_accepts(int(state["port"]))
+    )
 
 
 def _instance_gone(state: dict) -> bool:
@@ -833,18 +846,38 @@ def cmd_status(args: argparse.Namespace) -> int:
 
     Location: cli.cmd_status.
     Summary: Reads the state file, then confirms the instance with
-             key-authenticated health. A stale or foreign server reads as
-             "not running"; the command is informational and exits 0 in both
-             cases. The URL line carries the launch key; PID comes from
-             health.
+             key-authenticated health, classifying it exactly as --stop does:
+             a record this user cannot trust, or a server answering under
+             another pid or start time, is "refused"; a live pid on an
+             accepting port whose health does not answer is "unconfirmed";
+             only an absent or stale record is "not running". The command is
+             informational and exits 0. The URL line carries the launch key;
+             PID comes from health.
     Used by: main, tests.
     """
     state_dir = _state_dir(args)
     state = read_state(state_dir)
+    if state is None and record_rejected(state_dir):
+        print(
+            f"PACT Mission Control: refused — {settings.state_file(state_dir)} is not a "
+            "private file of this user"
+        )
+        return 0
     if state is None:
         print("PACT Mission Control: not running")
         return 0
-    health = _our_instance(state)
+    answered = health_check(int(state["port"]), str(state["key"]))
+    if _health_unanswered_but_alive(state, answered):
+        print(
+            f"PACT Mission Control: unconfirmed pid {state['pid']} — the server did not "
+            "answer its health check"
+        )
+        return 0
+    mismatch = _identity_mismatch(state, answered)
+    if mismatch:
+        print(f"PACT Mission Control: refused — {_terminal(mismatch)}")
+        return 0
+    health = _confirmed(state, answered)
     if health is None:
         print("PACT Mission Control: not running (stale state file)")
         return 0
@@ -887,10 +920,7 @@ def cmd_stop(args: argparse.Namespace) -> int:
     instance_id = str(state["instance_id"])
     pid = int(state["pid"])
     health = health_check(int(state["port"]), str(state["key"]))
-    if health is None and not _pid_gone(pid) and _port_accepts(int(state["port"])):
-        # The pid lives and the port still accepts connections, yet health
-        # did not answer: a stopped or overloaded server. Its record is the
-        # only way to stop it later, so keep it.
+    if _health_unanswered_but_alive(state, health):
         print(f"Stop: unconfirmed pid {pid}")
         print(
             "PACT Mission Control: the server did not answer its health check; "
