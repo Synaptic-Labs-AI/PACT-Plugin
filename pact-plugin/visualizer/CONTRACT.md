@@ -173,9 +173,14 @@ Reuse, when a confirmed instance is already recorded:
    URL (stored key, this invocation's selection) and the Stop line. Reuse never
    mints a new key.
 
-An instance that keyed health cannot confirm (no answer, a 401, or another
-instance id, pid or start time) is never reused and never refused: the CLI
-starts a fresh server, and its record replaces the old one.
+A recorded instance that answers keyed health with its own instance id but
+under another pid or start time is refused, as `--stop` refuses it, so no
+second server orphans it: exit 1 with `pact-viz: a running instance does not
+match its record: <the field that differed, as `--stop` words it>; refusing to
+start a second server — delete <state-file> to clear the record` (the path is
+shell-quoted). An instance that keyed health cannot confirm otherwise (no
+answer, a 401, or another instance id) is never reused and never refused: the
+CLI starts a fresh server, and its record replaces the old one.
 
 `--status` prints `PACT Mission Control: running`, the keyed `URL:`, `PID:`
 (from the server's own health answer) and `Instance:`, or

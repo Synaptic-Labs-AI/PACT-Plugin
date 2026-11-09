@@ -339,7 +339,9 @@ rather than starting a second one, whatever run you ask it to open, so a stale
 `--stop` is rarely needed. An instance from another plugin build is stopped and
 replaced automatically. It refuses to reuse one that serves different roots, or
 that listens on another port than an explicit `--port`; stop that instance
-first with the printed command.
+first with the printed command. It also refuses, rather than start a second
+server, when the recorded instance answers under another process; the message
+names what differed and the state file to delete.
 
 **"This page needs its launch link."** The page was opened without its `#k=…`
 fragment (a bookmark, a typed URL) or the server restarted with a new key. Run

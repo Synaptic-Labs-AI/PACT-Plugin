@@ -45,7 +45,7 @@ PACT Mission Control turns the session journal into a live control room: a loopb
   - State files are opened without blocking, and one that is not a private regular file of the user is ignored with a warning and never reused or signalled from.
   - Launches share one server through a 5-second launch lock.
   - `--open` is skipped when headless and waits at most 3 s.
-  - A stop on a live but silent server keeps its record, and `--stop` refuses an untrusted record instead of deleting it. A stop refused because the answering server runs under another process names the field that differed: the pid, or the recorded and live start times.
+  - A stop on a live but silent server keeps its record, and `--stop` refuses an untrusted record instead of deleting it. A stop refused because the answering server runs under another process names the field that differed: the pid, or the recorded and live start times. A launch refuses that record the same way instead of starting a second server and orphaning the first; a record whose server does not answer still starts fresh.
   - The launch lock must be the user's own.
   - An early child exit or an odd `--root` gets a clear message.
   - `--list` prints one row for every session that matches its filters, with no cap, and `--list` and `--status` strip terminal control characters; `--list | head` exits quietly.

@@ -274,6 +274,10 @@ class TestLaunchInstructions:
             "the refusal instruction must say to report the pact-viz: line "
             "with the stop command it names (a refusal prints no Stop: line)"
         )
+        assert "state file it says to delete" in lines[0] and "delete that file" in lines[0], (
+            "a launch that refuses a mismatched record names a state file to "
+            "delete; the instruction must say to report it and not delete it"
+        )
 
     def test_url_is_reported_with_its_key(self):
         body = _body()

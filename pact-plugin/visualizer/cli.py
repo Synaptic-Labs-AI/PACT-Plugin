@@ -512,7 +512,11 @@ def _our_instance(state: dict, timeout: float = 1.0) -> dict | None:
              instance, a reused pid — reads as "not our instance".
     Used by: cmd_status, _reuse_if_running, detach.
     """
-    health = health_check(int(state["port"]), str(state["key"]), timeout=timeout)
+    return _confirmed(state, health_check(int(state["port"]), str(state["key"]), timeout=timeout))
+
+
+def _confirmed(state: dict, health: dict | None) -> dict | None:
+    """``health`` when it confirms the recorded instance, else None (see _our_instance)."""
     if health is None:
         return None
     if health.get("instance_id") != state.get("instance_id"):
@@ -536,7 +540,7 @@ def _identity_mismatch(state: dict, health: dict | None) -> str:
              instance_id: then a differing pid, or a recorded pid_start that
              the live pid's start time does not match, means the record names
              another process. The text names the field that differed.
-    Used by: cmd_stop.
+    Used by: cmd_stop, _reuse_if_running.
     """
     if health is None or health.get("instance_id") != state.get("instance_id"):
         return ""
@@ -938,8 +942,9 @@ def _reuse_if_running(
     """Reuse a healthy instance of this build; True when it was reused.
 
     Location: cli._reuse_if_running.
-    Summary: Only a confirmed instance (_our_instance) counts; anything else
-             starts fresh. In order: (1) another plugin build (plugin_root or
+    Summary: Only a confirmed instance (_our_instance) counts; a recorded
+             instance that answers under another pid or start time refuses
+             (as --stop does); anything else starts fresh. In order: (1) another plugin build (plugin_root or
              version differs) is stopped with a verified stop and replaced —
              its viewer is not the one asked for; (2) different roots refuse;
              (3) an explicit --port that differs refuses. A reused instance
@@ -948,7 +953,20 @@ def _reuse_if_running(
     Used by: serve_foreground, detach, tests.
     """
     state = read_state(state_dir)
-    if state is None or _our_instance(state) is None:
+    if state is None:
+        return False
+    # One health request serves both the confirmation and the mismatch check.
+    health = health_check(int(state["port"]), str(state["key"]))
+    if _confirmed(state, health) is None:
+        mismatch = _identity_mismatch(state, health)
+        if mismatch:
+            # The recorded instance answers under another process: starting a
+            # second server would orphan it, and --stop refuses it too.
+            raise CliError(
+                f"a running instance does not match its record: {mismatch}; refusing to "
+                f"start a second server — delete "
+                f"{shlex.quote(str(settings.state_file(state_dir)))} to clear the record"
+            )
         return False
     if state.get("plugin_root") != str(PLUGIN_ROOT) or state.get("version") != VERSION:
         if not _stop_verified(state):

@@ -220,7 +220,7 @@ class TestReuseRules:
         state = {**_state(5555, pid=4242, instance_id="i1", key="stored-key"), "roots": ["r"]}
         state.update(overrides)
         cli.write_state(state_dir, state)
-        monkeypatch.setattr(cli, "_our_instance", lambda state, timeout=1.0: {"pid": 4242})
+        monkeypatch.setattr(cli, "health_check", _fake_health("i1", 4242))
         return state_dir
 
     @pytest.mark.parametrize(
@@ -2400,7 +2400,8 @@ class TestLaunchPageInPrivateDirectory:
 
 
 class TestIdentityMismatchNamesTheField:
-    """Every refusal on a contradicted record names the field that differed."""
+    """Every refusal on a contradicted record names the field that differed,
+    and a launch refuses instead of starting a second server."""
 
     def _record(self, tmp_path, *, pid_start=None):
         state_dir = tmp_path / "state"
@@ -2427,6 +2428,32 @@ class TestIdentityMismatchNamesTheField:
         args = cli.build_parser().parse_args(["--stop", "--state-dir", str(state_dir)])
         assert cli.cmd_stop(args) == 1
         assert "state file pid 4242 does not match the server's pid 777" in capsys.readouterr().out
+
+    def test_a_launch_refuses_a_mismatched_record(self, tmp_path, monkeypatch):
+        state_dir = self._record(tmp_path)
+        monkeypatch.setattr(cli, "health_check", _fake_health("instance-ok", 777))
+        args = cli.build_parser().parse_args(["--state-dir", str(state_dir)])
+        with pytest.raises(cli.CliError, match="pid 4242 does not match the server's pid 777"):
+            cli._reuse_if_running(state_dir, args, [])
+        assert cli.read_state(state_dir) is not None
+
+    def test_a_launch_with_no_answer_still_starts_fresh(self, tmp_path, monkeypatch):
+        state_dir = self._record(tmp_path)
+        monkeypatch.setattr(cli, "health_check", lambda port, key, timeout=1.0: None)
+        args = cli.build_parser().parse_args(["--state-dir", str(state_dir)])
+        assert cli._reuse_if_running(state_dir, args, []) is False
+
+    def test_a_launch_asks_health_once(self, tmp_path, monkeypatch):
+        state_dir = self._record(tmp_path)
+        calls: list = []
+
+        def counted(port, key, timeout=1.0):
+            calls.append(port)
+
+        monkeypatch.setattr(cli, "health_check", counted)
+        args = cli.build_parser().parse_args(["--state-dir", str(state_dir)])
+        assert cli._reuse_if_running(state_dir, args, []) is False
+        assert len(calls) == 1
 
 
 class TestListHasNoCap:

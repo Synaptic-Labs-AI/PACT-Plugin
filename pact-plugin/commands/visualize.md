@@ -30,7 +30,7 @@ For the empty / `live` row:
 
 - Report the `URL:` line verbatim, including everything after `#`. That part is the page's access key, and the page refuses to load data without it.
 - Report the `Stop:` line verbatim. It names the absolute command that stops this server.
-- If the output has a `pact-viz:` line saying to stop the running instance first, report that line verbatim, including the stop command it names, and do not stop the server yourself. A refusal prints no `URL:` or `Stop:` line.
+- If the output has a `pact-viz:` line refusing the launch, report that line verbatim, including the stop command it names or the state file it says to delete, and do not stop the server yourself or delete that file. A refusal prints no `URL:` or `Stop:` line.
 - Do not run the server in the foreground, do not poll the URL, and do not launch a second instance. A healthy running server is reused and its existing URL is printed.
 
 ## Direct launch is an equal option
