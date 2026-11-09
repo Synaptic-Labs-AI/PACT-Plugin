@@ -14,6 +14,7 @@ import os
 import shlex
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -542,6 +543,19 @@ class TestHalfOpenTimeout:
     def test_handler_declares_a_connection_timeout(self):
         """A half-open socket must not pin a handler thread forever."""
         assert server_module.MissionControlHandler.timeout == 30
+
+    def test_a_half_open_connection_is_closed_by_the_server(self, live_server, monkeypatch):
+        """The declared timeout must reach the accepted socket: with it
+        shortened, a client that sends half a request line and then goes
+        silent is disconnected by the server, not held forever."""
+        monkeypatch.setattr(server_module.MissionControlHandler, "timeout", 0.3)
+        with socket.create_connection(("127.0.0.1", live_server.server_port), timeout=5) as sock:
+            sock.sendall(b"GET /api/hea")
+            started = time.monotonic()
+            closed = sock.recv(4096)
+            elapsed = time.monotonic() - started
+        assert closed == b""
+        assert elapsed < 4.0
 
 
 class TestPortInUse:
