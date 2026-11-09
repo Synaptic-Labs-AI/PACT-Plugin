@@ -625,7 +625,7 @@ import { log } from "./stubs.js";
 export class Stage {
   constructor(_canvas, opts) { log.stageOpts = opts; }
   setModel(m) { log.stage.push(m ? `${m.source.kind}:${m.source.session_id}:${m.etag}` : "null"); }
-  setCursor(_index, opts) { log.stageLive = Boolean(opts && opts.live); }
+  setCursor(index, opts) { log.stageCursor = index; log.stageLive = Boolean(opts && opts.live); }
   setSelectedAgent() {}
   resize() {}
 }
@@ -1048,6 +1048,30 @@ await answer("ended", 6);
 fireWindow("keydown", { key: "ArrowLeft", target: { tagName: "DIV" } });
 await answer("live", 7);
 check("a run resumed with the reader off its head is not followed", log.modes.at(-1).live === false);
+""", tmp_path)
+
+
+def test_a_run_that_ends_does_not_pull_an_unfollowing_reader_to_its_head(tmp_path):
+    """A reader back at the head but not following stays put when the run ends."""
+    _run_app_scenario(r"""
+api.sessionsData = { roots: [{ id: "r", label: "r" }], sessions: [live], default_root: "r" };
+await import("./app.js");
+await tick();
+const events = (n) => Array.from({ length: n }, (_, i) => ({ seq: i, ts: "2026-11-01T00:00:01Z" }));
+pending.session.shift().resolve(Object.assign(model("real", "L1", "e1", "live"), { events: events(3) }));
+await tick();
+/* Scrub off the head and back: at the head, no longer following. */
+fireWindow("keydown", { key: "ArrowLeft", target: { tagName: "DIV" } });
+fireWindow("keydown", { key: "ArrowRight", target: { tagName: "DIV" } });
+check("the reader is back at the head", log.stageCursor === 3);
+check("the reader is not following", log.modes.at(-1).live === false);
+/* The run ends in a poll that also brings two new events. */
+firePoll();
+await tick();
+pending.session.shift().resolve(Object.assign(model("real", "L1", "e2", "ended"), { events: events(5) }));
+await tick();
+check("the reader stays on the last event they saw", log.stageCursor === 3);
+check("the ended run is not followed", log.modes.at(-1).live === false);
 """, tmp_path)
 
 
