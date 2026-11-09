@@ -128,7 +128,7 @@ applied (`truncated_by`, plus a warning):
 | --- | --- |
 | Journal size | the last 64 MiB of a larger journal (the earlier part is not read) |
 | Events in the feed and on the stage | the newest 6,000 |
-| Tasks on the board | 400; blocker and algedonic tasks are always kept, then the newest |
+| Tasks on the board | 400; blocker and algedonic tasks are kept first, inside the cap, then the newest |
 | Handoffs, findings, reviews, commits, checkpoints, alerts, crew | 400, 500, 300, 2,000, 500, 200, 200 |
 | Sessions in the list | the newest 500 (the page says "showing N of total") |
 

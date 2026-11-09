@@ -1012,16 +1012,19 @@ def derive_tasks(
 
 
 def _cap_tasks(tasks: list[dict]) -> list[dict]:
-    """The newest MAX_TASKS cards, never dropping a signal (alert) card.
+    """The newest MAX_TASKS cards, signal (alert) cards first.
 
-    Every alert names a card, so blocker/algedonic cards are always kept and
-    the remaining slots go to the newest other cards; order is preserved.
+    Every alert names a card, so blocker/algedonic cards take the slots
+    first and the remaining slots go to the newest other cards. Signal cards
+    count inside the cap too: past MAX_TASKS of them, the newest are kept.
+    Order is preserved.
     """
     if len(tasks) <= MAX_TASKS:
         return tasks
-    signal = {id(task) for task in tasks if task["kind"] in _SIGNAL_KINDS}
+    signals = [task for task in tasks if task["kind"] in _SIGNAL_KINDS]
+    signal = {id(task) for task in signals[-MAX_TASKS:]}
     room = max(0, MAX_TASKS - len(signal))
-    others = [task for task in tasks if id(task) not in signal]
+    others = [task for task in tasks if task["kind"] not in _SIGNAL_KINDS]
     kept = signal | {id(task) for task in (others[-room:] if room else [])}
     return [task for task in tasks if id(task) in kept]
 

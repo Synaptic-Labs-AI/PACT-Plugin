@@ -1220,3 +1220,15 @@ class TestRealWriterFields:
     def test_a_warn_gate_decision_is_a_warning(self):
         assert _classified(census.dispatch_decision(_t(1), "a", "WARN"))["severity"] == "warning"
         assert _classified(census.dispatch_decision(_t(1), "a", "DENY"))["severity"] != "success"
+
+
+class TestSignalCardsCountInsideTheTaskCap:
+    def test_more_signal_cards_than_the_cap_keep_the_newest(self, tmp_path, monkeypatch):
+        root = make_root(tmp_path)
+        for task_id in ("1", "2", "3", "4"):
+            census.write_task_file(root, _TEAM, task_id, subject=f"blocked {task_id}",
+                                   metadata={"type": "blocker"})
+        census.write_task_file(root, _TEAM, "5", subject="plain")
+        monkeypatch.setattr(model, "MAX_TASKS", 2)
+        ids = [task["id"] for task in _task_payload(root, [])["tasks"]]
+        assert ids == ["3", "4"]

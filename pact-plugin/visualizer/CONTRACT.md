@@ -660,7 +660,10 @@ Field rules:
   dropping the partial first line, with a warning), `events` (6000),
   `tasks` (400), `handoffs` (400), `commits` (2000), `reviews` (300),
   `findings` (500), `alerts` (200), `checkpoints` (500), `agents` (200),
-  `phase_runs` (50 passes per phase).
+  `phase_runs` (50 passes per phase). The task cap fills its slots with
+  blocker and algedonic (signal) cards first, then with the newest other
+  cards, and keeps their order. Signal cards count inside the cap, so past 400
+  of them only the newest 400 are kept.
   `truncated` is true exactly when `truncated_by` is non-empty.
 - `severity` ∈ `info|success|warning|danger|muted`. `icon` is a short token
   (`phase`, `dispatch`, `handoff`, `commit`, `review`, `bug`, `pr`, `gate`,
@@ -713,7 +716,8 @@ Field rules:
   carries the same term, suffix included, so `key` is always
   `<id>:<occupant>`. `id` alone is not unique. Cards are ordered by numeric id, then
   first appearance. When capped to `MAX_TASKS`, blocker and algedonic cards are
-  always kept, and the remaining slots go to the newest other cards.
+  kept first, inside the cap (the newest of them when they alone exceed it),
+  and the remaining slots go to the newest other cards.
 - `tasks[].status` is one of `pending|active|handoff|completed`.
   - Task-file statuses map `pending` → pending, `in_progress` → active,
     `completed` → completed. A `deleted` live task drops its card.
