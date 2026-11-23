@@ -911,11 +911,11 @@ def test_the_surface_enumeration_is_not_empty():
 def test_the_surface_census_covers_each_loaded_directory():
     """Every directory of the shared census has a glob here, and no other.
 
-    SURFACE_GLOBS is the shared census in glob form. Re-hardcoding it in
-    this module would let the text census read a directory the other
-    instruction-surface pins never read, or stop reading one they still do;
-    the member checks above name no file under agents/, so they cannot
-    see that directory dropped.
+    SURFACE_GLOBS is the shared census in glob form. The enumeration arm
+    above counts files and names representative members, so it sees a
+    dropped glob only through a file it happens to name. This arm holds the
+    glob list to the shared census itself: a directory cannot leave it or
+    join it without the constant changing too.
     """
     census = {pattern.split("/")[0] for pattern in SURFACE_GLOBS}
     assert census == set(LLM_LOADED_DIRECTORY_NAMES), (

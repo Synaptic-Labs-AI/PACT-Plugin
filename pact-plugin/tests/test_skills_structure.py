@@ -821,17 +821,19 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     Inside the Markdown, the decoder resolves a character reference by the
     HTML5 rules and keeps the decoded character only when it reads as a
     separator: underscore, hyphen, a Markdown delimiter, a backslash,
-    whitespace, or a member of the Unicode dash family, each of which takes
-    its ASCII counterpart's place. Every name and every dash that qualifies
+    whitespace, or a member of the Unicode dash family, which takes the
+    hyphen's place. Every name and every dash that qualifies
     is caught, and the qualifying names are read from the standard
     library's own table. What is not caught is pinned in two lists beside
     these paragraphs, so the census cannot drift from the code.
 
     References that stay as written: a reference to any other character (an
     encoded letter, a symbol, a soft hyphen, a zero-width or other invisible
-    character, a name that expands to more than one character); a reference
-    without its semicolon; a double-encoded reference; and a name that is
-    not an HTML5 reference at all (&underbar;, &under;, &NBSP;).
+    character, a name that expands to more than one character); a numeric
+    reference that is malformed, longer than the integer digit limit or out
+    of range; a reference without its semicolon; a double-encoded reference;
+    and a name that is not an HTML5 reference at all (&underbar;, &under;,
+    &NBSP;).
 
     Raw text that stays as written: an invisible character between the
     words (zero-width space or joiner, soft hyphen, BOM, a variation
@@ -1090,9 +1092,8 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     def test_separator_name_forms_cover_every_character_class(self):
         """The generated name forms cover each character class the decoder
         accepts: underscore, dash, space, tab, line break, delimiter, and a
-        name that carries digits. The eight names the old hand-kept map
-        missed are among them. Nothing else lists these names, so a narrowed
-        derivation would drop their forms silently."""
+        name that carries digits. Nothing else lists these names, so a
+        narrowed derivation would drop their forms silently."""
         assert {
             "lowbar", "UnderBar", "hyphen", "ndash", "minus", "nbsp", "ensp",
             "hairsp", "MediumSpace", "Tab", "NewLine", "ast", "midast",
