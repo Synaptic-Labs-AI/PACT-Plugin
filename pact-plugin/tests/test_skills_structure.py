@@ -13,9 +13,12 @@ Tests cover:
    self-tests)
 """
 import ast
+import html
 import re
 import shutil
 import subprocess
+import unicodedata
+from html.entities import html5
 from pathlib import Path
 
 import pytest
@@ -635,49 +638,86 @@ class TestNoFirstActionFossilInSkillBodies:
         )
 
 
-_NAMED_REFERENCES = {
-    "lowbar": "_",
-    "underbar": "_",
-    "under": "_",
-    "UnderBar": "_",
-    "hyphen": "-",
-    "dash": "-",
-    "minus": "-",
-    "nbsp": " ",
-    "NBSP": " ",
-    "NonBreakingSpace": " ",
-    "NewLine": "\n",
-    "Tab": "\t",
-    "bsol": "\\",
-}
-
-# Markdown delimiters the strip step removes. Named once: the fold set, the
-# escape set and the strip all read it.
+# Markdown delimiters the strip step removes. Named once: the characters the
+# decoder accepts, the escape set and the strip all read it.
+_SEPARATORS = "_-"
 _DELIMITERS = "*~`"
-# The characters a decoded reference may become: the separators and the
-# delimiters. Whitespace joins them through str.isspace().
-_FOLDABLE = "_-" + _DELIMITERS
+# The characters a decoded reference may become. A backslash is not a
+# separator, but decoding it matters: the unescape step runs after the
+# decoder and consumes it as an escape introducer.
+_FOLDABLE = _SEPARATORS + _DELIMITERS + "\\"
 
-# A backslash is not foldable itself, but decoding it matters: the unescape
-# step runs after the decoder and consumes it as an escape introducer.
-_ENTITY_RESOLVABLE = _FOLDABLE + "\\"
+# Every code point with the Unicode Dash property, from PropList.txt for
+# Unicode 15.0.0 (30 in total). Kept by hand: no standard-library module
+# lists the property, and a name heuristic would miss HORIZONTAL BAR. Each
+# reads as a hyphen, so each takes the ASCII hyphen's place and the raw,
+# named and numeric spellings of a dash are caught alike.
+_DASHES = (
+    "\u002d",  # HYPHEN-MINUS
+    "\u058a",  # ARMENIAN HYPHEN
+    "\u05be",  # HEBREW PUNCTUATION MAQAF
+    "\u1400",  # CANADIAN SYLLABICS HYPHEN
+    "\u1806",  # MONGOLIAN TODO SOFT HYPHEN
+    "\u2010",  # HYPHEN
+    "\u2011",  # NON-BREAKING HYPHEN
+    "\u2012",  # FIGURE DASH
+    "\u2013",  # EN DASH
+    "\u2014",  # EM DASH
+    "\u2015",  # HORIZONTAL BAR
+    "\u2053",  # SWUNG DASH
+    "\u207b",  # SUPERSCRIPT MINUS
+    "\u208b",  # SUBSCRIPT MINUS
+    "\u2212",  # MINUS SIGN
+    "\u2e17",  # DOUBLE OBLIQUE HYPHEN
+    "\u2e1a",  # HYPHEN WITH DIAERESIS
+    "\u2e3a",  # TWO-EM DASH
+    "\u2e3b",  # THREE-EM DASH
+    "\u2e40",  # DOUBLE HYPHEN
+    "\u2e5d",  # OBLIQUE HYPHEN
+    "\u301c",  # WAVE DASH
+    "\u3030",  # WAVY DASH
+    "\u30a0",  # KATAKANA-HIRAGANA DOUBLE HYPHEN
+    "\ufe31",  # PRESENTATION FORM FOR VERTICAL EM DASH
+    "\ufe32",  # PRESENTATION FORM FOR VERTICAL EN DASH
+    "\ufe58",  # SMALL EM DASH
+    "\ufe63",  # SMALL HYPHEN-MINUS
+    "\uff0d",  # FULLWIDTH HYPHEN-MINUS
+    "\U00010ead",  # YEZIDI HYPHENATION MARK
+)
+_FOLD = str.maketrans(dict.fromkeys(_DASHES, "-"))
+
+
+def _reads_as_separator(char):
+    """True for one character that is whitespace, or that is or folds to
+    one of the accepted characters."""
+    return len(char) == 1 and (char.isspace() or char.translate(_FOLD) in _FOLDABLE)
 
 
 def _foldable_entity(match):
-    token = match.group(1)
-    if token.startswith("#"):
-        code = token[1:]
-        try:
-            char = chr(int(code[1:], 16) if code[0] in "xX" else int(code, 10))
-        except (ValueError, OverflowError):
-            # ValueError: digit-limit or malformed digits; OverflowError:
-            # value past chr's range. Either way, leave it literal.
-            return match.group(0)
-    else:
-        char = _NAMED_REFERENCES.get(token)
-        if char is None:
-            return match.group(0)
-    return char if char in _ENTITY_RESOLVABLE or char.isspace() else match.group(0)
+    """Resolve one character reference when it reads as a separator.
+
+    ``html.unescape`` resolves the reference by the HTML5 rules, named and
+    numeric alike. The decoded character replaces the reference only when it
+    reads as a separator; any other character, a letter or a symbol, leaves
+    the reference as written.
+    """
+    reference = match.group(0)
+    try:
+        decoded = html.unescape(reference)
+    except ValueError:
+        # a numeric reference past int's digit limit, which raises
+        return reference
+    return decoded if _reads_as_separator(decoded) else reference
+
+
+# Every HTML5 name that resolves to a separator, a delimiter or whitespace,
+# read from the standard library's own table. The one name for a backslash is
+# left out: a backslash is an escape introducer, so its form carries a
+# separator after it.
+_SEPARATOR_NAMES = tuple(
+    name[:-1] for name, char in sorted(html5.items())
+    if name.endswith(";") and char != "\\" and _reads_as_separator(char)
+)
 
 
 # The census every instruction-surface pin shares: the six LLM-loaded
@@ -760,18 +800,43 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     than raising a bare decode error.
 
     WHAT THIS CANNOT CATCH, stated so that a green is read no wider than
-    it is: a population narrowed to a subset that still retains every
-    surface file stays green here — the surface-file control's guarantee
-    is member presence, not full-population size, and the companion
-    population floor covers only a collapse below its floor. That
-    residual is the tracked-file fixture's documented PARTIAL-overlap
-    boundary (tests/fixtures/tracked_files.py). The six-surface
-    enumeration is itself a curated judgment, named once in that fixture:
-    a new instruction-surface directory would not be scanned until added to
-    it; a structural arm pins the six curated directories plus the
-    nested-recursion member, a drift arm holds the scope census to the same
-    directories, and completeness beyond that is reviewed per-PR rather
-    than machine-checked.
+    it is. Two populations are outside the scan altogether: files that are
+    not Markdown inside the six directories, and text that code emits to
+    agents (hooks/, scripts/, bin/). A population narrowed to a subset that
+    still retains every surface file stays green here: the surface-file
+    control guarantees member presence, not file count, and the population
+    floor covers only a collapse below the floor. That residual is the
+    tracked-file fixture's documented PARTIAL-overlap boundary
+    (tests/fixtures/tracked_files.py). The six-surface enumeration is a
+    curated judgment, named once in that fixture: a new instruction-surface
+    directory is not scanned until added to it; a structural arm pins the
+    six directories plus the nested-recursion member, a drift arm holds the
+    scope census to the same directories, and completeness beyond that is
+    reviewed per change rather than machine-checked.
+
+    Inside the Markdown, the decoder resolves a character reference by the
+    HTML5 rules and keeps the decoded character only when it reads as a
+    separator: underscore, hyphen, a Markdown delimiter, a backslash,
+    whitespace, or a member of the Unicode dash family, each of which takes
+    its ASCII counterpart's place. Every name and every dash that qualifies
+    is caught, and the qualifying names are read from the standard
+    library's own table. What is not caught is pinned in two lists beside
+    these paragraphs, so the census cannot drift from the code.
+
+    References that stay as written: a reference to any other character (an
+    encoded letter, a symbol, a soft hyphen, a zero-width or other invisible
+    character, a name that expands to more than one character); a reference
+    without its semicolon; a double-encoded reference; and a name that is
+    not an HTML5 reference at all (&underbar;, &under;, &NBSP;).
+
+    Raw text that stays as written: an invisible character between the
+    words (zero-width space or joiner, soft hyphen, BOM, a variation
+    selector); a look-alike separator (a combining low line, a fullwidth
+    low line); a homoglyph letter; an escaped backslash before a separator;
+    markup the strip does not flatten; and percent-encoding. Raw text is
+    caught wherever whitespace is involved, non-ASCII whitespace included,
+    and wherever a dash is raw, escaped, named or numeric. No general HTML
+    or escape decode happens here.
     """
 
     # One pattern applied to normalized text, with no context test: the
@@ -781,10 +846,11 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     FORBIDDEN_PATTERN = re.compile(r"memory[-_ ]*saved")
     # A backslash before a separator, a delimiter or a line break is an
     # escape; any other backslash stays literal.
-    _ESCAPABLE = _FOLDABLE + " \n\r"
+    _ESCAPABLE = _SEPARATORS + _DELIMITERS + " \n\r"
     _UNESCAPE = re.compile("\\\\([" + re.escape(_ESCAPABLE) + "])")
+    # A name may carry digits (&emsp13;), so the named branch takes them.
     _ENTITY_REFERENCE = re.compile(
-        r"&(#(?:[xX][0-9a-fA-F]+|\d+)|[A-Za-z]+);"
+        r"&(#(?:[xX][0-9a-fA-F]+|\d+)|[A-Za-z][A-Za-z0-9]*);"
     )
     # A population narrowed to exactly the seven SURFACE_FILES satisfies the
     # surface-file control while every other file goes unscanned. This floor
@@ -807,9 +873,10 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         "reference/config.md",
         "templates/environment-model.md",
     )
-    # Every spelling form the normalization must fold into the banned
-    # token. Each is seeded verbatim on all seven surfaces by the reject
-    # arm; a normalization step that goes missing reds the forms it owns.
+    # Spelling forms the normalization must fold into the banned token. Each
+    # is seeded verbatim on all seven surfaces by the reject arm; a
+    # normalization step that goes missing reds the forms it owns. The HTML5
+    # names are generated from the standard library's table.
     PROHIBITED_FORMS = (
         "memory_saved",
         "memorySaved",
@@ -839,14 +906,6 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         "memory&#x2d;saved",
         "memory&#X2D;saved",
         "memory&#32;saved",
-        "memory&lowbar;saved",
-        "memory&hyphen;saved",
-        "memory&NBSP;saved",
-        "memory&dash;saved",
-        "memory&minus;saved",
-        "memory&underbar;saved",
-        "memory&under;saved",
-        "memory&nbsp;saved",
         "memory&#42;saved",
         "memory&#x2A;saved",
         "memory&#96;saved",
@@ -857,10 +916,6 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         "memory&#13;saved",
         "memory&#160;saved",
         "memory&#8194;saved",
-        "memory&UnderBar;saved",
-        "memory&NonBreakingSpace;saved",
-        "memory&NewLine;saved",
-        "memory&Tab;saved",
         "memory&#92;_saved",
         "memory&bsol;_saved",
         "memory&#92;&#95;saved",
@@ -876,6 +931,16 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         "`memory ~~saved~~`",
         "memorysaved",
         "memory** **saved",
+        # A dash takes the hyphen's place: raw, after a backslash, and as
+        # the numeric reference the HTML5 rules remap from a Windows-1252
+        # byte (151 is an em dash there)
+        "memory\u2013saved",
+        "memory\u2014saved",
+        "memory\u2212saved",
+        "memory\uff0dsaved",
+        "memory&#151;saved",
+        "memory\\\u2014saved",
+        *(f"memory&{name};saved" for name in _SEPARATOR_NAMES),
     )
 
     def test_population_covers_every_surface_and_nested_skill_markdown(
@@ -917,15 +982,17 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
 
     @classmethod
     def _normalize(cls, text):
-        """Decode references, unescape backslashes, strip delimiters,
-        collapse whitespace, casefold — in that order.
+        """Decode references, fold the dash family, unescape backslashes,
+        strip delimiters, collapse whitespace, casefold — in that order.
 
         The order is load-bearing: a reference that resolves to a
-        backslash must exist before the unescape step runs, and a
+        backslash must exist before the unescape step runs, a
         backslash-escaped delimiter must be unescaped before the strip
-        removes it (``memory\\*saved``).
+        removes it (``memory\\*saved``), and a dash must be folded before
+        the unescape step can read a backslash in front of it as an escape.
         """
-        unescaped = cls._unescape(cls._decode_references(text))
+        folded = cls._decode_references(text).translate(_FOLD)
+        unescaped = cls._unescape(folded)
         stripped = "".join(char for char in unescaped if char not in _DELIMITERS)
         return " ".join(stripped.split()).casefold()
 
@@ -961,6 +1028,65 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
                 f"the pin must name every offending surface; {surface!r} "
                 f"is missing from: {message}"
             )
+
+    def test_dash_family_is_the_unicode_dash_property(self):
+        """Each dash tuple entry is the character its comment names, and
+        PropList.txt 15.0.0 lists exactly these 30.
+
+        No standard-library module lists the Dash property, so the tuple is
+        kept by hand. A mistyped escape would fold an unrelated character
+        while its comment still claimed a dash, so the comment is the oracle.
+        """
+        source = Path(__file__).read_text(encoding="utf-8")
+        block = source.split("_DASHES = (\n", 1)[1].split("\n)", 1)[0]
+        entries = re.findall(r'"(\\[uU][0-9a-fA-F]+)",\s+# (.+)$', block, re.M)
+        assert len(entries) == 30
+        for escape, claimed in entries:
+            name = unicodedata.name(ast.literal_eval('"' + escape + '"'))
+            assert name == claimed, f"{escape} is {name}, not {claimed}"
+
+    @pytest.mark.parametrize(
+        "dash", _DASHES, ids=[f"{ord(dash):04X}" for dash in _DASHES])
+    def test_every_unicode_dash_is_caught_raw_and_numeric(self, dash):
+        """A raw dash and its numeric reference each read as a hyphen."""
+        assert self._re_teaches_retired_flag(f"memory{dash}saved")
+        assert self._re_teaches_retired_flag(f"memory&#{ord(dash)};saved")
+
+    def test_separator_name_forms_cover_every_character_class(self):
+        """The generated name forms cover each character class the decoder
+        accepts: underscore, dash, space, tab, line break, delimiter, and a
+        name that carries digits. The eight names the old hand-kept map
+        missed are among them. Nothing else lists these names, so a narrowed
+        derivation would drop their forms silently."""
+        assert {
+            "lowbar", "UnderBar", "hyphen", "ndash", "minus", "nbsp", "ensp",
+            "hairsp", "MediumSpace", "Tab", "NewLine", "ast", "midast",
+            "grave", "DiacriticalGrave", "emsp13",
+        } <= set(_SEPARATOR_NAMES)
+
+    # Raw text the normalization does not flatten. Each is a miss the class
+    # docstring declares, so the census cannot drift from the code.
+    _DECLARED_MISSES = (
+        pytest.param("memory\u200bsaved", id="zero-width-space"),
+        pytest.param("memory\u200dsaved", id="zero-width-joiner"),
+        pytest.param("memory\u00adsaved", id="soft-hyphen"),
+        pytest.param("memory\ufeffsaved", id="byte-order-mark"),
+        pytest.param("memory\ufe0fsaved", id="variation-selector"),
+        pytest.param("memory\u0332saved", id="combining-low-line"),
+        pytest.param("memory\uff3fsaved", id="fullwidth-low-line"),
+        pytest.param("m\N{CYRILLIC SMALL LETTER IE}mory_saved",
+                     id="homoglyph-letter"),
+        pytest.param("memory<br>saved", id="markup"),
+        pytest.param(r"memory\\_saved", id="escaped-backslash"),
+        pytest.param("memory%5Fsaved", id="percent-encoded"),
+    )
+
+    @pytest.mark.parametrize("content", _DECLARED_MISSES)
+    def test_declared_miss_stays_a_miss(self, content):
+        """The census is executable: each form the class docstring lists as
+        not caught is not caught. One that starts being caught fails here,
+        so the census moves with the code."""
+        assert not self._re_teaches_retired_flag(content), ascii(content)
 
     def test_strict_ban_flags_ordinary_english_and_says_reword(
             self, seeded_plugin):
@@ -1070,39 +1196,47 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         assert "pact-plugin/skills/pact-agent-teams/SKILL.md" in message
         assert "pact-plugin/agents/pact-orchestrator.md" in message
 
-    @pytest.mark.parametrize(
-        "content,why",
-        [
-            ("memory&#" + "9" * 5000 + ";saved",
-             "an over-long numeric reference stays literal (int's digit "
-             "limit is caught, not propagated)"),
-            ("memory&#99999999999;saved",
-             "an over-range numeric reference stays literal (chr's range "
-             "failure is caught, not propagated)"),
-            ("memory&copy;saved",
-             "a named reference outside the bounded decoder map stays "
-             "literal, even a real HTML5 name"),
-            ("memory&#zz;saved",
-             "a malformed reference matches neither the numeric nor the "
-             "named grammar and stays literal (regex never reaches the "
-             "decoder)"),
-            ("memory&#97;saved",
-             "a successfully parsed numeric reference to a character the "
-             "normalizer does not fold (a letter) stays literal (the "
-             "foldable-character guard rejects it)"),
-            ("mem&#111;ry_saved",
-             "an encoded LETTER inside the token stays literal; a guard "
-             "that resolved every reference would decode it into the "
-             "banned token and make the pin raise"),
-        ],
-        ids=["over-long", "over-range", "unlisted-name", "malformed-ref",
-             "non-separator", "entity-letter"],
+    # References the decoder must leave as written: each boundary of its
+    # contract, named in the class docstring.
+    _LITERAL_REFERENCES = (
+        # longer than int's digit limit, which html.unescape reports by raising
+        pytest.param("memory&#" + "9" * 5000 + ";saved", id="over-long"),
+        # decodes to the replacement character, which is not a separator
+        pytest.param("memory&#99999999999;saved", id="over-range"),
+        pytest.param("memory&#zz;saved", id="malformed-ref"),
+        # a real name and a numeric reference for characters the pattern
+        # never matches: the guard must reject both
+        pytest.param("memory&copy;saved", id="non-separator-name"),
+        pytest.param("memory&#46;saved", id="non-separator-numeric"),
+        pytest.param("mem&#111;ry_saved", id="entity-letter"),
+        # invisible characters and a name that expands to two characters
+        pytest.param("memory&zwj;saved", id="zero-width-name"),
+        pytest.param("memory&#x200B;saved", id="zero-width-numeric"),
+        pytest.param("memory&shy;saved", id="soft-hyphen-name"),
+        pytest.param("memory&ThickSpace;saved", id="two-character-name"),
+        # without the semicolon nothing is decoded
+        pytest.param("memory&#95saved", id="no-semicolon-numeric"),
+        pytest.param("memory&nbsp_saved", id="no-semicolon-named"),
+        pytest.param("memory&amp;#95;saved", id="double-encoded"),
+        # spellings that are not HTML5 references at all
+        pytest.param("memory&underbar;saved", id="not-a-reference-underbar"),
+        pytest.param("memory&under;saved", id="not-a-reference-under"),
+        pytest.param("memory&NBSP;saved", id="not-a-reference-nbsp"),
     )
+
+    @pytest.mark.parametrize("content", _LITERAL_REFERENCES)
     def test_pin_passes_when_reference_stays_literal(
-            self, content, why, seeded_plugin):
-        """The file is clean because the decoder leaves the reference
-        literal. A decoder that over-resolves it raises on the banned
-        token, and that raise fails this arm with the pin's own message."""
+            self, content, seeded_plugin):
+        """The file is clean because the decoder leaves the reference as
+        written, and the decoder's own output shows that.
+
+        A clean file alone cannot see the guard: a reference decoded into a
+        character the pattern never matches leaves the file clean whether or
+        not the guard rejected it.
+        """
+        assert self._decode_references(content) == content, (
+            f"the decoder changed {ascii(content)}"
+        )
         (seeded_plugin / "commands" / "orchestrate.md").write_text(
             content, encoding="utf-8"
         )
@@ -1159,26 +1293,6 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             except UnicodeDecodeError:
                 undecodable.append(path)
                 continue
-            # Measured misses,
-            # each with its reason: an escaped backslash before a
-            # separator (memory\\_saved — the surviving backslash is not
-            # folded); a double-encoded entity (memory&amp;#95;saved and
-            # memory&amp;#92;_saved — &amp; is not in the map); non-flattening
-            # markup (memory<br>saved — < and > survive); an
-            # entity-encoded letter (mem&#111;ry_saved — letters are not
-            # foldable); a reference without a semicolon (memory&#95saved —
-            # no reference grammar match); a named reference outside the
-            # map (memory&copy;saved); named whitespace references outside
-            # the map (&ensp; &emsp; &thinsp; &hairsp; &numsp; &puncsp;
-            # &MediumSpace; — their numeric forms decode, the names are not
-            # in the map; &NoBreak; is not whitespace, so its numeric form
-            # stays literal with the zero-width family); and the non-ASCII
-            # family —
-            # Unicode dashes (memory–saved reads as memory-saved to a
-            # human), zero-width joiners and spaces, soft hyphens, BOM/NUL,
-            # and homoglyph separators or letters, none of which the ASCII
-            # foldable set matches or decodes. No general HTML or escape
-            # decode happens here.
             if self._re_teaches_retired_flag(text):
                 offenders.append(path)
         diagnostics = []
