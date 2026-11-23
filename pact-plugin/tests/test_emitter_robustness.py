@@ -22,8 +22,8 @@ class TestMalformedStdin:
     """#10 remediation (per task #16): closes the header promise-drift at
     lines 6-8 — "Comprehensive coverage (malformed stdin, ...) lands in
     the TEST phase." Marker-OSError and fallback-field landed in initial
-    TEST; JSONDecodeError path at agent_handoff_emitter.py:99-102 did
-    not. These tests pin that path directly.
+    TEST; the emitter's `except json.JSONDecodeError` branch in `main()`
+    did not. These tests pin that branch directly.
 
     AC #8 invariant under test: no matter what stdin carries, the
     emitter exits 0 with stdout=_SUPPRESS_OUTPUT and writes no event.
