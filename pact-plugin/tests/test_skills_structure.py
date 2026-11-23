@@ -1359,29 +1359,36 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             self, seeded_plugin, monkeypatch):
         """If the tracked-file fixture narrows to a strict subset (the
         documented PARTIAL-overlap boundary in tests/fixtures/tracked_files.py),
-        the real-tree run must fail loudly instead of passing green over a
-        narrowed world."""
+        the run must fail loudly instead of passing green over a narrowed
+        world. The surface-file control is what refuses it, and its message
+        names the files the population lost."""
         monkeypatch.setitem(
             globals(),
             "_instruction_surface_population",
             lambda: [seeded_plugin / "agents" / "pact-orchestrator.md"],
         )
 
-        with pytest.raises(AssertionError, match="narrowed"):
+        with pytest.raises(
+                AssertionError,
+                match="missing from the pin's enumerated population") as exc_info:
             self.test_no_memory_saved_in_any_llm_loaded_surface()
+        assert "skills/pact-testing-strategies/references/test-pyramid.md" in str(
+            exc_info.value)
 
     def test_control_fires_when_nested_recursion_member_missing(
             self, seeded_plugin, monkeypatch):
         """A narrowed world that retains the six per-surface members but
         loses the nested-recursion member must fire the control: recursion
-        into nested skill directories is what keeps that file scanned."""
+        into nested skill directories is what keeps that file scanned. The
+        directory tree holds twenty files and the population nineteen, so
+        the population floor is satisfied and only the control can refuse."""
         nested = "skills/pact-testing-strategies/references/test-pyramid.md"
-        six = [
-            seeded_plugin / relative for relative in self.SURFACE_FILES
-            if relative != nested
+        population = [
+            path for path in self._twenty_files(seeded_plugin)
+            if path != seeded_plugin / nested
         ]
         monkeypatch.setitem(
-            globals(), "_instruction_surface_population", lambda: six
+            globals(), "_instruction_surface_population", lambda: population
         )
 
         with pytest.raises(AssertionError, match="test-pyramid"):
