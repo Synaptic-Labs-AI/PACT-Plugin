@@ -2,6 +2,10 @@
 
 The helper's only unsafe branch is the filesystem fallback: it must serve a
 gitless export and must refuse when the absence of git hides a real checkout.
+
+The union query, which answers for several directories from one index query,
+keeps each per-directory refusal and refuses an escaping directory or pattern
+before it asks git.
 """
 
 import io
@@ -291,7 +295,25 @@ def test_union_drops_a_deleted_entry_unless_asked_to_keep_it(tmp_path):
     assert doomed in tracked_union(root, _POPULATED, "**", keep_deleted=True)
 
 
-def test_union_refuses_a_directory_that_escapes_the_repository(tmp_path):
+def test_union_refuses_an_escaping_directory_or_pattern_before_asking_git(
+        tmp_path, monkeypatch):
+    """Both escapes are refused up front. No index query runs for them, and
+    each refusal names its own boundary. Without the up-front checks, a
+    pathspec that starts outside the repository makes git fail and only the
+    fallback refuses, late; a pathspec that climbs out with ".." is answered
+    as if it were valid, and the call returns without any refusal."""
     root = _union_repo(tmp_path / "repo")
-    with pytest.raises(ValueError, match="escapes the repository"):
+    git_calls = []
+    real_run = subprocess.run
+
+    def counting_run(command, *args, **kwargs):
+        if command and command[0] == "git":
+            git_calls.append(command)
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", counting_run)
+    with pytest.raises(ValueError, match="relative_dir escapes the repository"):
         tracked_union(root, ["pact-plugin/agents", "../elsewhere"], "**")
+    with pytest.raises(ValueError, match="pattern escapes the repository"):
+        tracked_union(root, ["pact-plugin/agents"], "../**")
+    assert git_calls == [], git_calls
