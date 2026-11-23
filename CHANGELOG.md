@@ -18,6 +18,22 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.8.37: retire the memory_saved flag
+
+### Summary
+
+For a plugin user, one instruction changes: teammates are no longer told to set a `memory_saved` flag in task metadata before completing, so they intentionally stop writing that retired metadata. No runtime or hook code path behaves differently — the flag had zero code readers.
+
+### What landed
+
+- The "Confirm Memory Saved" step is deleted from the pact-agent-teams skill's Before Completing checklist. The flag was self-reported and unenforced: nothing verified a save, and the measured incident behind the change found five tasks flagged true with no `PACT-prompt` pact-memory records created during 07–16 UTC on 2026-11-10. The step was the list's last item; this change unnumbers the surviving item so the checklist does not read as having lost a step; the save-discipline prose is untouched — domain learnings still go to agent memory, institutional knowledge still goes in the HANDOFF.
+- The agent-handoff emitter's docstring drops the line documenting that no hook enforces the flag; the flag no longer exists, so the caveat had no referent. No code changes.
+- Two validation-silence tests swap their example extra key to a neutral name; one also drops a comment that misdescribed the old key as a real secretary field. The property under test — extra keys in a HANDOFF stay silent — is unchanged and still positively asserted.
+- This change ships as v4.8.37: all five version carriers carry 4.8.37.
+
+### Why
+
+A signal nothing reads and nothing enforces is not a signal: it asked agents to attest a save no mechanism could verify, against a referent (the agent's own memory directory) with no task-scoped trace. The durable record of banked HANDOFFs already exists downstream — the `agent_handoff` journal events at lead acceptance and the secretary's harvest ledger — so the flag retired rather than gained an enforcer.
 ## v4.8.36: run the fast CI suite in parallel with fail-closed evidence
 
 ### Summary
