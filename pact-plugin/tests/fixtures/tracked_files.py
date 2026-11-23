@@ -249,3 +249,60 @@ def tracked_glob(repo, pattern, known_member=None, *, keep_deleted=False,
         known_member=known_member, keep_deleted=keep_deleted,
         allow_empty=allow_empty,
     )
+
+
+def tracked_union(repo_root, relative_dirs, pattern=None, *, keep_deleted=False):
+    """``tracked_files`` for each of several directories, from ONE index query.
+
+    The per-directory contract holds: a directory with no tracked file raises
+    the same ``empty tracked population`` refusal, deleted index entries stay
+    only when ``keep_deleted`` is true, and a tree git cannot answer for (a
+    gitless export, an unreadable index) falls back to one ``tracked_files``
+    call per directory.
+    """
+    repo_root = Path(os.path.abspath(repo_root))
+    if not repo_root.is_dir():
+        raise AssertionError(f"repository root is not a directory: {repo_root}")
+    relatives = []
+    for relative_dir in relative_dirs:
+        relative = PurePosixPath(relative_dir or ".")
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError(f"relative_dir escapes the repository: {relative_dir!r}")
+        relatives.append(relative)
+    if pattern is not None:
+        glob = PurePosixPath(pattern)
+        if glob.is_absolute() or ".." in glob.parts:
+            raise ValueError(f"pattern escapes the repository: {pattern!r}")
+
+    def per_directory():
+        return sorted({
+            path
+            for relative in relatives
+            for path in tracked_files(
+                repo_root, str(relative), pattern, keep_deleted=keep_deleted)
+        })
+
+    pathspecs = [_pathspec(relative, pattern) for relative in relatives]
+    result = _git(repo_root, "ls-files", "-z", "--", *pathspecs)
+    if result is None or result.returncode != 0:
+        return per_directory()
+    entries = [entry for entry in result.stdout.split("\0") if entry]
+    if not entries:
+        # an empty answer is a layout gap only for a checkout-free copy
+        # nested in an unrelated repository; anywhere else it is a refusal
+        if _copy_inside_unrelated_repository(repo_root):
+            return per_directory()
+        raise AssertionError(
+            f"empty tracked population for {pathspecs!r} from git index")
+    for relative, pathspec in zip(relatives, pathspecs):
+        prefix = "" if str(relative) == "." else f"{relative}/"
+        if not any(entry.startswith(prefix) for entry in entries):
+            raise AssertionError(
+                f"empty tracked population for {pathspec!r} from git index")
+    files = [repo_root / PurePosixPath(entry) for entry in entries]
+    if not keep_deleted:
+        files = [path for path in files if path.is_file()]
+    if not files:
+        raise AssertionError(
+            f"empty tracked population for {pathspecs!r} from git index")
+    return sorted(files)

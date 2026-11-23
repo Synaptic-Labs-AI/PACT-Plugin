@@ -12,7 +12,7 @@ import tarfile
 
 import pytest
 
-from fixtures.tracked_files import tracked_files, tracked_glob
+from fixtures.tracked_files import tracked_files, tracked_glob, tracked_union
 
 
 def _repo(root):
@@ -232,3 +232,66 @@ def test_file_symlink_escaping_the_export_is_refused(tmp_path):
     (export / "a.md").write_text("a\n", encoding="utf-8")
     with pytest.raises(AssertionError, match="outside the repository root"):
         tracked_files(export, ".", "*.md")
+
+
+_POPULATED = ["pact-plugin/agents", "pact-plugin/skills", "pact-plugin/templates"]
+
+
+def _union_repo(root):
+    """A plugin directory with tracked Markdown in three directories, one of
+    them nested, and an empty fourth one."""
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+    for name in ("agents", "skills/pact-memory", "templates"):
+        directory = root / "pact-plugin" / name
+        directory.mkdir(parents=True)
+        (directory / "a.md").write_text("a\n", encoding="utf-8")
+    (root / "pact-plugin" / "reference").mkdir()
+    subprocess.run(["git", "-C", str(root), "add", "--", "pact-plugin"],
+                   check=True, capture_output=True)
+    return root
+
+
+def test_union_answers_like_the_single_queries_from_one_index_query(tmp_path, monkeypatch):
+    root = _union_repo(tmp_path / "repo")
+    expected = sorted(
+        path for directory in _POPULATED
+        for path in tracked_files(root, directory, "**"))
+    real_run = subprocess.run
+    git_calls = []
+
+    def counting_run(command, *args, **kwargs):
+        if command and command[0] == "git":
+            git_calls.append(command)
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", counting_run)
+    assert tracked_union(root, _POPULATED, "**") == expected
+    assert len(git_calls) == 1, git_calls
+
+
+def test_union_names_an_empty_directory_as_a_single_query_does(tmp_path):
+    root = _union_repo(tmp_path / "repo")
+    with pytest.raises(AssertionError, match="empty tracked population"):
+        tracked_union(root, ["pact-plugin/agents", "pact-plugin/reference"], "**")
+
+
+def test_union_falls_back_to_one_query_per_directory_when_git_cannot_answer(
+        tmp_path):
+    root = _union_repo(tmp_path / "repo")
+    (root / ".git" / "index").write_bytes(b"\x00corrupt")
+    with pytest.raises(AssertionError, match="Refusing to widen"):
+        tracked_union(root, _POPULATED, "**")
+
+
+def test_union_drops_a_deleted_entry_unless_asked_to_keep_it(tmp_path):
+    root = _union_repo(tmp_path / "repo")
+    doomed = root / "pact-plugin" / "templates" / "a.md"
+    doomed.unlink()
+    assert doomed not in tracked_union(root, _POPULATED, "**")
+    assert doomed in tracked_union(root, _POPULATED, "**", keep_deleted=True)
+
+
+def test_union_refuses_a_directory_that_escapes_the_repository(tmp_path):
+    root = _union_repo(tmp_path / "repo")
+    with pytest.raises(ValueError, match="escapes the repository"):
+        tracked_union(root, ["pact-plugin/agents", "../elsewhere"], "**")

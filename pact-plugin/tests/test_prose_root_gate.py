@@ -122,13 +122,11 @@ _TELEGRAM = (
 _TELEGRAM_PREMISE = ("telegram/config.py", 'Path.home() / ".claude" / "pact-telegram"')
 
 # Justification for the one reference/ literal: the sentence documents the
-# memory DB's DEFAULT, which is hard-pinned to the default root in code.
-# Migrating the prose would describe a default that does not exist.
+# default that _DB_PIN names.
 _CONFIG_DOC_PIN = (
-    "documents the default-root-pinned memory DB: "
-    "skills/pact-memory/scripts/config.py:186 (#1410) pins "
-    "~/.claude/pact-memory, so migrating this prose would describe a "
-    "default that does not exist"
+    _DB_PIN
+    + "; reference/config.md documents that default, so migrating the prose "
+    "would describe a default that does not exist"
 )
 
 # Premise pin for _CONFIG_DOC_PIN. ARM2 matches only the

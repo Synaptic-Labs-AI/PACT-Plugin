@@ -14,6 +14,7 @@ Tests cover:
 """
 import ast
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -21,6 +22,7 @@ import pytest
 
 from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES, SURFACE_GLOBS
 from fixtures.tracked_files import tracked_files as _shared_tracked_files
+from fixtures.tracked_files import tracked_union as _shared_tracked_union
 from helpers import parse_frontmatter
 from test_peer_review_cold_lane_pin import FORWARD_POINTER
 
@@ -57,9 +59,14 @@ def _collection_population(relative_dir, pattern):
     Only the helper's empty-population shape is a layout omission. Its
     fail-closed refusals (unavailable git, an unsafe root) fail in every
     layout rather than skipping as though the artifact were absent.
+
+    ``relative_dir`` may name several directories; one index query then
+    answers for all of them.
     """
     try:
-        return _shared_tracked_files(REPO_ROOT, relative_dir, pattern)
+        if isinstance(relative_dir, str):
+            return _shared_tracked_files(REPO_ROOT, relative_dir, pattern)
+        return _shared_tracked_union(REPO_ROOT, relative_dir, pattern)
     except AssertionError as exc:
         if "empty tracked population" not in str(exc):
             raise
@@ -628,12 +635,6 @@ class TestNoFirstActionFossilInSkillBodies:
         )
 
 
-# Named references the decoder resolves. The map is deliberately closed:
-# separators (lowbar/underbar/under/UnderBar -> "_", hyphen/dash/minus ->
-# "-", nbsp/NBSP/NonBreakingSpace -> space), the canonical whitespace
-# names (NewLine -> LF, Tab -> TAB), and the backslash name (bsol). Any
-# name outside it stays literal, the same contract as a numeric reference
-# to a character the normalization does not fold.
 _NAMED_REFERENCES = {
     "lowbar": "_",
     "underbar": "_",
@@ -650,25 +651,19 @@ _NAMED_REFERENCES = {
     "bsol": "\\",
 }
 
-# The characters the normalization folds or strips, so a reference that
-# resolves to one changes the scanned text: separators (_ - space) and
-# Markdown delimiters (* ~ `). Whitespace joins them via str.isspace().
-_FOLDABLE = "_- *~`"
+# Markdown delimiters the strip step removes. Named once: the fold set, the
+# escape set and the strip all read it.
+_DELIMITERS = "*~`"
+# The characters a decoded reference may become: the separators and the
+# delimiters. Whitespace joins them through str.isspace().
+_FOLDABLE = "_-" + _DELIMITERS
 
-# Characters the entity decoder may resolve. A backslash is not foldable
-# itself, but decoding it matters because the unescape step runs AFTER
-# this decoder and consumes it as an escape introducer.
+# A backslash is not foldable itself, but decoding it matters: the unescape
+# step runs after the decoder and consumes it as an escape introducer.
 _ENTITY_RESOLVABLE = _FOLDABLE + "\\"
 
 
 def _foldable_entity(match):
-    """Bounded entity decoder for the memory_saved pin: numeric references
-    and the named references in _NAMED_REFERENCES are resolved when the
-    character is one the normalization folds or strips — a separator, a
-    Markdown delimiter, whitespace — or a backslash the unescape step
-    consumes. Any other reference — unlisted name, malformed, over-long
-    (past CPython's int digit limit), over-range (past chr's valid
-    range), or a character outside that set — is returned unchanged."""
     token = match.group(1)
     if token.startswith("#"):
         code = token[1:]
@@ -694,16 +689,49 @@ SURFACE_DIRECTORIES = frozenset(LLM_LOADED_DIRECTORY_NAMES)
 def _instruction_surface_population():
     """Every tracked markdown file across the LLM-loaded surfaces.
 
-    The scan sequence is derived from SURFACE_DIRECTORIES — the same
-    enumeration the structural and drift arms check — so there is no second
-    literal tuple to fall out of step. Built from the collection-time
-    populations so an untracked scratch file stays invisible and the
-    installed-layout skip behavior matches the rest of the module.
+    The directories come from SURFACE_DIRECTORIES, the enumeration the
+    structural and drift arms check, and one index query answers for all of
+    them. Built from the collection-time population so an untracked scratch
+    file stays invisible and the installed-layout skip behavior matches the
+    rest of the module.
     """
-    files = []
-    for surface in sorted(SURFACE_DIRECTORIES):
-        files.extend(_collection_population(f"{PLUGIN_ROOT.name}/{surface}", "**"))
-    return sorted(p for p in files if p.suffix.lower() in (".md", ".markdown"))
+    directories = [
+        f"{PLUGIN_ROOT.name}/{surface}" for surface in sorted(SURFACE_DIRECTORIES)
+    ]
+    files = _collection_population(directories, "**")
+    return [p for p in files if p.suffix.lower() in (".md", ".markdown")]
+
+
+@pytest.fixture(scope="module")
+def _seeded_repository(tmp_path_factory):
+    """One tracked repository holding the seven surface files, built once.
+
+    Every arm that needs a tracked repository copies this one instead of
+    running git init and git add for itself.
+    """
+    repo = tmp_path_factory.mktemp("seeded") / "repo"
+    plugin = repo / "pact-plugin"
+    for relative in TestMemorySavedRetiredFromInstructionSurfaces.SURFACE_FILES:
+        path = plugin / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("clean\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "--", "pact-plugin"], cwd=repo, check=True)
+    return repo
+
+
+@pytest.fixture
+def seeded_plugin(tmp_path, monkeypatch, _seeded_repository):
+    """Point the pin at a private copy of the seeded repository.
+
+    Each test gets its own copy, so a file one test writes never reaches the
+    next. Copying a seven-file repository costs no subprocess.
+    """
+    repo = tmp_path / "repo"
+    shutil.copytree(_seeded_repository, repo)
+    monkeypatch.setitem(globals(), "REPO_ROOT", repo)
+    monkeypatch.setitem(globals(), "PLUGIN_ROOT", repo / "pact-plugin")
+    return repo / "pact-plugin"
 
 
 class TestMemorySavedRetiredFromInstructionSurfaces:
@@ -721,19 +749,8 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     and stays out of scope.
 
     The rule is a STRICT TOKEN BAN: after normalization, any match of
-    "memory[-_ ]*saved" is an offender, with no context test.
-    Normalization decodes character references first and then unescapes
-    backslashes. An escape is a backslash before a separator, a Markdown
-    delimiter, or a line break. The decoder resolves a numeric reference,
-    or a named reference in its closed map, when the character is one
-    the normalization folds or strips — separators (_ - space), Markdown
-    delimiters (* ~ `), whitespace, or a backslash the unescape step
-    consumes; every other reference stays literal, a named reference
-    outside the map included. It then strips the Markdown delimiters
-    asterisk, tilde and backtick, collapses whitespace, and case-folds.
-    Those steps cover identifier, hyphen, space, repeated-separator,
-    escaped-separator, entity, camelCase, zero-separator and case
-    spellings, plus markup or line wrapping around the words.
+    "memory[-_ ]*saved" is an offender, with no context test. The
+    normalization itself is stated once, at ``_normalize``.
 
     The cost is deliberate: ordinary English containing "memory saved"
     is an offender too and must be reworded, and the diagnostic says so
@@ -762,10 +779,10 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     # an identifier, a hyphenated compound, an ordinary English phrase and
     # a zero-separator run all match the same rule.
     FORBIDDEN_PATTERN = re.compile(r"memory[-_ ]*saved")
-    # The escapes the pin understands: a backslash before a separator
-    # character, a Markdown delimiter, or a line break. Any other
-    # backslash stays literal.
-    _ESCAPABLE = "_*`~ -\n\r"
+    # A backslash before a separator, a delimiter or a line break is an
+    # escape; any other backslash stays literal.
+    _ESCAPABLE = _FOLDABLE + " \n\r"
+    _UNESCAPE = re.compile("\\\\([" + re.escape(_ESCAPABLE) + "])")
     _ENTITY_REFERENCE = re.compile(
         r"&(#(?:[xX][0-9a-fA-F]+|\d+)|[A-Za-z]+);"
     )
@@ -861,43 +878,26 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         "memory** **saved",
     )
 
-    @staticmethod
-    def _seed_tracked_repo(repo):
-        plugin = repo / "pact-plugin"
-        for relative in TestMemorySavedRetiredFromInstructionSurfaces.SURFACE_FILES:
-            path = plugin / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("clean\n", encoding="utf-8")
-        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-        subprocess.run(["git", "add", "--", "pact-plugin"], cwd=repo, check=True)
-        return plugin
-
     def test_population_covers_every_surface_and_nested_skill_markdown(
-            self, tmp_path, monkeypatch):
-        plugin = self._seed_tracked_repo(tmp_path)
-        (plugin / "skills" / "untracked.md").write_text("memory_saved\n")
-        monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
-        monkeypatch.setitem(globals(), "PLUGIN_ROOT", plugin)
+            self, seeded_plugin):
+        (seeded_plugin / "skills" / "untracked.md").write_text("memory_saved\n")
 
         assert {
-            path.relative_to(plugin).as_posix()
+            path.relative_to(seeded_plugin).as_posix()
             for path in _instruction_surface_population()
         } == set(self.SURFACE_FILES)
 
     def test_pin_rejects_case_and_markdown_extension_variants(
-            self, tmp_path, monkeypatch):
+            self, seeded_plugin):
         """Uppercase and .markdown extensions are Markdown instruction files
         too; the population must not let them silently escape the pin."""
-        plugin = self._seed_tracked_repo(tmp_path)
-        (plugin / "skills" / "GUIDE.MD").write_text("memory_saved\n")
-        (plugin / "agents" / "NOTES.markdown").write_text("memory-saved\n")
+        (seeded_plugin / "skills" / "GUIDE.MD").write_text("memory_saved\n")
+        (seeded_plugin / "agents" / "NOTES.markdown").write_text("memory-saved\n")
         subprocess.run(
             ["git", "add", "--", "pact-plugin/skills/GUIDE.MD",
              "pact-plugin/agents/NOTES.markdown"],
-            cwd=tmp_path, check=True,
+            cwd=seeded_plugin.parent, check=True,
         )
-        monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
-        monkeypatch.setitem(globals(), "PLUGIN_ROOT", plugin)
 
         with pytest.raises(AssertionError) as exc_info:
             self.test_no_memory_saved_in_any_llm_loaded_surface()
@@ -907,43 +907,13 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
 
     @classmethod
     def _decode_references(cls, text):
-        """Resolve character references on the raw text.
-
-        This runs BEFORE the unescape step, which is what lets an encoded
-        backslash (``&#92;``, ``&bsol;``) become the backslash that
-        escapes the next character; the decoder keeps every other
-        reference literal.
-        """
-        decoded = []
-        index = 0
-        while index < len(text):
-            if text[index] == "&":
-                reference = cls._ENTITY_REFERENCE.match(text, index)
-                if reference is not None:
-                    resolved = _foldable_entity(reference)
-                    if resolved != reference.group(0):
-                        decoded.append(resolved)
-                        index = reference.end()
-                        continue
-            decoded.append(text[index])
-            index += 1
-        return "".join(decoded)
+        """Resolve character references on the raw text."""
+        return cls._ENTITY_REFERENCE.sub(_foldable_entity, text)
 
     @classmethod
     def _unescape(cls, text):
         """Resolve a backslash before a separator, delimiter, or line break."""
-        unescaped = []
-        index = 0
-        while index < len(text):
-            char = text[index]
-            if (char == "\\" and index + 1 < len(text)
-                    and text[index + 1] in cls._ESCAPABLE):
-                unescaped.append(text[index + 1])
-                index += 2
-                continue
-            unescaped.append(char)
-            index += 1
-        return "".join(unescaped)
+        return cls._UNESCAPE.sub(r"\1", text)
 
     @classmethod
     def _normalize(cls, text):
@@ -956,7 +926,7 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         removes it (``memory\\*saved``).
         """
         unescaped = cls._unescape(cls._decode_references(text))
-        stripped = "".join(char for char in unescaped if char not in "*~`")
+        stripped = "".join(char for char in unescaped if char not in _DELIMITERS)
         return " ".join(stripped.split()).casefold()
 
     @classmethod
@@ -970,20 +940,17 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
 
     @pytest.mark.parametrize("form", PROHIBITED_FORMS)
     def test_pin_rejects_prohibited_form_on_every_surface(
-            self, form, tmp_path, monkeypatch):
+            self, form, seeded_plugin):
         """Every prohibited form is rejected, and the scan names every
         offending surface, when all seven surfaces carry the form at once.
 
-        One seeded temporary Git repo per form, one scan per form. Seeding
-        every surface in that single scan is what binds the axis: a
-        diagnostic that names only the first offender, or a scan that stops
-        early, leaves the un-named surfaces unasserted.
+        One scan per form. Seeding every surface in that single scan is
+        what binds the axis: a diagnostic that names only the first
+        offender, or a scan that stops early, leaves the un-named surfaces
+        unasserted.
         """
-        plugin = self._seed_tracked_repo(tmp_path)
-        monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
-        monkeypatch.setitem(globals(), "PLUGIN_ROOT", plugin)
         for surface in self.SURFACE_FILES:
-            (plugin / surface).write_text(form, encoding="utf-8")
+            (seeded_plugin / surface).write_text(form, encoding="utf-8")
 
         with pytest.raises(
                 AssertionError, match="re-teach the retired") as exc_info:
@@ -996,7 +963,7 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             )
 
     def test_strict_ban_flags_ordinary_english_and_says_reword(
-            self, tmp_path, monkeypatch):
+            self, seeded_plugin):
         """The ban's cost, pinned: plain English using the phrase is an
         offender and the diagnostic tells the author to reword.
 
@@ -1004,31 +971,26 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         is the complexity this pin deliberately dropped, so an author who
         means the ordinary English phrase changes the words, not the pin.
         """
-        plugin = self._seed_tracked_repo(tmp_path)
-        (plugin / "agents" / "pact-orchestrator.md").write_text(
+        (seeded_plugin / "agents" / "pact-orchestrator.md").write_text(
             "Your agent memory saved you a re-read.\n", encoding="utf-8"
         )
-        monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
-        monkeypatch.setitem(globals(), "PLUGIN_ROOT", plugin)
 
         with pytest.raises(AssertionError, match="Reword") as exc_info:
             self.test_no_memory_saved_in_any_llm_loaded_surface()
         assert "pact-plugin/agents/pact-orchestrator.md" in str(exc_info.value)
 
-    def test_scan_visits_every_population_entry(
-            self, tmp_path, monkeypatch):
+    def test_scan_visits_every_population_entry(self, seeded_plugin, monkeypatch):
         """A truncated scan must red.
 
         The offender is the LAST population entry, so a slice or an early
         break that drops the tail leaves it unscanned. The surface-file
         control cannot catch that: it checks list membership, not what the
         loop actually read."""
-        plugin = self._seed_tracked_repo(tmp_path)
-        monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
-        monkeypatch.setitem(globals(), "PLUGIN_ROOT", plugin)
-        offender = plugin / "templates" / "zz-last-entry.md"
+        offender = seeded_plugin / "templates" / "zz-last-entry.md"
         offender.write_text("memory_saved\n", encoding="utf-8")
-        population = [plugin / relative for relative in self.SURFACE_FILES]
+        population = [
+            seeded_plugin / relative for relative in self.SURFACE_FILES
+        ]
         population.append(offender)
         monkeypatch.setitem(
             globals(), "_instruction_surface_population", lambda: population
@@ -1088,26 +1050,19 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             f"{sorted(scoped ^ set(SURFACE_DIRECTORIES))}"
         )
 
-    def test_pin_names_non_utf8_surface(self, tmp_path, monkeypatch):
-        plugin = self._seed_tracked_repo(tmp_path)
-        path = plugin / "agents" / "pact-orchestrator.md"
+    def test_pin_names_non_utf8_surface(self, seeded_plugin):
+        path = seeded_plugin / "agents" / "pact-orchestrator.md"
         path.write_bytes(b"\xff")
-        monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
-        monkeypatch.setitem(globals(), "PLUGIN_ROOT", plugin)
 
         with pytest.raises(AssertionError, match="is not valid UTF-8") as exc_info:
             self.test_no_memory_saved_in_any_llm_loaded_surface()
         assert "pact-plugin/agents/pact-orchestrator.md" in str(exc_info.value)
 
-    def test_pin_names_offender_and_undecodable_together(
-            self, tmp_path, monkeypatch):
-        plugin = self._seed_tracked_repo(tmp_path)
-        (plugin / "skills" / "pact-agent-teams" / "SKILL.md").write_text(
+    def test_pin_names_offender_and_undecodable_together(self, seeded_plugin):
+        (seeded_plugin / "skills" / "pact-agent-teams" / "SKILL.md").write_text(
             "memory_saved", encoding="utf-8"
         )
-        (plugin / "agents" / "pact-orchestrator.md").write_bytes(b"\xff")
-        monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
-        monkeypatch.setitem(globals(), "PLUGIN_ROOT", plugin)
+        (seeded_plugin / "agents" / "pact-orchestrator.md").write_bytes(b"\xff")
 
         with pytest.raises(AssertionError) as exc_info:
             self.test_no_memory_saved_in_any_llm_loaded_surface()
@@ -1115,26 +1070,12 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         assert "pact-plugin/skills/pact-agent-teams/SKILL.md" in message
         assert "pact-plugin/agents/pact-orchestrator.md" in message
 
-    def test_pin_survives_over_long_numeric_reference(
-            self, tmp_path, monkeypatch):
-        """A numeric reference past CPython's 4300-digit int limit must fall
-        through to the literal-stays path, not kill the pin with a traceback
-        raised from the entity decoder."""
-        plugin = self._seed_tracked_repo(tmp_path)
-        (plugin / "commands" / "orchestrate.md").write_text(
-            "memory&#" + "9" * 5000 + ";saved", encoding="utf-8"
-        )
-        monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
-        monkeypatch.setitem(globals(), "PLUGIN_ROOT", plugin)
-
-        # Completing without raising IS the assertion: with the conversion
-        # outside _foldable_entity's try, int() raises ValueError and this
-        # call dies instead of leaving the reference literal.
-        self.test_no_memory_saved_in_any_llm_loaded_surface()
-
     @pytest.mark.parametrize(
         "content,why",
         [
+            ("memory&#" + "9" * 5000 + ";saved",
+             "an over-long numeric reference stays literal (int's digit "
+             "limit is caught, not propagated)"),
             ("memory&#99999999999;saved",
              "an over-range numeric reference stays literal (chr's range "
              "failure is caught, not propagated)"),
@@ -1154,92 +1095,42 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
              "that resolved every reference would decode it into the "
              "banned token and make the pin raise"),
         ],
-        ids=["over-range", "unlisted-name", "malformed-ref", "non-separator",
-             "entity-letter"],
+        ids=["over-long", "over-range", "unlisted-name", "malformed-ref",
+             "non-separator", "entity-letter"],
     )
     def test_pin_passes_when_reference_stays_literal(
-            self, content, why, tmp_path, monkeypatch):
-        plugin = self._seed_tracked_repo(tmp_path)
-        (plugin / "commands" / "orchestrate.md").write_text(
+            self, content, why, seeded_plugin):
+        """The file is clean because the decoder leaves the reference
+        literal. A decoder that over-resolves it raises on the banned
+        token, and that raise fails this arm with the pin's own message."""
+        (seeded_plugin / "commands" / "orchestrate.md").write_text(
             content, encoding="utf-8"
         )
-        monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
-        monkeypatch.setitem(globals(), "PLUGIN_ROOT", plugin)
-
-        # The file is clean exactly because the reference stays literal: a
-        # decoder that over-resolves it (treats a non-foldable reference as
-        # foldable) makes the pin raise, and this wrapper names the
-        # contract. Faults that are not the pin's own AssertionError (an
-        # environment refusal, a pytest skip, a decoder crash) propagate
-        # unchanged rather than being misattributed to the decoder's
-        # contract.
-        try:
-            self.test_no_memory_saved_in_any_llm_loaded_surface()
-        except AssertionError as exc:
-            if "retired memory_saved flag" not in str(exc):
-                # An environment or fixture refusal is not the decoder's
-                # contract; it propagates unchanged instead of being
-                # rewritten as a decoder failure.
-                raise
-            raise AssertionError(
-                f"decoder must leave {content!r} literal: {why}. "
-                f"Decoder instead: {exc!r}"
-            ) from exc
-
-    def test_literal_stays_wrapper_lets_environment_faults_propagate(
-            self, tmp_path, monkeypatch):
-        """A git/fixture refusal must not be rewritten as the decoder's
-        contract. Catching it and answering with the decoder message makes a
-        broken environment read as a decoder regression."""
-        plugin = self._seed_tracked_repo(tmp_path)
-        monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
-        monkeypatch.setitem(globals(), "PLUGIN_ROOT", plugin)
-
-        def environment_refusal():
-            raise AssertionError("git is unavailable for the pin's root")
-
-        monkeypatch.setitem(
-            globals(), "_instruction_surface_population", environment_refusal
-        )
-
-        with pytest.raises(AssertionError) as exc_info:
-            self.test_pin_passes_when_reference_stays_literal(
-                "memory&#10;saved", "why", tmp_path, monkeypatch
-            )
-        assert str(exc_info.value).startswith("git is unavailable"), (
-            "an environment refusal must propagate unchanged; it was "
-            f"rewritten as: {exc_info.value}"
-        )
+        self.test_no_memory_saved_in_any_llm_loaded_surface()
 
     def test_real_run_names_a_silently_narrowed_population(
-            self, tmp_path, monkeypatch):
+            self, seeded_plugin, monkeypatch):
         """If the tracked-file fixture narrows to a strict subset (the
         documented PARTIAL-overlap boundary in tests/fixtures/tracked_files.py),
         the real-tree run must fail loudly instead of passing green over a
         narrowed world."""
-        plugin = self._seed_tracked_repo(tmp_path)
-        monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
-        monkeypatch.setitem(globals(), "PLUGIN_ROOT", plugin)
         monkeypatch.setitem(
             globals(),
             "_instruction_surface_population",
-            lambda: [plugin / "agents" / "pact-orchestrator.md"],
+            lambda: [seeded_plugin / "agents" / "pact-orchestrator.md"],
         )
 
         with pytest.raises(AssertionError, match="narrowed"):
             self.test_no_memory_saved_in_any_llm_loaded_surface()
 
     def test_control_fires_when_nested_recursion_member_missing(
-            self, tmp_path, monkeypatch):
+            self, seeded_plugin, monkeypatch):
         """A narrowed world that retains the six per-surface members but
         loses the nested-recursion member must fire the control: recursion
         into nested skill directories is what keeps that file scanned."""
-        plugin = self._seed_tracked_repo(tmp_path)
-        monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
-        monkeypatch.setitem(globals(), "PLUGIN_ROOT", plugin)
         nested = "skills/pact-testing-strategies/references/test-pyramid.md"
         six = [
-            plugin / relative for relative in self.SURFACE_FILES
+            seeded_plugin / relative for relative in self.SURFACE_FILES
             if relative != nested
         ]
         monkeypatch.setitem(
@@ -1268,17 +1159,7 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             except UnicodeDecodeError:
                 undecodable.append(path)
                 continue
-            # Strict ban: normalize, then match anywhere. Normalization order is
-            # load-bearing: character references are decoded FIRST, then
-            # backslashes are unescaped, so an encoded backslash
-            # (memory&#92;_saved, memory&bsol;_saved) becomes the escape the
-            # next character needs. The escape step resolves a backslash
-            # before a separator, a Markdown delimiter, or a line break;
-            # the entity step resolves a numeric reference, or a named
-            # reference IN _NAMED_REFERENCES, when the character is one the
-            # normalization folds or strips (separators _ - space,
-            # delimiters * ~ `, whitespace) or a backslash; every other
-            # reference stays literal. Measured out-of-contract misses,
+            # Measured misses,
             # each with its reason: an escaped backslash before a
             # separator (memory\\_saved — the surviving backslash is not
             # folded); a double-encoded entity (memory&amp;#95;saved and
