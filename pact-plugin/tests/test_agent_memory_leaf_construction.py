@@ -68,20 +68,34 @@ def constructed_leaf_count(text):
     return len(_CONSTRUCTED_LEAF.findall(text))
 
 
+# The six instruction directories as this pin holds them: a literal, not the
+# shared census. An arm that compared the census with itself would hold
+# whatever the census said.
+SIX_LOADED_DIRECTORIES = (
+    "agents", "commands", "protocols", "reference", "skills", "templates",
+)
+
+
 def test_census_reaches_every_loaded_directory():
-    """Every directory of the shared census contributes a scanned file.
+    """The shared census still names the six, and every one of them
+    contributes a scanned file.
 
     The census is shared, so a narrowed scan can only originate here: a
-    re-hardcoded tuple, a filter, a shallower walk. The names the scan
-    actually reads must still be the shared six.
+    re-hardcoded tuple, a filter, a shallower walk. The six are held here
+    as a literal so that narrowing the census reddens this module on its
+    own, and the scan is read against that literal.
     """
+    assert LLM_LOADED_DIRECTORY_NAMES == SIX_LOADED_DIRECTORIES, (
+        f"the shared census names {LLM_LOADED_DIRECTORY_NAMES!r}, not the "
+        f"six instruction directories; this pin scans only what it names"
+    )
     scanned = {
         path.relative_to(_PLUGIN_ROOT).parts[0] for path in _shipped_md_files()
     }
-    assert scanned == set(LLM_LOADED_DIRECTORY_NAMES), (
-        f"the scan reaches {sorted(scanned)}; the shared census names "
-        f"{sorted(LLM_LOADED_DIRECTORY_NAMES)}. A directory the scan no "
-        f"longer reaches is a surface this pin silently stopped checking."
+    assert scanned == set(SIX_LOADED_DIRECTORIES), (
+        f"the scan reaches {sorted(scanned)}; the six directories are "
+        f"{list(SIX_LOADED_DIRECTORIES)}. A directory the scan no longer "
+        f"reaches is a surface this pin silently stopped checking."
     )
 
 

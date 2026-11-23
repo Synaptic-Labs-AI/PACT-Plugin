@@ -33,6 +33,13 @@ PLUGIN_ROOT = Path(__file__).parent.parent
 # hits across tests, hooks, README and other non-instruction files.
 CENSUS_DIRS = LLM_LOADED_DIRECTORY_NAMES
 
+# The six instruction directories as this gate holds them: a literal, not the
+# shared census. Comparing the scan with the census itself holds whatever the
+# census says.
+SIX_LOADED_DIRECTORIES = (
+    "agents", "commands", "protocols", "reference", "skills", "templates",
+)
+
 # Suffix ALLOWLIST, and it is load-bearing rather than defence-in-depth: it is
 # the only mechanism that excludes `__pycache__/*.pyc`. No (path, literal,
 # count) triple can key a pycache path — the count is a property of the
@@ -479,17 +486,22 @@ def test_control_scan_population_is_non_empty():
 
 
 def test_census_reaches_each_loaded_directory():
-    """The scan population must contain every directory of the shared census.
+    """The scan population must contain every one of the six directories.
 
     `test_control_scan_population_is_non_empty` is satisfied by any 50 files,
     so a directory dropped from CENSUS_DIRS leaves it green. This arm names
-    the directories.
+    the directories, and holds them as a literal so that a narrowed shared
+    census reddens this module on its own.
     """
+    assert CENSUS_DIRS == SIX_LOADED_DIRECTORIES, (
+        f"the census population is {CENSUS_DIRS!r}, not the six instruction "
+        f"directories; this gate scans only what it names"
+    )
     scanned = {rel.split("/")[0] for rel, _ in _scanned_files()}
-    assert scanned == set(LLM_LOADED_DIRECTORY_NAMES), (
-        f"the scan reaches {sorted(scanned)}; the shared census names "
-        f"{sorted(LLM_LOADED_DIRECTORY_NAMES)}. A directory the scan no "
-        f"longer reaches is a surface this gate silently stopped checking."
+    assert scanned == set(SIX_LOADED_DIRECTORIES), (
+        f"the scan reaches {sorted(scanned)}; the six directories are "
+        f"{list(SIX_LOADED_DIRECTORIES)}. A directory the scan no longer "
+        f"reaches is a surface this gate silently stopped checking."
     )
 
 

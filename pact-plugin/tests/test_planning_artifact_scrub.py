@@ -382,15 +382,27 @@ def _scan_directory(directory: Path) -> list[Violation]:
     return violations
 
 
-@pytest.mark.parametrize("name", LLM_LOADED_DIRECTORY_NAMES)
+# The six instruction directories as this scrub holds them: a literal, not
+# the shared census. Parametrizing over the census would remove a narrowed
+# directory's case instead of failing it.
+SIX_LOADED_DIRECTORIES = (
+    "agents", "commands", "protocols", "reference", "skills", "templates",
+)
+
+
+@pytest.mark.parametrize("name", SIX_LOADED_DIRECTORIES)
 def test_census_reaches_each_loaded_directory(name):
-    """One case per directory of the shared census.
+    """One case for each of the six directories, held here as a literal.
 
     The per-directory tests below are parametrized over this module's own
     tuple, so narrowing that tuple removes their cases instead of failing
-    them. Iterating the shared census keeps all six cases, and each must
-    still find its directory in the tuple with Markdown under it.
+    them. Each of the six cases must find its directory in the shared census
+    and in the tuple the census builds, with Markdown under it.
     """
+    assert name in LLM_LOADED_DIRECTORY_NAMES, (
+        f"{name}/ is one of the six instruction directories but the shared "
+        f"census no longer names it; the scrub silently stopped checking it"
+    )
     directory = PACT_PLUGIN_ROOT / name
     assert directory in LLM_LOADED_DIRECTORIES, (
         f"{name}/ is in the shared census but not in LLM_LOADED_DIRECTORIES; "
