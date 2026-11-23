@@ -4,8 +4,9 @@ The helper's only unsafe branch is the filesystem fallback: it must serve a
 gitless export and must refuse when the absence of git hides a real checkout.
 
 The union query, which answers for several directories from one index query,
-keeps each per-directory refusal and refuses an escaping directory or pattern
-before it asks git.
+keeps each per-directory refusal, refuses an escaping directory or pattern and
+an empty request before it asks git, and falls back to one query per directory
+for a tree git cannot describe.
 """
 
 import io
@@ -255,13 +256,10 @@ def _union_repo(root):
     return root
 
 
-def test_union_answers_like_the_single_queries_from_one_index_query(tmp_path, monkeypatch):
-    root = _union_repo(tmp_path / "repo")
-    expected = sorted(
-        path for directory in _POPULATED
-        for path in tracked_files(root, directory, "**"))
-    real_run = subprocess.run
+def _count_git_calls(monkeypatch):
+    """Record every git invocation made from here on."""
     git_calls = []
+    real_run = subprocess.run
 
     def counting_run(command, *args, **kwargs):
         if command and command[0] == "git":
@@ -269,6 +267,16 @@ def test_union_answers_like_the_single_queries_from_one_index_query(tmp_path, mo
         return real_run(command, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", counting_run)
+    return git_calls
+
+
+def test_union_answers_like_the_single_queries_from_one_index_query(tmp_path, monkeypatch):
+    root = _union_repo(tmp_path / "repo")
+    expected = sorted(
+        path for directory in _POPULATED
+        for path in tracked_files(root, directory, "**"))
+    git_calls = _count_git_calls(monkeypatch)
+
     assert tracked_union(root, _POPULATED, "**") == expected
     assert len(git_calls) == 1, git_calls
 
@@ -279,20 +287,73 @@ def test_union_names_an_empty_directory_as_a_single_query_does(tmp_path):
         tracked_union(root, ["pact-plugin/agents", "pact-plugin/reference"], "**")
 
 
-def test_union_falls_back_to_one_query_per_directory_when_git_cannot_answer(
-        tmp_path):
+def test_union_refuses_to_ask_for_no_directory(tmp_path, monkeypatch):
+    """With no pathspec, git ls-files answers for the whole repository, so an
+    empty request is refused before git is asked."""
     root = _union_repo(tmp_path / "repo")
-    (root / ".git" / "index").write_bytes(b"\x00corrupt")
-    with pytest.raises(AssertionError, match="Refusing to widen"):
+    git_calls = _count_git_calls(monkeypatch)
+
+    with pytest.raises(AssertionError, match="empty tracked population"):
+        tracked_union(root, [], "**")
+    assert git_calls == [], git_calls
+
+
+def test_union_refuses_a_directory_whose_tracked_files_are_all_deleted(tmp_path):
+    """The per-directory contract holds after the existence filter: a
+    directory with no live file is refused the way one ``tracked_files`` call
+    refuses it, not dropped from the answer while other directories answer."""
+    root = _union_repo(tmp_path / "repo")
+    (root / "pact-plugin" / "templates" / "a.md").unlink()
+
+    with pytest.raises(AssertionError, match="every tracked file is deleted"):
         tracked_union(root, _POPULATED, "**")
+    kept = tracked_union(root, _POPULATED, "**", keep_deleted=True)
+    assert root / "pact-plugin" / "templates" / "a.md" in kept
 
 
 def test_union_drops_a_deleted_entry_unless_asked_to_keep_it(tmp_path):
     root = _union_repo(tmp_path / "repo")
+    survivor = root / "pact-plugin" / "templates" / "b.md"
+    survivor.write_text("b\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "--", "pact-plugin/templates/b.md"],
+                   check=True, capture_output=True)
     doomed = root / "pact-plugin" / "templates" / "a.md"
     doomed.unlink()
     assert doomed not in tracked_union(root, _POPULATED, "**")
+    assert survivor in tracked_union(root, _POPULATED, "**")
     assert doomed in tracked_union(root, _POPULATED, "**", keep_deleted=True)
+
+
+@pytest.mark.parametrize(
+    "layout", ["gitless-tree", "copy-inside-unrelated-repository"])
+def test_union_answers_from_the_filesystem_when_git_cannot_describe_the_tree(
+        tmp_path, layout):
+    """The branch where the per-directory fallback returns. No index can
+    answer for the tree, so each directory is read from the filesystem."""
+    if layout == "gitless-tree":
+        root = tmp_path / "export"
+    else:
+        home = tmp_path / "home"
+        subprocess.run(["git", "init", "-q", str(home)], check=True,
+                       capture_output=True)
+        root = home / ".claude" / "plugins" / "cache" / "PACT" / "4.8.37"
+    expected = []
+    for name in ("agents", "skills/pact-memory", "templates"):
+        directory = root / "pact-plugin" / name
+        directory.mkdir(parents=True)
+        (directory / "a.md").write_text("a\n", encoding="utf-8")
+        expected.append(directory / "a.md")
+
+    assert tracked_union(root, _POPULATED, "**") == sorted(expected)
+
+
+def test_union_refuses_an_unreadable_index_as_a_checkout_does(tmp_path):
+    """An unreadable index sits in a checkout, so the fallback refuses rather
+    than widening the population to the filesystem."""
+    root = _union_repo(tmp_path / "repo")
+    (root / ".git" / "index").write_bytes(b"\x00corrupt")
+    with pytest.raises(AssertionError, match="Refusing to widen"):
+        tracked_union(root, _POPULATED, "**")
 
 
 def test_union_refuses_an_escaping_directory_or_pattern_before_asking_git(
@@ -303,15 +364,8 @@ def test_union_refuses_an_escaping_directory_or_pattern_before_asking_git(
     fallback refuses, late; a pathspec that climbs out with ".." is answered
     as if it were valid, and the call returns without any refusal."""
     root = _union_repo(tmp_path / "repo")
-    git_calls = []
-    real_run = subprocess.run
+    git_calls = _count_git_calls(monkeypatch)
 
-    def counting_run(command, *args, **kwargs):
-        if command and command[0] == "git":
-            git_calls.append(command)
-        return real_run(command, *args, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", counting_run)
     with pytest.raises(ValueError, match="relative_dir escapes the repository"):
         tracked_union(root, ["pact-plugin/agents", "../elsewhere"], "**")
     with pytest.raises(ValueError, match="pattern escapes the repository"):
