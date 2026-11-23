@@ -38,15 +38,11 @@ from pathlib import Path
 
 import pytest
 
+from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES
+
 # Surfaces that are loaded into an LLM's context as shipped instructions,
 # including the plugin-root files an agent opens on demand one hop from its
-# instructions. The enumeration follows the surface census in
-# tests/test_test_run_scope_pins.py:176-180,191 (templates/*.md included,
-# known member templates/environment-model.md).
-_LLM_LOADED_DIRS = (
-    "agents", "skills", "commands", "protocols", "reference", "templates"
-)
-
+# instructions: the shared census in tests/fixtures/tracked_files.py.
 _PLUGIN_ROOT = Path(__file__).parent.parent
 
 # `agent-memory/` followed immediately by a path-segment character. Deliberately
@@ -61,7 +57,7 @@ _ANY_MENTION = re.compile(r"agent-memory")
 
 
 def _shipped_md_files():
-    for d in _LLM_LOADED_DIRS:
+    for d in LLM_LOADED_DIRECTORY_NAMES:
         root = _PLUGIN_ROOT / d
         if root.is_dir():
             yield from sorted(root.rglob("*.md"))
@@ -72,6 +68,23 @@ def constructed_leaf_count(text):
     return len(_CONSTRUCTED_LEAF.findall(text))
 
 
+def test_census_reaches_every_loaded_directory():
+    """Every directory of the shared census contributes a scanned file.
+
+    The census is shared, so a narrowed scan can only originate here: a
+    re-hardcoded tuple, a filter, a shallower walk. The names the scan
+    actually reads must still be the shared six.
+    """
+    scanned = {
+        path.relative_to(_PLUGIN_ROOT).parts[0] for path in _shipped_md_files()
+    }
+    assert scanned == set(LLM_LOADED_DIRECTORY_NAMES), (
+        f"the scan reaches {sorted(scanned)}; the shared census names "
+        f"{sorted(LLM_LOADED_DIRECTORY_NAMES)}. A directory the scan no "
+        f"longer reaches is a surface this pin silently stopped checking."
+    )
+
+
 def test_no_shipped_file_constructs_an_agent_memory_leaf():
     """The pin. Every LLM-loaded surface, every constructed leaf."""
     files = list(_shipped_md_files())
@@ -80,8 +93,8 @@ def test_no_shipped_file_constructs_an_agent_memory_leaf():
     # mention the directory at all, reports zero for the wrong reason — and a
     # zero for the wrong reason is what this whole class of defect is made of.
     assert files, (
-        f"scanned no files under {_LLM_LOADED_DIRS} — the pin is measuring "
-        f"nothing. Re-point it at the shipped instruction surfaces."
+        f"scanned no files under {LLM_LOADED_DIRECTORY_NAMES} — the pin is "
+        f"measuring nothing. Re-point it at the shipped instruction surfaces."
     )
     mentions = sum(len(_ANY_MENTION.findall(p.read_text(encoding="utf-8")))
                    for p in files)

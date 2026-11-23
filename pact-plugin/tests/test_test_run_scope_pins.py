@@ -144,6 +144,7 @@ from pathlib import Path
 
 import pytest
 
+from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES, SURFACE_GLOBS
 from fixtures.tracked_files import tracked_glob as _shared_tracked_glob
 
 PLUGIN = Path(__file__).resolve().parents[1]
@@ -162,24 +163,6 @@ def _tracked_glob(repo: Path, pattern: str, known_member: str, *,
         repo, pattern, known_member, keep_deleted=keep_deleted
     )
 
-
-SURFACE_GLOBS = (
-    "commands/*.md",
-    "agents/*.md",
-    "skills/*/SKILL.md",
-    # A skill's references/ files are opened on demand rather than auto-loaded,
-    # but they still instruct the agent that opens them, so an unscoped demand
-    # there is the same defect one hop later.
-    "skills/*/references/*.md",
-    # Every other markdown a skill dir carries (pattern catalogs, function
-    # tables, per-skill READMEs) is one opened-file hop from its SKILL.md,
-    # and the plugin-root reference/ and templates/ files are opened the same
-    # way — an unscoped demand there instructs the same reader.
-    "skills/*/*.md",
-    "reference/*.md",
-    "templates/*.md",
-    "protocols/*.md",
-)
 
 SURFACE_KNOWN_MEMBERS = {
     "commands/*.md": "commands/refresh.md",
@@ -923,6 +906,22 @@ def test_the_surface_enumeration_is_not_empty():
         "skills/n8n-code-javascript/BUILTIN_FUNCTIONS.md",
     ):
         assert rel in present, f"{rel} is missing — a surface glob family was dropped"
+
+
+def test_the_surface_census_covers_each_loaded_directory():
+    """Every directory of the shared census has a glob here, and no other.
+
+    SURFACE_GLOBS is the shared census in glob form. Re-hardcoding it in
+    this module would let the text census read a directory the other
+    instruction-surface pins never read, or stop reading one they still do;
+    the member checks above name no file under agents/, so they cannot
+    see that directory dropped.
+    """
+    census = {pattern.split("/")[0] for pattern in SURFACE_GLOBS}
+    assert census == set(LLM_LOADED_DIRECTORY_NAMES), (
+        f"the surface census covers {sorted(census)}; the shared census "
+        f"names {sorted(LLM_LOADED_DIRECTORY_NAMES)}"
+    )
 
 
 def test_the_candidate_baseline_holds():

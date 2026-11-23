@@ -19,12 +19,10 @@ from pathlib import Path
 
 import pytest
 
+from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES, SURFACE_GLOBS
 from fixtures.tracked_files import tracked_files as _shared_tracked_files
 from helpers import parse_frontmatter
-from test_agent_memory_leaf_construction import _LLM_LOADED_DIRS
 from test_peer_review_cold_lane_pin import FORWARD_POINTER
-from test_planning_artifact_scrub import LLM_LOADED_DIRECTORIES
-from test_prose_root_gate import CENSUS_DIRS as PROSE_GATE_CENSUS
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SKILLS_DIR = PLUGIN_ROOT / "skills"
@@ -687,15 +685,10 @@ def _foldable_entity(match):
     return char if char in _ENTITY_RESOLVABLE or char.isspace() else match.group(0)
 
 
-# The census shared by this pin and its three siblings. The pin's population
-# below and the sibling census pins (the leaf construction pin, the
-# planning-artifact scrub pin, and the prose-root gate) all scan these six
-# directories; a drift arm in TestMemorySavedRetiredFromInstructionSurfaces
-# holds the four copies equal, so editing one without the others fails the
-# suite.
-SURFACE_DIRECTORIES = frozenset(
-    {"skills", "agents", "commands", "protocols", "reference", "templates"}
-)
+# The census every instruction-surface pin shares: the six LLM-loaded
+# directories, named once in the tracked-file fixture. The population below
+# and the structural and drift arms all read it.
+SURFACE_DIRECTORIES = frozenset(LLM_LOADED_DIRECTORY_NAMES)
 
 
 def _instruction_surface_population():
@@ -756,11 +749,12 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     population floor covers only a collapse below its floor. That
     residual is the tracked-file fixture's documented PARTIAL-overlap
     boundary (tests/fixtures/tracked_files.py). The six-surface
-    enumeration is itself a curated judgment: a new instruction-surface
-    directory would not be scanned until added to it; a structural arm
-    pins the six curated directories plus the nested-recursion member, a
-    drift arm holds the four sibling censuses equal, and completeness
-    beyond that is reviewed per-PR rather than machine-checked.
+    enumeration is itself a curated judgment, named once in that fixture:
+    a new instruction-surface directory would not be scanned until added to
+    it; a structural arm pins the six curated directories plus the
+    nested-recursion member, a drift arm holds the scope census to the same
+    directories, and completeness beyond that is reviewed per-PR rather
+    than machine-checked.
     """
 
     # One pattern applied to normalized text, with no context test: the
@@ -1081,27 +1075,17 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         assert len(self.SURFACE_FILES) == len(SURFACE_DIRECTORIES) + 1
 
     def test_surface_censuses_agree(self):
-        """The four six-directory censuses are one judgment, kept in four
-        modules. Drift silently narrows one pin's coverage while the
-        CHANGELOG asserts sameness, so compare all four here: this pin's
-        names, the leaf construction pin's names, the planning-artifact
-        scrub pin's directory basenames (its tuple is Path-valued), and the
-        prose-root gate's names."""
-        ours = set(SURFACE_DIRECTORIES)
-        leaf = set(_LLM_LOADED_DIRS)
-        assert leaf == ours, (
-            f"the leaf construction pin's census drifted from the "
-            f"retired-flag pin's: {sorted(leaf ^ ours)} differ"
-        )
-        scrub = {path.name for path in LLM_LOADED_DIRECTORIES}
-        assert scrub == ours, (
-            f"the planning-artifact scrub pin's census drifted from the "
-            f"retired-flag pin's: {sorted(scrub ^ ours)} differ"
-        )
-        gate = set(PROSE_GATE_CENSUS)
-        assert gate == ours, (
-            f"the prose-root gate's census drifted from the retired-flag "
-            f"pin's: {sorted(gate ^ ours)} differ"
+        """The scope census covers exactly this pin's directories.
+
+        Both read the one constant in the tracked-file fixture, so they
+        disagree only if either is re-hardcoded: the scope census would then
+        scan a directory this pin never reads, or stop scanning one it still
+        reads, and no other arm compares them.
+        """
+        scoped = {glob.split("/")[0] for glob in SURFACE_GLOBS}
+        assert scoped == set(SURFACE_DIRECTORIES), (
+            f"the scope census and the retired-flag pin's census differ: "
+            f"{sorted(scoped ^ set(SURFACE_DIRECTORIES))}"
         )
 
     def test_pin_names_non_utf8_surface(self, tmp_path, monkeypatch):

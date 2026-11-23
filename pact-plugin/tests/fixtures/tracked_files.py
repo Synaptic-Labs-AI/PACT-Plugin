@@ -25,6 +25,25 @@ import os
 import subprocess
 from pathlib import Path, PurePosixPath
 
+# The six plugin directories whose tracked Markdown an LLM loads as shipped
+# instruction. Four load with the session (agents, commands, protocols,
+# skills); reference and templates are opened on demand, one hop from an
+# instruction. Every test that enumerates the instruction surfaces derives
+# its census from this tuple.
+LLM_LOADED_DIRECTORY_NAMES = (
+    "agents", "commands", "protocols", "reference", "skills", "templates",
+)
+
+# Where each surface's Markdown sits: skills/ is read at three depths, and a
+# skill's references/ files instruct the agent that opens them exactly as its
+# SKILL.md does. Every other surface is a flat directory.
+_SURFACE_GLOB_TAILS = {"skills": ("*/SKILL.md", "*/references/*.md", "*/*.md")}
+SURFACE_GLOBS = tuple(
+    f"{directory}/{tail}"
+    for directory in LLM_LOADED_DIRECTORY_NAMES
+    for tail in _SURFACE_GLOB_TAILS.get(directory, ("*.md",))
+)
+
 
 def _git(repo_root, *args):
     try:

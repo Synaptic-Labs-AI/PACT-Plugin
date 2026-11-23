@@ -3,9 +3,17 @@ Tests for planning-artifact scrub discipline in LLM-loaded markdown.
 
 Background: Planning-artifact patterns (PR/issue refs, SHAs, version markers,
 in-session task IDs, letter-cycle labels) are forbidden in files that load
-into the LLM's context at runtime — agents/*.md, skills/*/SKILL.md,
-protocols/*.md, commands/*.md, reference/*.md, templates/*.md — per the
-LLM-load distinction pin in user CLAUDE.md.
+into the LLM's context at runtime — per the LLM-load distinction pin in user
+CLAUDE.md, which names four session-loaded directories: agents/*.md,
+skills/*/SKILL.md, protocols/*.md and commands/*.md.
+
+This test scans those four plus the two on-demand instruction surfaces,
+reference/*.md and templates/*.md. An agent opens them one hop from an
+instruction (session_init's in-process-mode notice tells agents to read
+reference/unattended-runs.md, the protocols SSOT links
+reference/vsm-glossary.md, and an opened template instructs the reader who
+opened it), so an unscoped demand there misleads the same way a
+session-loaded one does.
 
 Rationale (from the pin): these files load every session; planning artifacts
 become dead pointers (no tracker access), consume context, and undermine
@@ -66,6 +74,7 @@ from pathlib import Path
 
 import pytest
 
+from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES
 from fixtures.tracked_files import tracked_glob as _tracked_glob
 
 
@@ -73,20 +82,9 @@ from fixtures.tracked_files import tracked_glob as _tracked_glob
 
 PACT_PLUGIN_ROOT = Path(__file__).parent.parent
 
-LLM_LOADED_DIRECTORIES = (
-    PACT_PLUGIN_ROOT / "agents",
-    PACT_PLUGIN_ROOT / "skills",
-    PACT_PLUGIN_ROOT / "protocols",
-    PACT_PLUGIN_ROOT / "commands",
-    # On-demand instruction surface: session_init's in-process-mode notice
-    # tells agents to read reference/unattended-runs.md, and the protocols
-    # SSOT links reference/vsm-glossary.md.
-    PACT_PLUGIN_ROOT / "reference",
-    # templates/*.md is enumerated as an LLM-loaded surface by the test-run
-    # scope census (tests/test_test_run_scope_pins.py:176-180,191, known
-    # member templates/environment-model.md): an opened template instructs
-    # the same reader one hop from its instruction.
-    PACT_PLUGIN_ROOT / "templates",
+# The shared census (tests/fixtures/tracked_files.py), as paths.
+LLM_LOADED_DIRECTORIES = tuple(
+    PACT_PLUGIN_ROOT / name for name in LLM_LOADED_DIRECTORY_NAMES
 )
 
 
@@ -382,6 +380,26 @@ def _scan_directory(directory: Path) -> list[Violation]:
     for md_path in _population(directory):
         violations.extend(_scan_file(md_path))
     return violations
+
+
+@pytest.mark.parametrize("name", LLM_LOADED_DIRECTORY_NAMES)
+def test_census_reaches_each_loaded_directory(name):
+    """One case per directory of the shared census.
+
+    The per-directory tests below are parametrized over this module's own
+    tuple, so narrowing that tuple removes their cases instead of failing
+    them. Iterating the shared census keeps all six cases, and each must
+    still find its directory in the tuple with Markdown under it.
+    """
+    directory = PACT_PLUGIN_ROOT / name
+    assert directory in LLM_LOADED_DIRECTORIES, (
+        f"{name}/ is in the shared census but not in LLM_LOADED_DIRECTORIES; "
+        f"the scrub silently stopped checking it"
+    )
+    assert _population(directory), (
+        f"{name}/ is in the shared census but holds no tracked Markdown; "
+        f"either the surface moved or the census is stale"
+    )
 
 
 # ─── Tests ───────────────────────────────────────────────────────────────────

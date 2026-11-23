@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES
 from fixtures.tracked_files import tracked_files as _tracked_files
 
 # claude_md_ambient (module-wide): the prose-root refusal is this module's
@@ -26,14 +27,11 @@ pytestmark = pytest.mark.claude_md_ambient
 
 PLUGIN_ROOT = Path(__file__).parent.parent
 
-# The census population: the six LLM-loaded surfaces this PR declares —
-# agents, commands, skills, protocols, reference, templates. NOT the nine
-# dirs the model gate walks, and no top-level iterdir pass: that scope
-# yields hundreds of out-of-population hits across tests, hooks, README and
-# other non-instruction files. `reference/` and `templates/` are here
-# because the retirement pin scans them as LLM-loaded instruction surfaces.
-CENSUS_DIRS = ("agents", "commands", "skills", "protocols", "reference",
-               "templates")
+# The census population: the six LLM-loaded directories, named once in the
+# tracked-file fixture. NOT the nine dirs the model gate walks, and no
+# top-level iterdir pass: that scope yields hundreds of out-of-population
+# hits across tests, hooks, README and other non-instruction files.
+CENSUS_DIRS = LLM_LOADED_DIRECTORY_NAMES
 
 # Suffix ALLOWLIST, and it is load-bearing rather than defence-in-depth: it is
 # the only mechanism that excludes `__pycache__/*.pyc`. No (path, literal,
@@ -479,6 +477,21 @@ def test_control_scan_population_is_non_empty():
     assert len(files) > 50, f"scan reached only {len(files)} files — walk is broken"
     assert any(ARM1_KEY.search(t) for _, t in files), (
         "no allowlisted site was reached; the walk or the pattern is dead"
+    )
+
+
+def test_census_reaches_each_loaded_directory():
+    """The scan population must contain every directory of the shared census.
+
+    `test_control_scan_population_is_non_empty` is satisfied by any 50 files,
+    so a directory dropped from CENSUS_DIRS leaves it green. This arm names
+    the directories.
+    """
+    scanned = {rel.split("/")[0] for rel, _ in _scanned_files()}
+    assert scanned == set(LLM_LOADED_DIRECTORY_NAMES), (
+        f"the scan reaches {sorted(scanned)}; the shared census names "
+        f"{sorted(LLM_LOADED_DIRECTORY_NAMES)}. A directory the scan no "
+        f"longer reaches is a surface this gate silently stopped checking."
     )
 
 
