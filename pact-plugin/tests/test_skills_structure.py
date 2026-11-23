@@ -1008,6 +1008,38 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         """
         return cls.FORBIDDEN_PATTERN.search(cls._normalize(text)) is not None
 
+    @classmethod
+    def _hits(cls, text):
+        """Every hit's span in the raw text, as (start, end) index pairs.
+
+        Normalization changes lengths, so a match's place in the normalized
+        text says nothing about where it is on disk. Each span is found by
+        bisection on the raw text itself: the first prefix that matches ends
+        right after the hit, and the last start that still matches begins it.
+        """
+        hits = []
+        base = 0
+        while cls._re_teaches_retired_flag(text):
+            low, high = 1, len(text)
+            while low < high:
+                middle = (low + high) // 2
+                if cls._re_teaches_retired_flag(text[:middle]):
+                    high = middle
+                else:
+                    low = middle + 1
+            end = low
+            low, high = 0, end - 1
+            while low < high:
+                middle = (low + high + 1) // 2
+                if cls._re_teaches_retired_flag(text[middle:end]):
+                    low = middle
+                else:
+                    high = middle - 1
+            hits.append((base + low, base + end))
+            text = text[end:]
+            base += end
+        return hits
+
     @pytest.mark.parametrize("form", PROHIBITED_FORMS)
     def test_pin_rejects_prohibited_form_on_every_surface(
             self, form, seeded_plugin):
@@ -1243,6 +1275,39 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         assert "pact-plugin/skills/pact-agent-teams/SKILL.md" in message
         assert "pact-plugin/agents/pact-orchestrator.md" in message
 
+    def test_hit_is_reported_with_its_line_and_raw_text(self, seeded_plugin):
+        """A hit is reported with its file, its 1-based line and the text as
+        written, and every hit in a file is listed.
+
+        The pin matches normalized text, so an encoded or line-wrapped hit is
+        not what a search for the token finds on disk; the diagnostic carries
+        what is there.
+        """
+        (seeded_plugin / "commands" / "orchestrate.md").write_text(
+            "Intro line.\n"
+            "Set `memory&#95;saved` once.\n"
+            "Then memory_\n"
+            "saved twice.\n"
+            "Outro line.\n",
+            encoding="utf-8",
+        )
+
+        with pytest.raises(AssertionError) as exc_info:
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+        message = str(exc_info.value)
+        assert "pact-plugin/commands/orchestrate.md:2: 'memory&#95;saved'" in message
+        assert "pact-plugin/commands/orchestrate.md:3: 'memory_\\nsaved'" in message
+
+    @pytest.mark.parametrize("form", PROHIBITED_FORMS)
+    def test_every_hit_is_located_by_its_own_edges(self, form):
+        """The span reported for a hit matches on its own and stops matching
+        when either edge moves, for every prohibited form."""
+        [hit] = self._hits(form)
+        start, end = hit
+        assert self._re_teaches_retired_flag(form[start:end])
+        assert not self._re_teaches_retired_flag(form[start + 1:end])
+        assert not self._re_teaches_retired_flag(form[start:end - 1])
+
     # References the decoder must leave as written: each boundary of its
     # contract, named in the class docstring.
     _LITERAL_REFERENCES = (
@@ -1348,16 +1413,22 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             except UnicodeDecodeError:
                 undecodable.append(path)
                 continue
-            if self._re_teaches_retired_flag(text):
-                offenders.append(path)
+            hits = self._hits(text)
+            if hits:
+                offenders.append((path, text, hits))
         diagnostics = []
         if offenders:
-            names = ", ".join(
-                str(p.relative_to(PLUGIN_ROOT.parent)) for p in offenders
-            )
-            verb = "re-teaches" if len(offenders) == 1 else "re-teach"
+            found = []
+            for path, text, hits in offenders:
+                name = path.relative_to(PLUGIN_ROOT.parent)
+                for start, end in hits:
+                    line = text[:start].count("\n") + 1
+                    found.append(f"  {name}:{line}: {text[start:end]!r}")
+            lead = "This line re-teaches" if len(found) == 1 else "These lines re-teach"
             diagnostics.append(
-                f"{names} {verb} the retired memory_saved flag. The flag was removed "
+                f"{lead} the retired memory_saved flag:\n"
+                + "\n".join(found)
+                + "\nThe flag was removed "
                 f"in v4.8.37 (zero code readers, unenforced — a task could "
                 f"attest a save no mechanism verified); reintroducing the token "
                 f"in an LLM-loaded surface revives a write-only signal. This "
