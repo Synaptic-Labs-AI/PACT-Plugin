@@ -724,6 +724,7 @@ _SEPARATOR_NAMES = tuple(
 # directories, named once in the tracked-file fixture. The population below
 # and the structural and drift arms all read it.
 SURFACE_DIRECTORIES = frozenset(LLM_LOADED_DIRECTORY_NAMES)
+_MARKDOWN_SUFFIXES = (".md", ".markdown")
 
 
 def _instruction_surface_population():
@@ -739,7 +740,7 @@ def _instruction_surface_population():
         f"{PLUGIN_ROOT.name}/{surface}" for surface in sorted(SURFACE_DIRECTORIES)
     ]
     files = _collection_population(directories, "**")
-    return [p for p in files if p.suffix.lower() in (".md", ".markdown")]
+    return [p for p in files if p.suffix.lower() in _MARKDOWN_SUFFIXES]
 
 
 @pytest.fixture(scope="module")
@@ -804,10 +805,13 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     not Markdown inside the six directories, and text that code emits to
     agents (hooks/, scripts/, bin/). A population narrowed to a subset that
     still retains every surface file stays green here: the surface-file
-    control guarantees member presence, not file count, and the population
-    floor covers only a collapse below the floor. That residual is the
-    tracked-file fixture's documented PARTIAL-overlap boundary
-    (tests/fixtures/tracked_files.py). The six-surface enumeration is a
+    control guarantees member presence, not file count. The population
+    floor bounds that loss at one Markdown file in ten, counted straight
+    from the directory tree, so a narrowed enumeration may drop up to a
+    tenth of the files unnoticed; that residual is accepted. A copy nested
+    in a repository that tracks only part of it (the PARTIAL-overlap
+    boundary of tests/fixtures/tracked_files.py) is refused by the floor
+    once it loses more than a tenth. The six-surface enumeration is a
     curated judgment, named once in that fixture: a new instruction-surface
     directory is not scanned until added to it; a structural arm pins the
     six directories plus the nested-recursion member, a drift arm holds the
@@ -853,11 +857,10 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         r"&(#(?:[xX][0-9a-fA-F]+|\d+)|[A-Za-z][A-Za-z0-9]*);"
     )
     # A population narrowed to exactly the seven SURFACE_FILES satisfies the
-    # surface-file control while every other file goes unscanned. This floor
-    # is well below the current count (119 when written) so ordinary file
-    # churn does not churn the pin, but a collapse to a handful of files
-    # fails loudly instead of reading as coverage.
-    POPULATION_FLOOR = 100
+    # surface-file control while every other file goes unscanned. The floor
+    # bounds that loss: the population must hold at least FLOOR_SHARE of the
+    # Markdown files on disk under the six directories.
+    FLOOR_SHARE = (9, 10)
     # The ONE surface axis: one tracked file per surface, plus the
     # nested-recursion member. Both the real-run control and every reject
     # arm read this constant; a narrower axis would leave whole directories
@@ -1127,27 +1130,71 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             self.test_no_memory_saved_in_any_llm_loaded_surface()
         assert "zz-last-entry.md" in str(exc_info.value)
 
-    def test_real_population_has_not_collapsed(self):
-        """Population-size oracle the surface-file control cannot satisfy.
+    @classmethod
+    def _keeps_the_floor(cls, population_size, files_on_disk):
+        """True when the population holds at least FLOOR_SHARE of the files."""
+        kept, of = cls.FLOOR_SHARE
+        return population_size * of >= files_on_disk * kept
+
+    @staticmethod
+    def _markdown_files_on_disk():
+        """Every Markdown file under the six directories, read from the
+        directory tree: an enumeration that shares nothing with the pin's
+        tracked-file population, so it still counts the files that one drops."""
+        return [
+            path
+            for surface in sorted(SURFACE_DIRECTORIES)
+            for path in (PLUGIN_ROOT / surface).rglob("*")
+            if path.is_file() and path.suffix.lower() in _MARKDOWN_SUFFIXES
+        ]
+
+    def _twenty_files(self, seeded_plugin):
+        """The seven surface files and thirteen more Markdown files on disk,
+        so the directory tree holds twenty and the floor is exactly 18."""
+        extra = []
+        for index in range(13):
+            path = seeded_plugin / "commands" / f"extra-{index:02d}.md"
+            path.write_text("clean\n", encoding="utf-8")
+            extra.append(path)
+        return [
+            seeded_plugin / relative for relative in self.SURFACE_FILES
+        ] + extra
+
+    @pytest.mark.parametrize("kept", [7, 17])
+    def test_population_below_the_floor_is_refused(
+            self, kept, seeded_plugin, monkeypatch):
+        """A population that keeps every surface file but fewer than nine
+        files in ten of those on disk is refused.
 
         The surface-file control is satisfied by the seven SURFACE_FILES
-        alone, so it cannot see a population that has narrowed to exactly
-        those seven. The floor fails loudly if the population collapses
-        instead of reading as coverage."""
+        alone, so it cannot see a population narrowed to exactly those
+        seven. 7 is that world and 17 is one file short of the floor.
+        """
+        population = self._twenty_files(seeded_plugin)
+        monkeypatch.setitem(
+            globals(), "_instruction_surface_population",
+            lambda: population[:kept])
+
+        with pytest.raises(AssertionError, match="below the floor"):
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+
+    def test_population_at_the_floor_passes(self, seeded_plugin, monkeypatch):
+        """Exactly nine files in ten is enough: 18 of the 20 on disk."""
+        population = self._twenty_files(seeded_plugin)
+        monkeypatch.setitem(
+            globals(), "_instruction_surface_population", lambda: population[:18])
+
+        self.test_no_memory_saved_in_any_llm_loaded_surface()
+
+    def test_real_population_keeps_the_floor(self):
+        """The real tree's population holds at least nine files in ten of
+        the Markdown files on disk under the six directories."""
         population = _instruction_surface_population()
-        assert len(population) >= self.POPULATION_FLOOR, (
-            f"the pin's population collapsed to {len(population)} files "
-            f"(floor {self.POPULATION_FLOOR}); a narrowed world that keeps "
-            f"every surface file stays green over the files it drops"
+        on_disk = len(self._markdown_files_on_disk())
+        assert self._keeps_the_floor(len(population), on_disk), (
+            f"the pin's population holds {len(population)} of {on_disk} "
+            f"Markdown files on disk"
         )
-
-    def test_population_floor_exceeds_the_surface_axis(self):
-        """The floor is meaningful only above the surface axis.
-
-        A floor at or below the seven SURFACE_FILES is satisfied by exactly
-        the world the floor exists to reject, and a floor of 0 leaves every
-        other arm green because the control alone still passes."""
-        assert self.POPULATION_FLOOR > len(self.SURFACE_FILES)
 
     def test_surface_axis_keeps_every_curated_surface(self):
         """A narrowed axis silently stops scanning whole directories.
@@ -1284,6 +1331,14 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             f"surface, and the tracked-file fixture can answer a strict "
             f"subset (PARTIAL overlap, tests/fixtures/tracked_files.py), so "
             f"this run would go green vacuously over a narrowed world"
+        )
+        on_disk = len(self._markdown_files_on_disk())
+        assert self._keeps_the_floor(len(population), on_disk), (
+            f"the pin's population holds {len(population)} of {on_disk} Markdown "
+            f"files on disk under the six directories, below the floor of "
+            f"{self.FLOOR_SHARE[0]} files in {self.FLOOR_SHARE[1]} of those; a "
+            f"narrowed enumeration that keeps every surface file would go "
+            f"green over the files it drops"
         )
         offenders = []
         undecodable = []
