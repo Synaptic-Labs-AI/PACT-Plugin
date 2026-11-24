@@ -860,10 +860,11 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     nested-recursion member, a drift arm holds the scope census's
     directories to it too, and completeness beyond that is reviewed per
     change rather than machine-checked. Should the shared census and this
-    pin's axis be narrowed together, four arms fail here: the census arm,
-    the axis arm and the drift arm, by design, and the scan-tail arm,
-    incidentally, because it writes into a directory the seed no longer
-    creates.
+    pin's axis be narrowed together, with templates/ gone five arms fail
+    here: the census arm, the axis arm and the drift arm, by design; the
+    scan-tail arm, incidentally, because it writes into a directory the seed
+    no longer creates; and the drop arm's one-file case, because the seed's
+    index then holds nineteen files and its population drops none.
 
     Inside the Markdown, the decoder resolves a character reference by the
     HTML5 rules and then decides every character of the result, so no list
@@ -1361,8 +1362,8 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         listed = _shared_git(
             PLUGIN_ROOT.parent, "ls-files", "-z", "--", *directories)
         if (listed is None or listed.returncode != 0
-                or not listed.stdout
-                and not os.path.lexists(PLUGIN_ROOT.parent / ".git")):
+                or (not listed.stdout
+                    and not os.path.lexists(PLUGIN_ROOT.parent / ".git"))):
             return sorted(
                 path
                 for name in sorted(SURFACE_DIRECTORIES)

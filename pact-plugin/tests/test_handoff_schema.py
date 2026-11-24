@@ -15,7 +15,7 @@ Pins:
 
 THE SILENT ARMS ARE THE LOAD-BEARING ONES. A validator that fires on a
 recommended-field absence, on an extra key, or on a legitimately empty value
-would fire on most real handoffs, so each of those has an explicit arm here.
+would fire on about half of real handoffs, so each of those has an explicit arm here.
 """
 
 from __future__ import annotations
