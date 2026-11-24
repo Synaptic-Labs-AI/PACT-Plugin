@@ -33,18 +33,6 @@ when the lead has been idle for a long time. In **in-process** mode, the lead
 can sit idle waiting for a wake that needs a manual nudge — fine when you are
 watching the session, a stall risk when you walk away.
 
-### The second channel: a job finishing into an empty room
-
-A backgrounded job — a long test run, a build, a gate — completes without
-sending anyone a message. **This path never touches teammate delivery, so tmux
-mode changes nothing about it.** The lead is instructed to notify you when a
-watched job finishes and to tell you the deadline by which you should expect a
-result, so that silence past that time is itself the signal to come back.
-
-If you walk away from a run waiting on a long job, note the deadline the lead
-gave you. **A run that is quiet past its stated deadline is the case to check on,
-whichever teammate mode you are in.**
-
 You can also set it permanently in `{config_dir}/settings.json`:
 
 ```json
@@ -56,6 +44,18 @@ You can also set it permanently in `{config_dir}/settings.json`:
 off an absolute path the platform already injected into your context — your
 plugin root is `{config_dir}/plugins/…` — rather than shelling out for the
 variable. Substitute it before running any command; never assume `~/.claude`.
+
+### The second channel: a job finishing into an empty room
+
+A backgrounded job — a long test run, a build, a gate — completes without
+sending anyone a message. **This path never touches teammate delivery, so tmux
+mode changes nothing about it.** The lead is instructed to notify you when a
+watched job finishes and to tell you the deadline by which you should expect a
+result, so that silence past that time is itself the signal to come back.
+
+If you walk away from a run waiting on a long job, note the deadline the lead
+gave you. **A run that is quiet past its stated deadline is the case to check on,
+whichever teammate mode you are in.**
 
 > **In tmux mode, set the task-tools value too.** A teammate in its own split
 > pane is a separate Claude Code process, so the tools it gets follow its own

@@ -28,8 +28,9 @@ from pathlib import Path, PurePosixPath
 # The six plugin directories whose tracked Markdown an LLM loads as shipped
 # instruction. Four load with the session (agents, commands, protocols,
 # skills); reference and templates are opened on demand, one hop from an
-# instruction. Every test that enumerates the instruction surfaces derives
-# its census from this tuple.
+# instruction. Five censuses derive from this tuple: the retirement pin's,
+# the scrub pin's, the leaf pin's, the prose-root gate's and the test-run
+# scope census's glob list. Other tests keep lists of their own.
 LLM_LOADED_DIRECTORY_NAMES = (
     "agents", "commands", "protocols", "reference", "skills", "templates",
 )
