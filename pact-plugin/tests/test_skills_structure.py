@@ -27,7 +27,6 @@ import pytest
 from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES, SURFACE_GLOBS
 from fixtures.tracked_files import _git as _shared_git
 from fixtures.tracked_files import tracked_files as _shared_tracked_files
-from fixtures.tracked_files import tracked_union as _shared_tracked_union
 from helpers import parse_frontmatter
 from test_peer_review_cold_lane_pin import FORWARD_POINTER
 
@@ -65,13 +64,19 @@ def _collection_population(relative_dir, pattern):
     fail-closed refusals (unavailable git, an unsafe root) fail in every
     layout rather than skipping as though the artifact were absent.
 
-    ``relative_dir`` may name several directories; one index query then
-    answers for all of them.
+    ``relative_dir`` may name several directories. Each is asked on its own
+    and the answers are returned sorted and without duplicates, so a
+    directory that answers nothing is refused as it would be alone, never
+    left out of the population.
     """
     try:
         if isinstance(relative_dir, str):
             return _shared_tracked_files(REPO_ROOT, relative_dir, pattern)
-        return _shared_tracked_union(REPO_ROOT, relative_dir, pattern)
+        return sorted({
+            path
+            for directory in relative_dir
+            for path in _shared_tracked_files(REPO_ROOT, directory, pattern)
+        })
     except AssertionError as exc:
         if "empty tracked population" not in str(exc):
             raise
@@ -768,7 +773,7 @@ def _instruction_surface_population():
     """Every tracked markdown file across the LLM-loaded surfaces.
 
     The directories come from SURFACE_DIRECTORIES, which the census arm
-    holds to the six names, and one index query answers for all of them.
+    holds to the six names; each is asked on its own and the answers joined.
     Built from the collection-time population so an untracked scratch
     file stays invisible and the installed-layout skip behavior matches the
     rest of the module.
@@ -1680,6 +1685,37 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             self.test_no_memory_saved_in_any_llm_loaded_surface()
         assert "skills/pact-testing-strategies/references/test-pyramid.md" in str(
             exc_info.value)
+
+    @pytest.mark.parametrize("missing", SIX_LOADED_DIRECTORIES)
+    def test_population_builder_refuses_a_checkout_missing_a_directory(
+            self, seeded_plugin, missing):
+        """A checkout named ``pact-plugin`` that lacks one of the six
+        directories gets no narrower population: the builder raises at that
+        directory's own call and names it.
+
+        Each directory is asked on its own. Answered empty, or passed over,
+        the missing directory would leave five to be scanned as though they
+        were the whole census. The installed-layout skip reads the plugin
+        directory's name, so it does not apply here; a skip that escapes is
+        reported as the narrowing it would hide.
+        """
+        # -f: the seed's files are staged and never committed, and git rm
+        # refuses a staged file without it.
+        subprocess.run(
+            ["git", "rm", "-r", "-q", "-f", "--", f"pact-plugin/{missing}"],
+            cwd=seeded_plugin.parent, check=True)
+
+        try:
+            _instruction_surface_population()
+        except pytest.skip.Exception as exc:
+            raise AssertionError(
+                f"the builder skipped instead of raising for the missing "
+                f"{missing}/: {exc}") from exc
+        except AssertionError as exc:
+            assert f"pact-plugin/{missing}/**" in str(exc), str(exc)
+        else:
+            raise AssertionError(
+                f"the builder answered without {missing}/ instead of refusing")
 
     def test_control_fires_when_nested_recursion_member_missing(
             self, seeded_plugin, monkeypatch):
