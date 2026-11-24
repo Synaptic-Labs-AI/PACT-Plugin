@@ -749,17 +749,25 @@ _SEPARATOR_NAMES = tuple(
 
 # The census every instruction-surface pin shares: the six LLM-loaded
 # directories, named once in the tracked-file fixture. The population below
-# and the structural and drift arms all read it.
+# reads it.
 SURFACE_DIRECTORIES = frozenset(LLM_LOADED_DIRECTORY_NAMES)
 _MARKDOWN_SUFFIXES = (".md", ".markdown")
+
+# The six instruction directories as this pin holds them: a literal, not
+# the shared census. The census arm, the surface axis and the drift arm are
+# each held to it, so a narrowed census reddens this module whether or not
+# the surface axis narrows with it.
+SIX_LOADED_DIRECTORIES = (
+    "agents", "commands", "protocols", "reference", "skills", "templates",
+)
 
 
 def _instruction_surface_population():
     """Every tracked markdown file across the LLM-loaded surfaces.
 
-    The directories come from SURFACE_DIRECTORIES, the enumeration the
-    structural and drift arms check, and one index query answers for all of
-    them. Built from the collection-time population so an untracked scratch
+    The directories come from SURFACE_DIRECTORIES, which the census arm
+    holds to the six names, and one index query answers for all of them.
+    Built from the collection-time population so an untracked scratch
     file stays invisible and the installed-layout skip behavior matches the
     rest of the module.
     """
@@ -842,15 +850,15 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     tests/fixtures/tracked_files.py) is not told apart by the floor: the
     surface-file control is what catches it there. The six-surface
     enumeration is a curated judgment, named once in that fixture: a new
-    instruction-surface directory is not scanned until added to it; a
-    structural arm pins the six directories plus the nested-recursion
-    member, a drift arm holds the scope census to the same directories, and
-    completeness beyond that is reviewed per change rather than
-    machine-checked. Should the shared census and this pin's axis be
-    narrowed together, this module shows one failure, and it is
-    incidental: the scan-tail arm writes into a directory the seed no
-    longer creates. The deliberate catch is the scope census's own
-    hand-kept known members.
+    instruction-surface directory is not scanned until added to it. A
+    census arm holds the shared census to a literal of the six names, a
+    structural arm holds the surface axis to the same literal plus the
+    nested-recursion member, a drift arm holds the scope census's
+    directories to it too, and completeness beyond that is reviewed per
+    change rather than machine-checked. Should the shared census and this
+    pin's axis be narrowed together, two arms fail here: the census arm, by
+    design, and the scan-tail arm, incidentally, because it writes into a
+    directory the seed no longer creates.
 
     Inside the Markdown, the decoder resolves a character reference by the
     HTML5 rules and then decides every character of the result, so no list
@@ -911,7 +919,7 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     # The ONE surface axis: one tracked file per surface, plus the
     # nested-recursion member. Both the real-run control and every reject
     # arm read this constant; a narrower axis would leave whole directories
-    # unscanned without any arm noticing. SURFACE_DIRECTORIES is the
+    # unscanned without any arm noticing. SIX_LOADED_DIRECTORIES is the
     # curated judgment the axis is checked against, independent of the
     # paths themselves.
     SURFACE_FILES = (
@@ -1424,31 +1432,46 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             f"tracked Markdown files"
         )
 
+    def test_shared_census_names_the_six_directories(self):
+        """The shared census is the six instruction directories.
+
+        Held to a literal, so that narrowing the census reddens this module
+        even when the surface axis is narrowed with it: the axis arm below
+        compares the axis with the same literal, and every other arm trusts
+        the axis.
+        """
+        assert LLM_LOADED_DIRECTORY_NAMES == SIX_LOADED_DIRECTORIES, (
+            f"the shared census names {LLM_LOADED_DIRECTORY_NAMES!r}, not "
+            f"the six instruction directories; this pin scans only what it "
+            f"names"
+        )
+
     def test_surface_axis_keeps_every_curated_surface(self):
         """A narrowed axis silently stops scanning whole directories.
 
         Every reject arm derives its expectations from SURFACE_FILES, so
         SURFACE_FILES[:1] otherwise leaves the suite green: the arms seed
-        and assert only the surfaces the constant still names. The curated
-        directory set is the independent oracle, and the extra member is the
+        and assert only the surfaces the axis still names. The six directory
+        names are the independent oracle, and the extra member is the
         nested-recursion file that keeps skills/** scanned."""
         assert {
             relative.split("/")[0] for relative in self.SURFACE_FILES
-        } == set(SURFACE_DIRECTORIES)
-        assert len(self.SURFACE_FILES) == len(SURFACE_DIRECTORIES) + 1
+        } == set(SIX_LOADED_DIRECTORIES)
+        assert len(self.SURFACE_FILES) == len(SIX_LOADED_DIRECTORIES) + 1
 
     def test_surface_censuses_agree(self):
-        """The scope census covers exactly this pin's directories.
+        """The scope census covers the six instruction directories.
 
-        Both read the one constant in the tracked-file fixture, so they
-        disagree only if either is re-hardcoded: the scope census would then
-        scan a directory this pin never reads, or stop scanning one it still
-        reads, and no other arm compares them.
+        The scope census's glob list is generated from the shared constant,
+        and this pin's directories are too, so comparing them with each
+        other holds whatever the constant said. The glob list is held to
+        the literal instead: a directory that leaves the scope census, or
+        joins it, reddens here.
         """
         scoped = {glob.split("/")[0] for glob in SURFACE_GLOBS}
-        assert scoped == set(SURFACE_DIRECTORIES), (
-            f"the scope census and the retired-flag pin's census differ: "
-            f"{sorted(scoped ^ set(SURFACE_DIRECTORIES))}"
+        assert scoped == set(SIX_LOADED_DIRECTORIES), (
+            f"the scope census covers {sorted(scoped)}; the six instruction "
+            f"directories are {list(SIX_LOADED_DIRECTORIES)}"
         )
 
     def test_pin_names_non_utf8_surface(self, seeded_plugin):

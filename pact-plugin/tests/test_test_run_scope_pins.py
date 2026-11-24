@@ -149,6 +149,13 @@ from fixtures.tracked_files import tracked_glob as _shared_tracked_glob
 
 PLUGIN = Path(__file__).resolve().parents[1]
 
+# The six instruction directories as this census holds them: a literal, not
+# the shared constant. An arm that compared the constant, or a list derived
+# from it, with another such list would hold whatever the constant said.
+SIX_LOADED_DIRECTORIES = (
+    "agents", "commands", "protocols", "reference", "skills", "templates",
+)
+
 
 def _tracked_glob(repo: Path, pattern: str, known_member: str, *,
                   keep_deleted: bool = False) -> list[Path]:
@@ -909,18 +916,24 @@ def test_the_surface_enumeration_is_not_empty():
 
 
 def test_the_surface_census_covers_each_loaded_directory():
-    """Every directory of the shared census has a glob here, and no other.
+    """The glob list covers the six instruction directories and no other,
+    and the shared census still names all six.
 
     SURFACE_GLOBS is the shared census in glob form. The enumeration arm
     above counts files and names representative members, so it sees a
     dropped glob only through a file it happens to name. This arm holds the
-    glob list to the shared census itself: a directory cannot leave it or
-    join it without the constant changing too.
+    glob list and the shared census each to a literal. Comparing the two
+    with each other would hold whatever the census said, and a narrowed
+    census would leave this module green.
     """
+    assert LLM_LOADED_DIRECTORY_NAMES == SIX_LOADED_DIRECTORIES, (
+        f"the shared census names {LLM_LOADED_DIRECTORY_NAMES!r}, not the "
+        f"six instruction directories"
+    )
     census = {pattern.split("/")[0] for pattern in SURFACE_GLOBS}
-    assert census == set(LLM_LOADED_DIRECTORY_NAMES), (
-        f"the surface census covers {sorted(census)}; the shared census "
-        f"names {sorted(LLM_LOADED_DIRECTORY_NAMES)}"
+    assert census == set(SIX_LOADED_DIRECTORIES), (
+        f"the surface census covers {sorted(census)}; the six instruction "
+        f"directories are {list(SIX_LOADED_DIRECTORIES)}"
     )
 
 
