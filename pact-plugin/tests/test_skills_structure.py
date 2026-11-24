@@ -1434,7 +1434,9 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         the count comes from the directory tree, which is where the
         population of such a tree comes from as well. The expectation is
         the surface axis itself: a walk that returned nothing, or read a
-        directory outside the six, would fail here."""
+        directory outside the six, would fail here. A file that is not
+        Markdown is put on disk beside the surface files, so a walk that
+        counted it would fail here too."""
         real_run = subprocess.run
 
         def cannot_answer(command, *args, **kwargs):
@@ -1447,6 +1449,8 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             return real_run(command, *args, **kwargs)
 
         monkeypatch.setattr(subprocess, "run", cannot_answer)
+        (seeded_plugin / "skills" / "helper.py").write_text(
+            "# not Markdown\n", encoding="utf-8")
 
         expected = sorted(
             seeded_plugin / relative for relative in self.SURFACE_FILES)
