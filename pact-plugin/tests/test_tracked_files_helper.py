@@ -519,9 +519,11 @@ def test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path):
     failed, _, passed, _ = summaries[0]
     assert child.returncode == 0 and not failed, (
         f"the nested run did not pass (rc {child.returncode}):\n{reported}")
-    # The five modules pass 534 arms in this layout. The floor catches a
-    # collection error that loses one of the two large modules whole; a lost
-    # or extra skip in the three modules below shows in the set comparison.
+    # The floor was set with 534 arms passing in this layout, 372 of them in
+    # the retirement pin's module and 96 in the scope pins'. A collection
+    # error that loses either of those whole takes the count under it; a
+    # lost or extra skip in the three modules below shows in the set
+    # comparison.
     assert int(passed) >= 500, f"the nested run passed only {passed}:\n{reported}"
 
     # The report is the child's own output, written in this arm's directory.
