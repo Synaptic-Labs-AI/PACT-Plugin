@@ -687,19 +687,46 @@ _DASHES = (
 _FOLD = str.maketrans(dict.fromkeys(_DASHES, "-"))
 
 
-def _reads_as_separator(char):
-    """True for one character that is whitespace, or that is or folds to
-    one of the accepted characters."""
-    return len(char) == 1 and (char.isspace() or char.translate(_FOLD) in _FOLDABLE)
+def _is_dropped(char):
+    """True for a control character a reader cannot see. Whitespace controls
+    are not dropped: they read as the space they are."""
+    return unicodedata.category(char) == "Cc" and not char.isspace()
+
+
+def _reads_as_kept(char):
+    """True for a character that reads as a separator: whitespace, or one
+    that is or folds to one of the accepted characters."""
+    return char.isspace() or char.translate(_FOLD) in _FOLDABLE
+
+
+def _decoded_text(decoded):
+    """What a reference leaves behind, or ``None`` when it must stay as
+    written.
+
+    The keep-rule decides every character of the decoded result, so no list
+    of names or characters is needed beside it: a character that reads as a
+    separator is kept as it is, a dropped control character is removed, and
+    any other character means the whole reference stays as written.
+    """
+    kept = []
+    for char in decoded:
+        if _is_dropped(char):
+            continue
+        if not _reads_as_kept(char):
+            return None
+        kept.append(char)
+    return "".join(kept)
 
 
 def _foldable_entity(match):
-    """Resolve one character reference when it reads as a separator.
+    """Resolve one character reference by the keep-rule.
 
     ``html.unescape`` resolves the reference by the HTML5 rules, named and
-    numeric alike. The decoded character replaces the reference only when it
-    reads as a separator; any other character, a letter or a symbol, leaves
-    the reference as written.
+    numeric alike, and returns nothing for the control characters and
+    noncharacters browsers strip. A reference that decodes to whitespace
+    only is decoded however many characters that takes; one that decodes to
+    a stripped control character is removed; one that decodes to any other
+    character stays as written.
     """
     reference = match.group(0)
     try:
@@ -707,16 +734,16 @@ def _foldable_entity(match):
     except ValueError:
         # a numeric reference past int's digit limit, which raises
         return reference
-    return decoded if _reads_as_separator(decoded) else reference
+    kept = _decoded_text(decoded)
+    return reference if kept is None else kept
 
 
-# Every HTML5 name that resolves to a separator, a delimiter or whitespace,
-# read from the standard library's own table. The one name for a backslash is
-# left out: a backslash is an escape introducer, so its form carries a
-# separator after it.
+# Every HTML5 name the keep-rule decodes to something other than a
+# backslash, read from the standard library's own table. A backslash is an
+# escape introducer, so its form carries a separator after it.
 _SEPARATOR_NAMES = tuple(
-    name[:-1] for name, char in sorted(html5.items())
-    if name.endswith(";") and char != "\\" and _reads_as_separator(char)
+    name[:-1] for name, decoded in sorted(html5.items())
+    if name.endswith(";") and "\\" not in decoded and _decoded_text(decoded) == decoded
 )
 
 
@@ -819,21 +846,32 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     reviewed per change rather than machine-checked.
 
     Inside the Markdown, the decoder resolves a character reference by the
-    HTML5 rules and keeps the decoded character only when it reads as a
-    separator: underscore, hyphen, a Markdown delimiter, a backslash,
-    whitespace, or a member of the Unicode dash family, which takes the
-    hyphen's place. Every name and every dash that qualifies
-    is caught, and the qualifying names are read from the standard
-    library's own table. What is not caught is pinned in two lists beside
-    these paragraphs, so the census cannot drift from the code.
+    HTML5 rules and then decides every character of the result, so no list
+    of names is kept beside the rule. Whitespace, a dash, underscore,
+    hyphen, a Markdown delimiter and a backslash are kept, each dash taking
+    the hyphen's place. A control character that is not whitespace is
+    dropped, because a reader sees nothing there, and a reference that
+    decodes to nothing is removed the same way. Any other character leaves
+    the reference as written. Caught between the words is therefore exactly
+    what leaves whitespace, a dash or a separator there, or nothing at all;
+    a lone backslash is decoded and caught only with a separator after it.
 
-    References that stay as written: a reference to any other character (an
-    encoded letter, a symbol, a soft hyphen, a zero-width or other invisible
-    character, a name that expands to more than one character); a numeric
-    reference that is malformed, longer than the integer digit limit or out
-    of range; a reference without its semicolon; a double-encoded reference;
-    and a name that is not an HTML5 reference at all (&underbar;, &under;,
-    &NBSP;).
+    References that stay as written follow from the rule: a reference to a
+    letter, a symbol, a soft hyphen, a zero-width or other invisible
+    character, or the replacement character an out-of-range reference
+    gives; a numeric reference that is malformed or longer than the integer
+    digit limit; a reference without its semicolon; a double-encoded
+    reference; and a name that is not an HTML5 reference at all
+    (&underbar;, &under;, &NBSP;).
+
+    The rule is checked, not only stated. One arm runs every name in the
+    standard library's table and every numeric reference from 0 to 0x10FFF
+    through the pin, with hex spellings on a stride of 97 and the range
+    above 0x10FFF on a stride of 251, and finds the decoder's output and the
+    pin's answer equal to the rule's for each. Above 0x10FFF only the stride
+    runs through the pin: no character the rule keeps lies above U+10EAD,
+    and the arm asserts that as well. The grammar-level misses are rows
+    beside the arm, and the raw text below is pinned as not caught.
 
     Raw text that stays as written: an invisible character between the
     words (zero-width space or joiner, soft hyphen, BOM, a variation
@@ -945,6 +983,10 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         "memory\uff0dsaved",
         "memory&#151;saved",
         "memory\\\u2014saved",
+        # A control character between the words reads as nothing: the
+        # reference is removed and the words close up
+        "memory&#11;saved",
+        "memory&#129;saved",
         *(f"memory&{name};saved" for name in _SEPARATOR_NAMES),
     )
 
@@ -1090,15 +1132,106 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         assert self._re_teaches_retired_flag(f"memory&#{ord(dash)};saved")
 
     def test_separator_name_forms_cover_every_character_class(self):
-        """The generated name forms cover each character class the decoder
-        accepts: underscore, dash, space, tab, line break, delimiter, and a
-        name that carries digits. Nothing else lists these names, so a
-        narrowed derivation would drop their forms silently."""
+        """The generated name forms cover each character class the keep-rule
+        decodes: underscore, dash, space, tab, line break, delimiter, a name
+        that carries digits, and a name that decodes to more than one
+        whitespace. Nothing else lists these names, so a narrowed derivation
+        would drop their forms silently."""
         assert {
             "lowbar", "UnderBar", "hyphen", "ndash", "minus", "nbsp", "ensp",
-            "hairsp", "MediumSpace", "Tab", "NewLine", "ast", "midast",
-            "grave", "DiacriticalGrave", "emsp13",
+            "hairsp", "MediumSpace", "ThickSpace", "Tab", "NewLine", "ast",
+            "midast", "grave", "DiacriticalGrave", "emsp13",
         } <= set(_SEPARATOR_NAMES)
+
+    # The census arm's sweep: every name, every numeric reference up to
+    # 0x10FFF, and above that only a stride. The bound sits just above the
+    # last dash, U+10EAD, the highest character the rule keeps; the arm
+    # asserts that, so a higher one extends the sweep instead of escaping it.
+    _NUMERIC_FULL_RANGE = 0x11000
+    _NUMERIC_CEILING = 0x110000
+    _HEX_STRIDE = 97
+    _HIGH_STRIDE = 251
+    _RANGE_EDGES = (0x10FFFF, 0x110000, 0x1FFFFF, 0x1000000)
+
+    @staticmethod
+    def _census(reference):
+        """The keep-rule restated in one expression, apart from the decoder:
+        what the reference leaves between the words, and whether the rule
+        decides every character of it."""
+        visible = "".join(
+            char for char in html.unescape(reference)
+            if not (unicodedata.category(char) == "Cc" and not char.isspace()))
+        decided = reference.endswith(";") and all(
+            char.isspace() or char in _DASHES or char in "_-*~`\\"
+            for char in visible)
+        return visible, decided
+
+    def _census_references(self):
+        """Every reference the census arm runs through the pin."""
+        yield from ("&" + name for name in sorted(html5))
+        yield from (f"&#{number};" for number in range(self._NUMERIC_FULL_RANGE))
+        yield from (
+            f"&#x{number:x};"
+            for number in range(0, self._NUMERIC_FULL_RANGE, self._HEX_STRIDE))
+        yield from (
+            f"&#{number};"
+            for number in range(
+                self._NUMERIC_FULL_RANGE + self._HIGH_STRIDE,
+                self._NUMERIC_CEILING, self._HIGH_STRIDE))
+        yield from (f"&#{number};" for number in self._RANGE_EDGES)
+        yield from ("&#X2D;", "&#XFFFD;", "&#x110000;")
+
+    def test_miss_census_matches_the_rule_for_every_reference(self):
+        """The census is checked, not only stated.
+
+        A restatement of the keep-rule, written apart from the decoder,
+        predicts for each reference what the decoder leaves between the
+        words and whether the pin then flags the token. Every name in the
+        standard library's table and every numeric reference up to 0x10FFF
+        go through both, with hex spellings and the range above on strides.
+        A reference that stays unflagged is therefore exactly one the rule
+        says stays as written, and a change to either side shows here. Six
+        literal verdicts anchor the restatement, which by itself cannot
+        catch a rule that is wrong the same way in both places.
+        """
+        keepable = (
+            {ord(char) for char in _DASHES}
+            | {ord(char) for char in "_-*~`\\"}
+            | {number for number in range(self._NUMERIC_CEILING)
+               if chr(number).isspace()}
+        )
+        assert max(keepable) < self._NUMERIC_FULL_RANGE, (
+            f"a character the rule keeps lies at U+{max(keepable):X}, above "
+            f"the range this arm runs through the pin"
+        )
+        last_run = f"0x{self._NUMERIC_FULL_RANGE - 1:X}"
+        for stated in (
+                f"from 0 to {last_run}", f"Above {last_run}",
+                f"stride of {self._HEX_STRIDE}", f"stride of {self._HIGH_STRIDE}",
+                f"U+{max(keepable):X}"):
+            assert stated in self.__doc__, (
+                f"the class docstring does not say {stated!r}; the census "
+                f"and the sweep have drifted apart"
+            )
+        for reference, caught in (
+                ("&ThickSpace;", True), ("&#11;", True), ("&#129;", True),
+                ("&#151;", True), ("&copy;", False), ("&zwj;", False)):
+            assert self._re_teaches_retired_flag(
+                f"memory{reference}saved") is caught, reference
+        wrong = []
+        for reference in self._census_references():
+            visible, decided = self._census(reference)
+            text = f"memory{reference}saved"
+            expected = f"memory{visible}saved" if decided else text
+            if self._decode_references(text) != expected:
+                wrong.append(("decoder", reference))
+            elif self._re_teaches_retired_flag(text) is not (
+                    decided and "\\" not in visible):
+                wrong.append(("pin", reference))
+        assert not wrong, (
+            f"{len(wrong)} of the swept references are answered differently "
+            f"from the rule; the first five are {wrong[:5]}"
+        )
 
     # Raw text the normalization does not flatten. Each is a miss the class
     # docstring declares, so the census cannot drift from the code.
@@ -1309,24 +1442,18 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         assert not self._re_teaches_retired_flag(form[start + 1:end])
         assert not self._re_teaches_retired_flag(form[start:end - 1])
 
-    # References the decoder must leave as written: each boundary of its
-    # contract, named in the class docstring.
+    # References the decoder must leave as written: the grammar-level
+    # boundaries of the keep-rule. Which characters stay as written is not
+    # listed here; the census arm runs every reference.
     _LITERAL_REFERENCES = (
         # longer than int's digit limit, which html.unescape reports by raising
         pytest.param("memory&#" + "9" * 5000 + ";saved", id="over-long"),
-        # decodes to the replacement character, which is not a separator
+        # decodes to the replacement character, which the rule does not decide
         pytest.param("memory&#99999999999;saved", id="over-range"),
         pytest.param("memory&#zz;saved", id="malformed-ref"),
-        # a real name and a numeric reference for characters the pattern
-        # never matches: the guard must reject both
-        pytest.param("memory&copy;saved", id="non-separator-name"),
-        pytest.param("memory&#46;saved", id="non-separator-numeric"),
+        # a reference to a letter inside the word stays as written too:
+        # decoding it would assemble the token
         pytest.param("mem&#111;ry_saved", id="entity-letter"),
-        # invisible characters and a name that expands to two characters
-        pytest.param("memory&zwj;saved", id="zero-width-name"),
-        pytest.param("memory&#x200B;saved", id="zero-width-numeric"),
-        pytest.param("memory&shy;saved", id="soft-hyphen-name"),
-        pytest.param("memory&ThickSpace;saved", id="two-character-name"),
         # without the semicolon nothing is decoded
         pytest.param("memory&#95saved", id="no-semicolon-numeric"),
         pytest.param("memory&nbsp_saved", id="no-semicolon-named"),
