@@ -34,10 +34,23 @@ LLM_LOADED_DIRECTORY_NAMES = (
     "agents", "commands", "protocols", "reference", "skills", "templates",
 )
 
-# Where each surface's Markdown sits: skills/ is read at three depths, and a
-# skill's references/ files instruct the agent that opens them exactly as its
-# SKILL.md does. Every other surface is a flat directory.
-_SURFACE_GLOB_TAILS = {"skills": ("*/SKILL.md", "*/references/*.md", "*/*.md")}
+# Where each surface's Markdown sits. Every surface but skills/ is a flat
+# directory.
+_SURFACE_GLOB_TAILS = {
+    "skills": (
+        "*/SKILL.md",
+        # A skill's references/ files are opened on demand rather than
+        # auto-loaded, but they still instruct the agent that opens them, so
+        # an unscoped demand there is the same defect one hop later.
+        "*/references/*.md",
+        # Every other markdown a skill dir carries (pattern catalogs,
+        # function tables, per-skill READMEs) is one opened-file hop from its
+        # SKILL.md, and the plugin-root reference/ and templates/ files are
+        # opened the same way — an unscoped demand there instructs the same
+        # reader.
+        "*/*.md",
+    )
+}
 SURFACE_GLOBS = tuple(
     f"{directory}/{tail}"
     for directory in LLM_LOADED_DIRECTORY_NAMES
