@@ -14,6 +14,7 @@ Tests cover:
 """
 import ast
 import html
+import os
 import re
 import shutil
 import subprocess
@@ -840,15 +841,17 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     it is. Two populations are outside the scan altogether: files that are
     not Markdown inside the six directories, and text that code emits to
     agents (hooks/, scripts/, bin/). A population narrowed to a subset that
-    still retains every surface file stays green here: the surface-file
-    control guarantees member presence, not file count. The population
-    floor bounds that loss at one Markdown file in ten, counted from the
-    index rather than from the directory tree, so an untracked scratch file
-    moves nothing; a narrowed enumeration may still drop up to a tenth of
-    the tracked files unnoticed, and that residual is accepted. Because the
-    count is the index's, a checkout nested in a repository that tracks
-    only part of it (the PARTIAL-overlap boundary of
-    tests/fixtures/tracked_files.py) is not told apart by the floor: the
+    still retains every surface file is refused here: the surface-file
+    control guarantees member presence, and the count guarantees the rest.
+    The population must equal, file for file, a second count of the tracked
+    Markdown files under the six directories, taken by its own index query
+    and not through the fixture's enumeration helpers, and the diagnostic
+    names the files that differ. Both read the index rather than the
+    directory tree, so an untracked scratch file moves nothing, and both
+    read the directory tree of a checkout-free copy nested in a repository
+    that tracks nothing under it. Both read the same index, so a checkout
+    nested in a repository that tracks only part of it (the PARTIAL-overlap
+    boundary of tests/fixtures/tracked_files.py) is not told apart: the
     surface-file control is what catches it there. The six-surface
     enumeration is a curated judgment, named once in that fixture: a new
     instruction-surface directory is not scanned until added to it. A
@@ -913,11 +916,6 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     _ENTITY_REFERENCE = re.compile(
         r"&(#(?:[xX][0-9a-fA-F]+|\d+)|[A-Za-z][A-Za-z0-9]*);"
     )
-    # A population narrowed to exactly the seven SURFACE_FILES satisfies the
-    # surface-file control while every other file goes unscanned. The floor
-    # bounds that loss: the population must hold at least FLOOR_SHARE of the
-    # Markdown files on disk under the six directories.
-    FLOOR_SHARE = (9, 10)
     # The ONE surface axis: one tracked file per surface, plus the
     # nested-recursion member. Both the real-run control and every reject
     # arm read this constant; a narrower axis would leave whole directories
@@ -1310,9 +1308,15 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         The offender is the LAST population entry, so a slice or an early
         break that drops the tail leaves it unscanned. The surface-file
         control cannot catch that: it checks list membership, not what the
-        loop actually read."""
+        loop actually read. The offender is added to the index, so the count
+        holds it with the population: left untracked, the count would refuse
+        the population for holding a file it lacks, before the scan said
+        anything."""
         offender = seeded_plugin / "templates" / "zz-last-entry.md"
         offender.write_text("memory_saved\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "add", "--", "pact-plugin/templates/zz-last-entry.md"],
+            cwd=seeded_plugin.parent, check=True)
         population = [
             seeded_plugin / relative for relative in self.SURFACE_FILES
         ]
@@ -1326,34 +1330,38 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             self.test_no_memory_saved_in_any_llm_loaded_surface()
         assert "zz-last-entry.md" in str(exc_info.value)
 
-    @classmethod
-    def _keeps_the_floor(cls, population_size, tracked_files):
-        """True when the population holds at least FLOOR_SHARE of the files."""
-        kept, of = cls.FLOOR_SHARE
-        return population_size * of >= tracked_files * kept
-
     @staticmethod
     def _tracked_markdown():
         """The tracked Markdown files under the six directories, asked of the
         index through the fixture's git wrapper and not through its
         enumeration helpers, so a narrowing in those cannot narrow the count
         with it. Deleted entries are left out the way the population leaves
-        them out. A tree git cannot describe, because the binary is absent
-        or ls-files fails, is read from the directory tree, which is also
-        where the population of such a tree comes from."""
+        them out.
+
+        Two trees are read from the directory tree instead, which is where
+        the population of each comes from as well. One is a tree the git
+        binary cannot describe, because it is absent or ls-files fails. The
+        other is a checkout-free copy nested in a repository that tracks
+        nothing under it, for which ls-files succeeds and answers nothing.
+        The copy is recognised here by the absence of a ``.git`` entry at the
+        root and not by the fixture's own classifier: a checkout keeps that
+        entry, so a checkout that tracks nothing under the six directories
+        counts as empty while the fixture refuses its population, and the
+        count never walks a checkout at the fixture's word."""
         directories = [
             f"{PLUGIN_ROOT.name}/{name}" for name in sorted(SURFACE_DIRECTORIES)
         ]
         listed = _shared_git(
             PLUGIN_ROOT.parent, "ls-files", "-z", "--", *directories)
-        if listed is None or listed.returncode != 0:
-            walked = [
+        if (listed is None or listed.returncode != 0
+                or not listed.stdout
+                and not os.path.lexists(PLUGIN_ROOT.parent / ".git")):
+            return sorted(
                 path
                 for name in sorted(SURFACE_DIRECTORIES)
                 for path in (PLUGIN_ROOT / name).rglob("*")
                 if path.is_file() and path.suffix.lower() in _MARKDOWN_SUFFIXES
-            ]
-            return sorted(walked)
+            )
         tracked = []
         for entry in listed.stdout.split("\0"):
             path = PLUGIN_ROOT.parent / entry
@@ -1364,7 +1372,7 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
 
     def _twenty_files(self, seeded_plugin):
         """The seven surface files and thirteen more Markdown files added to
-        the index, so the index holds twenty and the floor is exactly 18."""
+        the index, so the index holds twenty."""
         extra = []
         for index in range(13):
             path = seeded_plugin / "commands" / f"extra-{index:02d}.md"
@@ -1377,37 +1385,36 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             seeded_plugin / relative for relative in self.SURFACE_FILES
         ] + extra
 
-    @pytest.mark.parametrize("kept", [7, 17])
-    def test_population_below_the_floor_is_refused(
+    @pytest.mark.parametrize("kept", [7, 17, 18, 19])
+    def test_population_that_drops_a_tracked_file_is_refused(
             self, kept, seeded_plugin, monkeypatch):
-        """A population that keeps every surface file but fewer than nine
-        files in ten of those tracked is refused.
+        """A population that keeps every surface file but drops tracked
+        Markdown files is refused, and the dropped files are named.
 
         The surface-file control is satisfied by the seven SURFACE_FILES
         alone, so it cannot see a population narrowed to exactly those
-        seven. 7 is that world and 17 is one file short of the floor.
+        seven: 7 is that world. 17 and 18 sit where a floor of nine files in
+        ten drew its line, which 18 passed, and 19 drops one file.
         """
         population = self._twenty_files(seeded_plugin)
         monkeypatch.setitem(
             globals(), "_instruction_surface_population",
             lambda: population[:kept])
 
-        with pytest.raises(AssertionError, match="below the floor"):
+        with pytest.raises(
+                AssertionError, match="only the count holds") as exc_info:
             self.test_no_memory_saved_in_any_llm_loaded_surface()
+        named = re.search(r"only the count holds \[(.*)\];", str(exc_info.value))
+        assert named, str(exc_info.value)
+        assert named.group(1) == ", ".join(
+            f"pact-plugin/commands/{path.name}" for path in population[kept:])
 
-    def test_population_at_the_floor_passes(self, seeded_plugin, monkeypatch):
-        """Exactly nine files in ten is enough: 18 of the 20 tracked."""
-        population = self._twenty_files(seeded_plugin)
-        monkeypatch.setitem(
-            globals(), "_instruction_surface_population", lambda: population[:18])
-
-        self.test_no_memory_saved_in_any_llm_loaded_surface()
-
-    def test_untracked_files_do_not_move_the_floor(self, seeded_plugin):
-        """Fourteen Markdown files that are on disk but not in the index
-        leave the floor where it is: the count is the index's. Counted from
-        the directory tree, they would push the floor above the population
-        and refuse a healthy tree."""
+    def test_untracked_files_leave_the_count_equal_to_the_population(
+            self, seeded_plugin):
+        """Fourteen Markdown files that are on disk but not in the index leave
+        the count equal to the population: the count is the index's. Read
+        from the directory tree, they would stand in the count and not in the
+        population, and a healthy tree would be refused."""
         self._twenty_files(seeded_plugin)
         for index in range(14):
             (seeded_plugin / "skills" / f"scratch-{index:02d}.md").write_text(
@@ -1416,11 +1423,12 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         self.test_no_memory_saved_in_any_llm_loaded_surface()
         assert len(self._tracked_markdown()) == len(self.SURFACE_FILES) + 13
 
-    def test_deleted_entries_do_not_move_the_floor(self, seeded_plugin):
+    def test_deleted_entries_leave_the_count_equal_to_the_population(
+            self, seeded_plugin):
         """Three tracked files deleted from the work tree but still in the
-        index leave the floor where it is: the count leaves them out the way
-        the population does. Counted, they would stand between the
-        population and the floor."""
+        index leave the count equal to the population: the count leaves them
+        out the way the population does. Counted, they would stand in the
+        count and not in the population."""
         for path in self._twenty_files(seeded_plugin)[-3:]:
             path.unlink()
 
@@ -1436,7 +1444,9 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         the surface axis itself: a walk that returned nothing, or read a
         directory outside the six, would fail here. A file that is not
         Markdown is put on disk beside the surface files, so a walk that
-        counted it would fail here too."""
+        counted it would fail here too, and so is a directory whose name
+        ends like a Markdown file, so that a walk which skipped the
+        existence filter would fail here."""
         real_run = subprocess.run
 
         def cannot_answer(command, *args, **kwargs):
@@ -1449,6 +1459,7 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             return real_run(command, *args, **kwargs)
 
         monkeypatch.setattr(subprocess, "run", cannot_answer)
+        (seeded_plugin / "skills" / "notes.md").mkdir()
         (seeded_plugin / "skills" / "helper.py").write_text(
             "# not Markdown\n", encoding="utf-8")
 
@@ -1456,15 +1467,50 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             seeded_plugin / relative for relative in self.SURFACE_FILES)
         assert self._tracked_markdown() == expected
 
-    def test_real_population_keeps_the_floor(self):
-        """The real tree's population holds at least nine files in ten of
-        the tracked Markdown files under the six directories."""
-        population = _instruction_surface_population()
-        tracked = len(self._tracked_markdown())
-        assert self._keeps_the_floor(len(population), tracked), (
-            f"the pin's population holds {len(population)} of {tracked} "
-            f"tracked Markdown files"
-        )
+    def test_count_reads_the_tree_under_a_copy_inside_an_unrelated_repository(
+            self, seeded_plugin, monkeypatch):
+        """A checkout-free copy nested in a repository that tracks nothing
+        under it: ls-files succeeds and answers nothing, so the count is read
+        from the directory tree, which is where the population of such a tree
+        comes from too. Taken from the empty index answer alone, the count was
+        no file at all."""
+        repo = seeded_plugin.parent.parent / "outer" / "copy"
+        outer = repo.parent
+        outer.mkdir()
+        (outer / "unrelated.txt").write_text("clean\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q"], cwd=outer, check=True)
+        subprocess.run(
+            ["git", "add", "--", "unrelated.txt"], cwd=outer, check=True)
+        shutil.copytree(
+            seeded_plugin.parent, repo, ignore=shutil.ignore_patterns(".git"))
+        monkeypatch.setitem(globals(), "REPO_ROOT", repo)
+        monkeypatch.setitem(globals(), "PLUGIN_ROOT", repo / "pact-plugin")
+        expected = sorted(
+            repo / "pact-plugin" / relative for relative in self.SURFACE_FILES)
+
+        assert self._tracked_markdown() == expected
+        self.test_no_memory_saved_in_any_llm_loaded_surface()
+
+    def test_count_does_not_follow_the_fixture_into_walking_a_checkout(
+            self, seeded_plugin, monkeypatch):
+        """A checkout that tracks nothing under the six directories counts as
+        empty: the count stays with the index, and the fixture refuses the
+        population. Were the fixture to call that checkout a nested copy, the
+        population would be walked from the tree; the count must not walk
+        with it, or the two would agree on files nothing tracks. The run then
+        fails and names those files."""
+        subprocess.run(
+            ["git", "rm", "-r", "-q", "--cached", "--", "pact-plugin"],
+            cwd=seeded_plugin.parent, check=True)
+        assert self._tracked_markdown() == []
+
+        monkeypatch.setattr(
+            "fixtures.tracked_files._copy_inside_unrelated_repository",
+            lambda repo_root: True)
+        with pytest.raises(
+                AssertionError, match="only the population holds") as exc_info:
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+        assert "pact-plugin/agents/pact-orchestrator.md" in str(exc_info.value)
 
     def test_shared_census_names_the_six_directories(self):
         """The shared census is the six instruction directories.
@@ -1626,8 +1672,9 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         """A narrowed world that retains the six per-surface members but
         loses the nested-recursion member must fire the control: recursion
         into nested skill directories is what keeps that file scanned. The
-        directory tree holds twenty files and the population nineteen, so
-        the population floor is satisfied and only the control can refuse."""
+        directory tree holds twenty files and the population nineteen: the
+        count would refuse it too, for dropping one file, but the control
+        runs first and names the member."""
         nested = "skills/pact-testing-strategies/references/test-pyramid.md"
         population = [
             path for path in self._twenty_files(seeded_plugin)
@@ -1651,13 +1698,20 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             f"subset (PARTIAL overlap, tests/fixtures/tracked_files.py), so "
             f"this run would go green vacuously over a narrowed world"
         )
-        tracked = len(self._tracked_markdown())
-        assert self._keeps_the_floor(len(population), tracked), (
-            f"the pin's population holds {len(population)} of {tracked} tracked "
-            f"Markdown files under the six directories, below the floor of "
-            f"{self.FLOOR_SHARE[0]} files in {self.FLOOR_SHARE[1]} of those; a "
-            f"narrowed enumeration that keeps every surface file would go "
-            f"green over the files it drops"
+        counted = set(self._tracked_markdown())
+        uncounted = sorted(
+            path.relative_to(PLUGIN_ROOT.parent).as_posix()
+            for path in set(population) - counted)
+        unscanned = sorted(
+            path.relative_to(PLUGIN_ROOT.parent).as_posix()
+            for path in counted - set(population))
+        assert not uncounted and not unscanned, (
+            f"the pin's population ({len(population)} files) and the count of "
+            f"tracked Markdown files under the six directories ({len(counted)} "
+            f"files) disagree; only the population holds "
+            f"[{', '.join(uncounted)}]; only the count holds "
+            f"[{', '.join(unscanned)}]; a narrowed enumeration that keeps "
+            f"every surface file would go green over the files it drops"
         )
         offenders = []
         undecodable = []
