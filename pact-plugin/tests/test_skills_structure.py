@@ -56,8 +56,8 @@ def _collection_population(relative_dir, pattern):
     parametrized case instead of the named structural failure.
 
     The name is read rather than hardcoded because an installed plugin cache
-    places the plugin under a version directory (``.../PACT/4.8.34``), where a
-    literal ``pact-plugin/`` prefix matches nothing. A slim install that omits
+    places the plugin under a version directory, where a literal
+    ``pact-plugin/`` prefix matches nothing. A slim install that omits
     the artifact skips this module by name instead of aborting collection; a
     dev checkout whose population is empty still fails loudly.
 
@@ -1209,6 +1209,10 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         says stays as written, and a change to either side shows here. Six
         literal verdicts anchor the restatement, which by itself cannot
         catch a rule that is wrong the same way in both places.
+
+        One limit on the phrases: each is looked up in whitespace-normalized
+        text, so a phrase that is present but belongs to another sentence
+        still passes. Each occurs once in the class docstring today.
         """
         keepable = (
             {ord(char) for char in _DASHES}

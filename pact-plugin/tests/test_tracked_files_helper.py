@@ -364,10 +364,14 @@ def test_union_refuses_an_unreadable_index_as_a_checkout_does(tmp_path):
 def test_union_refuses_an_escaping_directory_or_pattern_before_asking_git(
         tmp_path, monkeypatch):
     """Both escapes are refused up front. No index query runs for them, and
-    each refusal names its own boundary. Without the up-front checks, a
-    pathspec that starts outside the repository makes git fail and only the
-    fallback refuses, late; a pathspec that climbs out with ".." is answered
-    as if it were valid, and the call returns without any refusal."""
+    each refusal names its own boundary. Without the up-front checks git is
+    asked first. For a directory that climbs out it fails in a checkout and
+    answers nothing in a copy inside an unrelated repository; either way
+    only the per-directory fallback refuses, by the single query's own
+    check, late. An escaping pattern is answered as if it were valid: in a
+    checkout git returns the files the pathspec still reaches and the call
+    returns without any refusal, and only a tree that takes the fallback
+    refuses it, late."""
     root = _union_repo(tmp_path / "repo")
     git_calls = _count_git_calls(monkeypatch)
 
