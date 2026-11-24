@@ -1342,16 +1342,19 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         with it. Deleted entries are left out the way the population leaves
         them out.
 
-        Two trees are read from the directory tree instead, which is where
-        the population of each comes from as well. One is a tree the git
-        binary cannot describe, because it is absent or ls-files fails. The
-        other is a checkout-free copy nested in a repository that tracks
-        nothing under it, for which ls-files succeeds and answers nothing.
-        The copy is recognised here by the absence of a ``.git`` entry at the
-        root and not by the fixture's own classifier: a checkout keeps that
-        entry, so a checkout that tracks nothing under the six directories
-        counts as empty while the fixture refuses its population, and the
-        count never walks a checkout at the fixture's word."""
+        The count is also read from the directory tree in two cases. One is
+        a tree the git binary cannot describe, because it is absent or
+        ls-files fails: a gitless export's population comes from the tree as
+        well, while a checkout's is refused by the fixture, so the pin stops
+        at the population there. The other is a checkout-free copy nested in
+        a repository that tracks nothing under it, for which ls-files
+        succeeds and answers nothing; its population comes from the tree
+        too. The copy is recognised here by the absence of a ``.git`` entry
+        at the root and not by the fixture's own classifier: a checkout
+        keeps that entry, so a checkout that tracks nothing under the six
+        directories counts as empty while the fixture refuses its
+        population, and the count never walks a checkout at the fixture's
+        word."""
         directories = [
             f"{PLUGIN_ROOT.name}/{name}" for name in sorted(SURFACE_DIRECTORIES)
         ]
@@ -1443,14 +1446,20 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     def test_count_reads_the_directory_tree_when_git_cannot_describe_it(
             self, seeded_plugin, monkeypatch, how):
         """The walk branch. With the git binary absent, or ls-files failing,
-        the count comes from the directory tree, which is where the
-        population of such a tree comes from as well. The expectation is
+        the count comes from the directory tree. The expectation is
         the surface axis itself: a walk that returned nothing, or read a
         directory outside the six, would fail here. A file that is not
         Markdown is put on disk beside the surface files, so a walk that
         counted it would fail here too, and so is a directory whose name
         ends like a Markdown file, so that a walk which skipped the
-        existence filter would fail here."""
+        existence filter would fail here.
+
+        The tree is a checkout, and for a checkout whose git cannot answer
+        the fixture refuses the population rather than walking it, so in the
+        pin that refusal is what surfaces and this arm exercises the count's
+        walk on its own. A tree whose population comes from the directory
+        tree as well, a copy inside an unrelated repository, has its own
+        arm below."""
         real_run = subprocess.run
 
         def cannot_answer(command, *args, **kwargs):
