@@ -1221,12 +1221,15 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             f"a character the rule keeps lies at U+{max(keepable):X}, above "
             f"the range this arm runs through the pin"
         )
+        # Whitespace is collapsed first, so rewrapping the docstring is not
+        # a change to what it says.
+        census_text = " ".join(self.__doc__.split())
         last_run = f"0x{self._NUMERIC_FULL_RANGE - 1:X}"
         for stated in (
                 f"from 0 to {last_run}", f"Above {last_run}",
                 f"stride of {self._HEX_STRIDE}", f"stride of {self._HIGH_STRIDE}",
                 f"U+{max(keepable):X}"):
-            assert stated in self.__doc__, (
+            assert stated in census_text, (
                 f"the class docstring does not say {stated!r}; the census "
                 f"and the sweep have drifted apart"
             )
