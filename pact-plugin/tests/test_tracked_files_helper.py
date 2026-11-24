@@ -110,7 +110,7 @@ def test_copy_inside_an_unrelated_repository_uses_the_fallback(tmp_path):
     home = tmp_path / "home"
     subprocess.run(["git", "init", "-q", str(home)], check=True,
                    capture_output=True)
-    copy = home / ".claude" / "plugins" / "cache" / "PACT" / "4.8.34"
+    copy = home / ".claude" / "plugins" / "cache" / "PACT" / "installed"
     (copy / "agents").mkdir(parents=True)
     (copy / "agents" / "x.md").write_text("x\n", encoding="utf-8")
     assert tracked_files(copy, "agents", "*.md") == [copy / "agents" / "x.md"]
@@ -336,7 +336,7 @@ def test_union_answers_from_the_filesystem_when_git_cannot_describe_the_tree(
         home = tmp_path / "home"
         subprocess.run(["git", "init", "-q", str(home)], check=True,
                        capture_output=True)
-        root = home / ".claude" / "plugins" / "cache" / "PACT" / "4.8.37"
+        root = home / ".claude" / "plugins" / "cache" / "PACT" / "installed"
     expected = []
     for name in ("agents", "skills/pact-memory", "templates"):
         directory = root / "pact-plugin" / name
