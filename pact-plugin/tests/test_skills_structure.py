@@ -1220,6 +1220,15 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
                 f"the class docstring does not say {stated!r}; the census "
                 f"and the sweep have drifted apart"
             )
+        swept = set(self._census_references())
+        for required in (
+                "&#0;", f"&#{max(keepable)};", f"&#{self._NUMERIC_FULL_RANGE - 1};",
+                f"&#{self._NUMERIC_FULL_RANGE + self._HIGH_STRIDE};",
+                f"&#x{self._HEX_STRIDE * 10:x};", "&ThickSpace;", "&nbsp"):
+            assert required in swept, (
+                f"the sweep does not run {required!r}, so the census states "
+                f"more than the arm checks"
+            )
         for reference, caught in (
                 ("&ThickSpace;", True), ("&#11;", True), ("&#129;", True),
                 ("&#151;", True), ("&copy;", False), ("&zwj;", False)):
@@ -1392,6 +1401,17 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
 
         self.test_no_memory_saved_in_any_llm_loaded_surface()
         assert len(self._tracked_markdown()) == 20
+
+    def test_deleted_entries_do_not_move_the_floor(self, seeded_plugin):
+        """Three tracked files deleted from the work tree but still in the
+        index leave the floor where it is: the count leaves them out the way
+        the population does. Counted, they would stand between the
+        population and the floor."""
+        for path in self._twenty_files(seeded_plugin)[-3:]:
+            path.unlink()
+
+        self.test_no_memory_saved_in_any_llm_loaded_surface()
+        assert len(self._tracked_markdown()) == 17
 
     def test_real_population_keeps_the_floor(self):
         """The real tree's population holds at least nine files in ten of
