@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES, SURFACE_GLOBS
+from fixtures.tracked_files import _git as _shared_git
 from fixtures.tracked_files import tracked_files as _shared_tracked_files
 from fixtures.tracked_files import tracked_union as _shared_tracked_union
 from helpers import parse_frontmatter
@@ -1330,32 +1331,32 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     @staticmethod
     def _tracked_markdown():
         """The tracked Markdown files under the six directories, asked of the
-        index directly and not through the population's helper, so a helper
-        that narrows cannot narrow the count with it. Deleted entries are
-        left out the way the population leaves them out. A tree git cannot
-        describe is read from the directory tree, which is also where its
-        population comes from."""
+        index through the fixture's git wrapper and not through its
+        enumeration helpers, so a narrowing in those cannot narrow the count
+        with it. Deleted entries are left out the way the population leaves
+        them out. A tree git cannot describe, because the binary is absent
+        or ls-files fails, is read from the directory tree, which is also
+        where the population of such a tree comes from."""
         directories = [
             f"{PLUGIN_ROOT.name}/{name}" for name in sorted(SURFACE_DIRECTORIES)
         ]
-        listed = subprocess.run(
-            ["git", "ls-files", "-z", "--", *directories],
-            cwd=PLUGIN_ROOT.parent, capture_output=True, check=False,
-            encoding="utf-8", errors="surrogateescape")
-        if listed.returncode != 0:
-            return [
+        listed = _shared_git(
+            PLUGIN_ROOT.parent, "ls-files", "-z", "--", *directories)
+        if listed is None or listed.returncode != 0:
+            walked = [
                 path
                 for name in sorted(SURFACE_DIRECTORIES)
                 for path in (PLUGIN_ROOT / name).rglob("*")
                 if path.is_file() and path.suffix.lower() in _MARKDOWN_SUFFIXES
             ]
+            return sorted(walked)
         tracked = []
         for entry in listed.stdout.split("\0"):
             path = PLUGIN_ROOT.parent / entry
             if (entry and path.suffix.lower() in _MARKDOWN_SUFFIXES
                     and path.is_file()):
                 tracked.append(path)
-        return tracked
+        return sorted(tracked)
 
     def _twenty_files(self, seeded_plugin):
         """The seven surface files and thirteen more Markdown files added to
@@ -1421,6 +1422,31 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
 
         self.test_no_memory_saved_in_any_llm_loaded_surface()
         assert len(self._tracked_markdown()) == len(self.SURFACE_FILES) + 10
+
+    @pytest.mark.parametrize("how", ["absent", "failing"])
+    def test_count_reads_the_directory_tree_when_git_cannot_describe_it(
+            self, seeded_plugin, monkeypatch, how):
+        """The walk branch. With the git binary absent, or ls-files failing,
+        the count comes from the directory tree, which is where the
+        population of such a tree comes from as well. The expectation is
+        the surface axis itself: a walk that returned nothing, or read a
+        directory outside the six, would fail here."""
+        real_run = subprocess.run
+
+        def cannot_answer(command, *args, **kwargs):
+            if command and command[0] == "git":
+                if how == "absent":
+                    raise FileNotFoundError(
+                        2, "No such file or directory", "git")
+                return subprocess.CompletedProcess(
+                    command, 128, "", "fatal: not a git repository")
+            return real_run(command, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", cannot_answer)
+
+        expected = sorted(
+            seeded_plugin / relative for relative in self.SURFACE_FILES)
+        assert self._tracked_markdown() == expected
 
     def test_real_population_keeps_the_floor(self):
         """The real tree's population holds at least nine files in ten of

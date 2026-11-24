@@ -371,3 +371,16 @@ def test_union_refuses_an_escaping_directory_or_pattern_before_asking_git(
     with pytest.raises(ValueError, match="pattern escapes the repository"):
         tracked_union(root, ["pact-plugin/agents"], "../**")
     assert git_calls == [], git_calls
+
+
+def test_allow_empty_answers_with_nothing_where_the_default_refuses(tmp_path):
+    """The one switch that answers instead of refusing. A directory with no
+    tracked file is refused by default; a caller that asks for an empty
+    answer gets exactly that, and nothing else changes."""
+    root = _union_repo(tmp_path / "repo")
+    with pytest.raises(AssertionError, match="empty tracked population"):
+        tracked_files(root, "pact-plugin/reference", "**")
+    assert tracked_files(
+        root, "pact-plugin/reference", "**", allow_empty=True) == []
+    assert tracked_files(root, "pact-plugin/agents", "**", allow_empty=True) == [
+        root / "pact-plugin" / "agents" / "a.md"]
