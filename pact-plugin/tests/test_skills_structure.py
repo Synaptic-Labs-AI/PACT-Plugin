@@ -866,11 +866,13 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     nested-recursion member, a drift arm holds the scope census's
     directories to it too, and completeness beyond that is reviewed per
     change rather than machine-checked. Should the shared census and this
-    pin's axis be narrowed together, with templates/ gone five arms fail
+    pin's axis be narrowed together, with templates/ gone seven arms fail
     here: the census arm, the axis arm and the drift arm, by design; the
-    scan-tail arm, incidentally, because it writes into a directory the seed
-    no longer creates; and the drop arm's one-file case, because the seed's
-    index then holds nineteen files and its population drops none.
+    scan-tail arm and the paragraph-break arm, incidentally, because each
+    writes into a directory the seed no longer creates; the missing-directory
+    arm's templates case, because it removes one; and the drop arm's
+    one-file case, because the seed's index then holds nineteen files and its
+    population drops none.
 
     Inside the Markdown, the decoder resolves a character reference by the
     HTML5 rules and then decides every character of the result, so no list
