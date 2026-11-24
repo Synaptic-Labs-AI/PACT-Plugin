@@ -52,7 +52,7 @@
       "extra_reads": []
     },
     "tests/fixtures/tracked_files.py": {
-      "sha256": "aea318c76f4ae517cd3b6f788f52a14fb6d4eb6947b20e03af9fc677af99a4ea",
+      "sha256": "45ff2a82d94a93a93e94b08581da1e4de8e119f613fd950c9cdf7281d5b5d08a",
       "reason": "All flagged sites operate on the caller's repository directory: subprocess.run executes git with an argv list and no shell; os.path.lexists and the os.path.abspath calls are path arithmetic, and the '.git' literal is the checkout marker the fallback refuses on; every .is_file/.rglob/.glob/.is_dir receiver is a path the caller supplied. Path.resolve and .is_relative_to are containment checks on that caller root: a scan start point or an enumerated file that resolves outside it is refused, while an in-root symlink still enumerates. The two directory scans are the documented gitless-export fallback, which refuses when a .git entry exists at or above the root and also serves a checkout-free copy nested in a repository that tracks nothing under it (git rev-parse --show-toplevel plus a whole-root ls-files query, both argv lists with no shell). tracked_union adds no class of site: it sends one ls-files with several pathspecs through the same _git helper and keeps the same is_file filter on the entries it returns. It reads no fixed path, so extra_reads is empty.",
       "extra_reads": []
     },

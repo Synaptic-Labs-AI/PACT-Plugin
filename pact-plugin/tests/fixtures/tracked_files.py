@@ -297,11 +297,16 @@ def tracked_union(repo_root, relative_dirs, pattern=None, *, keep_deleted=False)
     for the whole repository. So is an entry or pattern that is blank or not a
     string: left alone, a falsy one became a pathspec for the whole repository,
     a whitespace-only one reached git, and any other raised from the path
-    parser.
+    parser. The directories come as a collection: a bare string would be read
+    character by character, so it is refused the same way.
     """
     repo_root = Path(os.path.abspath(repo_root))
     if not repo_root.is_dir():
         raise AssertionError(f"repository root is not a directory: {repo_root}")
+    if isinstance(relative_dirs, str):
+        raise AssertionError(
+            f"empty tracked population: {relative_dirs!r} is one directory, "
+            "not a list of them")
     if not relative_dirs:
         raise AssertionError(
             "empty tracked population: no directory was asked for")

@@ -507,3 +507,20 @@ def test_glob_naming_no_path_is_refused_before_git(tmp_path, monkeypatch, patter
         tracked_glob(root, pattern)
     assert git_calls == [], git_calls
     assert repr(pattern) in str(exc_info.value)
+
+
+@pytest.mark.parametrize("directories", ["pact-plugin/skills", "skills"],
+                         ids=["with-a-slash", "without-one"])
+def test_union_refuses_a_bare_string_before_asking_git(
+        tmp_path, monkeypatch, directories):
+    """The directories come as a collection. A bare string handed over instead
+    is refused up front: iterated, it would be read character by character,
+    git would be asked for s/**, k/**, i/**, l/**, l/**, s/**, and the first
+    slash of a path would raise the escaping refusal."""
+    root = _union_repo(tmp_path / "repo")
+    git_calls = _count_git_calls(monkeypatch)
+
+    with pytest.raises(AssertionError, match="empty tracked population") as exc_info:
+        tracked_union(root, directories, "**")
+    assert git_calls == [], git_calls
+    assert repr(directories) in str(exc_info.value)

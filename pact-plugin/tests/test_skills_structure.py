@@ -466,7 +466,7 @@ class TestTrackedSkillPopulation:
         ships no skills. The skip must name the layout omission, and the
         refusal must surface with its own message.
         """
-        install = tmp_path / "PACT" / "4.8.34"
+        install = tmp_path / "PACT" / "installed"
         skills = install / "skills"
         skills.mkdir(parents=True)
         (skills / "untracked").mkdir()
