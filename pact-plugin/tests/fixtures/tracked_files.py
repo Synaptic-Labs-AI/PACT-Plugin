@@ -25,6 +25,8 @@ import os
 import subprocess
 from pathlib import Path, PurePosixPath
 
+import pytest
+
 # The six plugin directories whose tracked Markdown an LLM loads as shipped
 # instruction. Four load with the session (agents, commands, protocols,
 # skills); reference and templates are opened on demand, one hop from an
@@ -57,6 +59,25 @@ SURFACE_GLOBS = tuple(
     for directory in LLM_LOADED_DIRECTORY_NAMES
     for tail in _SURFACE_GLOB_TAILS.get(directory, ("*.md",))
 )
+
+
+def census_directory(plugin_root, name):
+    """One of the six census directories, or the layout's answer to its absence.
+
+    An installed cache places the plugin under a version directory, and a
+    copy of it may leave a directory out: the arm that needs the directory
+    skips, naming it. The dev checkout's plugin directory is named
+    ``pact-plugin`` and holds all six, so a directory absent there raises.
+    """
+    directory = plugin_root / name
+    if not directory.is_dir():
+        if plugin_root.name == "pact-plugin":
+            raise AssertionError(
+                f"the dev checkout ships no {name}/ directory: {directory}")
+        pytest.skip(
+            f"installed layout {plugin_root} ships no {name!r}; "
+            "the census claims are about the dev checkout")
+    return directory
 
 
 def _git(repo_root, *args):

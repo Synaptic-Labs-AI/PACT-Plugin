@@ -38,7 +38,7 @@ from pathlib import Path
 
 import pytest
 
-from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES
+from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES, census_directory
 
 # Surfaces that are loaded into an LLM's context as shipped instructions,
 # including the plugin-root files an agent opens on demand one hop from its
@@ -57,10 +57,8 @@ _ANY_MENTION = re.compile(r"agent-memory")
 
 
 def _shipped_md_files():
-    for d in LLM_LOADED_DIRECTORY_NAMES:
-        root = _PLUGIN_ROOT / d
-        if root.is_dir():
-            yield from sorted(root.rglob("*.md"))
+    for name in LLM_LOADED_DIRECTORY_NAMES:
+        yield from sorted(census_directory(_PLUGIN_ROOT, name).rglob("*.md"))
 
 
 def constructed_leaf_count(text):

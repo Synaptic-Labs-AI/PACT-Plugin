@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES
+from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES, census_directory
 from fixtures.tracked_files import tracked_files as _tracked_files
 
 # claude_md_ambient (module-wide): the prose-root refusal is this module's
@@ -170,7 +170,7 @@ ARM2_ALLOWLIST = [
 
 
 def _tracked_census_files(subdir):
-    directory = PLUGIN_ROOT / subdir
+    directory = census_directory(PLUGIN_ROOT, subdir)
     relative = directory.relative_to(PLUGIN_ROOT.parent).as_posix()
     return sorted(_tracked_files(PLUGIN_ROOT.parent, relative))
 

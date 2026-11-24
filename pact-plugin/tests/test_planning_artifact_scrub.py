@@ -74,7 +74,7 @@ from pathlib import Path
 
 import pytest
 
-from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES
+from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES, census_directory
 from fixtures.tracked_files import tracked_glob as _tracked_glob
 
 
@@ -372,12 +372,19 @@ def _population(directory: Path) -> list[Path]:
     return sorted(_tracked_glob(directory, "**/*.md", allow_empty=True))
 
 
+def _census_population(directory: Path) -> list[Path]:
+    """The population of one directory of the shared census.
+
+    A layout that does not ship the directory skips or raises here, by the
+    shared rule in the fixture, so no caller scans nothing and passes.
+    """
+    return _population(census_directory(PACT_PLUGIN_ROOT, directory.name))
+
+
 def _scan_directory(directory: Path) -> list[Violation]:
-    """Scan every tracked .md file under a directory."""
-    if not directory.is_dir():
-        return []
+    """Scan every tracked .md file under a directory of the shared census."""
     violations: list[Violation] = []
-    for md_path in _population(directory):
+    for md_path in _census_population(directory):
         violations.extend(_scan_file(md_path))
     return violations
 
@@ -397,7 +404,9 @@ def test_census_reaches_each_loaded_directory(name):
     The per-directory tests below are parametrized over this module's own
     tuple, so narrowing that tuple removes their cases instead of failing
     them. Each of the six cases must find its directory in the shared census
-    and in the tuple the census builds, with Markdown under it.
+    and in the tuple the census builds, with Markdown under it. A layout
+    that does not ship the directory skips or raises at
+    ``_census_population``, the way the per-directory tests do.
     """
     assert name in LLM_LOADED_DIRECTORY_NAMES, (
         f"{name}/ is one of the six instruction directories but the shared "
@@ -408,7 +417,7 @@ def test_census_reaches_each_loaded_directory(name):
         f"{name}/ is in the shared census but not in LLM_LOADED_DIRECTORIES; "
         f"the scrub silently stopped checking it"
     )
-    assert _population(directory), (
+    assert _census_population(directory), (
         f"{name}/ is in the shared census but holds no tracked Markdown; "
         f"either the surface moved or the census is stale"
     )
@@ -450,10 +459,8 @@ class TestPlanningArtifactScrub:
         remain silent. Whole-file exempt markers do NOT silence this
         lint — an unmatched block-start inside a whole-file-exempt file
         is still a structural defect worth surfacing."""
-        if not directory.is_dir():
-            return
         offenders: list[tuple[Path, list[int]]] = []
-        for md_path in _population(directory):
+        for md_path in _census_population(directory):
             try:
                 text = md_path.read_text(encoding="utf-8")
             except OSError:

@@ -6,17 +6,27 @@ gitless export and must refuse when the absence of git hides a real checkout.
 ``tracked_files`` and ``tracked_glob`` refuse a directory or pattern that is
 blank or not a string before they ask git; ``.`` stays the request for a
 repository's root.
+
+A census directory the layout does not ship is answered by
+``census_directory``, from the plugin directory's name. One arm drives it
+in both layouts, and another runs the five census modules in a copy of the
+plugin that ships no templates/.
 """
 
 import io
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
+import sys
 import tarfile
+import xml.etree.ElementTree as ElementTree
 
 import pytest
 
-from fixtures.tracked_files import tracked_files, tracked_glob
+from fixtures.tracked_files import census_directory, tracked_files, tracked_glob
+from helpers import env_without_pytest_vars
 
 
 def _repo(root):
@@ -391,3 +401,130 @@ def test_glob_naming_no_path_is_refused_before_git(tmp_path, monkeypatch, patter
         tracked_glob(root, pattern)
     assert git_calls == [], git_calls
     assert repr(pattern) in str(exc_info.value)
+
+
+def _answering(ask):
+    """Run ``ask``; a skip escaping it is reported as the failure it hides."""
+    try:
+        return ask()
+    except pytest.skip.Exception as exc:
+        raise AssertionError(f"skipped instead of answering: {exc}") from exc
+
+
+def test_absent_census_directory_raises_in_the_checkout_and_skips_elsewhere(
+        tmp_path):
+    """A directory the layout does not ship is answered from the plugin
+    directory's name: the dev checkout raises, an installed layout skips and
+    names the directory, and a shipped directory is returned as it is."""
+    checkout = tmp_path / "pact-plugin"
+    checkout.mkdir()
+    with pytest.raises(
+            AssertionError, match="the dev checkout ships no templates/ directory"):
+        _answering(lambda: census_directory(checkout, "templates"))
+
+    install = tmp_path / "PACT" / "installed"
+    (install / "agents").mkdir(parents=True)
+    with pytest.raises(
+            pytest.skip.Exception,
+            match=f"installed layout {re.escape(str(install))} ships no 'templates'"):
+        census_directory(install, "templates")
+    assert _answering(lambda: census_directory(install, "agents")) == install / "agents"
+
+
+_PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+
+# The modules whose census is the six directories.
+_CENSUS_MODULES = (
+    "tests/test_skills_structure.py",
+    "tests/test_planning_artifact_scrub.py",
+    "tests/test_agent_memory_leaf_construction.py",
+    "tests/test_prose_root_gate.py",
+    "tests/test_test_run_scope_pins.py",
+)
+# The arms that ask census_directory for templates/, as module::test. Eight
+# failed before the rule and three more passed without scanning the directory.
+_TEMPLATE_ARMS = frozenset({
+    "test_planning_artifact_scrub::test_census_reaches_each_loaded_directory[templates]",
+    "test_planning_artifact_scrub::TestPlanningArtifactScrub::test_directory_is_clean[templates]",
+    "test_planning_artifact_scrub::TestPlanningArtifactScrub::test_no_unmatched_block_markers[templates]",
+    "test_agent_memory_leaf_construction::test_census_reaches_every_loaded_directory",
+    "test_agent_memory_leaf_construction::test_no_shipped_file_constructs_an_agent_memory_leaf",
+    "test_prose_root_gate::test_arm1_allowlist_is_exact_in_both_directions",
+    "test_prose_root_gate::test_arm2_finds_no_unallowlisted_home_join",
+    "test_prose_root_gate::test_arm3_finds_no_bare_config_root",
+    "test_prose_root_gate::test_config_dir_is_defined_where_it_is_used",
+    "test_prose_root_gate::test_control_scan_population_is_non_empty",
+    "test_prose_root_gate::test_census_reaches_each_loaded_directory",
+})
+_SKIP_REASON = "ships no 'templates'"
+# Set in the child's environment, so a child that ever collected this module
+# would not start a grandchild.
+_CHILD_RUN = "PACT_CENSUS_CHILD_RUN"
+_SUMMARY_LINE = re.compile(
+    r"^(?:(\d+) failed, )?(?:(\d+) skipped, )?(\d+) passed"
+    r"(?:, (\d+) skipped)? in [\d.]+s$", re.M)
+
+
+def _skipped_arms(report):
+    """{module::test: skip message} for every skipped case of a junit report."""
+    skipped = {}
+    for case in report.iter("testcase"):
+        for outcome in case:
+            if outcome.tag == "skipped":
+                module = case.get("classname", "").removeprefix("tests.")
+                skipped[f"{module.replace('.', '::')}::{case.get('name')}"] = (
+                    outcome.get("message", ""))
+    return skipped
+
+
+def test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path):
+    """No failures across the five census modules in a copy of the plugin that
+    ships no templates/, and the arms that need the directory skip, each
+    naming it.
+
+    Before the shared rule the scrub, leaf and prose-root modules met the
+    absent directory three ways: eight arms failed and three more passed
+    without scanning the directory. The claim is about what the modules do as
+    a whole, so it is a child pytest in a real copy; a call into them with
+    patched roots shows one skip and cannot show that nothing else failed.
+    """
+    if os.environ.get(_CHILD_RUN):
+        pytest.skip("this arm is already the child of its own module")
+    install = tmp_path / "PACT" / "installed"
+    shutil.copytree(_PLUGIN_ROOT, install, ignore=shutil.ignore_patterns(
+        "__pycache__", ".pytest_cache"))
+    shutil.rmtree(install / "templates")
+    report = tmp_path / "child-report.xml"
+    env = env_without_pytest_vars()
+    env[_CHILD_RUN] = "1"
+    try:
+        child = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
+             "-p", "no:randomly", f"--junitxml={report}", *_CENSUS_MODULES],
+            cwd=install, env=env, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError("the nested run did not finish in 60 s") from exc
+    output = child.stdout + child.stderr
+    reported = output[-3000:]
+
+    summaries = _SUMMARY_LINE.findall(output)
+    assert len(summaries) == 1, f"expected one pytest summary line:\n{reported}"
+    failed, _, passed, _ = summaries[0]
+    assert child.returncode == 0 and not failed, (
+        f"the nested run did not pass (rc {child.returncode}):\n{reported}")
+    # The five modules pass 534 arms in this layout. The floor catches a
+    # collection error that loses one of the two large modules whole; a lost
+    # or extra skip in the three modules below shows in the set comparison.
+    assert int(passed) >= 500, f"the nested run passed only {passed}:\n{reported}"
+
+    # The report is the child's own output, written in this arm's directory.
+    skipped = _skipped_arms(ElementTree.parse(report).getroot())
+    templates_arms = {arm for arm in skipped if arm.split("::")[0] in {
+        "test_planning_artifact_scrub", "test_agent_memory_leaf_construction",
+        "test_prose_root_gate"}}
+    assert templates_arms == _TEMPLATE_ARMS, (
+        f"the arms skipping for templates/ changed shape:\n"
+        f"  no longer skipping: {sorted(_TEMPLATE_ARMS - templates_arms)}\n"
+        f"  newly skipping: {sorted(templates_arms - _TEMPLATE_ARMS)}")
+    assert all(_SKIP_REASON in skipped[arm] for arm in templates_arms), {
+        arm: skipped[arm] for arm in templates_arms if _SKIP_REASON not in skipped[arm]}
