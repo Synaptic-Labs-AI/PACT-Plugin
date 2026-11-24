@@ -109,6 +109,17 @@ def _glob_literal(text):
     return text
 
 
+def _nonblank(value, kind):
+    """Refuse a directory or pattern that is blank or not a string.
+
+    The refusal comes before git is asked: a default for such a value would
+    answer for the whole repository.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise AssertionError(
+            f"empty tracked population: {value!r} names no {kind}")
+
+
 def _pathspec(relative, pattern):
     """The git pathspec for one literal directory, optionally globbed inside it."""
     if pattern is None:
@@ -210,14 +221,19 @@ def tracked_files(repo_root, relative_dir, pattern=None, *, known_member=None,
     """Return one nonempty, sorted tracked population or raise AssertionError.
 
     ``relative_dir`` and ``pattern`` are repository-relative and may not escape
-    the root. With no pattern, the whole directory is recursive. Git-index
-    entries are retained after deletion only when ``keep_deleted`` is true;
-    fallback always enumerates files that currently exist.
+    the root. ``relative_dir`` must be a non-blank string and ``pattern`` a
+    non-blank string or None; anything else is refused before git is asked,
+    because a default for it would answer for the whole repository. With no
+    pattern, the whole directory is recursive. Git-index entries are retained
+    after deletion only when ``keep_deleted`` is true; fallback always
+    enumerates files that currently exist.
     """
-    relative = PurePosixPath(relative_dir or ".")
+    _nonblank(relative_dir, "directory")
+    relative = PurePosixPath(relative_dir)
     if relative.is_absolute() or ".." in relative.parts:
         raise ValueError(f"relative_dir escapes the repository: {relative_dir!r}")
     if pattern is not None:
+        _nonblank(pattern, "pattern")
         glob = PurePosixPath(pattern)
         if glob.is_absolute() or ".." in glob.parts:
             raise ValueError(f"pattern escapes the repository: {pattern!r}")
@@ -248,7 +264,12 @@ def tracked_files(repo_root, relative_dir, pattern=None, *, known_member=None,
 
 def tracked_glob(repo, pattern, known_member=None, *, keep_deleted=False,
                  allow_empty=False):
-    """Split a repository-relative glob at its first wildcard segment."""
+    """Split a repository-relative glob at its first wildcard segment.
+
+    A pattern that is blank or not a string names no path: it is refused
+    before git is asked, as a blank directory is in ``tracked_files``.
+    """
+    _nonblank(pattern, "pattern")
     parts = PurePosixPath(pattern).parts
     split = next(
         (index for index, part in enumerate(parts)
@@ -273,21 +294,26 @@ def tracked_union(repo_root, relative_dirs, pattern=None, *, keep_deleted=False)
     true. A tree git cannot answer for (a gitless export, an unreadable index)
     falls back to one ``tracked_files`` call per directory. Asking for no
     directory at all is refused up front: with no pathspec, git would answer
-    for the whole repository.
+    for the whole repository. So is an entry or pattern that is blank or not a
+    string: left alone, a falsy one became a pathspec for the whole repository,
+    a whitespace-only one reached git, and any other raised from the path
+    parser.
     """
     repo_root = Path(os.path.abspath(repo_root))
     if not repo_root.is_dir():
         raise AssertionError(f"repository root is not a directory: {repo_root}")
+    if not relative_dirs:
+        raise AssertionError(
+            "empty tracked population: no directory was asked for")
     relatives = []
     for relative_dir in relative_dirs:
-        relative = PurePosixPath(relative_dir or ".")
+        _nonblank(relative_dir, "directory")
+        relative = PurePosixPath(relative_dir)
         if relative.is_absolute() or ".." in relative.parts:
             raise ValueError(f"relative_dir escapes the repository: {relative_dir!r}")
         relatives.append(relative)
-    if not relatives:
-        raise AssertionError(
-            "empty tracked population: no directory was asked for")
     if pattern is not None:
+        _nonblank(pattern, "pattern")
         glob = PurePosixPath(pattern)
         if glob.is_absolute() or ".." in glob.parts:
             raise ValueError(f"pattern escapes the repository: {pattern!r}")

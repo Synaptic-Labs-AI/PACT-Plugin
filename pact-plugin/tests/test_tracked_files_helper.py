@@ -6,7 +6,9 @@ gitless export and must refuse when the absence of git hides a real checkout.
 The union query, which answers for several directories from one index query,
 keeps each per-directory refusal, refuses an escaping directory or pattern and
 an empty request before it asks git, and falls back to one query per directory
-for a tree git cannot describe.
+for a tree git cannot describe. Every entry point refuses a directory or
+pattern that is blank or not a string before it asks git; ``.`` stays the
+request for a repository's root.
 """
 
 import io
@@ -287,14 +289,17 @@ def test_union_names_an_empty_directory_as_a_single_query_does(tmp_path):
         tracked_union(root, ["pact-plugin/agents", "pact-plugin/reference"], "**")
 
 
-def test_union_refuses_to_ask_for_no_directory(tmp_path, monkeypatch):
-    """With no pathspec, git ls-files answers for the whole repository, so an
-    empty request is refused before git is asked."""
+@pytest.mark.parametrize("directories", [[], (), None],
+                         ids=["empty-list", "empty-tuple", "none"])
+def test_union_refuses_to_ask_for_no_directory(tmp_path, monkeypatch, directories):
+    """With no pathspec, git ls-files answers for the whole repository, so a
+    request that names no directory — an empty container, or none at all — is
+    refused before git is asked."""
     root = _union_repo(tmp_path / "repo")
     git_calls = _count_git_calls(monkeypatch)
 
     with pytest.raises(AssertionError, match="empty tracked population"):
-        tracked_union(root, [], "**")
+        tracked_union(root, directories, "**")
     assert git_calls == [], git_calls
 
 
@@ -384,3 +389,117 @@ def test_allow_empty_answers_with_nothing_where_the_default_refuses(tmp_path):
         root, "pact-plugin/reference", "**", allow_empty=True) == []
     assert tracked_files(root, "pact-plugin/agents", "**", allow_empty=True) == [
         root / "pact-plugin" / "agents" / "a.md"]
+
+
+_NO_DIRECTORY = pytest.mark.parametrize(
+    "entry", ["", "  ", "\t", None, 0, [], b"", 123, b"pact-plugin/agents",
+              ["pact-plugin/agents"]],
+    ids=["empty", "blank", "tab", "none", "zero", "empty-list", "empty-bytes",
+         "int", "bytes", "list"])
+
+
+def _asking_with(root, entry, site):
+    """One request that carries ``entry`` to ``site``."""
+    if site == "files":
+        return tracked_files(root, entry)
+    if site == "union":
+        return tracked_union(root, [entry], "**")
+    return tracked_union(root, ["pact-plugin/agents", entry], "**")
+
+
+@_NO_DIRECTORY
+@pytest.mark.parametrize("site", ["files", "union", "beside-a-directory"])
+def test_entry_naming_no_directory_is_refused_before_git(
+        tmp_path, monkeypatch, site, entry):
+    """A blank or non-string entry is refused up front at every entry point.
+
+    Left to the fixture, a falsy entry became ``.`` and the whole repository
+    answered, a whitespace-only entry reached git and was refused only by its
+    empty answer, and any other non-string raised TypeError from the path
+    parser. The refusal now comes before git is asked and names the entry.
+    """
+    root = _union_repo(tmp_path / "repo")
+    git_calls = _count_git_calls(monkeypatch)
+
+    with pytest.raises(AssertionError, match="empty tracked population") as exc_info:
+        _asking_with(root, entry, site)
+    assert git_calls == [], git_calls
+    assert repr(entry) in str(exc_info.value)
+
+
+def test_root_directory_is_still_answered(tmp_path):
+    """``.`` names a directory, the repository's root, so it stays a request:
+    each entry point answers it with the whole tracked tree."""
+    root = _union_repo(tmp_path / "repo")
+    everything = sorted(
+        root / "pact-plugin" / name / "a.md"
+        for name in ("agents", "skills/pact-memory", "templates"))
+
+    assert tracked_files(root, ".") == everything
+    assert tracked_union(root, ["."], "**") == everything
+    assert tracked_glob(root, ".") == everything
+
+
+def _plugin_tree_in(tmp_path, layout):
+    """The plugin tree of ``_union_repo`` in each layout git can meet it in."""
+    if layout == "checkout":
+        return _union_repo(tmp_path / "repo")
+    if layout == "copy-inside-unrelated-repository":
+        home = tmp_path / "home"
+        subprocess.run(["git", "init", "-q", str(home)], check=True,
+                       capture_output=True)
+        root = home / ".claude" / "plugins" / "cache" / "PACT" / "installed"
+    else:
+        root = tmp_path / "export"
+    for name in ("agents", "skills/pact-memory", "templates"):
+        directory = root / "pact-plugin" / name
+        directory.mkdir(parents=True)
+        (directory / "a.md").write_text("a\n", encoding="utf-8")
+    return root
+
+
+_NO_PATTERN = pytest.mark.parametrize(
+    "pattern", ["", "  ", 0], ids=["empty", "blank", "non-string"])
+
+
+@_NO_PATTERN
+@pytest.mark.parametrize("site", ["files", "union"])
+@pytest.mark.parametrize("layout", [
+    "checkout", "gitless-tree", "copy-inside-unrelated-repository"])
+def test_pattern_naming_nothing_is_refused_before_git_in_every_layout(
+        tmp_path, monkeypatch, site, pattern, layout):
+    """A pattern that is blank or not a string has one behaviour in every
+    layout: refused before git is asked.
+
+    Left to the fixture, an empty pattern was answered in a checkout, as the
+    directory without a pattern, and raised ValueError from the path globber in
+    a gitless tree or a copy inside an unrelated repository; a whitespace-only
+    pattern reached git and was refused only by its empty answer; a non-string
+    pattern raised TypeError from the path parser. None stays the request for a
+    whole directory.
+    """
+    root = _plugin_tree_in(tmp_path, layout)
+    git_calls = _count_git_calls(monkeypatch)
+    ask = ((lambda: tracked_files(root, "pact-plugin/agents", pattern))
+           if site == "files"
+           else (lambda: tracked_union(root, ["pact-plugin/agents"], pattern)))
+
+    with pytest.raises(AssertionError, match="empty tracked population") as exc_info:
+        ask()
+    assert git_calls == [], git_calls
+    assert repr(pattern) in str(exc_info.value)
+
+
+@_NO_PATTERN
+def test_glob_naming_no_path_is_refused_before_git(tmp_path, monkeypatch, pattern):
+    """``tracked_glob`` splits its pattern into a directory and a tail. An
+    empty pattern has no parts, so it asked ``tracked_files`` for ``.`` — the
+    whole repository — where a whitespace-only one was refused late and a
+    non-string one raised TypeError."""
+    root = _union_repo(tmp_path / "repo")
+    git_calls = _count_git_calls(monkeypatch)
+
+    with pytest.raises(AssertionError, match="empty tracked population") as exc_info:
+        tracked_glob(root, pattern)
+    assert git_calls == [], git_calls
+    assert repr(pattern) in str(exc_info.value)
