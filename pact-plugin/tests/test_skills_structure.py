@@ -1401,7 +1401,7 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
                 "clean\n", encoding="utf-8")
 
         self.test_no_memory_saved_in_any_llm_loaded_surface()
-        assert len(self._tracked_markdown()) == 20
+        assert len(self._tracked_markdown()) == len(self.SURFACE_FILES) + 13
 
     def test_deleted_entries_do_not_move_the_floor(self, seeded_plugin):
         """Three tracked files deleted from the work tree but still in the
@@ -1412,7 +1412,7 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             path.unlink()
 
         self.test_no_memory_saved_in_any_llm_loaded_surface()
-        assert len(self._tracked_markdown()) == 17
+        assert len(self._tracked_markdown()) == len(self.SURFACE_FILES) + 10
 
     def test_real_population_keeps_the_floor(self):
         """The real tree's population holds at least nine files in ten of
