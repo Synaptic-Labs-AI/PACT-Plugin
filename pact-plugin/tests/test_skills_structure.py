@@ -843,9 +843,10 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     than raising a bare decode error.
 
     WHAT THIS CANNOT CATCH, stated so that a green is read no wider than
-    it is. Two populations are outside the scan altogether: files that are
-    not Markdown inside the six directories, and text that code emits to
-    agents (hooks/, scripts/, bin/). A population narrowed to a subset that
+    it is. Outside the scan altogether: files that are not Markdown inside
+    the six directories; text that code emits to agents (hooks/, scripts/,
+    bin/); and every file outside the six directories, the two READMEs and
+    tests/ included. A population narrowed to a subset that
     still retains every surface file is refused here: the surface-file
     control guarantees member presence, and the count guarantees the rest.
     The population must equal, file for file, a second count of the tracked
