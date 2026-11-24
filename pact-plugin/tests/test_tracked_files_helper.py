@@ -388,12 +388,19 @@ def test_pattern_naming_nothing_is_refused_before_git_in_every_layout(
     assert repr(pattern) in str(exc_info.value)
 
 
-@_NO_PATTERN
+# None is refused by tracked_glob and is a whole-directory request for
+# tracked_files, so it belongs to this list and not to the one above.
+_NO_GLOB_PATTERN = pytest.mark.parametrize(
+    "pattern", ["", "  ", 0, None],
+    ids=["empty", "blank", "non-string", "none"])
+
+
+@_NO_GLOB_PATTERN
 def test_glob_naming_no_path_is_refused_before_git(tmp_path, monkeypatch, pattern):
     """``tracked_glob`` splits its pattern into a directory and a tail. An
     empty pattern has no parts, so it asked ``tracked_files`` for ``.`` — the
-    whole repository — where a whitespace-only one was refused late and a
-    non-string one raised TypeError."""
+    whole repository — where a whitespace-only one was refused late, and a
+    non-string one or None raised TypeError."""
     root = _plugin_repo(tmp_path / "repo")
     git_calls = _count_git_calls(monkeypatch)
 
