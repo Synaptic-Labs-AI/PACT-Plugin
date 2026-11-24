@@ -833,17 +833,24 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     agents (hooks/, scripts/, bin/). A population narrowed to a subset that
     still retains every surface file stays green here: the surface-file
     control guarantees member presence, not file count. The population
-    floor bounds that loss at one Markdown file in ten, counted straight
-    from the directory tree, so a narrowed enumeration may drop up to a
-    tenth of the files unnoticed; that residual is accepted. A copy nested
-    in a repository that tracks only part of it (the PARTIAL-overlap
-    boundary of tests/fixtures/tracked_files.py) is refused by the floor
-    once it loses more than a tenth. The six-surface enumeration is a
-    curated judgment, named once in that fixture: a new instruction-surface
-    directory is not scanned until added to it; a structural arm pins the
-    six directories plus the nested-recursion member, a drift arm holds the
-    scope census to the same directories, and completeness beyond that is
-    reviewed per change rather than machine-checked.
+    floor bounds that loss at one Markdown file in ten, counted from the
+    index rather than from the directory tree, so an untracked scratch file
+    moves nothing; a narrowed enumeration may still drop up to a tenth of
+    the tracked files unnoticed, and that residual is accepted. Because the
+    count is the index's, a checkout nested in a repository that tracks
+    only part of it (the PARTIAL-overlap boundary of
+    tests/fixtures/tracked_files.py) is not told apart by the floor: the
+    surface-file control is what catches it there. The six-surface
+    enumeration is a curated judgment, named once in that fixture: a new
+    instruction-surface directory is not scanned until added to it; a
+    structural arm pins the six directories plus the nested-recursion
+    member, a drift arm holds the scope census to the same directories, and
+    completeness beyond that is reviewed per change rather than
+    machine-checked. Should the shared census and this pin's axis be
+    narrowed together, this module shows one failure, and it is
+    incidental: the scan-tail arm writes into a directory the seed no
+    longer creates. The deliberate catch is the scope census's own
+    hand-kept known members.
 
     Inside the Markdown, the decoder resolves a character reference by the
     HTML5 rules and then decides every character of the result, so no list
@@ -1297,31 +1304,52 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         assert "zz-last-entry.md" in str(exc_info.value)
 
     @classmethod
-    def _keeps_the_floor(cls, population_size, files_on_disk):
+    def _keeps_the_floor(cls, population_size, tracked_files):
         """True when the population holds at least FLOOR_SHARE of the files."""
         kept, of = cls.FLOOR_SHARE
-        return population_size * of >= files_on_disk * kept
+        return population_size * of >= tracked_files * kept
 
     @staticmethod
-    def _markdown_files_on_disk():
-        """Every Markdown file under the six directories, read from the
-        directory tree: an enumeration that shares nothing with the pin's
-        tracked-file population, so it still counts the files that one drops."""
-        return [
-            path
-            for surface in sorted(SURFACE_DIRECTORIES)
-            for path in (PLUGIN_ROOT / surface).rglob("*")
-            if path.is_file() and path.suffix.lower() in _MARKDOWN_SUFFIXES
+    def _tracked_markdown():
+        """The tracked Markdown files under the six directories, asked of the
+        index directly and not through the population's helper, so a helper
+        that narrows cannot narrow the count with it. Deleted entries are
+        left out the way the population leaves them out. A tree git cannot
+        describe is read from the directory tree, which is also where its
+        population comes from."""
+        directories = [
+            f"{PLUGIN_ROOT.name}/{name}" for name in sorted(SURFACE_DIRECTORIES)
         ]
+        listed = subprocess.run(
+            ["git", "ls-files", "-z", "--", *directories],
+            cwd=PLUGIN_ROOT.parent, capture_output=True, check=False,
+            encoding="utf-8", errors="surrogateescape")
+        if listed.returncode != 0:
+            return [
+                path
+                for name in sorted(SURFACE_DIRECTORIES)
+                for path in (PLUGIN_ROOT / name).rglob("*")
+                if path.is_file() and path.suffix.lower() in _MARKDOWN_SUFFIXES
+            ]
+        tracked = []
+        for entry in listed.stdout.split("\0"):
+            path = PLUGIN_ROOT.parent / entry
+            if (entry and path.suffix.lower() in _MARKDOWN_SUFFIXES
+                    and path.is_file()):
+                tracked.append(path)
+        return tracked
 
     def _twenty_files(self, seeded_plugin):
-        """The seven surface files and thirteen more Markdown files on disk,
-        so the directory tree holds twenty and the floor is exactly 18."""
+        """The seven surface files and thirteen more Markdown files added to
+        the index, so the index holds twenty and the floor is exactly 18."""
         extra = []
         for index in range(13):
             path = seeded_plugin / "commands" / f"extra-{index:02d}.md"
             path.write_text("clean\n", encoding="utf-8")
             extra.append(path)
+        subprocess.run(
+            ["git", "add", "--", "pact-plugin/commands"],
+            cwd=seeded_plugin.parent, check=True, capture_output=True)
         return [
             seeded_plugin / relative for relative in self.SURFACE_FILES
         ] + extra
@@ -1330,7 +1358,7 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     def test_population_below_the_floor_is_refused(
             self, kept, seeded_plugin, monkeypatch):
         """A population that keeps every surface file but fewer than nine
-        files in ten of those on disk is refused.
+        files in ten of those tracked is refused.
 
         The surface-file control is satisfied by the seven SURFACE_FILES
         alone, so it cannot see a population narrowed to exactly those
@@ -1345,21 +1373,34 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             self.test_no_memory_saved_in_any_llm_loaded_surface()
 
     def test_population_at_the_floor_passes(self, seeded_plugin, monkeypatch):
-        """Exactly nine files in ten is enough: 18 of the 20 on disk."""
+        """Exactly nine files in ten is enough: 18 of the 20 tracked."""
         population = self._twenty_files(seeded_plugin)
         monkeypatch.setitem(
             globals(), "_instruction_surface_population", lambda: population[:18])
 
         self.test_no_memory_saved_in_any_llm_loaded_surface()
 
+    def test_untracked_files_do_not_move_the_floor(self, seeded_plugin):
+        """Fourteen Markdown files that are on disk but not in the index
+        leave the floor where it is: the count is the index's. Counted from
+        the directory tree, they would push the floor above the population
+        and refuse a healthy tree."""
+        self._twenty_files(seeded_plugin)
+        for index in range(14):
+            (seeded_plugin / "skills" / f"scratch-{index:02d}.md").write_text(
+                "clean\n", encoding="utf-8")
+
+        self.test_no_memory_saved_in_any_llm_loaded_surface()
+        assert len(self._tracked_markdown()) == 20
+
     def test_real_population_keeps_the_floor(self):
         """The real tree's population holds at least nine files in ten of
-        the Markdown files on disk under the six directories."""
+        the tracked Markdown files under the six directories."""
         population = _instruction_surface_population()
-        on_disk = len(self._markdown_files_on_disk())
-        assert self._keeps_the_floor(len(population), on_disk), (
-            f"the pin's population holds {len(population)} of {on_disk} "
-            f"Markdown files on disk"
+        tracked = len(self._tracked_markdown())
+        assert self._keeps_the_floor(len(population), tracked), (
+            f"the pin's population holds {len(population)} of {tracked} "
+            f"tracked Markdown files"
         )
 
     def test_surface_axis_keeps_every_curated_surface(self):
@@ -1532,10 +1573,10 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
             f"subset (PARTIAL overlap, tests/fixtures/tracked_files.py), so "
             f"this run would go green vacuously over a narrowed world"
         )
-        on_disk = len(self._markdown_files_on_disk())
-        assert self._keeps_the_floor(len(population), on_disk), (
-            f"the pin's population holds {len(population)} of {on_disk} Markdown "
-            f"files on disk under the six directories, below the floor of "
+        tracked = len(self._tracked_markdown())
+        assert self._keeps_the_floor(len(population), tracked), (
+            f"the pin's population holds {len(population)} of {tracked} tracked "
+            f"Markdown files under the six directories, below the floor of "
             f"{self.FLOOR_SHARE[0]} files in {self.FLOOR_SHARE[1]} of those; a "
             f"narrowed enumeration that keeps every surface file would go "
             f"green over the files it drops"
@@ -1564,15 +1605,15 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
                 f"{lead} the retired memory_saved flag:\n"
                 + "\n".join(found)
                 + "\nThe flag was removed "
-                f"in v4.8.37 (zero code readers, unenforced — a task could "
-                f"attest a save no mechanism verified); reintroducing the token "
-                f"in an LLM-loaded surface revives a write-only signal. This "
-                f"pin enforces a strict token ban: after normalization a "
-                f"memory[-_ ]*saved spelling anywhere in the file is an "
-                f"offender, with no context test, so ordinary English that "
-                f"happens to use the phrase is flagged too. Reword the "
-                f"sentence, and update this pin deliberately if the flag ever "
-                f"returns with an enforcer."
+                "in v4.8.37 (zero code readers, unenforced — a task could "
+                "attest a save no mechanism verified); reintroducing the token "
+                "in an LLM-loaded surface revives a write-only signal. This "
+                "pin enforces a strict token ban: after normalization a "
+                "memory[-_ ]*saved spelling anywhere in the file is an "
+                "offender, with no context test, so ordinary English that "
+                "happens to use the phrase is flagged too. Reword the "
+                "sentence, and update this pin deliberately if the flag ever "
+                "returns with an enforcer."
             )
         if undecodable:
             names = ", ".join(
