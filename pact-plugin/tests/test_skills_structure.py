@@ -922,6 +922,9 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
     _ENTITY_REFERENCE = re.compile(
         r"&(#(?:[xX][0-9a-fA-F]+|\d+)|[A-Za-z][A-Za-z0-9]*);"
     )
+    # A line break, a blank line and another line break: the end of one
+    # block of text and the start of the next.
+    _PARAGRAPH_BREAK = re.compile(r"\n[^\S\n]*\n")
     # The ONE surface axis: one tracked file per surface, plus the
     # nested-recursion member. Both the real-run control and every reject
     # arm read this constant; a narrower axis would leave whole directories
@@ -1303,6 +1306,9 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         This is intended behaviour, not a false positive. A prose carve-out
         is the complexity this pin deliberately dropped, so an author who
         means the ordinary English phrase changes the words, not the pin.
+
+        One hit inside one line keeps the wording of a line and a sentence;
+        the blocks wording belongs to a hit that crosses a paragraph break.
         """
         (seeded_plugin / "agents" / "pact-orchestrator.md").write_text(
             "Your agent memory saved you a re-read.\n", encoding="utf-8"
@@ -1310,7 +1316,10 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
 
         with pytest.raises(AssertionError, match="Reword") as exc_info:
             self.test_no_memory_saved_in_any_llm_loaded_surface()
-        assert "pact-plugin/agents/pact-orchestrator.md" in str(exc_info.value)
+        message = str(exc_info.value)
+        assert "  pact-plugin/agents/pact-orchestrator.md:1: 'memory saved'" in message
+        assert "This line re-teaches the retired memory_saved flag" in message
+        assert "Reword the sentence, and update this pin" in message
 
     def test_scan_visits_every_population_entry(self, seeded_plugin, monkeypatch):
         """A truncated scan must red.
@@ -1615,6 +1624,41 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         message = str(exc_info.value)
         assert "pact-plugin/commands/orchestrate.md:2: 'memory&#95;saved'" in message
         assert "pact-plugin/commands/orchestrate.md:3: 'memory_\\nsaved'" in message
+        # A line break inside one block, with no blank line, is still one
+        # sentence: it is reported at its first line and reworded as a sentence.
+        assert "Reword the sentence, and update this pin" in message
+
+    def test_hit_across_a_paragraph_break_names_both_of_its_lines(
+            self, seeded_plugin):
+        """A heading that ends in the token's first word and a paragraph that
+        starts with its second are one hit over two blocks. The diagnostic
+        names the first and the last line of the hit and speaks of lines and
+        blocks: the hit is not one line, and rewording a sentence does not
+        remove it.
+
+        Reported as the heading's line alone, it pointed at a heading holding
+        half a token and told the author to reword a sentence that was not
+        there.
+        """
+        (seeded_plugin / "templates" / "environment-model.md").write_text(
+            "## What agent memory\n"
+            "\n"
+            "Saved notes stay on disk between sessions.\n"
+            "\n"
+            "Outro line.\n",
+            encoding="utf-8",
+        )
+
+        with pytest.raises(AssertionError) as exc_info:
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+        message = str(exc_info.value)
+        assert (
+            "  pact-plugin/templates/environment-model.md:1-3: 'memory\\n\\nSaved'"
+            in message)
+        assert "These lines re-teach the retired memory_saved flag" in message
+        assert "Reword the blocks, and update this pin" in message
+        assert "This line re-teaches" not in message
+        assert "Reword the sentence" not in message
 
     @pytest.mark.parametrize("form", PROHIBITED_FORMS)
     def test_every_hit_is_located_by_its_own_edges(self, form):
@@ -1777,12 +1821,26 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
         diagnostics = []
         if offenders:
             found = []
+            across_blocks = False
             for path, text, hits in offenders:
                 name = path.relative_to(PLUGIN_ROOT.parent)
                 for start, end in hits:
-                    line = text[:start].count("\n") + 1
-                    found.append(f"  {name}:{line}: {text[start:end]!r}")
-            lead = "This line re-teaches" if len(found) == 1 else "These lines re-teach"
+                    raw = text[start:end]
+                    first = text[:start].count("\n") + 1
+                    if self._PARAGRAPH_BREAK.search(raw):
+                        # One hit over two blocks: a heading and the paragraph
+                        # after it, or two paragraphs. It is not one line, and
+                        # no single sentence carries it.
+                        last = first + raw.count("\n")
+                        found.append(f"  {name}:{first}-{last}: {raw!r}")
+                        across_blocks = True
+                    else:
+                        found.append(f"  {name}:{first}: {raw!r}")
+            if len(found) == 1 and not across_blocks:
+                lead, unit = "This line re-teaches", "sentence"
+            else:
+                lead = "These lines re-teach"
+                unit = "blocks" if across_blocks else "sentence"
             diagnostics.append(
                 f"{lead} the retired memory_saved flag:\n"
                 + "\n".join(found)
@@ -1794,7 +1852,7 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
                 "memory[-_ ]*saved spelling anywhere in the file is an "
                 "offender, with no context test, so ordinary English that "
                 "happens to use the phrase is flagged too. Reword the "
-                "sentence, and update this pin deliberately if the flag ever "
+                f"{unit}, and update this pin deliberately if the flag ever "
                 "returns with an enforcer."
             )
         if undecodable:
