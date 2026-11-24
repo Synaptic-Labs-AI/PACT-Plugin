@@ -298,7 +298,9 @@ def tracked_union(repo_root, relative_dirs, pattern=None, *, keep_deleted=False)
     string: left alone, a falsy one became a pathspec for the whole repository,
     a whitespace-only one reached git, and any other raised from the path
     parser. The directories come as a collection: a bare string would be read
-    character by character, so it is refused the same way.
+    character by character, so it is refused the same way, and so is any
+    empty one, an iterator included. An entry may name a file as well as a
+    directory: the union answers it where ``tracked_files`` does.
     """
     repo_root = Path(os.path.abspath(repo_root))
     if not repo_root.is_dir():
@@ -307,6 +309,10 @@ def tracked_union(repo_root, relative_dirs, pattern=None, *, keep_deleted=False)
         raise AssertionError(
             f"empty tracked population: {relative_dirs!r} is one directory, "
             "not a list of them")
+    # An empty iterator is truthy; taken as it came, it reached git with no
+    # pathspec and came back as no file. None is not iterable, so it is
+    # materialized to nothing.
+    relative_dirs = tuple(relative_dirs) if relative_dirs else ()
     if not relative_dirs:
         raise AssertionError(
             "empty tracked population: no directory was asked for")
@@ -348,8 +354,10 @@ def tracked_union(repo_root, relative_dirs, pattern=None, *, keep_deleted=False)
         prefix = "" if str(relative) == "." else f"{relative}/"
         present = []
         listed = False
+        # The slash marks a directory's entries; an entry equal to the request
+        # is a file, which the single query answers too.
         for entry in entries:
-            if not entry.startswith(prefix):
+            if not entry.startswith(prefix) and entry != str(relative):
                 continue
             listed = True
             path = repo_root / PurePosixPath(entry)

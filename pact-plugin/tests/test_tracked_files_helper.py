@@ -289,18 +289,68 @@ def test_union_names_an_empty_directory_as_a_single_query_does(tmp_path):
         tracked_union(root, ["pact-plugin/agents", "pact-plugin/reference"], "**")
 
 
-@pytest.mark.parametrize("directories", [[], (), None],
-                         ids=["empty-list", "empty-tuple", "none"])
+def _empty_generator():
+    return (directory for directory in [])
+
+
+@pytest.mark.parametrize("directories", [
+        pytest.param([], id="empty-list"),
+        pytest.param((), id="empty-tuple"),
+        pytest.param(None, id="none"),
+        pytest.param(_empty_generator, id="empty-generator"),
+        pytest.param(lambda: filter(None, []), id="empty-filter"),
+        pytest.param(lambda: iter(()), id="empty-iter")])
 def test_union_refuses_to_ask_for_no_directory(tmp_path, monkeypatch, directories):
     """With no pathspec, git ls-files answers for the whole repository, so a
-    request that names no directory — an empty container, or none at all — is
-    refused before git is asked."""
+    request that names no directory is refused before git is asked: an empty
+    container, none at all, or an empty iterator. An iterator is truthy
+    however little it holds; taken as it came, the request reached git with
+    no pathspec and came back as no file, and a pin built on it would have
+    scanned nothing and passed."""
     root = _union_repo(tmp_path / "repo")
     git_calls = _count_git_calls(monkeypatch)
+    if callable(directories):
+        directories = directories()
 
     with pytest.raises(AssertionError, match="empty tracked population"):
         tracked_union(root, directories, "**")
     assert git_calls == [], git_calls
+
+
+def test_union_answers_for_iterators_that_hold_directories(tmp_path):
+    """The materialization refuses an empty iterator and nothing more: a
+    generator or a filter that holds directories is answered from one query
+    like a list."""
+    root = _union_repo(tmp_path / "repo")
+    expected = sorted(
+        path for directory in _POPULATED
+        for path in tracked_files(root, directory, "**"))
+
+    assert tracked_union(root, (d for d in _POPULATED), "**") == expected
+    assert tracked_union(
+        root, filter(lambda directory: directory != "", _POPULATED), "**") == expected
+
+
+def test_union_answers_a_file_path_as_the_single_query_does(tmp_path):
+    """An entry may name a file. The union returns it from its one query where
+    ``tracked_files`` does, alone or beside a directory, and refuses what the
+    single query refuses: a pattern no entry answers. Left to the slash that
+    marks a directory's entries, the union refused the file."""
+    root = _union_repo(tmp_path / "repo")
+    readme = root / "pact-plugin" / "README.md"
+    readme.write_text("readme\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "--", "pact-plugin/README.md"],
+                   check=True, capture_output=True)
+    agent_file = root / "pact-plugin" / "agents" / "a.md"
+
+    assert tracked_files(root, "pact-plugin/README.md") == [readme]
+    assert tracked_union(root, ("pact-plugin/README.md",)) == [readme]
+    assert tracked_union(
+        root, ("pact-plugin/README.md", "pact-plugin/agents")) == [readme, agent_file]
+    with pytest.raises(AssertionError, match="empty tracked population"):
+        tracked_union(root, ("pact-plugin/README.md",), "**")
+    with pytest.raises(AssertionError, match="empty tracked population"):
+        tracked_files(root, "pact-plugin/README.md", "**")
 
 
 def test_union_refuses_a_directory_whose_tracked_files_are_all_deleted(tmp_path):
