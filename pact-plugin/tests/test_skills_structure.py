@@ -1152,8 +1152,9 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
 
     # The census arm's sweep: every name, every numeric reference up to
     # 0x10FFF, and above that only a stride. The bound sits just above the
-    # last dash, U+10EAD, the highest character the rule keeps; the arm
-    # asserts that, so a higher one extends the sweep instead of escaping it.
+    # last dash, U+10EAD, the highest character the rule keeps. The arm
+    # asserts that too, so a higher kept character reddens the arm until the
+    # bound is raised.
     _NUMERIC_FULL_RANGE = 0x11000
     _NUMERIC_CEILING = 0x110000
     _HEX_STRIDE = 97
