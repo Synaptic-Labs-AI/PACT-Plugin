@@ -159,6 +159,19 @@ def _discovered(plugin):
     )
 
 
+def _command(selection, cwd, mode, **options):
+    """``build_argv`` with the interpreter as the verifier child spells it.
+
+    The verifier is a child process and recomputes both commands with its
+    own ``sys.executable``. Started through a relative path that climbs with
+    ``..``, this process keeps that spelling and a child started with the
+    path does not, so a command taken from ``build_argv`` as it stands
+    differs from the recomputed one in its first word.
+    """
+    argv = build_argv(selection, cwd, mode, **options)
+    return [os.path.normpath(argv[0]), *argv[1:]]
+
+
 def _artifacts(root, plugin, manifest, *, summary_line=None,
                base_sha=None, head_sha=None, expected_files=None,
                selection_status="empty-diff",
@@ -190,8 +203,8 @@ def _artifacts(root, plugin, manifest, *, summary_line=None,
     }
     recomputed, _, _ = select_for_change(
         root, load_manifest(manifest), base_sha)
-    canary_command = build_argv(recomputed, plugin, "collect-only")
-    run_command = build_argv(recomputed, plugin, "run", workers=4)
+    canary_command = _command(recomputed, plugin, "collect-only")
+    run_command = _command(recomputed, plugin, "run", workers=4)
     common = {
         "schema_version": 2,
         "manifest": {"path": "scripts/fast_suite_exclusions.json",
@@ -309,6 +322,46 @@ def test_the_valid_baseline_is_green(tmp_path, rig):
         "GITHUB_ACTIONS": "true", "GITHUB_SHA": base_sha})
     assert proc.returncode == 0, proc.stderr
     assert "VERIFY-OK" in proc.stdout
+
+
+@pytest.mark.parametrize("builder", ["artifacts", "from_selection"])
+@pytest.mark.parametrize("verifier_run", ["child", "in_process"])
+def test_the_rig_survives_an_interpreter_path_that_climbs(
+        tmp_path, rig, monkeypatch, capsys, builder, verifier_run):
+    """The recorded commands name the interpreter as the verifier spells
+    it, however this process was started.
+
+    Started as ``../.venv/bin/python3``, this process keeps the ``..`` in
+    ``sys.executable`` and a child started with that path does not. The rig
+    then recorded one spelling and the verifier recomputed the other, and
+    every arm that starts from a valid pair refused it. Both artifact
+    builders record commands, and the verifier runs as a child and in this
+    process.
+    """
+    executable = Path(sys.executable)
+    climbing = str(executable.parent / ".." / executable.parent.name / executable.name)
+    assert climbing != sys.executable and ".." in climbing
+    monkeypatch.setattr(sys, "executable", climbing)
+    root, plugin, manifest = rig
+    if builder == "artifacts":
+        summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    else:
+        base_sha = _git(root, "rev-parse", "HEAD")
+        selection, _, _ = select_for_change(root, load_manifest(manifest), base_sha)
+        summary, canary = _artifacts_from_selection(
+            root, plugin, manifest, selection, base_sha)
+    if verifier_run == "child":
+        proc = _run(summary, canary, base_sha, root, manifest, env_updates={
+            "GITHUB_ACTIONS": "true", "GITHUB_SHA": base_sha})
+        assert proc.returncode == 0, proc.stderr
+        assert "VERIFY-OK" in proc.stdout
+    else:
+        selection, _, _ = select_for_change(root, load_manifest(manifest), base_sha)
+        rc = _verify_in_process(root, manifest, summary, canary, base_sha,
+                                selection, monkeypatch)
+        captured = capsys.readouterr()
+        assert rc == 0, captured.out + captured.err
+        assert "VERIFY-OK" in captured.out
 
 
 @pytest.mark.parametrize("artifact_label", ["run", "canary"])
@@ -1600,8 +1653,8 @@ def _artifacts_from_selection(root, plugin, manifest, selection, base_sha):
         "run_attempt": "1",
         "selection": _selection_block_of(selection),
     }
-    canary_command = build_argv(selection, plugin, "collect-only")
-    run_command = build_argv(selection, plugin, "run", workers=4)
+    canary_command = _command(selection, plugin, "collect-only")
+    run_command = _command(selection, plugin, "run", workers=4)
     canary = dict(common, mode="collect-only", canary={
         "command": canary_command,
         "ignore_paths": [argument.split("=", 1)[1]
@@ -1671,6 +1724,10 @@ def _verify_in_process(root, manifest, summary, canary, base_sha,
     # artifacts: locally it is absent, in CI it is present and true.
     for name in ("GITHUB_ACTIONS", "BASE_SHA"):
         monkeypatch.delenv(name, raising=False)
+    # The verifier recomputes the commands with sys.executable, which here is
+    # this process's own spelling and in a child is the normalized path. The
+    # artifacts record the latter.
+    monkeypatch.setattr(sys, "executable", os.path.normpath(sys.executable))
     monkeypatch.setattr(
         verifier, "select_for_change",
         lambda repo_root, manifest_path, base: (selection, None, None))
