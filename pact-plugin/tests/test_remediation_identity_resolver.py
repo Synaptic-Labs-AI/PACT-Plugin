@@ -4707,10 +4707,8 @@ _DESCRIBED_PRINTED_CLAUSES = {
     # Why an origin declined as unrepresentable (unrepresentable_detail): no change to a `.git`.
     "GitHub serves no repository at its path": _OBSERVED,
     "a github.com id is exactly owner/repo of GitHub names, with no home-relative or /.git path and no repository name ending in .git": _OBSERVED,
-    "its host is an IPv6 literal that names no portable server (this machine, an IPv4-mapped address or a zone index)": _OBSERVED,
-    "its host is in the reserved .invalid namespace": _OBSERVED,
+    "its host is an IPv6 literal that names no portable server (an IPv4-mapped address or a zone index)": _OBSERVED,
     "its host is not a valid host name": _OBSERVED,
-    "its host is this machine (a loopback or unspecified address), which names no portable repository": _OBSERVED,
     "its path is empty or holds a segment an id cannot hold": _OBSERVED,
     "the origin url carries a query or fragment ('?' or '#'), which names no repository": _OBSERVED,
     "the origin url holds a backslash or more than one '@'": _OBSERVED,
@@ -4728,7 +4726,11 @@ _DESCRIBED_PRINTED_CLAUSES = {
     "its origin is a remote-helper or ftp transport, which has no portable id": _OBSERVED,
     # The unusable-origin disclosure (UNUSABLE_ORIGIN_DETAIL): no change to a `.git`.
     "git cannot use its origin (the text before its :// is not a scheme git accepts, "
-    "or its port is not one git can connect to), which has no portable id": _OBSERVED,
+    "its port is not one git can connect to, or its host is in the .invalid namespace, "
+    "which never resolves), which has no portable id": _OBSERVED,
+    # The loopback disclosure (LOOPBACK_ORIGIN_DETAIL): no change to a `.git`.
+    "its origin's host is this machine (a loopback or unspecified address, a local "
+    "server or a tunnel), which names no portable repository": _OBSERVED,
     "A `git init --separate-git-dir` layout of your own is a user decision":
         "names the user's own layout as theirs to decide",
     "A full 32-character id still resolves": "says which lookups still work",

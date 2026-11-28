@@ -1052,8 +1052,8 @@ def test_sr1_an_invalid_host_derives_no_id(url):
     from scripts import project_identity as pi
 
     assert pi.normalize_remote_url(url) is None
-    outcome, _value = pi.classify_remote_origin(url)
-    assert outcome == pi.OUTCOME_DECLINE, outcome
+    # Such a host never resolves, so it is an origin git cannot use.
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None)
 
 
 @pytest.mark.parametrize("url, expected", [

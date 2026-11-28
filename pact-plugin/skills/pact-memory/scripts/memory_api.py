@@ -1866,6 +1866,8 @@ def _disclosed_source(identity: "RootIdentity", rung_label: str) -> str:
         return "remote helper"
     if identity.detail == project_identity.UNUSABLE_ORIGIN_DETAIL:
         return "unusable origin"
+    if identity.detail == project_identity.LOOPBACK_ORIGIN_DETAIL:
+        return "loopback origin"
     return rung_label
 
 
@@ -3733,6 +3735,7 @@ class PACTMemory:
             and identity.detail in (
                 project_identity.REMOTE_HELPER_DETAIL,
                 project_identity.UNUSABLE_ORIGIN_DETAIL,
+                project_identity.LOOPBACK_ORIGIN_DETAIL,
             )
             and str(root) not in _REMOTE_HELPER_WARNED
         ):

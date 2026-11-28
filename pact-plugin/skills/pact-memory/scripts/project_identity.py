@@ -662,6 +662,63 @@ def _reserved_host(host: str) -> bool:
     return packed[0] == 127 or packed == bytes(4)
 
 
+def _names_this_machine(host: str) -> bool:
+    """Whether a remote's host (bracketed for IPv6) reaches this machine: a
+    loopback or unspecified name or address in any spelling `_reserved_host`
+    reads, `[::1]`, `[::]`, or an IPv4 loopback or unspecified address written
+    as IPv6 (`[::127.0.0.1]`, `[::ffff:127.0.0.1]`)."""
+    import ipaddress
+
+    if host.startswith("[") and host.endswith("]") and "%" not in host:
+        try:
+            address = ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            return False
+        embedded = address.ipv4_mapped or (
+            ipaddress.IPv4Address(int(address)) if int(address) >> 32 == 0 and int(address) else None
+        )
+        return address.is_loopback or address.is_unspecified or bool(
+            embedded and (embedded.is_loopback or embedded.is_unspecified)
+        )
+    if not host.isascii():
+        return False
+    host = host.lower()
+    return _reserved_host(host) and not (host == "invalid" or host.endswith(".invalid"))
+
+
+def _origin_host(value: str) -> Optional[str]:
+    """The host of an origin of a scheme an id is read from, or of an scp
+    form, as written (bracketed for IPv6), or None for any other value."""
+    scheme = _SCHEME_PREFIX_RE.match(value)
+    if scheme is not None:
+        if scheme.group("scheme").lower() not in _ACCEPTED_SCHEMES:
+            return None
+        authority = value[scheme.end():].partition("/")[0].rpartition("@")[2]
+        if authority.startswith("["):
+            return authority.partition("]")[0] + "]"
+        return authority.rpartition(":")[0] if ":" in authority else authority
+    match = _scp_match(value)
+    return match.group("host") if match is not None else None
+
+
+def _plain_origin(url: str) -> Optional[str]:
+    """`url` without its one terminator, or None when it holds a control
+    character or starts with a BOM or whitespace (such a value keeps its own
+    rule)."""
+    value = _strip_one_terminator(url)
+    if _has_control_character(value) or value[:1].isspace() or value[:1] == "\ufeff":
+        return None
+    return value
+
+
+def _is_loopback_origin(url: str) -> bool:
+    """Whether an origin's host names this machine (`_names_this_machine`): a
+    local server or a tunnel, which names no portable repository."""
+    value = _plain_origin(url)
+    host = _origin_host(value) if value is not None else None
+    return host is not None and _names_this_machine(host)
+
+
 def _valid_port(port: str) -> bool:
     """Decimal 1..65535, leading zeros allowed: git hands `022` to curl, ssh
     and its own daemon client, and each reads it as decimal 22 (git 2.43). The
@@ -1318,11 +1375,23 @@ REMOTE_HELPER_DETAIL = (
 # at all (`_git_cannot_use`).
 UNUSABLE_ORIGIN_DETAIL = (
     "git cannot use its origin (the text before its :// is not a scheme git "
-    "accepts, or its port is not one git can connect to), which has no "
+    "accepts, its port is not one git can connect to, or its host is in the "
+    ".invalid namespace, which never resolves), which has no "
     "portable id, so it uses its folder-name id (its folder's name, or its git "
     "dir's name for a --separate-git-dir repository): a bucket shared with any "
     "folder of that name. A canonical id written to "
     "<git-common-dir>/pact-project-id gives it its own"
+)
+
+# The `detail` for a folder-name id bound because the origin's host is this
+# machine (`_is_loopback_origin`).
+LOOPBACK_ORIGIN_DETAIL = (
+    "its origin's host is this machine (a loopback or unspecified address, a "
+    "local server or a tunnel), which names no portable repository, so it uses "
+    "its folder-name id (its folder's name, or its git dir's name for a "
+    "--separate-git-dir repository): a bucket shared with any folder of that "
+    "name. A canonical id written to <git-common-dir>/pact-project-id gives it "
+    "its own"
 )
 
 
@@ -1336,8 +1405,11 @@ def _git_cannot_use(url: str) -> bool:
     way (git 2.43). So is a url of a scheme an id is read from whose port is
     not one git can connect to (`_valid_port`): curl rejects it before
     connecting, port 0 never connects, and ssh and git's daemon client take
-    `host:abc` as a host name no resolver answers."""
+    `host:abc` as a host name no resolver answers. So is a url or scp form
+    whose host is in the `.invalid` namespace (`_invalid_namespace`)."""
     value = _strip_one_terminator(url)
+    if _invalid_namespace(value):
+        return True
     if "://" not in value:
         return False
     scheme = _SCHEME_PREFIX_RE.match(value)
@@ -1347,6 +1419,18 @@ def _git_cannot_use(url: str) -> bool:
         return False
     port = _url_port(value[scheme.end():])
     return bool(port) and not _valid_port(port)
+
+
+def _invalid_namespace(value: str) -> bool:
+    """Whether an origin's host is in the `.invalid` namespace, which never
+    resolves (RFC 6761), so git cannot reach it (git 2.43: "Could not resolve
+    host", "unable to look up")."""
+    plain = _plain_origin(value)
+    host = _origin_host(plain) if plain is not None else None
+    if host is None or not host.isascii():
+        return False
+    host = host.lower()
+    return host == "invalid" or host.endswith(".invalid")
 
 
 def _url_port(rest: str) -> str:
@@ -1416,14 +1500,10 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
     if host.startswith("["):
         if _ipv6_host(host) is None:
             return (
-                "its host is an IPv6 literal that names no portable server (this "
-                "machine, an IPv4-mapped address or a zone index)"
+                "its host is an IPv6 literal that names no portable server (an "
+                "IPv4-mapped address or a zone index)"
             )
         return None
-    if _reserved_host(host):
-        if host == "invalid" or host.endswith(".invalid"):
-            return "its host is in the reserved .invalid namespace"
-        return "its host is this machine (a loopback or unspecified address), which names no portable repository"
     if not _valid_host(host):
         return "its host is not a valid host name"
     if host in ("github.com", "www.github.com", _GITHUB_SSH_443_HOST):
@@ -1495,8 +1575,9 @@ def classify_remote_origin(url: Optional[str]) -> "tuple[str, Optional[str]]":
     - canonical: a network remote that parses under the canonical grammar.
     - no_portable_origin: no origin, an empty or whitespace-only string, a
       local path or `file://`, a remote-helper or ftp transport
-      (`_is_unportable_transport`), or a url git cannot use
-      (`_git_cannot_use`). The caller falls through to the basename.
+      (`_is_unportable_transport`), a url git cannot use
+      (`_git_cannot_use`), or a host that is this machine
+      (`_is_loopback_origin`). The caller falls through to the basename.
       (An empty value inside the url list never reaches this function:
       `read_origin` reports it as `empty_entry`, which declines. A
       whitespace-only value does reach it, as an ordinary first url.)
@@ -1505,8 +1586,7 @@ def classify_remote_origin(url: Optional[str]) -> "tuple[str, Optional[str]]":
       a backslash or more than one `@`; a host that is not ASCII, holds a
       character outside `[a-z0-9._-]` (an `_` is accepted: an ssh config alias
       or a docker service name holds one), does not start and end with a letter
-      or digit, or has an empty label (`a..b`), or is a loopback, unspecified
-      or `.invalid` host (`_reserved_host`); an empty
+      or digit, or has an empty label (`a..b`); an empty
       path or an empty, `.` or `..` segment (including `%2E%2E`); whitespace,
       `@`, `?`, `#` or a control character in a path segment; a `%` not followed by two hex digits; an
       undecodable byte; a leading BOM or whitespace before a value with no
@@ -1525,7 +1605,7 @@ def classify_remote_origin(url: Optional[str]) -> "tuple[str, Optional[str]]":
     identifier = normalize_remote_url(url)
     if identifier is not None:
         return OUTCOME_CANONICAL, identifier
-    if _is_unportable_transport(url) or _git_cannot_use(url):
+    if _is_unportable_transport(url) or _git_cannot_use(url) or _is_loopback_origin(url):
         return OUTCOME_NO_PORTABLE_ORIGIN, None
     if _is_network_shaped(url):
         return OUTCOME_DECLINE, None
@@ -2960,5 +3040,12 @@ def detect_id_for_root(
             return _bare_unread_decline(override_ignored, override_path)
         return RootIdentity(
             folder, "basename", "basename", override_ignored, None, UNUSABLE_ORIGIN_DETAIL
+        )
+    if _is_loopback_origin(origin.value):
+        folder = repository_folder_name(root, common_dir)
+        if folder is None:
+            return _bare_unread_decline(override_ignored, override_path)
+        return RootIdentity(
+            folder, "basename", "basename", override_ignored, None, LOOPBACK_ORIGIN_DETAIL
         )
     return _folder_name_identity(root, common_dir, override_ignored, override_path)

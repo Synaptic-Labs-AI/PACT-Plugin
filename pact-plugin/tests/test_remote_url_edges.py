@@ -609,19 +609,52 @@ def test_control_a_plain_sshd_keeps_home_and_dot_git_paths(url, expected):
     "https://[::]/o/r",
     "https://[::0]/o/r",
     "git@[0:0:0:0:0:0:0:0]:o/r",
+    "https://[::127.0.0.1]/o/r",
+    "https://[::ffff:127.0.0.1]/o/r",
+    "ssh://git@127.0.0.1:2222/me/lh.git",
 ])
-def test_a_loopback_remote_declines(url):
+def test_a_loopback_remote_has_no_id_and_takes_the_folder_name(url):
     """A loopback remote, or one on the unspecified address (measured on
     Linux: a connection to 0.0.0.0, 0, 0x0 or [::] reaches this machine), is
-    a local server or a tunnel on this machine: two
-    unrelated repositories reached that way would share an id, so it declines
-    as a `.invalid` host does (a pin is the remedy), in the memory id and
-    the backlog slug alike. RED WHEN a loopback host gets an id."""
+    a local server or a tunnel on this machine: two unrelated repositories
+    reached that way would share an id, so it never gets one. It takes the
+    folder-name id, as the merge base saved it and as a local-path remote
+    does, instead of refusing every save; the backlog reads no slug from it.
+    RED WHEN a loopback host gets an id, or when it declines."""
     from shared import backlog
 
     assert pi.normalize_remote_url(url) is None, url
-    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None), url
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None), url
+    assert pi._is_loopback_origin(url), url
     assert backlog._slug_from_remote_url(url) is None
+
+
+def test_a_loopback_origin_saves_under_the_folder_name(tmp_path, monkeypatch, capfd):
+    """The repro: origin ssh://git@127.0.0.1:2222/me/lh.git saved nothing
+    (PROJECT_IDENTITY_UNRESOLVED). It now saves under the folder name, and
+    project-id show reports source loopback origin with the pin in
+    identity_detail. RED WHEN the save is refused or the source misnames it."""
+    import json
+
+    from fixtures.identity_git import assert_outside_repository, make_repo
+    from scripts.cli import main
+
+    assert_outside_repository(tmp_path)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    repo = make_repo(tmp_path / "lh", remote="ssh://git@127.0.0.1:2222/me/lh.git")
+    monkeypatch.chdir(repo)
+    store = tmp_path / "m.db"
+    for argv in (["setup"], ["save", json.dumps({"context": "loopback"})], ["project-id", "show"]):
+        with pytest.raises(SystemExit) as exit_info:
+            main([*argv, "--db-path", str(store)])
+        captured = capfd.readouterr()
+        assert captured.out, captured.err
+        envelope = json.loads(captured.out)
+        assert exit_info.value.code == 0, envelope
+    result = envelope["result"]
+    assert (result["project_id"], result["source"]) == ("lh", "loopback origin"), result
+    assert "its origin's host is this machine" in result["identity_detail"], result
+    assert "pact-project-id" in result["identity_detail"], result
 
 
 @pytest.mark.parametrize("url, expected", [

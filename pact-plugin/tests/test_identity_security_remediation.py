@@ -1573,13 +1573,13 @@ def test_a_newline_in_a_repo_path_does_not_forge_a_warning_line(
     from scripts.memory_api import PACTMemory
 
     hostile = tmp_path / "hostile\ndir"
-    _repo(hostile, "https://github.invalid")
+    _repo(hostile, "https://-bad.example")
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(hostile))
     with caplog.at_level(logging.WARNING):
         PACTMemory(db_path=tmp_path / "store" / "memory.db")
     records = [r.getMessage() for r in caplog.records]
     # THE SPECIFIC CAUSE, NOT THE GENERIC SENTENCE. The remote here is
-    # present but unrepresentable (`https://github.invalid` has no path), so
+    # present but unrepresentable (`https://-bad.example` has no path), so
     # the decline token is `origin_unrepresentable` and the warning must name
     # that cause. The old generic sentence is the fallback for a reason-less
     # decline and sends the operator to inspect a remote that may be fine.

@@ -7365,6 +7365,14 @@ class TestEveryRouteEntryConditionIsARoute:
             "the identity layer's fixed remote-helper sentence, compared to a detected detail to "
             "disclose the source and warn once"
         ),
+        ("call", "<name imported from a project module cli: LOOPBACK_ORIGIN_DETAIL>"): (
+            "the identity layer's fixed loopback-origin sentence, which project-id show reports "
+            "for a 'loopback origin' source"
+        ),
+        ("call", "<name imported from a project module memory_api: project_identity.LOOPBACK_ORIGIN_DETAIL>"): (
+            "the identity layer's fixed loopback-origin sentence, compared to a detected detail to "
+            "disclose the source and warn once"
+        ),
         ("call", "<name imported from a project module cli: UNUSABLE_ORIGIN_DETAIL>"): (
             "the identity layer's fixed unusable-origin sentence, which project-id show reports "
             "for an 'unusable origin' source"

@@ -588,7 +588,7 @@ class TestDetectIdForRoot:
         assert identity.id_shape == "basename"
 
     def test_an_unrepresentable_origin_declines(self, tmp_path):
-        repo = make_repo(tmp_path / "bad-remote", remote="https://127.0.0.1/o/r.git")
+        repo = make_repo(tmp_path / "bad-remote", remote="https://-bad.example/o/r.git")
         identity = pi.detect_id_for_root(repo, common_dir(repo))
         assert identity.project_id is None
         assert identity.source == "declined"

@@ -73,9 +73,12 @@ class TestNoRemoteDerivesAnInvalidHost:
             "ssh://git@invalid/o/r",
         ],
     )
-    def test_a_remote_in_the_invalid_namespace_declines(self, url):
+    def test_a_remote_in_the_invalid_namespace_derives_no_id(self, url):
+        """No remote derives a .invalid id. Such a host never resolves, so git
+        cannot use the origin: it takes the disclosed folder name."""
         assert pi.normalize_remote_url(url) is None
-        assert pi.classify_remote_origin(url)[0] == pi.OUTCOME_DECLINE
+        assert pi.classify_remote_origin(url)[0] == pi.OUTCOME_NO_PORTABLE_ORIGIN
+        assert pi._git_cannot_use(url)
 
     @pytest.mark.parametrize("url", ["https://invalidx.com/o/r", "https://h.invalidate/o/r"])
     def test_control_a_host_merely_spelled_like_it_is_kept(self, url):

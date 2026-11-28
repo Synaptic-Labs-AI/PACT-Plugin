@@ -86,6 +86,7 @@ from scripts.memory_api import (
     render_rekey_command,
 )
 from scripts.project_identity import (
+    LOOPBACK_ORIGIN_DETAIL,
     REMOTE_HELPER_DETAIL,
     UNUSABLE_ORIGIN_DETAIL,
     is_canonical,
@@ -1155,6 +1156,8 @@ def cmd_project_id(args, db_path=None) -> NoReturn:
                     if memory._project_id_source == "remote helper"
                     else UNUSABLE_ORIGIN_DETAIL
                     if memory._project_id_source == "unusable origin"
+                    else LOOPBACK_ORIGIN_DETAIL
+                    if memory._project_id_source == "loopback origin"
                     else ssh_alias_detail(_origin_url_of(memory))
                     if memory._project_id_source == "origin remote"
                     else None

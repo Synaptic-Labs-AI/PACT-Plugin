@@ -1082,7 +1082,7 @@ def test_a_legacy_bucket_update_is_refused_with_its_own_envelope(canonical_sessi
 def declined_session(tmp_path, monkeypatch, scopes_clean):
     """A checkout whose origin no id can represent: detection declines."""
     assert_outside_repository(tmp_path)
-    repo = make_repo(tmp_path / NAME, remote="https://example.invalid/acme/x.git")
+    repo = make_repo(tmp_path / NAME, remote="https://-bad.example/acme/x.git")
     monkeypatch.chdir(repo)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     return repo, tmp_path / "store.db"

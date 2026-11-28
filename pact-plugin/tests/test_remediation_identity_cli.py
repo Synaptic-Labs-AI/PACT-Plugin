@@ -2556,9 +2556,7 @@ def test_the_legacy_write_refusal_says_the_printed_rekey_is_a_preview(identity_e
 
 
 @pytest.mark.parametrize("url, reason", [
-    ("https://localhost/o/r", "its host is this machine (a loopback or unspecified address)"),
-    ("https://127.0.0.1/o/r", "its host is this machine (a loopback or unspecified address)"),
-    ("https://h.invalid/o/r", "its host is in the reserved .invalid namespace"),
+    ("https://-bad.example/o/r", "its host is not a valid host name"),
     ("https://h.example/o/r?x=1", "carries a query or fragment"),
     ("https://github.com/o/r.git.git", "GitHub serves no repository at its path"),
     ("git@github.com:~/o/r", "GitHub serves no repository at its path"),
@@ -2735,7 +2733,7 @@ def test_a_declined_identity_names_its_folder_name_bucket_and_the_pin(
     from scripts import memory_api
 
     memory_api._DECLINED_BUCKET_WARNED.clear()
-    repo = make_repo(identity_env / "repoL", remote="http://localhost:3000/o/repoL")
+    repo = make_repo(identity_env / "repoL", remote="http://-bad.example:3000/o/repoL")
     _seed(store, "repoL", memory_id="old000001", path="a.py")
     monkeypatch.chdir(repo)
     with caplog.at_level(logging.WARNING):
@@ -2760,7 +2758,7 @@ def test_every_read_from_a_declined_checkout_names_its_folder_name_bucket(
     from scripts import memory_api
 
     memory_api._DECLINED_BUCKET_WARNED.clear()
-    repo = make_repo(identity_env / "repoL", remote="http://localhost:3000/o/repoL")
+    repo = make_repo(identity_env / "repoL", remote="http://-bad.example:3000/o/repoL")
     _seed(store, "repoL", memory_id="old000001", path="a.py")
     monkeypatch.chdir(repo)
     with caplog.at_level(logging.WARNING):
@@ -2783,7 +2781,7 @@ def test_writing_the_pin_brings_the_folder_name_bucket_back_as_the_warning_says(
 
     for memo in (memory_api._DECLINED_BUCKET_WARNED, memory_api._LEGACY_SCOPE_CACHE, memory_api._UNPROVEN_WARNED):
         memo.clear()
-    repo = make_repo(identity_env / "repoL", remote="http://localhost:3000/o/repoL")
+    repo = make_repo(identity_env / "repoL", remote="http://-bad.example:3000/o/repoL")
     (repo / "a.py").write_text("x\n")
     _seed(store, "repoL", memory_id="old000001", path=str(repo / "a.py") if placed else "a.py")
     monkeypatch.chdir(repo)
