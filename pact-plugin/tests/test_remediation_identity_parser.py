@@ -328,12 +328,17 @@ class TestAControlCharacterInTheOriginDeclines:
 
     @pytest.mark.parametrize(
         "url",
-        ["/srv/repo\nother", "../rel\tpath", "/srv/re\x7fpo", "/srv/re\x00po"],
+        ["/srv/repo\nother", "/srv/re\x85po", "/srv/re\x7fpo", "/srv/re\x00po"],
     )
     def test_a_control_character_in_a_local_path_also_declines(self, url):
         """Documented: the value is not a path any repository uses, so it is
         refused visibly rather than read as a folder name."""
         assert pi.classify_remote_origin(url) == (DECLINE, None)
+
+    def test_a_tab_in_a_local_path_is_whitespace_like_a_space(self):
+        """A tab follows the whitespace rules, as a space does: a local path
+        holding one is a folder-name origin, as ../rel path is."""
+        assert pi.classify_remote_origin("../rel\tpath") == pi.classify_remote_origin("../rel path")
 
     def test_a_trailing_newline_is_part_of_the_value(self):
         """git keeps it and reaches no repository (see
@@ -3655,3 +3660,26 @@ def test_a_c1_control_character_declines_with_that_reason(url):
 def test_control_a_no_break_space_is_not_a_control_character():
     """U+00A0 is outside the control set: it stays an escaped character."""
     assert pi.normalize_remote_url("https://git.acme.io/o/r\u00a0") == "git.acme.io/o/r%C2%A0"
+
+
+@pytest.mark.parametrize(("url", "expected"), [
+    ("ssh://git@h.example/a\tb/r", "h.example/a%09b/r"),
+    ("ssh://git@h.example/a%09b/r", "h.example/a%09b/r"),
+    ("git://h.example/a\tb/r", "h.example/a%09b/r"),
+    ("git://h.example/a%09b/r", "h.example/a%09b/r"),
+    ("git@h.example:a\tb/r", "h.example/a%09b/r"),
+    ("git@h.example:a%09b/r", "h.example/a%2509b/r"),
+    ("git@h.example:o/r\t", "h.example/o/r%09"),
+])
+def test_a_tab_follows_the_sent_path_like_a_space(url, expected):
+    """git 2.43 sends a tab on in the path: ssh and git:// decode a%09b and
+    send the same '/a<TAB>b/r' as a raw tab, and scp sends its path as
+    written. So a tab follows the whitespace rules, escaped as %09, and an
+    scp literal %09 stays apart. RED WHEN a tab declines as a control
+    character on ssh, scp or git://."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_CANONICAL, expected), url
+
+
+def test_a_tab_in_an_http_url_is_an_unusable_origin_like_a_space():
+    assert pi.classify_remote_origin("https://h.example/a\tb/r") == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None)
+    assert pi._git_cannot_use("https://h.example/a\tb/r")

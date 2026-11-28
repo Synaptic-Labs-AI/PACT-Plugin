@@ -1029,8 +1029,11 @@ def _git_reads_as_scp(value: str) -> bool:
 def _has_control_character(value: str) -> bool:
     """Whether `value` holds a control character in the set a pin refuses
     (`database.validate_identifier_for_write`): U+0000-U+001F and
-    U+007F-U+009F, the C1 controls such as U+0085 included."""
-    return any(char < "\x20" or "\x7f" <= char <= "\x9f" for char in value)
+    U+007F-U+009F, the C1 controls such as U+0085 included, EXCEPT A TAB.
+    In an origin a tab follows the whitespace rules, as a space does: git
+    2.43 sends it on in an ssh, scp or git:// path, and curl rejects it in an
+    http or https url."""
+    return any((char < "\x20" and char != "\t") or "\x7f" <= char <= "\x9f" for char in value)
 
 
 # The schemes whose path the remote SHELL resolves, so a leading `~/` names
@@ -1244,7 +1247,7 @@ def normalize_remote_url(url: object) -> Optional[str]:
             # A raw space is sent as written too (`a b/r`), so it is escaped
             # as `%20`, the id an ssh or git:// spelling sending the same
             # path gets, while a literal `%20` (sent as `a%20b`) stays apart.
-            scp_path = scp_path.replace("%", "%25").replace(" ", "%20")
+            scp_path = scp_path.replace("%", "%25").replace(" ", "%20").replace("\t", "%09")
         github_unserved = _github_does_not_serve(scp_path)
         path = _strip_path_suffixes(scp_path)
         segments = _split_path(path)
@@ -1431,7 +1434,7 @@ def _git_cannot_use(url: str) -> bool:
     fragment). A value holding any other control character, a trailing
     newline included, is not one: it declines."""
     value = url
-    if any((char < "\x20" and char != "\t") or "\x7f" <= char <= "\x9f" for char in value):
+    if _has_control_character(value):
         return False
     if _invalid_namespace(value):
         return True
