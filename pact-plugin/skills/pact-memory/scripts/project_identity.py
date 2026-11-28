@@ -1188,18 +1188,13 @@ def normalize_remote_url(url: object) -> Optional[str]:
         host = _url_host(host)
         if host is None:
             return None
-        # git percent-decodes an ssh url's WHOLE path before sending it
-        # (measured: `ssh://h/srv/a%2Bb` sends `/srv/a+b`, `%2F` sends a
-        # separator and `%25` a literal `%`), while the scp form sends its
-        # path as written. So an ssh path is decoded here too, then every
-        # character a segment may not hold raw is escaped again, for the
-        # segment rule: `ssh://h/a%2Bb` and `h:a+b` share one id, `%20` stays
-        # `%20`, and a decoded `%` becomes `%25`. Other schemes keep their
-        # escapes.
         # THE ID FOLLOWS THE PATH GIT SENDS. For ssh and git:// git decodes
-        # the url's path before sending it (git 2.43: `a b` and `a%20b` both
-        # send `/a b/r`, `a%25b` sends `/a%b/r`), so the path is decoded,
-        # then a space is escaped as `%20` and a `%` as `%25` again.
+        # the url's whole path before sending it (git 2.43: `a b` and `a%20b`
+        # both send `/a b/r`, `a%2Bb` sends `/a+b/r`, `%2F` a separator and
+        # `a%25b` `/a%b/r`), while the scp form sends its path as written. So
+        # the path is decoded, then every character a segment may not hold raw
+        # is escaped again (a space as `%20`, a `%` as `%25`): `ssh://h/a%2Bb`
+        # and `h:a+b` share one id. Other schemes keep their escapes.
         sent_path = (
             _ssh_path_as_git_sends_it(path) if scheme in _DECODED_PATH_SCHEMES else path
         )
