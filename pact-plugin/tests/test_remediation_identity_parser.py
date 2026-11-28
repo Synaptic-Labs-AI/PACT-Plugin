@@ -3751,6 +3751,19 @@ def test_an_escape_decoding_to_a_control_character_declines(url):
     assert pi.classify_remote_origin("ssh://git@h.example/a%09b/r") == (pi.OUTCOME_CANONICAL, "h.example/a%09b/r")
 
 
+@pytest.mark.parametrize("lead", [" ", "\t"])
+def test_a_login_less_invalid_host_after_leading_whitespace_declines_in_both_spellings(lead):
+    """git sends the host with its leading whitespace (git 2.43:
+    ` h.invalid:o/r` and `ssh:// h.invalid/o/r` both connect to ` h.invalid`),
+    which is not a valid host name, so both decline with that reason rather
+    than the ssh:// spelling taking the .invalid folder name. RED WHEN the
+    whitespace-prefixed host is read as an .invalid one."""
+    for url in (f"{lead}h.invalid:o/r", f"ssh://{lead}h.invalid/o/r"):
+        assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None), url
+        assert pi.unrepresentable_detail(url) == "its host is not a valid host name", url
+    assert pi.classify_remote_origin("ssh://h.invalid/o/r") == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None)
+
+
 def test_an_at_sign_in_an_scp_path_still_declines():
     """The one character the scp escaping leaves raw: 'token:SECRET@host/o/r'
     is the CI credential shape, and its path would carry the token, so an

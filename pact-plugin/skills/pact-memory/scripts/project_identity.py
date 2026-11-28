@@ -1503,7 +1503,9 @@ def _invalid_namespace(value: str) -> bool:
         return False
     host = host.lower()
     host = host[:-1] if host.endswith(".") and len(host) > 1 else host
-    return host == "invalid" or host.endswith(".invalid")
+    # A host git cannot name (` h.invalid`, whitespace and all) is an invalid
+    # host in every spelling, not an `.invalid` one.
+    return (host == "invalid" or host.endswith(".invalid")) and _valid_host(host)
 
 
 def _url_port(rest: str) -> str:
