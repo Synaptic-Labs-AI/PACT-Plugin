@@ -4713,7 +4713,6 @@ _DESCRIBED_PRINTED_CLAUSES = {
     "the origin url carries a query or fragment ('?' or '#'), which names no repository": _OBSERVED,
     "the origin url holds a backslash or more than one '@'": _OBSERVED,
     "the origin url holds a control character": _OBSERVED,
-    "the origin url starts with a byte-order mark or whitespace": _OBSERVED,
     # The core.bare decline (BARE_UNREAD_DETAIL): no change to a `.git`.
     "git could not say whether this repository is bare (core.bare), which decides the "
     "folder name the repository is filed under": _OBSERVED,

@@ -32,15 +32,17 @@ CANONICAL = pi.OUTCOME_CANONICAL
 # ---------------------------------------------------------------------------
 
 class TestLeadingBytesClassification:
-    def test_a_leading_bom_is_never_accepted(self):
-        """Catches a BOM absorbed into the scp userinfo: the scp form, which
-        git hands to ssh, declines and is never canonical; the URL form is
-        one git refuses ("protocol '\ufeffhttps' is not supported"), so it
-        takes the disclosed folder name, as any url git cannot use does."""
+    def test_a_leading_bom_follows_what_git_does_with_it(self):
+        """The URL form is one git refuses ("protocol '\ufeffhttps' is not
+        supported"), so it takes the disclosed folder name, as any url git
+        cannot use does. The scp form, which git hands to ssh with the BOM as
+        part of the login (git 2.43), gets the ssh:// spelling's id, and the
+        BOM never reaches the id."""
         assert pi.classify_remote_origin("\ufeffhttps://h/o/r")[0] == NO_PORTABLE_ORIGIN
         assert pi._git_cannot_use("\ufeffhttps://h/o/r")
-        assert pi.classify_remote_origin("\ufeffgit@h:o/r")[0] == DECLINE
-        assert pi.normalize_remote_url("\ufeffgit@h:o/r") is None
+        assert pi.classify_remote_origin("\ufeffgit@h.example:o/r") == (CANONICAL, "h.example/o/r")
+        assert pi.classify_remote_origin("\ufeffgit@h.example:o/r") == pi.classify_remote_origin("ssh://\ufeffgit@h.example/o/r")
+        assert pi.classify_remote_origin("\ufeffh.example:o/r")[0] == DECLINE
 
     def test_leading_whitespace_before_a_url_is_disclosed_not_silent(self):
         """A leading space makes git refuse the url, so it takes the folder

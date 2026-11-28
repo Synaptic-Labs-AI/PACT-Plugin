@@ -3499,8 +3499,9 @@ def test_the_classifier_docstring_states_the_host_rule_valid_host_applies():
     ("\u3000https://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
     ("\ufeffhttps://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
     ("\x01https://github.com/acme/widget", pi.OUTCOME_DECLINE),
-    (" git@github.com:acme/widget", pi.OUTCOME_DECLINE),
-    ("\u00a0git@github.com:acme/widget", pi.OUTCOME_DECLINE),
+    (" git@github.com:acme/widget", pi.OUTCOME_CANONICAL),
+    ("\u00a0git@github.com:acme/widget", pi.OUTCOME_CANONICAL),
+    ("\ufeffgit@github.com:acme/widget", pi.OUTCOME_CANONICAL),
     ("git@github.com:acme/widget\x01", pi.OUTCOME_DECLINE),
 ])
 def test_any_scheme_git_hands_to_a_helper_is_a_remote_helper(url, outcome):
@@ -3513,7 +3514,8 @@ def test_any_scheme_git_hands_to_a_helper_is_a_remote_helper(url, outcome):
     tab, U+00A0, U+3000, BOM or control character) is a url git refuses
     ("protocol ... is not supported"): both fall back to the folder name. An
     id scheme with a bad port, and an scp form (which git hands to ssh) with
-    leading whitespace or a control character, still decline. RED WHEN an
+    a control character, still decline; after leading whitespace or a BOM an
+    scp form keeps its id. RED WHEN an
     origin git cannot use, or a digit-first helper scheme, declines, refusing
     every save, or when one leading whitespace is treated unlike another."""
     assert pi.classify_remote_origin(url)[0] == outcome
@@ -3544,15 +3546,25 @@ def test_a_trailing_space_git_sends_on_is_not_an_unusable_origin(url):
     assert pi.classify_remote_origin(url)[0] != pi.OUTCOME_NO_PORTABLE_ORIGIN
 
 
-@pytest.mark.parametrize("lead", [" ", "\u00a0", "\u3000", "\u2003", "\u2028", "\ufeff"])
-def test_a_leading_whitespace_scp_decline_names_its_reason(lead):
-    """An scp origin after any leading whitespace (git hands it to ssh)
-    declines, and its reason says so whatever the whitespace is; a no-break
-    space, an ideographic space or another Unicode space gave no reason.
-    RED WHEN one leading whitespace gets a reason and another gets none."""
-    url = lead + "git@github.com:o/r"
-    assert pi.classify_remote_origin(url)[0] == pi.OUTCOME_DECLINE
-    assert pi.unrepresentable_detail(url) == "the origin url starts with a byte-order mark or whitespace"
+@pytest.mark.parametrize("lead", [" ", "\t", "\u00a0", "\u3000", "\u2003", "\u2028", "\ufeff"])
+def test_leading_whitespace_before_an_scp_form_takes_the_ssh_spellings_outcome(lead):
+    """git sends leading whitespace or a BOM as part of the scp login or host,
+    as it sends the ssh:// spelling's (git 2.43: ` git@host:o/r` and
+    `ssh:// git@host/o/r` both log in as ` git` at `host`, a BOM likewise;
+    ` host:o/r` and `ssh:// host/o/r` both connect to ` host`), so each pair has one outcome:
+    an id, a loopback or `.invalid` folder name, or the invalid-host decline.
+    RED WHEN the scp spelling declines on its leading whitespace alone."""
+    for scp, ssh in (
+        ("git@github.com:o/r", "git@github.com/o/r"),
+        ("git@127.0.0.1:o/r", "git@127.0.0.1/o/r"),
+        ("git@x.invalid:o/r", "git@x.invalid/o/r"),
+        ("h.example:o/r", "h.example/o/r"),
+    ):
+        scp_url, ssh_url = lead + scp, "ssh://" + lead + ssh
+        assert pi.classify_remote_origin(scp_url) == pi.classify_remote_origin(ssh_url), scp_url
+        assert pi.unrepresentable_detail(scp_url) == pi.unrepresentable_detail(ssh_url), scp_url
+    assert pi.classify_remote_origin(lead + "git@github.com:o/r") == (pi.OUTCOME_CANONICAL, "github.com/o/r")
+    assert pi.unrepresentable_detail(lead + "h.example:o/r") == "its host is not a valid host name"
 
 
 @pytest.mark.parametrize("url", [

@@ -390,7 +390,6 @@ class TestClassifierOutcomes:
             ("https://host/owner/re%po", "bare percent in a path segment"),
             ("https://evil.com\\@github.com/o/n", "backslash ambiguity"),
             ("https://a@b@host/owner/repo", "more than one @"),
-            ("\ufeffgit@host:owner/repo", "BOM before an scp remote"),
             ("https://-host/owner/repo", "host leading hyphen"),
             ("https://host_/owner/repo", "underscore in host"),
             ("https://host./owner/repo", "trailing dot in host"),

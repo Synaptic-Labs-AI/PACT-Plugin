@@ -71,11 +71,12 @@ _SCHEME_PREFIX_RE = re.compile(r"^(?P<scheme>[A-Za-z0-9][A-Za-z0-9+.-]*)://")
 # `git@host:2222/owner/repo` has path `2222/owner/repo`. An empty path
 # (`host:`) still matches, so it classifies as a network remote and DECLINES.
 # The one exception, a Windows drive path, is applied by `_scp_match`.
-# A login may hold whitespace after its first character: git sends it as
-# written (git 2.43: `u x@host:o/r` logs in as `u x`, as `ssh://u x@host/o/r`
-# does), so both spellings share an id. A leading one keeps its own decline.
+# A login may hold whitespace or a BOM, a leading one included: git sends it
+# as written (git 2.43: `u x@host:o/r`, ` git@host:o/r` and `<BOM>git@host:o/r`
+# log in as `u x`, ` git` and `<BOM>git`, as their ssh:// spellings do), so
+# both spellings share an id.
 _SCP_FORM_RE = re.compile(
-    r"^(?P<user>[^@\s/:\\][^@/:\\]*@)?(?P<host>\[[^\]@/\s\\]+\]|[^@:/\s\\]+):(?P<path>.*)$"
+    r"^(?P<user>[^@/:\\]+@)?(?P<host>\[[^\]@/\s\\]+\]|[^@:/\s\\]+):(?P<path>.*)$"
 )
 
 _HOST_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789.-")
@@ -709,9 +710,10 @@ def _origin_host(value: str) -> Optional[str]:
 
 def _plain_origin(url: str) -> Optional[str]:
     """`url` as it is, or None when it holds a control character (a trailing
-    newline included) or starts with a BOM or whitespace (such a value keeps
-    its own rule)."""
-    if _has_control_character(url) or url[:1].isspace() or url[:1] == "\ufeff":
+    newline included), or starts with a BOM or whitespace and holds a `://`
+    (such a value keeps its own rule). An scp form after either is kept: git
+    sends it as part of the login or host, as the ssh:// spelling's."""
+    if _has_control_character(url) or (url[:1] == "\ufeff" or url[:1].isspace()) and "://" in url:
         return None
     return url
 
@@ -1134,14 +1136,6 @@ def normalize_remote_url(url: object) -> Optional[str]:
     # so neither reading is trusted. This is the rule `backlog.py` already
     # ships; a second parser with a laxer rule would be the defect. The
     # cross-parser corpus test pins that both refuse the same inputs.
-    # A leading BOM is not part of a URL. Reject it HERE rather than letting
-    # the scp form absorb it into the userinfo: `_is_network_shaped` classifies
-    # a BOM-prefixed value as a present network remote that cannot be
-    # represented, so accepting it in one spelling and refusing it in the other
-    # would make that rule false. One rule, both spellings.
-    if value.startswith("\ufeff"):
-        return None
-
     if "\\" in value or value.count("@") > 1:
         return None
 
@@ -1559,8 +1553,6 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
     value = url
     if _has_control_character(value) or _decodes_to_a_control_character(value):
         return "the origin url holds a control character"
-    if value[:1] == "\ufeff" or value[:1].isspace():
-        return "the origin url starts with a byte-order mark or whitespace"
     if "\\" in value or value.count("@") > 1:
         return "the origin url holds a backslash or more than one '@'"
     scheme_match = _SCHEME_PREFIX_RE.match(value)
@@ -1682,8 +1674,7 @@ def classify_remote_origin(url: Optional[str]) -> "tuple[str, Optional[str]]":
       or digit, or has an empty label (`a..b`); an empty
       path or an empty, `.` or `..` segment (including `%2E%2E`); whitespace,
       `@`, `?`, `#` or a control character in a path segment; a `%` not followed by two hex digits; an
-      undecodable byte; a leading BOM or whitespace before a value with no
-      `://` (an scp form git hands to ssh); or an id over the length cap. A
+      undecodable byte; or an id over the length cap. A
       non-ASCII character or a sub-delimiter in a path segment does NOT
       decline: it is kept in
       percent-encoded form (`_normalize_segment`). No id is produced and no
