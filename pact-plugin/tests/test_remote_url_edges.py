@@ -154,6 +154,14 @@ def test_a_malformed_bracketed_host_declines(url):
     assert pi.classify_remote_origin(url)[0] == pi.OUTCOME_DECLINE
 
 
+def test_a_trailing_dot_on_another_host_still_declines():
+    """Control: the trailing-dot rule is for this machine's names only; any
+    other host with a trailing dot keeps its decline."""
+    assert pi.classify_remote_origin("https://host./o/r")[0] == pi.OUTCOME_DECLINE
+    assert not pi._is_loopback_origin("https://host./o/r")
+    assert pi.classify_remote_origin("https://h.invalid./o/r")[0] == pi.OUTCOME_NO_PORTABLE_ORIGIN
+
+
 def test_a_bad_port_after_an_ipv6_literal_is_an_unusable_origin():
     """The port after an IPv6 literal's `]` is read like any other: port 0
     is one git cannot connect to, so the url takes the disclosed folder
@@ -612,6 +620,12 @@ def test_control_a_plain_sshd_keeps_home_and_dot_git_paths(url, expected):
     "https://[::127.0.0.1]/o/r",
     "https://[::ffff:127.0.0.1]/o/r",
     "ssh://git@127.0.0.1:2222/me/lh.git",
+    # A trailing dot is the fully qualified spelling of the same host.
+    "https://localhost./o/r",
+    "https://dev.localhost./o/r",
+    "https://127.0.0.1./o/r",
+    "git@localhost.:o/r",
+    "ssh://git@127.1.:22/o/r",
 ])
 def test_a_loopback_remote_has_no_id_and_takes_the_folder_name(url):
     """A loopback remote, or one on the unspecified address (measured on
@@ -667,5 +681,5 @@ def test_a_loopback_origin_saves_under_the_folder_name(tmp_path, monkeypatch, ca
     ("https://[::2]/o/r", "[::2]/o/r"),
 ])
 def test_a_host_that_only_looks_local_keeps_its_id(url, expected):
-    """Control: only loopback declines."""
+    """Control: only loopback is left out."""
     assert pi.normalize_remote_url(url) == expected

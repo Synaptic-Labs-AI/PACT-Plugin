@@ -682,7 +682,10 @@ def _names_this_machine(host: str) -> bool:
         )
     if not host.isascii():
         return False
+    # ONE TRAILING DOT is the fully qualified spelling of the same name
+    # (`localhost.`, `127.0.0.1.`), which still reaches this machine.
     host = host.lower()
+    host = host[:-1] if host.endswith(".") and len(host) > 1 else host
     return _reserved_host(host) and not (host == "invalid" or host.endswith(".invalid"))
 
 
@@ -1456,6 +1459,7 @@ def _invalid_namespace(value: str) -> bool:
     if host is None or not host.isascii():
         return False
     host = host.lower()
+    host = host[:-1] if host.endswith(".") and len(host) > 1 else host
     return host == "invalid" or host.endswith(".invalid")
 
 
