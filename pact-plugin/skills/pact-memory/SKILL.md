@@ -215,7 +215,7 @@ the memory is NOT written.
 | `reasoning_chains` | list | you supply | How key decisions connect — "X because Y, which required Z" |
 | `agreements_reached` | list | you supply | What was verified via teachback or agreement check |
 | `disagreements_resolved` | list | you supply | Where agents disagreed and how it was settled |
-| `project_id` | string | optional | Accepted in the payload, with leading and trailing spaces stripped; a `github.com` id is spelled as a pin naming it is (host, owner and repository lower-cased, a port some scheme takes as its default (`443`, `80`, `22` or `9418`), or an empty one, is dropped from `github.com`, `www.github.com` and `ssh.github.com`, as a pin's is, and `www.github.com` and `ssh.github.com` with no port then become `github.com`; any other port is kept; a remote takes the same rule on every scheme, so `ssh://git@github.com:443` names `github.com`, and a port-less github.com id drops one trailing `.git` and is refused when it is not owner/repo); auto-detected from the environment when you omit it |
+| `project_id` | string | optional | Accepted in the payload, with leading and trailing spaces stripped; a `github.com` id is folded as a pin is (see Choosing a Project Identity) and refused when it is not owner/repo; auto-detected from the environment when you omit it |
 | `session_id` | string | optional | Accepted in the payload; auto-detected from the environment when you omit it |
 | `files` | list | **never** | Read-only. Returned by `get`/`search`/`list`; REJECTED as a payload key — see below |
 
@@ -385,7 +385,7 @@ command exactly as printed. Run that command with
 `--apply` ONLY with the user's explicit approval, and NEVER for an excluded
 bucket or for another repository's canonical id. The CLI refuses an `--apply`
 into another repository's id unless `--into-another-repository` is passed,
-which an agent passes only with the user's explicit approval. It refuses a move into this checkout's own id from an excluded bucket or another repository's canonical id unless `--from-another-repository` is passed, which an agent passes only with the user's explicit approval that the rows belong to this repository. An `update` whose payload `project_id` names another repository's canonical id does move that one row there; only a whole-bucket rekey needs `--into-another-repository`. An `update` that changes `project_id` on a row of a bucket this checkout's reads hide is refused (`LEGACY_BUCKET_WRITE_REFUSED`); move that bucket with `project-id rekey`. The dry run, the default, does not write the store: it computes on a temporary copy of the store file, which it then deletes, leaves the store file unchanged and creates no journal files beside it (journal files another process already holds stay). When the dry run cannot write that copy (no usable temporary folder, or a full one), it fails as `REKEY_FAILED` (exit 3) naming the folder; set `TMPDIR` to a writable folder with room for a copy of the store and run it again. An empty result
+which an agent passes only with the user's explicit approval. It refuses a move into this checkout's own id from an excluded bucket or another repository's canonical id unless `--from-another-repository` is passed, which an agent passes only with the user's explicit approval that the rows belong to this repository. An `update` whose payload `project_id` names another repository's canonical id does move that one row there; only a whole-bucket rekey needs `--into-another-repository`. An `update` that changes `project_id` on a row of a bucket this checkout's reads hide is refused (`LEGACY_BUCKET_WRITE_REFUSED`); move that bucket with `project-id rekey`. The dry run, the default, does not write the store. When the dry run cannot write its temporary copy of the store (no usable temporary folder, or a full one), it fails as `REKEY_FAILED` (exit 3) naming the folder; set `TMPDIR` to a writable folder with room for a copy of the store and run it again. An empty result
 never means that records outside this session's read scope do not exist. A full id still
 resolves by id, so `get <id>` is a way to check one record when you know it.
 
@@ -461,24 +461,16 @@ store could not be checked, else `null`.
   `host/owner/repo` id is accepted: a folder-name value is reported as
   `override_ignored` with reason `not_canonical`, and resolution continues
   without it. Write the pin as the id `project-id show` reports for the
-  remote (`github.com/owner/repo`, with no `.git`). A pin takes the payload's port rule: a port some scheme takes as its default is dropped from `github.com`, `www.github.com` and `ssh.github.com`, and `ssh.github.com` with no port then names `github.com`, as its remote does on every scheme. An ssh host alias from
-  the user's ssh config stays in the id: `git@github-work:Acme/Widget` gives `github-work/Acme/Widget`,
-  while an https clone of the same repository gives `github.com/acme/widget`.
-  Only clones whose origin uses that same alias share an alias id.
-  A git `insteadOf` alias is also kept as written: `gh:acme/widget` gives
-  `gh/acme/widget`.
-  The pin is the remedy: a pin holding `github.com/acme/widget` in the alias
-  clone gives it the https clone's bucket.
-  Only a `github.com` remote's owner and repository are lower-cased. Every
-  other host keeps its path's case, so two clones whose remotes differ only in
-  case get two ids; a pin gives them one.
-  On a plain ssh server (not a forge), `alice@box:proj`, `bob@box:proj` and
-  `box:/proj` all give `box/proj` though they can be three repositories; a
-  path written with `~` keeps its login (`alice@box:~/proj` gives
-  `box/~alice/proj`, and `box:~/proj` gives `box/~/proj`), so it gets a
-  different id from the same directory written without `~`. A pin gives
-  each of the others its own id, and a pin gives both spellings of one
-  directory one id.
+  remote (`github.com/owner/repo`, with no `.git`). A `github.com` pin, payload id or remote is folded alike: host, owner and repository lower-cased, a port some scheme takes as its default (`443`, `80`, `22` or `9418`), or an empty one, dropped from `github.com`, `www.github.com` and `ssh.github.com`, which then name `github.com` (so `ssh://git@github.com:443` names `github.com`), any other port kept, and one trailing `.git` dropped from a port-less id.
+  These spellings of one repository get different ids, and a pin naming one
+  id joins them: an ssh host alias (`git@github-work:Acme/Widget` gives
+  `github-work/Acme/Widget`, an https clone `github.com/acme/widget`), a git
+  `insteadOf` alias (`gh:acme/widget` gives `gh/acme/widget`), remotes on a
+  host other than `github.com` that differ only in case, and a plain ssh path
+  written with and without `~` (`alice@box:~/proj` gives `box/~alice/proj`,
+  `box:~/proj` gives `box/~/proj`). On a plain ssh server (not a forge),
+  `alice@box:proj`, `bob@box:proj` and `box:/proj` all give `box/proj` though
+  they can be three repositories; a pin gives each its own id.
   It must be a regular file: a FIFO or a symlink in that position is refused, and an
   unusable file is reported as `override_ignored` and resolution continues
   without it. The file is never read, so nothing is reported, when git gives no
@@ -512,7 +504,7 @@ such bucket is an ordinary `other` row with no command. Join the two with
 `project-id rekey --from=<id> --to=<id>`, and run it with `--apply` only with
 the user's explicit approval.
 
-On `update`, an omitted `project_id` leaves the row's project unchanged and an explicit `null` is refused; on `save`, `null` or omission auto-detects. A valid non-empty `project_id` re-keys the row: the memory's file links are re-pointed to a `(path, new project)` file row created on demand, and its vector is re-stored under the new project. A file link whose recorded path cannot be re-tracked stays on the old project, is counted in the `update` envelope's `last_cascade_skipped`, and does not stop the rest of the re-key. The old file row is left in place, so `file_relations` recorded against it stay there and are invisible from the new project, and the old project still counts that row in its file total. A `session_id` value changes the row's session only, moving no links or vectors. Supplied identifiers on either verb must satisfy the rule stated under `save` in Memory Structure.
+On `update`, an omitted `project_id` leaves the row's project unchanged and an explicit `null` is refused; on `save`, `null` or omission auto-detects. A valid non-empty `project_id` re-keys the row: the memory's file links are re-pointed to a `(path, new project)` file row created on demand, and its vector is re-stored under the new project. A file link whose recorded path cannot be re-tracked stays on the old project, is counted in the `update` envelope's `last_cascade_skipped`, and does not stop the rest of the re-key. The old file row, its `file_relations` included, stays with the old project and still counts in its file total. A `session_id` value changes the row's session only, moving no links or vectors. Supplied identifiers on either verb must satisfy the rule stated under `save` in Memory Structure.
 
 ### A Short Search Is Not an Empty Project
 
@@ -530,8 +522,6 @@ with a narrower query.
 | 1 | User error or refusal (invalid JSON, not found, a too-short or ambiguous prefix, no project identity resolved, a `--db-path` store that is not present) |
 | 2 | Bad input: a usage error (bad args, or no command); a `save` or `update` with no payload (`MISSING_INPUT`) or with a payload that is not a JSON object (`INVALID_INPUT`); `LEGACY_BUCKET_WRITE_REFUSED`, a repository-identity session's `save` or `update` into a folder-name bucket; a validation error (unknown field name, unknown sub-object key; unusable supplied `project_id` or `session_id` on `save` or `update`), whose envelope includes an `allowed_fields` list; or a missing or invalid `project-id` option |
 | 3 | Operational fault on any verb: the store cannot be opened, read or written (the message names the store's remedy when it has one), `setup` failed, a `save` whose read-back found no row, or an unexpected internal error. `project-file`: this session's project memory file is unavailable; the printed line names why. `project-id rekey`: an operational failure; nothing was moved |
-
-`project-id rekey` exits 1 when it refuses — `--to` is omitted and no canonical identity resolves, or `--to` is omitted and `--from` is not this checkout's own verified legacy candidate, or `--db-path` names a store that is not present — and 2 for bad input.
 
 ### Update Semantics
 

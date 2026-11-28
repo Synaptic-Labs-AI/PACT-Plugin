@@ -122,13 +122,17 @@ class TestExitCodeThreeCoversBothVerbs:
         assert "project-id rekey: an operational failure; nothing was moved" in row
 
     def test_the_rekey_one_and_two_meanings_are_stated(self):
+        rules = _rekey_rules()
         assert (
-            "project-id rekey exits 1 when it refuses \u2014 --to is omitted and no "
-            "canonical identity resolves, or --to is omitted and --from is not "
-            "this checkout's own verified legacy candidate, or --db-path names a "
-            "store that is not present \u2014 and 2 "
-            "for bad input"
-        ) in _body(SKILL)
+            "Exit codes: 0 clean plan or applied move, 1 refused (REKEY_REFUSED; "
+            "PROJECT_IDENTITY_UNRESOLVED when no canonical identity resolves; "
+            "DB_PATH_NOT_FOUND when --db-path names a store that is not present, "
+            "and nothing is created), 2 bad input"
+        ) in rules
+        assert (
+            "An omitted --to is accepted only when --from is this checkout's own "
+            "legacy candidate and the bucket is verified"
+        ) in rules
 
 
 class TestExitCodeTableMatchesTheCli:
@@ -729,35 +733,51 @@ class TestLegacyScopeStatesAreDocumented:
             "So a path written with `~` gets a different id from the same directory "
             "written without it"
         ) in changelog
+        body = _body(SKILL)
+        assert (
+            "These spellings of one repository get different ids, and a pin naming one "
+            "id joins them:"
+        ) in body
+        assert (
+            "a plain ssh path written with and without ~ (alice@box:~/proj gives "
+            "box/~alice/proj, box:~/proj gives box/~/proj)"
+        ) in body
         assert (
             "On a plain ssh server (not a forge), alice@box:proj, bob@box:proj and "
             "box:/proj all give box/proj though they can be three repositories; a "
-            "path written with ~ keeps its login (alice@box:~/proj gives "
-            "box/~alice/proj, and box:~/proj gives box/~/proj), so it gets a "
-            "different id from the same directory written without ~. A pin gives "
-            "each of the others its own id, and a pin gives both spellings of one "
-            "directory one id."
-        ) in _body(SKILL)
+            "pin gives each its own id."
+        ) in body
 
     def test_an_alias_id_is_shared_only_by_clones_using_that_alias(self):
         assert (
-            "Only clones whose origin uses that same alias share an alias id. "
-            "A git insteadOf alias is also kept as written: gh:acme/widget gives "
-            "gh/acme/widget. The pin is the remedy"
+            "These spellings of one repository get different ids, and a pin naming one "
+            "id joins them: an ssh host alias (git@github-work:Acme/Widget gives "
+            "github-work/Acme/Widget, an https clone github.com/acme/widget), a git "
+            "insteadOf alias (gh:acme/widget gives gh/acme/widget)"
         ) in _body(SKILL)
+
+    def test_a_github_id_is_folded_in_one_place(self):
+        body = _body(SKILL)
+        assert (
+            "a github.com id is folded as a pin is (see Choosing a Project Identity) "
+            "and refused when it is not owner/repo"
+        ) in _table_row(SKILL, "project_id")
+        assert (
+            "A github.com pin, payload id or remote is folded alike: host, owner and "
+            "repository lower-cased, a port some scheme takes as its default (443, 80, "
+            "22 or 9418), or an empty one, dropped from github.com, www.github.com and "
+            "ssh.github.com, which then name github.com"
+        ) in body
+        assert "one trailing .git dropped from a port-less id" in body
 
     def test_the_rekey_dry_run_states_what_it_leaves(self):
         body = _body(SKILL)
-        assert (
-            "The dry run, the default, does not write the store: it computes on "
-            "a temporary copy of the store file, which it then deletes, leaves the "
-            "store file unchanged and creates no journal files beside it"
-        ) in body
+        assert "The dry run, the default, does not write the store." in body
         assert "The dry run, the default, changes nothing." not in body
 
     def test_a_dry_run_that_cannot_write_its_copy_names_the_remedy(self):
         assert (
-            "When the dry run cannot write that copy (no usable temporary folder, "
+            "When the dry run cannot write its temporary copy of the store (no usable temporary folder, "
             "or a full one), it fails as REKEY_FAILED (exit 3) naming the folder; "
             "set TMPDIR to a writable folder with room for a copy of the store and "
             "run it again."
@@ -1006,7 +1026,7 @@ class TestRepositorySessionsNeverWriteAFolderNameBucket:
 
     def test_the_exit_code_table_lists_the_legacy_write_refusal(self):
         body = _body(SKILL)
-        table = body[body.index("| Code | Meaning |"):body.index("project-id rekey exits 1 when it refuses")]
+        table = body[body.index("| Code | Meaning |"):body.index("| 3 | Operational fault")]
         row2 = next(line for line in table.split("|") if line.strip().startswith("Bad input"))
         assert "LEGACY_BUCKET_WRITE_REFUSED" in row2
 
