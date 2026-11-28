@@ -1181,16 +1181,30 @@ def _note_verified_unattributed(store: str, candidate: str, counts: Dict[str, An
     )
 
 
+def _may_be_earlier_name(bucket: str, scope: str) -> bool:
+    """Whether canonical `bucket` may name the repository canonical `scope`
+    names, renamed or transferred: the same host, and the same owner (its
+    path before the repository name) or the same repository name."""
+    if not (is_canonical(bucket) and is_canonical(scope)):
+        return False
+    theirs, ours = bucket.split("/"), scope.split("/")
+    if len(theirs) < 3 or len(ours) < 3 or theirs[0] != ours[0]:
+        return False
+    return theirs[1:-1] == ours[1:-1] or theirs[-1] == ours[-1]
+
+
 def _note_earlier_canonical(
     store: str, bucket: str, scope: str, memories: int, linked: int,
-    command: Optional[str], in_submodules: int = 0,
+    command: Optional[str], in_submodules: int = 0, by_sessions: int = 0,
 ) -> None:
     """Name, once per process, a canonical bucket that may be this repository
     under an earlier id (`PACTMemory._earlier_canonical_buckets`), with the
     command that moves it into this checkout's id. `memories` is the
     bucket's memory count, `linked` those linked to a file in this checkout
     outside its submodules, `in_submodules` its file rows inside one; such a
-    bucket gets no command. A bucket with no memories is not named."""
+    bucket gets no command. `by_sessions`, for a bucket named by sessions
+    alone (`_may_be_earlier_name`), counts its memories written by sessions
+    recorded at this checkout. A bucket with no memories is not named."""
     if _LEGACY_NOTICES_QUIET.get() or not memories:
         return
     key = (store, bucket, scope)
@@ -1213,6 +1227,25 @@ def _note_earlier_canonical(
             in_submodules,
             "lies" if in_submodules == 1 else "lie",
             scope,
+        )
+        return
+    if by_sessions and not linked:
+        logger.warning(
+            "project bucket %r holds %d memor%s, %d written by sessions recorded "
+            "at this checkout and none by sessions recorded at another, and its "
+            "name shares this checkout's host and its owner or repository name. "
+            "It may be an earlier name of this repository (a rename or "
+            "transfer), but it is not this checkout's id %r, so it is NOT in "
+            "this read scope.%s",
+            bucket,
+            memories,
+            "y" if memories == 1 else "ies",
+            by_sessions,
+            scope,
+            _preview_clause(
+                "If its rows are this repository's, preview the move with:",
+                bucket, scope, command,
+            ),
         )
         return
     logger.warning(
@@ -4290,6 +4323,7 @@ class PACTMemory:
             return _EARLIER_CANONICAL[key]
         found: Dict[str, Optional[str]] = {}
         counts: Dict[str, Tuple[int, int]] = {}
+        by_sessions: Dict[str, int] = {}
         try:
             with _legacy_probe_context(store, conn) as (connection, _reason):
                 if connection is not None:
@@ -4409,6 +4443,34 @@ class PACTMemory:
                                 if file_id not in submodule_ids
                             })
                             counts[bucket] = (memories, linked, len(in_submodules))
+                    # AN EARLIER NAME WITH NO FILE ROW HERE (a rename or
+                    # transfer whose memories link no file): a bucket on this
+                    # id's host sharing its owner or repository name, written
+                    # by sessions recorded at this checkout and by none
+                    # recorded at another. A sibling repository's sessions are
+                    # recorded at its own checkout, so it stays silent.
+                    # Only a bucket with a recorded session can be named, so one
+                    # with none asks git nothing.
+                    named = [
+                        bucket for (bucket,) in connection.execute(
+                            "SELECT DISTINCT project_id FROM memories "
+                            "WHERE project_id IS NOT NULL AND project_id != ? "
+                            "AND session_id IS NOT NULL AND session_id != ''",
+                            (scope,),
+                        ).fetchall()
+                        if bucket not in found and _may_be_earlier_name(bucket, scope)
+                    ]
+                    if named and roots is None:
+                        roots, common = self._legacy_gate_roots(root)
+                        own = self._own_identity(common)
+                    for bucket in sorted(named):
+                        census = _legacy_session_census(connection, bucket, roots, common, own)
+                        here = census["here"] + census["subfolder"]
+                        memories = count_project_memories(connection, bucket)
+                        if here and not census["elsewhere"] and memories:
+                            found[bucket] = runnable_rekey_command(bucket, scope, db_path=store)
+                            counts[bucket] = (memories, 0, 0)
+                            by_sessions[bucket] = here
         except (sqlite3.Error, OSError, StoreFaultError):
             return {}
         # A QUIET RUN (a rekey --apply) is not cached: its notice was
@@ -4422,7 +4484,8 @@ class PACTMemory:
         for bucket, command in found.items():
             memories, linked, in_submodules = counts.get(bucket, (0, 0, 0))
             _note_earlier_canonical(
-                store, bucket, scope, memories, linked, command, in_submodules
+                store, bucket, scope, memories, linked, command, in_submodules,
+                by_sessions.get(bucket, 0),
             )
         return found
 

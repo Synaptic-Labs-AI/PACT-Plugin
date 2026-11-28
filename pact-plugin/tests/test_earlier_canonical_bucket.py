@@ -559,3 +559,87 @@ def test_a_row_that_climbs_out_of_the_checkout_is_no_row_here(renamed, capfd):
     envelope = json.loads(captured.out or captured.err)
     assert exit_info.value.code == 1, envelope
     assert "(no file row here places it)" in envelope["message"], envelope
+
+
+# ---------------------------------------------------------------------------
+# An earlier name with no file row here: named by sessions recorded here
+# ---------------------------------------------------------------------------
+
+
+def _session_store(tmp_path, rows):
+    """A store holding (memory id, bucket, session id) memories, no file rows."""
+    store = tmp_path / "m.db"
+    with db_connection(store) as conn:
+        ensure_initialized(conn)
+        for memory_id, bucket, session in rows:
+            conn.execute(
+                "INSERT INTO memories (id, context, project_id, session_id, created_at, updated_at) "
+                "VALUES (?, 'c', ?, ?, ?, ?)",
+                (memory_id, bucket, session, OLD_STAMP, OLD_STAMP),
+            )
+        conn.commit()
+    return store
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("github.com/acme/widget", "github.com/acme/gadget"),
+    ("github.com/olduser/widget", "github.com/neworg/widget"),
+], ids=["rename", "transfer"])
+def test_an_earlier_name_written_by_sessions_here_is_named(tmp_path, monkeypatch, caplog, capfd, old, new):
+    """A renamed or transferred origin whose old bucket's memories link no file:
+    sessions recorded at this checkout wrote them and none recorded elsewhere,
+    and the old id shares the host and the owner or the repository name. The
+    read names it once as maybe an earlier name, with the rekey command,
+    list carries it in earlier_ids, and the printed command is accepted.
+    RED WHEN such a bucket stays silent."""
+    from fixtures.identity_git import seed_session_evidence
+    from scripts.cli import main
+
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote=f"https://{new}.git")
+    store = _session_store(tmp_path, [("m1", old, "s-here"), ("m2", old, "s-here")])
+    seed_session_evidence(tmp_path / "home" / ".claude", repo, "s-here")
+    _fresh(monkeypatch, repo)
+    with caplog.at_level(logging.WARNING):
+        memory = PACTMemory(session_id="s", db_path=store)
+        assert memory._read_project_scopes() == (new,)
+    notes = [r.getMessage() for r in caplog.records if "may be an earlier name of this repository" in r.getMessage()]
+    assert len(notes) == 1 and repr(old) in notes[0] and "project-id rekey" in notes[0], notes
+    assert old in memory._earlier_canonical, memory._earlier_canonical
+    _fresh(monkeypatch, repo)
+    with pytest.raises(SystemExit):
+        main(["list", "--db-path", str(store)])
+    envelope = json.loads(capfd.readouterr().out)
+    assert [entry["id"] for entry in envelope["earlier_ids"]] == [old], envelope
+    _fresh(monkeypatch, repo)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["project-id", "rekey", f"--from={old}", f"--to={new}", "--db-path", str(store)])
+    plan = json.loads(capfd.readouterr().out)
+    assert exit_info.value.code == 0 and plan["result"]["memories"] == 2, plan
+
+
+@pytest.mark.parametrize("shape", ["sibling recorded elsewhere", "no session record", "other host"])
+def test_a_same_named_bucket_without_sessions_here_stays_silent(tmp_path, monkeypatch, caplog, shape):
+    """Controls: a sibling repository of the same owner whose sessions are
+    recorded at its own checkout, a same-owner bucket with no session record,
+    and a same-named repository on another host, though sessions here wrote
+    it, are not named. RED WHEN the owner or name match alone names a bucket."""
+    from fixtures.identity_git import seed_session_evidence
+
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote="https://github.com/acme/widget.git")
+    bucket = "gitlab.com/acme/widget" if shape == "other host" else "github.com/acme/other"
+    session = None if shape == "no session record" else "s-1"
+    store = _session_store(tmp_path, [("m1", bucket, session)])
+    config = tmp_path / "home" / ".claude"
+    if shape == "sibling recorded elsewhere":
+        sibling = make_repo(tmp_path / "other", remote="https://github.com/acme/other.git")
+        seed_session_evidence(config, sibling, "s-1")
+    elif shape == "other host":
+        seed_session_evidence(config, repo, "s-1")
+    _fresh(monkeypatch, repo)
+    with caplog.at_level(logging.WARNING):
+        memory = PACTMemory(session_id="s", db_path=store)
+        memory._read_project_scopes()
+    assert not memory._earlier_canonical, memory._earlier_canonical
+    assert "may be an earlier name" not in caplog.text
