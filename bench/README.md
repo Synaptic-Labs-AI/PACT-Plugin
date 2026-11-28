@@ -24,8 +24,9 @@ The harness copies keys from the env block of ~/.claude-deepseek/settings.json
 into a scratch config only when the name has an allowed prefix (ANTHROPIC_,
 CLAUDE_CODE_, DISABLE_, ENABLE_, MAX_, MCP_) or is one of four named timeouts
 and limits (API_TIMEOUT_MS and three BASH_* keys), is not credential-shaped
-(TOKEN, KEY, SECRET, PASSWORD, HEADERS or CREDENTIAL, except the token-count
-tuning keys matching ^(CLAUDE_CODE_)?MAX_[A-Z0-9_]*TOKENS$), is not a live
+(TOKEN, KEY, SECRET, PASSWORD, HEADER, CREDENTIAL, AUTH, BEARER or COOKIE,
+except token-count tuning keys matching ^(CLAUDE_CODE_)?MAX_[A-Z0-9_]*TOKENS$
+with a whole-number value), is not a live
 session id, does not point at live host state (for example *_DIR, *_PATH or a
 PROXY or SHELL name), and the value is a string, number or boolean that is not
 a host path and has no URL userinfo or credential-shaped URL query parameter; manifest.json lists the dropped key names

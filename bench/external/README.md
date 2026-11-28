@@ -21,8 +21,10 @@ not a second copy of that suite.
 | Reviewer status | reviewed 2026-11-25 by an independent coverage reviewer: 13/13 agree on direction, no flips; fixes required by the review were applied. The review note is unpublished, so the agreement cannot be verified from this tree. Native checks remain blocked/deferred. |
 
 Re-baseline the map (bump the version and regenerate the fingerprint and decision
-hash) whenever the plugin tree under evaluation changes, that is the
-`pact-plugin/` or `pact-plugin/tests/` contents of the ref being evaluated. A
+hash) when what it depends on changes: the `pact-plugin/tests/` contents of the
+ref being evaluated (the fingerprint), the native-eval case set, or a check's
+decision. A version-string or prose change elsewhere in `pact-plugin/` does not
+stale the map. A
 committed baseline records its own plugin SHA, so later commits on the branch
 that carries the harness do not stale it. A stale map silently certifies the
 wrong tree.
@@ -68,8 +70,10 @@ Prerequisites: Python >= 3.12, `uv`, `git`, `claude` CLI (>= 2.1.332 for
 # 1. The bench venv: the runtime for pact-bench (native-eval needs its PyYAML)
 #    and for the hermetic tests. Run every pact-bench command with this venv,
 #    and run its tools as bench/.venv/bin/python -m <tool> (bootstrap builds the
-#    venv elsewhere and moves it, so bin/pytest and bin/pip keep a stale
-#    shebang). A failed bootstrap leaves the previous bench/.venv in place.
+#    venv beside the old one and moves it, so bin/pytest and bin/pip keep a
+#    stale shebang). It swaps the new venv in only after the install and an
+#    import check succeed: a failure before the swap, or a failed swap rename,
+#    leaves the old bench/.venv in place (the swap is two renames, not atomic).
 ./bench/bootstrap.sh
 
 # 2. PluginEval (external tool; not vendored here, not cloned by the runner).
@@ -132,7 +136,12 @@ a list of every location Claude Code reads. A temp root under `$HOME` fails the 
 covers the directory the harness chooses; sessions that `claude plugin eval`
 starts inside its own scaffolds choose their own directories. `--force` replaces only an `<out>`
 that holds a previous pact-bench output, and never `/`, `$HOME`, or the repo
-root or one of its ancestors.
+root or one of its ancestors. The plugin is copied into a staging dir beside
+`--out` before the previous output is deleted, so a refused link or a failed
+extraction leaves the previous output intact. `manifest.json` records
+`plugin.version` from the copied `plugin.json` and `settings.scratch_sha256`,
+the sha256 of `<out>/config/settings.json`. Every child process gets stdin
+from `/dev/null`.
 
 `prepare`, `native-eval` and `plugin-eval` create their outputs with umask 077
 (files 0600, directories 0700).
@@ -157,19 +166,22 @@ one of the prefixes `ANTHROPIC_`, `CLAUDE_CODE_`, `DISABLE_`, `ENABLE_`, `MAX_`,
 `MCP_`, or is exactly `API_TIMEOUT_MS`, `BASH_DEFAULT_TIMEOUT_MS`,
 `BASH_MAX_TIMEOUT_MS` or `BASH_MAX_OUTPUT_LENGTH` (so `BASH_ENV` and
 `BASH_FUNC_*` are dropped), does not match
-`TOKEN|KEY|SECRET|PASSWORD|HEADERS|CREDENTIAL` (case-insensitive), is not a live
+`TOKEN|KEY|SECRET|PASSWORD|HEADER|CREDENTIAL|AUTH|BEARER|COOKIE`
+(case-insensitive), is not a live
 session id, does not point at live host state (a name containing `SHELL`,
 `PLUGIN`, `SETTINGS`, `PROXY`, `COMMAND`, `SCRIPT`, `CERT`, `CREDS`, `BASE_URL`
 or `DIRECTOR`, or ending `_DIR`, `_DIRS` or `_PATH`, or `TMPDIR`), and the value
 is not a host path (starting with `/` or `~`) and carries no URL userinfo
-(`://user:pass@`) and no credential-shaped URL query parameter (a parameter name
-whose words include key, apikey, token, secret, signature, password or auth).
+(`://user:pass@`) and no credential-shaped URL parameter after `?`, `&` or `#`
+(a parameter name whose words include key, apikey, token, secret, signature,
+password or auth).
 Values must be strings, numbers or booleans (anything else is refused before
 writing); numbers and booleans reach the child as JSON text. The same filter is
 applied again when the child env is
 built from the scratch `settings.json`, since a child can rewrite that file. The token-count tuning keys (`CLAUDE_CODE_MAX_OUTPUT_TOKENS`,
 `MAX_THINKING_TOKENS`, `MAX_MCP_OUTPUT_TOKENS`, any key matching
-`^(CLAUDE_CODE_)?MAX_[A-Z0-9_]*TOKENS$`) are kept, and `manifest.json` lists the names
+`^(CLAUDE_CODE_)?MAX_[A-Z0-9_]*TOKENS$`) are kept when the value is a whole
+number, and `manifest.json` lists the names
 (never the values) of every dropped key in `settings.dropped_env_keys`. It overrides the session plumbing; the live config is never read
 during a run.
 
@@ -214,7 +226,10 @@ during a run.
   remaining output is drained for at most 10 s; if a process outside the group
   still holds the pipes, `output_complete` is false and a warning is printed;
   on a timeout `child_exit_code` records claude's own exit code if it had
-  already exited, else null.
+  already exited, else null. After the call it re-checks for memory and settings
+  files from its cwd; anything that appeared is listed in `clean_root_changed`
+  and fails the verify, and a verify cwd that cannot be removed is recorded as
+  `cleanup_error`.
 - **Costs:** `total_cost_usd`/`costUSD` are Anthropic list-price estimates over
   a DeepSeek connection (`costBasis: unknown`). Report **tokens**, never USD.
 - **Unattended caveat:** in-process teammate mode can stall when the lead waits
@@ -263,9 +278,12 @@ Case layout is the CLI's native format: `<eval dir>/**/case.yaml`, or
 on every exit path once the manifest is read and its run directory is writable;
 a timeout records exit code 124, and `error` is set for an exception; an
 unreadable or incomplete manifest, or one whose `paths.plugin` is not
-`<out>/pact-plugin`, fails with a message before anything is written), `report.json`, `report.html`, and
+`<out>/pact-plugin`, fails with a message before anything is written; before the
+launch it also refuses a scratch `settings.json` whose sha256 differs from
+`settings.scratch_sha256`, a manifest without that field, and an `<out>/config`
+holding `CLAUDE.md`, `CLAUDE.local.md` or a non-empty `rules/`), `report.json`, `report.html`, and
 `runs/<run id>/` (recorded as `runs_dir`). The clean-root check runs again after
-the eval from the eval's own cwd (covering `work/`, the run's temp root,
+the eval from the eval's own cwd (covering `work/`, the run's TMPDIR and temp root,
 `--temp-root` and its parents); a memory or settings file that appeared meanwhile is listed in
 `clean_root_changed`, and the run exits 1. The eval runs from `<temp-root>/pact-native-XXXXXXXX/work`, and the
 child's `HOME` and `TMPDIR` are `<temp-root>/pact-native-XXXXXXXX/{home,tmp}`
@@ -291,7 +309,8 @@ group, and the group is killed when the call ends on every path, normal exit
 included. A grandchild that starts its own session leaves the group and is not
 killed. Undecodable child output is stored with replacement characters.
 
-The cases directory must be non-empty; the runner refuses an empty suite. The
+The cases directory must hold at least one `case.yaml` or `prompt.md`; the runner
+refuses a suite without one. The
 authored cases and the inventory they must meet are in
 [Native eval cases](#native-eval-cases).
 
@@ -336,7 +355,14 @@ Results: `<out>/plugin-eval/result.json` (it holds child output and can contain
 the token; stdout prints only `plugin-eval: complete=<true|false> record=<path>`).
 Once the manifest is read it is
 written when the run ends, fails a check (checkout, skills file, settings,
-token, temp root), times out, aborts, or gets a SIGTERM or SIGHUP; an unreadable
+token, temp root), times out, aborts, or gets a SIGTERM or SIGHUP. Before any
+command it refuses a manifest whose `paths.plugin` is not the run's own
+`<out>/pact-plugin`, a scratch `settings.json` whose sha256 differs from the
+manifest's `settings.scratch_sha256` (or a manifest without that field), and an
+`<out>/config` holding user-level memory (`CLAUDE.md`, `CLAUDE.local.md`, a
+non-empty `rules/`). After the score commands it re-runs the memory-file check
+from its cwd; a file that appeared meanwhile is listed in `clean_root_changed`
+and the run exits 1; an unreadable
 manifest exits with `cannot read prepare manifest …` and leaves no record, and
 `plugin_eval_dir` and `temp_root` (the real path) are null when the run failed
 before they were resolved. A command
@@ -385,7 +411,7 @@ reasoning quality, not field names or CLI output shapes.
 ```bash
 snap="$PWD/bench/.runs/external/token-snapshot"
 # The committed smoke prompt (the 4.8.38 smoke used a prompt of this shape; its
-# exact text was not recorded). Run it in a scratch git repo holding hello.py.
+# exact text was not recorded). It needs a git repo holding hello.py, seeded below.
 SMOKE_PROMPT="/PACT:orchestrate Add a one-line module docstring to hello.py that says what it does. Work autonomously; do not ask questions; commit on a feature branch; do not push, open a PR or merge."
 bench/.venv/bin/python bench/pact-bench prepare --out "$snap" --force
 # Run from a directory outside the repository and outside $HOME: claude can load
@@ -393,11 +419,24 @@ bench/.venv/bin/python bench/pact-bench prepare --out "$snap" --force
 # ~/.claude/CLAUDE.md is one of them for any directory under $HOME), so their tokens would count in the
 # sample. env -i gives claude only the scratch HOME and config (whose
 # settings.json carries the scratch env) plus the provider variables.
-cd "$(mktemp -d -p /tmp)"
+work="$(mktemp -d -p /tmp)"
+# Refuse a work dir with memory or settings files in it or above it (the same
+# check the runners apply to their temp roots).
+bench/.venv/bin/python -c 'import sys; sys.path.insert(0, "bench"); from pathlib import Path; from external.runner import prepare; prepare.check_clean_root(Path(sys.argv[1]))' "$work"
+cd "$work"
+# Seed the repo the prompt works on, with a repo-local identity so the agent's
+# own commit works under env -i (HOME is the scratch home).
+printf '%s\n' 'def hello():' '    return "hello"' > hello.py
+git init -q -b main
+git config user.name bench
+git config user.email bench@example.invalid
+git add hello.py
+git commit -q -m seed
 # Check first that PACT loads: under the same env -i prefix,
 #   claude --plugin-dir "$snap/pact-plugin" plugin list
 # must show PACT@inline loaded.
-# For each of 3 runs: run the smoke prompt headlessly and keep the JSON.
+# For each of 3 runs (each in a freshly seeded work dir): run the smoke prompt
+# headlessly and keep the JSON.
 env -i PATH="$PATH" HOME="$snap/home" TMPDIR="$snap/tmp" \
   CLAUDE_CONFIG_DIR="$snap/config" \
   ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic \
@@ -866,8 +905,9 @@ once parametrized):
 
 ## Maintenance
 
-Regenerate the fingerprint and decision hash when the branch under test changes,
+Regenerate the fingerprint and decision hash when `pact-plugin/tests/` changes,
 when a case is added/removed, or when a check's decision changes. Keep the
 decision hash computed over the same normalized rows; if a decision changes,
 bump the map version and update this file in the same commit. Never let a Track A
-result be reported under a map version older than the tree that produced it.
+result be reported under a map version whose fingerprint does not match the
+`pact-plugin/tests/` of the tree that produced it.

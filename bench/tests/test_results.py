@@ -97,6 +97,8 @@ def test_benchmarks_rows_match_summaries_one_to_one() -> None:
         if track_b["status"] == "authored_out_of_tree":
             assert len(track_b["tasks"]) == track_b["tasks_authored"]
             assert row["Track B"].startswith(f"{track_b['tasks_authored']} tasks validated out of tree")
+            # authored_out_of_tree means no model runs: the cell must not claim an outcome.
+            assert row["Track B"].endswith("not executed")
 
 
 def test_reports_carry_their_summary_numbers() -> None:

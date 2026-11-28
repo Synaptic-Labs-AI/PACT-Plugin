@@ -181,8 +181,11 @@ not use the committed recipe: its two samples are the per-subagent first-request
 usage read from the orchestration smoke's agent-*.jsonl transcripts. The recipe
 in bench/external/README.md ("Token snapshot") measures per-run claude -p totals
 over 3 runs, so its numbers are not comparable with these. The
-orchestration smoke has no committed recipe; what it checks is described in the
-coverage map's orchestration-smoke entry in bench/external/README.md. The P1
+orchestration smoke has no committed recipe. This run recorded only its exit
+code, the feature-branch commit, the task count and HANDOFF schema validity; the
+coverage map's other orchestration-smoke assertions (bootstrap marker, journal
+events, the task hierarchy with blockedBy edges, the HANDOFF being harvested)
+were not recorded, so its pass covers the recorded checks only. The P1
 status was read from the GitHub check runs named in summary.json.
 
 ## Caveats
