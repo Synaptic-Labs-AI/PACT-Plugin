@@ -269,7 +269,9 @@ A session whose project id is a folder name (a repository with no portable
 origin or with a remote-helper or ftp transport origin (`<helper>::<address>`,
 any `<scheme>://` git does not transport itself, such as `s3://`, `hf://`,
 `rad://` or `codecommit://`, or `ftp://` and `ftps://`), an origin git cannot
-use (text before its `://` that is not a scheme, such as `a_b://`), a non-git
+use (text before its `://` that is not a scheme, such as `a_b://`, or an http or
+https url holding a space or a tab, whose remedy is to correct the url with
+`git remote set-url origin <url>`), a non-git
 project folder, the home-directory landing, or the user-scope `project_id`
 setting) reads and saves its same-name bucket, shared with every folder of
 the same name and every `--separate-git-dir` repository whose git dir has

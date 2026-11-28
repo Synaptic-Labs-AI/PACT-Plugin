@@ -2844,7 +2844,7 @@ class TestNoPrintedPinPathInAnotherRepository:
     whose `.git` is its own directory keeps its pin offer.
     """
 
-    BAD_REMOTE = "https://bad host.example/x/y.git"
+    BAD_REMOTE = "https://-bad.example/x/y.git"
 
     def _messages(self, identity_env, monkeypatch, asked, caplog):
         _fresh_scope_state()
@@ -2961,7 +2961,7 @@ class TestAWithheldPinPathStillReportsItsReason:
                 pi.ORIGIN_PRESENT, "/srv/local/sep.git"
             ),
             (pi.ORIGIN_PRESENT, pi.OUTCOME_DECLINE): pi.OriginRead(
-                pi.ORIGIN_PRESENT, "https://bad host.example/x/y.git"
+                pi.ORIGIN_PRESENT, "https://-bad.example/x/y.git"
             ),
         }
 
@@ -4726,8 +4726,13 @@ _DESCRIBED_PRINTED_CLAUSES = {
     "its origin is a remote-helper or ftp transport, which has no portable id": _OBSERVED,
     # The unusable-origin disclosure (UNUSABLE_ORIGIN_DETAIL): no change to a `.git`.
     "git cannot use its origin (the text before its :// is not a scheme git accepts, "
-    "its port is not one git can connect to, or its host is in the .invalid namespace, "
-    "which never resolves), which has no portable id": _OBSERVED,
+    "its port is not one git can connect to, its host is in the .invalid namespace, "
+    "which never resolves, or it is an http or https url holding a space or a tab, "
+    "which curl rejects), which has no portable id": _OBSERVED,
+    "If the origin url is mistyped, correct it first (git remote set-url origin <url>)":
+        "names git's own command, run by the user, to correct the url",
+    "otherwise a canonical id written to <git-common-dir>/pact-project-id gives it its own":
+        "names the pin as the remedy, written by the user",
     # The loopback disclosure (LOOPBACK_ORIGIN_DETAIL): no change to a `.git`.
     "its origin's host is this machine (a loopback or unspecified address, a local "
     "server or a tunnel), which names no portable repository": _OBSERVED,

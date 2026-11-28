@@ -972,8 +972,9 @@ def _strip_one_terminator(url: str) -> str:
     """Drop exactly one trailing newline, as git writes it.
 
     A broad `.strip()` is deliberately NOT used: it would widen the grammar
-    for every future form, and a remote with a trailing space must DECLINE
-    visibly rather than be silently repaired.
+    for every future form, and a remote with a trailing space must never be
+    silently repaired into an id (an http or https one is an origin git
+    cannot use, `_git_cannot_use`; any other declines).
     """
     if url.endswith("\r\n"):
         return url[:-2]
@@ -1374,11 +1375,13 @@ REMOTE_HELPER_DETAIL = (
 # at all (`_git_cannot_use`).
 UNUSABLE_ORIGIN_DETAIL = (
     "git cannot use its origin (the text before its :// is not a scheme git "
-    "accepts, its port is not one git can connect to, or its host is in the "
-    ".invalid namespace, which never resolves), which has no "
+    "accepts, its port is not one git can connect to, its host is in the "
+    ".invalid namespace, which never resolves, or it is an http or https url "
+    "holding a space or a tab, which curl rejects), which has no "
     "portable id, so it uses its folder-name id (its folder's name, or its git "
     "dir's name for a --separate-git-dir repository): a bucket shared with any "
-    "folder of that name. A canonical id written to "
+    "folder of that name. If the origin url is mistyped, correct it first "
+    "(git remote set-url origin <url>); otherwise a canonical id written to "
     "<git-common-dir>/pact-project-id gives it its own"
 )
 
@@ -1406,9 +1409,10 @@ def _git_cannot_use(url: str) -> bool:
     connecting, port 0 never connects, and ssh and git's daemon client take
     `host:abc` as a host name no resolver answers. So is a url or scp form
     whose host is in the `.invalid` namespace (`_invalid_namespace`), and an
-    http or https url ending in a space or a tab. A value holding any other
-    control character, a trailing newline included, is not one: it
-    declines."""
+    http or https url holding a space or a tab anywhere, which curl rejects
+    before connecting (git 2.43, in the host, port, user, path, query or
+    fragment). A value holding any other control character, a trailing
+    newline included, is not one: it declines."""
     value = url
     if any((char < "\x20" and char != "\t") or char == "\x7f" for char in value):
         return False
@@ -1421,14 +1425,26 @@ def _git_cannot_use(url: str) -> bool:
         return True
     if scheme.group("scheme").lower() not in _ACCEPTED_SCHEMES:
         return False
-    # A TRAILING SPACE OR TAB on an http(s) url: curl rejects it before
+    # A SPACE OR TAB ANYWHERE in an http(s) url: curl rejects it before
     # connecting ("URL rejected: Malformed input to a URL function", git
     # 2.43). ssh, scp and git:// send it on as part of the path, so they keep
     # their own rule.
-    if scheme.group("scheme").lower() in ("http", "https") and value[-1:] in (" ", "\t"):
+    if _http_holds_whitespace(value):
         return True
     port = _url_port(value[scheme.end():])
     return bool(port) and not _valid_port(port)
+
+
+def _http_holds_whitespace(value: str) -> bool:
+    """Whether `value` is an http or https url holding a space or a tab
+    anywhere, even in a login an id would drop: curl rejects it before
+    connecting."""
+    scheme = _SCHEME_PREFIX_RE.match(value)
+    return (
+        scheme is not None
+        and scheme.group("scheme").lower() in ("http", "https")
+        and (" " in value or "\t" in value)
+    )
 
 
 def _invalid_namespace(value: str) -> bool:
@@ -1611,6 +1627,9 @@ def classify_remote_origin(url: Optional[str]) -> "tuple[str, Optional[str]]":
     a remote was present at all.
     """
     if not url or not url.strip():
+        return OUTCOME_NO_PORTABLE_ORIGIN, None
+    # Before the grammar: a login it would drop can hold the space curl rejects.
+    if _git_cannot_use(url) and _http_holds_whitespace(url):
         return OUTCOME_NO_PORTABLE_ORIGIN, None
     identifier = normalize_remote_url(url)
     if identifier is not None:

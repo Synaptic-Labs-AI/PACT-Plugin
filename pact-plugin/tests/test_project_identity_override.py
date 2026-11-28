@@ -439,7 +439,7 @@ class TestUnrepresentableRemoteRemedy:
         """
         repo = make_repo(
             identity_env / "checkout",
-            remote="https://github.com/o/re po.git",
+            remote="https://github.com/o/re%po.git",
         )
         monkeypatch.chdir(repo)
         with caplog.at_level(logging.WARNING):

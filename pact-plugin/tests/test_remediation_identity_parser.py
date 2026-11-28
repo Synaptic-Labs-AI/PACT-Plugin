@@ -186,7 +186,7 @@ class TestTheOriginIsTheUrlGitFetches:
 
     def test_an_unrepresentable_origin_decline_names_its_reason(self, tmp_path):
         assert_outside_repository(tmp_path)
-        repo = make_repo(tmp_path / "repo", remote="https://host/owner/re po")
+        repo = make_repo(tmp_path / "repo", remote="https://host/owner/re%po")
 
         identity = pi.detect_id_for_root(repo, common_dir(repo))
 
@@ -852,7 +852,7 @@ class TestOneDeclineRecord:
 
     def test_a_real_decline_is_built_by_the_record(self, tmp_path):
         assert_outside_repository(tmp_path)
-        repo = make_repo(tmp_path / "repo", remote="https://host/owner/re po")
+        repo = make_repo(tmp_path / "repo", remote="https://host/owner/re%po")
 
         identity = pi.detect_id_for_root(repo, common_dir(repo))
 
@@ -1029,7 +1029,6 @@ class TestPercentEncodingIsNormalisedNotDecoded:
             "https://host/o/re%ZZpo",
             "https://host/o/re%4",
             "https://host/o/re%",
-            "https://host/o/re po",
             "https://host/o/a@b",
         ],
     )
@@ -1311,7 +1310,7 @@ class TestAPointerAtASeparateGitDirWorktreeAdminDirIsRefused:
         assert memory.project_id == self.VICTIM_ID
         assert memory._decline_reason is None
 
-    BAD_ORIGIN = "https://bad host.example/victim/repo.git"
+    BAD_ORIGIN = "https://-bad.example/victim/repo.git"
 
     # The rung each route reaches: the ceiling route hides the checkout from
     # the git-root rung and lands on the cwd-marker rung.
@@ -3548,6 +3547,22 @@ def test_a_leading_whitespace_scp_decline_names_its_reason(lead):
     assert pi.classify_remote_origin(url)[0] == pi.OUTCOME_DECLINE
     assert pi.unrepresentable_detail(url) == "the origin url starts with a byte-order mark or whitespace"
 
+
+@pytest.mark.parametrize("url", [
+    "https://h.example/a b", "https://h.example/a\tb", "https://h .example/a/b",
+    "https://h.example:443 /a/b", "https://us er@h.example/a/b",
+    "https://h.example/a/b?x y", "https://h.example/a/b#x y", "http://h.example/a b",
+    "https://github.com/o/r ",
+])
+def test_an_http_url_holding_a_space_or_tab_anywhere_is_unusable(url):
+    """git 2.43: curl rejects a space or tab in the host, port, login, path,
+    query or fragment before connecting ("URL rejected: Malformed input"), so
+    each is an origin git cannot use, even where the login an id would drop
+    holds it. RED WHEN a mid-path, mid-host or login space declines or binds."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None), url
+    assert pi._git_cannot_use(url), url
+
+
 @pytest.mark.parametrize("url", [
     "https://h.example/a/b \n", "https://h.example/a/b\n", "https://github.com/o/r\n",
     "https://github.com/o/r\r", "\x01https://h.example/o/r", "https://localhost/o/r\n",
@@ -3579,3 +3594,10 @@ def test_git_drops_an_unquoted_trailing_space_and_ends_a_value_at_its_line_break
     assert value == "https://h.example/a/b\x00"
     assert pi.classify_remote_origin(value[:-1]) == (pi.OUTCOME_CANONICAL, "h.example/a/b")
 
+
+def test_the_unusable_detail_names_the_space_and_the_set_url_remedy():
+    """The detail names the http(s) space or tab and tells the user to fix
+    the url first, with the pin as the alternative."""
+    detail = pi.UNUSABLE_ORIGIN_DETAIL
+    assert "an http or https url holding a space or a tab, which curl rejects" in detail
+    assert "correct it first (git remote set-url origin <url>); otherwise a canonical id" in detail

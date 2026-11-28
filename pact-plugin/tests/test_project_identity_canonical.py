@@ -387,7 +387,7 @@ class TestClassifierOutcomes:
             ("https://host/owner//repo", "empty segment"),
             ("https://host/owner/repo#frag", "fragment character"),
             ("https://host/owner/repo?x=1", "query character"),
-            ("https://host/owner/re po", "interior space in a path segment"),
+            ("https://host/owner/re%po", "bare percent in a path segment"),
             ("https://evil.com\\@github.com/o/n", "backslash ambiguity"),
             ("https://a@b@host/owner/repo", "more than one @"),
             ("\ufeffgit@host:owner/repo", "BOM before an scp remote"),
