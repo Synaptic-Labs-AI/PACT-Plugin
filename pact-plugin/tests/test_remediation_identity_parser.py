@@ -3783,6 +3783,29 @@ def test_a_home_path_whose_login_an_id_cannot_hold_declines_in_both_spellings(lo
     assert pi.classify_remote_origin(f"{login}@box:proj") == (pi.OUTCOME_CANONICAL, "box/proj")
 
 
+@pytest.mark.parametrize("url", [
+    "https://h.example/o/r;tok", "http://h.example/o;x/r", "ssh://h.example/o/r;tok",
+    "git+ssh://h.example/o/r;tok", "git://h.example/o/r;tok", "git@h.example:o/r;tok",
+    "h.example:o/r;tok", "ssh://h.example/o/r%3Btok", "git://h.example/o/r%3Btok",
+    "https://github.com/o/r;tok", "git@ssh.dev.azure.com:v3/org/proj/r;tok",
+])
+def test_a_semicolon_path_parameter_declines_in_every_spelling(url):
+    """A ';' path parameter can carry a credential (`r;token`), so it never
+    lands in an id: every spelling whose sent path holds one declines and
+    names it, the ssh and git:// escapes included, since git decodes those
+    before sending. GitHub, GitLab and Azure DevOps names hold no ';'. RED
+    WHEN the parameter reaches the id."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None), url
+    assert pi.unrepresentable_detail(url) == "its path holds a ';' path parameter, which can carry a credential", url
+
+
+def test_a_semicolon_login_on_a_home_path_declines():
+    """A ';' in the login of a ~ path would land in the id too."""
+    assert pi.classify_remote_origin("alice;x@box:~/p") == (pi.OUTCOME_DECLINE, None)
+    # Off a home path the login is dropped, and a ';' in an https login never reaches the id.
+    assert pi.classify_remote_origin("https://u;x@h.example/o/r") == (pi.OUTCOME_CANONICAL, "h.example/o/r")
+
+
 def test_an_at_sign_in_an_scp_path_still_declines():
     """The one character the scp escaping leaves raw: 'token:SECRET@host/o/r'
     is the CI credential shape, and its path would carry the token, so an

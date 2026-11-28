@@ -59,7 +59,7 @@ def test_a_line_that_continues_a_value_is_no_section_header(text, expected):
     ("ssh_url", "scp_url"),
     [
         ("ssh://git@h.example/srv/a%2Bb", "git@h.example:srv/a+b"),
-        ("ssh://h.example/srv/a%21%24%26%27%28%29%2A%2C%3B%3D", "h.example:srv/a!$&'()*,;="),
+        ("ssh://h.example/srv/a%21%24%26%27%28%29%2A%2C%3D", "h.example:srv/a!$&'()*,="),
         ("git+ssh://h.example/o/r%2Bs", "h.example:o/r+s"),
         ("ssh+git://h.example/o/r%2Bs", "h.example:o/r+s"),
         ("ssh://h.example/o/%C3%A9", "h.example:o/é"),

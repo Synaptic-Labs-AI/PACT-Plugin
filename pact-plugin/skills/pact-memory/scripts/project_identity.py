@@ -770,7 +770,8 @@ def _normalize_segment(raw: str) -> Optional[str]:
       with NO Unicode normalisation: NFC and NFD spellings stay two ids, a
       split `project-id rekey` can undo, where merging them could not be.
     - Anything else (whitespace, `@`, `?`, `#`, a control character)
-      declines.
+      declines, and so does a `;`: a path parameter (`r;token`) can carry a
+      credential, which must never land in an id.
 
     The finished segment must be non-empty and not `.` or `..`, so `%2E%2E`
     is still refused as traversal. Ids therefore stay printable ASCII.
@@ -788,7 +789,7 @@ def _normalize_segment(raw: str) -> Optional[str]:
             out.append(canonical_escape(hex_pair))
             index += 3
             continue
-        if char in _SEGMENT_RAW_CHARS:
+        if char in _SEGMENT_RAW_CHARS and char != ";":
             out.append(char)
         elif ord(char) > 0x7F:
             try:
@@ -1078,7 +1079,7 @@ def _name_the_home(segments: list, login: Optional[str]) -> Optional[list]:
     `host/~alice/srv/repo` and two logins' homes stay two ids. With no login
     in the URL the home is unknown, and `~` stays as written. None (the
     remote declines, `_home_login_unnamed`) when the login holds a character
-    a segment may not hold raw (`%`, whitespace, a BOM, `/`, non-ASCII) or
+    a segment may not hold raw (`%`, whitespace, a BOM, `/`, `;`, non-ASCII) or
     is `.` or `..`: git logs in as that login, so the login-less id would
     name another home. `~user/...` is kept as is (another user's home, and
     SourceHut's real path). A path with no `~` is not touched: on a forge
@@ -1086,7 +1087,7 @@ def _name_the_home(segments: list, login: Optional[str]) -> Optional[list]:
     """
     if not segments or segments[0] != "~" or not login:
         return segments
-    if login in (".", "..") or not set(login) <= _SEGMENT_RAW_CHARS:
+    if login in (".", "..") or ";" in login or not set(login) <= _SEGMENT_RAW_CHARS:
         return None
     return ["~" + login, *segments[1:]]
 
@@ -1601,6 +1602,14 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
         authority = scp_match.group("host")
     if "?" in value or "#" in value:
         return "the origin url carries a query or fragment ('?' or '#'), which names no repository"
+    if scheme_match is not None:
+        sent = value[scheme_match.end():].partition("/")[2]
+        if scheme_match.group("scheme").lower() in _DECODED_PATH_SCHEMES:
+            sent = _decoded_sent_path(sent)
+    else:
+        sent = scp_match.group("path")
+    if ";" in sent:
+        return "its path holds a ';' path parameter, which can carry a credential"
     authority = authority.rpartition("@")[2]
     if authority.startswith("["):
         host, _, rest = authority.partition("]")
