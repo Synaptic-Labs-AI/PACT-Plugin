@@ -318,13 +318,31 @@ def _write_verifier_ini(run_dir: Path) -> Path:
     return ini
 
 
+def _junit_report_has_dtd(raw: bytes) -> bool:
+    """True when the report declares a DTD or an entity. Checked on DECODED text, not raw
+    bytes: expat decodes UTF-16/32, where the ASCII marker is not contiguous in the bytes
+    (measured: a UTF-16 payload with an internal entity expands under ElementTree)."""
+    candidates = [raw.decode("utf-8", errors="ignore")]
+    for encoding in ("utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be"):
+        candidates.append(raw.decode(encoding, errors="ignore"))
+    return any(
+        "<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper() for text in candidates
+    )
+
+
 def _junit_counts(report: Path) -> dict[str, int]:
     """Per-testcase outcomes, mirroring bench/tasks/validate.py: an xfail is not a skip.
-    A missing report counts as nothing having run, so it can never pass the gate."""
+    A missing report counts as nothing having run, so it can never pass the gate. The report
+    is read once, here, and refused before parsing when it carries a DTD or entity: the
+    subject can write this path (filesystem isolation is out of scope) and ElementTree's
+    parser expands internal entities, so a crafted report could otherwise be a DoS vector."""
     counts = {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0}
     if not report.is_file():
         return counts
-    for case in ET.parse(report).getroot().iter("testcase"):
+    raw = report.read_bytes()
+    if _junit_report_has_dtd(raw):
+        return counts
+    for case in ET.fromstring(raw).iter("testcase"):
         if case.find("failure") is not None or case.find("error") is not None:
             counts["failed"] += 1
         elif (skip := case.find("skipped")) is not None:

@@ -83,6 +83,23 @@ def test_aggregate_scores_by_task_and_condition() -> None:
     assert rows[("a", "solo")]["outcome_pass_rate"] == 1.0
 
 
+def test_junit_report_with_a_dtd_is_refused_before_parsing(tmp_path: Path) -> None:
+    empty = {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0}
+    body = '<!DOCTYPE tests [<!ENTITY x "boom">]><testsuite><testcase name="t">&x;</testcase></testsuite>'
+    plain = tmp_path / "plain.xml"
+    plain.write_text('<?xml version="1.0"?>' + body, encoding="utf-8")
+    assert track_b._junit_counts(plain) == empty
+    # UTF-16: the ASCII marker is not contiguous in the bytes and expat would expand the
+    # entity, so this arm is what a raw-byte scan misses.
+    utf16 = tmp_path / "utf16.xml"
+    utf16.write_bytes(('<?xml version="1.0" encoding="utf-16"?>' + body).encode("utf-16"))
+    assert track_b._junit_counts(utf16) == empty
+    # A normal report still parses, so the guard refuses the payload rather than all reports.
+    normal = tmp_path / "normal.xml"
+    normal.write_text('<testsuite><testcase name="ok"/></testsuite>', encoding="utf-8")
+    assert track_b._junit_counts(normal) == {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0}
+
+
 def test_timeout_is_one_key_read_by_the_aggregation() -> None:
     # run_one writes timed_out; the aggregation must read that same key, timeout-first.
     row = {"task": "a", "condition": "pact", "timed_out": True, "status": "timeout", "outcome_pass": True,
