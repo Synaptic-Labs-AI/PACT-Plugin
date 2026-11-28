@@ -3635,3 +3635,23 @@ def test_an_scp_literal_percent_twenty_is_not_a_space():
     'a b', so the two get different ids."""
     assert pi.normalize_remote_url("git@h.example:a%20b/r") == "h.example/a%2520b/r"
     assert pi.normalize_remote_url("git@h.example:a b/r") == "h.example/a%20b/r"
+
+
+@pytest.mark.parametrize("url", [
+    "https://git.acme.io/o/r\x85", "\x85https://git.acme.io/o/r",
+    "ssh://git@git.acme.io/o/r\x85", "git@git.acme.io:o/r\x85",
+    "https://git.acme.io/o/r\x9f", "git@git.acme.io:o/\x80r",
+])
+def test_a_c1_control_character_declines_with_that_reason(url):
+    """The pin's control set (U+0000-U+001F, U+007F-U+009F) is the url's
+    too: a U+0085 at the end gave the id git.acme.io/o/r%C2%85, and a
+    leading one the folder name. RED WHEN a C1 control binds an id or falls
+    back to the folder name."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None), url
+    assert pi.unrepresentable_detail(url) == "the origin url holds a control character", url
+    assert pi._has_control_character(url)
+
+
+def test_control_a_no_break_space_is_not_a_control_character():
+    """U+00A0 is outside the control set: it stays an escaped character."""
+    assert pi.normalize_remote_url("https://git.acme.io/o/r\u00a0") == "git.acme.io/o/r%C2%A0"

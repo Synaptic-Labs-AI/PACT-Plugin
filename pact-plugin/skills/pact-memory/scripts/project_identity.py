@@ -1027,8 +1027,10 @@ def _git_reads_as_scp(value: str) -> bool:
 
 
 def _has_control_character(value: str) -> bool:
-    """Whether `value` holds an ASCII control character (below 0x20) or DEL."""
-    return any(char < "\x20" or char == "\x7f" for char in value)
+    """Whether `value` holds a control character in the set a pin refuses
+    (`database.validate_identifier_for_write`): U+0000-U+001F and
+    U+007F-U+009F, the C1 controls such as U+0085 included."""
+    return any(char < "\x20" or "\x7f" <= char <= "\x9f" for char in value)
 
 
 # The schemes whose path the remote SHELL resolves, so a leading `~/` names
@@ -1429,7 +1431,7 @@ def _git_cannot_use(url: str) -> bool:
     fragment). A value holding any other control character, a trailing
     newline included, is not one: it declines."""
     value = url
-    if any((char < "\x20" and char != "\t") or char == "\x7f" for char in value):
+    if any((char < "\x20" and char != "\t") or "\x7f" <= char <= "\x9f" for char in value):
         return False
     if _invalid_namespace(value):
         return True
