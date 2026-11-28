@@ -4710,6 +4710,7 @@ _DESCRIBED_PRINTED_CLAUSES = {
     "its host is an IPv6 literal that names no portable server (an IPv4-mapped address or a zone index)": _OBSERVED,
     "its host is not a valid host name": _OBSERVED,
     "its path is empty or holds a segment an id cannot hold": _OBSERVED,
+    "its path is the login's home (~), and the login cannot be held in an id": _OBSERVED,
     "the origin url carries a query or fragment ('?' or '#'), which names no repository": _OBSERVED,
     "the origin url holds a backslash or more than one '@'": _OBSERVED,
     "the origin url holds a control character": _OBSERVED,

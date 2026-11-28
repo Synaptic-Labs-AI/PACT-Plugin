@@ -3764,6 +3764,25 @@ def test_a_login_less_invalid_host_after_leading_whitespace_declines_in_both_spe
     assert pi.classify_remote_origin("ssh://h.invalid/o/r") == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None)
 
 
+@pytest.mark.parametrize("login", [" alice", "\talice", "\ufeffalice", "a lice", "al%69ce"])
+def test_a_home_path_whose_login_an_id_cannot_hold_declines_in_both_spellings(login):
+    """git logs in as the login as written (git 2.43: ` alice@box:~/proj`
+    and `ssh:// alice@box/~/proj` both log in as ` alice` and send
+    `~/proj`), so the home is that login's, not the login-less `box/~/proj`.
+    The login cannot be held in an id, so each spelling declines and names
+    why; an ssh login is percent-decoded first, so `ssh://al%69ce@` is alice.
+    RED WHEN either spelling gets the login-less home id."""
+    scp = f"{login}@box:~/proj"
+    assert pi.classify_remote_origin(scp) == (pi.OUTCOME_DECLINE, None), scp
+    assert pi.unrepresentable_detail(scp) == "its path is the login's home (~), and the login cannot be held in an id"
+    if "%" not in login:
+        ssh = f"ssh://{login}@box/~/proj"
+        assert pi.classify_remote_origin(ssh) == pi.classify_remote_origin(scp), ssh
+        assert pi.unrepresentable_detail(ssh) == pi.unrepresentable_detail(scp), ssh
+    # The same login off a home path keeps its id: the login is dropped there.
+    assert pi.classify_remote_origin(f"{login}@box:proj") == (pi.OUTCOME_CANONICAL, "box/proj")
+
+
 def test_an_at_sign_in_an_scp_path_still_declines():
     """The one character the scp escaping leaves raw: 'token:SECRET@host/o/r'
     is the CI credential shape, and its path would carry the token, so an

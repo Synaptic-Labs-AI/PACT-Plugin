@@ -125,11 +125,16 @@ class TestNormalizationEquivalence:
         "ssh://.@box/~/proj",
         "al%69ce@box:~/proj",
     ])
-    def test_a_login_a_segment_cannot_hold_keeps_the_bare_home(self, url):
-        """A login that cannot sit in an id segment leaves the home unnamed
-        (`box/~/proj`, as with no login) instead of declining the remote.
-        RED WHEN such a login reaches the id or declines it."""
-        assert pi.normalize_remote_url(url) == "box/~/proj", url
+    def test_a_login_a_segment_cannot_hold_declines_a_home_path(self, url):
+        """git logs in as that login, so its home is not the login-less
+        `box/~/proj`, and the login cannot sit in an id segment: the remote
+        declines and says why. RED WHEN such a login reaches the id or the
+        login-less home id is given."""
+        assert pi.normalize_remote_url(url) is None, url
+        assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None), url
+        assert pi.unrepresentable_detail(url) == (
+            "its path is the login's home (~), and the login cannot be held in an id"
+        ), url
 
     @pytest.mark.parametrize("left, right", [
         ("alice@box:~", "ssh://alice@box/~"),

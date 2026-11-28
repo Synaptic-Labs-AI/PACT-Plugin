@@ -1068,7 +1068,7 @@ _HOME_RELATIVE_SCHEMES = frozenset({"ssh", "git+ssh", "ssh+git"})
 _DECODED_PATH_SCHEMES = _HOME_RELATIVE_SCHEMES | frozenset({"git"})
 
 
-def _name_the_home(segments: list, login: Optional[str]) -> list:
+def _name_the_home(segments: list, login: Optional[str]) -> Optional[list]:
     """`segments` with a leading `~` (the login's home, alone or with more
     path after it) spelled as `~<login>`.
 
@@ -1076,21 +1076,22 @@ def _name_the_home(segments: list, login: Optional[str]) -> list:
     `alice@host:~/srv/repo`, which a plain sshd resolves in alice's home,
     the directory `~alice/srv/repo` names from any login. So the id is
     `host/~alice/srv/repo` and two logins' homes stay two ids. With no login
-    in the URL the home is unknown, and `~` stays as written; so does it
-    when the login holds a character a segment may not hold raw (`%`, a
-    space, `/`, non-ASCII) or is `.` or `..`, rather than the remote
-    declining. `~user/...` is kept as is (another user's home, and
+    in the URL the home is unknown, and `~` stays as written. None (the
+    remote declines, `_home_login_unnamed`) when the login holds a character
+    a segment may not hold raw (`%`, whitespace, a BOM, `/`, non-ASCII) or
+    is `.` or `..`: git logs in as that login, so the login-less id would
+    name another home. `~user/...` is kept as is (another user's home, and
     SourceHut's real path). A path with no `~` is not touched: on a forge
     it is virtual, so `git@host:o/r` keeps the https spelling's id.
     """
     if not segments or segments[0] != "~" or not login:
         return segments
     if login in (".", "..") or not set(login) <= _SEGMENT_RAW_CHARS:
-        return segments
+        return None
     return ["~" + login, *segments[1:]]
 
 
-def _home_segments(sent: str, segments: list, login: Optional[str]) -> list:
+def _home_segments(sent: str, segments: list, login: Optional[str]) -> Optional[list]:
     """`segments` with the login's home named (`_name_the_home`) when the
     path git sends, before its `.git` is dropped, is `~` or starts with
     `~/`. `~.git` is the home of a user called `.git`, not the login's (a
@@ -1211,6 +1212,8 @@ def normalize_remote_url(url: object) -> Optional[str]:
             return None
         if scheme in _HOME_RELATIVE_SCHEMES:
             segments = _home_segments(sent_path, segments, login)
+            if segments is None:
+                return None
         identifier = _identifier(host, port, segments)
     else:
         scp_match = _scp_match(value)
@@ -1279,6 +1282,8 @@ def normalize_remote_url(url: object) -> Optional[str]:
             return None
         user = scp_match.group("user")
         segments = _home_segments(scp_path, segments, user[:-1] if user else None)
+        if segments is None:
+            return None
         # ONE SEGMENT IS ENOUGH. `git@host:repo` and `https://host/repo` name
         # the same endpoint, and the grammar allows a single segment;
         # declining the scp spelling while accepting the URL spelling would
@@ -1547,6 +1552,31 @@ def _decodes_to_a_control_character(value: str) -> bool:
     return _has_control_character(_decoded_sent_path(path))
 
 
+def _home_login_unnamed(value: str) -> bool:
+    """Whether `value` is an ssh or scp remote whose path is the login's home
+    (`~` or `~/...` as git sends it) and whose login an id cannot hold
+    (`_name_the_home`). Never raises."""
+    scheme = _SCHEME_PREFIX_RE.match(value)
+    if scheme is not None:
+        if scheme.group("scheme").lower() not in _HOME_RELATIVE_SCHEMES:
+            return False
+        authority, _, path = value[scheme.end():].partition("/")
+        if "@" not in authority:
+            return False
+        login = unquote(authority.rsplit("@", 1)[0].split(":", 1)[0], errors="surrogateescape")
+        sent = _ssh_path_as_git_sends_it(path)
+    else:
+        match = _scp_match(value)
+        if match is None or match.group("user") is None:
+            return False
+        login = match.group("user")[:-1]
+        path = match.group("path")
+        sent = path[1:] if path[:1] == "/" else path
+    if not login or sent is None:
+        return False
+    return _home_segments(sent, ["~"], login) is None
+
+
 def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
     """Why a network origin declined (`classify_remote_origin`), in words that
     name the rule it broke and never echo the url (a url can carry a token),
@@ -1602,6 +1632,8 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
             "owner/repo of GitHub names, with no home-relative or /.git path and "
             "no repository name ending in .git"
         )
+    if _home_login_unnamed(value):
+        return "its path is the login's home (~), and the login cannot be held in an id"
     return "its path is empty or holds a segment an id cannot hold"
 
 

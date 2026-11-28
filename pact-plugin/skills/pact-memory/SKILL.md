@@ -470,7 +470,9 @@ store could not be checked, else `null`.
   written with and without `~` (`alice@box:~/proj` gives `box/~alice/proj`,
   `box:~/proj` gives `box/~/proj`). On a plain ssh server (not a forge),
   `alice@box:proj`, `bob@box:proj` and `box:/proj` all give `box/proj` though
-  they can be three repositories; a pin gives each its own id.
+  they can be three repositories; a pin gives each its own id. A `~` path
+  whose login an id cannot hold (` alice@box:~/proj`) declines as
+  `origin_unrepresentable`.
   It must be a regular file: a FIFO or a symlink in that position is refused, and an
   unusable file is reported as `override_ignored` and resolution continues
   without it. The file is never read, so nothing is reported, when git gives no
