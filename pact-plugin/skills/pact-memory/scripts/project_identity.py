@@ -1388,7 +1388,9 @@ def _is_network_shaped(url: object) -> bool:
     scheme_match = _SCHEME_PREFIX_RE.match(value)
     if scheme_match is not None:
         return scheme_match.group("scheme").lower() not in _LOCAL_SCHEMES
-    if _scp_match(value) is not None:
+    if _git_reads_as_scp(value):
+        # git's rule, not our grammar: a host the grammar cannot split
+        # (`ho st:o/r`) is still a remote git hands to ssh.
         return True
     first_slash = value.find("/")
     prefix = value if first_slash == -1 else value[:first_slash]

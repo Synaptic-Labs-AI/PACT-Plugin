@@ -3565,6 +3565,12 @@ def test_leading_whitespace_before_an_scp_form_takes_the_ssh_spellings_outcome(l
         assert pi.unrepresentable_detail(scp_url) == pi.unrepresentable_detail(ssh_url), scp_url
     assert pi.classify_remote_origin(lead + "git@github.com:o/r") == (pi.OUTCOME_CANONICAL, "github.com/o/r")
     assert pi.unrepresentable_detail(lead + "h.example:o/r") == "its host is not a valid host name"
+    # Inside or after a login-less host, git sends it as part of the host too
+    # (git 2.43: `ho st:o/r` and `ssh://ho st/o/r` both connect to `ho st`).
+    for scp_url, ssh_url in ((f"ho{lead}st:o/r", f"ssh://ho{lead}st/o/r"), (f"x{lead}:o/r", f"ssh://x{lead}/o/r")):
+        assert pi.classify_remote_origin(scp_url) == (pi.OUTCOME_DECLINE, None), scp_url
+        assert pi.classify_remote_origin(scp_url) == pi.classify_remote_origin(ssh_url), scp_url
+        assert pi.unrepresentable_detail(scp_url) == "its host is not a valid host name", scp_url
 
 
 @pytest.mark.parametrize("url", [
