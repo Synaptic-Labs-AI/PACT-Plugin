@@ -6,3 +6,11 @@ description = "Orchestration harness that turns Claude Code into a coordinated t
 
 [tool.pytest.ini_options]
 addopts = "-p no:randomly"
+
+[tool.ruff]
+# Track B fixtures and hidden tests are deliberately flawed challenge inputs,
+# not harness code; changing them would invalidate their gold patches.
+exclude = [
+    "bench/tasks/*/fixture",
+    "bench/tasks/*/hidden_tests",
+]
