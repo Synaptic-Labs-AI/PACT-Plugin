@@ -7264,12 +7264,8 @@ class TestEveryRouteEntryConditionIsARoute:
             "a method on a local the census cannot type; every project object built on "
             "the path is a named build"
         ),
-        ("call", "<call to no function project_identity: scp_path.startswith>"): (
-            "a method on a local the census cannot type; every project object built on "
-            "the path is a named build"
-        ),
-        ("call", "<call to no function project_identity: scp_path.replace>"): (
-            "a method on a local the census cannot type; every project object built on "
+        ("call", "<call to no function project_identity: a method of what _escape_sent_path returns>"): (
+            "a method on the escaped scp path string; every project object built on "
             "the path is a named build"
         ),
         ("call", "<call to no function project_identity: authority.partition>"): (

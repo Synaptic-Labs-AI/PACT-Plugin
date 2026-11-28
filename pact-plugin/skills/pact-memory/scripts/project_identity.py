@@ -801,20 +801,25 @@ def _normalize_segment(raw: str) -> Optional[str]:
     return segment
 
 
-def _ssh_path_as_git_sends_it(path: str) -> Optional[str]:
-    """An ssh url's path decoded as git decodes it, then put back in the
-    form `_normalize_segment` reads: every character a segment may not hold
-    raw is escaped again (`%20` stays `%20`, a decoded `%` is `%25`).
-    None for a path holding a lone surrogate (an undecodable byte from
-    `os.fsdecode`, or any other), which `_normalize_segment` declines in
-    the scp and https spellings of the same path."""
+def _escape_sent_path(path: str, keep_percent: bool = False, keep: str = "") -> Optional[str]:
+    """A path git sends, put in the form `_normalize_segment` reads: every
+    character a segment may not hold raw is escaped (a space as `%20`, a `%`
+    as `%25` unless `keep_percent`), except those in `keep`, which stay raw
+    for `_normalize_segment` to judge. None for a lone surrogate (an
+    undecodable byte from `os.fsdecode`, or any other)."""
     if any("\ud800" <= char <= "\udfff" for char in path):
         return None
-    return quote(
-        unquote(path, errors="surrogateescape"),
-        safe="/" + "".join(sorted(_SEGMENT_RAW_CHARS)),
-        errors="surrogateescape",
-    )
+    safe = "/" + "".join(sorted(_SEGMENT_RAW_CHARS)) + ("%" if keep_percent else "") + keep
+    return quote(path, safe=safe, errors="surrogateescape")
+
+
+def _ssh_path_as_git_sends_it(path: str) -> Optional[str]:
+    """An ssh or git:// url's path decoded as git decodes it, then escaped
+    for `_normalize_segment` (`_escape_sent_path`). None for a lone
+    surrogate."""
+    if any("\ud800" <= char <= "\udfff" for char in path):
+        return None
+    return _escape_sent_path(unquote(path, errors="surrogateescape"))
 
 
 def _strip_path_suffixes(path: str) -> str:
@@ -1244,10 +1249,20 @@ def normalize_remote_url(url: object) -> Optional[str]:
             # `srv/Abc`, two directories. Azure DevOps Services is the one
             # exception: its server decodes the scp path, so its `%20` names
             # the same project as the https spelling's `%20`.
-            # A raw space is sent as written too (`a b/r`), so it is escaped
-            # as `%20`, the id an ssh or git:// spelling sending the same
-            # path gets, while a literal `%20` (sent as `a%20b`) stays apart.
-            scp_path = scp_path.replace("%", "%25").replace(" ", "%20").replace("\t", "%09")
+            # Every other character is sent as written too (git 2.43: `a b`,
+            # `a#b`, `a?b`, `a"b`, `a^b`, `a|b`), so the path is escaped as
+            # an ssh or git:// spelling sending the same path is, while a
+            # literal `%20` (sent as `a%20b`) stays apart. AN `@` STAYS RAW, so
+            # the segment rule declines it: `deploy-token:SECRET@host/o/r` is
+            # the CI credential shape, and its path would carry the token.
+            scp_path = _escape_sent_path(scp_path, keep="@")
+        else:
+            # Azure decodes the path itself, so a `%` keeps its meaning, but a
+            # raw space or other character is sent as written and escaped as
+            # the ssh:// spelling of the same path is.
+            scp_path = _escape_sent_path(scp_path, keep_percent=True, keep="@")
+        if scp_path is None:
+            return None
         github_unserved = _github_does_not_serve(scp_path)
         path = _strip_path_suffixes(scp_path)
         segments = _split_path(path)

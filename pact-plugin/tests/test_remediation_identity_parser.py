@@ -1632,10 +1632,12 @@ class TestAzureDevOpsKeepsItsDecodedScpPath:
     def test_every_azure_spelling_keeps_one_id(self, url):
         assert pi.normalize_remote_url(url) == self.AZURE_ID
 
-    def test_a_raw_space_still_declines(self):
-        assert pi.classify_remote_origin(
+    def test_a_raw_space_gets_the_ssh_spellings_id(self):
+        """git sends the raw space as written, the path the %20 spelling
+        sends, so the raw scp form gets the same id."""
+        assert pi.normalize_remote_url(
             "git@ssh.dev.azure.com:v3/fabrikam/My Project/repo"
-        ) == (DECLINE, None)
+        ) == self.AZURE_ID
 
     def test_the_same_path_on_another_ssh_host_is_literal(self):
         assert pi.normalize_remote_url("git@other.example:v3/o/My%20Project/repo") == (
@@ -3683,3 +3685,32 @@ def test_a_tab_follows_the_sent_path_like_a_space(url, expected):
 def test_a_tab_in_an_http_url_is_an_unusable_origin_like_a_space():
     assert pi.classify_remote_origin("https://h.example/a\tb/r") == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None)
     assert pi._git_cannot_use("https://h.example/a\tb/r")
+
+
+@pytest.mark.parametrize("char", ["#", "?", '"', "^", "|", "{", "<", "`"])
+def test_an_scp_path_is_escaped_as_the_ssh_spelling_of_the_same_sent_path(char):
+    """git 2.43 sends an scp path as written (git-upload-pack 'a#b/r' and so
+    on) and an ssh path decoded ('/a#b/r'), the same path, so the scp
+    spelling gets the ssh spelling's id instead of declining. RED WHEN scp
+    escapes only %, space and tab."""
+    scp = pi.classify_remote_origin(f"git@h.example:a{char}b/r")
+    ssh = pi.classify_remote_origin(f"ssh://git@h.example/a{char}b/r")
+    assert scp[0] == pi.OUTCOME_CANONICAL and scp == ssh, (scp, ssh)
+
+
+def test_an_azure_scp_path_with_a_raw_space_gets_the_ssh_id():
+    """git sends 'v3/org/My Project/repo' for the Azure scp form, the path
+    the ssh:// spelling with %20 sends; Azure's own %20 keeps its meaning.
+    RED WHEN the Azure scp branch skips the escaping."""
+    expected = (pi.OUTCOME_CANONICAL, "dev.azure.com/org/My%20Project/_git/repo")
+    assert pi.classify_remote_origin("git@ssh.dev.azure.com:v3/org/My Project/repo") == expected
+    assert pi.classify_remote_origin("git@ssh.dev.azure.com:v3/org/My%20Project/repo") == expected
+    assert pi.classify_remote_origin("ssh://git@ssh.dev.azure.com/v3/org/My%20Project/repo") == expected
+
+
+def test_an_at_sign_in_an_scp_path_still_declines():
+    """The one character the scp escaping leaves raw: 'token:SECRET@host/o/r'
+    is the CI credential shape, and its path would carry the token, so an
+    '@' keeps the segment rule's decline."""
+    assert pi.classify_remote_origin("deploy-token:SECRET@github.com/owner/repo") == (pi.OUTCOME_DECLINE, None)
+    assert pi.classify_remote_origin("git@h.example:a@b/r") == (pi.OUTCOME_DECLINE, None)
