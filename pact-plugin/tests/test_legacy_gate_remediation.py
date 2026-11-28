@@ -1007,6 +1007,26 @@ def test_a_bare_hub_worktree_is_its_own_folder_names_rival_not_the_hubs(
     assert _evidence(store2, "lane", [mine])["foreign_checkout_rows"] == 1
 
 
+def test_a_linked_worktree_is_a_rival_under_its_own_folder_name(
+    tmp_path, monkeypatch, scopes_clean
+):
+    """A linked worktree's folder name is a bucket the pre-change resolver
+    gave it whenever git did not answer (the declared project dir's name, or
+    the cwd walk's nearest marker), so a row in it is evidence against that
+    bucket as well as against its main checkout's name. RED WHEN the rival
+    check keeps only the names git would give it."""
+    assert_outside_repository(tmp_path)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    other = make_repo(tmp_path / "other")
+    wt = make_worktree(other, tmp_path / "trees" / "lane")
+    (wt / "f.py").write_text("x\n")
+    mine = make_repo(tmp_path / "mine", remote=ORIGIN)
+    for bucket in ("lane", "other"):
+        store = tmp_path / f"{bucket}.db"
+        _seed(store, bucket, files=[wt / "f.py"])
+        assert _evidence(store, bucket, [mine])["foreign_checkout_rows"] == 1, bucket
+
+
 def test_only_the_old_bucket_moves_into_the_own_folder_name_id(separate_git_dir, capfd):
     """Control: a bucket that is not this session's legacy candidate cannot
     be moved into its folder-name id."""

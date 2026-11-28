@@ -2316,6 +2316,10 @@ def _foreign_kind(
     if nearest is not None and not any(_within(nearest, root) for root in roots):
         name = pre_change_name(nearest, walk.names)
         own = own_folder_name(nearest, walk.names)
+        # The folder's own name too: the pre-change resolver gave any
+        # checkout that name when git did not answer (the declared project
+        # dir's name, or the cwd walk's nearest marker), linked worktrees and
+        # `--separate-git-dir` checkouts included.
         if (
             name is UNKNOWN_NAME
             or bucket in (name, os.path.basename(nearest), own)
