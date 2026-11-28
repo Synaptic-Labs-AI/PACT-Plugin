@@ -10,8 +10,12 @@ SIGTERM/SIGHUP is recorded only while the eval child runs; at any other moment
 it gets the default action. The eval runs from <temp-root>/pact-native-XXXXXXXX/work
 (the temp root's real path), outside the repo and with no Claude Code memory
 file above it, checked before the temp root is created and again after the eval from the
-eval's own cwd (work/, the run's temp root, --temp-root and its parents; a file
-that appeared meanwhile is listed in clean_root_changed and fails the run).
+eval's own cwd and its TMPDIR (work/, tmp/, the run's temp root, --temp-root and
+its parents; a file that appeared meanwhile is listed in clean_root_changed and
+fails the run). Before the launch the run refuses a scratch settings.json whose
+sha256 differs from the manifest's settings.scratch_sha256, user-level memory
+(CLAUDE.md, CLAUDE.local.md, rules/) in the scratch config dir, and a cases dir
+that holds no case.
 Case files are injected with links kept as links; an absolute link or one out
 of the cases dir is refused. Outputs are created with umask 077 when run via
 main(). Stale report.json, report.html, stdout.txt and stderr.txt are removed
@@ -88,9 +92,28 @@ def _check_cases(cases_dir: Path) -> None:
         raise SystemExit(f"native eval cases directory does not exist: {cases_dir}")
     if not any(cases_dir.iterdir()):
         raise SystemExit(f"native eval cases directory is empty: {cases_dir}")
+    if not _case_dirs(cases_dir):
+        raise SystemExit(f"native eval cases directory holds no case (a case.yaml or prompt.md): {cases_dir}")
+
+
+def _check_scratch_config(manifest: dict[str, Any], scratch: Path) -> None:
+    """Refuse a scratch config the run did not prepare: a settings.json whose sha256
+    differs from the manifest's settings.scratch_sha256, or user-level memory in it."""
+    config = scratch / "config"
+    expected = (manifest.get("settings") or {}).get("scratch_sha256")
+    actual = prepare.sha256_file(config / "settings.json")
+    if expected != actual:
+        raise SystemExit(
+            f"scratch settings.json changed since prepare (or the manifest predates settings.scratch_sha256): "
+            f"{config / 'settings.json'}; re-run prepare"
+        )
+    found = prepare.config_memory_files(config)
+    if found:
+        raise SystemExit(f"scratch config holds Claude Code memory, which every child would load: {[str(p) for p in found]}")
 
 
 def _child_env(manifest: dict[str, Any], scratch: Path) -> dict[str, str]:
+    _check_scratch_config(manifest, scratch)
     settings = json.loads((scratch / "config" / "settings.json").read_text(encoding="utf-8"))
     return prepare.build_child_env(
         dict(settings.get("env") or {}),
@@ -361,9 +384,10 @@ def run(args: argparse.Namespace) -> int:
         record["exit_code"], record["timed_out"] = _launch(cmd, cwd, env, out, args.timeout)
         # The clean-root check ran at start; a memory or settings file that appeared
         # during the run (e.g. another user writing to a shared /tmp) is recorded.
-        # From the eval's cwd: covers work/, the run's temp root and --temp-root and its parents.
-        changed = prepare.memory_files_above(cwd)
-        record["clean_root_changed"] = [str(path) for path in changed] or None
+        # From the eval's cwd (work/, the run's temp root, --temp-root and its parents)
+        # and from its TMPDIR.
+        changed = {*prepare.memory_files_above(cwd), *prepare.memory_files_above(short_root / "tmp")}
+        record["clean_root_changed"] = sorted(str(path) for path in changed) or None
     except BaseException as exc:
         record["error"] = str(exc) if isinstance(exc, SystemExit) else f"{type(exc).__name__}: {exc}"
         raise

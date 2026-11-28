@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import signal
 import subprocess
@@ -936,9 +937,10 @@ def test_url_userinfo_values_are_not_kept(value: str, kept: bool) -> None:
 
 
 PREFIXED_SECRETS = {
-    # Allowlisted prefixes, so only the credential-name filter can drop them.
+    # Allowlisted prefixes and no host-state word, so only the credential-name filter
+    # can drop them.
     "ANTHROPIC_CLIENT_SECRET": "pref-secret-1",
-    "CLAUDE_CODE_PROXY_PASSWORD": "pref-secret-2",
+    "CLAUDE_CODE_DB_PASSWORD": "pref-secret-2",
     "ANTHROPIC_CREDENTIALS_FILE": "pref-secret-3",
     "ANTHROPIC_Api_Key": "pref-secret-4",  # mixed case: the filter ignores case
     "CLAUDE_CODE_MAX_TOKENS_API_KEY": "pref-secret-5",  # MAX_*TOKENS exemption is anchored at the end
@@ -1112,3 +1114,158 @@ def test_live_teammate_mode_is_preserved(tmp_path: Path) -> None:
     source.write_text(json.dumps({"env": {}, "teammateMode": "tmux"}), encoding="utf-8")
     settings, _env = prepare.build_scratch_settings(source, tmp_path / "config", tmp_path, "m")
     assert settings["teammateMode"] == "tmux"
+
+
+
+# One case per alternative of each name filter, each hitting only that alternative.
+CREDENTIAL_CASES = {
+    "TOKEN": "CLAUDE_CODE_X_TOKEN",
+    "KEY": "ANTHROPIC_FOO_KEY",
+    "SECRET": "ANTHROPIC_CLIENT_SECRET",
+    "PASSWORD": "CLAUDE_CODE_DB_PASSWORD",
+    "HEADER": "ANTHROPIC_CUSTOM_HEADER",
+    "CREDENTIAL": "ANTHROPIC_CREDENTIAL",
+    "AUTH": "ANTHROPIC_AUTH_MODE",
+    "BEARER": "ANTHROPIC_BEARER_VALUE",
+    "COOKIE": "CLAUDE_CODE_SESSION_COOKIE",
+}
+HOST_STATE_CASES = {
+    "SHELL": "CLAUDE_CODE_SHELL_PREFIX",
+    "PLUGIN": "CLAUDE_CODE_PLUGIN_ROOT",
+    "SETTINGS": "CLAUDE_CODE_SETTINGS_FILE",
+    "PROXY": "CLAUDE_CODE_HTTPS_PROXY",
+    "COMMAND": "ANTHROPIC_HELPER_COMMAND",
+    "SCRIPT": "CLAUDE_CODE_STARTUP_SCRIPT",
+    "CERT": "CLAUDE_CODE_CLIENT_CERT",
+    "CREDS": "CLAUDE_CODE_HOST_CREDS_FILE",
+    "BASE_URL": "ANTHROPIC_BEDROCK_BASE_URL",
+    "DIRECTOR": "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD",
+    "_DIRS?$": "ANTHROPIC_CONFIG_DIR",
+    "_PATH$": "CLAUDE_CODE_GIT_BASH_PATH",
+    "TMPDIR": "CLAUDE_CODE_TMPDIR",
+}
+
+
+@pytest.mark.parametrize(
+    ("pattern", "cases", "flags"),
+    [(prepare.CREDENTIAL_KEY, CREDENTIAL_CASES, re.IGNORECASE), (prepare.HOST_STATE_NAME, HOST_STATE_CASES, 0)],
+    ids=["credential", "host_state"],
+)
+def test_every_name_filter_alternative_has_a_case_hitting_only_it(pattern, cases, flags) -> None:
+    alternatives = pattern.pattern.split("|")
+    assert set(alternatives) == set(cases)
+    for alternative, name in cases.items():
+        assert [a for a in alternatives if re.search(a, name, flags)] == [alternative], name
+
+
+@pytest.mark.parametrize("name", [*CREDENTIAL_CASES.values(), *HOST_STATE_CASES.values()])
+def test_each_single_term_name_is_dropped(name: str) -> None:
+    assert prepare.keeps_live_env(name, "1") is False
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "kept"),
+    [
+        ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "64000", True),
+        ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "sk-abc123", False),  # the exemption needs a number
+        ("MAX_THINKING_TOKENS", "32000", True),
+        ("ANTHROPIC_API_KEY_MAX_TOKENS", "100", False),  # the exemption is anchored at the start
+        ("ANTHROPIC_EXTRA_URL", "https://x/cb#access_token=abc", False),  # fragment credential
+        ("ANTHROPIC_EXTRA_URL", "https://x/cb#section-2", True),
+    ],
+)
+def test_tuning_key_values_and_fragment_credentials(key: str, value: str, kept: bool) -> None:
+    assert prepare.keeps_live_env(key, value) is kept
+
+
+def test_manifest_records_the_scratch_settings_hash(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    assert prepare.main(_prepare_args(tmp_path, out)) == 0
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["settings"]["scratch_sha256"] == prepare.sha256_file(out / "config" / "settings.json")
+
+
+def test_verify_fails_when_a_memory_file_appears_in_its_cwd(tmp_path: Path) -> None:
+    fake = _fake_claude(
+        tmp_path / "claude",
+        "import os\nopen(os.path.join(os.getcwd(), 'CLAUDE.local.md'), 'w').write('x')\n"
+        "print(json.dumps({'is_error': False, 'modelUsage': {'deepseek-flash': {}}}))\n",
+    )
+    out = _out(tmp_path)
+    with pytest.raises(SystemExit, match="memory or settings files appeared"):
+        prepare.verify_provider(out, out, str(fake), dict(os.environ))
+    check = json.loads((out / "provider-check.json").read_text(encoding="utf-8"))
+    assert check["clean_root_changed"][0].endswith("/CLAUDE.local.md")
+
+
+def test_verify_records_a_cwd_it_cannot_remove(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = prepare.shutil.rmtree
+
+    def refuse_verify_cwd(path: object, *args: object, **kwargs: object) -> None:
+        if "pact-verify-" in str(path):
+            if kwargs.get("ignore_errors"):
+                return  # behaves like the real rmtree: the error is swallowed
+            raise OSError("busy")
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(prepare.shutil, "rmtree", refuse_verify_cwd)
+    fake = _json_claude(tmp_path / "claude", {"is_error": False, "modelUsage": {"deepseek-flash": {}}})
+    out = _out(tmp_path)
+    record = prepare.verify_provider(out, out, str(fake), dict(os.environ))
+    assert "busy" in record["cleanup_error"]
+    real(record["cwd"])
+
+
+def test_children_get_no_stdin(tmp_path: Path) -> None:
+    # Give this process a stdin that holds data, so a child that inherited it would read DATA.
+    read_end, write_end = os.pipe()
+    os.write(write_end, b"live input\n")
+    os.close(write_end)
+    saved = os.dup(0)
+    os.dup2(read_end, 0)
+    try:
+        child = [sys.executable, "-c", "import sys; data = sys.stdin.read(); print('EOF' if data == '' else 'DATA')"]
+        proc = prepare.run_process_group(child, 10, stdout=subprocess.PIPE, text=True)
+    finally:
+        os.dup2(saved, 0)
+        os.close(saved)
+        os.close(read_end)
+    assert proc.stdout.strip() == "EOF"
+
+
+def test_force_keeps_the_previous_output_when_the_copy_is_refused(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    assert prepare.main(_prepare_args(tmp_path, out)) == 0
+    (out / "keep-me").write_text("previous run", encoding="utf-8")
+    plugin = tmp_path / "plugin-src"
+    (plugin / "abs-link").symlink_to(tmp_path / "live-settings.json")
+    with pytest.raises(SystemExit, match="is absolute"):
+        prepare.main(_prepare_args(tmp_path, out, "--force"))
+    assert (out / "keep-me").read_text(encoding="utf-8") == "previous run"
+    assert not list(tmp_path.glob(".pact-bench-stage-*"))
+
+
+def test_force_replaces_a_marker_only_output(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / prepare.OUT_MARKER).write_text(prepare.MANIFEST_SCHEMA + "\n", encoding="utf-8")
+    assert prepare.main(_prepare_args(tmp_path, out, "--force")) == 0
+    assert (out / "manifest.json").is_file()
+
+
+def test_the_recorded_version_is_the_copied_one_under_allow_dirty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _plugin_repo(tmp_path)
+    manifest_json = repo / "pact-plugin" / ".claude-plugin" / "plugin.json"
+    manifest_json.parent.mkdir(parents=True)
+    manifest_json.write_text(json.dumps({"version": "1.0.0"}), encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "version", "--no-gpg-sign")
+    manifest_json.write_text(json.dumps({"version": "2.0.0-dirty"}), encoding="utf-8")
+    monkeypatch.setattr(prepare, "REPO_ROOT", repo)
+    out = tmp_path / "out"
+    args = _prepare_args(tmp_path, out, "--allow-dirty")
+    args = [a for i, a in enumerate(args) if a != "--plugin-dir" and (i == 0 or args[i - 1] != "--plugin-dir")]
+    assert prepare.main(args) == 0
+    assert json.loads((out / "manifest.json").read_text(encoding="utf-8"))["plugin"]["version"] == "2.0.0-dirty"

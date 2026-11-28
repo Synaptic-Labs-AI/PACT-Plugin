@@ -43,6 +43,7 @@ def _prepared(tmp_path: Path) -> tuple[Path, Path, Path]:
         json.dumps(
             {
                 "paths": {"out": str(scratch), "plugin": str(plugin)},
+                "settings": {"scratch_sha256": prepare.sha256_file(scratch / "config" / "settings.json")},
                 "provider": {
                     "token_file": str(token),
                     "base_url": "https://api.deepseek.com/anthropic",
@@ -181,8 +182,9 @@ def test_native_eval_timeout_kills_grandchildren(tmp_path: Path, short_root: Pat
     fake = _fake_claude(tmp_path, body)
     started = time.monotonic()
     try:
-        assert native_eval.run(_args(manifest, cases, fake, short_root, "--timeout", "2")) == 1
-        assert time.monotonic() - started < 15
+        # A 5 s timeout leaves the fake time to start its grandchild under heavy load.
+        assert native_eval.run(_args(manifest, cases, fake, short_root, "--timeout", "5")) == 1
+        assert time.monotonic() - started < 30
         assert _result(manifest)["timed_out"] is True
         assert _dead(int(_wait_for(pid_file)))
     finally:
@@ -504,23 +506,24 @@ def test_nested_case_dirs_and_case_yaml_are_read(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "frontmatter",
+    ("prompt", "message"),
     [
-        "allowed_tools: {Bash: true}\n",
-        "allowed_tools: 7\n",
-        "allowed_tools: [Bash, 3]\n",
-        "allowed_tools: [unclosed\n",
-        "- Bash\n",
+        ("---\nallowed_tools: {Bash: true}\n---\n", "allowed_tools must be"),
+        ("---\nallowed_tools: 7\n---\n", "allowed_tools must be"),
+        ("---\nallowed_tools: [Bash, 3]\n---\n", "allowed_tools must be"),
+        ("---\nallowed_tools: [unclosed\n---\n", "cannot read its YAML"),
+        ("---\n- Bash\n---\n", "expected a YAML mapping"),
     ],
     ids=["mapping", "number", "non_string_entry", "invalid_yaml", "front_matter_not_a_mapping"],
 )
 def test_an_invalid_allowed_tools_is_refused_and_recorded(
-    tmp_path: Path, short_root: Path, frontmatter: str
+    tmp_path: Path, short_root: Path, prompt: str, message: str
 ) -> None:
     manifest, _cases, _plugin = _prepared(tmp_path)
     cases = tmp_path / "bad-cases"
-    _case(cases, "c", frontmatter)
-    with pytest.raises(SystemExit, match="allowed_tools must be|cannot read its YAML|expected a YAML mapping"):
+    (cases / "c").mkdir(parents=True)
+    (cases / "c" / "prompt.md").write_text(prompt, encoding="utf-8")
+    with pytest.raises(SystemExit, match=message):
         native_eval.run(_args(manifest, cases, _fake_claude(tmp_path), short_root))
     assert _result(manifest)["error"]
     assert _leftovers(short_root) == []
@@ -613,3 +616,66 @@ def test_native_eval_forwards_the_cost_cap(tmp_path: Path, cap: float | None, ta
         assert "--max-cost-usd" not in command
     else:
         assert command[-2:] == tail
+
+
+
+def test_native_eval_refuses_a_cases_dir_without_cases(tmp_path: Path, short_root: Path) -> None:
+    manifest, _cases, _plugin = _prepared(tmp_path)
+    cases = tmp_path / "readme-only"
+    cases.mkdir()
+    (cases / "README.md").write_text("cases go here", encoding="utf-8")
+    with pytest.raises(SystemExit, match="holds no case"):
+        native_eval.run(_args(manifest, cases, _fake_claude(tmp_path), short_root))
+    assert "holds no case" in _result(manifest)["error"]
+
+
+def test_native_eval_fails_when_a_memory_file_appears_in_its_tmpdir(tmp_path: Path, short_root: Path) -> None:
+    manifest, cases, _plugin = _prepared(tmp_path)
+    fake = _fake_claude(tmp_path, "open(os.path.join(os.environ['TMPDIR'], 'CLAUDE.local.md'), 'w').write('x')\n")
+    assert native_eval.run(_args(manifest, cases, fake, short_root)) == 1
+    changed = _result(manifest)["clean_root_changed"]
+    assert len(changed) == 1 and changed[0].endswith("/tmp/CLAUDE.local.md")
+
+
+def test_native_eval_refuses_a_changed_scratch_settings(tmp_path: Path, short_root: Path) -> None:
+    manifest, cases, _plugin = _prepared(tmp_path)
+    settings = manifest.parent / "config" / "settings.json"
+    settings.write_text(json.dumps({"env": {"CLAUDE_CODE_EFFORT_LEVEL": "max"}}), encoding="utf-8")
+    with pytest.raises(SystemExit, match="changed since prepare"):
+        native_eval.run(_args(manifest, cases, _fake_claude(tmp_path), short_root))
+    assert _leftovers(short_root) == []
+
+
+def test_native_eval_refuses_a_manifest_without_the_settings_hash(tmp_path: Path, short_root: Path) -> None:
+    manifest, cases, _plugin = _prepared(tmp_path)
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    del data["settings"]
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(SystemExit, match="changed since prepare"):
+        native_eval.run(_args(manifest, cases, _fake_claude(tmp_path), short_root))
+
+
+@pytest.mark.parametrize("name", ["CLAUDE.md", "CLAUDE.local.md", "rules/r.md"])
+def test_native_eval_refuses_memory_in_the_scratch_config(tmp_path: Path, short_root: Path, name: str) -> None:
+    # Written only under pytest's tmp_path; removed with it.
+    manifest, cases, _plugin = _prepared(tmp_path)
+    target = manifest.parent / "config" / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("memory", encoding="utf-8")
+    with pytest.raises(SystemExit, match="scratch config holds Claude Code memory"):
+        native_eval.run(_args(manifest, cases, _fake_claude(tmp_path), short_root))
+
+
+def test_native_eval_main_creates_private_outputs_and_restores_the_umask(tmp_path: Path, short_root: Path) -> None:
+    manifest, cases, _plugin = _prepared(tmp_path)
+    fake = _fake_claude(tmp_path)
+    before = os.umask(0o022)
+    try:
+        argv = ["--manifest", str(manifest), "--cases-dir", str(cases), "--claude-bin", str(fake),
+                "--runs", "1", "--temp-root", str(short_root)]
+        assert native_eval.main(argv) == 0
+        out = manifest.parent / "native-eval"
+        assert (out / "result.json").stat().st_mode & 0o777 == 0o600
+        assert os.umask(0o022) == 0o022  # restored
+    finally:
+        os.umask(before)

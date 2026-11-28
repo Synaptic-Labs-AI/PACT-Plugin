@@ -15,6 +15,12 @@ three are null if the dir is in no git checkout. The pin is enforced only with
 non-git dir before any command runs. A score whose
 JSON has no composite counts as a failed command.
 Output files a previous run left in plugin-eval/ are removed at the start.
+The manifest's plugin path must be the run's own <out>/pact-plugin, and, as in
+native-eval, <out>/config/settings.json must match the manifest's
+settings.scratch_sha256 and <out>/config must hold no user-level memory. After the
+score commands, the clean-root check runs again from the run's cwd; a memory or
+settings file that appeared meanwhile is listed in clean_root_changed and fails
+the run.
 Score commands start with the provider token as ANTHROPIC_AUTH_TOKEN (with
 ANTHROPIC_BASE_URL); PluginEval's judge is expected to pass that environment to
 the claude CLI through claude-agent-sdk (not verified in this tree). uv sync
@@ -40,13 +46,13 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from . import prepare
+from . import native_eval, prepare
 
 
 DEFAULT_SKILLS_FILE = prepare.REPO_ROOT / "bench" / "external" / "plugin-eval-skills.txt"
 TIMEOUT_EXIT_CODE = 124
 # Files this runner writes under plugin-eval/ besides result.json (rewritten every run).
-STALE_OUTPUT = re.compile(r"\d{2}-.+\.(stdout\.json|stderr\.txt)|sync\.(stdout|stderr)\.txt")
+STALE_OUTPUT = re.compile(r"\d{2,}-.+\.(stdout\.json|stderr\.txt)|sync\.(stdout|stderr)\.txt")
 
 
 def _parse_json(text: str) -> dict[str, Any]:
@@ -195,6 +201,7 @@ def run(args: argparse.Namespace) -> int:
         "plugin_eval_commit": None,
         "plugin_eval_dirty": None,
         "temp_root": None,
+        "clean_root_changed": None,
         "complete": False,
         "error": None,
         "aborted_command": None,
@@ -206,6 +213,9 @@ def run(args: argparse.Namespace) -> int:
     cwd: Path | None = None
     try:
         with prepare._signals_kill_child():
+            # The run scores this copy and hands its path to a token-holding child.
+            if plugin.resolve() != (scratch / "pact-plugin").resolve():
+                raise SystemExit(f"prepare manifest {manifest_path}: plugin {plugin} is not the run's own {scratch / 'pact-plugin'}")
             for stale in out.iterdir():
                 if STALE_OUTPUT.fullmatch(stale.name) and (stale.is_file() or stale.is_symlink()):
                     stale.unlink()
@@ -224,6 +234,9 @@ def run(args: argparse.Namespace) -> int:
                     f"(dirty={summary['plugin_eval_dirty']}), expected clean {args.expect_commit}"
                 )
             skills = load_skills(Path(args.skills_file).expanduser() if args.skills_file else DEFAULT_SKILLS_FILE)
+            # Same check as native-eval: settings.json must match the manifest's scratch_sha256 and
+            # <out>/config must hold no user-level memory.
+            native_eval._check_scratch_config(manifest, scratch)
             settings = json.loads((scratch / "config" / "settings.json").read_text(encoding="utf-8"))
             env = prepare.build_child_env(
                 dict(settings.get("env") or {}),
@@ -263,6 +276,8 @@ def run(args: argparse.Namespace) -> int:
                 except Exception as exc:
                     results.append({**current, "exit_code": None, "error": f"{type(exc).__name__}: {exc}"})
             current = None
+            # The clean-root check ran before the children; a memory file that appeared since fails the run.
+            summary["clean_root_changed"] = [str(path) for path in prepare.memory_files_above(cwd)] or None
             summary["complete"] = True
     except BaseException as exc:
         summary["error"] = str(exc) if isinstance(exc, SystemExit) else f"{type(exc).__name__}: {exc}"
@@ -278,14 +293,7 @@ def run(args: argparse.Namespace) -> int:
     # Only the path: the record holds child output, which can contain the provider token.
     print(f"plugin-eval: complete={summary['complete']} record={out / 'result.json'}")
     ok = all(item.get("exit_code") == 0 and "parse_error" not in item for item in results)
-    return 0 if ok and "cleanup_error" not in summary else 1
-
-
-def _positive_int(text: str) -> int:
-    value = int(text)
-    if value <= 0:
-        raise argparse.ArgumentTypeError(f"must be a positive integer, got {value}")
-    return value
+    return 0 if ok and "cleanup_error" not in summary and not summary["clean_root_changed"] else 1
 
 
 def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.ArgumentParser:
@@ -295,8 +303,8 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     parser.add_argument("--skills-file", default=None, help="default bench/external/plugin-eval-skills.txt")
     parser.add_argument("--skip-sync", action="store_true")
     parser.add_argument("--uv", default="uv")
-    parser.add_argument("--timeout", type=_positive_int, default=600)
-    parser.add_argument("--sync-timeout", type=_positive_int, default=600)
+    parser.add_argument("--timeout", type=prepare.positive_int, default=600)
+    parser.add_argument("--sync-timeout", type=prepare.positive_int, default=600)
     parser.add_argument(
         "--expect-commit",
         default=None,

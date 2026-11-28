@@ -78,20 +78,21 @@ LIVE_ONLY_KEYS = (
     "CLAUDE_CODE_REMOTE_SESSION_ID",
     "CLAUDE_CODE_SYNC_SESSION_REFS",
 )
-CREDENTIAL_KEY = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|HEADERS|CREDENTIAL", re.IGNORECASE)
+CREDENTIAL_KEY = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|HEADER|CREDENTIAL|AUTH|BEARER|COOKIE", re.IGNORECASE)
 # Token-count tuning keys (e.g. CLAUDE_CODE_MAX_OUTPUT_TOKENS, MAX_THINKING_TOKENS)
-# match CREDENTIAL_KEY by name but hold numbers, so they are kept.
+# match CREDENTIAL_KEY by name but hold numbers, so they are kept, but only when the
+# value is a whole number.
 NON_SECRET_KEY = re.compile(r"^(CLAUDE_CODE_)?MAX_[A-Z0-9_]*TOKENS$")
 # Live settings env names copied at all (an allowlist); anything else is dropped and recorded.
 LIVE_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_", "DISABLE_", "ENABLE_", "MAX_", "MCP_")
 # Exact names, not a BASH_ prefix: BASH_ENV and BASH_FUNC_* would make every child bash
 # source a live file.
 LIVE_ENV_NAMES = ("API_TIMEOUT_MS", "BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS", "BASH_MAX_OUTPUT_LENGTH")
-# A credential-shaped URL query parameter (?api_key=, &token=, &sig=, ...).
+# A credential-shaped URL query or fragment parameter (?api_key=, &token=, #access_token=, ...).
 # Matched as a whole word inside the parameter name (api_key, X-Amz-Signature), so
 # ordinary names like design= or monkey= are not caught.
 URL_QUERY_CREDENTIAL = re.compile(
-    r"[?&](?:[^=&#\s]*[_.-])?(?:api_?key|key|token|secret|sig|signature|password|auth)(?:[_.-][^=&#\s]*)?=",
+    r"[?&#](?:[^=&#\s]*[_.-])?(?:api_?key|key|token|secret|sig|signature|password|auth)(?:[_.-][^=&#\s]*)?=",
     re.IGNORECASE,
 )
 # Names that point a child at live host state (a shell wrapper, plugin or settings
@@ -224,12 +225,14 @@ def run_process_group(
     group), on a timeout, on a SIGTERM/SIGHUP to this process, or on a
     KeyboardInterrupt. A grandchild that starts its own session escapes the kill.
 
-    On timeout it raises subprocess.TimeoutExpired carrying all the output
+    stdin defaults to /dev/null. On timeout it raises subprocess.TimeoutExpired carrying all the output
     drained after the kill (stdout/stderr), output_complete (False when the
     bounded drain expired) and child_exit_code (the child's own exit code if it
     had already exited, e.g. while a leftover process held its pipe; else None).
     A signal raises SignalExit after the kill.
     """
+    # No child may read this process's stdin (a prompt would hang a headless run).
+    kwargs.setdefault("stdin", subprocess.DEVNULL)
     text = bool(kwargs.get("text") or kwargs.get("universal_newlines"))
     if text:
         # Undecodable bytes in a child's output must not turn its result into an error.
@@ -291,6 +294,15 @@ def memory_files_above(path: Path) -> list[Path]:
     return found
 
 
+def config_memory_files(config_dir: Path) -> list[Path]:
+    """User-level memory in a CLAUDE_CONFIG_DIR: CLAUDE.md, CLAUDE.local.md, or a
+    rules/ directory holding files. A scratch config dir must hold none."""
+    found = [config_dir / name for name in ("CLAUDE.md", "CLAUDE.local.md") if (config_dir / name).is_file()]
+    if (config_dir / "rules").is_dir() and _holds_files(config_dir / "rules"):
+        found.append(config_dir / "rules")
+    return found
+
+
 def check_clean_root(root: Path) -> Path:
     """Return root's real path (symlinks resolved, as the child will see its cwd),
     refusing one inside the repo, one that exists but is not a directory, or one
@@ -319,7 +331,7 @@ def keeps_live_env(key: str, value: Any) -> bool:
     text = str(value)
     return (
         (key in LIVE_ENV_NAMES or key.startswith(LIVE_ENV_PREFIXES))
-        and is_scratch_env_key(key)
+        and is_scratch_env_key(key, text)
         and not HOST_STATE_NAME.search(key)
         and not text.startswith(("/", "~"))
         and not URL_USERINFO.search(text)
@@ -327,11 +339,14 @@ def keeps_live_env(key: str, value: Any) -> bool:
     )
 
 
-def is_scratch_env_key(key: str) -> bool:
-    """True when a settings env key may be copied into scratch settings."""
+def is_scratch_env_key(key: str, value: str) -> bool:
+    """True when a settings env key is neither a live-session handle nor
+    credential-shaped; a MAX_*TOKENS tuning key counts only with a whole-number value."""
     if key in LIVE_ONLY_KEYS:
         return False
-    return bool(NON_SECRET_KEY.match(key)) or not CREDENTIAL_KEY.search(key)
+    if NON_SECRET_KEY.match(key):
+        return value.strip().isdigit()
+    return not CREDENTIAL_KEY.search(key)
 
 
 def _allowed_paths(files: list[str]) -> set[str]:
@@ -598,7 +613,9 @@ def verify_provider(
     temp_root: Path = DEFAULT_TEMP_ROOT,
 ) -> dict[str, Any]:
     """Run a trivial headless call from a fresh cwd under temp_root (refused by
-    check_clean_root unless clean); write provider-check.json on every outcome."""
+    check_clean_root unless clean, and re-checked from that cwd after the call: a
+    memory or settings file that appeared fails it); write provider-check.json on
+    every outcome, including a cwd that could not be removed (cleanup_error)."""
     record: dict[str, Any] = {"checked_at": utc_now(), "requested_model": model, "cwd": None}
     try:
         temp_root = check_clean_root(temp_root)
@@ -615,8 +632,14 @@ def verify_provider(
                 stderr=subprocess.PIPE,
                 text=True,
             )
+            # Like native-eval: a memory or settings file that appeared during the call fails it.
+            record["clean_root_changed"] = [str(path) for path in memory_files_above(cwd)] or None
         finally:
-            shutil.rmtree(cwd, ignore_errors=True)
+            try:
+                shutil.rmtree(cwd)
+            except OSError as exc:
+                record["cleanup_error"] = f"{cwd}: {exc}"
+                print(f"warning: could not remove the verify cwd {cwd}: {exc}", file=sys.stderr)
     except FileNotFoundError as exc:
         missing = exc.filename if exc.filename is not None else claude_bin
         record["error"] = (
@@ -655,6 +678,11 @@ def verify_provider(
     record["num_turns"] = parsed.get("num_turns")
     _write_check(out, record)
     # Messages hold only our own text: what the child reported stays in provider-check.json.
+    if record.get("clean_root_changed"):
+        raise SystemExit(
+            f"provider verification: memory or settings files appeared during the call: "
+            f"{record['clean_root_changed']}; see {out / 'provider-check.json'}"
+        )
     if proc.returncode != 0 or parsed.get("is_error"):
         raise SystemExit(
             f"provider verification exited {proc.returncode} (is_error={bool(parsed.get('is_error'))}); "
@@ -756,14 +784,28 @@ def prepare(args: argparse.Namespace) -> int:
     if claude_bin is not None:
         temp_root = check_clean_root(temp_root)
 
-    if replace:
-        shutil.rmtree(out)
-    out.mkdir(parents=True, exist_ok=True)
-    (out / OUT_MARKER).write_text(MANIFEST_SCHEMA + "\n", encoding="utf-8")
-    for name in SCRATCH_DIRS:
-        (out / name).mkdir(parents=True, exist_ok=True)
-
-    plugin_path, prov = materialize_plugin(REPO_ROOT, out, args.plugin_ref, plugin_dir, prov)
+    # Copy the plugin into a staging dir beside --out first, so a refused link or a failed
+    # extraction leaves a previous output (and --force's target) untouched.
+    out.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=".pact-bench-stage-", dir=str(out.parent)))
+    try:
+        staged_plugin, prov = materialize_plugin(REPO_ROOT, stage, args.plugin_ref, plugin_dir, prov)
+        if replace:
+            shutil.rmtree(out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / OUT_MARKER).write_text(MANIFEST_SCHEMA + "\n", encoding="utf-8")
+        for name in SCRATCH_DIRS:
+            (out / name).mkdir(parents=True, exist_ok=True)
+        plugin_path = out / "pact-plugin"
+        shutil.move(str(staged_plugin), str(plugin_path))
+    finally:
+        try:
+            shutil.rmtree(stage)
+        except OSError as exc:
+            print(f"warning: could not remove the staging dir {stage}: {exc}", file=sys.stderr)
+    prov["path"] = str(plugin_path)
+    # The version of the files actually copied (under --allow-dirty they can differ from HEAD).
+    prov["version"] = plugin_version(REPO_ROOT, None, plugin_path)
     settings, env = build_scratch_settings(settings_source, out / "config", out, args.model, args.base_url)
     child_env = build_child_env(env, out, token_file, args.base_url)
     manifest: dict[str, Any] = {
@@ -774,6 +816,8 @@ def prepare(args: argparse.Namespace) -> int:
             "source": str(settings_source),
             "sha256": sha256_file(settings_source),
             "path": str(out / "config" / "settings.json"),
+            # native-eval and plugin-eval refuse a scratch settings.json that changed since.
+            "scratch_sha256": sha256_file(out / "config" / "settings.json"),
             "teammate_mode": settings.get("teammateMode"),
             "env_keys": sorted(env),
             "dropped_env_keys": sorted(

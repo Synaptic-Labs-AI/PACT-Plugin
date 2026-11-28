@@ -364,6 +364,7 @@ BROKEN = {
         },
         "must run and pass, none skipped: 0 passed, 0 skipped",
     ),
+    "missing_gold_patch": ({"meta": {"gold_patch": "no-such.patch"}}, "missing gold_patch"),
     "fixture_path_escapes": ({"meta": {"fixture": "../elsewhere"}}, "resolves outside the task directory"),
     "absolute_gold_path": ({"meta": {"gold_patch": "/etc/hostname"}}, "resolves outside the task directory"),
     "junit_report_disabled": (
