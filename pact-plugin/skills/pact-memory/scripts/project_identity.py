@@ -105,7 +105,7 @@ class OverrideRead(NamedTuple):
     `value` is the usable first line, or None. `path` is the file consulted
     (None when it is absent). `reason` is a fixed token naming why a PRESENT
     file was unusable — "not_regular", "not_utf8", "empty", "control_chars",
-    "too_long", "not_canonical" or "unreadable". Absence is `value=None,
+    "too_long", "path_parameter", "not_canonical" or "unreadable". Absence is `value=None,
     path=None`, never a reason. "not_regular" covers a FIFO, a device node
     and a SYMLINK: none is read, because a FIFO in this position would block
     every memory operation that resolves an identity.

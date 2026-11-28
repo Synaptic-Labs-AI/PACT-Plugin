@@ -3799,6 +3799,36 @@ def test_a_semicolon_path_parameter_declines_in_every_spelling(url):
     assert pi.unrepresentable_detail(url) == "its path holds a ';' path parameter, which can carry a credential", url
 
 
+@pytest.mark.parametrize("value", ["h.example/o/r;tok", "github.com/acme/widget;tok", "h.example/o;x/r"])
+def test_an_id_whose_path_holds_a_semicolon_is_refused_everywhere(value):
+    """An id cannot hold what a remote cannot produce: a pin whose path holds
+    a ';' is ignored with its own reason, the id grammar refuses it, and a
+    payload or rekey id holding one is refused naming the rule, never the
+    value. RED WHEN a ';' reaches an id by any reader."""
+    from scripts.database import (
+        PATH_PARAMETER_RULE, folded_github_id, is_canonical_id, pin_file_value,
+    )
+
+    assert pin_file_value(value.encode("utf-8")) == (None, "path_parameter")
+    assert not is_canonical_id(value)
+    with pytest.raises(ValueError) as refused:
+        folded_github_id(value, "project_id")
+    assert str(refused.value) == f"project_id {PATH_PARAMETER_RULE}"
+    assert "tok" not in str(refused.value)
+    from scripts import memory_api
+
+    with pytest.raises(memory_api.GitHubPayloadIdRefusedError):
+        memory_api._folded_payload_project(value)
+
+
+def test_a_folder_name_id_and_an_escaped_semicolon_are_kept():
+    """A folder-name id has no path, and a %3B is an escape, not a parameter."""
+    from scripts.database import folded_github_id, pin_file_value
+
+    assert folded_github_id("my;folder", "project_id") == "my;folder"
+    assert pin_file_value(b"h.example/o/r%3Btok") == ("h.example/o/r%3Btok", None)
+
+
 def test_a_semicolon_login_on_a_home_path_declines():
     """A ';' in the login of a ~ path would land in the id too."""
     assert pi.classify_remote_origin("alice;x@box:~/p") == (pi.OUTCOME_DECLINE, None)
