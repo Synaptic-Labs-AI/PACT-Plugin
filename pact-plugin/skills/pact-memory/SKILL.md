@@ -499,7 +499,8 @@ into this checkout's id, only when one of its own recent memories links a file
 in this checkout and every existing absolute file row of the bucket lies in
 this checkout, or when it is on this id's host, shares its owner or its
 repository name, and sessions recorded at this checkout wrote some of its
-memories and none recorded at another checkout wrote any; a read prints one
+memories and none recorded at another checkout wrote any (a session that also
+wrote into this checkout's id does not count); a read prints one
 notice per process naming it. An
 `earlier_id` row that also has a file row in one of this checkout's
 submodules has no command, and its notice gives that row count. Any other

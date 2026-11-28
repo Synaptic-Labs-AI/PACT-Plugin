@@ -601,6 +601,7 @@ def _legacy_session_census(
     gate_roots: list,
     common_dir: Optional[Path],
     own: Optional[Tuple[str, Optional[str]]] = None,
+    exclude_sessions: frozenset = frozenset(),
 ) -> Dict[str, int]:
     """`candidate`'s memories counted by where their writing session is
     recorded (`_SESSION_CENSUS_KEYS`).
@@ -649,6 +650,8 @@ def _legacy_session_census(
         rows = bucket_session_counts(conn, candidate)
     except sqlite3.Error:
         return counts
+    # `exclude_sessions`' rows are left out of every count.
+    rows = [(session_id, count) for session_id, count in rows if session_id not in exclude_sessions]
     roots = set()
     for root in gate_roots:
         try:
@@ -4481,8 +4484,21 @@ class PACTMemory:
                     if named and roots is None:
                         roots, common = self._legacy_gate_roots(root)
                         own = self._own_identity(common)
+                    # A SESSION THAT ALSO WROTE INTO THIS ID is no evidence: a
+                    # rename falls between sessions, while one session writing
+                    # both is a save into another repository's id.
+                    own_sessions = frozenset(
+                        session for (session,) in connection.execute(
+                            "SELECT DISTINCT session_id FROM memories WHERE project_id = ? "
+                            "AND session_id IS NOT NULL AND session_id != ''",
+                            (scope,),
+                        ).fetchall()
+                    ) if named else frozenset()
                     for bucket in sorted(named):
-                        census = _legacy_session_census(connection, bucket, roots, common, own)
+                        census = _legacy_session_census(
+                            connection, bucket, roots, common, own,
+                            exclude_sessions=own_sessions,
+                        )
                         here = census["here"] + census["subfolder"]
                         memories = count_project_memories(connection, bucket)
                         if here and not census["elsewhere"] and memories:

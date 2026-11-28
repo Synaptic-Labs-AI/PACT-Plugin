@@ -643,3 +643,26 @@ def test_a_same_named_bucket_without_sessions_here_stays_silent(tmp_path, monkey
         memory._read_project_scopes()
     assert not memory._earlier_canonical, memory._earlier_canonical
     assert "may be an earlier name" not in caplog.text
+
+
+def test_a_sibling_saved_into_from_this_checkout_is_not_an_earlier_name(tmp_path, monkeypatch, caplog):
+    """A session here saved into this checkout's own id and, with a payload
+    project_id, into the sibling github.com/acme/other. That session is no
+    evidence the sibling is an earlier name: a rename falls between sessions,
+    a cross-save within one. RED WHEN the sibling is named with a rekey into
+    this id."""
+    from fixtures.identity_git import seed_session_evidence
+
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote="https://github.com/acme/widget.git")
+    store = _session_store(tmp_path, [
+        ("m1", "github.com/acme/widget", "s-here"),
+        ("m2", "github.com/acme/other", "s-here"),
+    ])
+    seed_session_evidence(tmp_path / "home" / ".claude", repo, "s-here")
+    _fresh(monkeypatch, repo)
+    with caplog.at_level(logging.WARNING):
+        memory = PACTMemory(session_id="s", db_path=store)
+        memory._read_project_scopes()
+    assert not memory._earlier_canonical, memory._earlier_canonical
+    assert "may be an earlier name" not in caplog.text
