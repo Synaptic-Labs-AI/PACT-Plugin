@@ -820,7 +820,9 @@ def _append_ledger_line(slug_dir: Path, line: str, wait: bool = True) -> bool:
     FIFO from hanging the hook on open. The append and any compaction run
     under an exclusive lock, so concurrent session ends do not interleave.
     A write that fails partway is cut back, so no partial line remains.
+    Any other failure answers whether the lock was taken before it.
     """
+    locked = False
     try:
         ledger = slug_dir / PRUNE_LEDGER_NAME
         try:
@@ -836,6 +838,7 @@ def _append_ledger_line(slug_dir: Path, line: str, wait: bool = True) -> bool:
             return False
         if fd is None:
             return False
+        locked = True
         try:
             before = os.fstat(fd).st_size
             try:
@@ -851,7 +854,7 @@ def _append_ledger_line(slug_dir: Path, line: str, wait: bool = True) -> bool:
         finally:
             os.close(fd)
     except Exception:
-        return True
+        return locked
     return True
 
 

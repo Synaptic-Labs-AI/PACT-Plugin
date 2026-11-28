@@ -356,6 +356,23 @@ def test_a_symlink_planted_after_the_lstat_is_refused_as_unopened(tmp_path, monk
     assert target.read_bytes() == b""
 
 
+def test_a_failure_before_the_lock_answers_unopened(tmp_path, monkeypatch):
+    """A ledger that cannot even be looked at (an lstat error other than
+    not-found) was never opened or locked, so the append answers False.
+    RED WHEN the catch-all answers True for it."""
+    real_lstat = os.lstat
+    ledger = tmp_path / session_end.PRUNE_LEDGER_NAME
+
+    def refused(path, *args, **kwargs):
+        if Path(path) == ledger:
+            raise PermissionError(13, "Permission denied")
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(session_end.os, "lstat", refused)
+    assert session_end._append_ledger_line(tmp_path, '{"session_id": "x"}\n') is False
+    assert not ledger.exists()
+
+
 def test_an_append_that_fails_partway_leaves_no_partial_line(tmp_path, monkeypatch):
     """RED WHEN a short write followed by ENOSPC leaves the partial line for
     the next append to join onto."""
@@ -371,7 +388,9 @@ def test_an_append_that_fails_partway_leaves_no_partial_line(tmp_path, monkeypat
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(session_end.os, "write", short_then_full)
-    session_end._append_ledger_line(tmp_path, '{"session_id": "b"}\n')
+    # The lock was taken, so a failed write still answers True: a later
+    # append need not skip the wait.
+    assert session_end._append_ledger_line(tmp_path, '{"session_id": "b"}\n') is True
     monkeypatch.setattr(session_end.os, "write", real_write)
     assert len(calls) == 2
     assert ledger.read_bytes() == b'{"session_id": "a"}\n'
