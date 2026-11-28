@@ -1479,7 +1479,7 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
     value = _strip_one_terminator(url)
     if _has_control_character(value):
         return "the origin url holds a control character"
-    if value[:1] in ("\ufeff", " ", "\t"):
+    if value[:1] == "\ufeff" or value[:1].isspace():
         return "the origin url starts with a byte-order mark or whitespace"
     if "\\" in value or value.count("@") > 1:
         return "the origin url holds a backslash or more than one '@'"

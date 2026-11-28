@@ -3536,3 +3536,14 @@ def test_a_trailing_space_git_sends_on_is_not_an_unusable_origin(url):
     outcome. RED WHEN the trailing-space rule reaches past http(s)."""
     assert not pi._git_cannot_use(url)
     assert pi.classify_remote_origin(url)[0] != pi.OUTCOME_NO_PORTABLE_ORIGIN
+
+
+@pytest.mark.parametrize("lead", [" ", "\u00a0", "\u3000", "\u2003", "\u2028", "\ufeff"])
+def test_a_leading_whitespace_scp_decline_names_its_reason(lead):
+    """An scp origin after any leading whitespace (git hands it to ssh)
+    declines, and its reason says so whatever the whitespace is; a no-break
+    space, an ideographic space or another Unicode space gave no reason.
+    RED WHEN one leading whitespace gets a reason and another gets none."""
+    url = lead + "git@github.com:o/r"
+    assert pi.classify_remote_origin(url)[0] == pi.OUTCOME_DECLINE
+    assert pi.unrepresentable_detail(url) == "the origin url starts with a byte-order mark or whitespace"
