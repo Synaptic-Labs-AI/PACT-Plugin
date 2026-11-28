@@ -61,6 +61,39 @@ VERIFIER_TIMEOUT = 300
 VERIFIER_BOOTSTRAP = (
     "import sys, pytest; sys.path.append(sys.argv[1]); raise SystemExit(pytest.main(sys.argv[2:]))"
 )
+
+
+def verifier_command(
+    python: Path | str,
+    workspace: Path,
+    ini: Path,
+    hidden: Path,
+    report: Path | None = None,
+) -> list[str]:
+    """The verifier's pytest argv. bench/tasks/validate.py imports THIS function, so
+    validation exercises the exact production invocation and the two cannot drift; a copied
+    argv would go stale the moment this module changes."""
+    command = [
+        str(python),
+        "-P",
+        "-c",
+        VERIFIER_BOOTSTRAP,
+        str(workspace),
+        "-q",
+        "-p",
+        "no:randomly",
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "addopts=",
+        "-c",
+        str(ini),
+        f"--confcutdir={hidden}",
+    ]
+    if report is not None:
+        command.append(f"--junitxml={report}")
+    command.append(str(hidden))
+    return command
 # Workspaces live outside the repository so no repo/operator .claude/CLAUDE.md is an ancestor.
 DEFAULT_TEMP_ROOT = prepare.DEFAULT_TEMP_ROOT
 # The fixed identity for the seed commit and the agent's commits, never the operator's.
@@ -412,25 +445,7 @@ def run_hidden_tests(task: Task, workspace: Path, run_dir: Path, attempts: int =
             report = _verifier_dir(run_dir) / f"junit-attempt-{attempt}.xml"
             report.unlink(missing_ok=True)
             started = time.time()
-            command = [
-                str(BENCH_PYTHON),
-                "-P",
-                "-c",
-                VERIFIER_BOOTSTRAP,
-                str(workspace),
-                "-q",
-                "-p",
-                "no:randomly",
-                "-p",
-                "no:cacheprovider",
-                "-o",
-                "addopts=",
-                "-c",
-                str(ini),
-                f"--confcutdir={hidden}",
-                f"--junitxml={report}",
-                str(hidden),
-            ]
+            command = verifier_command(BENCH_PYTHON, workspace, ini, hidden, report)
             try:
                 proc = prepare.run_process_group(
                     command,

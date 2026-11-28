@@ -128,6 +128,27 @@ def test_pytest_runs_with_plugin_isolation_flags(tmp_path: Path, monkeypatch: py
         assert any(arg.startswith("--confcutdir=") for arg in cmd)
 
 
+def test_validation_uses_the_runner_verifier_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the single source of truth: validation must call the runner's command builder, not
+    a copied argv. Fails if a local copy is reintroduced and the two can drift again."""
+    from runner import track_b
+
+    calls: list[list[str]] = []
+    real = track_b.verifier_command
+
+    def record(*args: Any, **kwargs: Any) -> list[str]:
+        command = real(*args, **kwargs)
+        calls.append(command)
+        return command
+
+    monkeypatch.setattr(track_b, "verifier_command", record)
+    validate.validate_task(make_task(tmp_path), sys.executable)
+    assert len(calls) == 2  # hidden before, hidden after
+    for command in calls:
+        assert command[1:3] == ["-P", "-c"]
+        assert any(arg.startswith("--confcutdir=") for arg in command)
+
+
 def test_hidden_xfail_is_not_a_skip(tmp_path: Path) -> None:
     hidden = HIDDEN_TEST + "\n\nimport pytest\n\n\n@pytest.mark.xfail(strict=True)\ndef test_known_bug():\n    assert False\n"
     task = make_task(tmp_path, hidden={"test_hidden.py": hidden})

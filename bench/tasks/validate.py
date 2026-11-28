@@ -41,6 +41,7 @@ from typing import Any
 # Run directly (python bench/tasks/validate.py), bench/ is not on sys.path yet.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from external.runner import prepare  # noqa: E402
+from runner import track_b  # noqa: E402
 
 REQUIRED_FIELDS = (
     "schema",
@@ -175,32 +176,13 @@ def validate_task(task_dir: Path, python: str) -> dict[str, Any]:
     }
 
 
-HIDDEN_BOOTSTRAP = "import sys, pytest; sys.path.append(sys.argv[1]); raise SystemExit(pytest.main(sys.argv[2:]))"
-
-
-def _hidden_pytest_cmd(python: str, workspace: Path, hidden: Path, ini: Path) -> list[str]:
-    """The runner's verifier command for hidden tests: pytest is imported before the workspace
-    joins sys.path (-P + the bootstrap), an explicit ini and -o addopts= replace the fixture's
-    pytest config, and --confcutdir cuts conftest discovery above the hidden-tests directory.
-    Validation must prove what production does, not a more permissive invocation."""
-    return [
-        python,
-        "-P",
-        "-c",
-        HIDDEN_BOOTSTRAP,
-        str(workspace),
-        "-q",
-        "-p",
-        "no:randomly",
-        "-p",
-        "no:cacheprovider",
-        "-o",
-        "addopts=",
-        "-c",
-        str(ini),
-        f"--confcutdir={hidden}",
-        str(hidden),
-    ]
+def _hidden_pytest_cmd(
+    python: str, workspace: Path, hidden: Path, ini: Path, report: Path | None = None
+) -> list[str]:
+    """The runner's verifier command for hidden tests, taken from its single source of truth
+    (runner.track_b.verifier_command) rather than copied: a parallel argv would drift the
+    moment track_b.py changes, and validation would stop proving what production does."""
+    return track_b.verifier_command(python, workspace, ini, hidden, report)
 
 
 def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python: str, timeout: int) -> None:
@@ -257,7 +239,7 @@ def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python
             raise TaskInvalid(f"{task_id}: gold patch applied but changed nothing")
 
         report = Path(tmp) / "hidden-after.xml"
-        after = _run([*hidden_cmd, f"--junitxml={report}"], work, task_id, timeout)
+        after = _run(_hidden_pytest_cmd(python, work, work / HIDDEN_DIR, hidden_ini, report), work, task_id, timeout)
         if after.returncode == 0 and not report.is_file():
             raise TaskInvalid(f"{task_id}: pytest wrote no JUnit report for the hidden-after run (junitxml disabled?)")
         after_counts = _junit_counts(report) if report.is_file() else {"passed": 0, "skipped": 0}
