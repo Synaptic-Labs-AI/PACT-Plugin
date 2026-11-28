@@ -1652,6 +1652,43 @@ class TestNullOverridePathIsMeasured:
             "character other than a dot, such as github.com-work); else null."
         ) in _show_fields()
 
+    def test_the_show_fields_name_every_source_the_code_discloses(self):
+        """The show field list names each `source` value the resolver can
+        disclose (a literal `source`, `label` or `decline_label`, a declared
+        rung's label, the recorded label, and `_disclosed_source`'s returns),
+        and the JSON example carries the field. RED WHEN a source the code
+        emits is undocumented, or the list names one it never emits."""
+        import ast
+        import re
+
+        tree = ast.parse((SKILL.parent / "scripts" / "memory_api.py").read_text(encoding="utf-8"))
+        emitted = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    values = kw.value.values if isinstance(kw.value, ast.BoolOp) else [kw.value]
+                    if kw.arg in ("source", "label", "decline_label"):
+                        emitted |= {v.value for v in values if isinstance(v, ast.Constant) and isinstance(v.value, str)}
+                func = node.func
+                if isinstance(func, ast.Attribute) and func.attr == "_declared_dir_identity" and isinstance(node.args[1], ast.Constant):
+                    emitted.add(node.args[1].value)
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and any(
+                isinstance(t, ast.Name) and t.id == "recorded_label" for t in node.targets
+            ):
+                emitted.add(node.value.value)
+            if isinstance(node, ast.FunctionDef) and node.name == "_disclosed_source":
+                emitted |= {
+                    r.value.value for r in ast.walk(node)
+                    if isinstance(r, ast.Return) and isinstance(r.value, ast.Constant)
+                }
+        assert {"origin remote", "remote helper", "unusable origin", "unresolved"} <= emitted, emitted
+        raw = SKILL.read_text(encoding="utf-8")
+        bullet = next(line for line in raw.splitlines() if line.startswith("- `source` says how the id was decided: "))
+        documented = set(re.findall(r"`([^`]+)`", bullet)) - {"source", "<git-common-dir>/pact-project-id", "project_id"}
+        assert documented == emitted, (documented ^ emitted)
+        row = next(line for line in raw.splitlines() if line.startswith("| `project-id show` |"))
+        assert '"source": "origin remote"' in row
+
     def test_the_show_row_says_process_repo_root_is_the_main_checkout(self):
         assert (
             "process_repo_root is the root of the process's repository, the main "
