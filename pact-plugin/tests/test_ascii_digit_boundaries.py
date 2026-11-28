@@ -31,11 +31,14 @@ class TestTheRemotePort:
         assert pi._valid_port(port) is False
 
     @pytest.mark.parametrize("port", NON_ASCII_DIGITS)
-    def test_a_remote_with_such_a_port_declines_without_raising(self, port):
+    def test_a_remote_with_such_a_port_is_unusable_without_raising(self, port):
+        """git cannot connect to such a port (curl rejects it), so the url
+        takes the disclosed folder name; it never raises."""
         url = f"https://example.com:{port}/o/r"
         assert pi.normalize_remote_url(url) is None
         outcome, _value = pi.classify_remote_origin(url)
-        assert outcome == pi.OUTCOME_DECLINE
+        assert outcome == pi.OUTCOME_NO_PORTABLE_ORIGIN
+        assert pi._git_cannot_use(url)
 
     def test_control_an_ascii_port_is_kept(self):
         assert pi.normalize_remote_url("https://example.com:2/o/r") == "example.com:2/o/r"

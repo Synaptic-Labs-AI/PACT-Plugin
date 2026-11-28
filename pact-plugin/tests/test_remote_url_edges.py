@@ -147,12 +147,23 @@ def test_a_bracketed_ipv6_host_is_one_canonical_id(url, expected):
         "ssh://git@[zz::1]/o/r",
         "ssh://git@[fe80::1%eth0]/o/r",
         "https://[2001:db8::1]x/o/r",
-        "https://[2001:db8::1]:0/o/r",
     ],
 )
 def test_a_malformed_bracketed_host_declines(url):
     assert pi.normalize_remote_url(url) is None
     assert pi.classify_remote_origin(url)[0] == pi.OUTCOME_DECLINE
+
+
+def test_a_bad_port_after_an_ipv6_literal_is_an_unusable_origin():
+    """The port after an IPv6 literal's `]` is read like any other: port 0
+    is one git cannot connect to, so the url takes the disclosed folder
+    name. RED WHEN the bracket hides the port."""
+    url = "https://[2001:db8::1]:0/o/r"
+    assert pi.classify_remote_origin(url)[0] == pi.OUTCOME_NO_PORTABLE_ORIGIN
+    assert pi._git_cannot_use(url)
+    assert pi.classify_remote_origin("https://[2001:db8::1]:0443/o/r") == (
+        pi.OUTCOME_CANONICAL, "[2001:db8::1]/o/r",
+    )
 
 
 @pytest.mark.parametrize("value", ["[2001:DB8::1]/o/r", "[2001:db8:0::1]/o/r", "[zz::1]/o/r"])

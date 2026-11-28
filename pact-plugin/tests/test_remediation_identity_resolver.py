@@ -4712,7 +4712,6 @@ _DESCRIBED_PRINTED_CLAUSES = {
     "its host is not a valid host name": _OBSERVED,
     "its host is this machine (a loopback or unspecified address), which names no portable repository": _OBSERVED,
     "its path is empty or holds a segment an id cannot hold": _OBSERVED,
-    "its port is not a valid port number (1-65535, no leading zero)": _OBSERVED,
     "the origin url carries a query or fragment ('?' or '#'), which names no repository": _OBSERVED,
     "the origin url holds a backslash or more than one '@'": _OBSERVED,
     "the origin url holds a control character": _OBSERVED,
@@ -4728,8 +4727,8 @@ _DESCRIBED_PRINTED_CLAUSES = {
     "--separate-git-dir repository)": "says which id it binds",
     "its origin is a remote-helper or ftp transport, which has no portable id": _OBSERVED,
     # The unusable-origin disclosure (UNUSABLE_ORIGIN_DETAIL): no change to a `.git`.
-    "git cannot use its origin (the text before its :// is not a scheme git accepts": _OBSERVED,
-    "git reports the protocol as not supported), which has no portable id": _OBSERVED,
+    "git cannot use its origin (the text before its :// is not a scheme git accepts, "
+    "or its port is not one git can connect to), which has no portable id": _OBSERVED,
     "A `git init --separate-git-dir` layout of your own is a user decision":
         "names the user's own layout as theirs to decide",
     "A full 32-character id still resolves": "says which lookups still work",

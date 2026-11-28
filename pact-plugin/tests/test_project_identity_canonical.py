@@ -346,6 +346,30 @@ class TestClassifierOutcomes:
             pi.classify_remote_origin("git@github.com:owner/repo")
         )
 
+    @pytest.mark.parametrize("port", ["0", "65536", "abc", "12a", "-1", "99999999999"])
+    def test_a_port_git_cannot_connect_to_is_an_unusable_origin(self, port):
+        """git 2.43: curl rejects such a port before connecting, port 0 never
+        connects, and ssh and git's daemon client read `host:abc` as a host
+        name. So the url takes the disclosed folder name, never a refusal.
+        RED WHEN a bad port declines and refuses every save."""
+        for scheme in ("https", "ssh", "git"):
+            url = f"{scheme}://host:{port}/owner/repo"
+            assert pi.classify_remote_origin(url) == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None), url
+            assert pi._git_cannot_use(url), url
+
+    @pytest.mark.parametrize(("url", "expected"), [
+        ("https://host:022/owner/repo", "host:22/owner/repo"),
+        ("https://host:00443/owner/repo", "host/owner/repo"),
+        ("ssh://git@host:022/owner/repo", "host/owner/repo"),
+        ("git://host:09418/owner/repo", "host/owner/repo"),
+    ])
+    def test_a_leading_zero_port_is_the_decimal_port(self, url, expected):
+        """git hands `022` to curl, ssh and its daemon client, which each
+        read it as decimal 22, so the id is that port's, written without the
+        zeros (the default port dropped). RED WHEN it declines, or keeps the
+        zeros and so gives one server two ids."""
+        assert pi.classify_remote_origin(url) == (CANONICAL, expected)
+
     def test_an_ftp_origin_has_no_portable_id(self):
         """git fetches ftp:// and ftps:// itself, but no id is read from them:
         the folder name, as a remote-helper origin takes."""
@@ -361,12 +385,6 @@ class TestClassifierOutcomes:
             ("https://host/owner//repo", "empty segment"),
             ("https://host/owner/repo#frag", "fragment character"),
             ("https://host/owner/repo?x=1", "query character"),
-            ("https://host:0/owner/repo", "port zero"),
-            ("https://host:65536/owner/repo", "port above range"),
-            ("https://host:022/owner/repo", "leading-zero port"),
-            ("https://host:abc/owner/repo", "non-numeric port"),
-            ("https://host:12a/owner/repo", "digit-prefixed port"),
-            ("https://host:-1/owner/repo", "negative port"),
             ("https://host/owner/re po", "interior space in a path segment"),
             ("https://evil.com\\@github.com/o/n", "backslash ambiguity"),
             ("https://a@b@host/owner/repo", "more than one @"),
@@ -570,7 +588,7 @@ class TestDetectIdForRoot:
         assert identity.id_shape == "basename"
 
     def test_an_unrepresentable_origin_declines(self, tmp_path):
-        repo = make_repo(tmp_path / "bad-remote", remote="https://host:0/o/r.git")
+        repo = make_repo(tmp_path / "bad-remote", remote="https://127.0.0.1/o/r.git")
         identity = pi.detect_id_for_root(repo, common_dir(repo))
         assert identity.project_id is None
         assert identity.source == "declined"

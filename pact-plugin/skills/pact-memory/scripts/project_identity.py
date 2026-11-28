@@ -663,10 +663,10 @@ def _reserved_host(host: str) -> bool:
 
 
 def _valid_port(port: str) -> bool:
-    """Decimal 1..65535, no leading zeros.
-
-    `022` is rejected rather than normalized: the grammar has one spelling per
-    port, and accepting both would put two ids on one server.
+    """Decimal 1..65535, leading zeros allowed: git hands `022` to curl, ssh
+    and its own daemon client, and each reads it as decimal 22 (git 2.43). The
+    grammar keeps one spelling per port by writing it without the zeros
+    (`_port_text`).
 
     THE LENGTH IS BOUNDED BEFORE `int()`. CPython refuses int() on a decimal
     string longer than `sys.get_int_max_str_digits()` (4300 by default) with
@@ -679,9 +679,18 @@ def _valid_port(port: str) -> bool:
     ONLY ASCII DIGITS: `str.isdigit` also accepts `²` and other non-decimal
     digits, which `int()` then refuses with a ValueError.
     """
-    if len(port) > 5 or not (port.isascii() and port.isdigit()) or str(int(port)) != port:
+    if not (port.isascii() and port.isdigit()):
         return False
-    return 1 <= int(port) <= 65535
+    digits = port.lstrip("0")
+    if not digits or len(digits) > 5:
+        return False
+    return 1 <= int(digits) <= 65535
+
+
+def _port_text(port: str) -> str:
+    """A valid port (`_valid_port`) as the id writes it: decimal, no leading
+    zeros; '' stays ''."""
+    return str(int(port)) if port else ""
 
 
 def _normalize_segment(raw: str) -> Optional[str]:
@@ -1077,12 +1086,14 @@ def normalize_remote_url(url: object) -> Optional[str]:
             port = rest[1:]
             if port and not _valid_port(port):
                 return None
+            port = _port_text(port)
         elif ":" in authority:
             # An EMPTY port (`host:`) is git's default port: git passes no
             # `-p` for `ssh://h:/o/r`, so it is the same server as `h/o/r`.
             host, _, port = authority.rpartition(":")
             if port and not _valid_port(port):
                 return None
+            port = _port_text(port)
         else:
             host, port = authority, ""
         from .database import SCHEME_DEFAULT_PORTS
@@ -1307,7 +1318,7 @@ REMOTE_HELPER_DETAIL = (
 # at all (`_git_cannot_use`).
 UNUSABLE_ORIGIN_DETAIL = (
     "git cannot use its origin (the text before its :// is not a scheme git "
-    "accepts, so git reports the protocol as not supported), which has no "
+    "accepts, or its port is not one git can connect to), which has no "
     "portable id, so it uses its folder-name id (its folder's name, or its git "
     "dir's name for a --separate-git-dir repository): a bucket shared with any "
     "folder of that name. A canonical id written to "
@@ -1322,9 +1333,31 @@ def _git_cannot_use(url: str) -> bool:
     text holds (`a_b`, `-x`, `git@host:x`, a path), and whatever comes
     first: a leading BOM, any leading whitespace (a space, a tab, U+00A0,
     U+3000) or a control character before the scheme is refused the same
-    way (git 2.43)."""
+    way (git 2.43). So is a url of a scheme an id is read from whose port is
+    not one git can connect to (`_valid_port`): curl rejects it before
+    connecting, port 0 never connects, and ssh and git's daemon client take
+    `host:abc` as a host name no resolver answers."""
     value = _strip_one_terminator(url)
-    return "://" in value and _SCHEME_PREFIX_RE.match(value) is None
+    if "://" not in value:
+        return False
+    scheme = _SCHEME_PREFIX_RE.match(value)
+    if scheme is None:
+        return True
+    if scheme.group("scheme").lower() not in _ACCEPTED_SCHEMES:
+        return False
+    port = _url_port(value[scheme.end():])
+    return bool(port) and not _valid_port(port)
+
+
+def _url_port(rest: str) -> str:
+    """The port text of a url's authority (`rest` is the url after its
+    `://`), '' for none: after the last `@`, after an IPv6 literal's `]`,
+    or after the authority's last `:`."""
+    authority = rest.partition("/")[0].rpartition("@")[2]
+    if authority.startswith("["):
+        tail = authority.partition("]")[2]
+        return tail[1:] if tail.startswith(":") else ""
+    return authority.rpartition(":")[2] if ":" in authority else ""
 
 
 def _is_unportable_transport(url: str) -> bool:
@@ -1377,8 +1410,6 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
         host, _, port = authority.partition(":")
     else:
         host, port = authority, ""
-    if port and not _valid_port(port):
-        return "its port is not a valid port number (1-65535, no leading zero)"
     if not host.isascii():
         return "its host is not a valid host name"
     host = host.lower()
@@ -1470,7 +1501,7 @@ def classify_remote_origin(url: Optional[str]) -> "tuple[str, Optional[str]]":
       `read_origin` reports it as `empty_entry`, which declines. A
       whitespace-only value does reach it, as an ordinary first url.)
     - decline: a NETWORK remote that was present but cannot be a canonical id:
-      a malformed scheme; a bad, zero, out-of-range or leading-zero port;
+      a malformed scheme;
       a backslash or more than one `@`; a host that is not ASCII, holds a
       character outside `[a-z0-9._-]` (an `_` is accepted: an ssh config alias
       or a docker service name holds one), does not start and end with a letter

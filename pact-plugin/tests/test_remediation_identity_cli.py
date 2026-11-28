@@ -2562,7 +2562,6 @@ def test_the_legacy_write_refusal_says_the_printed_rekey_is_a_preview(identity_e
     ("https://h.example/o/r?x=1", "carries a query or fragment"),
     ("https://github.com/o/r.git.git", "GitHub serves no repository at its path"),
     ("git@github.com:~/o/r", "GitHub serves no repository at its path"),
-    ("https://h.example:0/o/r", "its port is not a valid port number"),
 ])
 def test_a_declined_origin_names_its_reason_and_the_pin(tmp_path, monkeypatch, capfd, url, reason):
     """save from a repository whose origin declines says why and keeps the
