@@ -1374,10 +1374,10 @@ def _is_network_shaped(url: object) -> bool:
     value = _strip_one_terminator(url)
     if _has_control_character(value):
         return True
-    # A leading BOM or leading WHITESPACE is a present network remote that
-    # cannot be represented. Both are stripped for CLASSIFICATION only: the
-    # canonicaliser refuses the value outright, so this decides
-    # decline-versus-basename, never acceptance.
+    # A leading BOM or WHITESPACE is stripped for CLASSIFICATION only, so it
+    # cannot turn a remote into a local path: a url after one is one git
+    # refuses (classified before this is asked), and an scp form after one is
+    # an scp form (git sends it as part of the login or host).
     value = value.lstrip("\ufeff").lstrip()
     if "\\" in value or value.count("@") > 1:
         # git's rule, not our grammar: the grammar refuses this value
@@ -1520,7 +1520,8 @@ def _is_unportable_transport(url: str) -> bool:
     `<helper>::<address>` form, or a `<scheme>://` outside the schemes an id
     is read from and `file` (a remote helper's, or ftp and ftps). A value
     with a control character (a trailing newline included), a leading BOM or
-    leading whitespace is not one (it declines as before)."""
+    leading whitespace is not one: such a value keeps the rule its form gets
+    (a decline, a url git cannot use, or an scp form's outcome)."""
     value = url
     if _has_control_character(value) or value[:1] in ("\ufeff", " ", "\t"):
         return False
