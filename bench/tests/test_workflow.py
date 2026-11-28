@@ -172,7 +172,7 @@ def test_run_hermetic_refuses_a_broken_bench_venv(venv: str, tmp_path: Path) -> 
     else:
         target.symlink_to(tmp_path / "gone")
     proc = subprocess.run(["bash", str(script)], cwd="/", capture_output=True, text=True,
-                          env={"PATH": os.environ["PATH"]})
+                          env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)})
     assert proc.returncode == 1
     assert "rerun bench/bootstrap.sh" in proc.stderr
 
