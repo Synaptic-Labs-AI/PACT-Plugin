@@ -35,6 +35,7 @@
     ]
   },
   "session_timeout_seconds": [],
+  "session_timeout_seconds_missing": 36,
   "verifier_timeout_seconds": 120,
   "derivation": {
     "source": "bench/.runs/track-b/n3-2026-11-26b/results.jsonl",
@@ -71,8 +72,8 @@
         },
         "disagreement": "the per-run run.json in the retained directory records hidden.passed true, hidden.rc 0, hidden.rerun true and a hand-typed rerun_output_tail; that file's mtime is 47 minutes after the run's pty.log",
         "retained_rerun_evidence": "none: no second-attempt rc, JUnit report, command or timestamp is retained in the run directory",
-        "disposition": "not published as a pass; counted as hidden_fail, so solo is 17/18",
-        "reconciliation": "36 rows were compared field-for-field between results.jsonl and their run.json; this is the only disagreement - the other 35 agree field-for-field."
+        "reconciliation": "36 rows were compared field-for-field between results.jsonl and their run.json; this is the only disagreement - the other 35 agree field-for-field.",
+        "disposition": "not published as a pass; counted as hidden_fail, so solo is 17/18"
       }
     ]
   },
@@ -91,6 +92,7 @@
       "completion_rate": 0.8333333333333334,
       "timeouts": 3,
       "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 18,
       "verifier_timeout_seconds": [
         120
       ],
@@ -114,6 +116,7 @@
       "completion_rate": 1.0,
       "timeouts": 0,
       "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 18,
       "verifier_timeout_seconds": [
         120
       ],
@@ -136,6 +139,7 @@
       "completion_rate": 1.0,
       "timeouts": 0,
       "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
       "verifier_timeout_seconds": [
         120
       ],
@@ -160,6 +164,7 @@
       "completion_rate": 1.0,
       "timeouts": 0,
       "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
       "verifier_timeout_seconds": [
         120
       ],
@@ -180,6 +185,7 @@
       "completion_rate": 1.0,
       "timeouts": 0,
       "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
       "verifier_timeout_seconds": [
         120
       ],
@@ -204,6 +210,7 @@
       "completion_rate": 1.0,
       "timeouts": 0,
       "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
       "verifier_timeout_seconds": [
         120
       ],
@@ -224,6 +231,7 @@
       "completion_rate": 0.6666666666666666,
       "timeouts": 1,
       "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
       "verifier_timeout_seconds": [
         120
       ],
@@ -248,6 +256,7 @@
       "completion_rate": 1.0,
       "timeouts": 0,
       "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
       "verifier_timeout_seconds": [
         120
       ],
@@ -268,6 +277,7 @@
       "completion_rate": 0.3333333333333333,
       "timeouts": 2,
       "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
       "verifier_timeout_seconds": [
         120
       ],
@@ -292,6 +302,7 @@
       "completion_rate": 1.0,
       "timeouts": 0,
       "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
       "verifier_timeout_seconds": [
         120
       ],
@@ -312,6 +323,7 @@
       "completion_rate": 1.0,
       "timeouts": 0,
       "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
       "verifier_timeout_seconds": [
         120
       ],
@@ -336,6 +348,7 @@
       "completion_rate": 1.0,
       "timeouts": 0,
       "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
       "verifier_timeout_seconds": [
         120
       ],
@@ -356,6 +369,7 @@
       "completion_rate": 1.0,
       "timeouts": 0,
       "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
       "verifier_timeout_seconds": [
         120
       ],
@@ -380,6 +394,7 @@
       "completion_rate": 1.0,
       "timeouts": 0,
       "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
       "verifier_timeout_seconds": [
         120
       ],
@@ -424,7 +439,7 @@
     "PACT token counts are summed assistant usage across main and subagent transcripts; they are tokens, not USD.",
     "PACT teammate mode was in-process; all PACT task groups show TaskGet/TaskList/TaskUpdate in subagent transcripts.",
     "The raw rows were produced by an earlier runner revision (verifier timeout 120 s, no attempts field) that is not in this tree; these aggregates are re-derived, not reproduced by this code.",
-    "Both arms received at least 53,944 characters (~54 KB) of ancestor CLAUDE.md (28,184 + 461 + 25,299); the repo-level file measured 25,299-31,810 characters across runs, and PACT runs also received a workspace .claude/CLAUDE.md (2,288-4,927 characters) that solo runs did not. The arms were not differentially clean and the asymmetry ran toward MORE injected text for PACT, so the time/token gap cannot be attributed to the plugin and cannot be read as favouring solo either.",
+    "All 36 runs received 28,184 + 461 + 25,299 = 53,944 characters (~54 KB) of ancestor CLAUDE.md. 4 of 18 PACT runs received a further 640-645-character workspace .claude/CLAUDE.md; no solo run did. Both arms carried the ~54 KB ancestor memory and the arms were never differentially clean, so the time/token gap cannot be attributed to the plugin and cannot be read as favouring solo either.",
     "The previously published solo 18/18 is superseded; see derivation.excluded_runs."
   ]
 }

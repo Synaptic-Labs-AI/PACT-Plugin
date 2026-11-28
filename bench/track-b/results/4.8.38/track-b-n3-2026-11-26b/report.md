@@ -76,9 +76,9 @@ in `scorecard.json` under `derivation.excluded_runs` with the same evidence.
   reproduced by this code.
 - Fields normalised to the fixed runner's definitions: `outcome_pass =
   hidden.passed`, `completed = sentinel`, `verifier_timeout_seconds = 120`.
-- Both caps are recorded in the artifacts: the verifier cap is 120 s, evidenced
-  by the retained timeout text; the session cap is not recorded and is stated as
-  derived (~1,800 s) everywhere it appears.
+- The verifier cap is recorded as 120 s, evidenced by the retained timeout text.
+  The session cap has no raw source; it is stated as derived (~1,800 s)
+  everywhere it appears, never as a recorded field.
 
 ## Per-task results
 
@@ -101,27 +101,27 @@ relay-only headless path.
 
 ## Environment caveat: both arms inherited operator memory
 
-The measured sessions were not clean with respect to ancestor instructions. Each
-arm's first request carried the same three `CLAUDE.md` files:
+The measured sessions were not clean with respect to ancestor instructions. All
+36 runs received 28,184 + 461 + 25,299 = 53,944 characters (~54 KB) of ancestor
+`CLAUDE.md`:
 
 | File | Characters |
 |---|---:|
 | user-level `~/.claude/CLAUDE.md` | 28,184 |
 | `~/projects/.claude/CLAUDE.md` | 461 |
-| this repository's `CLAUDE.md` | 25,299-31,810 |
+| this repository's `CLAUDE.md` | 25,299 |
 
-That is at least 53,944 characters (~54 KB) per session. The repository file's
-size varies across runs (25,299-31,810 characters). The PACT arm additionally
-received a workspace `.claude/CLAUDE.md` of 2,288-4,927 characters, written by
-the plugin's own session start.
+4 of 18 PACT runs received a further 640-645-character workspace
+`.claude/CLAUDE.md`; no solo run did.
 
-The two arms were therefore not differentially clean: both inherited the same
-three ancestor files (53,944-60,455 characters in total across runs), and the
-asymmetry ran toward MORE injected text for PACT. The time and token gap in this
-report therefore cannot be attributed to the PACT plugin's design, and cannot be
-read as favouring solo either. A future baseline must run under the shipped runner, which
-sets `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and refuses a workspace with a memory
-file above it.
+The two arms were therefore not differentially clean: both carried the ~54 KB of
+ancestor memory, and the only asymmetry is one extra file of ~640 characters in
+4 of 18 PACT runs. That asymmetry is small and specific, but a smaller asymmetry
+is not a cleaner experiment: the time and token gap cannot be attributed to the
+PACT plugin's design and cannot be read as favouring solo either. A future
+baseline must run under the shipped runner, which sets
+`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and refuses a workspace with a memory file
+above it.
 
 ## Reproduction
 

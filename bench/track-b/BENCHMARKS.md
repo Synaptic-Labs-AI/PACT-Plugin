@@ -21,10 +21,10 @@ their elapsed times. The verifier cap was 120 s. The rows came from an earlier
 runner revision than this tree, so the aggregates are re-derived from the
 retained rows, not reproduced by the shipped code.
 
-Both arms received at least 53,944 characters (~54 KB) of ancestor CLAUDE.md
-injection, and PACT runs also received a workspace-level file. The asymmetry ran
-toward more injected text for PACT, so the time and token gap cannot be
-attributed to the plugin and cannot be read as favouring solo either. See the
-report.
+All 36 runs received 28,184 + 461 + 25,299 = 53,944 characters (~54 KB) of
+ancestor CLAUDE.md. 4 of 18 PACT runs received a further 640-645-character
+workspace .claude/CLAUDE.md; no solo run did. Both arms carried the ~54 KB and
+were never differentially clean, so the time and token gap cannot be attributed
+to the plugin and cannot be read as favouring solo either. See the report.
 
 No statistical superiority claim is made at n=3.
