@@ -375,9 +375,9 @@ Decline remedies. For `gitfile_redirect`, the CLI prints: "Check that git can an
 WHEN A PROJECT RETURNS NO MEMORIES, run `project-id show` before concluding
 anything. The rows it offers a command for carry a literal, runnable rekey
 command that names its target, interpreter-prefixed
-(`python3 "<skill>/scripts/cli.py" project-id rekey --from=<id> --to=<canonical> --db-path=<store>`).
-Its `--db-path` is the store the CLI resolved, not one you selected: keep it,
-and run the command exactly as printed. Run that command with
+(`python3 "<skill>/scripts/cli.py" project-id rekey --from=<id> --to=<canonical>`),
+with `--db-path=<store>` when the store is not the default one. Run the
+command exactly as printed. Run that command with
 `--apply` ONLY with the user's explicit approval, and NEVER for an excluded
 bucket or for another repository's canonical id. The CLI refuses an `--apply`
 into another repository's id unless `--into-another-repository` is passed,

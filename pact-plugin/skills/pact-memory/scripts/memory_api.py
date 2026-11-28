@@ -45,6 +45,7 @@ from .config import (
     DERIVED_STORE_ORIGINS,
     catchup_projects,
     get_user_memory_dir,
+    home_default_db_path,
     read_only_scope,
     resolve_db_path,
     store_path_origin,
@@ -1888,6 +1889,18 @@ def runnable_rekey_command(
     return render_rekey_command(from_id, to_id, db_path=db_path, only_placed=only_placed)
 
 
+def _is_default_store(db_path: Any) -> bool:
+    """Whether `db_path` is the home default store, the one a command finds
+    with no `--db-path` (`home_default_db_path`, which sets the store scope
+    aside: inside a `--db-path` run `resolve_db_path` answers the passed
+    path). Never raises: an unresolvable default is not it."""
+    try:
+        default = home_default_db_path()
+        return default is not None and os.path.abspath(str(db_path)) == os.path.abspath(str(default))
+    except Exception:  # noqa: BLE001 — a rendering helper never fails the caller
+        return False
+
+
 def render_rekey_command(
     from_id: str, to_id: str, db_path: Any = None, prog: Any = None,
     only_placed: bool = False, example_prog: bool = False,
@@ -1909,9 +1922,11 @@ def render_rekey_command(
     INTERPRETER-PREFIXED, because there is no `pact-memory` executable: the
     skill's documented invocation is `python3 <skill>/scripts/cli.py`.
 
-    `db_path` IS CARRIED WHEN KNOWN. Without it the printed remedy runs
-    against the DEFAULT store, so a bucket reported from `--db-path X` is
-    "moved" in some other file and reports success.
+    `db_path` IS CARRIED WHEN IT IS NOT THE DEFAULT STORE. Without it the
+    printed remedy runs against the DEFAULT store, so a bucket reported from
+    `--db-path X` is "moved" in some other file and reports success. The
+    default store is left out (`_is_default_store`): `--db-path` is hidden
+    from `--help`, and the command finds that store without it.
 
     NO `--apply`: the printed command is a DRY RUN that previews the move,
     and every message printing it says so (`_APPLY_CLAUSE`), leaving the
@@ -1930,7 +1945,7 @@ def render_rekey_command(
         # (`database.placed_memory_split`), for a bucket whose whole move
         # would take another checkout's rows.
         argv.append("--only-placed-here")
-    if db_path is not None:
+    if db_path is not None and not _is_default_store(db_path):
         argv.append("--db-path=" + str(db_path))
     if example_prog:
         # A --help example: the script path is double-quoted as every other

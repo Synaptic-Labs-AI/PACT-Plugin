@@ -251,6 +251,20 @@ def resolve_db_path() -> Path:
     return get_memory_dir() / DB_FILENAME
 
 
+def home_default_db_path() -> Optional[Path]:
+    """The store a command given no `--db-path` opens, the store scope set
+    aside, when it is the home default; None when `PACT_TEST_MEMORY_DIR`
+    relocates it, since a command run from another shell may not carry that
+    variable. Creates nothing."""
+    token = _STORE_DB_PATH.set(None)
+    try:
+        if store_path_origin() != STORE_ORIGIN_HOME:
+            return None
+        return resolve_db_path()
+    finally:
+        _STORE_DB_PATH.reset(token)
+
+
 # WHERE A RESOLVED STORE PATH CAME FROM.
 #
 # THE ORIGIN IS CARRIED, NOT INFERRED, and that is the whole point of these

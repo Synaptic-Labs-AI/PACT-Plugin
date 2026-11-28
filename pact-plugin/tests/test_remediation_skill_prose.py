@@ -827,9 +827,9 @@ class TestRekeyRemediesNameTheirTarget:
         ) in _body(SKILL)
 
     def test_the_documented_command_names_its_target(self):
-        assert (
-            "project-id rekey --from=<id> --to=<canonical> --db-path=<store>"
-        ) in _body(SKILL)
+        body = _body(SKILL)
+        assert "project-id rekey --from=<id> --to=<canonical>), with --db-path=<store> when the store is not the default one." in body
+        assert "is the store the CLI resolved" not in body
 
     def test_the_documented_command_form_is_the_rendered_form(self):
         from scripts.memory_api import render_rekey_command
@@ -837,6 +837,40 @@ class TestRekeyRemediesNameTheirTarget:
         rendered = render_rekey_command("OLD", "host/o/r", db_path="/s.db")
         assert "--from=OLD" in rendered and "--to=host/o/r" in rendered
         assert "--db-path=/s.db" in rendered
+
+    def test_a_printed_command_carries_db_path_only_for_a_store_not_the_default(self, monkeypatch):
+        """--db-path is hidden from --help, so a printed command names it only
+        when the store is not the one a bare command finds; the default store
+        is left out, and a store passed by path is kept. RED WHEN the default
+        store's path is printed."""
+        from scripts import memory_api
+        from scripts.memory_api import render_rekey_command, runnable_rekey_command
+
+        monkeypatch.setattr(memory_api, "home_default_db_path", lambda: Path("/home/u/.claude/pact-memory/memory.db"))
+        default = "/home/u/.claude/pact-memory/memory.db"
+        assert "--db-path" not in render_rekey_command("OLD", "host/o/r", db_path=default)
+        assert "--db-path" not in runnable_rekey_command("OLD", "host/o/r", db_path=default)
+        assert "--db-path=/tmp/x.db" in render_rekey_command("OLD", "host/o/r", db_path="/tmp/x.db")
+        # Inside a --db-path run the scoped resolver answers the passed path;
+        # that path is still not the default store, so it is kept.
+        from scripts.config import store_scope
+
+        with store_scope(Path("/tmp/x.db")):
+            assert "--db-path=/tmp/x.db" in render_rekey_command("OLD", "host/o/r", db_path="/tmp/x.db")
+        # A relocated default (the test variable) is never left out.
+        monkeypatch.setattr(memory_api, "home_default_db_path", lambda: None)
+        assert "--db-path=" + default in render_rekey_command("OLD", "host/o/r", db_path=default)
+
+    def test_the_home_default_store_is_the_unscoped_home_path(self, monkeypatch, tmp_path):
+        """home_default_db_path answers the home store with no test variable,
+        None with one, and ignores a bound store scope."""
+        from scripts import config
+
+        monkeypatch.delenv(config.MEMORY_DIR_ENV, raising=False)
+        with config.store_scope(tmp_path / "other.db"):
+            assert config.home_default_db_path() == Path.home() / ".claude" / "pact-memory" / "memory.db"
+        monkeypatch.setenv(config.MEMORY_DIR_ENV, str(tmp_path / "t"))
+        assert config.home_default_db_path() is None
 
     def test_no_targetless_command_form_remains(self):
         body = _body(SKILL)
@@ -7364,6 +7398,10 @@ class TestEveryRouteEntryConditionIsARoute:
         ("call", "<name imported from a project module memory_api: project_identity.REMOTE_HELPER_DETAIL>"): (
             "the identity layer's fixed remote-helper sentence, compared to a detected detail to "
             "disclose the source and warn once"
+        ),
+        ("call", "home_default_db_path"): (
+            "render_rekey_command asks whether the store it prints is the home default, "
+            "only to leave --db-path out of a printed command; it changes no id"
         ),
         ("call", "<name imported from a project module cli: LOOPBACK_ORIGIN_DETAIL>"): (
             "the identity layer's fixed loopback-origin sentence, which project-id show reports "
