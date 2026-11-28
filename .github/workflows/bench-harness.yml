@@ -20,6 +20,7 @@ on:
       - "scripts/verify_ci_environment.py"
       - "BENCHMARKS.md"
       - "pyproject.toml"
+      - ".gitignore"
   push:
     branches: [main]
     paths:
@@ -29,6 +30,7 @@ on:
       - "scripts/verify_ci_environment.py"
       - "BENCHMARKS.md"
       - "pyproject.toml"
+      - ".gitignore"
 
 permissions:
   contents: read

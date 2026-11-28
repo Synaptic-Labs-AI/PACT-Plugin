@@ -15,6 +15,7 @@ BOOTSTRAP = ROOT / "bench" / "bootstrap.sh"
 BENCH_LOCK = ROOT / "bench" / "constraints.txt"
 SCAFFOLD = ROOT / "bench" / "external" / "native-evals" / "evals" / "bootstrap" / "scaffold.sh"
 CI_LOCK = ROOT / "constraints-ci.txt"
+GITIGNORE = ROOT / ".gitignore"
 
 PATHS = [
     "bench/**",
@@ -23,6 +24,7 @@ PATHS = [
     "scripts/verify_ci_environment.py",
     "BENCHMARKS.md",
     "pyproject.toml",
+    ".gitignore",
 ]
 HASHED_INSTALL = "--only-binary=:all: --require-hashes -r"
 VERIFY = "python scripts/verify_ci_environment.py"
@@ -139,6 +141,7 @@ def test_workflow_steps_are_pinned_and_bracketed() -> None:
             assert not {"env", "shell", "continue-on-error", "working-directory"} & set(step), step
     assert set(_workflow()["jobs"]["hermetic"]) == {"runs-on", "timeout-minutes", "steps"}
     assert steps[0]["with"]["persist-credentials"] is False
+    assert steps[1]["with"] == {"python-version": "3.12"}
     assert steps[-1].get("if") == "always()"
     assert all("if" not in s for s in steps[:-1])
     assert _workflow()["jobs"]["hermetic"]["timeout-minutes"] == 10
@@ -154,22 +157,50 @@ def test_run_hermetic_runs_only_bench_tests_from_repo_root() -> None:
     assert 'cd "$(dirname "$0")/.."' in text
     assert re.search(r'^exec "\$py" -m pytest bench/tests -q "\$@"$', text, re.M)
     assert re.search(r'^py=bench/\.venv/bin/python$', text, re.M)
-    assert re.search(r'^\[ -x "\$py" \] \|\| py=python$', text, re.M)
-    assert re.search(r'^command -v "\$py" >/dev/null 2>&1 \|\| py=python3$', text, re.M)
+    assert re.search(r'^\s+py=python$', text, re.M)
+    assert re.search(r'^\s+command -v "\$py" >/dev/null 2>&1 \|\| py=python3$', text, re.M)
+
+
+@pytest.mark.parametrize("venv", ["empty-dir", "dangling-link"])
+def test_run_hermetic_refuses_a_broken_bench_venv(venv: str, tmp_path: Path) -> None:
+    (tmp_path / "bench").mkdir()
+    script = tmp_path / "bench" / "run_hermetic.sh"
+    script.write_text(RUN_HERMETIC.read_text(encoding="utf-8"), encoding="utf-8")
+    target = tmp_path / "bench" / ".venv"
+    if venv == "empty-dir":
+        target.mkdir()
+    else:
+        target.symlink_to(tmp_path / "gone")
+    proc = subprocess.run(["bash", str(script)], cwd="/", capture_output=True, text=True,
+                          env={"PATH": os.environ["PATH"]})
+    assert proc.returncode == 1
+    assert "rerun bench/bootstrap.sh" in proc.stderr
 
 
 def test_bootstrap_installs_the_hashed_bench_lock() -> None:
     text = BOOTSTRAP.read_text(encoding="utf-8")
     assert "sys.version_info < (3, 12)" in text
-    # The install runs in a temp venv; bench/.venv is replaced only after it succeeds.
+    # Build, install and import-check in bench/.venv-new.*, then swap; on a failed swap the old venv returns.
+    assert 'tmp="$(mktemp -d "$here/.venv-new.XXXXXX")"' in text
     install = text.index(f'"$tmp/venv/bin/python" -m pip install {HASHED_INSTALL} "$here/constraints.txt"')
-    assert text.index('python3 -m venv "$tmp/venv"') < install < text.index('rm -rf "$venv"') < text.index('mv "$tmp/venv" "$venv"')
+    smoke = text.index('"$tmp/venv/bin/python" - <<\'PY\'')
+    aside = text.index('mv "$venv" "$tmp/old"')
+    assert text.index('python3 -m venv "$tmp/venv"') < install < smoke < aside < text.index('mv "$tmp/venv" "$venv"')
+    assert 'if [ -e "$tmp/old" ]; then mv "$tmp/old" "$venv"; fi' in text
+    assert 'rm -rf "$venv"' not in text
     assert "--upgrade" not in text
     bench = _lock(BENCH_LOCK)
     assert {"pip", "pytest", "pyyaml"} <= set(bench)
     ci = _lock(CI_LOCK)
     drift = {n: (v[0], ci[n][0]) for n, v in bench.items() if n in ci and ci[n] != v}
     assert not drift, f"bench/constraints.txt version or hashes differ from constraints-ci.txt: {drift}"
+
+
+def test_bootstrap_build_dir_is_gitignored() -> None:
+    # bench/.venv and bootstrap's bench/.venv-new.* build dir must never show as untracked.
+    assert GITIGNORE.is_file()
+    for path in ("bench/.venv/x", "bench/.venv-new.abc123/x"):
+        assert subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", path]).returncode == 0, path
 
 
 def test_scaffold_seed_ignores_host_git_config_and_hooks(tmp_path: Path) -> None:
