@@ -269,9 +269,11 @@ A session whose project id is a folder name (a repository with no portable
 origin or with a remote-helper or ftp transport origin (`<helper>::<address>`,
 any `<scheme>://` git does not transport itself, such as `s3://`, `hf://`,
 `rad://` or `codecommit://`, or `ftp://` and `ftps://`), an origin git cannot
-use (text before its `://` that is not a scheme, such as `a_b://`, or an http or
-https url holding a space or a tab, whose remedy is to correct the url with
-`git remote set-url origin <url>`), a non-git
+use (text before its `://` that is not a scheme, such as `a_b://`, a port git
+cannot connect to, such as `:0` or `:abc`, a host in the `.invalid` namespace,
+or an http or https url holding a space or a tab, whose remedy is to correct
+the url with `git remote set-url origin <url>`), a loopback origin (a host
+that is this machine, such as `localhost` or `127.0.0.1`), a non-git
 project folder, the home-directory landing, or the user-scope `project_id`
 setting) reads and saves its same-name bucket, shared with every folder of
 the same name and every `--separate-git-dir` repository whose git dir has
@@ -358,7 +360,7 @@ Addressing mode, not the verb name, decides scope: `list`, `search` and `search_
 - Each candidate row is `{id, memory_count, relation, rekey}`, `relation` one of `current`, `legacy_candidate`, `case_variant`, `earlier_id` or `other`; `rekey` is `null` on a row no move is safe for.
 - `source` says how the id was decided: `origin remote` (this repository's origin), `override file` (the pin at `<git-common-dir>/pact-project-id`), `git root` (the repository's folder name, with no portable origin), `remote helper` (the folder-name id of a remote-helper or ftp origin), `unusable origin` (the folder-name id of an origin git cannot use), `loopback origin` (the folder-name id of an origin whose host is this machine), `CLAUDE_PROJECT_DIR`, `session record` or `worktree identity record` (the declared or recorded project directory), `cwd` (the current folder, when no repository or declaration decided it), `user setting` (the user-scope `project_id` setting), or `unresolved` (no id).
 - `repo_root` is the identity root; `process_repo_root` is the root of the process's repository, the main checkout from a linked worktree.
-- `identity_detail` names the remedy when `source` is `remote helper` (a folder-name id from a remote-helper or ftp origin) or `unusable origin` (a folder-name id from an origin git cannot use), or when `source` is `origin remote` and the origin is an ssh or scp url whose host looks like an ssh host alias (no dot, or a name in which `github.com` is followed by a character other than a dot, such as `github.com-work`); else `null`.
+- `identity_detail` names the remedy when `source` is `remote helper` (a folder-name id from a remote-helper or ftp origin), `unusable origin` (a folder-name id from an origin git cannot use) or `loopback origin` (a folder-name id from an origin whose host is this machine), or when `source` is `origin remote` and the origin is an ssh or scp url whose host looks like an ssh host alias (no dot, or a name in which `github.com` is followed by a character other than a dot, such as `github.com-work`); else `null`.
 - `decline_reason` is `{source, reason, override_path}` whenever resolution declined for a named cause, and `null` otherwise: `reason` is one of `origin_unreadable`, `origin_unrepresentable`, `gitfile_redirect`, `broken_git_marker`, `no_working_tree`, `submodule_checkout` or `declaration_unresolved`, and `override_path` is the `<git-common-dir>/pact-project-id` file that remedies it, or `null` in two cases. First, when no override file can remedy the decline: that is the case for `gitfile_redirect`, `no_working_tree`, `broken_git_marker` and `declaration_unresolved`. Second, for any other cause when the checkout's `.git` points at a git directory outside it that is neither a linked worktree's nor a submodule's admin directory.
 
 `project-id rekey` rules:
