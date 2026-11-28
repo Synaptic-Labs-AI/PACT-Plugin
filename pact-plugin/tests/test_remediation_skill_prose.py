@@ -763,12 +763,19 @@ class TestLegacyScopeStatesAreDocumented:
             "and refused when it is not owner/repo"
         ) in _table_row(SKILL, "project_id")
         assert (
-            "A github.com pin, payload id or remote is folded alike: host, owner and "
-            "repository lower-cased, a port some scheme takes as its default (443, 80, "
-            "22 or 9418), or an empty one, dropped from github.com, www.github.com and "
-            "ssh.github.com, which then name github.com"
+            "A github.com pin, payload id or remote is folded alike: a port some scheme "
+            "takes as its default (443, 80, 22 or 9418) is dropped from github.com, "
+            "www.github.com and ssh.github.com, and so is an empty one in a payload id or "
+            "a remote;"
         ) in body
-        assert "one trailing .git dropped from a port-less id" in body
+        assert (
+            "www.github.com and ssh.github.com with no port then name github.com"
+        ) in body
+        assert (
+            "while any other port is kept (www.github.com:8443/O/R stays as written)"
+        ) in body
+        assert "a github.com id, ported or not, has its owner and repository lower-cased" in body
+        assert "a port-less id drops one trailing .git" in body
 
     def test_the_rekey_dry_run_states_what_it_leaves(self):
         body = _body(SKILL)

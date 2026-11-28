@@ -461,7 +461,7 @@ store could not be checked, else `null`.
   `host/owner/repo` id is accepted: a folder-name value is reported as
   `override_ignored` with reason `not_canonical`, and resolution continues
   without it. Write the pin as the id `project-id show` reports for the
-  remote (`github.com/owner/repo`, with no `.git`). A `github.com` pin, payload id or remote is folded alike: host, owner and repository lower-cased, a port some scheme takes as its default (`443`, `80`, `22` or `9418`), or an empty one, dropped from `github.com`, `www.github.com` and `ssh.github.com`, which then name `github.com` (so `ssh://git@github.com:443` names `github.com`), any other port kept, and one trailing `.git` dropped from a port-less id.
+  remote (`github.com/owner/repo`, with no `.git`). A `github.com` pin, payload id or remote is folded alike: a port some scheme takes as its default (`443`, `80`, `22` or `9418`) is dropped from `github.com`, `www.github.com` and `ssh.github.com`, and so is an empty one in a payload id or a remote; `www.github.com` and `ssh.github.com` with no port then name `github.com` (so `ssh://git@ssh.github.com:443` names `github.com`), while any other port is kept (`www.github.com:8443/O/R` stays as written); a `github.com` id, ported or not, has its owner and repository lower-cased; and a port-less id drops one trailing `.git`.
   These spellings of one repository get different ids, and a pin naming one
   id joins them: an ssh host alias (`git@github-work:Acme/Widget` gives
   `github-work/Acme/Widget`, an https clone `github.com/acme/widget`), a git
