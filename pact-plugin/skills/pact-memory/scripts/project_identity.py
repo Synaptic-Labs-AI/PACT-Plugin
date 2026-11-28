@@ -71,8 +71,11 @@ _SCHEME_PREFIX_RE = re.compile(r"^(?P<scheme>[A-Za-z0-9][A-Za-z0-9+.-]*)://")
 # `git@host:2222/owner/repo` has path `2222/owner/repo`. An empty path
 # (`host:`) still matches, so it classifies as a network remote and DECLINES.
 # The one exception, a Windows drive path, is applied by `_scp_match`.
+# A login may hold whitespace after its first character: git sends it as
+# written (git 2.43: `u x@host:o/r` logs in as `u x`, as `ssh://u x@host/o/r`
+# does), so both spellings share an id. A leading one keeps its own decline.
 _SCP_FORM_RE = re.compile(
-    r"^(?P<user>[^@\s/:\\]+@)?(?P<host>\[[^\]@/\s\\]+\]|[^@:/\s\\]+):(?P<path>.*)$"
+    r"^(?P<user>[^@\s/:\\][^@/:\\]*@)?(?P<host>\[[^\]@/\s\\]+\]|[^@:/\s\\]+):(?P<path>.*)$"
 )
 
 _HOST_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789.-")

@@ -3741,6 +3741,19 @@ def test_an_at_sign_in_an_scp_path_still_declines():
     assert pi.classify_remote_origin("git@h.example:a@b/r") == (pi.OUTCOME_DECLINE, None)
 
 
+@pytest.mark.parametrize("ws", [" ", "\t", "\u00a0", "\u3000"])
+def test_whitespace_in_an_scp_login_gets_the_ssh_spellings_id(ws):
+    """git sends an scp login holding whitespace as written, as it sends the
+    ssh:// spelling's login (git 2.43: `u x@host:o/r` and `ssh://u x@host/o/r`
+    both log in as `u x` at `host`), so both spellings get one id. RED WHEN
+    the scp spelling declines."""
+    for url in (f"u{ws}x@h.example:o/r", f"ssh://u{ws}x@h.example/o/r"):
+        assert pi.classify_remote_origin(url) == (pi.OUTCOME_CANONICAL, "h.example/o/r"), url
+    assert pi.classify_remote_origin(f"u{ws}x@h.example:~/o/r") == pi.classify_remote_origin(
+        f"ssh://u{ws}x@h.example/~/o/r"
+    )
+
+
 @pytest.mark.parametrize("ws", [" ", "\t", "\u00a0", "\u3000", "\u2003", "\u2028"])
 def test_whitespace_in_an_scp_host_gets_the_invalid_host_reason(ws):
     """git reads git@ho<ws>st:o/r as scp, and the host is invalid; the
