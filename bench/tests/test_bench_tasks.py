@@ -48,10 +48,12 @@ def test_no_bench_test_is_skipped_at_collection() -> None:
 
     The child runs under the same interpreter as this suite, so in CI (which
     installs no bench/.venv) it sees the CI install shape. -rs prints the skip
-    reasons; the return code is asserted separately.
+    reasons; the return code is asserted separately. -p no:randomly is required:
+    a pytest child does not read the repo config, and child_pytest_census
+    refuses one that leaves pytest-randomly loadable.
     """
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "bench/tests", "--collect-only", "-q", "-rs"],
+        [sys.executable, "-m", "pytest", "-p", "no:randomly", "bench/tests", "--collect-only", "-q", "-rs"],
         cwd=ROOT,
         capture_output=True,
         text=True,

@@ -13,6 +13,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 TRACK_B = ROOT / "bench" / "track-b"
 RESULTS = TRACK_B / "results"
@@ -31,7 +33,6 @@ SCORECARD_KEYS = (
     "requested",
     "session_timeout_seconds",
     "verifier_timeout_seconds",
-    "derivation",
     "status_counts",
     "overall",
     "rows",
@@ -42,6 +43,7 @@ SCORECARD_KEYS = (
 SUMMARY_KEYS = (
     "schema",
     "run_id",
+    "scorecard",
     "plugin_version",
     "plugin_sha",
     "model",
@@ -91,29 +93,145 @@ def _by_task_condition(rows: list[dict]) -> dict[tuple[str, str], dict]:
     return {(row["task"], row["condition"]): row for row in rows}
 
 
+def check_run_shape(run: Path) -> None:
+    """The per-run shape contract, callable on a synthetic run directory so each arm can fail."""
+    scorecard = _scorecard(run)
+    summary = _summary(run)
+    assert (run / "report.md").is_file(), f"{run}: no report.md"
+    assert not [key for key in SCORECARD_KEYS if key not in scorecard], f"{run}: missing scorecard keys"
+    assert not [key for key in SUMMARY_KEYS if key not in summary], f"{run}: missing summary keys"
+    assert scorecard["schema"] == "pact-bench/track-b-scorecard/1"
+    assert summary["schema"] == "pact-bench/track-b-result/1"
+    assert scorecard["run_id"] == summary["run_id"] == run.name
+    assert run.parent.name == scorecard["plugin_version"] == summary["plugin_version"]
+    assert scorecard["plugin_sha"].startswith(summary["plugin_sha"])
+    assert isinstance(scorecard["session_timeout_seconds"], list)
+    # The pointer must RESOLVE, not merely be present: a string nobody follows still strands
+    # the reader. It must be relative and name a committed sibling inside the run directory.
+    pointer = summary["scorecard"]
+    assert isinstance(pointer, str) and not Path(pointer).is_absolute(), f"{run}: pointer must be relative"
+    target = (run / pointer).resolve()
+    assert target.parent == run.resolve(), f"{run}: pointer must name a sibling, got {pointer}"
+    assert target.is_file(), f"{run}: summary points at a missing file: {pointer}"
+    # Derivation is present only on a re-derived artifact; a live run has nothing to state.
+    derivation = scorecard.get("derivation")
+    if derivation is not None:
+        assert "raw_runner_revision" in derivation, f"{run}: derivation without raw_runner_revision"
+        assert not [key for key in DERIVATION_KEYS if key not in derivation], f"{run}: missing derivation keys"
+        assert derivation["source"] and derivation["producer"] and derivation["raw_runner_revision"]
+        # A cap that was not recorded must be stated as derived, never published as measured.
+        # This holds for a future artifact that records both caps as much as for this one.
+        for kind in ("verifier", "session"):
+            cap = derivation["caps"][kind]
+            if cap["recorded"] is False:
+                assert cap.get("derived_seconds", 0) > 0, f"{run}: unrecorded {kind} cap must be derived"
+
+
 def test_every_committed_run_has_the_expected_identity_and_files() -> None:
     runs = _runs()
     assert runs, "no committed Track B runs found"
     for run in runs:
-        scorecard = _scorecard(run)
-        summary = _summary(run)
-        assert (run / "report.md").is_file(), f"{run}: no report.md"
-        assert not [key for key in SCORECARD_KEYS if key not in scorecard], f"{run}: missing scorecard keys"
-        assert not [key for key in SUMMARY_KEYS if key not in summary], f"{run}: missing summary keys"
-        assert scorecard["schema"] == "pact-bench/track-b-scorecard/1"
-        assert summary["schema"] == "pact-bench/track-b-result/1"
-        assert scorecard["run_id"] == summary["run_id"] == run.name
-        assert run.parent.name == scorecard["plugin_version"] == summary["plugin_version"]
-        assert scorecard["plugin_sha"].startswith(summary["plugin_sha"])
-        derivation = scorecard["derivation"]
-        assert not [key for key in DERIVATION_KEYS if key not in derivation], f"{run}: missing derivation keys"
-        assert derivation["source"] and derivation["producer"] and derivation["raw_runner_revision"]
-        # The caps are both recorded in the artifact; an unrecorded session cap is
-        # stated as derived rather than published as a measured field.
-        assert derivation["caps"]["verifier"]["recorded"] is True
-        assert derivation["caps"]["session"]["recorded"] is False
-        assert derivation["caps"]["session"]["derived_seconds"] > 0
-        assert isinstance(scorecard["session_timeout_seconds"], list)
+        check_run_shape(run)
+
+
+def _producer_scorecard() -> dict:
+    """The shape track_b.py writes for a live run: no derivation block."""
+    return {
+        "schema": "pact-bench/track-b-scorecard/1",
+        "run_id": "run-1",
+        "plugin_version": "4.8.38",
+        "plugin_sha": "abcdef1234567890",
+        "model": "m",
+        "samples": 1,
+        "n_runs": 1,
+        "tasks": ["t"],
+        "conditions": ["pact"],
+        "requested": {"samples": 1, "tasks": ["t"], "conditions": ["pact"]},
+        "session_timeout_seconds": [1800],
+        "verifier_timeout_seconds": 300,
+        "status_counts": {"success": 1},
+        "overall": [],
+        "rows": [],
+        "timeouts": [],
+        "verifier_reruns": [],
+        "caveats": [],
+    }
+
+
+def _producer_summary() -> dict:
+    return {
+        "schema": "pact-bench/track-b-result/1",
+        "run_id": "run-1",
+        "scorecard": "scorecard.json",
+        "plugin_version": "4.8.38",
+        "plugin_sha": "abcdef12",
+        "model": "m",
+        "samples": 1,
+        "n_runs": 1,
+        "overall": [],
+        "rows": [],
+        "timeouts": [],
+        "verifier_reruns": [],
+        "caveats": [],
+    }
+
+
+def _synthetic_run(root: Path, scorecard: dict | None = None, summary: dict | None = None) -> Path:
+    run = root / "4.8.38" / "run-1"
+    run.mkdir(parents=True)
+    (run / "report.md").write_text("report\n", encoding="utf-8")
+    (run / "scorecard.json").write_text(json.dumps(scorecard or _producer_scorecard()), encoding="utf-8")
+    (run / "summary.json").write_text(json.dumps(summary or _producer_summary()), encoding="utf-8")
+    return run
+
+
+def test_producer_shaped_run_passes_the_shape_check(tmp_path: Path) -> None:
+    # A live run has no derivation block; the conditional rule must not require one.
+    check_run_shape(_synthetic_run(tmp_path))
+
+
+def test_summary_pointer_must_resolve_to_a_sibling(tmp_path: Path) -> None:
+    missing = _producer_summary()
+    missing["scorecard"] = "missing.json"
+    with pytest.raises(AssertionError):
+        check_run_shape(_synthetic_run(tmp_path / "missing", summary=missing))
+
+    # The target EXISTS but is outside the run directory, so only the sibling rule can fail.
+    outside = _producer_summary()
+    outside["scorecard"] = "../outside.json"
+    run = _synthetic_run(tmp_path / "outside", summary=outside)
+    (run.parent.parent / "outside.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(AssertionError, match="sibling"):
+        check_run_shape(run)
+
+    absolute = _producer_summary()
+    absolute["scorecard"] = str(tmp_path / "absolute.json")
+    with pytest.raises(AssertionError, match="relative"):
+        check_run_shape(_synthetic_run(tmp_path / "absolute", summary=absolute))
+
+
+def test_derivation_block_requires_its_keys(tmp_path: Path) -> None:
+    scorecard = _producer_scorecard()
+    scorecard["derivation"] = {"raw_runner_revision": "abc"}
+    with pytest.raises(AssertionError):
+        check_run_shape(_synthetic_run(tmp_path, scorecard=scorecard))
+
+
+def test_unrecorded_cap_must_be_stated_as_derived(tmp_path: Path) -> None:
+    scorecard = _producer_scorecard()
+    scorecard["derivation"] = {
+        "source": "bench/.runs/track-b/x/results.jsonl",
+        "producer": "p",
+        "raw_runner_revision": "abc",
+        "fields_normalised_to_the_fixed_runner": [],
+        "caps": {"verifier": {"recorded": True}, "session": {"recorded": False, "derived_seconds": 0}},
+        "excluded_runs": [],
+    }
+    with pytest.raises(AssertionError, match="derived"):
+        check_run_shape(_synthetic_run(tmp_path, scorecard=scorecard))
+    # A future artifact that records both caps must also pass: the rule is honesty, not stasis.
+    scorecard["derivation"]["caps"] = {"verifier": {"recorded": True}, "session": {"recorded": True}}
+    check_run_shape(_synthetic_run(tmp_path / "recorded", scorecard=scorecard))
 
 
 def test_aggregates_are_internally_consistent() -> None:
@@ -147,27 +265,48 @@ def test_summary_matches_the_scorecard() -> None:
             assert summary[key] == scorecard[key], f"{run}: summary.{key} differs from the scorecard"
 
 
+def check_excluded_runs(scorecard: dict) -> None:
+    """An exclusion record is evidence for an OVERRIDE, not for an ordinary failure: a row
+    below n is admissible as a plain hidden-test failure, which is exactly what a benchmark
+    exists to measure. Every record that IS present must refer to a real row, not claim a
+    success, carry a disposition and reconciliation, and leave the sample out of the passes."""
+    derivation = scorecard.get("derivation")
+    if derivation is None:
+        return
+    by_row = _by_task_condition(scorecard["rows"])
+    for item in derivation["excluded_runs"]:
+        row = by_row[(item["task"], item["condition"])]
+        assert item["raw_status"] != "success", "an excluded run claims a raw success"
+        assert item["raw_hidden"]["passed"] is False
+        assert item.get("disposition"), "excluded run has no disposition"
+        assert item.get("reconciliation"), "excluded run has no reconciliation record"
+        # The excluded sample stays in the denominator and is not a pass.
+        assert row["outcome_passes"] <= row["n"] - 1
+
+
 def test_every_excluded_run_is_named_and_not_counted_as_a_pass() -> None:
     for run in _runs():
-        scorecard = _scorecard(run)
-        excluded = scorecard["derivation"]["excluded_runs"]
-        by_row = _by_task_condition(scorecard["rows"])
-        for item in excluded:
-            row = by_row[(item["task"], item["condition"])]
-            assert item["raw_status"] != "success", f"{run}: an excluded run claims a raw success"
-            assert item["raw_hidden"]["passed"] is False
-            assert item["disposition"], f"{run}: excluded run has no disposition"
-            assert item.get("reconciliation"), f"{run}: excluded run has no reconciliation record"
-            # The excluded sample stays in the denominator and is not a pass.
-            assert row["outcome_passes"] <= row["n"] - 1
-        # Every missing pass must have a named reason: a row below n with no
-        # exclusion entry means a run vanished from the count without evidence.
-        for row in scorecard["rows"]:
-            if row["outcome_passes"] < row["n"]:
-                assert any(
-                    item["task"] == row["task"] and item["condition"] == row["condition"]
-                    for item in excluded
-                ), f"{run}: {row['task']} {row['condition']} is below n with no named exclusion"
+        check_excluded_runs(_scorecard(run))
+
+
+def test_a_plainly_failing_row_needs_no_exclusion_record() -> None:
+    scorecard = _producer_scorecard()
+    scorecard["rows"] = [{"task": "t", "condition": "pact", "n": 2, "outcome_passes": 1}]
+    check_excluded_runs(scorecard)
+    scorecard["derivation"] = {"excluded_runs": []}
+    check_excluded_runs(scorecard)
+
+
+def test_an_exclusion_record_must_be_complete() -> None:
+    scorecard = _producer_scorecard()
+    scorecard["rows"] = [{"task": "t", "condition": "pact", "n": 2, "outcome_passes": 1}]
+    scorecard["derivation"] = {
+        "excluded_runs": [
+            {"task": "t", "condition": "pact", "raw_status": "hidden_fail", "raw_hidden": {"passed": False}}
+        ]
+    }
+    with pytest.raises(AssertionError, match="disposition"):
+        check_excluded_runs(scorecard)
 
 
 def test_benchmarks_row_matches_the_scorecard() -> None:

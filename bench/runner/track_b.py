@@ -32,6 +32,7 @@ import json
 from collections import Counter
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -86,24 +87,37 @@ class Task:
     timeout_seconds: int
 
 
+class TaskDefinitionError(Exception):
+    """task.json could not be read, parsed, or indexed by its required fields."""
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
 def load_task(directory: Path) -> Task:
-    meta = json.loads((directory / "task.json").read_text(encoding="utf-8"))
-    return Task(
-        id=str(meta["id"]),
-        directory=directory,
-        fixture=directory / str(meta["fixture"]),
-        hidden_tests=directory / str(meta["hidden_tests"]),
-        prompt=directory / str(meta["prompt"]),
-        timeout_seconds=int(meta["timeout_seconds"]),
-    )
+    try:
+        meta = json.loads((directory / "task.json").read_text(encoding="utf-8"))
+        return Task(
+            id=str(meta["id"]),
+            directory=directory,
+            fixture=directory / str(meta["fixture"]),
+            hidden_tests=directory / str(meta["hidden_tests"]),
+            prompt=directory / str(meta["prompt"]),
+            timeout_seconds=int(meta["timeout_seconds"]),
+        )
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise TaskDefinitionError(f"{directory.name}: {type(exc).__name__}: {exc}") from exc
 
 
 def discover_tasks(root: Path = TASKS, only: list[str] | None = None) -> list[Task]:
-    tasks = [load_task(p.parent) for p in sorted(root.glob("*/task.json"))]
+    tasks: list[Task] = []
+    for path in sorted(root.glob("*/task.json")):
+        try:
+            tasks.append(load_task(path.parent))
+        except TaskDefinitionError as exc:
+            # One bad task must not abort the matrix; skipping it is loud on stderr.
+            print(f"track-b: skipping invalid task: {exc}", file=sys.stderr)
     if only:
         wanted = set(only)
         tasks = [task for task in tasks if task.id in wanted]
@@ -148,7 +162,19 @@ def make_workspace(run_dir: Path, temp_root: Path) -> Path:
 def seed_workspace(fixture: Path, workspace: Path) -> None:
     # dirs_exist_ok: make_workspace reserves the path with mkdtemp, so it already exists and
     # is empty; a caller passing a non-existent path (tests) is covered by the same flag.
-    shutil.copytree(fixture, workspace, dirs_exist_ok=True)
+    # Cache patterns are dropped so the seeded tree does not depend on what a checkout happens
+    # to hold (with host ignore neutralised, __pycache__ and .pyc would otherwise be committed).
+    shutil.copytree(
+        fixture,
+        workspace,
+        dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "*.pyc"),
+    )
+    # make_workspace checked an empty directory; a fixture can ship .claude/settings.json
+    # (SessionStart hooks) or a CLAUDE.md, so the seeded tree is checked before anything runs.
+    found = prepare.memory_files_above(workspace)
+    if found:
+        raise RuntimeError(f"seeded workspace has Claude Code memory or project settings in it: {found}")
     env = _git_env()
     for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-q", "--no-gpg-sign", "-m", "seed")):
         subprocess.run([*GIT, *args], cwd=workspace, env=env, check=True)
@@ -314,12 +340,20 @@ def _verifier_env(run_dir: Path) -> dict[str, str]:
     return env
 
 
+def _verifier_dir(run_dir: Path) -> Path:
+    """run_dir/verifier, refusing a symlink planted at that path: the harness writes the ini
+    and the JUnit report through it, so a link would redirect both writes elsewhere."""
+    verify = run_dir / "verifier"
+    if verify.is_symlink():
+        raise RuntimeError(f"refusing a symlinked verifier directory: {verify}")
+    verify.mkdir(parents=True, exist_ok=True)
+    return verify
+
+
 def _write_verifier_ini(run_dir: Path) -> Path:
     """The runner's own pytest ini. With -c pointing here, the workspace's pytest.ini,
     pyproject and tox.ini are never read; -o addopts= on the command line is the second gate."""
-    verify = run_dir / "verifier"
-    verify.mkdir(parents=True, exist_ok=True)
-    ini = verify / "pytest.ini"
+    ini = _verifier_dir(run_dir) / "pytest.ini"
     ini.write_text("[pytest]\naddopts =\n", encoding="utf-8")
     return ini
 
@@ -374,7 +408,8 @@ def run_hidden_tests(task: Task, workspace: Path, run_dir: Path, attempts: int =
     records: list[dict[str, Any]] = []
     try:
         for attempt in range(1, attempts + 1):
-            report = run_dir / "verifier" / f"junit-attempt-{attempt}.xml"
+            # Re-checked per attempt: the directory must not have been swapped for a link.
+            report = _verifier_dir(run_dir) / f"junit-attempt-{attempt}.xml"
             report.unlink(missing_ok=True)
             started = time.time()
             command = [
@@ -434,11 +469,10 @@ def run_hidden_tests(task: Task, workspace: Path, run_dir: Path, attempts: int =
                     "output_tail": (proc.stdout + proc.stderr)[-2000:],
                 }
             )
-            if passed:
-                break
-            # Only a timeout is worth retrying; a failing suite is the subject's result.
-            if proc.returncode != 0:
-                break
+            # A completed attempt ends the loop whether it passed or not: only the timeout
+            # path above retries. A skip-all rc 0 or a refused report is the subject's result,
+            # and retrying it would add a verifier_reruns record with no timeout to explain.
+            break
     finally:
         shutil.rmtree(hidden, ignore_errors=True)
     last = records[-1]
@@ -451,6 +485,24 @@ def run_hidden_tests(task: Task, workspace: Path, run_dir: Path, attempts: int =
         "attempt_records": records,
         "output_tail": last["output_tail"],
     }
+
+
+def _kill_session(pid: int) -> None:
+    """SIGKILL the PTY child's whole session group, so a daemon a subject started cannot
+    outlive the run. ptyprocess makes the child a session leader (os.setsid in _fork_pty),
+    so its pid is the group id; a group that is already empty is simply gone."""
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _finalise_completion(sentinel: Path, seen_in_loop: bool, deadline: float) -> tuple[bool, bool]:
+    """(completed, timed_out). The sentinel is re-read once after the wait loop, because a
+    DONE written between the last poll and the deadline (or just before the child exits) would
+    otherwise be recorded as incomplete."""
+    completed = seen_in_loop or sentinel.is_file()
+    return completed, (not completed and time.time() >= deadline)
 
 
 def run_one(
@@ -497,6 +549,8 @@ def run_one(
         "condition": condition,
         "sample": sample,
         "run_id": run_id,
+        # Per row, so a resumed run-id can be checked against the model that produced it.
+        "model": model,
         "workspace": str(workspace),
         "temp_root": str(temp_root),
         "log": str(log_path),
@@ -592,8 +646,9 @@ def run_one(
             except pexpect.EOF:
                 break
             time.sleep(2)
-        if not result["sentinel"]:
-            result["timed_out"] = time.time() >= deadline
+        completed, timed_out = _finalise_completion(sentinel, result["sentinel"], deadline)
+        result["sentinel"] = completed
+        result["timed_out"] = timed_out
         # Wait for output to go quiet before interrupting: the sentinel may be written just
         # before a final tool call, and Ctrl-C mid-write would leave hidden tests a partial tree.
         quiet_until = time.time() + 15
@@ -624,6 +679,11 @@ def run_one(
                 child.wait()
             except Exception:
                 pass
+            # The leader is dead; anything it left behind is still in its session group.
+            # getattr: test doubles for run_one's classification do not model a process.
+            pid = getattr(child, "pid", None)
+            if pid is not None:
+                _kill_session(pid)
             # exitstatus is only set once the child is reaped; reading it earlier left 36/36 null.
             result["exit_code"] = child.exitstatus
             result["exit_signal"] = child.signalstatus
@@ -681,9 +741,13 @@ def _summary_row(task: str, condition: str, items: list[dict[str, Any]]) -> dict
         "completed": completed,
         "completion_rate": completed / len(items),
         "timeouts": timeouts,
-        # Both caps that produced these rows, so a "1,800 s cap" claim is evidence.
+        # Both caps that produced these rows, so a "1,800 s cap" claim is evidence. A row with
+        # no recorded cap (a legacy row in a resumed run-id) is counted, not silently dropped.
         "session_timeout_seconds": sorted(
             {item["session_timeout_seconds"] for item in items if item.get("session_timeout_seconds")}
+        ),
+        "session_timeout_seconds_missing": sum(
+            1 for item in items if not item.get("session_timeout_seconds")
         ),
         "verifier_timeout_seconds": sorted(
             {item.get("verifier_timeout_seconds", VERIFIER_TIMEOUT) for item in items}
@@ -780,6 +844,68 @@ def _timeout_rows(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def _summary_document(
+    *,
+    run_id: str,
+    provenance: dict[str, Any],
+    model: str,
+    samples: int,
+    n_runs: int,
+    overall: list[dict[str, Any]],
+    rows: list[dict[str, Any]],
+    timeouts: list[dict[str, Any]],
+    verifier_reruns: list[dict[str, Any]],
+    caveats: list[str],
+) -> dict[str, Any]:
+    """summary.json: the committed Track B shape, plus a RELATIVE pointer to the sibling
+    scorecard so a reader of the summary alone can reach the derived facts. The validator
+    resolves that pointer; it is never an absolute or gitignored path."""
+    return {
+        "schema": "pact-bench/track-b-result/1",
+        "run_id": run_id,
+        "scorecard": "scorecard.json",
+        "plugin_version": provenance["plugin_version"],
+        "plugin_sha": provenance["plugin_sha"],
+        "model": model,
+        "samples": samples,
+        "n_runs": n_runs,
+        "overall": overall,
+        "rows": rows,
+        "timeouts": timeouts,
+        "verifier_reruns": verifier_reruns,
+        "caveats": caveats,
+    }
+
+
+def _checked_temp_root(value: str) -> Path:
+    """--temp-root through prepare.check_clean_root: resolved, outside the repository, a
+    directory when it exists, and with no Claude Code memory or project-settings file in it or
+    its parents (the same refusal native_eval and plugin_eval apply to their temp root)."""
+    return prepare.check_clean_root(Path(value).expanduser())
+
+
+def _check_resume_model(results: list[dict[str, Any]], model: str) -> None:
+    """Refuse to append runs with a different model to an existing run-id: the scorecard names
+    one model, so a resumed population mixing two would misdescribe its own rows. A row with
+    no recorded model predates the field and cannot be checked."""
+    for item in results:
+        recorded = item.get("model")
+        if recorded is not None and recorded != model:
+            raise SystemExit(
+                f"run-id was produced with model {recorded!r}; refusing to resume with {model!r}"
+            )
+
+
+MEASURED_STATUSES = {"success", "timeout", "hidden_fail"}
+
+
+def _matrix_exit_code(results: list[dict[str, Any]]) -> int:
+    """0 when at least one measured outcome exists. A timeout and a hidden failure are
+    measured outcomes; only a matrix with nothing but harness errors (or no rows at all)
+    exits non-zero, so an all-timeout run is a completed run."""
+    return 0 if any(item.get("status") in MEASURED_STATUSES for item in results) else 1
+
+
 def run_matrix(args: argparse.Namespace) -> int:
     tasks = discover_tasks(TASKS, args.tasks.split(",") if args.tasks else None)
     conditions = [part.strip() for part in args.conditions.split(",") if part.strip()]
@@ -806,6 +932,8 @@ def run_matrix(args: argparse.Namespace) -> int:
                 continue
             results.append(item)
             existing_keys.add((item["task"], item["condition"], int(item["sample"])))
+    _check_resume_model(results, args.model)
+    retry: set[tuple[str, str, int]] = set()
     if args.retry_errors:
         retry = {
             key
@@ -823,17 +951,19 @@ def run_matrix(args: argparse.Namespace) -> int:
                 if (item["task"], item["condition"], int(item["sample"])) not in retry
             ]
             existing_keys -= retry
-            # Rewrite now so a resume cannot mix stale error rows with the retried ones.
-            results_path.write_text(
-                "".join(json.dumps(item) + "\n" for item in results), encoding="utf-8"
-            )
     jobs = [job for job in jobs if (job[0].id, job[1], job[2]) not in existing_keys]
     print(json.dumps({"run_id": run_id, "new_jobs": len(jobs), "already_done": len(existing_keys), "tasks": [t.id for t in tasks]}, indent=2), flush=True)
     if args.dry_run:
         return 0
-    # Absolute: the workspace path is appended to the verifier child's sys.path, where a
-    # relative path would resolve against the child's cwd and point at the wrong tree.
-    temp_root = Path(args.temp_root).expanduser().resolve()
+    if retry:
+        # Written only after the dry-run return: a preview must never edit the retained rows
+        # (and must not drop malformed JSONL lines the reader skipped).
+        results_path.write_text(
+            "".join(json.dumps(item) + "\n" for item in results), encoding="utf-8"
+        )
+    # check_clean_root also resolves the path: the workspace joins the verifier child's
+    # sys.path, where a relative entry would resolve against the child's cwd (wrong tree).
+    temp_root = _checked_temp_root(args.temp_root)
     with results_path.open("a", encoding="utf-8") as fh:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures = {
@@ -856,6 +986,9 @@ def run_matrix(args: argparse.Namespace) -> int:
                 try:
                     result = future.result()
                 except Exception as exc:
+                    # A crashed job is a harness error, not a measured row: no model is
+                    # recorded here, and _check_resume_model treats it as unknown and allows
+                    # the retry (the row is replaced, not mixed into a measured population).
                     result = {
                         "task": task.id,
                         "condition": condition,
@@ -908,6 +1041,10 @@ def run_matrix(args: argparse.Namespace) -> int:
         "session_timeout_seconds": sorted(
             {item["session_timeout_seconds"] for item in results if item.get("session_timeout_seconds")}
         ),
+        # Rows in this run-id whose cap was not recorded (legacy rows after a resume).
+        "session_timeout_seconds_missing": sum(
+            1 for item in results if not item.get("session_timeout_seconds")
+        ),
         "verifier_timeout_seconds": VERIFIER_TIMEOUT,
         "status_counts": dict(Counter(item.get("status") for item in results)),
         "overall": aggregate_overall(results),
@@ -916,25 +1053,22 @@ def run_matrix(args: argparse.Namespace) -> int:
         "verifier_reruns": verifier_reruns,
         "caveats": caveats,
     }
-    summary = {
-        "schema": "pact-bench/track-b-result/1",
-        "run_id": run_id,
-        "plugin_version": provenance["plugin_version"],
-        "plugin_sha": provenance["plugin_sha"],
-        "model": args.model,
-        "samples": args.samples,
-        "n_runs": len(results),
-        "overall": scorecard["overall"],
-        "rows": scorecard["rows"],
-        "timeouts": timeouts,
-        "verifier_reruns": verifier_reruns,
-        "caveats": caveats,
-    }
+    summary = _summary_document(
+        run_id=run_id,
+        provenance=provenance,
+        model=args.model,
+        samples=args.samples,
+        n_runs=len(results),
+        overall=scorecard["overall"],
+        rows=scorecard["rows"],
+        timeouts=timeouts,
+        verifier_reruns=verifier_reruns,
+        caveats=caveats,
+    )
     (out_dir / "scorecard.json").write_text(json.dumps(scorecard, indent=2) + "\n", encoding="utf-8")
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(scorecard["overall"], indent=2), flush=True)
-    # A matrix where every job errored must not exit 0 as if it were a completed baseline.
-    return 0 if any(item.get("status") == "success" for item in results) else 1
+    return _matrix_exit_code(results)
 
 
 def main(argv: list[str] | None = None) -> int:

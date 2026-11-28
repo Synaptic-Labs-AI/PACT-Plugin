@@ -47,12 +47,20 @@ accumulated `n_runs`, so a resumed run cannot silently mix the two.
   option 1 in the disposable benchmark workspace. It does not inspect the
   command being approved, and the child already runs with bypassPermissions.
   Only run trusted fixtures.
+- "Only run trusted fixtures" includes executable startup configuration: a
+  workspace `.claude/settings.json` with a SessionStart hook runs at child
+  startup with the runner's environment (measured), so an untrusted fixture can
+  execute code before the task prompt is ever sent.
 - Completion is the sentinel. Status is timeout-first: a run that hit its
   session cap is recorded as `timeout` even when its hidden tests passed, and
   both the session cap used and the verifier timeout are recorded in every row.
+  The sentinel is re-read once after the wait loop, so a DONE written between
+  the last poll and the deadline is not recorded as incomplete.
 - The verifier timeout is 300 s. Only a verifier TIMEOUT is retried, and every
   attempt keeps its own rc, counts and output tail (`hidden.attempt_records`,
-  `verifier_reruns`), so an absorbed first-attempt timeout stays visible.
+  `verifier_reruns`), so an absorbed first-attempt timeout stays visible. A
+  completed attempt that did not pass — failing suite, skip-all rc 0, refused
+  report — is the subject's result and is not retried.
 
 ## Verifier isolation
 
@@ -80,16 +88,22 @@ as follows:
 - The verifier runs in its own process group (prepare.run_process_group), and
   run artifacts are created 0600 under a private umask.
 
-Residual, documented rather than claimed closed: the hidden tests import
-subject code in-process, so a hostile implementation can monkeypatch pytest or
-rewrite the JUnit report from inside its own import. The module-shadow route is
-closed (see the `-P` + append bullet above), but a narrower one remains: once
-the workspace is on `sys.path`, any module resolved AFTER that point can still
-be shadowed by a workspace file of the same name — for example a lazily imported
-dependency of the subject's own code. Closing that needs out-of-process
-sandboxing or a restricted import hook, which this runner does not provide.
-Filesystem isolation is environment-only: subject code can still open absolute
-host paths.
+Residual, documented rather than claimed closed. Two limits remain, and neither
+is closable by environment-only isolation:
+
+- Module shadowing is narrowed to names that are NOT importable from any earlier
+  path — the task's own package and genuinely new module names. Installed
+  modules, including ones imported lazily after the workspace joins the path,
+  still resolve from site-packages because the workspace is appended, not
+  inserted; and the `-P` bootstrap keeps the workspace off the path until pytest
+  has loaded, so a workspace `pytest.py` or `pytest/` cannot shadow the scorer.
+- The subject runs as the SAME OS user as the harness, and filesystem isolation
+  is environment-only: it can open absolute host paths and can write into the
+  interpreter and the site-packages that score it. Against a hostile same-user
+  subject the verdict is therefore forgeable — the hidden tests also import
+  subject code in-process, so monkeypatching pytest or rewriting the JUnit
+  report from inside an import is possible. Closing this needs a different OS
+  user or out-of-process sandboxing, which this runner does not provide.
 
 ## Agent memory and git isolation
 
@@ -98,11 +112,12 @@ host paths.
   .claude/CLAUDE.md, .claude/settings*.json or a non-empty .claude/rules in it
   or any parent.
 - `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` is set in the child environment, so
-  CLAUDE.md discovery is off entirely. Measured: a marker placed in an ancestor
-  `.claude/CLAUDE.md` appears 4 times in the child transcript without the
-  variable and 0 times with it (this is how the operator's user memory reached
-  the published baseline, whose workspaces were ancestors of
-  /home/ubuntu/.claude/CLAUDE.md).
+  CLAUDE.md discovery is off entirely; the CLI binary carries that symbol. An
+  ad-hoc probe on 2026-11-28 found a marker placed in an ancestor
+  `.claude/CLAUDE.md` 4 times in the child transcript without the variable and
+  0 times with it. That is how the operator's user memory reached the published
+  baseline, whose workspaces were ancestors of /home/ubuntu/.claude/CLAUDE.md;
+  the observation is one probe on one binary build, not a general measurement.
 - git always runs with every GIT_* variable stripped, GIT_CONFIG_GLOBAL=/dev/null,
   GIT_CONFIG_NOSYSTEM=1, hooks off and gpg signing off, and the seed refuses a
   `--show-toplevel` that is not the workspace. The seed commit and the agent's

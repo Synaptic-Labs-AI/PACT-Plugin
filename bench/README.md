@@ -123,10 +123,14 @@ A committed Track B run is
 bench/track-b/results/<plugin version>/<run id>/ holding scorecard.json
 (`pact-bench/track-b-scorecard/1`), summary.json
 (`pact-bench/track-b-result/1`) and report.md. The producer is
-bench/runner/track_b.py; its aggregation functions build both JSON files. A
-re-derived artifact keeps that shape and adds a `derivation` block naming the
-retained raw source, the fields normalised to the producer's definitions, the
-verifier and session caps, and any excluded run with its raw evidence.
+bench/runner/track_b.py; its aggregation functions build both JSON files.
+summary.json carries a relative `scorecard` pointer to its sibling
+scorecard.json, and the validator resolves that pointer, so a reader of the
+summary alone can reach the derived facts. A re-derived SCORECARD keeps that
+shape and adds a `derivation` block naming the retained raw source, the fields
+normalised to the producer's definitions, the verifier and session caps, and any
+excluded run with its raw evidence; a live run's scorecard has no derivation
+block, and the validator checks derivation keys only when the block is present.
 `scorecard.json` and `summary.json` share `run_id`, `overall`, `rows`,
 `timeouts` and `verifier_reruns`; the run id is the directory name and the
 parent directory is the plugin version.

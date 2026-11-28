@@ -18,9 +18,12 @@ Every task is validated and reported; the exit code is 1 if any task failed.
 Any Exception inside one task becomes that task's fail row.
 Children (git and pytest) get only PATH, LANG, TERM and LC_* from the host
 environment, with HOME and TMPDIR pointed at the task's temp dir. Git also runs
-with no global or system config and with hooks off. Not isolated: pytest's ini
-search still walks up from the temp dir, so an ini file there or above (e.g. a
-stray /tmp/pytest.ini) applies when the fixture has none of its own.
+with no global or system config and with hooks off. Hidden-test runs use the
+runner's own invocation (an explicit ini, -o addopts= and a --confcutdir at the
+hidden-tests directory), so a fixture conftest.py, pyproject or pytest.ini cannot
+change what validation proves. Not isolated: the fixture's own SEED runs keep
+pytest's ini search walking up from the temp dir, so an ini file there or above
+(e.g. a stray /tmp/pytest.ini) still applies to them.
 """
 from __future__ import annotations
 
@@ -82,7 +85,14 @@ def _child_env(home: Path) -> dict[str, str]:
         for key, value in os.environ.items()
         if key in prepare.INHERITED_ENV_KEYS or key.startswith(prepare.INHERITED_ENV_PREFIXES)
     }
-    env.update(GIT_ENV, HOME=str(home), TMPDIR=str(home), PYTHONDONTWRITEBYTECODE="1")
+    env.update(
+        GIT_ENV,
+        HOME=str(home),
+        TMPDIR=str(home),
+        PYTHONDONTWRITEBYTECODE="1",
+        # The runner's verifier disables plugin autoload; validation must prove that run.
+        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+    )
     return env
 
 
@@ -165,6 +175,34 @@ def validate_task(task_dir: Path, python: str) -> dict[str, Any]:
     }
 
 
+HIDDEN_BOOTSTRAP = "import sys, pytest; sys.path.append(sys.argv[1]); raise SystemExit(pytest.main(sys.argv[2:]))"
+
+
+def _hidden_pytest_cmd(python: str, workspace: Path, hidden: Path, ini: Path) -> list[str]:
+    """The runner's verifier command for hidden tests: pytest is imported before the workspace
+    joins sys.path (-P + the bootstrap), an explicit ini and -o addopts= replace the fixture's
+    pytest config, and --confcutdir cuts conftest discovery above the hidden-tests directory.
+    Validation must prove what production does, not a more permissive invocation."""
+    return [
+        python,
+        "-P",
+        "-c",
+        HIDDEN_BOOTSTRAP,
+        str(workspace),
+        "-q",
+        "-p",
+        "no:randomly",
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "addopts=",
+        "-c",
+        str(ini),
+        f"--confcutdir={hidden}",
+        str(hidden),
+    ]
+
+
 def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python: str, timeout: int) -> None:
     pytest_cmd = [python, "-m", "pytest", "-q", "-p", "no:randomly", "-p", "no:cacheprovider"]
 
@@ -181,6 +219,8 @@ def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python
 
     with tempfile.TemporaryDirectory(prefix="pact-task-") as tmp:
         work = Path(tmp) / "work"
+        hidden_ini = Path(tmp) / "hidden-pytest.ini"
+        hidden_ini.write_text("[pytest]\naddopts =\n", encoding="utf-8")
         shutil.copytree(fixture, work)
         _git(["init", "-q", "-b", "main"], work, task_id, timeout)
         _git(["add", "-A"], work, task_id, timeout)
@@ -191,7 +231,8 @@ def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python
             raise TaskInvalid(f"{task_id}: seed tests failed:\n{seed.stdout[-4000:]}\n{seed.stderr[-2000:]}")
 
         shutil.copytree(hidden, work / HIDDEN_DIR)
-        before = pytest(HIDDEN_DIR)
+        hidden_cmd = _hidden_pytest_cmd(python, work, work / HIDDEN_DIR, hidden_ini)
+        before = _run(hidden_cmd, work, task_id, timeout)
         if before.returncode == 0:
             raise TaskInvalid(f"{task_id}: hidden tests passed on the untouched fixture (vacuous)")
         if before.returncode != 1:
@@ -215,7 +256,11 @@ def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python
         if not changed.stdout.strip():
             raise TaskInvalid(f"{task_id}: gold patch applied but changed nothing")
 
-        after, after_counts = counted("hidden-after", HIDDEN_DIR)
+        report = Path(tmp) / "hidden-after.xml"
+        after = _run([*hidden_cmd, f"--junitxml={report}"], work, task_id, timeout)
+        if after.returncode == 0 and not report.is_file():
+            raise TaskInvalid(f"{task_id}: pytest wrote no JUnit report for the hidden-after run (junitxml disabled?)")
+        after_counts = _junit_counts(report) if report.is_file() else {"passed": 0, "skipped": 0}
         if after.returncode != 0:
             raise TaskInvalid(f"{task_id}: hidden tests failed after gold patch:\n{after.stdout[-4000:]}\n{after.stderr[-2000:]}")
         if after_counts["passed"] < 1 or after_counts["skipped"]:

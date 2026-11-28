@@ -114,16 +114,40 @@ def test_pytest_runs_with_plugin_isolation_flags(tmp_path: Path, monkeypatch: py
 
     monkeypatch.setattr(validate, "_run", record)
     validate.validate_task(make_task(tmp_path), sys.executable)
-    pytest_calls = [cmd for cmd in calls if cmd[1:3] == ["-m", "pytest"]]
-    assert len(pytest_calls) == 4  # seed, hidden before, hidden after, seed after
-    for cmd in pytest_calls:
+    seed_calls = [cmd for cmd in calls if cmd[1:3] == ["-m", "pytest"]]
+    hidden_calls = [cmd for cmd in calls if cmd[1:3] == ["-P", "-c"]]
+    assert len(seed_calls) == 2  # seed, seed after
+    assert len(hidden_calls) == 2  # hidden before, hidden after
+    for cmd in seed_calls:
         assert cmd[3:8] == ["-q", "-p", "no:randomly", "-p", "no:cacheprovider"]
+    for cmd in hidden_calls:
+        # The runner's verifier invocation: import pytest first, then the runner-owned ini,
+        # empty addopts and a confcutdir at hidden_tests.
+        assert cmd[5:10] == ["-q", "-p", "no:randomly", "-p", "no:cacheprovider"]
+        assert "-o" in cmd and cmd[cmd.index("-o") + 1] == "addopts="
+        assert any(arg.startswith("--confcutdir=") for arg in cmd)
 
 
 def test_hidden_xfail_is_not_a_skip(tmp_path: Path) -> None:
     hidden = HIDDEN_TEST + "\n\nimport pytest\n\n\n@pytest.mark.xfail(strict=True)\ndef test_known_bug():\n    assert False\n"
     task = make_task(tmp_path, hidden={"test_hidden.py": hidden})
     assert validate.validate_task(task, sys.executable)["status"] == "pass"
+
+
+def test_fixture_conftest_cannot_affect_the_hidden_run(tmp_path: Path) -> None:
+    """Production verifies hidden tests with --confcutdir at hidden_tests, so a conftest at
+    the fixture root is never loaded for them. A task whose hidden test needs a fixture from
+    fixture/conftest.py must fail validation, not pass here and fail under the runner."""
+    task = make_task(
+        tmp_path,
+        files={"conftest.py": "import pytest\n\n\n@pytest.fixture\ndef helper():\n    return 2\n"},
+        hidden={
+            "test_hidden.py": "from calc import value\n\n\ndef test_fix(helper):\n    assert value() == helper\n"
+        },
+        gold=GOLD,
+    )
+    with pytest.raises(validate.TaskInvalid, match="hidden tests failed after gold patch"):
+        validate.validate_task(task, sys.executable)
 
 
 @pytest.mark.parametrize("where", ["fixture", "hidden_tests"])
@@ -314,22 +338,6 @@ BROKEN = {
         },
         "timed out after 1s",
     ),
-    "patch_skips_every_test": (
-        {"gold": GOLD + _add_patch("conftest.py", SKIP_ALL)},
-        "must run and pass, none skipped: 0 passed",
-    ),
-    "patch_skips_one_hidden_test": (
-        {
-            "hidden": {"test_hidden.py": HIDDEN_TEST + "\n\ndef test_extra():\n    assert value() == 2\n"},
-            "gold": GOLD + _add_patch(
-                "conftest.py",
-                "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n"
-                "    for item in items:\n        if item.name == 'test_extra':\n"
-                "            item.add_marker(pytest.mark.skip(reason='skip'))\n",
-            ),
-        },
-        "1 passed, 1 skipped",
-    ),
     "patch_skips_seed_tests": (
         {"gold": GOLD + _add_patch("tests/conftest.py", SKIP_ALL)},
         "the gold patch removed or skipped seed tests",
@@ -353,16 +361,6 @@ BROKEN = {
             "--- a/tests/test_extra.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-def test_extra():\n-    assert True\n",
         },
         "the gold patch removed or skipped seed tests",
-    ),
-    "patch_xfails_every_hidden_test": (
-        {
-            "gold": _patch("calc.py", "1", "3") + _add_patch(
-                "conftest.py",
-                "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n"
-                "    for item in items:\n        item.add_marker(pytest.mark.xfail(reason='x'))\n",
-            ),
-        },
-        "must run and pass, none skipped: 0 passed, 0 skipped",
     ),
     "missing_gold_patch": ({"meta": {"gold_patch": "no-such.patch"}}, "missing gold_patch"),
     "fixture_path_escapes": ({"meta": {"fixture": "../elsewhere"}}, "resolves outside the task directory"),

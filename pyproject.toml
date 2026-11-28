@@ -8,9 +8,8 @@ description = "Orchestration harness that turns Claude Code into a coordinated t
 addopts = "-p no:randomly"
 
 [tool.ruff]
-# Track B fixtures and hidden tests are deliberately flawed challenge inputs,
-# not harness code; changing them would invalidate their gold patches.
+# Track B fixtures are deliberately flawed challenge inputs, not harness code; changing them
+# would invalidate their gold patches. The hidden tests ARE correct test code and are linted.
 extend-exclude = [
     "bench/tasks/*/fixture",
-    "bench/tasks/*/hidden_tests",
 ]

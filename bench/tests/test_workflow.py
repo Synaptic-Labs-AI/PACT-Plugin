@@ -104,10 +104,12 @@ def test_path_matcher_shapes() -> None:
             _covered("x", [pattern])
 
 
-def test_path_filter_covers_every_file_the_bench_tests_read(pytestconfig: pytest.Config) -> None:
-    # Every ROOT / "..." or REPO_ROOT / "..." path chain in a bench test module that names an
+def test_path_filter_covers_every_literal_root_read_in_bench_tests(pytestconfig: pytest.Config) -> None:
+    # Every ROOT / "..." or REPO_ROOT / "..." literal chain in a bench test module that names an
     # existing path, plus pytest's own config file. A chain naming nothing on disk (an --out
-    # target a test creates) is not a read.
+    # target a test creates) is not a read. Reads made through helpers or constants (for example
+    # runner.TASKS) are NOT visible to this scan; they are covered only because they sit under
+    # bench/**, which the workflow filter matches wholesale.
     read = set()
     for module in (ROOT / "bench" / "tests").glob("*.py"):
         for chain in re.findall(r'\b(?:REPO_)?ROOT((?:\s*/\s*"[^"]+")+)', module.read_text(encoding="utf-8")):

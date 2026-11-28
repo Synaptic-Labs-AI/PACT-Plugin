@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -302,3 +304,346 @@ def test_verifier_requires_a_passing_non_skipped_suite(tmp_path: Path, monkeypat
 def test_pexpect_is_not_imported_at_module_scope() -> None:
     # The module must import in a pexpect-free interpreter so CI executes these tests.
     assert "pexpect" not in vars(track_b)
+
+
+class _Clock:
+    """A fake clock for run_one: sleep advances it, so session caps pass instantly."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class _PtyTimeout(Exception):
+    pass
+
+
+class _PtyEof(Exception):
+    pass
+
+
+class _FakeChild:
+    """The pexpect child surface run_one uses. behavior drives the classification arm:
+    "dead" (process gone), "alive" (never writes the sentinel), "sentinel" (writes it)."""
+
+    def __init__(self, sentinel: Path, behavior: str, clock: _Clock) -> None:
+        self.sentinel = sentinel
+        self.behavior = behavior
+        self.clock = clock
+        self.logfile = None
+        self.exitstatus = 0
+        self.signalstatus = None
+        self._reads = 0
+
+    def expect(self, patterns: list[object], timeout: float | None = None) -> int:
+        return len(patterns) - 1  # the TIMEOUT sentinel: no startup screen ever matches
+
+    def send(self, text: str) -> None:
+        pass
+
+    def sendline(self, text: str) -> None:
+        pass
+
+    def sendcontrol(self, key: str) -> None:
+        pass
+
+    def isalive(self) -> bool:
+        return self.behavior != "dead"
+
+    def read_nonblocking(self, size: int = 65536, timeout: float = 0.5) -> str:
+        self._reads += 1
+        self.clock.now += 1.0  # the quiet-wait loop has no sleep; advance so it terminates
+        if self.behavior == "sentinel" and self._reads == 1:
+            self.sentinel.write_text("DONE\n", encoding="utf-8")
+            return ""
+        raise _PtyTimeout()
+
+    def close(self, force: bool = False) -> None:
+        pass
+
+    def wait(self) -> None:
+        pass
+
+
+def _install_fake_pexpect(monkeypatch: pytest.MonkeyPatch, child: _FakeChild) -> None:
+    module = types.ModuleType("pexpect")
+    module.spawn = lambda *args, **kwargs: child  # type: ignore[attr-defined]
+    module.TIMEOUT = _PtyTimeout  # type: ignore[attr-defined]
+    module.EOF = _PtyEof  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pexpect", module)
+
+
+def _run_one_fixture(tmp_path: Path) -> tuple[track_b.Task, Path]:
+    task_dir = tmp_path / "task"
+    (task_dir / "fixture").mkdir(parents=True)
+    (task_dir / "fixture" / "file.txt").write_text("x\n", encoding="utf-8")
+    (task_dir / "hidden_tests").mkdir()
+    (task_dir / "hidden_tests" / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+    (task_dir / "prompt.md").write_text("Do the thing.\n", encoding="utf-8")
+    probe = tmp_path / "probe"
+    (probe / "config").mkdir(parents=True)
+    (probe / "config" / "settings.json").write_text('{"env": {}}', encoding="utf-8")
+    token = tmp_path / "token"
+    token.write_text("test-token\n", encoding="utf-8")
+    (probe / "manifest.json").write_text(
+        json.dumps({"provider": {"token_file": str(token), "base_url": "https://example.invalid"}}),
+        encoding="utf-8",
+    )
+    task = track_b.Task(
+        id="probe",
+        directory=task_dir,
+        fixture=task_dir / "fixture",
+        hidden_tests=task_dir / "hidden_tests",
+        prompt=task_dir / "prompt.md",
+        timeout_seconds=60,
+    )
+    return task, probe
+
+
+@pytest.mark.parametrize(
+    ("behavior", "timeout", "hidden_passed", "expected"),
+    [
+        # Status precedence: timeout > hidden outcome > sentinel > error. A dead PTY whose
+        # code still passes hidden tests is an outcome success with completed=False.
+        ("dead", 60, False, ("error", False, False)),
+        ("dead", 60, True, ("success", False, False)),
+        ("alive", 5, True, ("timeout", False, True)),
+        ("sentinel", 60, True, ("success", True, False)),
+        ("sentinel", 60, False, ("hidden_fail", True, False)),
+    ],
+)
+def test_run_one_classifies_the_pty_outcome(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    behavior: str,
+    timeout: int,
+    hidden_passed: bool,
+    expected: tuple[str, bool, bool],
+) -> None:
+    task, probe = _run_one_fixture(tmp_path)
+    clock = _Clock()
+    out_root = tmp_path / "out"
+    run_dir = out_root / "run-1" / "probe" / "solo" / "sample-1"
+    _install_fake_pexpect(monkeypatch, _FakeChild(run_dir / "DONE", behavior, clock))
+    monkeypatch.setattr(track_b, "time", clock)
+    monkeypatch.setattr(
+        track_b,
+        "run_hidden_tests",
+        lambda *args, **kwargs: {"passed": hidden_passed, "attempts": 1, "rc": 0, "counts": {}, "output_tail": ""},
+    )
+    result = track_b.run_one(task, "solo", 1, "run-1", probe, out_root, tmp_path / "temp", timeout)
+    assert (result["status"], result["sentinel"], result["timed_out"]) == expected
+    assert json.loads((run_dir / "run.json").read_text(encoding="utf-8"))["status"] == expected[0]
+
+
+def _hidden_task(tmp_path: Path) -> track_b.Task:
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    (hidden / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+    return track_b.Task(
+        id="probe",
+        directory=tmp_path,
+        fixture=tmp_path,
+        hidden_tests=hidden,
+        prompt=tmp_path / "prompt.md",
+        timeout_seconds=60,
+    )
+
+
+def _verifier_report(command: list[str]) -> Path:
+    return Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--junitxml=")))
+
+
+def test_verifier_timeout_is_retried_and_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    calls: list[list[str]] = []
+
+    def fake_run(command: list[str], timeout: int, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        if len(calls) == 1:
+            exc = subprocess.TimeoutExpired(command, timeout)
+            exc.stdout, exc.stderr = "verifier still running", "killed"
+            raise exc
+        _verifier_report(command).write_text('<testsuite><testcase name="ok"/></testsuite>', encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, "1 passed in 0.1s", "")
+
+    monkeypatch.setattr(track_b.prepare, "run_process_group", fake_run)
+    result = track_b.run_hidden_tests(_hidden_task(tmp_path), workspace, tmp_path / "run")
+    assert result["passed"] is True
+    assert result["attempts"] == 2
+    assert result["timed_out"] is True
+    assert [(record["timed_out"], record["passed"], record["rc"]) for record in result["attempt_records"]] == [
+        (True, False, None),
+        (False, True, 0),
+    ]
+    assert "verifier still running" in result["attempt_records"][0]["output_tail"]
+
+
+def test_verifier_timeout_twice_is_a_failure_not_a_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    def always_timeout(command: list[str], timeout: int, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        exc = subprocess.TimeoutExpired(command, timeout)
+        exc.stdout, exc.stderr = "", ""
+        raise exc
+
+    monkeypatch.setattr(track_b.prepare, "run_process_group", always_timeout)
+    result = track_b.run_hidden_tests(_hidden_task(tmp_path), workspace, tmp_path / "run")
+    assert result["passed"] is False
+    assert result["attempts"] == 2
+    assert result["timed_out"] is True
+    assert result["rc"] is None
+
+
+def _write_task_meta(root: Path, name: str, **overrides: object) -> Path:
+    task_dir = root / name
+    task_dir.mkdir()
+    meta: dict[str, object] = {
+        "id": name,
+        "fixture": "fixture",
+        "hidden_tests": "hidden_tests",
+        "prompt": "prompt.md",
+        "timeout_seconds": 60,
+    }
+    meta.update(overrides)
+    (task_dir / "task.json").write_text(json.dumps(meta), encoding="utf-8")
+    return task_dir
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"{",  # undecodable JSON
+        b'{"id": "x"}',  # missing required fields
+        b"[]",  # not an object
+        b'{"id":"x","fixture":"f","hidden_tests":"h","prompt":"p","timeout_seconds":"soon"}',
+        b'{"id": "\xff"}',  # not valid UTF-8
+    ],
+)
+def test_load_task_rejects_a_bad_task_json(tmp_path: Path, payload: bytes) -> None:
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "bad" / "task.json").write_bytes(payload)
+    with pytest.raises(track_b.TaskDefinitionError, match="bad"):
+        track_b.load_task(tmp_path / "bad")
+
+
+def test_discover_tasks_skips_a_bad_task_and_reports_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_task_meta(tmp_path, "good")
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "task.json").write_text("{", encoding="utf-8")
+    assert [task.id for task in track_b.discover_tasks(tmp_path)] == ["good"]
+    err = capsys.readouterr().err
+    assert "skipping invalid task" in err
+    assert "bad" in err
+
+
+def test_discover_tasks_with_only_bad_tasks_exits(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "task.json").write_text("{", encoding="utf-8")
+    with pytest.raises(SystemExit, match="no tasks selected"):
+        track_b.discover_tasks(tmp_path)
+    assert "skipping invalid task" in capsys.readouterr().err
+
+
+def test_seed_workspace_reports_a_git_failure(tmp_path: Path) -> None:
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    (fixture / "file.txt").write_text("x\n", encoding="utf-8")
+    # A regular .git file is not a gitfile git can read, so `git init` fails.
+    (fixture / ".git").write_text("not a git directory\n", encoding="utf-8")
+    with pytest.raises(subprocess.CalledProcessError):
+        track_b.seed_workspace(fixture, tmp_path / "workspace")
+
+
+def _matrix_args(tmp_path: Path, *, retry_errors: bool) -> argparse.Namespace:
+    return argparse.Namespace(
+        tasks=None,
+        conditions="pact",
+        samples=1,
+        run_id="run-x",
+        out=str(tmp_path / "out"),
+        probe=str(tmp_path / "probe-absent"),
+        jobs=1,
+        timeout=1,
+        model="probe-model",
+        dry_run=False,
+        retry_errors=retry_errors,
+        temp_root=str(tmp_path / "temp"),
+    )
+
+
+def _matrix_task(tmp_path: Path) -> track_b.Task:
+    return track_b.Task(
+        id="probe",
+        directory=tmp_path,
+        fixture=tmp_path,
+        hidden_tests=tmp_path,
+        prompt=tmp_path,
+        timeout_seconds=60,
+    )
+
+
+def test_run_matrix_records_a_crashed_job_and_writes_the_scorecard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [_matrix_task(tmp_path)])
+
+    def boom(*args: object, **kwargs: object) -> dict[str, object]:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(track_b, "run_one", boom)
+    assert track_b.run_matrix(_matrix_args(tmp_path, retry_errors=False)) == 1
+    out = tmp_path / "out" / "run-x"
+    rows = [json.loads(line) for line in (out / "results.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert rows == [
+        {"task": "probe", "condition": "pact", "sample": 1, "status": "error", "error": "RuntimeError: boom"}
+    ]
+    scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert scorecard["status_counts"] == {"error": 1}
+    assert (out / "summary.json").is_file()
+
+
+def test_run_matrix_keeps_an_error_row_without_retry_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out" / "run-x"
+    out.mkdir(parents=True)
+    old = {"task": "probe", "condition": "pact", "sample": 1, "status": "error", "error": "old"}
+    (out / "results.jsonl").write_text(json.dumps(old) + "\n", encoding="utf-8")
+    monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [_matrix_task(tmp_path)])
+    calls: list[int] = []
+    monkeypatch.setattr(track_b, "run_one", lambda *args, **kwargs: calls.append(1) or {})
+    assert track_b.run_matrix(_matrix_args(tmp_path, retry_errors=False)) == 1
+    assert calls == []
+    rows = [json.loads(line) for line in (out / "results.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert rows == [old]
+
+
+def test_run_matrix_retry_errors_reruns_and_replaces_the_error_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out" / "run-x"
+    out.mkdir(parents=True)
+    old = {"task": "probe", "condition": "pact", "sample": 1, "status": "error", "error": "old"}
+    (out / "results.jsonl").write_text(json.dumps(old) + "\n", encoding="utf-8")
+    monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [_matrix_task(tmp_path)])
+    new = {"task": "probe", "condition": "pact", "sample": 1, "status": "success", "outcome_pass": True, "completed": True}
+    calls: list[int] = []
+    monkeypatch.setattr(track_b, "run_one", lambda *args, **kwargs: calls.append(1) or new)
+    assert track_b.run_matrix(_matrix_args(tmp_path, retry_errors=True)) == 0
+    assert calls == [1]
+    rows = [json.loads(line) for line in (out / "results.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert rows == [new]
