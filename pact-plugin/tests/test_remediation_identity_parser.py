@@ -3601,3 +3601,23 @@ def test_the_unusable_detail_names_the_space_and_the_set_url_remedy():
     detail = pi.UNUSABLE_ORIGIN_DETAIL
     assert "an http or https url holding a space or a tab, which curl rejects" in detail
     assert "correct it first (git remote set-url origin <url>); otherwise a canonical id" in detail
+
+
+@pytest.mark.parametrize("url", [
+    "ssh://git@h.example/o/r ", "git@h.example:o/r ", "git://h.example/o/r ",
+    "ssh://git@h.example/o/r e", "git@h.example:o/r e", "git://h.example/o/r e",
+])
+def test_the_spellings_of_one_remote_with_a_raw_space_all_decline(url):
+    """git sends a raw space on in the path for ssh, scp and git:// alike
+    (git 2.43: git-upload-pack '/o/r ' and 'o/r '), and a raw space is no
+    segment character, so all three decline with the segment reason; the
+    ssh spelling no longer decodes it into an id ending in %20. RED WHEN one
+    spelling binds an id the others decline."""
+    assert pi.normalize_remote_url(url) is None, url
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None), url
+    assert pi.unrepresentable_detail(url) == "its path is empty or holds a segment an id cannot hold", url
+
+
+def test_control_an_escaped_space_in_an_ssh_path_keeps_its_id():
+    """An escaped space is not a raw one: ssh://h/a%20b keeps its id."""
+    assert pi.normalize_remote_url("ssh://git@h.example/o/a%20b") == "h.example/o/a%20b"

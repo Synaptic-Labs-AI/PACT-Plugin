@@ -1171,6 +1171,13 @@ def normalize_remote_url(url: object) -> Optional[str]:
         # segment rule: `ssh://h/a%2Bb` and `h:a+b` share one id, `%20` stays
         # `%20`, and a decoded `%` becomes `%25`. Other schemes keep their
         # escapes.
+        # A RAW SPACE IN AN SSH PATH declines, as it does in the scp and git://
+        # spellings of the same remote: git sends it on as written in all three
+        # (git 2.43: git-upload-pack '/o/r ' and 'o/r '), and a raw space is
+        # not a character a segment holds (`_normalize_segment`). Decoding
+        # would turn it into `%20` and give this spelling alone an id.
+        if scheme in _HOME_RELATIVE_SCHEMES and " " in path:
+            return None
         sent_path = (
             _ssh_path_as_git_sends_it(path) if scheme in _HOME_RELATIVE_SCHEMES else path
         )
