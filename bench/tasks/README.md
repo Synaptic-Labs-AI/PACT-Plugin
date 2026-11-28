@@ -3,10 +3,11 @@
 Each task is a small, deterministic Python 3.12 stdlib project. The design: the
 agent under test receives fixture/ as its workspace and prompt.md as the
 request, and is scored against hidden_tests/, which are kept out of its
-workspace. The runner that does this is not committed yet; only the validator is.
+workspace. The runner is bench/runner/track_b.py (see bench/runner/README.md);
+the validator is bench/tasks/validate.py.
 
-No task directories are committed yet. Until then
-`bench/.venv/bin/python bench/pact-bench tasks validate` exits with "no tasks found".
+All six task directories are committed here. Validate them with
+`bench/.venv/bin/python bench/pact-bench tasks validate`.
 
 ## Task directory layout
 

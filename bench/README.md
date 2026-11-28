@@ -12,11 +12,21 @@ plugin runtime behavior.
   they make no model or provider calls. Run them with
   `bench/.venv/bin/python -m pytest -q bench/tests` and the CI lint with
   `ruff check --select F401,F821 --target-version py312 bench/ bench/pact-bench`.
-- results/ - committed per-run summaries only, assembled by hand from the raw
+- results/ - committed Track A per-run summaries, assembled by hand from the raw
   runs under .runs/; tests/test_results.py checks them against BENCHMARKS.md.
-- .runs/ - gitignored scratch homes, configs, plugin copies, transcripts.
-- tasks/ - Track B task spec and validator; the task fixtures are not
-  committed yet.
+- track-b/ - committed Track B outcome results under
+  track-b/results/<version>/<run-id>/, re-derived from the retained raw rows;
+  tests/test_track_b_results.py checks each scorecard, summary, report and the
+  track-b/BENCHMARKS.md row.
+- runner/ - the Track B PTY runner, which discovers tasks/, drives the PACT and
+  solo sessions and writes scorecard.json and summary.json; see runner/README.md.
+- plans/ - planned harness configurations. The runner does not read them; each
+  file documents an intended run, and the shipped defaults live in the runner's
+  command-line parser.
+- .runs/ - gitignored scratch homes, configs, plugin copies, transcripts, and
+  the retained raw Track B rows.
+- tasks/ - the six Track B task fixtures, their specs and the validator; see
+  tasks/README.md.
 
 ## Provider setup
 
@@ -106,6 +116,25 @@ composites, the spawn-token median and the smoke result; it checks the Track B c
 the tree SHA, the token min/max, the whole-plugin composite and the smoke
 counts in report.md, and scans BENCHMARKS.md and every file under bench/results
 for token shapes (sk-, eyJ, gh*_, Bearer) and /home or /Users paths.
+
+## Track B result schema
+
+A committed Track B run is
+bench/track-b/results/<plugin version>/<run id>/ holding scorecard.json
+(`pact-bench/track-b-scorecard/1`), summary.json
+(`pact-bench/track-b-result/1`) and report.md. The producer is
+bench/runner/track_b.py; its aggregation functions build both JSON files. A
+re-derived artifact keeps that shape and adds a `derivation` block naming the
+retained raw source, the fields normalised to the producer's definitions, the
+verifier and session caps, and any excluded run with its raw evidence.
+`scorecard.json` and `summary.json` share `run_id`, `overall`, `rows`,
+`timeouts` and `verifier_reruns`; the run id is the directory name and the
+parent directory is the plugin version.
+
+`bench/tests/test_track_b_results.py` checks those invariants, checks that each
+aggregate row is consistent with its own counts, that the report and
+bench/track-b/BENCHMARKS.md carry the committed numbers, and scans the Track B
+artifacts for token shapes and host paths.
 
 ## Limits
 
