@@ -1035,6 +1035,11 @@ def _has_control_character(value: str) -> bool:
 # the login's home exactly as an scp-relative path does.
 _HOME_RELATIVE_SCHEMES = frozenset({"ssh", "git+ssh", "ssh+git"})
 
+# The schemes whose path git decodes before sending it (git 2.43: ssh and
+# git:// send `/a b/r` for both `a b` and `a%20b`); https sends its path
+# to the server as written.
+_DECODED_PATH_SCHEMES = _HOME_RELATIVE_SCHEMES | frozenset({"git"})
+
 
 def _name_the_home(segments: list, login: Optional[str]) -> list:
     """`segments` with a leading `~` (the login's home, alone or with more
@@ -1171,15 +1176,12 @@ def normalize_remote_url(url: object) -> Optional[str]:
         # segment rule: `ssh://h/a%2Bb` and `h:a+b` share one id, `%20` stays
         # `%20`, and a decoded `%` becomes `%25`. Other schemes keep their
         # escapes.
-        # A RAW SPACE IN AN SSH PATH declines, as it does in the scp and git://
-        # spellings of the same remote: git sends it on as written in all three
-        # (git 2.43: git-upload-pack '/o/r ' and 'o/r '), and a raw space is
-        # not a character a segment holds (`_normalize_segment`). Decoding
-        # would turn it into `%20` and give this spelling alone an id.
-        if scheme in _HOME_RELATIVE_SCHEMES and " " in path:
-            return None
+        # THE ID FOLLOWS THE PATH GIT SENDS. For ssh and git:// git decodes
+        # the url's path before sending it (git 2.43: `a b` and `a%20b` both
+        # send `/a b/r`, `a%25b` sends `/a%b/r`), so the path is decoded,
+        # then a space is escaped as `%20` and a `%` as `%25` again.
         sent_path = (
-            _ssh_path_as_git_sends_it(path) if scheme in _HOME_RELATIVE_SCHEMES else path
+            _ssh_path_as_git_sends_it(path) if scheme in _DECODED_PATH_SCHEMES else path
         )
         if sent_path is None:
             return None
@@ -1237,7 +1239,10 @@ def normalize_remote_url(url: object) -> Optional[str]:
             # `srv/Abc`, two directories. Azure DevOps Services is the one
             # exception: its server decodes the scp path, so its `%20` names
             # the same project as the https spelling's `%20`.
-            scp_path = scp_path.replace("%", "%25")
+            # A raw space is sent as written too (`a b/r`), so it is escaped
+            # as `%20`, the id an ssh or git:// spelling sending the same
+            # path gets, while a literal `%20` (sent as `a%20b`) stays apart.
+            scp_path = scp_path.replace("%", "%25").replace(" ", "%20")
         github_unserved = _github_does_not_serve(scp_path)
         path = _strip_path_suffixes(scp_path)
         segments = _split_path(path)

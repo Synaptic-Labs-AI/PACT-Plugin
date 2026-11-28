@@ -3603,21 +3603,35 @@ def test_the_unusable_detail_names_the_space_and_the_set_url_remedy():
     assert "correct it first (git remote set-url origin <url>); otherwise a canonical id" in detail
 
 
-@pytest.mark.parametrize("url", [
-    "ssh://git@h.example/o/r ", "git@h.example:o/r ", "git://h.example/o/r ",
-    "ssh://git@h.example/o/r e", "git@h.example:o/r e", "git://h.example/o/r e",
+@pytest.mark.parametrize(("url", "sent"), [
+    ("ssh://git@h.example/a b/r", "/a b/r"),
+    ("ssh://git@h.example/a%20b/r", "/a b/r"),
+    ("git://h.example/a b/r", "/a b/r"),
+    ("git://h.example/a%20b/r", "/a b/r"),
+    ("git@h.example:a b/r", "a b/r"),
+    ("git@h.example:a%20b/r", "a%20b/r"),
+    ("ssh://git@h.example/a%25b/r", "/a%b/r"),
+    ("git@h.example:a%b/r", "a%b/r"),
+    ("ssh://git@h.example/o/r ", "/o/r "),
+    ("git@h.example:o/r ", "o/r "),
+    ("git://h.example/o/r ", "/o/r "),
 ])
-def test_the_spellings_of_one_remote_with_a_raw_space_all_decline(url):
-    """git sends a raw space on in the path for ssh, scp and git:// alike
-    (git 2.43: git-upload-pack '/o/r ' and 'o/r '), and a raw space is no
-    segment character, so all three decline with the segment reason; the
-    ssh spelling no longer decodes it into an id ending in %20. RED WHEN one
-    spelling binds an id the others decline."""
-    assert pi.normalize_remote_url(url) is None, url
-    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None), url
-    assert pi.unrepresentable_detail(url) == "its path is empty or holds a segment an id cannot hold", url
+def test_the_id_follows_the_path_git_sends(url, sent):
+    """git 2.43 decodes an ssh and a git:// path before sending it and sends
+    an scp path as written (git-upload-pack '/a b/r' for 'a b' and 'a%20b',
+    'a%20b/r' for an scp literal). The id is the sent path with a space
+    escaped as %20 and a % as %25, so spellings that send one path share an
+    id, spellings that send different paths do not, and no spelling
+    declines for a space git sends. RED WHEN a raw space declines, or an scp
+    literal %20 collides with a real space."""
+    from urllib.parse import quote
+
+    expected = "h.example/" + quote(sent.lstrip("/").rstrip("/"), safe="/")
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_CANONICAL, expected), url
 
 
-def test_control_an_escaped_space_in_an_ssh_path_keeps_its_id():
-    """An escaped space is not a raw one: ssh://h/a%20b keeps its id."""
-    assert pi.normalize_remote_url("ssh://git@h.example/o/a%20b") == "h.example/o/a%20b"
+def test_an_scp_literal_percent_twenty_is_not_a_space():
+    """git sends an scp a%20b as the three characters, a directory other than
+    'a b', so the two get different ids."""
+    assert pi.normalize_remote_url("git@h.example:a%20b/r") == "h.example/a%2520b/r"
+    assert pi.normalize_remote_url("git@h.example:a b/r") == "h.example/a%20b/r"
