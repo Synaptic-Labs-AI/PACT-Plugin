@@ -3739,3 +3739,13 @@ def test_an_at_sign_in_an_scp_path_still_declines():
     '@' keeps the segment rule's decline."""
     assert pi.classify_remote_origin("deploy-token:SECRET@github.com/owner/repo") == (pi.OUTCOME_DECLINE, None)
     assert pi.classify_remote_origin("git@h.example:a@b/r") == (pi.OUTCOME_DECLINE, None)
+
+
+@pytest.mark.parametrize("ws", [" ", "\t", "\u00a0", "\u3000", "\u2003", "\u2028"])
+def test_whitespace_in_an_scp_host_gets_the_invalid_host_reason(ws):
+    """git reads git@ho<ws>st:o/r as scp, and the host is invalid; the
+    decline names that, as the ssh:// spelling's does. A tab or a Unicode
+    space there gave no reason text. RED WHEN the scp form's reason is None."""
+    for url in (f"git@ho{ws}st:o/r", f"ssh://git@ho{ws}st/o/r"):
+        assert pi.classify_remote_origin(url)[0] == pi.OUTCOME_DECLINE, url
+        assert pi.unrepresentable_detail(url) == "its host is not a valid host name", url

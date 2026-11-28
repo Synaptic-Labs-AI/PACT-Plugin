@@ -1566,6 +1566,12 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
     else:
         scp_match = _scp_match(value)
         if scp_match is None:
+            # A host our grammar cannot split (one holding a space, a tab or
+            # other whitespace) that git still reads as scp: name its host.
+            if _git_reads_as_scp(value):
+                host = value.partition(":")[0].rpartition("@")[2]
+                if not (host.isascii() and _valid_host(host.lower())):
+                    return "its host is not a valid host name"
             return None
         authority = scp_match.group("host")
     if "?" in value or "#" in value:
