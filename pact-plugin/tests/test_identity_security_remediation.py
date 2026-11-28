@@ -44,12 +44,15 @@ class TestLeadingBytesClassification:
 
     def test_leading_whitespace_before_a_url_is_disclosed_not_silent(self):
         """A leading space makes git refuse the url, so it takes the folder
-        name WITH the unusable-origin disclosure, never silently; a trailing
-        space after a valid scheme, which git hands to its transport, still
-        declines."""
+        name WITH the unusable-origin disclosure, never silently. A trailing
+        space after an https url is refused by curl too, so it is disclosed
+        the same way, and one after an ssh url, which ssh sends on in the
+        path, still declines."""
         assert pi.classify_remote_origin(" https://h/o/r")[0] == NO_PORTABLE_ORIGIN
         assert pi._git_cannot_use(" https://h/o/r")
-        assert pi.classify_remote_origin("https://h/o/r ")[0] == DECLINE
+        # A trailing space: curl rejects an https url, ssh sends it on.
+        assert pi.classify_remote_origin("https://h/o/r ")[0] == NO_PORTABLE_ORIGIN
+        assert pi.classify_remote_origin("ssh://h/o/r ")[0] != NO_PORTABLE_ORIGIN
 
     def test_a_leading_space_before_a_local_path_stays_local(self):
         """The classification strip must not turn local paths into declines."""

@@ -1406,7 +1406,8 @@ def _git_cannot_use(url: str) -> bool:
     not one git can connect to (`_valid_port`): curl rejects it before
     connecting, port 0 never connects, and ssh and git's daemon client take
     `host:abc` as a host name no resolver answers. So is a url or scp form
-    whose host is in the `.invalid` namespace (`_invalid_namespace`)."""
+    whose host is in the `.invalid` namespace (`_invalid_namespace`), and an
+    http or https url ending in a space or a tab."""
     value = _strip_one_terminator(url)
     if _invalid_namespace(value):
         return True
@@ -1417,6 +1418,12 @@ def _git_cannot_use(url: str) -> bool:
         return True
     if scheme.group("scheme").lower() not in _ACCEPTED_SCHEMES:
         return False
+    # A TRAILING SPACE OR TAB on an http(s) url: curl rejects it before
+    # connecting ("URL rejected: Malformed input to a URL function", git
+    # 2.43). ssh, scp and git:// send it on as part of the path, so they keep
+    # their own rule.
+    if scheme.group("scheme").lower() in ("http", "https") and value[-1:] in (" ", "\t"):
+        return True
     port = _url_port(value[scheme.end():])
     return bool(port) and not _valid_port(port)
 

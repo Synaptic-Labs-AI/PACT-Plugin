@@ -280,12 +280,14 @@ class TestNormalizationEquivalence:
         stored value, and git keeps it: measured on git 2.43, a config value
         `url = "file://<path>/bare.git\\n"` makes `git ls-remote origin` fail
         with "'<path>/bare.git\\n' does not appear to be a git repository".
-        So the value declines rather than binding host/owner/repo, and a
-        trailing space declines too.
+        So the value declines rather than binding host/owner/repo. A
+        trailing space never binds one either: curl rejects it on https
+        (git 2.43), so it is an unusable origin.
         """
         assert pi.normalize_remote_url("https://host/owner/repo\n") is None
         assert pi.classify_remote_origin("https://host/owner/repo\n") == (DECLINE, None)
-        assert pi.classify_remote_origin("https://host/owner/repo ") == (DECLINE, None)
+        assert pi.normalize_remote_url("https://host/owner/repo ") is None
+        assert pi.classify_remote_origin("https://host/owner/repo ") == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None)
 
     @pytest.mark.parametrize(
         "value",

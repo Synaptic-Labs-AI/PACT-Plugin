@@ -1030,7 +1030,6 @@ class TestPercentEncodingIsNormalisedNotDecoded:
             "https://host/o/re%4",
             "https://host/o/re%",
             "https://host/o/re po",
-            "https://host/o/re%20po ",
             "https://host/o/a@b",
         ],
     )
@@ -3482,6 +3481,11 @@ def test_the_classifier_docstring_states_the_host_rule_valid_host_applies():
     ("https://127.0.0.1/o/r", pi.OUTCOME_NO_PORTABLE_ORIGIN),
     ("https://h.invalid/o/r", pi.OUTCOME_NO_PORTABLE_ORIGIN),
     ("https://-bad.example/o/r", pi.OUTCOME_DECLINE),
+    # A trailing space or tab: curl rejects an http(s) url (git 2.43), while
+    # ssh, scp and git:// send it on in the path.
+    ("https://git.acme.io/o/r ", pi.OUTCOME_NO_PORTABLE_ORIGIN),
+    ("https://git.acme.io/o/r\t", pi.OUTCOME_NO_PORTABLE_ORIGIN),
+    ("http://git.acme.io/o/r ", pi.OUTCOME_NO_PORTABLE_ORIGIN),
     ("a_b://bad\x01", pi.OUTCOME_NO_PORTABLE_ORIGIN),
     (" https://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
     ("\thttps://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
@@ -3520,3 +3524,15 @@ def test_no_unrepresentable_reason_for_an_origin_that_does_not_decline(url):
     working remote is given a decline reason."""
     assert pi.classify_remote_origin(url)[0] != pi.OUTCOME_DECLINE
     assert pi.unrepresentable_detail(url) is None
+
+
+@pytest.mark.parametrize("url", [
+    "ssh://git@git.acme.io/o/r ", "git@git.acme.io:o/r ", "git://git.acme.io/o/r ",
+    "https://git.acme.io/o/r\u00a0",
+])
+def test_a_trailing_space_git_sends_on_is_not_an_unusable_origin(url):
+    """ssh, scp and git:// send a trailing space on in the path, and curl
+    takes a trailing no-break space (git 2.43), so these keep their own
+    outcome. RED WHEN the trailing-space rule reaches past http(s)."""
+    assert not pi._git_cannot_use(url)
+    assert pi.classify_remote_origin(url)[0] != pi.OUTCOME_NO_PORTABLE_ORIGIN
