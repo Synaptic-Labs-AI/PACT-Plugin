@@ -36,4 +36,5 @@ CLAUDE.md
 
 # PACT benchmark scratch state and raw runs
 bench/.runs/
-bench/.venv/
+# bench/bootstrap.sh's build dir (bench/.venv itself is covered by .venv/ above)
+bench/.venv-new.*/

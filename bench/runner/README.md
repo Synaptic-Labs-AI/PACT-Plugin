@@ -41,7 +41,7 @@ bench/results/<version>/.
 
 ## Current baseline
 
-bench/results/4.8.38/track-b-n3-2026-11-26b/ records n=3:
+bench/track-b/results/4.8.38/track-b-n3-2026-11-26b/ records n=3:
 PACT 18/18 hidden outcomes, solo 18/18; PACT completion 15/18 (three 1,800 s
 caps), mean 1,103 s/74.1M tokens vs solo 233 s/4.2M. See that report for the
 per-task table and caveats.

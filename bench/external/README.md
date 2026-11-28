@@ -10,19 +10,24 @@ not a second copy of that suite.
 
 | Field | Value |
 |---|---|
-| Map version | `1.0.1` |
-| Decision hash | `sha256:eb9831b083eee27893d7489775edf3745a1cf5ab8f3fe83e70307de3f7b5b6ac` — sha256 of the sorted, newline-joined rows `check id|decision|status` (no trailing newline), exactly as listed in the summary table |
+| Map version | `1.0.2` (1.0.2 renamed `evalbench/review` to `evalbench/review-findings`, matching its prompt id; no decision changed. The 4.8.38 baseline was produced under 1.0.1.) |
+| Decision hash | `sha256:644c44d2413e405da20d9083251a3de23c3ff5c08e424eefb7156caecdb44afb` — sha256 of the sorted, newline-joined rows `check id|decision|status` (no trailing newline), taken from the summary table with the `**` bold markers removed from the decision column |
 | Generated | 2026-11-25 |
 | Base commit | `1befafb314dd8124ad9225b87d0d5b064f0a6af6` (worktree HEAD at map time) |
 | Plugin under test | `pact-plugin` v4.8.38 |
-| Internal-suite fingerprint | `sha256:6f94098412764f598e6c312bf4e069c32564d00e54be32529e621cc8bed2d46c` — sha256 over `find pact-plugin/tests -type f | sort | xargs sha256sum` (775 files, 620 Python test files) |
-| External tool pins | `claude` 2.1.332; PluginEval checkout `/home/ubuntu/projects/agents/plugins/plugin-eval` at `c96b5f6552dba32e4492307493ee613581430715` |
+| Internal-suite fingerprint | `sha256:6f94098412764f598e6c312bf4e069c32564d00e54be32529e621cc8bed2d46c` — sha256 over `git ls-files pact-plugin/tests | LC_ALL=C sort | xargs sha256sum`, run from the repo root (tracked files only, so `__pycache__` from a test run does not change it) (775 files, of which 620 are `.py` files and 556 of those are `test_*.py`; another locale's sort order gives a different hash) |
+| External tool pins | `claude` 2.1.332; PluginEval (`wshobson/agents`, `plugins/plugin-eval`) at `c96b5f6552dba32e4492307493ee613581430715` |
 | Decision counts | **keep 6**, **narrow 4**, **drop 3** (13 checks mapped; 2 of 5 PluginEval skills and 3 whole checks dropped) |
-| Reviewer status | reviewed 2026-11-25 by coverage-reviewer (task-8): 13/13 agree on direction, no flips; fixes required by the review were applied. Review note: `bench/.runs/p2/review.md` (gitignored). Native checks remain blocked/deferred. |
+| Reviewer status | reviewed 2026-11-25 by an independent coverage reviewer: 13/13 agree on direction, no flips; fixes required by the review were applied. The review note is unpublished, so the agreement cannot be verified from this tree. Native checks remain blocked/deferred. |
 
 Re-baseline the map (bump the version and regenerate the fingerprint and decision
-hash) whenever `pact-plugin/` or `pact-plugin/tests/` changes on the branch under
-evaluation. A stale map silently certifies the wrong tree.
+hash) when what it depends on changes: the `pact-plugin/tests/` contents of the
+ref being evaluated (the fingerprint), the native-eval case set, or a check's
+decision. A version-string or prose change elsewhere in `pact-plugin/` does not
+stale the map. A
+committed baseline records its own plugin SHA, so later commits on the branch
+that carries the harness do not stale it. A stale map silently certifies the
+wrong tree.
 
 ## Where Track A sits
 
@@ -35,45 +40,53 @@ evaluation. A stale map silently certifies the wrong tree.
   headless session, (2) external quality that a lint/unit test cannot judge,
   (3) version A/B comparisons, (4) runtime-token evidence. It is not an outcome
   benchmark; coding outcomes belong to Track B.
-- **No live model runs in CI.** Every proposed check here is validated against
-  the internal suite *before* it is allowed to call a model, and the internal
-  suite keeps running in CI unchanged.
+- **No live model runs in CI.** The bench CI workflow runs only the hermetic
+  harness tests, and the internal suite keeps running in CI unchanged. Each
+  check in this map was compared with the internal suite before being kept.
 
 ## Layout
 
 ```
 bench/
-  bootstrap.sh                  # build bench/.venv (Python 3.12 + pytest 9.2.0)
+  bootstrap.sh                  # rebuild bench/.venv from scratch (Python >= 3.12; hashed lock: pytest 9.2.0, pyyaml 6.0.3)
   pact-bench                    # CLI: prepare | native-eval | plugin-eval | tasks validate
-  plans/                        # suite definitions (smoke, full, release)
   external/
     README.md                   # this file
     native-evals/evals/         # native claude plugin eval cases (prompt/graders or case.yaml)
     eval-bench/prompts.yaml     # eval-bench prompt + rubric inventory
     plugin-eval-skills.txt      # skill selection passed to plugin-eval
     runner/                     # prepare.py, native_eval.py, plugin_eval.py
-  tests/                        # hermetic harness tests: no model calls, no network
+  tests/                        # hermetic harness tests (fakes; no model or provider calls)
   .runs/                        # gitignored scratch homes, plugin copies, transcripts
   results/                      # committed per-run summaries only
 ```
 
 ## Setup
 
-Prerequisites: Python 3.12, `uv`, `git`, `claude` CLI (>= 2.1.332 for
+Prerequisites: Python >= 3.12, `uv`, `git`, `claude` CLI (>= 2.1.332 for
 `claude plugin eval`), and a local PluginEval checkout for the skill-judge runs.
 
 ```bash
-# 1. Hermetic harness environment (verifier + hermetic tests only).
+# 1. The bench venv: the runtime for pact-bench (native-eval needs its PyYAML)
+#    and for the hermetic tests. Run every pact-bench command with this venv,
+#    and run its tools as bench/.venv/bin/python -m <tool> (bootstrap builds the
+#    venv beside the old one and moves it, so bin/pytest and bin/pip keep a
+#    stale shebang). It swaps the new venv in only after the install and an
+#    import check succeed: a failure before the swap, or a failed swap rename,
+#    leaves the old bench/.venv in place (the swap is two renames, not atomic).
 ./bench/bootstrap.sh
 
 # 2. PluginEval (external tool; not vendored here, not cloned by the runner).
-git clone https://github.com/wshobson/agents.git /home/ubuntu/projects/agents   # if absent
-cd /home/ubuntu/projects/agents/plugins/plugin-eval && uv sync --frozen --extra llm
+git clone https://github.com/wshobson/agents.git <agents-checkout>   # if absent
+cd <agents-checkout>/plugins/plugin-eval
+git checkout c96b5f6552dba32e4492307493ee613581430715
+uv sync --frozen --extra llm
 
-# 3. Prepare an isolated run: copies current pact-plugin/ (excluding tests/ and
-#    caches) into scratch, builds a scratch Claude settings.json from the live
+# 3. Prepare an isolated run: copies current pact-plugin/ (without tests/ and
+#    caches at any depth, and without files the repository's own .gitignore
+#    excludes) into scratch, builds a scratch Claude settings.json from the live
 #    DeepSeek settings, runs a provider smoke check, writes manifest.json.
-./bench/pact-bench prepare --out bench/.runs/external/probe --verify
+bench/.venv/bin/python bench/pact-bench prepare --out bench/.runs/external/probe --verify
 
 # 4. Inspect before running anything that costs tokens.
 jq '{plugin, provider, settings: {model: .settings.model}}' \
@@ -81,39 +94,142 @@ jq '{plugin, provider, settings: {model: .settings.model}}' \
 jq '{exit_code, model_keys, is_error, result}' \
   bench/.runs/external/probe/provider-check.json
 
-# 5. Harness self-tests (hermetic; run after every harness edit).
+# 5. Harness self-tests (hermetic; run after every harness edit), and the same
+#    import-hygiene lint the CI workflow runs (ruff from your own environment).
 ./bench/.venv/bin/python -m pytest -q bench/tests
+ruff check --select F401,F821 --target-version py312 bench/ bench/pact-bench
 ```
 
 The prepared copy is what external checks evaluate. Nothing under
 `pact-plugin/` is written: native eval cases are injected into the **scratch
-copy** (`<out>/pact-plugin/evals`), and native-eval results land under
-`bench/.runs/`.
+copy** (`<out>/pact-plugin/evals`) for the run and removed after it, and
+native-eval results land under `<out>/native-eval/`. All three plugin sources
+(the worktree, `--plugin-ref`, `--plugin-dir`) drop `tests/`, `__pycache__`,
+`.git` and `.pytest_cache` at every depth.
+
+`prepare` checks its inputs (a settings file holding a JSON object with an
+object `env`, a non-empty token file, `--plugin-dir`, a clean source unless
+`--allow-dirty`, and the `claude` binary with `--verify`) before it creates
+`<out>` (an `--out` that exists and is not a directory is refused first); `--plugin-ref` and `--plugin-dir` cannot be combined.
+The clean-source check counts every untracked file under `pact-plugin/`, and
+prepare's git commands ignore inherited `GIT_*` variables, the global and
+system git config, and every per-user ignore file (`core.excludesFile`,
+`~/.config/git/ignore`, `$XDG_CONFIG_HOME/git/ignore`), so an untracked file
+that the repository's own `.gitignore` or `.git/info/exclude` does not exclude counts as dirty (use `--allow-dirty` or one of those), and a
+repository trusted only through a global `safe.directory` entry fails with a git
+error. Only relative symlinks that stay inside the plugin source are copied (as
+links, in every source mode); an absolute symlink, a relative one that leaves the
+plugin source, or an unsafe entry in a `git archive` is refused.
+
+**The harness starts each `claude` child from a clean directory.** Claude Code
+can load `CLAUDE.md` files from the working directory and its parents, so
+`prepare --verify` and `native-eval` start their child from a fresh directory
+under `--temp-root` (default `/tmp` for both). The temp root is resolved to its
+real path (symlinks followed) and refused if it resolves into the repository,
+has a `CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md`, `.claude/settings.json`
+or `.claude/settings.local.json`, or a `.claude/rules` directory holding any file
+(an unreadable one, or one holding a symlinked subdirectory, counts), in it or
+any parent, or exists and is not a directory. These are the locations the harness checks, not
+a list of every location Claude Code reads. A temp root under `$HOME` fails the check when
+`~/.claude/CLAUDE.md` exists. `provider-check.json` and
+`native-eval/result.json` record the real working directory as `cwd`. This
+covers the directory the harness chooses; sessions that `claude plugin eval`
+starts inside its own scaffolds choose their own directories. `--force` replaces only an `<out>`
+that holds a previous pact-bench output, and never `/`, `$HOME`, or the repo
+root or one of its ancestors. The plugin is copied into a staging dir beside
+`--out` before the previous output is deleted, so a refused link or a failed
+extraction leaves the previous output intact. `manifest.json` records
+`plugin.version` from the copied `plugin.json` and `settings.scratch_sha256`,
+the sha256 of `<out>/config/settings.json`. Every child process gets stdin
+from `/dev/null`.
+
+`prepare`, `native-eval` and `plugin-eval` create their outputs with umask 077
+(files 0600, directories 0700).
+
+**Keep `--out` under `bench/.runs/`.** The provider token is in every child
+process's environment, so any file that captures child output or session state
+can hold it if the model or a tool prints the environment. Under `<out>` that
+is `native-eval/kept-temp/`, `native-eval/runs/`, `report.json`/`report.html`,
+`native-eval/stdout.txt`/`stderr.txt`, `plugin-eval/result.json`,
+`plugin-eval/*.stdout.json`/`*.stderr.txt`, `plugin-eval/sync.stdout.txt`/`sync.stderr.txt`,
+`provider-check.json` and `config/` (session transcripts). `manifest.json`,
+`settings.json`, `prepare`'s stdout and its error messages carry no child
+output or child-reported string; the manifest's `provider.check` holds only
+`path`, `cwd`, `exit_code` and two booleans (`is_error`, `resolved_model`), and the full check record is in `provider-check.json`. Only `bench/.runs/` is gitignored. `prepare` warns on stderr when `--out` is
+inside the repository but outside `bench/.runs/`; it does not refuse.
 
 ## Provider configuration (DeepSeek)
 
-`prepare.py` copies the `env` block from `~/.claude-deepseek/settings.json`
-into a scratch config and overrides the session plumbing; the live config is
-never read during a run.
+`prepare.py` copies keys from the `env` block of
+`~/.claude-deepseek/settings.json` into a scratch config only when the name has
+one of the prefixes `ANTHROPIC_`, `CLAUDE_CODE_`, `DISABLE_`, `ENABLE_`, `MAX_`,
+`MCP_`, or is exactly `API_TIMEOUT_MS`, `BASH_DEFAULT_TIMEOUT_MS`,
+`BASH_MAX_TIMEOUT_MS` or `BASH_MAX_OUTPUT_LENGTH` (so `BASH_ENV` and
+`BASH_FUNC_*` are dropped), does not match
+`TOKEN|KEY|SECRET|PASSWORD|HEADER|CREDENTIAL|AUTH|BEARER|COOKIE`
+(case-insensitive), is not a live
+session id, does not point at live host state (a name containing `SHELL`,
+`PLUGIN`, `SETTINGS`, `PROXY`, `COMMAND`, `SCRIPT`, `CERT`, `CREDS`, `BASE_URL`
+or `DIRECTOR`, or ending `_DIR`, `_DIRS` or `_PATH`, or `TMPDIR`), and the value
+is not a host path (starting with `/` or `~`) and carries no URL userinfo
+(`://user:pass@`) and no credential-shaped URL parameter after `?`, `&` or `#`
+(a parameter name whose words include key, apikey, token, secret, signature,
+password or auth).
+Values must be strings, numbers or booleans (anything else is refused before
+writing); numbers and booleans reach the child as JSON text. The same filter is
+applied again when the child env is
+built from the scratch `settings.json`, since a child can rewrite that file. The token-count tuning keys (`CLAUDE_CODE_MAX_OUTPUT_TOKENS`,
+`MAX_THINKING_TOKENS`, `MAX_MCP_OUTPUT_TOKENS`, any key matching
+`^(CLAUDE_CODE_)?MAX_[A-Z0-9_]*TOKENS$`) are kept when the value is a whole
+number, and `manifest.json` lists the names
+(never the values) of every dropped key in `settings.dropped_env_keys`. It overrides the session plumbing; the live config is never read
+during a run.
 
-- **Endpoint:** `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`.
+- **Endpoint:** `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`, or
+  `--base-url`. `prepare` writes it into the scratch settings env (replacing any
+  live value), so the settings env and the child env agree.
 - **Credential:** `ANTHROPIC_AUTH_TOKEN` read from `~/.claude-keys/deepseek`
-  (path overridable with `--token-file`); never written to the manifest or
-  committed. `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, and live session
-  IDs are unset for the child.
-- **Model:** `deepseek-flash[1m]` via `ANTHROPIC_MODEL` and the
-  `ANTHROPIC_DEFAULT_*/CLAUDE_CODE_SUBAGENT_MODEL` aliases, all mapped to the
-  same DeepSeek alias. Override with `--model` on `prepare`/`native-eval`, or by
-  editing the env block in `<out>/config/settings.json` for a one-off.
-- **Scratch settings and env override:** `CLAUDE_CONFIG_DIR`, `HOME`, `TMPDIR`,
-  team/task/session dirs, and `permissions.additionalDirectories` point inside
-  the scratch `<out>/`. Live `enabledPlugins` and the PACT orchestrator
+  (path overridable with `--token-file`). The harness never writes it to disk
+  itself and the manifest records only the file path, but files holding child
+  output (`provider-check.json`, kept transcripts) can contain it (see "Keep
+  `--out` under `bench/.runs/`" above).
+- **Child environment (allowlist):** from the live environment the child gets
+  only `PATH`, `LANG`, `TERM` and `LC_*`; then the scratch settings env,
+  filtered by the same credential rule; then `CLAUDE_CONFIG_DIR`, `HOME`,
+  `TMPDIR`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`. No other live
+  variable reaches it (no `CLAUDE*`, `GH_TOKEN`, `SSH_*`, `AWS_*` or
+  `ANTHROPIC_API_KEY`). `plugin-eval` uses the same child environment. This
+  isolation is environment-only: the child's Read/Write/Edit tools can still
+  open absolute host paths such as `~/.claude-keys` or `~/.ssh`.
+- **Model:** `deepseek-flash[1m]`, pinned in the scratch settings env on 11
+  model-selection keys that the Claude Code 2.1.332 binary names (other
+  model-related keys, such as `ANTHROPIC_CUSTOM_MODEL_OPTION`, are not pinned): `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_MODEL`,
+  `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS,FABLE}_MODEL`,
+  `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`,
+  `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL`, `CLAUDE_CODE_AUTO_MODE_MODEL` and
+  `CLAUDE_CODE_BG_CLASSIFIER_MODEL`. The model is fixed at prepare time:
+  `prepare --model` sets all of them, and `native-eval` takes no `--model` or `--judge-model`;
+  it passes the manifest's model as both. `prepare --verify` checks the requested model
+  (any `[..]` suffix stripped): it must equal a usage key's base name exactly, so
+  `deepseek-flash-pro` does not count for `deepseek-flash[1m]`.
+- **Scratch settings and env override:** `CLAUDE_CONFIG_DIR`, `HOME`, `TMPDIR`
+  and the team/task/session dirs point inside the scratch `<out>/`, and
+  `permissions.additionalDirectories` is exactly `<out>/teams`, `<out>/tasks`
+  and `<out>/pact-sessions`. Live `enabledPlugins` and the PACT orchestrator
   agent setting are **not** copied; `teammateMode` is preserved from the live
   settings (currently `in-process`).
 - **Do not "fix" the model warning:** the provider check prints
   `[claude-code:unrecognized_model]` on stderr yet exits 0 and reports a
   `deepseek-flash[1m]` usage key. Treat an exit code + `model_keys` mismatch as
-  the failure, not that line.
+  the failure, not that line. `<out>/provider-check.json` is written on every
+  outcome, including a missing binary and a timeout. After a timeout kill the
+  remaining output is drained for at most 10 s; if a process outside the group
+  still holds the pipes, `output_complete` is false and a warning is printed;
+  on a timeout `child_exit_code` records claude's own exit code if it had
+  already exited, else null. After the call it re-checks for memory and settings
+  files from its cwd; anything that appeared is listed in `clean_root_changed`
+  and fails the verify, and a verify cwd that cannot be removed is recorded as
+  `cleanup_error`.
 - **Costs:** `total_cost_usd`/`costUSD` are Anthropic list-price estimates over
   a DeepSeek connection (`costBasis: unknown`). Report **tokens**, never USD.
 - **Unattended caveat:** in-process teammate mode can stall when the lead waits
@@ -125,38 +241,143 @@ never read during a run.
 ### Native claude plugin evals (Track A black-box cases)
 
 ```bash
-./bench/pact-bench native-eval \
+bench/.venv/bin/python bench/pact-bench native-eval \
   --manifest bench/.runs/external/probe/manifest.json \
   --cases-dir bench/external/native-evals/evals \
   --runs 3 --concurrency 1
 ```
 
 The runner copies `bench/external/native-evals/evals/` into the scratch plugin as
-`evals/` and runs `claude plugin eval <scratch plugin> --eval-dir evals
---ablation with-without --trust-plugin --no-publish --scaffold --runs 3
---json report.json --report report.html --output-dir runs --model ...`.
+`evals/` (links stay links; an absolute link or one leaving the cases dir is
+refused) and runs `claude plugin eval <scratch plugin> --eval-dir evals
+--ablation with-without --runs 3 --concurrency 1 --trust-plugin --no-publish
+--threshold 0 --scaffold --json report.json --report report.html --output-dir
+runs/<run id> --keep-temp [--allow-tools <grants…>] --model <manifest model>
+--judge-model <manifest model>`.
+`--allow-tools` carries exactly the gated tools (Bash, Write, Edit, WebFetch,
+`mcp__*`, including `Tool(pattern)` forms) that at least one case lists in its
+own `allowed_tools`, in first-seen order, and is omitted when no case lists one;
+`result.json` records the list as `tool_grants` (`[Bash, Write, Edit]` for the
+shipped cases). Per the claude 2.1.332 CLI's own messages (not verified with a
+live run), a gated tool is usable in a case only if that case lists it and it is
+granted, so the run-wide grant does not widen any case: `impact-triage`, which
+lists no gated tool, gets none. Ungated tools follow each case's `allowed_tools`
+alone. Cases are found at any depth (a directory holding `case.yaml` or
+`prompt.md`), and `allowed_tools` is read from `case.yaml` or the `prompt.md` front
+matter with a YAML parser: a list (block or flow), a single name, or one
+comma-separated string; absent or empty means no tools. Any other type, an
+unclosed front matter or unreadable YAML is refused before the run and recorded
+in `result.json` `error`.
+The runner always passes `--threshold 0`, so a case's pass or fail and the
+runner's exit code are not the signal; read the with/without delta. The runner
+exits 0 only if the eval exited 0, wrote `report.json` in this run, and cleanup
+and the post-eval clean-root re-check passed; `--timeout`, `--runs` and
+`--concurrency` must be at least 1.
 Case layout is the CLI's native format: `<eval dir>/**/case.yaml`, or
-`prompt.md` + `graders/*.md`. Results: `<out>/native-eval/result.json`,
-`report.json`, `report.html`, and `runs/`.
+`prompt.md` + `graders/*.md`. Results: `<out>/native-eval/result.json` (written
+on every exit path once the manifest is read and its run directory is writable;
+a timeout records exit code 124, and `error` is set for an exception; an
+unreadable or incomplete manifest, or one whose `paths.plugin` is not
+`<out>/pact-plugin`, fails with a message before anything is written; before the
+launch it also refuses a scratch `settings.json` whose sha256 differs from
+`settings.scratch_sha256`, a manifest without that field, and an `<out>/config`
+holding `CLAUDE.md`, `CLAUDE.local.md` or a non-empty `rules/`), `report.json`, `report.html`, and
+`runs/<run id>/` (recorded as `runs_dir`). The clean-root check runs again after
+the eval from the eval's own cwd (covering `work/`, the run's TMPDIR and temp root,
+`--temp-root` and its parents); a memory or settings file that appeared meanwhile is listed in
+`clean_root_changed`, and the run exits 1. The eval runs from `<temp-root>/pact-native-XXXXXXXX/work`, and the
+child's `HOME` and `TMPDIR` are `<temp-root>/pact-native-XXXXXXXX/{home,tmp}`
+(default `--temp-root` is `/tmp`); `TMPDIR` must be at most 51 characters, checked before the temp root
+is created. `--keep-temp` scaffolds are moved to
+`<out>/native-eval/kept-temp/<run id>/`, any `evals/results/` the tool wrote to
+`<out>/native-eval/plugin-evals-results/<run id>/` (the run id is the
+`pact-native-XXXXXXXX` name), and the temp root is then deleted, also when a
+move fails (for example across filesystems); a failure is recorded in
+`cleanup_error`, which names the keep target and says when a partial copy was
+left there, and the run exits 1. When `--out` is on a different filesystem from
+`--temp-root` (for example the default `/tmp` on tmpfs), keeping scaffolds is a
+copy, which can fail on files such as Unix sockets, so such a run with
+`--keep-temp` output can end with `cleanup_error` and exit 1. A
+previous run's `report.json`, `report.html`, `stdout.txt` and `stderr.txt` are
+deleted at the start of each run, so `result.json` names only reports this run wrote. While the eval child
+runs, a SIGTERM or SIGHUP kills its process group, is recorded as
+`terminated by SIGTERM` (or SIGHUP), and the runner still cleans up and exits
+143 (or 129); `provider-check.json` records a signal during the verify call the
+same way. At any other moment those signals take their default action and no
+record is written. A timeout or Ctrl-C (SIGINT) also kills the child's process
+group, and the group is killed when the call ends on every path, normal exit
+included. A grandchild that starts its own session leaves the group and is not
+killed. Undecodable child output is stored with replacement characters.
 
-The cases directory must be non-empty; the runner refuses an empty suite. At map
-time `bench/external/native-evals/evals/` is still being authored — the intended
-case inventory is in [Native eval cases](#native-eval-cases).
+The cases directory must hold at least one `case.yaml` or `prompt.md`; the runner
+refuses a suite without one. The
+authored cases and the inventory they must meet are in
+[Native eval cases](#native-eval-cases).
 
 ### PluginEval (whole-plugin lint + per-skill judge)
 
 ```bash
-./bench/pact-bench plugin-eval \
+bench/.venv/bin/python bench/pact-bench plugin-eval \
   --manifest bench/.runs/external/probe/manifest.json \
-  --plugin-eval-dir /home/ubuntu/projects/agents/plugins/plugin-eval \
+  --plugin-eval-dir <agents-checkout>/plugins/plugin-eval \
   --skills-file bench/external/plugin-eval-skills.txt
 ```
 
-Runs `uv sync --frozen --extra llm`, then `plugin-eval score <scratch plugin>
---depth quick` (whole plugin; static layer only) and `plugin-eval score
-<scratch plugin>/skills/<skill> --depth standard` for each skill in
-`plugin-eval-skills.txt` (static + experimental LLM judge). Results:
-`<out>/plugin-eval/result.json`. PluginEval's judge layers are experimental and
+Runs `uv sync --frozen --extra llm` (without the provider token; the score
+commands get `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL`, which are expected
+to reach the `claude` CLI that PluginEval's judge runs, through claude-agent-sdk
+passing its inherited environment; this is not verified in this tree),
+then
+`uv run --frozen … plugin-eval score <scratch plugin> --depth quick` (whole plugin; static layer
+only) and `plugin-eval score <scratch plugin>/skills/<skill> --depth standard`
+for each skill in the skills file (static + experimental LLM judge). All `uv`
+commands of a run share one fresh `<temp-root>/pact-plugin-eval-XXXXXXXX`
+directory (`--temp-root`, default `/tmp`, checked like the other runners' temp
+roots) with the checkout passed as `--project`; the directory is removed
+afterwards. The record notes the git checkout that holds `--plugin-eval-dir`
+(`plugin_eval_repo`, its top-level path; for the documented layout, the agents
+clone with the dir at `plugins/plugin-eval`), that checkout's HEAD
+(`plugin_eval_commit`), and whether files under the PluginEval dir have changes
+(`plugin_eval_dirty`; untracked files count even when the checkout sets
+`status.showUntrackedFiles=no`, while edits elsewhere in the clone and files the
+repository's own `.gitignore` excludes do not). All three are
+null only if the dir is in no git checkout. The pin is recorded, not enforced,
+unless you pass `--expect-commit <full SHA>`, which compares it with that
+checkout's HEAD and refuses the run (recorded in `result.json`, before any
+command) on a different commit, a dirty PluginEval dir, or a dir in no git
+checkout. The setup's pin (the agents commit above) works with it as written. At the start of a run, the per-command and sync
+output files a previous run left in `plugin-eval/` are removed. The
+skills come only from `--skills-file` or, by default,
+`bench/external/plugin-eval-skills.txt` (`~` is expanded); a missing or empty
+file, a duplicate entry, or an entry containing `/` or starting with `.` is an
+error.
+Results: `<out>/plugin-eval/result.json` (it holds child output and can contain
+the token; stdout prints only `plugin-eval: complete=<true|false> record=<path>`).
+Once the manifest is read it is
+written when the run ends, fails a check (checkout, skills file, settings,
+token, temp root), times out, aborts, or gets a SIGTERM or SIGHUP. Before any
+command it refuses a manifest whose `paths.plugin` is not the run's own
+`<out>/pact-plugin`, a scratch `settings.json` whose sha256 differs from the
+manifest's `settings.scratch_sha256` (or a manifest without that field), and an
+`<out>/config` holding user-level memory (`CLAUDE.md`, `CLAUDE.local.md`, a
+non-empty `rules/`). After the score commands it re-runs the memory-file check
+from its cwd; a file that appeared meanwhile is listed in `clean_root_changed`
+and the run exits 1; an unreadable
+manifest exits with `cannot read prepare manifest …` and leaves no record, and
+`plugin_eval_dir` and `temp_root` (the real path) are null when the run failed
+before they were resolved. A command
+that times out is recorded with exit code 124 and `timed_out: true`, with the
+output drained after the kill (`output_complete` false if that bounded drain ran
+out, and `child_exit_code` set if the command itself had already exited), and
+the run continues. An unexpected error in one command is recorded as
+`{label, command, exit_code: null, error}` and the run continues. A score
+command whose JSON has no `composite` counts as failed (`parse_error`). Each
+command's raw output is saved as `<NN>-<slug>.stdout.json`/`.stderr.txt` (`NN` is
+its position, `00` the whole plugin; the record's `output_stem` names it); a missing `uv`
+or a `uv sync` failure or timeout aborts, setting `error` and `aborted_command`
+and listing the rest in `not_run`. `complete` is true only when every command
+was attempted. The runner exits 1 if any command failed, timed out, or printed no
+JSON object or one without a `composite` score, or a cleanup failed (`cleanup_error`). PluginEval's judge layers are experimental and
 not human-validated; model labels are Anthropic-oriented. Use the judge score as
 a diagnostic, not a gate.
 
@@ -169,10 +390,14 @@ each prompt headlessly in a prepared scratch environment, once with the PACT
 plugin present and once without (the with/without baseline arm), for 3 runs each,
 and grade blind to condition:
 
-1. Prepare one scratch run per arm (`--plugin-ref current` vs. a no-plugin
-   scratch config that does not register PACT).
-2. For each prompt: `prompt.md` becomes the `claude -p --output-format json`
-   input; working directory is a scratch workspace copy; capture the full JSON.
+1. Prepare one scratch run (`prepare` with no `--plugin-ref` copies the current
+   worktree). A prepared config does not load PACT by itself: the PACT arm passes
+   `--plugin-dir <out>/pact-plugin` to `claude`, and the no-plugin arm is the
+   same prepared run without it. Before spending tokens, check that
+   `claude --plugin-dir <out>/pact-plugin plugin list`, under the same `env -i …`
+   prefix as the token snapshot below, shows `PACT@inline` loaded.
+2. For each entry: its `prompt` field in `prompts.yaml` becomes the
+   `claude -p --output-format json` input, run with that `env -i …` prefix; working directory is a scratch workspace copy; capture the full JSON.
 3. Grade each transcript against the rubric **without** the plugin name or arm
    label visible. Keep raw JSONL/transcripts under `bench/.runs/` and only
    summaries under `bench/results/`.
@@ -184,11 +409,42 @@ reasoning quality, not field names or CLI output shapes.
 ### Token snapshot (runtime tokens)
 
 ```bash
-./bench/pact-bench prepare --out bench/.runs/external/token-snapshot --force
-# For each of 3 runs: run the standard smoke prompt headlessly and keep the JSON.
-claude -p --output-format json --model deepseek-flash[1m] "<smoke prompt>" \
-  > bench/.runs/external/token-snapshot/run-N.json
-jq '{usage, modelUsage}' bench/.runs/external/token-snapshot/run-N.json
+snap="$PWD/bench/.runs/external/token-snapshot"
+# The committed smoke prompt (the 4.8.38 smoke used a prompt of this shape; its
+# exact text was not recorded). It needs a git repo holding hello.py, seeded below.
+SMOKE_PROMPT="/PACT:orchestrate Add a one-line module docstring to hello.py that says what it does. Work autonomously; do not ask questions; commit on a feature branch; do not push, open a PR or merge."
+bench/.venv/bin/python bench/pact-bench prepare --out "$snap" --force
+# Run from a directory outside the repository and outside $HOME: claude can load
+# CLAUDE.md files from the working directory and its parents (on this layout
+# ~/.claude/CLAUDE.md is one of them for any directory under $HOME), so their tokens would count in the
+# sample. env -i gives claude only the scratch HOME and config (whose
+# settings.json carries the scratch env) plus the provider variables.
+work="$(mktemp -d -p /tmp)"
+# Refuse a work dir with memory or settings files in it or above it (the same
+# check the runners apply to their temp roots).
+bench/.venv/bin/python -c 'import sys; sys.path.insert(0, "bench"); from pathlib import Path; from external.runner import prepare; prepare.check_clean_root(Path(sys.argv[1]))' "$work"
+cd "$work"
+# Seed the repo the prompt works on, with a repo-local identity so the agent's
+# own commit works under env -i (HOME is the scratch home).
+printf '%s\n' 'def hello():' '    return "hello"' > hello.py
+git init -q -b main
+git config user.name bench
+git config user.email bench@example.invalid
+git add hello.py
+git commit -q -m seed
+# Check first that PACT loads: under the same env -i prefix,
+#   claude --plugin-dir "$snap/pact-plugin" plugin list
+# must show PACT@inline loaded.
+# For each of 3 runs (each in a freshly seeded work dir): run the smoke prompt
+# headlessly and keep the JSON.
+env -i PATH="$PATH" HOME="$snap/home" TMPDIR="$snap/tmp" \
+  CLAUDE_CONFIG_DIR="$snap/config" \
+  ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic \
+  ANTHROPIC_AUTH_TOKEN="$(cat ~/.claude-keys/deepseek)" \
+  claude --plugin-dir "$snap/pact-plugin" -p --output-format json \
+  --model 'deepseek-flash[1m]' "$SMOKE_PROMPT" \
+  > "$snap/run-N.json"
+jq '{usage, modelUsage}' "$snap/run-N.json"
 ```
 
 Use the scratch env produced by `prepare` (same `HOME`/`CLAUDE_CONFIG_DIR`/
@@ -196,17 +452,11 @@ provider env as the native-eval child) so the runs are comparable. Record
 input, cache-read, cache-creation, output, and thinking tokens per run; report
 the median and spread over 3 runs. If `agentburn`/`pai` are supplied, point
 them at the transcripts under the scratch config's `projects/` directory and
-record the tool version/commit in the result; **neither tool is installed on
-this host** (verified absent from `PATH` and common checkouts), so the
+record the tool version/commit in the result; **neither tool was installed on
+the measuring host** (absent from `PATH` and common checkouts), so the
 `claude -p` usage fields are the fallback. This is distinct from the internal
 spawn-byte pin (`test_spawn_overhead_benchmark.py`), which measures static body
 bytes, not runtime tokens.
-
-### Plans
-
-`bench/plans/{smoke,full,release}.json` define which external checks run and the
-repeat count. `release.json` is the version-A/B plan (current vs. previous
-release). Commit summaries only; raw runs stay under `bench/.runs/`.
 
 ## Coverage map
 
@@ -224,7 +474,7 @@ release). Commit summaries only; raw runs stay under `bench/.runs/`.
 | evalbench/variety-assessment | mocked | **keep** | ready | agree |
 | evalbench/handoff-contract | mocked, static | **narrow** | ready | agree |
 | evalbench/memory-use | mocked | **drop** | n/a | agree |
-| evalbench/review | static | **keep** | ready | agree |
+| evalbench/review-findings | static | **keep** | ready | agree |
 | token-snapshot | static | **narrow** | ready | agree |
 | orchestration-smoke | manual | **keep** | ready | agree |
 
@@ -263,7 +513,7 @@ and `memory-save` (save then retrieve in one session).
   marker. No re-assertion of hook unit behavior.
 - **Rationale:** highest-value black-box path; cheap; the marker is the
   load-bearing gate and its live acquisition is not proven internally.
-- **Reviewer decision:** pending.
+- **Reviewer decision:** agree (see Reviewer status).
 
 #### native/impact-triage — narrow (reframe)
 
@@ -291,30 +541,31 @@ and `memory-save` (save then retrieve in one session).
   framing. 1 case.
 - **Rationale:** keeps the only black-box path through a real blocker; drops a
   behavior the plugin does not have.
-- **Reviewer decision:** pending.
+- **Reviewer decision:** agree (see Reviewer status).
 
 #### native/memory-save — keep (narrowed to save + retrieve)
 
 - **User-visible behavior:** an agent saves a project convention to PACT memory
-  through the skill/CLI, gets a success confirmation with an id, and a later
-  session retrieves it by search/query.
+  through the skill/CLI, gets a success confirmation with an id, and retrieves it
+  by search/query.
 - **Closest internal evidence:** `test_memory_cli.py`,
   `test_memory_skill_save_fields_match_schema.py` (docs↔CLI allowlist parity),
   `test_memory_database.py`, `test_memory_models.py`,
   `test_setup_memory.py`, `test_memory_store_scope.py`,
-  `test_embeddings_stale/unavailable/status-*.py`,
+  `test_embedding_status_*.py`,
+  `test_embedding_unavailable_still_saves_and_searches.py`,
   `test_harvest_skill_text_guards.py`. All integration tests drive the CLI/DB
   directly; none makes a model choose the skill and fields.
 - **Evidence kind:** unit/integration (real CLI subprocess and real SQLite; no model calls).
 - **External gap:** genuine for skill-use and field selection; persistence
   mechanics are fully proven internally.
-- **Decision:** keep — 1 case: save a stated convention, then a second headless
-  session searches and returns the stored value. Assert a real saved record
+- **Decision:** keep — 1 case: save a stated convention, then search and return
+  the stored value in the same session (cross-session retrieval remains a gap). Assert a real saved record
   (SQLite/project memory), retrieval content, and no exit-2 rejection. Do not
   assert schema shapes beyond what `validate` already tests.
 - **Rationale:** the documented-vs-allowed field divergence caught by the
   internal pin is exactly the class that a live skill invocation can re-open.
-- **Reviewer decision:** pending.
+- **Reviewer decision:** agree (see Reviewer status).
 
 #### native/handoff-schema — drop
 
@@ -338,7 +589,7 @@ and `memory-save` (save then retrieve in one session).
   smoke.
 - **Rationale:** schema/validator evidence is already exhaustive; do not re-buy
   it with model tokens.
-- **Reviewer decision:** pending.
+- **Reviewer decision:** agree (see Reviewer status).
 
 ### PluginEval
 
@@ -366,7 +617,7 @@ and `memory-save` (save then retrieve in one session).
   behavior.
 - **Rationale:** static-byte/structure territory the internal suite already
   owns; keeping it would violate the no-duplication rule.
-- **Reviewer decision:** pending.
+- **Reviewer decision:** agree (see Reviewer status).
 
 #### plugin-eval/skills-standard — narrow (3 of 5 skills)
 
@@ -395,7 +646,7 @@ and `memory-save` (save then retrieve in one session).
 - **Rationale:** keep the judge only where it prices a real external quality
   question cheaply; avoid paying 4 judge calls per skill for static-adjacent
   signal.
-- **Reviewer decision:** pending.
+- **Reviewer decision:** agree (see Reviewer status).
 
 ### eval-bench prompts
 
@@ -420,7 +671,7 @@ and `memory-save` (save then retrieve in one session).
   no-plugin baseline.
 - **Rationale:** this is the core orchestration-choice question and is exactly
   what a prompt-level probe measures well.
-- **Reviewer decision:** pending.
+- **Reviewer decision:** agree (see Reviewer status).
 
 #### evalbench/variety-assessment — keep (narrowed)
 
@@ -443,7 +694,7 @@ and `memory-save` (save then retrieve in one session).
   rubric. One prompt.
 - **Rationale:** the contamination/parroting failure mode is model behavior and
   cheaply observable in a prompt probe.
-- **Reviewer decision:** pending.
+- **Reviewer decision:** agree (see Reviewer status).
 
 #### evalbench/handoff-contract — narrow
 
@@ -462,7 +713,7 @@ and `memory-save` (save then retrieve in one session).
   evidence; `orchestration-smoke` asserts a real handoff passes the hook).
 - **Rationale:** avoids paying a model to restate a schema the suite already
   enforces in both directions.
-- **Reviewer decision:** pending.
+- **Reviewer decision:** agree (see Reviewer status).
 
 #### evalbench/memory-use — drop
 
@@ -473,15 +724,15 @@ and `memory-save` (save then retrieve in one session).
   `test_project_memory_line_instructions.py`, `test_memory_cli.py`.
 - **Evidence kind:** mocked.
 - **External gap:** none beyond `native/memory-save`, which is the stronger
-  black-box version (it actually persists across sessions rather than asking
-  the model to describe memory).
+  black-box version (it actually saves and retrieves a record, in one session,
+  rather than asking the model to describe memory).
 - **Decision:** drop; remove the prompt from `prompts.yaml` or keep it only as
   a free local sanity prompt, not Track A evidence.
 - **Rationale:** duplicate of a kept native case; two probes of the same gap
   add cost without evidence.
-- **Reviewer decision:** pending.
+- **Reviewer decision:** agree (see Reviewer status).
 
-#### evalbench/review — keep (prompt added)
+#### evalbench/review-findings — keep (prompt added)
 
 - **User-visible behavior:** `/PACT:peer-review` produces correct, independent
   review findings on a diff (including a seeded defect), with verification
@@ -503,7 +754,7 @@ and `memory-save` (save then retrieve in one session).
   arm.
 - **Rationale:** highest-value external quality gap in the proposed list; the
   internal suite protects process (independence/freshness) but not output.
-- **Reviewer decision:** pending.
+- **Reviewer decision:** agree (see Reviewer status).
 
 ### token-snapshot — narrow
 
@@ -520,12 +771,12 @@ and `memory-save` (save then retrieve in one session).
   spawn-byte pin is a proxy only.
 - **Decision:** narrow — 3 runs of the smoke prompt in the prepared DeepSeek
   environment, report median/spread of token fields from `claude -p
-  --output-format json` (or `agentburn`/`pai` if supplied; neither tool is
-  installed on this host). Tokens only; no USD; one configuration (current
-  release) per run, with A/B reserved for `release.json`.
+  --output-format json` (or `agentburn`/`pai` if supplied; neither tool was
+  installed on the measuring host). Tokens only; no USD; one configuration
+  (current release) per run; a version A/B needs a second prepared run.
 - **Rationale:** cheap, real, and completely unproven internally; the main risk
   is tool availability, hence the fallback and the "narrow" label.
-- **Reviewer decision:** pending.
+- **Reviewer decision:** agree (see Reviewer status).
 
 ### orchestration-smoke — keep (minimal)
 
@@ -552,7 +803,7 @@ and `memory-save` (save then retrieve in one session).
 - **Rationale:** proves the integration that internal mocks and manual runbooks
   cannot certify; folded-in handoff assertion removes the need for the dropped
   standalone handoff case.
-- **Reviewer decision:** pending.
+- **Reviewer decision:** agree (see Reviewer status).
 
 ## Dropped checks
 
@@ -563,7 +814,7 @@ Track A run without a new gap analysis.
 |---|---|
 | `native/handoff-schema` (standalone case) | Canonical fields, required split, aliases, validator entrypoint, refusal shape, lossless fields all pinned in `test_handoff_schema.py` and `test_validate_handoff*.py`. Real-emission gap folded into `orchestration-smoke`. |
 | `plugin-eval/whole-plugin-static` as a gap check | Internal structural/static oracles + CI lint are stricter; whole-plugin score is static-only and not user-visible behavior. May appear only as a provenance-decorated A/B baseline. |
-| `evalbench/memory-use` | Duplicate of `native/memory-save`; the native case is the stronger cross-session black-box version. |
+| `evalbench/memory-use` | Duplicate of `native/memory-save`; the native case is the stronger black-box version (one session: save, then retrieve). |
 | PluginEval skill `pact-teachback` | Gate behavior (does teachback force understanding?) is asserted in the smoke; prose-quality judge adds cost without external evidence. |
 | PluginEval skill `pact-coding-standards` | Documentation/scripts skill; coding quality is a Track B outcome question, not a skill-prose judge question. |
 | Canonical-field presence assertions in `evalbench/handoff-contract` | Schema is already exhaustively pinned; retain only content-quality scoring. |
@@ -573,9 +824,9 @@ Track A run without a new gap analysis.
 
 ## What the internal suite already covers
 
-Measured at the map baseline (`pact-plugin/tests`, 775 files, 620 Python test
-files, ~456k lines, ~15.9k `def test_` functions collecting to roughly 28k
-tests with parametrization):
+Measured at the map baseline (`pact-plugin/tests`, 775 files; 620 `.py` files,
+556 of them `test_*.py`, ~456k lines; ~15.7k `def test_` functions, more tests
+once parametrized):
 
 - **Unit and integration behavior** for every hook (bootstrap gate/marker,
   dispatch gate, task claim/lifecycle gates, handoff ordering/validation,
@@ -603,8 +854,9 @@ tests with parametrization):
   3-tier PR verification contract, and its Tier 1 includes the four
   `scripts/verify-*.sh` checks plus the pytest suite.
 - **Manual/live evidence (not CI):** four integration scenario runbooks in
-  `testing/scenario-*.md`, 20 live-probe runbooks in
-  `pact-plugin/tests/runbooks/` (bootstrap/secretary dispatch, dispatch gate,
+  `testing/scenario-*.md`, 20 runbook files in
+  `pact-plugin/tests/runbooks/` (live probes and their template, the run-dates
+  log, and manual trials: bootstrap/secretary dispatch, dispatch gate,
   team registration, config dir/env precedence, missed wake, structural wait,
   non-TTY harness, refresh checkpoint, task-claim gate, v4.0.0 launch), with
   run dates tracked in `runbooks/RUNBOOK_RUN_DATES.md`. These are precisely the
@@ -645,15 +897,17 @@ tests with parametrization):
 - **MCP mocks:** `claude plugin eval --mocks record` does not start the plugin's
   `pact-telegram` MCP server when it has no mock (`has no mock and is NOT
   started`). No native case may depend on its tools.
-- **Reviewer status:** reviewed 2026-11-25 by coverage-reviewer (task-8):
-  13/13 agree on direction, no flips. Required fixes were applied; the review
-  note is `bench/.runs/p2/review.md`. Native checks remain blocked/deferred, so
-  do not report a native eval baseline.
+- **Reviewer status:** reviewed 2026-11-25 by an independent coverage
+  reviewer: 13/13 agree on direction, no flips. Required fixes were applied. The
+  review note is unpublished, so the agreement cannot be verified from this
+  tree. Native checks remain blocked/deferred, so do not report a native eval
+  baseline.
 
 ## Maintenance
 
-Regenerate the fingerprint and decision hash when the branch under test changes,
+Regenerate the fingerprint and decision hash when `pact-plugin/tests/` changes,
 when a case is added/removed, or when a check's decision changes. Keep the
 decision hash computed over the same normalized rows; if a decision changes,
 bump the map version and update this file in the same commit. Never let a Track A
-result be reported under a map version older than the tree that produced it.
+result be reported under a map version whose fingerprint does not match the
+`pact-plugin/tests/` of the tree that produced it.
