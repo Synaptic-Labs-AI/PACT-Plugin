@@ -992,8 +992,9 @@ def _strip_one_terminator(url: str) -> str:
 
     A broad `.strip()` is deliberately NOT used: it would widen the grammar
     for every future form, and a remote with a trailing space must never be
-    silently repaired into an id (an http or https one is an origin git
-    cannot use, `_git_cannot_use`; any other declines).
+    silently repaired: an http or https one is an origin git cannot use
+    (`_git_cannot_use`), and any other keeps the space in the path git
+    sends (`_ssh_path_as_git_sends_it`, the scp branch).
     """
     if url.endswith("\r\n"):
         return url[:-2]

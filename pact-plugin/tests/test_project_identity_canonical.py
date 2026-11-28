@@ -273,7 +273,7 @@ class TestNormalizationEquivalence:
             "host/repo",
         )
 
-    def test_a_trailing_newline_or_space_declines(self):
+    def test_a_trailing_newline_declines_and_a_trailing_space_is_unusable_on_https(self):
         """Catches a strip that repairs a remote git does not reach.
 
         The origin is read with `-z`, so a trailing newline is part of the
