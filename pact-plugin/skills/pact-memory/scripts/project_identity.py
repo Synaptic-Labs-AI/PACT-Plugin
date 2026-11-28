@@ -1929,8 +1929,15 @@ def read_override(common_dir: Path) -> OverrideRead:
     return OverrideRead(value, path, reason)
 
 
-def read_user_setting(config_path: Path) -> Optional[str]:
+def read_user_setting(config_path: Path, ignored: Optional[list] = None) -> Optional[str]:
     """The `project_id` from `<memory_dir>/config.json`, or None.
+
+    A value holding a `/` is an id and follows a pin's rules
+    (`database.pin_file_value`): it is folded as a pin is, and one a pin
+    would refuse is None, with `{path, reason}` (the pin's reason:
+    `path_parameter`, `not_canonical`, ...) appended to `ignored` when a
+    list is given, the disclosure an ignored pin gets. A
+    folder-name value is returned as written.
 
     The user-scope fallback for a session with no repository at all. Applied
     by the caller only when no repository is found, so a repo-scoped override
@@ -1973,7 +1980,14 @@ def read_user_setting(config_path: Path) -> Optional[str]:
         validate_identifier_for_write(value)
     except (ImportError, ValueError):
         return None
-    return value
+    if "/" not in value:
+        return value
+    from .database import pin_file_value
+
+    folded, reason = pin_file_value(value.encode("utf-8"))
+    if folded is None and ignored is not None:
+        ignored.append({"path": str(path), "reason": reason})
+    return folded
 
 
 def _submodule_admin_dir(path: Optional[Path]) -> bool:

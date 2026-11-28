@@ -1168,7 +1168,7 @@ class TestReadScopeCacheKeyIncludesTheIdentityRoot:
 
         def verdict(checkout):
             memory = memory_api.PACTMemory(
-                project_id="github.com/o/PACT-prompt", db_path=store
+                project_id="github.com/o/pact-prompt", db_path=store
             )
             # `project_id` supplied means no detection; pin the root by hand,
             # which is exactly the input under test.
@@ -1179,25 +1179,25 @@ class TestReadScopeCacheKeyIncludesTheIdentityRoot:
         # ONE PASS, as one command: the cache lives for the pass. Warm it from
         # the FIRST root, then ask with the second.
         with memory_api.detection_pass():
-            assert verdict(left) == ("github.com/o/PACT-prompt", "PACT-prompt")
+            assert verdict(left) == ("github.com/o/pact-prompt", "PACT-prompt")
             # The identity root is a KEY COMPONENT, not merely used in the
             # verdict: asserted directly so the arm does not depend on which
             # entry survives.
             assert any(
                 str(left.resolve()) in key for key in memory_api._LEGACY_SCOPE_CACHE
             ), memory_api._LEGACY_SCOPE_CACHE
-            assert verdict(right) == ("github.com/o/PACT-prompt",)
+            assert verdict(right) == ("github.com/o/pact-prompt",)
             # The second root's scope entry does not prune the first's: the
             # prune drops only a stale stamp of the SAME root. A scope entry is
             # (store, stat, root, scope, legacy).
             assert [
                 key for key in memory_api._LEGACY_SCOPE_CACHE
-                if len(key) == 5 and key[2] == str(left) and key[3:] == ("github.com/o/PACT-prompt", "PACT-prompt")
+                if len(key) == 5 and key[2] == str(left) and key[3:] == ("github.com/o/pact-prompt", "PACT-prompt")
             ], memory_api._LEGACY_SCOPE_CACHE
             # SAME-ROOT CONTROL: asking again with the first root must include,
             # so the exclusion above is the ROOT's verdict and not "the second
             # call always excludes".
-            assert verdict(left) == ("github.com/o/PACT-prompt", "PACT-prompt")
+            assert verdict(left) == ("github.com/o/pact-prompt", "PACT-prompt")
 
 
 class TestProjectIdShowRoots:

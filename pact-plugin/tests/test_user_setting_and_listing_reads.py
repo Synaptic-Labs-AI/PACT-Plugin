@@ -60,6 +60,69 @@ def test_an_oversized_config_is_refused(tmp_path):
     assert pi.read_user_setting(config) is None
 
 
+@pytest.mark.parametrize("value, expected", [
+    ("github.com/Acme/Widget", "github.com/acme/widget"),
+    ("GitHub.com/Acme/Widget.git", "github.com/acme/widget"),
+    ("GitLab.com/Acme/Widget", "gitlab.com/Acme/Widget"),
+    ("myfolder", "myfolder"),
+    ("my;folder", "my;folder"),
+])
+def test_a_setting_is_folded_as_a_pin_is(tmp_path, value, expected):
+    """A value holding a '/' is an id and takes a pin's fold; a folder name
+    is used as written. RED WHEN the setting is taken verbatim."""
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"project_id": value}), encoding="utf-8")
+    assert pi.read_user_setting(config) == expected
+
+
+@pytest.mark.parametrize("value, reason", [
+    ("github.com/Acme/Widget;tok", "path_parameter"),
+    ("github.com/Acme", "not_canonical"),
+    ("h.example/a b", "not_canonical"),
+])
+def test_a_setting_a_pin_would_ignore_is_ignored_with_its_reason(tmp_path, value, reason):
+    """RED WHEN a value a pin would ignore becomes the id."""
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"project_id": value}), encoding="utf-8")
+    ignored: list = []
+    assert pi.read_user_setting(config, ignored) is None
+    assert ignored == [{"path": str(config), "reason": reason}]
+
+
+def test_an_ignored_setting_is_disclosed_and_resolution_continues(tmp_path, monkeypatch):
+    """The ignored setting is reported as override_ignored with its path,
+    and the id falls to the folder, as if no setting were present."""
+    from fixtures.identity_git import assert_outside_repository
+
+    assert_outside_repository(tmp_path)
+    memory_dir = tmp_path / "memdir"
+    memory_dir.mkdir()
+    config = memory_dir / "config.json"
+    config.write_text(json.dumps({"project_id": "github.com/Acme/Widget;tok"}), encoding="utf-8")
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    monkeypatch.setattr(memory_api, "get_user_memory_dir", lambda: memory_dir)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    monkeypatch.chdir(folder)
+    detected = memory_api.PACTMemory._detect_project_identity_with_legacy()
+    assert detected.source != "user setting" and "/" not in detected.project_id
+    assert detected.override_ignored == {"path": str(config), "reason": "path_parameter"}
+    config.write_text(json.dumps({"project_id": "github.com/Acme/Widget"}), encoding="utf-8")
+    detected = memory_api.PACTMemory._detect_project_identity_with_legacy()
+    assert (detected.project_id, detected.source, detected.override_ignored) == (
+        "github.com/acme/widget", "user setting", None,
+    )
+
+
+def test_a_supplied_project_id_takes_the_payload_fold(tmp_path):
+    """RED WHEN PACTMemory keeps a supplied github.com id or ';' verbatim."""
+    db = tmp_path / "m.db"
+    assert memory_api.PACTMemory(project_id="GitHub.com/Acme/Widget", db_path=db)._project_id == "github.com/acme/widget"
+    with pytest.raises(ValueError):
+        memory_api.PACTMemory(project_id="h.example/o/r;tok", db_path=db)
+    assert memory_api.PACTMemory(project_id="my;folder", db_path=db)._project_id == "my;folder"
+
+
 NESTED = '{"project_id": ' + "[" * 100_000 + "]" * 100_000 + "}"
 
 

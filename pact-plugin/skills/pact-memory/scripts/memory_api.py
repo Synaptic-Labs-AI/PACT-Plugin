@@ -3262,6 +3262,9 @@ class PACTMemory:
                     "U+007F-U+009F) or lone surrogates (U+D800-U+DFFF); "
                     "pass nothing to auto-detect the project."
                 )
+            # The fold a payload id takes: a github.com id as a pin spells
+            # it, and no id whose path holds a `;`.
+            project_id = folded_github_id(project_id, "project_id")
             self._project_id: Optional[str] = project_id
             self._project_id_source = "supplied"
             # A SUPPLIED value is arbitrary by design: the caller named the
@@ -3964,6 +3967,7 @@ class PACTMemory:
             project_id=None, source="unresolved", legacy_basename=None,
             override_ignored=None, identity_root=None,
         )
+        ignored_setting: Optional[dict] = None
         try:
             cwd_start = cwd_or_none()
             cwd_root = None
@@ -4039,7 +4043,17 @@ class PACTMemory:
                 # directory (a linked worktree included), on this route only:
                 # the walk's HOME landing never asks git (the git-root rung
                 # reaches such a home and lands there instead).
-                user_setting = read_user_setting(get_user_memory_dir() / "config.json")
+                user_config = get_user_memory_dir() / "config.json"
+                setting_ignored: list = []
+                user_setting = read_user_setting(user_config, setting_ignored)
+                if setting_ignored:
+                    # Disclosed as an ignored pin is: resolution continues as
+                    # if no setting were present.
+                    ignored_setting = setting_ignored[0]
+                    unresolved = _DetectedIdentity(
+                        project_id=None, source="unresolved", legacy_basename=None,
+                        override_ignored=ignored_setting, identity_root=None,
+                    )
                 if user_setting is not None:
                     # THE PRE-CHANGE VALUE IS STILL COMPUTABLE, so it must be
                     # carried. Dropping it would silently strand every row
@@ -4065,6 +4079,7 @@ class PACTMemory:
             # A repository or a folder, HOME included: `_identity_at_root`
             # lands a HOME checkout on its folder name and warns.
             cwd_root = cast(Path, cwd_root)
+            disclosure = {"override_ignored": ignored_setting} if ignored_setting is not None else {}
             return PACTMemory._identity_at_root(
                 cwd_root,
                 cwd_common_dir,
@@ -4073,7 +4088,7 @@ class PACTMemory:
                 label="cwd",
                 decline_label="unresolved",
                 toplevel=marker_toplevel,
-            )._replace(pre_change_name=cwd_root.name)
+            )._replace(pre_change_name=cwd_root.name, **disclosure)
         except OSError:
             logger.debug("Failed to detect project_id from cwd")
         return unresolved

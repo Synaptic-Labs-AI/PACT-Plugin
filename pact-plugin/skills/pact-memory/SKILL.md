@@ -489,7 +489,9 @@ store could not be checked, else `null`.
   declaration was present and no repository was found, so a repository pin
   outranks it wherever one is read; when the session's checkout is the home
   directory no pin is read, and this setting binds there when git cannot see
-  that home from the working directory. Only the user sets it: an agent asks
+  that home from the working directory. A value holding a `/` must be an id
+  a pin accepts, and is folded as a pin is; any other such value is reported
+  as `override_ignored` and not used. Only the user sets it: an agent asks
   the user instead of writing it.
 
 Two spellings of one repository can resolve to two ids, as can an origin that
