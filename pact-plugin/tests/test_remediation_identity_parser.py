@@ -3708,6 +3708,31 @@ def test_an_azure_scp_path_with_a_raw_space_gets_the_ssh_id():
     assert pi.classify_remote_origin("ssh://git@ssh.dev.azure.com/v3/org/My%20Project/repo") == expected
 
 
+@pytest.mark.parametrize("url", [
+    "ssh://git@h.example/a%00b/r", "ssh://git@h.example/a%2500b/r",
+    "git@h.example:a%00b/r", "git://h.example/a%00b/r",
+])
+def test_a_percent_zero_zero_is_the_literal_path_git_sends(url):
+    """git 2.43 leaves %00 undecoded: ssh://h/a%00b/r sends '/a%00b/r', the
+    literal path ssh %2500 and scp %00 send. RED WHEN %00 is decoded as a
+    NUL and kept as h/a%00b/r."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_CANONICAL, "h.example/a%2500b/r"), url
+
+
+@pytest.mark.parametrize("url", [
+    "ssh://git@h.example/a%0Ab/r", "ssh://git@h.example/a%0Db/r",
+    "ssh://git@h.example/a%C2%85b/r", "git://h.example/a%0Ab/r", "git://h.example/a%7Fb/r",
+])
+def test_an_escape_decoding_to_a_control_character_declines(url):
+    """git sends the decoded control character raw (and refuses a newline in
+    a git:// path), so the escaped spelling declines with the control
+    reason, as the raw one does; an escaped tab follows the whitespace rule.
+    RED WHEN the decoded control character is kept as an escape in the id."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None), url
+    assert pi.unrepresentable_detail(url) == "the origin url holds a control character", url
+    assert pi.classify_remote_origin("ssh://git@h.example/a%09b/r") == (pi.OUTCOME_CANONICAL, "h.example/a%09b/r")
+
+
 def test_an_at_sign_in_an_scp_path_still_declines():
     """The one character the scp escaping leaves raw: 'token:SECRET@host/o/r'
     is the CI credential shape, and its path would carry the token, so an

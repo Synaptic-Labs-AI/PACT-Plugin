@@ -801,6 +801,12 @@ def _normalize_segment(raw: str) -> Optional[str]:
     return segment
 
 
+def _decoded_sent_path(path: str) -> str:
+    """An ssh or git:// url's path as git sends it: decoded, except that git
+    leaves `%00` as those three characters (git 2.43 sends `/a%00b/r`)."""
+    return "%00".join(unquote(part, errors="surrogateescape") for part in path.split("%00"))
+
+
 def _escape_sent_path(path: str, keep_percent: bool = False, keep: str = "") -> Optional[str]:
     """A path git sends, put in the form `_normalize_segment` reads: every
     character a segment may not hold raw is escaped (a space as `%20`, a `%`
@@ -814,12 +820,17 @@ def _escape_sent_path(path: str, keep_percent: bool = False, keep: str = "") -> 
 
 
 def _ssh_path_as_git_sends_it(path: str) -> Optional[str]:
-    """An ssh or git:// url's path decoded as git decodes it, then escaped
-    for `_normalize_segment` (`_escape_sent_path`). None for a lone
-    surrogate."""
+    """An ssh or git:// url's path as git sends it (`_decoded_sent_path`),
+    escaped for `_normalize_segment` (`_escape_sent_path`). None for a lone
+    surrogate, and for a path whose decoded form holds a control character
+    (`%0A`, `%0D`, `%C2%85`): git sends that character raw, and a raw
+    control character declines."""
     if any("\ud800" <= char <= "\udfff" for char in path):
         return None
-    return _escape_sent_path(unquote(path, errors="surrogateescape"))
+    sent = _decoded_sent_path(path)
+    if _has_control_character(sent):
+        return None
+    return _escape_sent_path(sent)
 
 
 def _strip_path_suffixes(path: str) -> str:
@@ -1523,6 +1534,16 @@ def _is_unportable_transport(url: str) -> bool:
     )
 
 
+def _decodes_to_a_control_character(value: str) -> bool:
+    """Whether an ssh or git:// url's path, decoded as git sends it, holds a
+    control character (`%0A`, `%0D`, `%C2%85`)."""
+    scheme = _SCHEME_PREFIX_RE.match(value)
+    if scheme is None or scheme.group("scheme").lower() not in _DECODED_PATH_SCHEMES:
+        return False
+    path = value[scheme.end():].partition("/")[2]
+    return _has_control_character(_decoded_sent_path(path))
+
+
 def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
     """Why a network origin declined (`classify_remote_origin`), in words that
     name the rule it broke and never echo the url (a url can carry a token),
@@ -1532,7 +1553,7 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
     if not isinstance(url, str) or classify_remote_origin(url)[0] != OUTCOME_DECLINE:
         return None
     value = url
-    if _has_control_character(value):
+    if _has_control_character(value) or _decodes_to_a_control_character(value):
         return "the origin url holds a control character"
     if value[:1] == "\ufeff" or value[:1].isspace():
         return "the origin url starts with a byte-order mark or whitespace"
