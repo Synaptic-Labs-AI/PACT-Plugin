@@ -1200,6 +1200,7 @@ def _may_be_earlier_name(bucket: str, scope: str) -> bool:
 def _note_earlier_canonical(
     store: str, bucket: str, scope: str, memories: int, linked: int,
     command: Optional[str], in_submodules: int = 0, by_sessions: int = 0,
+    unattributed: int = 0,
 ) -> None:
     """Name, once per process, a canonical bucket that may be this repository
     under an earlier id (`PACTMemory._earlier_canonical_buckets`), with the
@@ -1208,7 +1209,8 @@ def _note_earlier_canonical(
     outside its submodules, `in_submodules` its file rows inside one; such a
     bucket gets no command. `by_sessions`, for a bucket named by sessions
     alone (`_may_be_earlier_name`), counts its memories written by sessions
-    recorded at this checkout. A bucket with no memories is not named."""
+    recorded at this checkout, and `unattributed` those no recorded session
+    wrote. A bucket with no memories is not named."""
     if _LEGACY_NOTICES_QUIET.get() or not memories:
         return
     key = (store, bucket, scope)
@@ -1236,7 +1238,7 @@ def _note_earlier_canonical(
     if by_sessions and not linked:
         logger.warning(
             "project bucket %r holds %d memor%s, %d written by sessions recorded "
-            "at this checkout and none by sessions recorded at another, and its "
+            "at this checkout and none by sessions recorded at another%s, and its "
             "name shares this checkout's host and its owner or repository name. "
             "It may be an earlier name of this repository (a rename or "
             "transfer), but it is not this checkout's id %r, so it is NOT in "
@@ -1245,6 +1247,11 @@ def _note_earlier_canonical(
             memories,
             "y" if memories == 1 else "ies",
             by_sessions,
+            (
+                f"; {unattributed} of its memories came from no recorded session, "
+                "so nothing shows they are this repository's"
+                if unattributed else ""
+            ),
             scope,
             _preview_clause(
                 "If its rows are this repository's, preview the move with:",
@@ -4344,7 +4351,7 @@ class PACTMemory:
             return _EARLIER_CANONICAL[key]
         found: Dict[str, Optional[str]] = {}
         counts: Dict[str, Tuple[int, int]] = {}
-        by_sessions: Dict[str, int] = {}
+        by_sessions: Dict[str, Tuple[int, int]] = {}
         try:
             with _legacy_probe_context(store, conn) as (connection, _reason):
                 if connection is not None:
@@ -4504,7 +4511,7 @@ class PACTMemory:
                         if here and not census["elsewhere"] and memories:
                             found[bucket] = runnable_rekey_command(bucket, scope, db_path=store)
                             counts[bucket] = (memories, 0, 0)
-                            by_sessions[bucket] = here
+                            by_sessions[bucket] = (here, census["unattributed"])
         except (sqlite3.Error, OSError, StoreFaultError):
             return {}
         # A QUIET RUN (a rekey --apply) is not cached: its notice was
@@ -4517,9 +4524,10 @@ class PACTMemory:
         _EARLIER_CANONICAL[key] = found
         for bucket, command in found.items():
             memories, linked, in_submodules = counts.get(bucket, (0, 0, 0))
+            sessions_here, unattributed = by_sessions.get(bucket, (0, 0))
             _note_earlier_canonical(
                 store, bucket, scope, memories, linked, command, in_submodules,
-                by_sessions.get(bucket, 0),
+                sessions_here, unattributed,
             )
         return found
 

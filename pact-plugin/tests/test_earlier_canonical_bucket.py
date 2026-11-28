@@ -666,3 +666,30 @@ def test_a_sibling_saved_into_from_this_checkout_is_not_an_earlier_name(tmp_path
         memory._read_project_scopes()
     assert not memory._earlier_canonical, memory._earlier_canonical
     assert "may be an earlier name" not in caplog.text
+
+
+def test_the_earlier_name_notice_counts_memories_no_session_wrote(tmp_path, monkeypatch, caplog):
+    """An earlier name with 1 memory written by a session here and 20 with no
+    recorded session is still named, and its flagless move takes all 21, so
+    the notice says 20 came from no recorded session, in the legacy warning's
+    words. RED WHEN the notice omits them."""
+    from fixtures.identity_git import seed_session_evidence
+
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote="https://github.com/acme/gadget.git")
+    rows = [("m0", "github.com/acme/widget", "s-here")]
+    rows += [(f"u{index}", "github.com/acme/widget", None) for index in range(20)]
+    store = _session_store(tmp_path, rows)
+    seed_session_evidence(tmp_path / "home" / ".claude", repo, "s-here")
+    _fresh(monkeypatch, repo)
+    with caplog.at_level(logging.WARNING):
+        memory = PACTMemory(session_id="s", db_path=store)
+        memory._read_project_scopes()
+    assert "github.com/acme/widget" in memory._earlier_canonical, memory._earlier_canonical
+    notes = [r.getMessage() for r in caplog.records if "may be an earlier name" in r.getMessage()]
+    assert len(notes) == 1, notes
+    assert "holds 21 memories, 1 written by sessions recorded at this checkout" in notes[0], notes
+    assert (
+        "20 of its memories came from no recorded session, so nothing shows "
+        "they are this repository's"
+    ) in notes[0], notes
