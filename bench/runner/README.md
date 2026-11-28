@@ -12,6 +12,8 @@ TaskCreate/TaskGet/TaskList/TaskUpdate.
 
 The runner uses pexpect from bench/.venv and the prepared scratch plugin/config.
 The module itself imports without pexpect; only a live session needs it.
+The hidden-test verifier needs Python 3.11+ for `-P` (the bench venv and CI are
+both 3.12; an older interpreter fails the verifier loudly with exit 2).
 
 ## Usage
 
@@ -66,6 +68,12 @@ as follows:
   at the hidden-tests directory, and plugin autoload disabled. A workspace
   conftest.py, pyproject.toml, pytest.ini, tox.ini or plugin cannot change the
   verdict.
+- pytest itself is imported before the workspace joins `sys.path`: the verifier
+  runs `python -P -c "import sys, pytest; sys.path.append(...); pytest.main(...)"`
+  and APPENDS the workspace. `-P` keeps the cwd off `sys.path` while modules
+  resolve, so a subject-authored `pytest.py` or `pytest/` package cannot shadow
+  the installed pytest, and appending means the workspace cannot shadow any
+  module that is already importable.
 - A pass requires pytest exit 0 AND a JUnit report with at least one passed and
   no skipped tests. `--collect-only`, an empty suite and skip-all runs score a
   fail.
@@ -74,9 +82,14 @@ as follows:
 
 Residual, documented rather than claimed closed: the hidden tests import
 subject code in-process, so a hostile implementation can monkeypatch pytest or
-rewrite the JUnit report from inside its own import. Closing that needs
-out-of-process sandboxing, which this runner does not provide. Filesystem
-isolation is environment-only: subject code can still open absolute host paths.
+rewrite the JUnit report from inside its own import. The module-shadow route is
+closed (see the `-P` + append bullet above), but a narrower one remains: once
+the workspace is on `sys.path`, any module resolved AFTER that point can still
+be shadowed by a workspace file of the same name — for example a lazily imported
+dependency of the subject's own code. Closing that needs out-of-process
+sandboxing or a restricted import hook, which this runner does not provide.
+Filesystem isolation is environment-only: subject code can still open absolute
+host paths.
 
 ## Agent memory and git isolation
 

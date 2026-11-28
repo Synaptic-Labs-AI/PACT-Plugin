@@ -54,6 +54,12 @@ BENCH_PYTHON = BENCH / ".venv" / "bin" / "python"
 CLAUDE = Path.home() / ".local" / "bin" / "claude"
 MODEL = "deepseek-flash[1m]"
 VERIFIER_TIMEOUT = 300
+# The workspace is appended only AFTER pytest is imported. `-P` keeps the cwd off sys.path
+# while modules resolve, so a subject-authored pytest.py or pytest/ package cannot shadow the
+# installed pytest; append (not insert) so the workspace can never shadow an importable module.
+VERIFIER_BOOTSTRAP = (
+    "import sys, pytest; sys.path.append(sys.argv[1]); raise SystemExit(pytest.main(sys.argv[2:]))"
+)
 # Workspaces live outside the repository so no repo/operator .claude/CLAUDE.md is an ancestor.
 DEFAULT_TEMP_ROOT = prepare.DEFAULT_TEMP_ROOT
 # The fixed identity for the seed commit and the agent's commits, never the operator's.
@@ -373,8 +379,10 @@ def run_hidden_tests(task: Task, workspace: Path, run_dir: Path, attempts: int =
             started = time.time()
             command = [
                 str(BENCH_PYTHON),
-                "-m",
-                "pytest",
+                "-P",
+                "-c",
+                VERIFIER_BOOTSTRAP,
+                str(workspace),
                 "-q",
                 "-p",
                 "no:randomly",
@@ -823,7 +831,9 @@ def run_matrix(args: argparse.Namespace) -> int:
     print(json.dumps({"run_id": run_id, "new_jobs": len(jobs), "already_done": len(existing_keys), "tasks": [t.id for t in tasks]}, indent=2), flush=True)
     if args.dry_run:
         return 0
-    temp_root = Path(args.temp_root).expanduser()
+    # Absolute: the workspace path is appended to the verifier child's sys.path, where a
+    # relative path would resolve against the child's cwd and point at the wrong tree.
+    temp_root = Path(args.temp_root).expanduser().resolve()
     with results_path.open("a", encoding="utf-8") as fh:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures = {

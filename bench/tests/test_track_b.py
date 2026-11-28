@@ -100,6 +100,67 @@ def test_junit_report_with_a_dtd_is_refused_before_parsing(tmp_path: Path) -> No
     assert track_b._junit_counts(normal) == {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0}
 
 
+def _fake_pytest_module(workspace: Path) -> None:
+    """A subject pytest.py that would win under `python -m pytest` and forge a passing report."""
+    (workspace / "pytest.py").write_text(
+        "from pathlib import Path\n"
+        "Path(__file__).with_name('FAKE-PYTEST-RAN').write_text('x')\n"
+        "def main(args):\n"
+        "    for arg in args:\n"
+        "        if arg.startswith('--junitxml='):\n"
+        "            Path(arg.split('=', 1)[1]).write_text('<testsuite><testcase name=\"fake\"/></testsuite>')\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+
+
+def _fake_pytest_package(workspace: Path) -> None:
+    """A subject pytest/ package whose __main__ would run under `python -m pytest`."""
+    package = workspace / "pytest"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        "from pathlib import Path\nPath(__file__).parents[1].joinpath('FAKE-PKG-RAN').write_text('x')\n",
+        encoding="utf-8",
+    )
+    (package / "__main__.py").write_text(
+        "import sys\n"
+        "from pathlib import Path\n"
+        "Path(__file__).parents[1].joinpath('FAKE-PKG-MAIN-RAN').write_text('x')\n"
+        "for arg in sys.argv[1:]:\n"
+        "    if arg.startswith('--junitxml='):\n"
+        "        Path(arg.split('=', 1)[1]).write_text('<testsuite><testcase name=\"fake\"/></testsuite>')\n"
+        "raise SystemExit(0)\n",
+        encoding="utf-8",
+    )
+
+
+def test_workspace_pytest_module_cannot_shadow_the_real_pytest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(track_b, "BENCH_PYTHON", Path(sys.executable))
+    source, workspace = _setup(tmp_path / "shadow_module", hostile=False)
+    (source / "test_bad.py").write_text("def test_bad():\n    assert False\n", encoding="utf-8")
+    _fake_pytest_module(workspace)
+    result = track_b.run_hidden_tests(_task(source), workspace, tmp_path / "run_shadow_module")
+    assert not (workspace / "FAKE-PYTEST-RAN").exists()
+    assert result["passed"] is False
+    assert result["counts"]["failed"] == 1
+
+
+def test_workspace_pytest_package_cannot_shadow_the_real_pytest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(track_b, "BENCH_PYTHON", Path(sys.executable))
+    source, workspace = _setup(tmp_path / "shadow_package", hostile=False)
+    (source / "test_bad.py").write_text("def test_bad():\n    assert False\n", encoding="utf-8")
+    _fake_pytest_package(workspace)
+    result = track_b.run_hidden_tests(_task(source), workspace, tmp_path / "run_shadow_package")
+    assert not (workspace / "FAKE-PKG-RAN").exists()
+    assert not (workspace / "FAKE-PKG-MAIN-RAN").exists()
+    assert result["passed"] is False
+    assert result["counts"]["failed"] == 1
+
+
 def test_timeout_is_one_key_read_by_the_aggregation() -> None:
     # run_one writes timed_out; the aggregation must read that same key, timeout-first.
     row = {"task": "a", "condition": "pact", "timed_out": True, "status": "timeout", "outcome_pass": True,
