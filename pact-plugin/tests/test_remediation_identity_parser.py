@@ -3479,7 +3479,16 @@ def test_the_classifier_docstring_states_the_host_rule_valid_host_applies():
     ("-x://bad", pi.OUTCOME_NO_PORTABLE_ORIGIN),
     ("git@host:x://y", pi.OUTCOME_NO_PORTABLE_ORIGIN),
     ("https://h.example:0/o/r", pi.OUTCOME_DECLINE),
-    ("a_b://bad\x01", pi.OUTCOME_DECLINE),
+    ("a_b://bad\x01", pi.OUTCOME_NO_PORTABLE_ORIGIN),
+    (" https://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
+    ("\thttps://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
+    ("\u00a0https://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
+    ("\u3000https://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
+    ("\ufeffhttps://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
+    ("\x01https://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
+    (" git@github.com:acme/widget", pi.OUTCOME_DECLINE),
+    ("\u00a0git@github.com:acme/widget", pi.OUTCOME_DECLINE),
+    ("git@github.com:acme/widget\x01", pi.OUTCOME_DECLINE),
 ])
 def test_any_scheme_git_hands_to_a_helper_is_a_remote_helper(url, outcome):
     """git hands any scheme it does not transport itself to
@@ -3487,11 +3496,13 @@ def test_any_scheme_git_hands_to_a_helper_is_a_remote_helper(url, outcome):
     fall back to the folder name, as a remote-helper origin does; so do ftp://
     and ftps://, which git fetches over curl. git's scheme may start with a
     digit (git 2.43 hands 1x:// to git-remote-1x), and text before :// that
-    is no scheme (a_b, -x, git@host:x) is a url git refuses ("protocol ... is
-    not supported"): both fall back to the folder name. An id scheme with a
-    bad port, and a control character, still decline. RED WHEN an origin
-    git cannot use, or a digit-first helper scheme, declines, refusing every
-    save."""
+    is no scheme (a_b, -x, git@host:x, or anything after a leading space,
+    tab, U+00A0, U+3000, BOM or control character) is a url git refuses
+    ("protocol ... is not supported"): both fall back to the folder name. An
+    id scheme with a bad port, and an scp form (which git hands to ssh) with
+    leading whitespace or a control character, still decline. RED WHEN an
+    origin git cannot use, or a digit-first helper scheme, declines, refusing
+    every save, or when one leading whitespace is treated unlike another."""
     assert pi.classify_remote_origin(url)[0] == outcome
 
 

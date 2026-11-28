@@ -32,17 +32,23 @@ CANONICAL = pi.OUTCOME_CANONICAL
 # ---------------------------------------------------------------------------
 
 class TestLeadingBytesClassification:
-    def test_a_leading_bom_declines_in_both_spellings(self):
-        """Catches a BOM absorbed into the scp userinfo: the same value must
-        not be refused in URL form and accepted in scp form."""
-        assert pi.classify_remote_origin("\ufeffhttps://h/o/r")[0] == DECLINE
+    def test_a_leading_bom_is_never_accepted(self):
+        """Catches a BOM absorbed into the scp userinfo: the scp form, which
+        git hands to ssh, declines and is never canonical; the URL form is
+        one git refuses ("protocol '\ufeffhttps' is not supported"), so it
+        takes the disclosed folder name, as any url git cannot use does."""
+        assert pi.classify_remote_origin("\ufeffhttps://h/o/r")[0] == NO_PORTABLE_ORIGIN
+        assert pi._git_cannot_use("\ufeffhttps://h/o/r")
         assert pi.classify_remote_origin("\ufeffgit@h:o/r")[0] == DECLINE
         assert pi.normalize_remote_url("\ufeffgit@h:o/r") is None
 
-    def test_leading_whitespace_declines_instead_of_basename(self):
-        """Catches the asymmetry where trailing space declined and leading
-        space silently fell back to a folder name."""
-        assert pi.classify_remote_origin(" https://h/o/r")[0] == DECLINE
+    def test_leading_whitespace_before_a_url_is_disclosed_not_silent(self):
+        """A leading space makes git refuse the url, so it takes the folder
+        name WITH the unusable-origin disclosure, never silently; a trailing
+        space after a valid scheme, which git hands to its transport, still
+        declines."""
+        assert pi.classify_remote_origin(" https://h/o/r")[0] == NO_PORTABLE_ORIGIN
+        assert pi._git_cannot_use(" https://h/o/r")
         assert pi.classify_remote_origin("https://h/o/r ")[0] == DECLINE
 
     def test_a_leading_space_before_a_local_path_stays_local(self):

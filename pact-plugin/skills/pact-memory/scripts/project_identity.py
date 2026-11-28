@@ -1319,12 +1319,11 @@ def _git_cannot_use(url: str) -> bool:
     """Whether git refuses an origin value outright: it holds a `://` and
     the text before the first one is not a scheme (`_SCHEME_PREFIX_RE`),
     which git reports as "protocol '<text>' is not supported" whatever the
-    text holds (`a_b`, `-x`, `git@host:x`, a path). A value with a
-    control character, a leading BOM or leading whitespace is not one (it
-    declines as before)."""
+    text holds (`a_b`, `-x`, `git@host:x`, a path), and whatever comes
+    first: a leading BOM, any leading whitespace (a space, a tab, U+00A0,
+    U+3000) or a control character before the scheme is refused the same
+    way (git 2.43)."""
     value = _strip_one_terminator(url)
-    if _has_control_character(value) or value[:1] in ("\ufeff", " ", "\t"):
-        return False
     return "://" in value and _SCHEME_PREFIX_RE.match(value) is None
 
 
@@ -1479,7 +1478,8 @@ def classify_remote_origin(url: Optional[str]) -> "tuple[str, Optional[str]]":
       or `.invalid` host (`_reserved_host`); an empty
       path or an empty, `.` or `..` segment (including `%2E%2E`); whitespace,
       `@`, `?`, `#` or a control character in a path segment; a `%` not followed by two hex digits; an
-      undecodable byte; a leading BOM; or an id over the length cap. A
+      undecodable byte; a leading BOM or whitespace before a value with no
+      `://` (an scp form git hands to ssh); or an id over the length cap. A
       non-ASCII character or a sub-delimiter in a path segment does NOT
       decline: it is kept in
       percent-encoded form (`_normalize_segment`). No id is produced and no

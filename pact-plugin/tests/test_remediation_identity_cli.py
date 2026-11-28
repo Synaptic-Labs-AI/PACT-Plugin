@@ -3105,6 +3105,11 @@ def test_a_partial_move_prints_no_bucket_wide_unattributed_note(identity_env, st
 @pytest.mark.parametrize(("remote", "source", "detail"), [
     ("a_b://bad", "unusable origin", "git cannot use its origin"),
     ("git@host:x://y", "unusable origin", "git cannot use its origin"),
+    (" https://github.com/acme/widget", "unusable origin", "git cannot use its origin"),
+    ("\thttps://github.com/acme/widget", "unusable origin", "git cannot use its origin"),
+    ("\u00a0https://github.com/acme/widget", "unusable origin", "git cannot use its origin"),
+    ("\u3000https://github.com/acme/widget", "unusable origin", "git cannot use its origin"),
+    ("\ufeffhttps://github.com/acme/widget", "unusable origin", "git cannot use its origin"),
     ("1x://bad", "remote helper", "remote-helper or ftp transport"),
 ])
 def test_a_save_from_an_origin_git_cannot_use_uses_the_folder_name(
