@@ -3486,13 +3486,13 @@ def test_the_classifier_docstring_states_the_host_rule_valid_host_applies():
     ("https://git.acme.io/o/r ", pi.OUTCOME_NO_PORTABLE_ORIGIN),
     ("https://git.acme.io/o/r\t", pi.OUTCOME_NO_PORTABLE_ORIGIN),
     ("http://git.acme.io/o/r ", pi.OUTCOME_NO_PORTABLE_ORIGIN),
-    ("a_b://bad\x01", pi.OUTCOME_NO_PORTABLE_ORIGIN),
+    ("a_b://bad\x01", pi.OUTCOME_DECLINE),
     (" https://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
     ("\thttps://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
     ("\u00a0https://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
     ("\u3000https://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
     ("\ufeffhttps://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
-    ("\x01https://github.com/acme/widget", pi.OUTCOME_NO_PORTABLE_ORIGIN),
+    ("\x01https://github.com/acme/widget", pi.OUTCOME_DECLINE),
     (" git@github.com:acme/widget", pi.OUTCOME_DECLINE),
     ("\u00a0git@github.com:acme/widget", pi.OUTCOME_DECLINE),
     ("git@github.com:acme/widget\x01", pi.OUTCOME_DECLINE),
@@ -3547,3 +3547,35 @@ def test_a_leading_whitespace_scp_decline_names_its_reason(lead):
     url = lead + "git@github.com:o/r"
     assert pi.classify_remote_origin(url)[0] == pi.OUTCOME_DECLINE
     assert pi.unrepresentable_detail(url) == "the origin url starts with a byte-order mark or whitespace"
+
+@pytest.mark.parametrize("url", [
+    "https://h.example/a/b \n", "https://h.example/a/b\n", "https://github.com/o/r\n",
+    "https://github.com/o/r\r", "\x01https://h.example/o/r", "https://localhost/o/r\n",
+    "s3://bucket/x\n",
+])
+def test_a_url_holding_a_control_character_declines_with_that_reason(url):
+    """A control character other than a tab, a trailing newline included,
+    declines with the control-character reason wherever it sits: no reader
+    drops the newline before the check. RED WHEN the newline is stripped and
+    the url falls back to the folder name or gets another reason."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None), url
+    assert pi.unrepresentable_detail(url) == "the origin url holds a control character", url
+
+
+def test_git_drops_an_unquoted_trailing_space_and_ends_a_value_at_its_line_break(tmp_path):
+    """A normal config is unaffected: git's parser drops an unquoted trailing
+    space, and a line break ends an unquoted value, so only a quoted value
+    can carry either (measured, git 2.43)."""
+    import subprocess
+
+    repo = tmp_path / "r"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    with open(repo / ".git" / "config", "a", encoding="utf-8") as config:
+        config.write('[remote "origin"]\n\turl = https://h.example/a/b   \n')
+    value = subprocess.run(
+        ["git", "-C", str(repo), "config", "-z", "--get", "remote.origin.url"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    assert value == "https://h.example/a/b\x00"
+    assert pi.classify_remote_origin(value[:-1]) == (pi.OUTCOME_CANONICAL, "h.example/a/b")
+

@@ -702,13 +702,12 @@ def _origin_host(value: str) -> Optional[str]:
 
 
 def _plain_origin(url: str) -> Optional[str]:
-    """`url` without its one terminator, or None when it holds a control
-    character or starts with a BOM or whitespace (such a value keeps its own
-    rule)."""
-    value = _strip_one_terminator(url)
-    if _has_control_character(value) or value[:1].isspace() or value[:1] == "\ufeff":
+    """`url` as it is, or None when it holds a control character (a trailing
+    newline included) or starts with a BOM or whitespace (such a value keeps
+    its own rule)."""
+    if _has_control_character(url) or url[:1].isspace() or url[:1] == "\ufeff":
         return None
-    return value
+    return url
 
 
 def _is_loopback_origin(url: str) -> bool:
@@ -1407,8 +1406,12 @@ def _git_cannot_use(url: str) -> bool:
     connecting, port 0 never connects, and ssh and git's daemon client take
     `host:abc` as a host name no resolver answers. So is a url or scp form
     whose host is in the `.invalid` namespace (`_invalid_namespace`), and an
-    http or https url ending in a space or a tab."""
-    value = _strip_one_terminator(url)
+    http or https url ending in a space or a tab. A value holding any other
+    control character, a trailing newline included, is not one: it
+    declines."""
+    value = url
+    if any((char < "\x20" and char != "\t") or char == "\x7f" for char in value):
+        return False
     if _invalid_namespace(value):
         return True
     if "://" not in value:
@@ -1455,9 +1458,9 @@ def _is_unportable_transport(url: str) -> bool:
     """Whether an origin value names a transport with no portable id: the
     `<helper>::<address>` form, or a `<scheme>://` outside the schemes an id
     is read from and `file` (a remote helper's, or ftp and ftps). A value
-    with a control character, a leading BOM or leading whitespace is not one
-    (it declines as before)."""
-    value = _strip_one_terminator(url)
+    with a control character (a trailing newline included), a leading BOM or
+    leading whitespace is not one (it declines as before)."""
+    value = url
     if _has_control_character(value) or value[:1] in ("\ufeff", " ", "\t"):
         return False
     if _REMOTE_HELPER_FORM_RE.match(value):
@@ -1476,7 +1479,7 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
     verdict."""
     if not isinstance(url, str) or classify_remote_origin(url)[0] != OUTCOME_DECLINE:
         return None
-    value = _strip_one_terminator(url)
+    value = url
     if _has_control_character(value):
         return "the origin url holds a control character"
     if value[:1] == "\ufeff" or value[:1].isspace():
