@@ -47,7 +47,7 @@ def test_no_bench_test_is_skipped_at_collection() -> None:
     """A missing dependency must not turn a whole module into a skipped line CI reads as clean.
 
     The child runs under the same interpreter as this suite, so in CI (which
-    installs no bench/.venv) it sees the CI install shape. -rs prints the skip
+    runs the suite on bench/.venv) it sees the bench lock's install shape. -rs prints the skip
     reasons; the return code is asserted separately. -p no:randomly is required:
     a pytest child does not read the repo config, and child_pytest_census
     refuses one that leaves pytest-randomly loadable.

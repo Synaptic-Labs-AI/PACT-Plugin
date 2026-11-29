@@ -33,6 +33,7 @@ STEPS = [
     ("uses", "actions/setup-python"),
     ("run", f"python -m pip install {HASHED_INSTALL} constraints-ci.txt"),
     ("run", "ruff check --select F401,F821 --target-version py312 bench/ bench/pact-bench"),
+    ("run", "bash bench/bootstrap.sh"),
     ("run", VERIFY),
     ("run", "bash bench/run_hermetic.sh"),
     ("run", VERIFY),

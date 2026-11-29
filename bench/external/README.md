@@ -48,7 +48,7 @@ wrong tree.
 
 ```
 bench/
-  bootstrap.sh                  # rebuild bench/.venv from scratch (Python >= 3.12; hashed lock: pytest 9.2.0, pyyaml 6.0.3)
+  bootstrap.sh                  # rebuild bench/.venv from scratch (Python >= 3.12; hashed lock: pytest 9.2.0, pyyaml 6.0.3, pexpect 4.9.0)
   pact-bench                    # CLI: prepare | native-eval | plugin-eval | tasks validate
   external/
     README.md                   # this file

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Create the hermetic/verifier Python environment for bench/ from the hashed
-# lock in bench/constraints.txt (Python >= 3.12; pytest and pyyaml). Each run
+# lock in bench/constraints.txt (Python >= 3.12; pytest, pyyaml and pexpect). Each run
 # builds a fresh venv in bench/.venv-new.XXXXXX (same filesystem, gitignored),
 # installs the lock and import-checks it there, and only then swaps it into
 # bench/.venv; a run that fails before the swap leaves bench/.venv untouched.
