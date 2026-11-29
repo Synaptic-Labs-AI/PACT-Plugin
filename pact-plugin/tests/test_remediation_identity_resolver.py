@@ -4504,7 +4504,10 @@ class TestTheListingAnswerWalkFollowsEveryForm:
         function = next(n for n in tree.body if isinstance(n, ast.FunctionDef))
         returned = next(n.value for n in ast.walk(function) if isinstance(n, ast.Return))
         found, unresolved = _detail_values(returned, function, tree)
-        assert found <= texts and (not unresolved) is resolved, (found, unresolved)
+        # A resolved name yields exactly its texts; an unresolved one may
+        # yield a subset, since what it holds is left to `unresolved`.
+        assert (found == texts if resolved else found <= texts), (found, unresolved)
+        assert (not unresolved) is resolved, (found, unresolved)
 
     def test_each_call_handed_an_answer_is_followed_or_evaluated(self):
         """Control: in the listing modules a call handed an answer is a
