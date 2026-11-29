@@ -1249,6 +1249,61 @@ def test_runner_git_runs_no_code_named_by_the_repository(tmp_path: Path) -> None
     assert {key: path.exists() for key, path in control.items()} == dict.fromkeys(control, True)
 
 
+PATCH_VERBS = (
+    ("diff",), ("log", "-p", "-1"), ("show",), ("whatchanged", "-p", "-1"), ("diff-tree", "-p", "HEAD"),
+    ("diff-index", "-p", "HEAD"), ("diff-files", "-p"), ("blame", "a.txt"), ("format-patch", "--stdout", "-1"),
+    ("stash", "show", "-p"),
+)
+
+
+def _repo_with_diff_drivers(tmp_path: Path, tag: str, where: str) -> tuple[Path, dict[str, Path]]:
+    """A repository whose own config defines a textconv, a diff command and diff.external, each
+    a marker script, selected for a.txt by .gitattributes or by .git/info/attributes. a.txt
+    has two commits, a stash and an uncommitted change, so every patch verb has a patch to show."""
+    workspace = tmp_path / f"ws-{tag}"
+    workspace.mkdir()
+    env = track_b._git_env()
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=workspace, env=env, check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    markers: dict[str, Path] = {}
+    for key in ("textconv", "command"):
+        markers[key], script = _marker_script(tmp_path, f"{tag}-{key}", 'cat "$1" 2>/dev/null\n')
+        git("config", f"diff.evil.{key}", str(script))
+    markers["external"], script = _marker_script(tmp_path, f"{tag}-external")
+    git("config", "diff.external", str(script))
+    if where == "info":
+        (workspace / ".git" / "info").mkdir(exist_ok=True)
+        (workspace / ".git" / "info" / "attributes").write_text("*.txt diff=evil\n", encoding="utf-8")
+    else:
+        (workspace / ".gitattributes").write_text("*.txt diff=evil\n", encoding="utf-8")
+    for text in ("one\n", "two\n", "stashed\n"):
+        (workspace / "a.txt").write_text(text, encoding="utf-8")
+        if text == "stashed\n":
+            git("stash", "push", "-q")
+        else:
+            git("add", "-A")
+            git("commit", "-q", "--no-gpg-sign", "-m", text.strip())
+    (workspace / "a.txt").write_text("three\n", encoding="utf-8")
+    return workspace, markers
+
+
+@pytest.mark.parametrize("where", ["worktree", "info"])
+def test_runner_git_never_runs_a_subject_diff_driver(tmp_path: Path, where: str) -> None:
+    workspace, markers = _repo_with_diff_drivers(tmp_path, "runner", where)
+    for verb in PATCH_VERBS:
+        assert track_b._git(workspace, *verb), verb  # a patch (or blame) was produced
+    assert {key: path.exists() for key, path in markers.items()} == dict.fromkeys(markers, False)
+    # Control: the same verbs through the bare GIT prefix run the subject's drivers.
+    control, control_markers = _repo_with_diff_drivers(tmp_path, "prefix", where)
+    for verb in PATCH_VERBS:
+        subprocess.run([*track_b.GIT, "-C", str(control), *verb], env=track_b._git_env(), capture_output=True,
+                       stdin=subprocess.DEVNULL, timeout=60)
+    assert control_markers["textconv"].exists() and control_markers["command"].exists()
+
+
 def test_dirty_flags_cover_prepare_py(tmp_path: Path) -> None:
     repo = _bench_repo(tmp_path)
     prepare = repo / "bench" / "external" / "runner" / "prepare.py"

@@ -98,7 +98,7 @@ SEED_IDENTITY = {
 # pager and an ssh command are all commands git would execute on the subject's say-so. Filter
 # and diff drivers are named per repository and cannot be switched off by -c; code that reads
 # a subject's repository (reverify.check_integrity) uses a copied git dir with a sanitised
-# config instead.
+# config instead, and _git refuses diff drivers per command (DIFF_DRIVER_VERBS).
 GIT = [
     "git",
     "-c", "core.hooksPath=/dev/null",
@@ -167,9 +167,27 @@ def _git_env() -> dict[str, str]:
     return env
 
 
+# Diff drivers cannot be switched off from the GIT prefix: a repository's own config defines them
+# per driver (diff.<name>.textconv, diff.<name>.command), its .git/info/attributes selects them
+# for any path, and "-c diff.external=" is not read as unset (git tries to run ""). Git honours
+# their refusal only as an option of each patch-producing command, so _git adds it after the
+# verb: a patch read from a subject's repository never runs code the subject configured.
+# These are the commands that run a configured driver by default (measured on git 2.43; the
+# diff-* plumbing, format-patch and stash show run none unless asked).
+DIFF_DRIVER_VERBS = ("diff", "log", "show", "whatchanged", "blame")
+NO_DIFF_DRIVERS = ("--no-ext-diff", "--no-textconv")
+
+
+def _refuse_diff_drivers(args: tuple[str, ...]) -> list[str]:
+    """args with NO_DIFF_DRIVERS after the verb (args[0]) when it is a DIFF_DRIVER_VERBS one."""
+    if not args or args[0] not in DIFF_DRIVER_VERBS:
+        return list(args)
+    return [args[0], *NO_DIFF_DRIVERS, *args[1:]]
+
+
 def _git(work: Path, *args: str) -> str:
     proc = subprocess.run(
-        [*GIT, "-C", str(work), *args],
+        [*GIT, "-C", str(work), *_refuse_diff_drivers(args)],
         check=True,
         capture_output=True,
         text=True,
