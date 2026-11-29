@@ -3157,9 +3157,13 @@ def rekey_project(
             # link for the same pair KEEPS ITS OWN RELATIONSHIP and the moved
             # one is dropped; every dropped relationship is counted in
             # `links_conflicted` instead of vanishing.
+            # AN ORPHAN LINK (its memory gone, which an older store can hold;
+            # graph reads relate nothing through one) is not copied: under
+            # foreign_keys it would fail the whole move. It goes with the
+            # old row below.
             old_links = conn.execute(
-                "SELECT memory_id, relationship FROM memory_files "
-                "WHERE file_id = ?",
+                "SELECT mf.memory_id, mf.relationship FROM memory_files mf "
+                "JOIN memories m ON m.id = mf.memory_id WHERE mf.file_id = ?",
                 (old_id,),
             ).fetchall()
             counters["links_repointed"] += len(old_links)
@@ -3185,11 +3189,12 @@ def rekey_project(
             # A SELF-RELATION needs both statements: the outgoing one inserts
             # `target -> old`, and the incoming scan then sees that new row
             # and inserts `target -> target`.
+            # AN ORPHAN RELATION (its other end gone) is not copied either.
             conn.execute(
                 "INSERT OR IGNORE INTO file_relations "
                 "(source_file, target_file, relationship) "
                 "SELECT ?, target_file, relationship FROM file_relations "
-                "WHERE source_file = ?",
+                "WHERE source_file = ? AND target_file IN (SELECT id FROM files)",
                 (target_id, old_id),
             )
             conn.execute(
@@ -3200,7 +3205,7 @@ def rekey_project(
                 "INSERT OR IGNORE INTO file_relations "
                 "(source_file, target_file, relationship) "
                 "SELECT source_file, ?, relationship FROM file_relations "
-                "WHERE target_file = ?",
+                "WHERE target_file = ? AND source_file IN (SELECT id FROM files)",
                 (target_id, old_id),
             )
             conn.execute(

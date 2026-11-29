@@ -325,6 +325,48 @@ class TestFilesCollision:
             ).fetchone()[0] == "f-other"
             assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
+    def test_an_orphan_link_or_relation_does_not_block_the_merge(self, rekey_env):
+        """An older store can hold a link whose memory is gone and a relation
+        whose other file is gone. The merge drops them with the old row
+        instead of copying them, so the move runs. RED WHEN copying an orphan
+        fails the move with an IntegrityError."""
+        _seed(
+            rekey_env,
+            [("m1", LEGACY)],
+            files=[
+                ("f-old", "src/x.py", LEGACY),
+                ("f-new", "src/x.py", CANONICAL),
+                ("f-other", "src/other.py", CANONICAL),
+            ],
+            links=[("m1", "f-old")],
+            relations=[("f-old", "f-other")],
+        )
+        raw = db_sqlite3.connect(str(rekey_env.store))
+        raw.execute("PRAGMA foreign_keys = OFF")
+        raw.execute("INSERT INTO memory_files (memory_id, file_id) VALUES ('ghost', 'f-old')")
+        raw.execute(
+            "INSERT INTO file_relations (source_file, target_file, relationship) "
+            "VALUES ('f-old', 'f-gone', 'imports'), ('f-gone2', 'f-old', 'imports')"
+        )
+        raw.commit()
+        raw.close()
+        with db_connection(rekey_env.store) as conn:
+            plan = rekey_project(conn, LEGACY, CANONICAL, dry_run=True)
+            assert plan["memories"] == 1, plan
+            counters = rekey_project(conn, LEGACY, CANONICAL, dry_run=False)
+            assert counters["memories"] == 1, counters
+            assert conn.execute(
+                "SELECT file_id FROM memory_files WHERE memory_id = 'm1'"
+            ).fetchone()[0] == "f-new"
+            assert conn.execute(
+                "SELECT COUNT(*) FROM memory_files WHERE memory_id = 'ghost'"
+            ).fetchone()[0] == 0
+            assert conn.execute(
+                "SELECT COUNT(*) FROM file_relations WHERE 'f-old' IN (source_file, target_file) "
+                "OR target_file = 'f-gone' OR source_file = 'f-gone2'"
+            ).fetchone()[0] == 0
+            assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
 
 # ---------------------------------------------------------------------------
 # Vectors follow the rekey, or are reported pending
