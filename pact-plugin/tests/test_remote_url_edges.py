@@ -683,3 +683,33 @@ def test_a_loopback_origin_saves_under_the_folder_name(tmp_path, monkeypatch, ca
 def test_a_host_that_only_looks_local_keeps_its_id(url, expected):
     """Control: only loopback is left out."""
     assert pi.normalize_remote_url(url) == expected
+
+
+@pytest.mark.parametrize("url", [
+    "https://evil.com#@github.com/o/r",
+    "https://evil.com?@github.com/o/r",
+    "http://evil.com#@github.com/o/r",
+    "https://evil.com#@github.com:22/o/r",
+])
+def test_an_http_authority_ends_where_curl_ends_it(url):
+    """curl ends an http(s) authority at the first '/', '?' or '#', so git
+    connects to evil.com: the url names no id, and it declines (not the
+    folder name) with the query-or-fragment detail. RED WHEN the login is
+    taken up to the '@' after a '?' or '#', binding github.com/o/r."""
+    assert pi.normalize_remote_url(url) is None
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None)
+    assert "query or fragment" in pi.unrepresentable_detail(url)
+
+
+@pytest.mark.parametrize("url", [
+    "https://user@github.com/o/r",
+    "https://user:secret@github.com/o/r.git",
+    "http://github.com/o/r",
+    "git://github.com/o/r",
+    "ssh://git@github.com/o/r",
+    "git@github.com:o/r.git",
+])
+def test_a_real_remote_keeps_its_id(url):
+    """Controls: a login before the host, http, a plain git:// url and the
+    ssh spellings still give github.com/o/r."""
+    assert pi.normalize_remote_url(url) == "github.com/o/r"

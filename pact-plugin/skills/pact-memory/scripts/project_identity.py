@@ -704,7 +704,7 @@ def _origin_host(value: str) -> Optional[str]:
     if scheme is not None:
         if scheme.group("scheme").lower() not in _ACCEPTED_SCHEMES:
             return None
-        authority = value[scheme.end():].partition("/")[0].rpartition("@")[2]
+        authority = _transport_host_port(scheme.group("scheme"), value[scheme.end():])
         if authority.startswith("["):
             return authority.partition("]")[0] + "]"
         return authority.rpartition(":")[0] if ":" in authority else authority
@@ -1162,6 +1162,12 @@ def normalize_remote_url(url: object) -> Optional[str]:
         authority, separator, path = rest.partition("/")
         if not separator or not path:
             return None
+        # THE AUTHORITY ENDS WHERE GIT'S TRANSPORT ENDS IT. curl, which git
+        # uses for http(s), ends it at the first '/', '?' or '#', so in
+        # `https://evil.com#@github.com/o/r` the host git connects to is
+        # evil.com, not the one after the '@': such a url names no id.
+        if scheme not in _DECODED_PATH_SCHEMES and ("?" in authority or "#" in authority):
+            return None
         login = None
         if "@" in authority:
             userinfo, authority = authority.rsplit("@", 1)
@@ -1491,7 +1497,7 @@ def _git_cannot_use(url: str) -> bool:
     # their own rule.
     if _http_holds_whitespace(value):
         return True
-    port = _url_port(value[scheme.end():])
+    port = _url_port(scheme.group("scheme"), value[scheme.end():])
     return bool(port) and not _valid_port(port)
 
 
@@ -1522,11 +1528,23 @@ def _invalid_namespace(value: str) -> bool:
     return (host == "invalid" or host.endswith(".invalid")) and _valid_host(host)
 
 
-def _url_port(rest: str) -> str:
+def _transport_host_port(scheme: str, rest: str) -> str:
+    """The host and port part of a url's authority as git's transport for
+    `scheme` reads it (`rest` is the url after its `://`). curl, for http(s),
+    ends the authority at the first '/', '?' or '#'; ssh ends it at the first
+    '/'. Both drop a login up to the last '@'."""
+    if scheme.lower() in _DECODED_PATH_SCHEMES:
+        authority = rest.partition("/")[0]
+    else:
+        authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    return authority.rpartition("@")[2]
+
+
+def _url_port(scheme: str, rest: str) -> str:
     """The port text of a url's authority (`rest` is the url after its
-    `://`), '' for none: after the last `@`, after an IPv6 literal's `]`,
-    or after the authority's last `:`."""
-    authority = rest.partition("/")[0].rpartition("@")[2]
+    `://`) as the transport reads it (`_transport_host_port`), '' for none:
+    after an IPv6 literal's `]`, or after the authority's last `:`."""
+    authority = _transport_host_port(scheme, rest)
     if authority.startswith("["):
         tail = authority.partition("]")[2]
         return tail[1:] if tail.startswith(":") else ""
