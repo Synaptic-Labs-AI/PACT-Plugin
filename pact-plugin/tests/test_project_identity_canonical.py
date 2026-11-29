@@ -442,6 +442,8 @@ class TestCanonicalGrammar:
             "host:1/owner/repo",
             "host:65535/owner/repo",
             "gitlab.example.com/group/subgroup/repo",
+            "gitlab.com/o/r%21x",
+            "gitlab.com/o/r%2Fx",
         ],
     )
     def test_accepts_canonical_shapes(self, value):
@@ -472,6 +474,21 @@ class TestCanonicalGrammar:
         """Catches `$`-anchored matching (which accepts a trailing newline)
         and a basename leaking into the canonical namespace."""
         assert is_canonical_id(value) is False
+
+    @pytest.mark.parametrize("value", [
+        "gitlab.com/%41/r",
+        "gitlab.com/%2E%2E/r",
+        "gitlab.com/o/%7Er",
+        "gitlab.com/o/r%2D1",
+    ])
+    def test_an_escaped_unreserved_character_is_not_canonical(self, value):
+        """A remote's id holds an unreserved character itself, so its escape
+        names a bucket no remote resolves to (and `%2E%2E` a `..` segment).
+        RED WHEN the grammar accepts the escape."""
+        from scripts.project_identity import normalize_remote_url
+
+        assert is_canonical_id(value) is False
+        assert normalize_remote_url("https://" + value + ".git") != value
 
     def test_a_max_length_id_is_accepted_and_one_character_more_is_not(self):
         """The boundary, not just 'long values fail'."""

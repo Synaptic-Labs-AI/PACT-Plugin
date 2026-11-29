@@ -1231,7 +1231,8 @@ def is_canonical_id(value: object) -> bool:
     This answers only whether a FINISHED id is in canonical shape. The
     parser's own rules that leave no trace in the result — one `.git` strip,
     default-port dropping, userinfo stripping — belong to the canonicaliser
-    that produces the id, not here.
+    that produces the id, not here. An escape it would have decoded (an
+    unreserved character) does leave a trace, so it is refused here.
     """
     if (
         not isinstance(value, str)
@@ -1248,6 +1249,11 @@ def is_canonical_id(value: object) -> bool:
     if match.group("ipv6") is not None and not _compressed_ipv6(match.group("ipv6")):
         return False
     path = value.split("/", 1)[1]
+    # AN ESCAPED UNRESERVED CHARACTER IS NOT CANONICAL: a remote's id holds
+    # the character itself (`canonical_escape`), so `%41` would name a bucket
+    # no remote resolves to, and `%2E%2E` a `..` segment remote parsing refuses.
+    if _unreserved_escapes_decoded(path) != path:
+        return False
     return not any(segment in (".", "..") for segment in path.split("/"))
 
 
