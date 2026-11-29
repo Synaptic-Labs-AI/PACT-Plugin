@@ -3906,6 +3906,7 @@ def test_an_origin_whose_id_keeps_a_port_is_noted(url, noted):
 @pytest.mark.parametrize("url", [
     "ext::foo", "codecommit::myrepo", "ext::git %G /srv/repo", "fake::a/b", "gcrypt::x",
     "ext::sh -c cat%20/srv/token-abc123", "codecommit::github.com/o/r",
+    "9helper::x", "1ext::sh -c cat%20/srv/TOKC-abc123",
 ])
 def test_a_remote_helper_origin_is_never_parsed_as_scp(url):
     """git hands any `<name>::<address>` to git-remote-<name>, so the value
@@ -3920,6 +3921,16 @@ def test_a_remote_helper_origin_is_never_parsed_as_scp(url):
     assert pi._is_unportable_transport(url), url
     assert pi.ssh_alias_detail(url) is None, url
     assert backlog._slug_from_remote_url(url) is None, url
+
+
+@pytest.mark.parametrize("url", ["_a::x", ".a::x", "+a::x"])
+def test_a_name_git_does_not_take_as_a_helper_is_not_one(url):
+    """git takes a helper name's first character only as a letter or a digit
+    (git 2.43 sends `_a::x`, `.a::x` and `+a::x` to ssh as scp hosts), so
+    these are not helper origins. RED WHEN the helper form takes any first
+    character."""
+    assert not pi._REMOTE_HELPER_FORM_RE.match(url), url
+    assert pi.classify_remote_origin(url)[0] != pi.OUTCOME_NO_PORTABLE_ORIGIN, url
 
 
 def test_an_at_sign_in_an_scp_path_still_declines():

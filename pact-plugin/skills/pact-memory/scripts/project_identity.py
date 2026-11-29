@@ -1414,8 +1414,9 @@ def _is_network_shaped(url: object) -> bool:
 # fetches over curl. None of them has a portable id, so such an origin is NO
 # PORTABLE ORIGIN: the folder name, disclosed (`REMOTE_HELPER_DETAIL`). The
 # helper name holds no `/`, `@`, `[` or `:`, so an IPv6 literal's `::`
-# never reads as one.
-_REMOTE_HELPER_FORM_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*::")
+# never reads as one. Its first character is a letter or a digit, as git's
+# `is_urlschemechar` takes it: `9helper::x` is a helper, `_a::x` is not.
+_REMOTE_HELPER_FORM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+.-]*::")
 
 # The `detail` for a folder-name id bound because the origin is a
 # remote-helper or ftp transport (`_is_unportable_transport`).

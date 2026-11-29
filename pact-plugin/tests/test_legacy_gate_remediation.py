@@ -2208,10 +2208,15 @@ def test_a_canonical_shaped_id_that_is_not_canonical_is_not_called_a_folder_name
     assert (CASE_HINT in message) is hinted, envelope
 
 
-def test_a_remote_helper_origin_shows_the_helper_detail_and_no_command(tmp_path):
-    """project-id show for an `ext::` origin whose command holds a token:
-    the folder-name id with the remote-helper source and detail, and the
-    command text in no output. RED WHEN the address is read as scp."""
+@pytest.mark.parametrize("remote, token", [
+    ("ext::sh -c cat%20/srv/token-abc123", "token-abc123"),
+    ("1ext::sh -c cat%20/srv/TOKC-abc123", "TOKC-abc123"),
+])
+def test_a_remote_helper_origin_shows_the_helper_detail_and_no_command(tmp_path, remote, token):
+    """project-id show and save for a helper origin whose command holds a
+    token, the helper name letter- or digit-led: the folder-name id with the
+    remote-helper source and detail, and the command text in no output and
+    not in the store. RED WHEN the address is read as scp."""
     import subprocess
     import sys
 
@@ -2220,7 +2225,7 @@ def test_a_remote_helper_origin_shows_the_helper_detail_and_no_command(tmp_path)
     assert_outside_repository(tmp_path)
     home = tmp_path / "home"
     home.mkdir()
-    repo = make_repo(tmp_path / NAME, remote="ext::sh -c cat%20/srv/token-abc123")
+    repo = make_repo(tmp_path / NAME, remote=remote)
     store = tmp_path / "store.db"
     with db_connection(store) as conn:
         ensure_initialized(conn)
@@ -2236,4 +2241,14 @@ def test_a_remote_helper_origin_shows_the_helper_detail_and_no_command(tmp_path)
     assert (shown["project_id"], shown["source"], shown["identity_detail"]) == (
         NAME, "remote helper", REMOTE_HELPER_DETAIL,
     ), shown
-    assert "token-abc123" not in result.stdout + result.stderr
+    assert token not in result.stdout + result.stderr
+    saved = subprocess.run(
+        cli + ["save", "--no-sync", json.dumps({"context": "c"}), "--db-path", str(store)],
+        cwd=repo, env=env, capture_output=True, text=True,
+    )
+    assert saved.returncode == 0, saved.stdout + saved.stderr
+    assert token not in saved.stdout + saved.stderr
+    with db_connection(store) as conn:
+        assert [row[0] for row in conn.execute("SELECT project_id FROM memories")] == [NAME]
+    for path in tmp_path.glob("store.db*"):
+        assert token.encode() not in path.read_bytes(), path
