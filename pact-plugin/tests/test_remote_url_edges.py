@@ -723,3 +723,16 @@ def test_a_real_remote_keeps_its_id(url):
     """Controls: a login before the host, http, a plain git:// url and the
     ssh spellings still give github.com/o/r."""
     assert pi.normalize_remote_url(url) == "github.com/o/r"
+
+
+@pytest.mark.parametrize("url", [
+    "ssh://git@example.com:" + "0" * 4400 + "22/o/r",
+    "https://example.com:" + "0" * 4400 + "443/o/r",
+])
+def test_a_port_padded_past_ints_digit_limit_still_parses(url):
+    """A port with more leading zeros than int() takes (4300 digits) is the
+    port it pads, never an error: the grammar is pure and total. RED WHEN
+    the id writer calls int() on the padded text and raises ValueError."""
+    expected = "example.com/o/r"  # each scheme's own default port drops
+    assert pi.normalize_remote_url(url) == expected
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_CANONICAL, expected)

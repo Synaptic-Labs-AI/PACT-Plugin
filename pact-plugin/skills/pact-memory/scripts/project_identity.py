@@ -757,8 +757,9 @@ def _valid_port(port: str) -> bool:
 
 def _port_text(port: str) -> str:
     """A valid port (`_valid_port`) as the id writes it: decimal, no leading
-    zeros; '' stays ''."""
-    return str(int(port)) if port else ""
+    zeros; '' stays ''. The zeros are stripped before `int()`, which refuses a
+    decimal string past 4300 digits, as `_valid_port` bounds them."""
+    return str(int(port.lstrip("0") or "0")) if port else ""
 
 
 def _normalize_segment(raw: str) -> Optional[str]:
