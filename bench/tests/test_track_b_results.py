@@ -69,6 +69,9 @@ SUMMARY_KEYS = (
     "caveats",
 )
 HARNESS_KEYS = ("repo_head", "runner_dirty", "tasks_dirty", "tasks_tree", "claude_version", "bench_pytest_version")
+# A re-verification's harness: the CLI on the re-verifying host did not run the sessions, so its
+# version is named for the verifier and claude_version (the sessions' CLI) is absent.
+REVERIFY_HARNESS_KEYS = tuple(key for key in HARNESS_KEYS if key != "claude_version") + ("verifier_claude_version",)
 DERIVATION_KEYS = (
     "source",
     "producer",
@@ -153,6 +156,9 @@ def check_run_shape(run: Path) -> None:
         assert harness["repo_head"], f"{run}: harness has no repo_head"
         return
     assert not [key for key in DERIVATION_KEYS if key not in derivation], f"{run}: missing derivation keys"
+    harness = scorecard["harness"] or {}
+    assert not [key for key in REVERIFY_HARNESS_KEYS if key not in harness], f"{run}: missing re-verification harness keys"
+    assert "claude_version" not in harness, f"{run}: a re-verification cannot name the sessions' claude_version"
     assert derivation["source"] and derivation["producer"] and derivation["raw_runner_revision"]
     assert derivation["method"], f"{run}: derivation states no method"
     # A cap that was not recorded must be stated as derived, never published as measured.
@@ -299,13 +305,27 @@ def _derivation(**overrides: object) -> dict:
     return derivation
 
 
-def _derived_run(root: Path, derivation: dict) -> Path:
-    scorecard, summary = _documents(_results(), derivation=derivation)
+REVERIFY_HARNESS = {
+    **{key: value for key, value in HARNESS.items() if key != "claude_version"},
+    "verifier_claude_version": HARNESS["claude_version"],
+}
+
+
+def _derived_run(root: Path, derivation: dict, harness: dict | None = None) -> Path:
+    scorecard, summary = _documents(_results(), derivation=derivation, harness=harness or REVERIFY_HARNESS)
     return _synthetic_run(root, scorecard, summary)
 
 
 def test_a_complete_derivation_passes(tmp_path: Path) -> None:
     check_run_shape(_derived_run(tmp_path, _derivation()))
+
+
+def test_a_re_verification_names_the_verifier_s_claude_version_not_the_sessions(tmp_path: Path) -> None:
+    with pytest.raises(AssertionError, match="sessions' claude_version"):
+        check_run_shape(_derived_run(tmp_path / "live-key", _derivation(), {**REVERIFY_HARNESS, **HARNESS}))
+    unnamed = {key: value for key, value in REVERIFY_HARNESS.items() if key != "verifier_claude_version"}
+    with pytest.raises(AssertionError, match="missing re-verification harness keys"):
+        check_run_shape(_derived_run(tmp_path / "unnamed", _derivation(), unnamed))
 
 
 @pytest.mark.parametrize("key", DERIVATION_KEYS)

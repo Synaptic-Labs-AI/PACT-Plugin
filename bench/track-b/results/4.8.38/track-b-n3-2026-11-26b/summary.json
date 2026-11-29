@@ -5,12 +5,12 @@
   "plugin_version": "4.8.38",
   "plugin_sha": "1befafb314dd8124ad9225b87d0d5b064f0a6af6",
   "harness": {
-    "repo_head": "4558eb89f0d3a8760976db9b90ba8806cfd40422",
+    "repo_head": "2c00a74fbc0fb44866c7af2a44c7a3e31181aa01",
     "runner_dirty": false,
     "tasks_dirty": false,
     "tasks_tree": "58353447b7897eac60f609861b39ca85ffeb833e",
-    "claude_version": "2.1.332 (Claude Code)",
-    "bench_pytest_version": "9.2.0"
+    "bench_pytest_version": "9.2.0",
+    "verifier_claude_version": "2.1.332 (Claude Code)"
   },
   "model": "deepseek-flash[1m]",
   "samples": 3,
@@ -39,6 +39,7 @@
       "mean_tokens": 32356851.555555556,
       "tokens_missing": 0,
       "handoffs_mean": 3.388888888888889,
+      "handoffs_missing": 0,
       "task_tools": [
         [
           "TaskGet",
@@ -70,6 +71,7 @@
       "mean_tokens": 1652245.5555555555,
       "tokens_missing": 0,
       "handoffs_mean": 0.0,
+      "handoffs_missing": 0,
       "task_tools": [
         []
       ]
@@ -100,6 +102,7 @@
       "mean_tokens": 39968941.666666664,
       "tokens_missing": 0,
       "handoffs_mean": 4.666666666666667,
+      "handoffs_missing": 0,
       "task_tools": [
         [
           "TaskGet",
@@ -132,6 +135,7 @@
       "mean_tokens": 1481312.0,
       "tokens_missing": 0,
       "handoffs_mean": 0.0,
+      "handoffs_missing": 0,
       "task_tools": [
         []
       ]
@@ -160,6 +164,7 @@
       "mean_tokens": 18509886.0,
       "tokens_missing": 0,
       "handoffs_mean": 2.6666666666666665,
+      "handoffs_missing": 0,
       "task_tools": [
         [
           "TaskGet",
@@ -192,6 +197,7 @@
       "mean_tokens": 1049834.6666666667,
       "tokens_missing": 0,
       "handoffs_mean": 0.0,
+      "handoffs_missing": 0,
       "task_tools": [
         []
       ]
@@ -220,6 +226,7 @@
       "mean_tokens": 52112785.0,
       "tokens_missing": 0,
       "handoffs_mean": 5.333333333333333,
+      "handoffs_missing": 0,
       "task_tools": [
         [
           "TaskGet",
@@ -252,6 +259,7 @@
       "mean_tokens": 2152924.0,
       "tokens_missing": 0,
       "handoffs_mean": 0.0,
+      "handoffs_missing": 0,
       "task_tools": [
         []
       ]
@@ -280,6 +288,7 @@
       "mean_tokens": 39162212.0,
       "tokens_missing": 0,
       "handoffs_mean": 3.3333333333333335,
+      "handoffs_missing": 0,
       "task_tools": [
         [
           "TaskGet",
@@ -312,6 +321,7 @@
       "mean_tokens": 2565754.0,
       "tokens_missing": 0,
       "handoffs_mean": 0.0,
+      "handoffs_missing": 0,
       "task_tools": [
         []
       ]
@@ -340,6 +350,7 @@
       "mean_tokens": 9825527.666666666,
       "tokens_missing": 0,
       "handoffs_mean": 0.6666666666666666,
+      "handoffs_missing": 0,
       "task_tools": [
         [
           "TaskGet",
@@ -372,6 +383,7 @@
       "mean_tokens": 1079389.6666666667,
       "tokens_missing": 0,
       "handoffs_mean": 0.0,
+      "handoffs_missing": 0,
       "task_tools": [
         []
       ]
@@ -400,6 +412,7 @@
       "mean_tokens": 34561757.0,
       "tokens_missing": 0,
       "handoffs_mean": 3.6666666666666665,
+      "handoffs_missing": 0,
       "task_tools": [
         [
           "TaskGet",
@@ -432,6 +445,7 @@
       "mean_tokens": 1584259.0,
       "tokens_missing": 0,
       "handoffs_mean": 0.0,
+      "handoffs_missing": 0,
       "task_tools": [
         []
       ]
