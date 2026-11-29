@@ -333,6 +333,9 @@ class TestMergeSemantics:
         memory = _memory(union_env)
         merged = memory.list(limit=3)
         assert len(merged) == 3, f"got {len(merged)} rows; per-bucket limit returns 6"
+        # The newest three across both buckets: a list cut per bucket before
+        # the merge returns the first bucket's rows instead.
+        assert [memory.id for memory in merged] == ["l2", "l1", "l0"]
 
     def test_ordering_is_deterministic_across_the_union(self, union_env):
         """Ties are broken by the table-global rowid, so two buckets cannot
