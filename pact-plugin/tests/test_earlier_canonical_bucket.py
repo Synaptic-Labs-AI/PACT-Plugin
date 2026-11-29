@@ -698,6 +698,38 @@ def test_a_sibling_with_a_file_in_its_own_checkout_is_not_an_earlier_name(tmp_pa
     assert "may be an earlier name" not in caplog.text
 
 
+def test_a_sibling_cloned_inside_this_checkout_is_not_an_earlier_name(tmp_path, monkeypatch, caplog):
+    """A sibling repository cloned inside this checkout (vendor/other), whose
+    memory, written by a session recorded at this root, links a file in that
+    nested clone: the evidence walk rules the bucket out (the row lies in a
+    checkout nested here), and the session branch must not name it either.
+    RED WHEN the session branch ignores what the file-row checks ruled out."""
+    from fixtures.identity_git import seed_session_evidence
+
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote="https://github.com/acme/widget.git")
+    nested = make_repo(repo / "vendor" / "other", remote="https://github.com/acme/other.git")
+    (nested / "own.py").write_text("x\n")
+    store = _session_store(tmp_path, [])
+    stamp = _later()
+    with db_connection(store) as conn:
+        conn.execute(
+            "INSERT INTO memories (id, context, project_id, session_id, created_at, updated_at) "
+            "VALUES ('m1', 'c', 'github.com/acme/other', 's-here', ?, ?)", (stamp, stamp))
+        conn.execute(
+            "INSERT INTO files (id, path, project_id) VALUES ('f1', ?, 'github.com/acme/other')",
+            (str(nested / "own.py"),))
+        conn.execute("INSERT INTO memory_files (memory_id, file_id) VALUES ('m1', 'f1')")
+        conn.commit()
+    seed_session_evidence(tmp_path / "home" / ".claude", repo, "s-here")
+    _fresh(monkeypatch, repo)
+    with caplog.at_level(logging.WARNING):
+        memory = PACTMemory(session_id="s", db_path=store)
+        memory._read_project_scopes()
+    assert not memory._earlier_canonical, memory._earlier_canonical
+    assert "may be an earlier name" not in caplog.text
+
+
 def test_the_earlier_name_notice_counts_memories_no_session_wrote(tmp_path, monkeypatch, caplog):
     """An earlier name with 1 memory written by a session here and 20 with no
     recorded session is still named, and its flagless move takes all 21, so
