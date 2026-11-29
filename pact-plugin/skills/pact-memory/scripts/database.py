@@ -304,7 +304,8 @@ def get_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
     # database behind. On an uninitialized store the switch moves to
     # `init_schema`, the shared CREATE point, so every path that creates a
     # store (`ensure_initialized`, `initialize_database`/`setup`) leaves it in
-    # WAL. A store that already has content switches here as before.
+    # WAL, unless a caller holds a transaction open there (`init_schema`). A
+    # store that already has content switches here as before.
     try:
         empty_store = path.stat().st_size == 0
     except OSError:
@@ -509,7 +510,12 @@ def init_schema(conn: sqlite3.Connection) -> None:
     # would build a NON-WAL store, losing crash safety and making a later
     # concurrent conversion contend. A read-only connection has already raised
     # on the CREATEs, so this line is only reached on a create path.
-    conn.execute("PRAGMA journal_mode=WAL")
+    # SQLite cannot change the journal mode inside an open transaction (the
+    # pragma is then a no-op): a library caller that called this mid-
+    # transaction gets WAL from the next `get_connection`, which switches a
+    # store that has content. No production caller opens one first.
+    if not conn.in_transaction:
+        conn.execute("PRAGMA journal_mode=WAL")
     # HARDEN THE SIDECARS THE SWITCH MAY HAVE CREATED. `get_connection` cannot
     # do it for an existing 0-byte store (it deliberately leaves an empty
     # store alone), so the create point must. The store path comes from the

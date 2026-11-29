@@ -4921,3 +4921,29 @@ class TestTextSearchOnSchemaLessStore:
         finally:
             conn.close()
         assert tables == [], "a read created schema on a schema-less store"
+
+
+def test_init_schema_inside_a_transaction_leaves_wal_to_the_next_open(tmp_path):
+    """SQLite cannot switch the journal mode inside an open transaction, so
+    init_schema called mid-transaction creates the schema without the switch
+    and raises nothing; the next get_connection switches the store, which
+    now has content. RED WHEN the comment's 'every create path leaves WAL'
+    is claimed without that open, or the switch raises."""
+    from scripts.database import get_connection, sqlite3 as db_sqlite3
+
+    store = tmp_path / "m.db"
+    conn = db_sqlite3.connect(str(store))
+    try:
+        conn.execute("CREATE TABLE side (x)")
+        conn.execute("INSERT INTO side VALUES (1)")
+        assert conn.in_transaction
+        init_schema(conn)
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal"
+        conn.commit()
+    finally:
+        conn.close()
+    again = get_connection(store)
+    try:
+        assert again.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    finally:
+        again.close()
