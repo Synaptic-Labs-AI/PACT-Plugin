@@ -2045,6 +2045,37 @@ def test_an_update_into_this_checkouts_id_gets_the_reads_own_remedy(
     assert f"rekey --from=widget --to={CANONICAL} --only-placed-here" in message, message
     assert message.count("rekey --from") == 1, message
     assert _row_project(store) == NAME
+    with sqlite3.connect(str(store)) as conn:
+        assert conn.execute(
+            "SELECT project_id FROM memories WHERE id = 'm-mine'"
+        ).fetchone() == (NAME,)
+
+
+def test_an_update_into_this_checkouts_id_prints_the_whole_bucket_move(
+    tmp_path, monkeypatch, scopes_clean
+):
+    """An unproven bucket holding no other checkout's rows gets the read's
+    whole-bucket move, without --only-placed-here. RED WHEN that branch
+    prints no command, or the partial move."""
+    assert_outside_repository(tmp_path)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    mine = make_repo(tmp_path / NAME, remote=ORIGIN)
+    store = tmp_path / "store.db"
+    _seed(store, NAME)
+    with sqlite3.connect(str(store)) as conn:
+        conn.execute("UPDATE memories SET id = ?", (_ROW,))
+        conn.commit()
+    monkeypatch.chdir(mine)
+    memory = PACTMemory(session_id="s", db_path=store)
+    memory._read_project_scopes()
+    state = memory._legacy_scope_state
+    assert state["unproven"] is True and state["excluded"] is False, state
+    with pytest.raises(memory_api.HiddenBucketMoveRefusedError) as refused:
+        memory.update(_ROW, {"project_id": CANONICAL})
+    message = str(refused.value)
+    assert f"rekey --from=widget --to={CANONICAL}" in message, message
+    assert "--only-placed-here" not in message, message
+    assert message.count("rekey --from") == 1, message
     assert _row_project(store) == NAME
 
 
