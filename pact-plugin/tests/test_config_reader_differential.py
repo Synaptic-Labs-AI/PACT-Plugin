@@ -17,6 +17,8 @@ import os
 import random
 import subprocess
 
+import pytest
+
 from scripts.database import core_bare_answer, origin_url_in_config
 
 SEED = 1677
@@ -88,28 +90,42 @@ def _git_list(config):
     return entries
 
 
+def _disagrees(common, text: str) -> bool:
+    """Whether a reader gives, for this config text, an answer git does not."""
+    common.mkdir()
+    config = common / "config"
+    config.write_bytes(text.encode("utf-8"))
+    listed = _git_list(config)
+    url = origin_url_in_config(config)
+    if listed is None:
+        return url is not None or core_bare_answer(str(common)) is not None
+    urls = [value for name, value in listed if name == "remote.origin.url"]
+    if url is not None and (not urls or url != urls[0]):
+        return True
+    set_bare = any(name == "core.bare" for name, _value in listed)
+    return core_bare_answer(str(common)) != (_git_bare(config) if set_bare else False)
+
+
 def test_the_file_readers_never_give_what_git_does_not(tmp_path):
     """RED WHEN, for any generated file, the origin reader gives a url git
     does not give first, or a url from a file git refuses, or the core.bare
     reader's answer differs from git's (None for a refused file)."""
     rng = random.Random(SEED)
-    wrong = []
-    for index in range(FILES):
-        text = _generate(rng)
-        common = tmp_path / str(index)
-        common.mkdir()
-        config = common / "config"
-        config.write_bytes(text.encode("utf-8"))
-        listed = _git_list(config)
-        url = origin_url_in_config(config)
-        if listed is None:
-            if url is not None or core_bare_answer(str(common)) is not None:
-                wrong.append(text)
-            continue
-        urls = [value for name, value in listed if name == "remote.origin.url"]
-        if url is not None and (not urls or url != urls[0]):
-            wrong.append(text)
-        set_bare = any(name == "core.bare" for name, _value in listed)
-        if core_bare_answer(str(common)) != (_git_bare(config) if set_bare else False):
-            wrong.append(text)
+    wrong = [text for index in range(FILES) if _disagrees(tmp_path / str(index), text := _generate(rng))]
     assert not wrong, [ascii(text) for text in wrong[:5]]
+
+
+# Files an earlier generator found at 10000 files under seeds 1, 99991 and
+# 987654, each a backslash before CRLF or at the end of the file.
+PINNED = [
+    "\ufeff\tfetch = +refs/*:refs/*x\\\r\n",
+    '\tbare = false\n[remote "\ufeff\torigin"]\n; \rc\n\tbare = 2k\x00url\\',
+    '\ufeff[core] [remote "origin"]\n[core]\n\turl = \x0c\thttps://h=/o/r origin\\',
+]
+
+
+@pytest.mark.parametrize("text", PINNED, ids=["seed-1", "seed-99991", "seed-987654"])
+def test_the_pinned_files_agree_with_git(tmp_path, text):
+    """RED WHEN a file a seeded run once found the readers misreading is
+    misread again."""
+    assert not _disagrees(tmp_path / "pinned", text), ascii(text)
