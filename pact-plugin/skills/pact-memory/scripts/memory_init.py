@@ -22,6 +22,7 @@ Thread-safety: Uses threading.Lock for the session-scoped initialization flag.
 from __future__ import annotations
 
 import atexit
+import glob
 import hashlib
 import logging
 import os
@@ -401,8 +402,12 @@ def _unlink_marker(base: Path) -> None:
     """Remove the attempt marker `base` and every read-attempt marker beside
     it (`_read_attempt_path`, one per read scope). Raises what unlink raises."""
     base.unlink(missing_ok=True)
-    for read_marker in base.parent.glob(f"{base.name}_read_*"):
-        read_marker.unlink(missing_ok=True)
+    # EXACTLY `_read_attempt_path`'s names: a looser `<name>_read_*` glob also
+    # matches another session's marker whose id starts with `<id>_read_`.
+    own = re.compile(re.escape(base.name) + r"_read_[0-9a-f]{%d}" % _READ_DIGEST_LENGTH)
+    for read_marker in base.parent.glob(f"{glob.escape(base.name)}_read_*"):
+        if own.fullmatch(read_marker.name):
+            read_marker.unlink(missing_ok=True)
 
 
 # Registered unconditionally: it is a no-op when no fallback marker was created,
@@ -438,11 +443,15 @@ def _get_embedding_attempted_path() -> Path:
     return _MARKER_DIR / f"pact_embedding_attempted_{slug}"
 
 
+# The hex digits of a read-attempt marker's scope digest (`_unlink_marker`).
+_READ_DIGEST_LENGTH = 16
+
+
 def _read_attempt_path(marker_path: Path, scope) -> Path:
     """The marker a read's catch-up writes for this session and `scope` (its
     project ids), beside the session marker, which only a store-wide sweep
     writes."""
-    digest = hashlib.sha256("\0".join(sorted(scope)).encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha256("\0".join(sorted(scope)).encode("utf-8")).hexdigest()[:_READ_DIGEST_LENGTH]
     return marker_path.with_name(f"{marker_path.name}_read_{digest}")
 
 

@@ -3844,6 +3844,27 @@ def test_a_session_less_read_process_leaves_no_marker_behind(tmp_path, monkeypat
     assert list(markers.iterdir()) == [], list(markers.iterdir())
 
 
+def test_clearing_one_sessions_markers_leaves_a_lookalike_sessions(tmp_path):
+    """A session whose id starts with another's id and `_read_` keeps its
+    markers when the other's are removed: only `<name>_read_` and the scope
+    digest's 16 hex digits are the other's. RED WHEN the glob `<name>_read_*`
+    takes the lookalike's markers too."""
+    from scripts import memory_init
+
+    tmp_path = tmp_path / "markers"
+    tmp_path.mkdir()
+    base = tmp_path / "pact_embedding_attempted_s1"
+    own = memory_init._read_attempt_path(base, ("github.com/o/a",))
+    lookalike_base = tmp_path / "pact_embedding_attempted_s1_read_x"
+    lookalike = memory_init._read_attempt_path(lookalike_base, ("github.com/o/a",))
+    for path in (base, own, lookalike_base, lookalike):
+        path.touch()
+    memory_init._unlink_marker(base)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+        [lookalike_base.name, lookalike.name]
+    )
+
+
 def test_clearing_the_marker_lets_reads_try_again(tmp_path, monkeypatch):
     """clear_embedding_marker removes the session marker and the session's
     read-attempt markers (one per read scope), so a read's catch-up runs
