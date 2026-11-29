@@ -1069,6 +1069,98 @@ def test_redact_tree_fails_closed_on_what_it_cannot_redact(tmp_path: Path, monke
     assert not locked.exists() and not stuck.exists() and not (run_dir / "named").is_symlink()
 
 
+def test_a_token_file_in_a_read_only_directory_is_masked_in_place(tmp_path: Path) -> None:
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    ro = run_dir / "workspace" / "ro"
+    ro.mkdir(parents=True)
+    leak = ro / "env.txt"
+    leak.write_text(f"ANTHROPIC_AUTH_TOKEN={TOKEN}\n", encoding="utf-8")
+    ro.chmod(0o555)  # no sibling temp file can be made, and the file cannot be unlinked
+    try:
+        if os.access(ro, os.W_OK):
+            pytest.skip("running as a user that can write a 0555 directory")
+        scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+        text = leak.read_text(encoding="utf-8")
+    finally:
+        ro.chmod(0o755)
+    assert TOKEN not in text and text == "ANTHROPIC_AUTH_TOKEN=" + "*" * len(TOKEN) + "\n"
+    assert scan["redacted"] == ["run/workspace/ro/env.txt"]
+
+
+def test_a_failing_link_does_not_abort_the_fallback_redaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "bad").symlink_to("/nowhere")
+    for name in ("a.txt", "z.txt"):
+        (run_dir / name).write_text(f"x {TOKEN}\n", encoding="utf-8")
+    real = os.readlink
+
+    def readlink(path: object, *args: object, **kwargs: object) -> str:
+        if str(path).endswith("/bad"):
+            raise OSError(5, "Input/output error")
+        return real(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(track_b.os, "readlink", readlink)
+    done, failed = track_b.redact_tree([run_dir], [TOKEN])
+    assert sorted(done) == ["run/a.txt", "run/z.txt"]
+    assert [item["path"] for item in failed] == ["run/bad"] and failed[0]["reason"].startswith("redaction error: OSError")
+
+
+def test_a_store_component_renamed_away_is_not_recorded_as_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(track_b, "SCAN_FILE_CAP", 10)
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    (run_dir / "w").mkdir()
+    (run_dir / "w" / "one.bin").write_bytes(b"x" * 50)
+
+    def rename_and_link(harness_root: Path, label: str) -> None:
+        # The opened component is renamed away and a link to it left at its old name: a move by
+        # fd still succeeds, but the recorded path would resolve only through the link.
+        component = harness_root / "quarantine" / "run" / "w"
+        os.rename(component, component.with_name("w-moved"))
+        component.symlink_to(component.with_name("w-moved"), target_is_directory=True)
+
+    monkeypatch.setattr(track_b, "_after_store_opened", rename_and_link)
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    [entry] = scan["quarantined"]
+    assert "kept" not in entry and "no safe quarantine store" in entry["reason"]
+    assert list((run_dir / "quarantine" / "run" / "w-moved").iterdir()) == []
+
+
+def test_a_store_component_owned_by_another_uid_keeps_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(track_b, "SCAN_FILE_CAP", 10)
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    (run_dir / "one.bin").write_bytes(b"x" * 50)
+    real_uid = os.getuid()
+    monkeypatch.setattr(track_b.os, "getuid", lambda: real_uid + 1)
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    [entry] = scan["quarantined"]
+    assert "kept" not in entry and "not this uid's real directory" in entry["reason"]
+    assert not (run_dir / "one.bin").exists()
+
+
+def test_an_overlong_unfinished_token_is_not_judged_at_the_default_chunk(tmp_path: Path) -> None:
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    big = run_dir / "big.txt"
+    big.write_bytes(os.fsencode(str(track_b.REPO)) + b"/" + b"a" * (3 * 1024 * 1024))
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert scan["repo_refs"] == []
+    assert scan["overlong_tokens"] == ["run/big.txt"] and scan["clean"] is False
+
+
+def test_git_run_from_the_verifier_scratch_cannot_find_the_repository(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=track_b._git_env())
+    run_dir = tmp_path / "bench" / ".runs" / "r" / "t" / "solo" / "sample-1"
+    run_dir.mkdir(parents=True)
+    env = track_b._verifier_env(run_dir)
+    assert "GIT_DIR" not in env and "GIT_WORK_TREE" not in env
+    for cwd in (env["TMPDIR"], env["HOME"]):
+        proc = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True, env=env)
+        assert proc.returncode != 0, proc.stdout
+    del env["GIT_CEILING_DIRECTORIES"]
+    control = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=env["TMPDIR"], capture_output=True, text=True, env=env)
+    assert Path(control.stdout.strip()) == tmp_path.resolve()
+
+
 QUOTED_TOKEN = 'sk-q"uo\\te-0123456789'
 
 

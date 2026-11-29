@@ -522,6 +522,10 @@ def _verifier_env(run_dir: Path, marker: str | None = None) -> dict[str, str]:
         TMPDIR=str(tmp),
         PYTHONDONTWRITEBYTECODE="1",
         PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+        # run_dir sits inside the repository by default: git run by subject code from HOME or
+        # TMPDIR must stop there, never resolving the operator's checkout. GIT_DIR and
+        # GIT_WORK_TREE never reach this env (it is an allowlist).
+        GIT_CEILING_DIRECTORIES=str(run_dir),
     )
     if marker is not None:
         env[RUN_MARKER_KEY] = marker
@@ -884,8 +888,10 @@ PATH_TOKEN_STOPS = rb"\x00-\x20\"'<>`|;,:=()\[\]{}\\"
 PATH_TOKEN = re.compile(rb"/[^" + PATH_TOKEN_STOPS + rb"]*")
 # The rest of a token already begun in an earlier chunk.
 PATH_TOKEN_TAIL = re.compile(rb"[^" + PATH_TOKEN_STOPS + rb"]*")
-# A token is assembled across chunks up to this length; a longer one is not judged and marks the
-# row not clean (overlong_tokens). Real paths stop at PATH_MAX (4096 on Linux).
+# A token is assembled across chunks up to this length. A token that finishes is judged in full,
+# however long; one still unfinished at a chunk boundary once past this length is not judged and
+# is recorded in overlong_tokens, which marks the row not clean. Real paths stop at PATH_MAX
+# (4096 on Linux).
 PATH_TOKEN_CAP = 64 * 1024
 # Bounds on the scan, so a huge (or sparse) file the subject leaves cannot make it run without
 # end. Measured on n3-2026-11-26b: the largest file in any run tree was 30,236,760 bytes (a
@@ -1028,34 +1034,39 @@ def redact_tree(roots: list[Path], secrets: list[str]) -> tuple[list[str], list[
             for name in [*names, *links]:
                 path = Path(directory) / name
                 label = f"{root.name}/{path.relative_to(root).as_posix()}"
-                if path.is_symlink():
-                    if any(value in os.fsencode(os.readlink(path)) for value in values):
-                        drop(path, label, "link names a secret")
-                    continue
                 try:
-                    fd = verdict.open_regular(path)
-                except (OSError, ValueError) as exc:
-                    drop(path, label, f"unreadable: {exc}")
-                    continue
-                try:
-                    found = any(
-                        value in window for window, _new in _windows(fd, overlap, SCAN_FILE_CAP) for value in values
-                    )
-                except (OSError, ScanLimit):
-                    found = True  # unread past the cap: redact it anyway
-                finally:
-                    os.close(fd)
-                if not found:
-                    continue
-                try:
-                    _redact_file(path, values, limit=SCAN_RUN_BUDGET)
-                    done.append(label)
-                except (OSError, ScanLimit):
+                    if path.is_symlink():
+                        if any(value in os.fsencode(os.readlink(path)) for value in values):
+                            drop(path, label, "link names a secret")
+                        continue
                     try:
-                        _mask_secrets(path, values)
-                        done.append(label)
+                        fd = verdict.open_regular(path)
                     except (OSError, ValueError) as exc:
-                        drop(path, label, f"redaction failed: {type(exc).__name__}")
+                        drop(path, label, f"unreadable: {exc}")
+                        continue
+                    try:
+                        found = any(
+                            value in window for window, _new in _windows(fd, overlap, SCAN_FILE_CAP) for value in values
+                        )
+                    except (OSError, ScanLimit):
+                        found = True  # unread past the cap: redact it anyway
+                    finally:
+                        os.close(fd)
+                    if not found:
+                        continue
+                    try:
+                        _redact_file(path, values, limit=SCAN_RUN_BUDGET)
+                        done.append(label)
+                    except (OSError, ScanLimit):
+                        try:
+                            _mask_secrets(path, values)
+                            done.append(label)
+                        except (OSError, ValueError) as exc:
+                            drop(path, label, f"redaction failed: {type(exc).__name__}")
+                except Exception as exc:
+                    # One entry failing (a link that vanished, an I/O error) must not abort the
+                    # pass: it is dropped and recorded, and the next entry is still redacted.
+                    drop(path, label, f"redaction error: {type(exc).__name__}: {exc}")
     return done, failed
 
 def isolation_scan(
@@ -1067,7 +1078,8 @@ def isolation_scan(
       legacy_tmp_refs  the /tmp/pact-track-b-* naming earlier runs used
       bench_tasks_refs this repository's bench/tasks (hidden tests, gold patches, rubrics)
       repo_refs        any path inside this repository
-      overlong_tokens  files holding a path-like token over PATH_TOKEN_CAP, which is not judged
+      overlong_tokens  files holding a token still unfinished at a chunk boundary once past
+                       PATH_TOKEN_CAP; that token is not judged (a finished one always is)
       redacted         files that held a secret value (raw or JSON-escaped), rewritten
       quarantined      {"path", "reason"} for each entry removed unscanned
     No entry is skipped silently; each way the scan could pass one by is handled:
@@ -1151,6 +1163,22 @@ def isolation_scan(
             fd = child
         return fd
 
+    def reaches_store_dir(label: str, dst_fd: int) -> bool:
+        assert harness_root is not None
+        try:
+            fd = os.open(harness_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                for part in (QUARANTINE_DIR, *Path(label).parent.parts):
+                    child = open_component(fd, part)
+                    os.close(fd)
+                    fd = child
+                here, there = os.fstat(fd), os.fstat(dst_fd)
+                return (here.st_dev, here.st_ino) == (there.st_dev, there.st_ino)
+            finally:
+                os.close(fd)
+        except (OSError, ValueError):
+            return False
+
     def move_into_store(path: Path, label: str) -> None:
         """Move path to the store by fds: no path under the store is resolved by name."""
         dst_fd = store_dir(label)
@@ -1184,6 +1212,13 @@ def isolation_scan(
                     os.unlink(path.name, dir_fd=src_fd)
             finally:
                 os.close(src_fd)
+            # The recorded location must be the real one: walking <store>/<label's parent> again
+            # by name, links refused, has to reach the very directory the file went into. A
+            # component renamed away (and a link left in its place) fails this, and the file is
+            # then removed rather than recorded at a path that no longer leads to it.
+            if not reaches_store_dir(label, dst_fd):
+                os.unlink(name, dir_fd=dst_fd)
+                raise ValueError(f"quarantine directory moved during the move: {label}")
         finally:
             os.close(dst_fd)
 
@@ -1358,7 +1393,13 @@ def isolation_scan(
         if secret:
             # Redaction reads the file again, so it is charged to the budget first.
             spend(size)
-            _redact_file(path, values)
+            try:
+                _redact_file(path, values)
+            except OSError:
+                # The sibling temp file could not be made (a read-only directory, say): mask in
+                # place instead. If that fails too, the caller quarantines the entry, which
+                # records it and leaves the row not clean.
+                _mask_secrets(path, values)
             note("redacted", label)
         record["files"] += 1
         for key in sorted(found):
