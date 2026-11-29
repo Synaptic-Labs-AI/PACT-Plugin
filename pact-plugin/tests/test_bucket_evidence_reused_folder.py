@@ -237,3 +237,17 @@ def test_folder_resolution_raises_on_nul_like_realpath(path):
         os.path.realpath(path)
     with pytest.raises(ValueError):
         database._realpath_by_folder(path, {})
+
+
+def test_a_row_naming_a_nested_checkouts_root_folder_is_not_the_outer_repositorys(tmp_path):
+    """A row for the folder of an independent repository cloned inside this
+    one (outer/sub) belongs to that checkout, as a row for a file inside it
+    does: neither is evidence for the outer repository. RED WHEN the walk
+    skips the row's own folder and counts it contained."""
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "foo", remote="https://github.com/acme/foo.git")
+    sub = make_repo(repo / "sub", remote="https://github.com/acme/sub.git")
+    (sub / "x.py").write_text("x\n", encoding="utf-8")
+    _seed_rows(tmp_path / "m.db", [sub, sub / "x.py"], OLD)
+    counts = _evidence(tmp_path / "m.db", repo)
+    assert counts["contained_rows"] == 0, counts

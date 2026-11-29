@@ -1535,8 +1535,8 @@ def _contained_by_root(
 ) -> bool:
     """Whether `resolved` belongs to the checkout at `root` itself.
 
-    Under the root is not enough. A directory strictly between the root and
-    the row that is a separate checkout (`_owns_row_instead_of`: a nested
+    Under the root is not enough. A directory below the root, the row's own
+    folder included, that is a separate checkout (`_owns_row_instead_of`: a nested
     repository, or one unpacked inside another) owns the row, so an ancestor
     root must not count it; the root's own submodules do not end its claim.
     `root_common` is git's verified common dir for the root (None: no
@@ -1547,7 +1547,9 @@ def _contained_by_root(
     prefix = root if root.endswith(os.sep) else root + os.sep
     if resolved != root and not resolved.startswith(prefix):
         return False
-    directory = os.path.dirname(resolved)
+    # THE WALK STARTS AT THE ROW ITSELF, as `_nearest_checkout`'s does: a row
+    # that IS a nested checkout's root folder belongs to that checkout.
+    directory = resolved
     while directory != root and directory.startswith(prefix):
         key = (root, directory)
         if key not in nested:
