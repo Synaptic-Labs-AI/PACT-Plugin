@@ -7943,6 +7943,21 @@ class TestEveryRouteEntryConditionIsARoute:
         ('call', '<call to no function memory_api: _UNPROVEN_CAUSES[reason].format>'): (
             "fills the clause an unproven bucket's warning prints with the bucket's session counts" + _AFTER_DETECTION
         ),
+        ('call', '<call to no function memory_api: _HELD_NOTICES.set>'): (
+            "_stable_read_only holds the notices of a first read it may throw away; it decides what is printed, not what is read"
+        ),
+        ('call', '<call to no function memory_api: _HELD_NOTICES.reset>'): (
+            "_stable_read_only stops holding notices once the attempt ends"
+        ),
+        ('call', '<call to no function memory_api: logger.handle>'): (
+            "a logger method; it prints the held notices of the attempt the retry keeps"
+        ),
+        ('call', '<call to no function memory_api: logger.addFilter>'): (
+            "a logger method; the module installs the filter that holds a read's notices"
+        ),
+        ('call', '<call to no function memory_api: _HoldNotices>'): (
+            "the logging filter that holds a read's notices while _HELD_NOTICES is a list; it decides what is printed, not what is read"
+        ),
         ('call', '<call to no function memory_api: _LOCKED_READS_ONLY.get>'): (
             "the flag that makes a read-only open of the store use SQLite's locking; it chooses how the store is opened, not what is read"
         ),

@@ -2402,3 +2402,54 @@ def test_a_remote_helper_origin_shows_the_helper_detail_and_no_command(tmp_path,
         assert [row[0] for row in conn.execute("SELECT project_id FROM memories")] == [NAME]
     for path in tmp_path.glob("store.db*"):
         assert token.encode() not in path.read_bytes(), path
+
+
+def test_a_torn_reads_notice_is_not_printed_beside_the_repeats_verdict(
+    canonical_session, monkeypatch, caplog
+):
+    """A writer commits while the first read is in flight: that read judged
+    the bucket unproven, the store moved, and the locked repeat judges it
+    verified. Only the kept attempt's notices print, and the torn read's
+    once-per-process mark is rolled back. RED WHEN the torn read's unproven
+    notice prints beside the verified answer."""
+    from contextlib import closing
+
+    repo, store = canonical_session
+    (repo / "a.py").write_text("x\n")
+    _seed(store, NAME)  # one memory, no file row, no session record: unproven
+    memory_api._UNPROVEN_WARNED.clear()
+    real = memory_api._legacy_session_census
+    calls = []
+
+    def census_then_writer_commits(*args, **kwargs):
+        answer = real(*args, **kwargs)
+        calls.append(1)
+        if len(calls) == 1:
+            with closing(sqlite3.connect(str(store))) as other:
+                other.execute(
+                    "INSERT INTO files (id, path, project_id) VALUES ('fx', ?, ?)",
+                    (str((repo / "a.py").resolve()), NAME),
+                )
+                memory_id = other.execute(
+                    "SELECT id FROM memories WHERE project_id = ?", (NAME,)
+                ).fetchone()[0]
+                other.execute(
+                    "INSERT INTO memory_files (memory_id, file_id) VALUES (?, 'fx')",
+                    (memory_id,),
+                )
+                other.commit()
+        return answer
+
+    monkeypatch.setattr(memory_api, "_legacy_session_census", census_then_writer_commits)
+    caplog.set_level(logging.WARNING)
+    with memory_api.detection_pass():
+        memory = PACTMemory(session_id="s", db_path=store)
+        scopes = memory._read_project_scopes()
+    assert len(calls) >= 2, calls  # control: the first read was repeated
+    assert scopes == (CANONICAL, NAME), scopes
+    notices = [r.getMessage() for r in caplog.records if "NOT in this read scope" in r.getMessage()]
+    assert notices == [], notices
+    # The torn read's unproven mark, (store, bucket), is rolled back.
+    assert not any(len(key) == 2 and key[1] == NAME for key in memory_api._UNPROVEN_WARNED), (
+        memory_api._UNPROVEN_WARNED
+    )

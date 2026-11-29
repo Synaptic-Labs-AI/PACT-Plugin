@@ -2198,6 +2198,64 @@ def _store_stamp(store: str):
     )
 
 
+# THE NOTICES OF A READ THE RETRY MAY THROW AWAY ARE HELD (`_stable_read_only`):
+# while this is a list, every record this module's logger emits in this
+# context is appended to it instead of printed.
+_HELD_NOTICES: contextvars.ContextVar = contextvars.ContextVar(
+    "pact_held_notices", default=None
+)
+
+
+class _HoldNotices(logging.Filter):
+    """Holds this module's records while `_HELD_NOTICES` is a list."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        held = _HELD_NOTICES.get()
+        if held is None:
+            return True
+        held.append(record)
+        return False
+
+
+logger.addFilter(_HoldNotices())
+
+
+def _notice_registries() -> tuple:
+    """Every once-per-process notice registry a read adds to."""
+    return (
+        _EXCLUSION_WARNED, _REMOTE_HELPER_WARNED, _EARLIER_CANONICAL_WARNED,
+        _CASE_VARIANT_WARNED, _SUBMODULE_SUPPRESSED, _UNPROVEN_WARNED,
+        _DECLINED_BUCKET_WARNED,
+    )
+
+
+def _held_attempt(read: Callable[[], Any]) -> tuple:
+    """Run `read()` with its notices held: `(answer, exception, held records,
+    the registries as they were before)`."""
+    before = [set(registry) for registry in _notice_registries()]
+    held: list = []
+    token = _HELD_NOTICES.set(held)
+    try:
+        answer = read()
+    except sqlite3.DatabaseError as exc:
+        _HELD_NOTICES.reset(token)
+        return None, exc, held, before
+    except BaseException:
+        # Any other failure is not retried: its notices are printed with it.
+        _HELD_NOTICES.reset(token)
+        _release(held)
+        raise
+    _HELD_NOTICES.reset(token)
+    return answer, None, held, before
+
+
+def _release(held: list) -> None:
+    """Print the notices of the attempt the retry keeps (an outer held read
+    holds them in turn)."""
+    for record in held:
+        logger.handle(record)
+
+
 def _stable_read_only(store: str, read: Callable[[], Any]) -> Any:
     """Run `read()`, whose connections `_read_only_connection` opens, and
     repeat it once with SQLite's locking when the store moved under it.
@@ -2218,14 +2276,18 @@ def _stable_read_only(store: str, read: Callable[[], Any]) -> Any:
         before = _store_stamp(store)
         if before is None or before[3]:
             return read()
-        try:
-            answer = read()
-        except sqlite3.DatabaseError:
-            if _store_stamp(store) == before:
-                raise
-        else:
-            if _store_stamp(store) == before:
-                return answer
+        # THE FIRST ATTEMPT'S NOTICES ARE HELD until it is kept: a read the
+        # store moved under is thrown away, and so are the verdicts it would
+        # have printed and the once-per-process marks it set, so one command
+        # never states the torn read's verdict beside the repeat's.
+        answer, failure, held, registries = _held_attempt(read)
+        if _store_stamp(store) == before:
+            _release(held)
+            if failure is not None:
+                raise failure
+            return answer
+        for registry, kept in zip(_notice_registries(), registries):
+            registry.intersection_update(kept)
         # THE REPEAT RE-DECIDES: a verdict cached from the moved read is
         # dropped, so the locked repeat counts the bucket again.
         for key in [
