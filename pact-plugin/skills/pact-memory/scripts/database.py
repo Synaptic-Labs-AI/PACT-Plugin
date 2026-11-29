@@ -1775,7 +1775,8 @@ def _git_config_entries(text: str) -> Optional[List[Tuple[str, str, Optional[str
         while i < n and text[i] in " \t":
             i += 1
         raw = ""
-        if i >= n or text[i] in "\r\n":
+        # git reads `\r\n` as a line end, but a lone `\r` after a key is a bad line.
+        if i >= n or text[i] == "\n" or text.startswith("\r\n", i):
             value: Optional[str] = None
         elif text[i] == "=":
             i += 1
@@ -1941,8 +1942,6 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
         return None
     if text is None:
         return None
-    if text.startswith("\ufeff"):
-        text = text[1:]
     entries = _git_config_entries(text)
     if entries is None:
         return None

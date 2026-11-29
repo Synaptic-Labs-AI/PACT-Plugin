@@ -1,0 +1,87 @@
+"""
+Location: pact-plugin/tests/test_config_reader_differential.py
+Summary: A seeded randomized differential test of the git config file readers
+         in scripts.database against git itself. Each generated file is read
+         by `git config --file F --no-includes --list -z`, and
+         `origin_url_in_config` must give git's first remote.origin.url or
+         None (never another url, never a url from a file git refuses), and
+         `core_bare_answer` must give None for a file git refuses.
+Used by: pytest; real git, real files, no network.
+"""
+
+from __future__ import annotations
+
+import os
+import random
+import subprocess
+
+from scripts.database import core_bare_answer, origin_url_in_config
+
+SEED = 1677
+FILES = 2000
+
+# Whole lines and fragments the files are built from: the grammar's pieces,
+# the blanks git does and does not take, and the characters a reader can
+# misread (quotes, backslashes, comment marks, brackets, NUL, BOM).
+LINES = [
+    '[remote "origin"]', '[core]', '[remote "upstream"]', '[remote.origin]', '[include]',
+    '\turl = https://h/o/r', '\turl = https://h/o/push', '\tbare = true', '\tbare = false',
+    '\tbare', '\turl', '\tfetch = +refs/*:refs/*', '\tpath = x', '# c', '; c', '',
+    '[core] [remote "origin"]', '[remote "origin"] url = https://h/o/r',
+]
+PIECES = [
+    "\r", "\n", "\t", "\v", "\f", "\0", " ", '"', "\\", "#", ";", "[", "]", "=",
+    "\ufeff", "remote", "origin", "url", "core", "bare", ".", "x", "https://h/o/r",
+]
+
+
+def _generate(rng: random.Random) -> str:
+    lines = [rng.choice(LINES) for _ in range(rng.randint(1, 8))]
+    text = "\n".join(lines) + rng.choice(["\n", "\r\n", ""])
+    for _ in range(rng.randint(0, 4)):
+        at = rng.randint(0, len(text))
+        text = text[:at] + "".join(rng.choice(PIECES) for _ in range(rng.randint(1, 3))) + text[at:]
+    # git skips one BOM at the start of the file and refuses a second.
+    return rng.choice(["", "", "\ufeff", "\ufeff\ufeff"]) + text
+
+
+def _git_list(config):
+    """git's entries for the one file as (name, value) pairs, or None when git
+    refuses the file."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    result = subprocess.run(
+        ["git", "config", "--file", str(config), "--no-includes", "--list", "-z"],
+        capture_output=True, env=env,
+    )
+    if result.returncode != 0:
+        return None
+    entries = []
+    for item in result.stdout.split(b"\0")[:-1]:
+        name, newline, value = item.partition(b"\n")
+        entries.append((os.fsdecode(name), os.fsdecode(value) if newline else None))
+    return entries
+
+
+def test_the_file_readers_never_give_what_git_does_not(tmp_path):
+    """RED WHEN, for any generated file, the origin reader gives a url git
+    does not give first, or a url from a file git refuses, or the core.bare
+    reader answers for a file git refuses."""
+    rng = random.Random(SEED)
+    wrong = []
+    for index in range(FILES):
+        text = _generate(rng)
+        common = tmp_path / str(index)
+        common.mkdir()
+        config = common / "config"
+        config.write_bytes(text.encode("utf-8"))
+        listed = _git_list(config)
+        url = origin_url_in_config(config)
+        if listed is None:
+            if url is not None or core_bare_answer(str(common)) is not None:
+                wrong.append(text)
+            continue
+        urls = [value for name, value in listed if name == "remote.origin.url"]
+        if url is not None and (not urls or url != urls[0]):
+            wrong.append(text)
+    assert not wrong, [ascii(text) for text in wrong[:5]]
