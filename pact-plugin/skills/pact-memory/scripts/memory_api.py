@@ -7552,6 +7552,8 @@ class PACTMemory:
                 store=str(resolve_db_path()),
                 current_id=self._project_scope(),
                 legacy_state=self._legacy_scope_state,
+                # THE SAME CENSUS `project-id show` builds, earlier ids included.
+                earlier=getattr(self, "_earlier_canonical", None),
                 declined_legacy=getattr(self, "_declined_legacy", None),
             )
 

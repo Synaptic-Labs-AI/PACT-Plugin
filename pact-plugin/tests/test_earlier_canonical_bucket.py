@@ -125,6 +125,21 @@ def test_a_renamed_origins_placed_bucket_is_named_with_its_command(renamed, capl
     assert NESTED not in caplog.text, "a checkout nested in this one was named"
 
 
+def test_status_names_the_earlier_id_as_project_id_show_does(renamed):
+    """status's census is the one project-id show builds: the earlier id is
+    an earlier_id row with its rekey command. RED WHEN status passes no
+    earlier ids and lists it as another bucket with no command."""
+    from unittest.mock import patch
+
+    _repo, store = renamed
+    memory = PACTMemory(session_id="s", db_path=store)
+    with patch("scripts.memory_api._ensure_ready"):
+        status = memory.get_status()
+    rows = {row["id"]: row for row in status["project_candidates"]}
+    assert rows[OLD]["relation"] == "earlier_id", rows
+    assert rows[OLD]["rekey"] and "project-id rekey" in rows[OLD]["rekey"], rows
+
+
 def test_project_id_show_gives_the_earlier_id_a_rekey_command(renamed, capsys):
     from scripts.cli import main
 
