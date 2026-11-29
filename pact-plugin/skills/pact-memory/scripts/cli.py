@@ -1956,7 +1956,15 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             escape_for_envelope(
                 f"note: {unattributed} of the memories in "
                 f"{shlex.quote('--from=' + from_id)} "
-                "came from no recorded session; this rekey "
+                "came from no recorded session"
+                # Only an unproven bucket's rows lack every sign of this owner.
+                + (
+                    ", so a different checkout with the same folder name may "
+                    "have written them"
+                    if legacy_verdict == "unproven"
+                    else ""
+                )
+                + "; this rekey "
                 + ("moved" if args.apply else "would move")
                 + " them with the bucket."
             ),

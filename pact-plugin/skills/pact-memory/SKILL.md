@@ -373,7 +373,7 @@ command that names its target, interpreter-prefixed
 with `--db-path=<store>` when the store is not the default one. Run the
 command exactly as printed. Run that command with
 `--apply` ONLY with the user's explicit approval, and NEVER for an excluded
-bucket or for another repository's canonical id. The CLI refuses an `--apply`
+bucket or for another repository's canonical id. Before asking to move an `unproven` bucket, tell the user that a different checkout with the same folder name may have written its memories from no recorded session. The CLI refuses an `--apply`
 into another repository's id unless `--into-another-repository` is passed,
 which an agent passes only with the user's explicit approval. It refuses a move into this checkout's own id from an excluded bucket or another repository's canonical id unless `--from-another-repository` is passed, which an agent passes only with the user's explicit approval that the rows belong to this repository. An `update` whose payload `project_id` names another repository's canonical id does move that one row there; only a whole-bucket rekey needs `--into-another-repository`. An `update` that changes `project_id` on a row of a bucket this checkout's reads hide is refused (`LEGACY_BUCKET_WRITE_REFUSED`); move that bucket with `project-id rekey`. The dry run, the default, does not write the store. When the dry run cannot write its temporary copy of the store (no usable temporary folder, or a full one), it fails as `REKEY_FAILED` (exit 3) naming the folder; set `TMPDIR` to a writable folder with room for a copy of the store and run it again. An empty result
 never means that records outside this session's read scope do not exist. A full id still

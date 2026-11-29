@@ -1095,11 +1095,14 @@ def _warn_legacy_unproven(
     cause: str,
     shared: bool = False,
     placed_command: Optional[str] = None,
+    unattributed: int = 0,
 ) -> None:
     """Disclose an UNPROVEN legacy bucket, once per process per bucket, with
     the reason it was not read (`_unproven_cause`). A `shared` bucket
     (`SHARED_BUCKET_REASONS`) gets no runnable command: a move takes every
-    row, the other checkout's too."""
+    row, the other checkout's too. `unattributed` counts its memories no
+    recorded session wrote, which another checkout with the same folder
+    name may have written."""
     if _LEGACY_NOTICES_QUIET.get():
         return
     key = (store, candidate)
@@ -1130,7 +1133,15 @@ def _warn_legacy_unproven(
                 else ""
             )
             if shared
-            else _preview_clause(
+            else (
+                f" {unattributed} of its memories came from no recorded session "
+                "and may have been written by a different checkout with the same "
+                "folder name: "
+                "a move takes them with the bucket, so move it only with the "
+                "user's approval that every row is this repository's."
+                if unattributed
+                else ""
+            ) + _preview_clause(
                 "If they are, preview the move with:", candidate, target,
                 runnable_rekey_command(candidate, target, db_path=store),
             )
@@ -4966,6 +4977,8 @@ class PACTMemory:
                         _unproven_cause(verdict.reason, verdict.counts, candidate),
                         shared=verdict.reason in SHARED_BUCKET_REASONS,
                         placed_command=placed_command,
+                        unattributed=verdict.counts.get("unattributed", 0)
+                        if verdict.sessions_counted else 0,
                     )
                 elif state_name == "included_unverified" and verdict.counts["unattributed"]:
                     _warn_legacy_unattributed(store, candidate, scope, verdict.counts)

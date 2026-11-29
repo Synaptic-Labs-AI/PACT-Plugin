@@ -3293,6 +3293,32 @@ def test_a_session_placed_memory_with_a_file_row_elsewhere_stays(
     assert _placed_rows(store)["memories"] == {"mixed0001": "widget"}
 
 
+def test_an_unproven_bucket_says_its_sessionless_rows_may_be_another_checkouts(
+    two_widgets, store, monkeypatch, capfd, caplog
+):
+    """'widget' holds a memory from each checkout and no recorded session.
+    From a/widget the warning and the rekey dry run both say those rows may
+    belong to another checkout with the same folder name. RED WHEN either
+    offers the whole move without saying so."""
+    import logging
+
+    from scripts.cli import main
+
+    a, _b = two_widgets
+    _seed_session_memory(store, "widget", "memA00001", None)
+    _seed_session_memory(store, "widget", "memB00001", None)
+    monkeypatch.chdir(a)
+    phrase = "different checkout with the same folder name"
+    with caplog.at_level(logging.WARNING):
+        _cli(["list", "--db-path", str(store)], capfd)
+    assert phrase in caplog.text, caplog.text
+    with pytest.raises(SystemExit):
+        main(["project-id", "rekey", "--from=widget", "--to=github.com/acme/widget",
+              "--db-path", str(store)])
+    captured = capfd.readouterr()
+    assert phrase in captured.out + captured.err, captured
+
+
 def test_sessions_place_nothing_in_a_bucket_its_file_rows_exclude(
     two_widgets, identity_env, store, monkeypatch, capfd
 ):
