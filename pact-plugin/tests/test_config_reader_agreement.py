@@ -68,7 +68,7 @@ CASES = {
     "upper_subsection": '[remote "ORIGIN"]\n\turl = https://h/o/r\n',
     "leading_blank_before_header": '  [remote "origin"]\n\turl = https://h/o/r\n',
     "escaped_subsection_elsewhere": '[remote "o\\\\x"]\n\turl = https://h/x/y\n[remote "origin"]\n\turl = https://h/o/r\n',
-    "bom": '﻿[remote "origin"]\n\turl = https://h/o/r\n',
+    "bom": '\ufeff[remote "origin"]\n\turl = https://h/o/r\n',
     "broken_header": '[remote "origin"\n\turl = https://h/o/r\n',
     "no_equals_junk": '[remote "origin"]\n\turl https://h/o/r\n',
     "empty_file": '',
@@ -107,12 +107,11 @@ EXPECTED_REFUSALS = {
     "include_after": {DB},
     "include_if": {DB},
     "include_before_with_file": {DB},
-    # A header the file reader cannot read refuses the file: a dotted one,
-    # an escaped subsection, a byte order mark before the first header.
+    # A header the file reader cannot read refuses the file: a dotted one or
+    # an escaped subsection.
     "dotted_header": {DB},
     "dotted_then_quoted_header": {DB},
     "escaped_subsection_elsewhere": {DB},
-    "bom": {DB},
 }
 
 

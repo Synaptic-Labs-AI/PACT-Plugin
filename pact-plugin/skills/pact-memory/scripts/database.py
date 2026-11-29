@@ -1916,6 +1916,9 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
         return None
     if text is None:
         return None
+    # git skips a UTF-8 BOM at the start of the file, as _git_config_values does.
+    if text.startswith("\ufeff"):
+        text = text[1:]
     section: Optional[Tuple[str, Optional[str]]] = None
     urls: List[str] = []
     for raw in text.split("\n"):
