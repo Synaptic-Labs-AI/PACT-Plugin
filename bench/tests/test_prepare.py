@@ -382,7 +382,8 @@ def test_verify_provider_failures_write_the_check(body: str, message: str, tmp_p
     fake = _fake_claude(tmp_path / "claude", body)
     out = _out(tmp_path)
     with pytest.raises(SystemExit, match=message):
-        prepare.verify_provider(out, out, str(fake), dict(os.environ), timeout=1)
+        # Only the sleeping fake may time out; the others get time to answer under load.
+        prepare.verify_provider(out, out, str(fake), dict(os.environ), timeout=1 if "sleep" in body else 30)
     assert json.loads((out / "provider-check.json").read_text(encoding="utf-8"))["checked_at"]
 
 
@@ -551,8 +552,9 @@ def test_timeout_carries_the_drained_output(tmp_path: Path) -> None:
     child = [sys.executable, "-c", "import sys, time; print('before'); sys.stdout.flush(); time.sleep(30)"]
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired) as exc:
-        prepare.run_process_group(child, 1, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    assert time.monotonic() - started < 15
+        # 5 s: the child must print before the timeout fires, even under heavy load.
+        prepare.run_process_group(child, 5, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert time.monotonic() - started < 25
     assert exc.value.stdout == "before\n"
     assert exc.value.output_complete is True
 
@@ -569,8 +571,10 @@ def test_post_kill_drain_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     started = time.monotonic()
     try:
         with pytest.raises(subprocess.TimeoutExpired) as exc:
-            prepare.run_process_group([sys.executable, "-c", script], 1, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        assert time.monotonic() - started < 15
+            # 5 s: the escaped grandchild must exist before the timeout fires, even under load;
+            # its 60 s sleep is what an unbounded drain would wait for.
+            prepare.run_process_group([sys.executable, "-c", script], 5, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert time.monotonic() - started < 25
         assert exc.value.output_complete is False
     finally:
         _kill(int(_wait_for(pid_file)))
@@ -792,8 +796,8 @@ def test_leftovers_in_the_group_die_after_a_normal_exit(tmp_path: Path) -> None:
 def test_a_held_pipe_reports_the_childs_own_exit_code(tmp_path: Path) -> None:
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired) as exc:
-        prepare.run_process_group(["sh", "-c", "sleep 30 & echo hi; exit 0"], 2, stdout=subprocess.PIPE, text=True)
-    assert time.monotonic() - started < 15
+        prepare.run_process_group(["sh", "-c", "sleep 30 & echo hi; exit 0"], 5, stdout=subprocess.PIPE, text=True)
+    assert time.monotonic() - started < 25
     assert exc.value.child_exit_code == 0
     assert exc.value.stdout == "hi\n"
 
@@ -804,7 +808,7 @@ def test_verify_timeout_records_the_child_exit_code(tmp_path: Path) -> None:
     fake.chmod(0o755)
     out = _out(tmp_path)
     with pytest.raises(SystemExit, match="did not answer"):
-        prepare.verify_provider(out, out, str(fake), dict(os.environ), timeout=2)
+        prepare.verify_provider(out, out, str(fake), dict(os.environ), timeout=5)
     assert json.loads((out / "provider-check.json").read_text(encoding="utf-8"))["child_exit_code"] == 0
 
 

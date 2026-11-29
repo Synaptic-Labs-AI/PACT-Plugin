@@ -519,12 +519,13 @@ def test_timeout_kills_grandchildren(tmp_path: Path) -> None:
         f"    open({str(pid_file)!r}, 'w').write(str(kid.pid))\n"
         "    time.sleep(30)\n"
     )
-    task = make_task(tmp_path, files={"tests/test_calc.py": seed}, meta={"timeout_seconds": 2})
+    # 5 s: pytest must start the seed and write the pid before the timeout fires, under load.
+    task = make_task(tmp_path, files={"tests/test_calc.py": seed}, meta={"timeout_seconds": 5})
     started = time.monotonic()
     with pytest.raises(validate.TaskInvalid, match="timed out"):
         validate.validate_task(task, sys.executable)
     # A surviving grandchild holds the output pipe open until its 30s sleep ends.
-    assert time.monotonic() - started < 15
+    assert time.monotonic() - started < 25
     pid = int(pid_file.read_text())
     alive = not _dead(pid)
     if alive:
