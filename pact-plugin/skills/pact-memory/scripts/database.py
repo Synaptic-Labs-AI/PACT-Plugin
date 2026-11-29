@@ -1663,9 +1663,13 @@ def _read_common_dir(directory: str) -> Any:
             commondir = os.path.join(target, "commondir")
             if os.path.lexists(commondir):
                 text = read_git_file(commondir)
-                if text is None or not text.strip():
+                # git drops only trailing CRs and LFs (`get_common_dir_noenv`),
+                # as `project_identity._is_git_directory` does: other blanks
+                # stay in the path.
+                named = text.rstrip("\r\n") if text is not None else ""
+                if not named:
                     return UNKNOWN_NAME
-                common = os.path.realpath(os.path.join(target, text.strip()))
+                common = os.path.realpath(os.path.join(target, named))
             else:
                 common = target
     except (OSError, ValueError):

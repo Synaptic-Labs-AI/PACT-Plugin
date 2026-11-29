@@ -93,3 +93,28 @@ def test_a_fifo_config_does_not_hang_the_bare_file_read(tmp_path):
     reader.join(timeout=5)
     assert not reader.is_alive(), "the core.bare read blocked on a FIFO"
     assert answers == {"bare": None, "name": "store"}
+
+
+def test_a_commondir_with_blanks_resolves_as_git_and_the_marker_walk_read_it(tmp_path):
+    """A worktree admin dir's commondir naming '<dir>/alt ' (a trailing
+    space, an existing common dir): git, the store's common-dir read and
+    project_identity's git-directory check all take the path with the
+    space. RED WHEN the store's read strips blanks."""
+    from scripts import database
+
+    main = tmp_path / "main"
+    _git("init", "-q", str(main))
+    _git("-C", str(main), "commit", "-q", "--allow-empty", "-m", "x")
+    _git("-C", str(main), "worktree", "add", "-q", str(tmp_path / "wt"))
+    alt = tmp_path / "alt "
+    _git("init", "-q", "--bare", str(alt))
+    admin = main / ".git" / "worktrees" / "wt"
+    (admin / "commondir").write_text(str(alt) + "\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    git = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd=tmp_path / "wt", capture_output=True, text=True, env=env,
+    )
+    assert git.stdout.rstrip("\n") == str(alt), git
+    assert database._read_common_dir(str(tmp_path / "wt")) == os.path.realpath(alt)
+    assert pi._is_git_directory(admin) is True
