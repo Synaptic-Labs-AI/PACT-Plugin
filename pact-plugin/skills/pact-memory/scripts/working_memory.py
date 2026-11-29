@@ -383,7 +383,7 @@ def file_lock(target_file: Path):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    # S8 (security-engineer-review): emit a stderr
+                    # Emit a stderr
                     # warning before raising. Callers fail-open on
                     # TimeoutError (skip the cleanup pass), so without
                     # this warning a stuck holder would silently defer
@@ -441,7 +441,7 @@ def file_lock(target_file: Path):
 
 
 class ContainmentError(OSError):
-    """A CLAUDE.md write target escaped its project containment boundary (#1247).
+    """A CLAUDE.md write target escaped its project containment boundary.
 
     Subclasses OSError so a caller that does not name it explicitly still
     catches it via `except OSError`. Callers convert it to an OPAQUE skip
@@ -553,7 +553,7 @@ def _restore_line_ending(content: str, line_ending: str) -> str:
 
 def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
     """Replace `target`'s contents with `content` atomically, iff the directory
-    the write will bind into is contained within `project_root` (#1247).
+    the write will bind into is contained within `project_root`.
 
     `Path.write_text` truncates the file and THEN writes, so a crash, a full
     disk, or a kill between those two steps leaves a TRUNCATED CLAUDE.md. That
@@ -629,7 +629,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
     check and the act agree, which it does, on the WRONG side, by making the
     write follow the leaf; (2) replacing temp-plus-rename with an open/truncate
     on the target. MEASURED, so the guarantee is stated at its real strength:
-    with either rewrite spliced in, `TestR6InProjectRedirectResidualDocumented`
+    with either rewrite spliced in, the in-project redirect residual test
     turns RED on its victim-untouched assertion, so the in-project half of this
     coupling IS pinned by an executing test today. The out-of-project half is
     pinned separately, and could not be pinned at all before this predicate,
@@ -657,7 +657,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
     drift-gated by
     TestAtomicWriteTwinCopyDrift: the
     containment CHECK is a security invariant that must not silently diverge
-    between the hook and skill copies (#1118-class hazard). That gate compares
+    between the hook and skill copies (a twin-copy drift hazard). That gate compares
     only THIS function's body, which is why the check is inlined here rather
     than extracted -- a named helper would have to be twinned too, and would
     sit outside every drift gate in the repo.
@@ -691,7 +691,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
             "refusing write: no containment anchor was supplied"
         )
 
-    # #1247 CONTAINMENT, fail-CLOSED, BEFORE anything is created: kernel object
+    # CONTAINMENT, fail-CLOSED, BEFORE anything is created: kernel object
     # ancestry on a pinned directory descriptor. No Path.resolve(), no
     # os.path.realpath, no string comparison takes part in this decision.
     try:
@@ -700,7 +700,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
         # FOLLOWS symlinks, deliberately: this is exactly how the kernel will
         # traverse the parent chain for the write. O_NOFOLLOW here would refuse
         # any symlinked final component of the parent path -- including a benign
-        # in-project `.claude` -> `<project>/config/claude`, which the pre-#1247
+        # in-project `.claude` -> `<project>/config/claude`, which the earlier
         # code allowed -- a NEW over-block on an axis that is not containment.
         # It would also add nothing: the ancestry test below runs ON this
         # descriptor, so there is no check-then-open gap for it to close.
@@ -916,7 +916,7 @@ def _resolve_write_scope(doc: Document) -> tuple[int, int] | None:
     markers is an example, not a marker, so it neither anchors a window nor
     blocks one.
 
-    🔴 R3: ALL THREE STEPS SHARE ONE BLIND SPOT, AND STEP 1 IS NOT THE SAFE
+    🔴 ALL THREE STEPS SHARE ONE BLIND SPOT, AND STEP 1 IS NOT THE SAFE
     CASE. The bound defends against a forgery ABOVE the memory region and NOT
     against one INSIDE it, because the marker pair BOUNDS that region and
     cannot exclude what it bounds. Read the step-1 window as `the smallest
@@ -946,7 +946,7 @@ def _resolve_write_scope(doc: Document) -> tuple[int, int] | None:
 
     # STEP 2, AND ITS CAUSE IS AVAILABILITY RATHER THAN SECURITY.
     #
-    # 🔴 R1: THE GRANTED SECURITY CAUSE OF THIS STEP IS DEAD. An effective
+    # 🔴 THE GRANTED SECURITY CAUSE OF THIS STEP IS DEAD. An effective
     # forgery must sit in [0, genuine title), the session-block end SPLITS
     # that interval, and the two memory-entry formatters write BELOW the
     # split, WHERE THIS WINDOW INCLUDES THE FORGERY. This step excludes only
@@ -961,7 +961,7 @@ def _resolve_write_scope(doc: Document) -> tuple[int, int] | None:
     # That population is ordinary users with a document not fully migrated or
     # hand-edited, and not attackers.
     #
-    # 🔴 R2: A CONSUMED SESSION-END MARKER MAKES THIS STEP UNAVAILABLE, SO
+    # 🔴 A CONSUMED SESSION-END MARKER MAKES THIS STEP UNAVAILABLE, SO
     # CONTROL PASSES TO THE DECLINE AND THE WRITE DECLINES. It does NOT fall
     # back to the wide window. A consumed session-end marker is EVIDENCE that
     # a forged title has run against this document, so a widening there
@@ -981,7 +981,7 @@ def _resolve_display_claude_md_with_base(
     """
     Resolve the display CLAUDE.md AND the trusted base directory it was found
     under, so a write caller can containment-check the target against the base
-    the resolver actually used (#1247).
+    the resolver actually used.
 
     The document is the session's managed document
     (`claude_md_manager.resolve_managed_document` on the session's
@@ -996,7 +996,7 @@ def _resolve_display_claude_md_with_base(
 
     `base` is the directory the document was found under (the root or the
     enclosing checkout), captured before descending into `.claude`: the
-    trusted pre-resolve anchor that makes the #1247 containment check
+    trusted pre-resolve anchor that makes the containment check
     non-vacuous.
 
     This never CREATES a CLAUDE.md (the orchestrator manages the file's
@@ -1030,7 +1030,7 @@ def _resolve_display_claude_md_path() -> Optional[Path]:
     """
     Resolve the CLAUDE.md the CURRENT SESSION displays (path only).
 
-    Thin wrapper over `_resolve_display_claude_md_with_base` (added for #1247);
+    Thin wrapper over `_resolve_display_claude_md_with_base`;
     read-only callers and the resolver-parity lint use this Path-only name,
     while the 2 write callers use the with-base variant to get the containment
     anchor. See that function for the full resolution order and the base

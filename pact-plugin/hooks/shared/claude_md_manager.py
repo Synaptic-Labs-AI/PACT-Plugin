@@ -126,7 +126,7 @@ def file_lock(target_file: Path):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    # S8 (security-engineer-review): emit a stderr
+                    # Emit a stderr
                     # warning before raising. Callers fail-open on
                     # TimeoutError (skip the cleanup pass), so without
                     # this warning a stuck holder would silently defer
@@ -386,7 +386,7 @@ _SECTION_COMMENT_PREFIX = "<!-- Auto-managed by pact-memory skill."
 
 
 class ContainmentError(OSError):
-    """A CLAUDE.md write target escaped its project containment boundary (#1247).
+    """A CLAUDE.md write target escaped its project containment boundary.
 
     Subclasses OSError so a caller that does not name it explicitly still
     catches it via `except OSError`. Callers convert it to an OPAQUE skip
@@ -510,7 +510,7 @@ def _read_replaced(path: Path) -> str:
 
 def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
     """Replace `target`'s contents with `content` atomically, iff the directory
-    the write will bind into is contained within `project_root` (#1247).
+    the write will bind into is contained within `project_root`.
 
     `Path.write_text` truncates the file and THEN writes, so a crash, a full
     disk, or a kill between those two steps leaves a TRUNCATED CLAUDE.md. That
@@ -586,7 +586,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
     check and the act agree, which it does, on the WRONG side, by making the
     write follow the leaf; (2) replacing temp-plus-rename with an open/truncate
     on the target. MEASURED, so the guarantee is stated at its real strength:
-    with either rewrite spliced in, `TestR6InProjectRedirectResidualDocumented`
+    with either rewrite spliced in, the in-project redirect residual test
     turns RED on its victim-untouched assertion, so the in-project half of this
     coupling IS pinned by an executing test today. The out-of-project half is
     pinned separately, and could not be pinned at all before this predicate,
@@ -612,7 +612,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
     `hooks/shared/` (separate package). This twin IS drift-gated by
     TestAtomicWriteTwinCopyDrift (mirroring TestFileLockTwinCopyDrift): the
     containment CHECK is a security invariant that must not silently diverge
-    between the hook and skill copies (#1118-class hazard). That gate compares
+    between the hook and skill copies (a twin-copy drift hazard). That gate compares
     only THIS function's body, which is why the check is inlined here rather
     than extracted -- a named helper would have to be twinned too, and would
     sit outside every drift gate in the repo.
@@ -646,7 +646,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
             "refusing write: no containment anchor was supplied"
         )
 
-    # #1247 CONTAINMENT, fail-CLOSED, BEFORE anything is created: kernel object
+    # CONTAINMENT, fail-CLOSED, BEFORE anything is created: kernel object
     # ancestry on a pinned directory descriptor. No Path.resolve(), no
     # os.path.realpath, no string comparison takes part in this decision.
     try:
@@ -655,7 +655,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
         # FOLLOWS symlinks, deliberately: this is exactly how the kernel will
         # traverse the parent chain for the write. O_NOFOLLOW here would refuse
         # any symlinked final component of the parent path -- including a benign
-        # in-project `.claude` -> `<project>/config/claude`, which the pre-#1247
+        # in-project `.claude` -> `<project>/config/claude`, which the earlier
         # code allowed -- a NEW over-block on an axis that is not containment.
         # It would also add nothing: the ancestry test below runs ON this
         # descriptor, so there is no check-then-open gap for it to close.
