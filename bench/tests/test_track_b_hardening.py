@@ -2,8 +2,7 @@
 
 Each test is written so it can fail: revert the behaviour in bench/runner/track_b.py
 and the matching test here reds. The runner tests live apart from
-test_track_b.py (owned by another lane at this head) and from
-test_track_b_results.py (committed-artifact validation).
+test_track_b.py and from test_track_b_results.py (committed-artifact validation).
 """
 from __future__ import annotations
 

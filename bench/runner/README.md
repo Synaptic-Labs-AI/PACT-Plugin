@@ -39,8 +39,8 @@ Each run gets one status, decided in this order:
 | Status | Meaning | Measured? |
 |---|---|---|
 | `error` | the harness raised during the session, or the verifier produced no verdict | no |
-| `timeout` | the session hit its cap, even if the hidden tests passed | yes |
 | `no_verdict` | every verifier attempt timed out, so the subject was never judged | no |
+| `timeout` | the session hit its cap and the verifier judged it, even if the hidden tests passed | yes |
 | `success` | the hidden tests passed | yes |
 | `hidden_fail` | the agent wrote the sentinel and the hidden tests failed | yes |
 | `exited_incomplete` | the session ended without the sentinel and the hidden tests failed | yes |
@@ -54,7 +54,9 @@ tokens) is counted as missing, never filled in.
 outcome is never re-run. The replaced row is appended to `retried.jsonl` before
 `results.jsonl` is rewritten, its run directory is moved to
 `replaced/<task>/<condition>/sample-N/attempt-K` rather than deleted, and the
-scorecard lists it under `retried_attempts`.
+scorecard lists it under `retried_attempts`. A scorecard for a resumed run-id
+lists every task and condition present in its rows under `requested`, and a
+narrower `--tasks` or `--conditions` under `requested.this_invocation`.
 
 The scorecard and summary carry `harness`: the repository HEAD, whether
 `bench/runner` or `bench/tasks` differ from it, the committed `bench/tasks` tree,
@@ -100,7 +102,9 @@ producer with a `derivation` block. The verdict rule itself lives in
 ## Verifier isolation
 
 The hidden-test verifier runs the bench venv's pytest against a fresh copy of
-the task's hidden tests inside the subject's workspace. It isolates the child
+the task's hidden tests inside the subject's workspace. Whatever the subject left
+at `workspace/hidden_tests` (file, directory or symlink) is replaced first and
+recorded as `hidden.replaced_hidden_tests`. It isolates the child
 as follows:
 
 - The child environment is an allowlist: only PATH, LANG, TERM and LC_* from the
@@ -142,6 +146,8 @@ is closable by environment-only isolation:
 
 ## Job isolation
 
+- If job setup fails (seeding, config, environment or plugin copy), the runner
+  removes the job directory and writes an error row to run.json.
 - Each job runs in a private job directory, `<--temp-root>/pb-<random>/` (mode
   0700; `--temp-root` defaults to /tmp), holding workspace/, home/, tmp/,
   config/, DONE, bin/shell and plugin/. No path the subject is given lies inside
@@ -170,9 +176,11 @@ is closable by environment-only isolation:
   `other_run_refs`, `legacy_tmp_refs` (/tmp/pact-track-b-*),
   `bench_tasks_refs`, `repo_refs`, `files`, `links` (links kept, not
   followed; each target is checked for other-run, repository and bench/tasks
-  paths, and a flagged link makes the row not clean), `quarantined`, `redacted`, `scan_bytes` (bytes the scan read),
+  paths, and a flagged link makes the row not clean; a path into the run's own
+  run directory, such as pytest's tmp_path links under verifier-tmp/, counts as
+  the run's own, while one that climbs out of it is flagged), `quarantined`, `redacted`, `scan_bytes` (bytes the scan read),
   `budget_exhausted` (null, `over_scan_budget` or `over_scan_time`), `swept_pids` (`before_verify` and
-  `after_verify`), `archive_error`, `verifier_python_changed` (bench/.venv
+  `after_verify`), `ancestor_memory_files`, `archive_error`, `verifier_python_changed` (bench/.venv
   changed during the session) and `plugin_copy_changed` (the PACT arm's plugin
   copy changed during the run; null for solo). `clean` is false when nothing was
   read or anything was flagged. Git objects in the archived workspace are not
@@ -208,9 +216,17 @@ is closable by environment-only isolation:
   runner refuses a workspace that has CLAUDE.md, CLAUDE.local.md,
   .claude/CLAUDE.md, .claude/settings*.json or a non-empty .claude/rules in it
   or any parent.
-- `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` is set in the child environment. The
-  Claude Code 2.1.332 binary carries that variable name; the runner does not
-  verify its effect, so the memory-file refusal above is the enforced guard.
+- CLAUDE.md loading is left on in both arms, as Claude Code ships it. Once after
+  the session (after the process sweep, before the archive) the runner checks the
+  job directory and every parent up to / for the names the pre-session refusal
+  uses (CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md, .claude/settings*.json, a
+  non-empty .claude/rules), the subject's config/ for CLAUDE.md, CLAUDE.local.md
+  and a non-empty rules/, and its home/ for CLAUDE.md, CLAUDE.local.md,
+  .claude/CLAUDE.md and a non-empty .claude/rules. Each hit is listed, as an
+  absolute path, in `isolation.ancestor_memory_files` and makes the row not
+  clean. The runner writes none of these files. Memory files the
+  subject writes inside its workspace are allowed; PACT writes one there at
+  session start.
 - git always runs with every GIT_* variable stripped, GIT_CONFIG_GLOBAL=/dev/null,
   GIT_CONFIG_NOSYSTEM=1, hooks off and gpg signing off, and the seed refuses a
   `--show-toplevel` that is not the workspace. The seed commit and the agent's

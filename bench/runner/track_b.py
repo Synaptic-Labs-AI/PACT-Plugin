@@ -14,8 +14,9 @@ WHAT THIS OWNS
 
 ISOLATION (see README for what is NOT isolated)
   The agent child and the verifier child get only PATH/LANG/TERM/LC_* from the
-  host; CLAUDE.md discovery is disabled in the agent child so no operator,
-  project or ancestor memory reaches the measured agent. Git always runs with
+  host. CLAUDE.md loading is on in both arms; a workspace with a memory file in
+  it or any parent is refused before the session, and a memory file that appears
+  outside the workspace during it marks the row not clean. Git always runs with
   every GIT_* variable stripped. Everything the subject is given lives in a
   private 0700 job directory under the temp root, git discovery stops there, its
   Bash and hook subprocesses run without the provider credential, and every
@@ -181,6 +182,25 @@ def make_workspace(temp_root: Path) -> Path:
     return workspace
 
 
+def memory_outside_workspace(live: Path) -> list[str]:
+    """Claude Code memory or project-settings files that exist, after the session, in the job
+    directory or any of its parents, or in the subject's config dir or HOME: places the runner
+    never writes one, and from which the CLI would load it. Memory files inside the workspace
+    are the subject's own writes and are not listed."""
+    found = [str(path) for path in prepare.memory_files_above(live)]
+    found += [str(path) for path in prepare.config_memory_files(live / "config")]
+    home = live / "home"
+    found += [
+        str(path)
+        for path in (home / "CLAUDE.md", home / "CLAUDE.local.md", home / ".claude" / "CLAUDE.md")
+        if path.is_file()
+    ]
+    rules = home / ".claude" / "rules"
+    if rules.is_dir() and any(rules.iterdir()):
+        found.append(str(rules))
+    return sorted(set(found))
+
+
 def seed_workspace(fixture: Path, workspace: Path) -> None:
     # dirs_exist_ok: make_workspace reserves the path with mkdtemp, so it already exists and
     # is empty; a caller passing a non-existent path (tests) is covered by the same flag.
@@ -332,9 +352,9 @@ def build_env(probe: Path, live: Path) -> dict[str, str]:
     env["PATH"] = os.pathsep.join(
         entry for entry in env.get("PATH", "").split(os.pathsep) if entry and entry != repo and not entry.startswith(f"{repo}/")
     )
-    # Stop CLAUDE.md discovery entirely: the measured agent must see the task prompt, not the
-    # operator's memory (an ancestor .claude/CLAUDE.md is one delivery route; probe in README).
-    env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
+    # CLAUDE.md loading stays on in both arms (PACT's teammates and post-compaction context read
+    # the workspace CLAUDE.md). Operator memory is kept out by the pre-session refusals in
+    # make_workspace and seed_workspace and caught after the session by memory_outside_workspace.
     # A fixed identity, so the agent's commits are never the operator's and need no setup step.
     env.update(SEED_IDENTITY)
     # git discovery from HOME, TMPDIR or the config dir stops at the job directory, so it can
@@ -533,8 +553,17 @@ def run_hidden_tests(
     timed out (the verifier never judged the subject).
     """
     hidden = workspace / "hidden_tests"
-    if hidden.exists():
-        shutil.rmtree(hidden)
+    # Whatever the subject left at this path is replaced, and what it was is recorded. Checked
+    # with lstat: rmtree refuses a symlink and a dangling link makes copytree raise, and either
+    # would turn a measured run into a retryable harness error.
+    replaced_hidden_tests = None
+    if os.path.lexists(hidden):
+        if hidden.is_symlink() or not hidden.is_dir():
+            replaced_hidden_tests = "symlink" if hidden.is_symlink() else "file"
+            hidden.unlink()
+        else:
+            replaced_hidden_tests = "directory"
+            shutil.rmtree(hidden)
     shutil.copytree(task.hidden_tests, hidden)
     env = _verifier_env(run_dir, marker)
     ini = _write_verifier_ini(run_dir)
@@ -600,6 +629,7 @@ def run_hidden_tests(
         "rc": last["rc"],
         "passed": passed,
         "verdict": "pass" if passed else "fail" if judged else "no_verdict",
+        "replaced_hidden_tests": replaced_hidden_tests,
         "attempts": len(records),
         "timed_out": any(record["timed_out"] for record in records),
         "counts": last["counts"],
@@ -907,7 +937,18 @@ def isolation_scan(
             reason = f"{reason}; not removed: {type(exc).__name__}"
         record["quarantined"].append({"path": label, "reason": reason})
 
+    # The run's own run_dir is inside the repository (the default --out is), so a path into it
+    # (pytest's *current links under verifier-tmp, a test printing its tmp_path) names the run
+    # itself, not the repository; it is removed before the reference check. Secrets are still
+    # matched on the untouched bytes.
+    # A path that climbs back out of run_dir ("<run_dir>/../..") is not the run's own and stays.
+    own_paths = (
+        [re.compile(re.escape(os.fsencode(str(harness_root))) + rb"(?!/\.\.(?:/|$))")] if harness_root is not None else []
+    )
+
     def references(data: bytes) -> set[str]:
+        for own_path in own_paths:
+            data = own_path.sub(b"", data)
         found = {key for key, needle in needles.items() if needle in data}
         if any(match.group(1) != own for match in other.finditer(data)):
             found.add("other_run_refs")
@@ -1104,15 +1145,6 @@ def run_one(
     # Everything the subject is given (workspace, HOME, TMPDIR, config, sentinel, plugin copy)
     # lives in a private job directory outside the repository; run_dir holds only
     # runner-written evidence until archive_live moves the finished work into it.
-    workspace = make_workspace(temp_root)
-    live = workspace.parent
-    seed_workspace(task.fixture, workspace)
-    build_config(probe, live, workspace)
-    sentinel = live / "DONE"
-    prompt = build_prompt(task, sentinel)
-    env = build_env(probe, live)
-    venv_before = tree_fingerprint(BENCH_PYTHON.parent.parent)
-    plugin_before: list[int] | None = None
     args = [
         str(CLAUDE),
         "--dangerously-skip-permissions",
@@ -1124,13 +1156,51 @@ def run_one(
         "--mcp-config",
         '{"mcpServers":{}}',
     ]
-    if condition == "pact":
-        # A copy, so the plugin root the subject sees is not a path inside the repository.
-        plugin = live / "plugin"
-        shutil.copytree(probe / "pact-plugin", plugin, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        # The copy is subject-writable during the run; a changed fingerprint is recorded.
-        plugin_before = tree_fingerprint(plugin)
-        args += ["--plugin-dir", str(plugin), "--agent", "PACT:pact-orchestrator"]
+    plugin_before: list[int] | None = None
+    live: Path | None = None
+    try:
+        workspace = make_workspace(temp_root)
+        live = workspace.parent
+        seed_workspace(task.fixture, workspace)
+        build_config(probe, live, workspace)
+        sentinel = live / "DONE"
+        prompt = build_prompt(task, sentinel)
+        env = build_env(probe, live)
+        venv_before = tree_fingerprint(BENCH_PYTHON.parent.parent)
+        if condition == "pact":
+            # A copy, so the plugin root the subject sees is not a path inside the repository.
+            plugin = live / "plugin"
+            shutil.copytree(probe / "pact-plugin", plugin, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            # The copy is subject-writable during the run; a changed fingerprint is recorded.
+            plugin_before = tree_fingerprint(plugin)
+            args += ["--plugin-dir", str(plugin), "--agent", "PACT:pact-orchestrator"]
+    except Exception as exc:
+        # Setup failed before any session started: remove the private job directory (it holds
+        # the seeded fixture) and leave an error row with its run.json, never an empty run_dir.
+        if live is not None:
+            try:
+                _remove_tree(live)
+            except OSError:
+                pass
+        row: dict[str, Any] = {
+            "schema": "pact-bench/track-b-run/1",
+            "task": task.id,
+            "condition": condition,
+            "sample": sample,
+            "run_id": run_id,
+            "model": model,
+            "harness": harness,
+            "replaced_attempt": replaced,
+            "temp_root": str(temp_root),
+            "error": f"setup: {type(exc).__name__}: {exc}",
+            "session_exception": True,
+            "hidden": None,
+            "sentinel": False,
+            "timed_out": False,
+        }
+        row["status"] = classify(row)
+        (run_dir / "run.json").write_text(json.dumps(row, indent=2) + "\n", encoding="utf-8")
+        return row
     log_path = run_dir / "pty.log"
     # The cap actually used, recorded in every row so a "1,800 s cap" claim is evidence, not prose.
     session_timeout = min(timeout, task.timeout_seconds)
@@ -1293,6 +1363,7 @@ def run_one(
         swept = sweep_run_processes(live.name, [live])
         # Taken once the session and its stragglers are gone, before anything is moved.
         plugin_after = None if plugin_before is None else tree_fingerprint(live / "plugin")
+        memory_after = memory_outside_workspace(live)
         result["elapsed_seconds"] = round(time.time() - started, 1)
         try:
             result["branch"] = _git(workspace, "branch", "--show-current")
@@ -1333,6 +1404,9 @@ def run_one(
         scan["archive_error"] = archive["error"]
         scan["verifier_python_changed"] = venv_before != tree_fingerprint(BENCH_PYTHON.parent.parent)
         scan["plugin_copy_changed"] = None if plugin_before is None else plugin_before != plugin_after
+        scan["ancestor_memory_files"] = memory_after
+        if memory_after:
+            scan["clean"] = False
         result["isolation"] = scan
         _redact_row(result, token)
         # Only once archived: on a failed move the live directory is the evidence, so it stays.
@@ -1742,6 +1816,20 @@ def _matrix_exit_code(results: list[dict[str, Any]]) -> int:
     return 0 if any(item.get("status") in MEASURED_STATUSES for item in results) else 1
 
 
+def _requested_population(
+    results: list[dict[str, Any]], samples: int, tasks: list[str], conditions: list[str]
+) -> dict[str, Any]:
+    """What the scorecard covers. A resumed run-id can be narrowed with --tasks or
+    --conditions, so tasks and conditions are the union of this invocation's request and every
+    row already in the run-id; this_invocation records the narrower request on its own."""
+    return {
+        "samples": samples,
+        "tasks": sorted(set(tasks) | {str(item["task"]) for item in results if item.get("task")}),
+        "conditions": sorted(set(conditions) | {str(item["condition"]) for item in results if item.get("condition")}),
+        "this_invocation": {"tasks": list(tasks), "conditions": list(conditions)},
+    }
+
+
 def run_matrix(args: argparse.Namespace) -> int:
     # Expanded once, here: every later use (results, run dirs, provenance) reads these, so a
     # "~/x" --out cannot put results.jsonl in one tree and the run directories in another.
@@ -1876,11 +1964,7 @@ def run_matrix(args: argparse.Namespace) -> int:
         provenance=_probe_provenance(probe),
         model=args.model,
         samples=args.samples,
-        requested={
-            "samples": args.samples,
-            "tasks": [task.id for task in tasks],
-            "conditions": conditions,
-        },
+        requested=_requested_population(results, args.samples, [task.id for task in tasks], conditions),
         harness=harness,
         caveats=list(RUN_CAVEATS),
         retried_attempts=_retried_attempts(retried_path),

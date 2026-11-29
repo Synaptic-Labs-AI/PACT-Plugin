@@ -240,7 +240,9 @@ def test_make_workspace_refuses_memory_files_above_it(tmp_path: Path) -> None:
         track_b.make_workspace(tmp_path)
 
 
-def test_build_env_disables_memory_and_sets_the_fixed_identity(tmp_path: Path) -> None:
+def test_build_env_leaves_claude_md_loading_on_and_sets_the_fixed_identity(tmp_path: Path) -> None:
+    """build_env does not set CLAUDE_CODE_DISABLE_CLAUDE_MDS (both arms load CLAUDE.md the same
+    way), and it gives the subject the fixed pact-bench git identity and its own HOME."""
     probe = tmp_path / "probe"
     (probe / "config").mkdir(parents=True)
     token = tmp_path / "token"
@@ -251,7 +253,8 @@ def test_build_env_disables_memory_and_sets_the_fixed_identity(tmp_path: Path) -
     )
     (probe / "config" / "settings.json").write_text(json.dumps({"env": {}}), encoding="utf-8")
     env = track_b.build_env(probe, tmp_path / "run")
-    assert env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
+    # CLAUDE.md loading stays on in both arms; memory is policed by refusals and the post-run check.
+    assert "CLAUDE_CODE_DISABLE_CLAUDE_MDS" not in env
     assert env["GIT_AUTHOR_NAME"] == "pact-bench"
     assert env["HOME"] == str(tmp_path / "run" / "home")
 

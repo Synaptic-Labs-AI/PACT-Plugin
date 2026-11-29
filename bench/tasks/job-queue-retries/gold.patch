@@ -87,7 +87,7 @@ index 8d8908d..2ce3e11 100644
  
 -        Raises ``KeyError`` when no handler has been registered for ``kind``.
 +        Raises ``KeyError`` when no handler has been registered for ``kind``
-+        and ``ValueError` for an invalid retry policy.
++        and ``ValueError`` for an invalid retry policy.
 +
 +        When ``idempotency_key`` is not ``None`` and a job with that key is
 +        already known, the existing job id is returned and nothing changes.

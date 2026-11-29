@@ -245,7 +245,7 @@ def _changed_verdicts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _file_caveats(path: str | None) -> list[str]:
     if not path:
         return []
-    caveats = json.loads(Path(path).read_text(encoding="utf-8"))
+    caveats = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
     if not isinstance(caveats, list) or not all(isinstance(item, str) for item in caveats):
         raise SystemExit(f"{path}: expected a JSON list of strings")
     return caveats
@@ -268,12 +268,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--derived-session-cap", type=int, default=None,
                         help="session cap derived from the raw elapsed times, when the rows record none")
     args = parser.parse_args(argv)
-    source = Path(args.source).resolve()
-    out = Path(args.out).resolve()
+    # ~ is expanded for every path argument, as track_b.run_matrix does for --out and --probe.
+    source = Path(args.source).expanduser().resolve()
+    out = Path(args.out).expanduser().resolve()
+    tasks_root = Path(args.tasks_root).expanduser()
+    probe = Path(args.probe).expanduser()
     out.mkdir(parents=True, exist_ok=True)
     raw = [json.loads(line) for line in (source / "results.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        rows = list(pool.map(lambda row: reverify_row(row, source, out, Path(args.tasks_root)), raw))
+        rows = list(pool.map(lambda row: reverify_row(row, source, out, tasks_root), raw))
     rows.sort(key=lambda row: (row["task"], row["condition"], int(row["sample"])))
     (out / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     harness = track_b.harness_provenance()
@@ -327,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
     scorecard, summary = track_b.build_documents(
         rows,
         run_id=args.run_id,
-        provenance=track_b._probe_provenance(Path(args.probe)),
+        provenance=track_b._probe_provenance(probe),
         model=args.model,
         samples=args.samples,
         requested={

@@ -314,7 +314,7 @@ def test_integrity_refuses_each_kind_of_change(tmp_path: Path) -> None:
     assert reverify.check_integrity({**row, "workspace": str(tmp_path / "gone")}, run_dir)[0]
 
 
-# --- cycle 2: unjudged timeouts, re-verification robustness, --out expansion -----------
+# --- unjudged timeouts, re-verification robustness, --out expansion -----------------------
 
 
 def test_an_unjudged_timeout_is_listed_unmeasured_with_its_cap() -> None:
@@ -419,7 +419,7 @@ def test_run_matrix_expands_out_once(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert (tmp_path / "home" / "bench-out" / "run-x" / "results.jsonl").is_file()
 
 
-# --- Bugbot BB1/BB2 -------------------------------------------------------------------
+# --- re-verification: evidence notes and the integrity walk -------------------------------
 
 
 def _pass_hidden(task, workspace, run_dir, attempts=2, marker=None):
@@ -470,3 +470,82 @@ def test_integrity_walk_does_not_follow_directory_links(tmp_path: Path) -> None:
     os.utime(late, (future, future), follow_symlinks=False)
     failures = reverify.check_integrity(row, run_dir)[0]
     assert len(failures) == 1 and "late-link" in failures[0]
+
+
+# --- subject-left hidden_tests, reverify ~ expansion, resumed --tasks ---------------------
+
+
+def _passing_verifier(command: list[str], timeout: int, **kwargs: object) -> subprocess.CompletedProcess[str]:
+    _report_of(command).write_text(GOOD, encoding="utf-8")
+    return subprocess.CompletedProcess(command, 0, "", "")
+
+
+@pytest.mark.parametrize("kind", ["dir-link", "dangling-link", "file", "directory"])
+def test_subject_left_hidden_tests_is_replaced_and_the_run_stays_measured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    planted = workspace / "hidden_tests"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep.txt").write_text("not the subject's to delete\n", encoding="utf-8")
+    if kind == "dir-link":
+        planted.symlink_to(elsewhere, target_is_directory=True)
+    elif kind == "dangling-link":
+        planted.symlink_to(tmp_path / "missing", target_is_directory=True)
+    elif kind == "file":
+        planted.write_text("x\n", encoding="utf-8")
+    else:
+        planted.mkdir()
+        (planted / "test_fake.py").write_text("def test_fake():\n    pass\n", encoding="utf-8")
+    monkeypatch.setattr(track_b.prepare, "run_process_group", _passing_verifier)
+    result = track_b.run_hidden_tests(_hidden_task(tmp_path), workspace, tmp_path / "run")
+    expected = {"dir-link": "symlink", "dangling-link": "symlink", "file": "file", "directory": "directory"}[kind]
+    assert result["replaced_hidden_tests"] == expected
+    assert result["verdict"] == "pass"
+    # A link target is never followed into: what it pointed at is untouched.
+    assert (elsewhere / "keep.txt").is_file()
+    assert track_b.classify({"sentinel": True, "hidden": result}) == "success"
+
+
+def test_no_hidden_tests_in_the_workspace_records_nothing_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    monkeypatch.setattr(track_b.prepare, "run_process_group", _passing_verifier)
+    assert track_b.run_hidden_tests(_hidden_task(tmp_path), workspace, tmp_path / "run")["replaced_hidden_tests"] is None
+
+
+def test_reverify_expands_every_path_argument(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    (home / "src").mkdir(parents=True)
+    (home / "src" / "results.jsonl").write_text("", encoding="utf-8")
+    (home / "caveats.json").write_text(json.dumps(["a caveat"]), encoding="utf-8")
+    (home / "tasks").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    seen: dict[str, object] = {}
+    real = reverify.track_b._probe_provenance
+    monkeypatch.setattr(reverify.track_b, "_probe_provenance", lambda probe: seen.setdefault("probe", probe) and real(probe))
+    monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {})
+    assert reverify.main([
+        "--source", "~/src", "--out", "~/out", "--run-id", "r", "--model", "m", "--samples", "1",
+        "--probe", "~/probe", "--tasks-root", "~/tasks", "--caveats-file", "~/caveats.json",
+    ]) == 0
+    assert seen["probe"] == home / "probe"
+    scorecard = json.loads((home / "out" / "scorecard.json").read_text(encoding="utf-8"))
+    assert "a caveat" in scorecard["caveats"]
+
+
+def test_a_narrowed_resume_keeps_every_task_and_condition_in_requested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    earlier = {"task": "earlier-task", "condition": "solo", "sample": 1, "status": "success", "outcome_pass": True}
+    out, calls = _seed(tmp_path, monkeypatch, earlier)
+    assert track_b.run_matrix(_args(tmp_path, retry=False)) == 0
+    assert calls == [1]
+    requested = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))["requested"]
+    assert requested["tasks"] == ["earlier-task", "probe"]
+    assert requested["conditions"] == ["pact", "solo"]
+    assert requested["this_invocation"] == {"tasks": ["probe"], "conditions": ["pact"]}

@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import types
+import uuid
 from pathlib import Path
 
 import pytest
@@ -268,16 +269,23 @@ def _alive(pid: int) -> bool:
 
 
 @pytest.mark.skipif(not Path("/proc/self/environ").exists(), reason="needs Linux /proc")
+def _unique_marker() -> str:
+    """A marker no other test or concurrent session uses: the sweep acts host-wide, so a
+    literal shared by two tests (or two pytest sessions) lets one kill the other's processes."""
+    return f"{track_b.LIVE_PREFIX}{uuid.uuid4().hex}"
+
+
 def test_sweep_kills_detached_marked_and_workspace_processes_only(tmp_path: Path) -> None:
-    root = tmp_path / "pb-job"
+    marker, other_marker = _unique_marker(), _unique_marker()
+    root = tmp_path / marker
     root.mkdir()
     sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
-    marked = subprocess.Popen(sleeper, start_new_session=True, env={**os.environ, track_b.RUN_MARKER_KEY: "pb-job"})
+    marked = subprocess.Popen(sleeper, start_new_session=True, env={**os.environ, track_b.RUN_MARKER_KEY: marker})
     inside = subprocess.Popen(sleeper, start_new_session=True, cwd=root)
     # A different job's marker and cwd: must survive this job's sweep.
-    other = subprocess.Popen(sleeper, start_new_session=True, env={**os.environ, track_b.RUN_MARKER_KEY: "pb-job2"})
+    other = subprocess.Popen(sleeper, start_new_session=True, env={**os.environ, track_b.RUN_MARKER_KEY: other_marker})
     try:
-        killed = track_b.sweep_run_processes("pb-job", [root])
+        killed = track_b.sweep_run_processes(marker, [root])
         for proc in (marked, inside):
             proc.wait(timeout=5)
         assert {marked.pid, inside.pid} <= set(killed)
@@ -399,15 +407,16 @@ def test_second_sweep_kills_a_detached_child_the_verifier_started(
         id="probe", directory=hidden.parent, fixture=hidden.parent, hidden_tests=hidden,
         prompt=hidden.parent / "prompt.md", timeout_seconds=60,
     )
-    workspace = tmp_path / "pb-job" / "workspace"
+    marker = _unique_marker()
+    workspace = tmp_path / marker / "workspace"
     workspace.mkdir(parents=True)
     run_dir = tmp_path / "run"
-    result = track_b.run_hidden_tests(task, workspace, run_dir, marker="pb-job")
+    result = track_b.run_hidden_tests(task, workspace, run_dir, marker=marker)
     assert result["passed"] is True
     child = int(pid_file.read_text(encoding="utf-8"))
     try:
         assert _alive(child), "the detached child should outlive the verifier"
-        killed = track_b.sweep_run_processes("pb-job", [workspace.parent])
+        killed = track_b.sweep_run_processes(marker, [workspace.parent])
         assert child in killed
     finally:
         try:
@@ -542,6 +551,54 @@ def test_a_subject_made_verifier_directory_is_not_exempt(tmp_path: Path, where: 
     assert scan["clean"] is False
 
 
+def test_a_real_verifier_run_using_tmp_path_scans_clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # job-queue-retries' hidden tests use pytest tmp_path, so pytest leaves absolute *current
+    # links under verifier-tmp. run_dir sits inside the repository, as the default --out does.
+    fake_repo = tmp_path / "repo"
+    run_dir = fake_repo / "bench" / ".runs" / "r" / "job-queue-retries" / "solo" / "sample-1"
+    run_dir.mkdir(parents=True)
+    monkeypatch.setattr(track_b, "BENCH_PYTHON", Path(sys.executable))
+    task = track_b.load_task(track_b.TASKS / "job-queue-retries")
+    monkeypatch.setattr(track_b, "REPO", fake_repo)
+    temp_root = tmp_path / "temp"
+    workspace = track_b.make_workspace(temp_root)
+    live = workspace.parent
+    track_b.seed_workspace(task.fixture, workspace)
+    subprocess.run(["git", "apply", str(task.directory / "gold.patch")], cwd=workspace, check=True)
+    assert track_b.run_hidden_tests(task, workspace, run_dir, marker=live.name)["passed"] is True
+    assert list((run_dir / "verifier-tmp").rglob("*current")), "the probe needs pytest's current links"
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert scan["repo_refs"] == [] and scan["clean"] is True, scan
+    # Control: a link out of run_dir into the repository, and one into another run, are flagged.
+    (run_dir / "verifier-tmp" / "out").symlink_to(fake_repo / "README.md")
+    (run_dir / "verifier-tmp" / "peer").symlink_to(temp_root / "pb-other" / "workspace")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    (run_dir / "verifier-tmp" / "climb.txt").write_text(f"cat {run_dir}/../../../../../tasks/x\n", encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert sorted(scan["repo_refs"]) == ["sample-1/verifier-tmp/climb.txt", "sample-1/verifier-tmp/out"]
+    assert scan["other_run_refs"] == ["sample-1/verifier-tmp/peer"]
+
+
+def test_a_setup_failure_removes_the_job_dir_and_leaves_an_error_row(tmp_path: Path) -> None:
+    fixture = tmp_path / "task" / "fixture"
+    fixture.mkdir(parents=True)
+    (fixture / "file.txt").write_text("x\n", encoding="utf-8")
+    # A regular .git file is not a repository git can use, so seeding fails after mkdtemp.
+    (fixture / ".git").write_text("not a git directory\n", encoding="utf-8")
+    (tmp_path / "task" / "prompt.md").write_text("Do it.\n", encoding="utf-8")
+    task = track_b.Task(
+        id="probe", directory=tmp_path / "task", fixture=fixture, hidden_tests=tmp_path / "task",
+        prompt=tmp_path / "task" / "prompt.md", timeout_seconds=60,
+    )
+    temp_root = tmp_path / "temp"
+    out_root = tmp_path / "out"
+    result = track_b.run_one(task, "solo", 1, "run-1", _probe(tmp_path), out_root, temp_root, 60)
+    assert result["status"] == "error" and result["error"].startswith("setup: CalledProcessError")
+    assert list(temp_root.iterdir()) == []
+    row = json.loads((out_root / "run-1" / "probe" / "solo" / "sample-1" / "run.json").read_text(encoding="utf-8"))
+    assert row["status"] == "error" and row["session_exception"] is True
+
+
 QUOTED_TOKEN = 'sk-q"uo\\te-0123456789'
 
 
@@ -629,6 +686,7 @@ class _Child:
         self.sent: list[str] = []
         self.edit_plugin = False
         self.leak_token = True
+        self.plant: str | None = None
 
     def expect(self, patterns: list[object], timeout: float | None = None) -> int:
         return len(patterns) - 1
@@ -639,6 +697,11 @@ class _Child:
             self.sentinel.write_text("DONE\n", encoding="utf-8")
             if self.logfile is not None and self.leak_token:
                 self.logfile.write(f"ANTHROPIC_AUTH_TOKEN={TOKEN}\n")
+            if self.plant is not None:
+                # A memory file written during the session, relative to the job directory.
+                target = self.sentinel.parent / self.plant
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("planted memory\n", encoding="utf-8")
             if self.edit_plugin:
                 # A PACT subject editing its own (writable) plugin copy.
                 (self.sentinel.parent / "plugin" / "plugin.txt").write_text("edited by the subject\n", encoding="utf-8")
@@ -664,12 +727,26 @@ class _Child:
 
 
 @pytest.mark.parametrize(
-    ("edit_plugin", "quiet"),
-    [(False, False), (True, False), (False, True)],
-    ids=["plugin-untouched", "plugin-edited", "do-nothing-real-probe"],
+    ("edit_plugin", "quiet", "plant"),
+    [
+        (False, False, None),
+        (True, False, None),
+        (False, True, None),
+        (False, True, "../CLAUDE.md"),
+        (False, True, "config/CLAUDE.md"),
+        (False, True, "workspace/CLAUDE.md"),
+    ],
+    ids=[
+        "plugin-untouched",
+        "plugin-edited",
+        "do-nothing-real-probe",
+        "memory-in-job-dir-parent",
+        "memory-in-config",
+        "memory-in-workspace",
+    ],
 )
 def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_verifying(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit_plugin: bool, quiet: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit_plugin: bool, quiet: bool, plant: str | None
 ) -> None:
     task_dir = tmp_path / "task"
     (task_dir / "fixture").mkdir(parents=True)
@@ -688,6 +765,7 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     child = _Child(clock)
     child.edit_plugin = edit_plugin
     child.leak_token = not quiet
+    child.plant = plant
     seen: dict[str, object] = {}
 
     def spawn(*args: object, **kwargs: object) -> _Child:
@@ -720,7 +798,15 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     temp_root = tmp_path / "temp"
     probe = _real_shaped_probe(tmp_path) if quiet else _probe(tmp_path)
     result = track_b.run_one(task, "pact", 1, "run-1", probe, out_root, temp_root, 60)
+    if plant is not None and not plant.startswith("workspace/"):
+        # A memory file outside the workspace, where the CLI would load it: the row is not clean.
+        job_dir = Path(seen["env"]["HOME"]).parent  # type: ignore[index]
+        expected = os.path.normpath(job_dir / plant)
+        assert result["isolation"]["ancestor_memory_files"] == [expected]
+        assert result["isolation"]["clean"] is False
+        return
     if quiet:
+        assert result["isolation"]["ancestor_memory_files"] == []
         # A subject that does nothing, on a probe that names host paths: the run scans clean,
         # so the scan is a usable detector rather than one that fires on every real run.
         assert result["isolation"]["clean"] is True, result["isolation"]
