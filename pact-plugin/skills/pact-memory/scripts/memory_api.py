@@ -4995,9 +4995,12 @@ class PACTMemory:
         row it files now would be that session's evidence later."""
         return self._detected_identity_is_canonical() or self._identity_declined()
 
-    def _refuse_legacy_write(self, what: str) -> None:
+    def _refuse_legacy_write(self, what: str, target: Any = None) -> None:
         """Refuse a canonical (or declined) session's write into a
-        non-canonical bucket.
+        non-canonical bucket. `target` is the refused id, read only for its
+        shape and never printed: one holding a `/` is a canonical-shaped id
+        the grammar refuses (`GitLab.com/o/r`: only a github.com host is
+        lower-cased for the caller), not a folder name, and the text says so.
 
         AFTER THE UPGRADE ONLY A BASENAME-IDENTITY SESSION WRITES A BASENAME
         BUCKET. A canonical session that filed (or relabelled) a row there
@@ -5006,6 +5009,14 @@ class PACTMemory:
         another project's memories. A refusal of caller input
         (`LegacyBucketWriteRefusedError`, exit 2).
         """
+        if isinstance(target, str) and "/" in target:
+            raise LegacyBucketWriteRefusedError(
+                f"{what}: it holds a '/' but is not a canonical host/owner/repo "
+                "id (a host is written in lower case; only a github.com host is "
+                "lower-cased for you), and a repository session writes only "
+                "canonical ids. Nothing was written. Write the id as "
+                "`project-id show` reports it for that repository."
+            )
         if self._identity_declined():
             raise LegacyBucketWriteRefusedError(
                 f"{what}: this session is in a repository whose identity "
@@ -5594,7 +5605,7 @@ class PACTMemory:
             and not is_canonical(payload_project)
         ):
             self._refuse_legacy_write(
-                "save into the payload's project_id was refused"
+                "save into the payload's project_id was refused", payload_project
             )
 
         # THE SAME RULE FOR session_id, SAME VERB, SAME SHAPE: a supplied
@@ -6611,7 +6622,7 @@ class PACTMemory:
                     updates["project_id"]
                 ):
                     self._refuse_legacy_write(
-                        "the update's project_id change was refused"
+                        "the update's project_id change was refused", updates["project_id"]
                     )
                 stored_project = stored.get("project_id")
                 if (

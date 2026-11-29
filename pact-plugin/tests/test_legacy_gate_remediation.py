@@ -2128,3 +2128,20 @@ def test_a_refused_project_id_or_to_value_is_never_echoed_or_stored(tmp_path):
         assert CANARY not in result.stdout + result.stderr, (args, result.stdout + result.stderr)
     stored = b"".join(path.read_bytes() for path in tmp_path.glob("store.db*"))
     assert CANARY.encode() not in stored
+
+
+def test_a_canonical_shaped_id_with_a_capital_host_is_not_called_a_folder_name(canonical_session, capfd):
+    """A host's case is folded only for github.com, so GitLab.com/o/r is not
+    a canonical id; its refusal says that, not "folder-name bucket", and does
+    not print the value. RED WHEN the folder-name text is given."""
+    repo, store = canonical_session
+    _seed(store, CANONICAL)
+    for argv in (
+        ["save", json.dumps({"context": "c", "project_id": "GitLab.com/Acme/Widget"})],
+    ):
+        code, envelope = _cli_err(argv + ["--db-path", str(store)], capfd)
+        assert code == 2, envelope
+        assert envelope["error"] == "LEGACY_BUCKET_WRITE_REFUSED", envelope
+        assert "not a canonical host/owner/repo id" in envelope["message"], envelope
+        assert "folder-name bucket" not in envelope["message"], envelope
+        assert "GitLab.com" not in envelope["message"], envelope
