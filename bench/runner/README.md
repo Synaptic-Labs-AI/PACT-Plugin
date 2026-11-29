@@ -50,7 +50,9 @@ and `no_verdict` rows are counted apart per row (`errors`, `no_verdict`) and
 listed under `unmeasured`. A value a row did not record (a cap, elapsed time or
 tokens) is counted as missing, never filled in.
 
-`--retry-errors` re-runs only `error` rows in an existing run-id; a measured
+`--retry-errors` re-runs only `error` rows in an existing run-id, and only those
+inside this invocation's `--tasks`, `--conditions` and `--samples` (an error row
+outside the selection stays in `results.jsonl` and in `unmeasured`); a measured
 outcome is never re-run. The replaced row is appended to `retried.jsonl` before
 `results.jsonl` is rewritten, its run directory is moved to
 `replaced/<task>/<condition>/sample-N/attempt-K` rather than deleted, and the
@@ -122,7 +124,8 @@ as follows:
   the installed pytest, and appending means the workspace cannot shadow any
   module that is already importable.
 - A pass requires pytest exit 0 AND a JUnit report with at least one passed and
-  no skipped tests. `--collect-only`, an empty suite and skip-all runs score a
+  no skipped, failed or errored tests, so code that forces exit 0 after a failure
+  does not pass. `--collect-only`, an empty suite and skip-all runs score a
   fail.
 - The verifier runs in its own process group (prepare.run_process_group), and
   run artifacts are created 0600 under a private umask.
@@ -184,16 +187,20 @@ is closable by environment-only isolation:
   is flagged, and a symlink target is judged by where it resolves; a path token
   is judged whole across read chunks, normalised before a trailing period is
   dropped, and backed up by a plain text check for the repository, bench/tasks
-  and legacy /tmp paths), `quarantined`, `redacted`, `scan_bytes` (bytes the scan read),
+  and legacy /tmp paths; a sibling of the repository such as `<repo>-sibling` is
+  not a repository reference), `quarantined`, `redacted`, `scan_bytes` (bytes the scan read),
   `budget_exhausted` (null, `over_scan_budget` or `over_scan_time`),
   `overlong_tokens` (path tokens over 64 KiB, recorded unjudged; any makes the
-  row not clean), `swept_pids` (`before_verify` and
+  row not clean), `cleanup_error` (the job directory could not be removed, even
+  after read-only directories were made writable; makes the row not clean), `swept_pids` (`before_verify` and
   `after_verify`), `ancestor_memory_files`, `archive_error`, `verifier_python_changed` (bench/.venv
-  changed during the session) and `plugin_copy_changed` (the PACT arm's plugin
+  changed during the session, judged by a content hash bounded at 512 MiB of file
+  bytes) and `plugin_copy_changed` (the PACT arm's plugin
   copy changed during the run; null for solo). `clean` is false when nothing was
   read or anything was recorded against the row: a flagged reference or link, a
   quarantined file, a memory file outside the workspace, an archive error, a
-  changed bench interpreter or a changed plugin copy. Git objects in the archived workspace are not
+  changed bench interpreter, a changed plugin copy, a process either sweep had to
+  kill, or a hidden-tests path the subject had replaced. Git objects in the archived workspace are not
   decompressed for redaction.
 - The verifier also runs under the job marker, and a second sweep after
   verification kills any process it left before the archive and scan. The scan

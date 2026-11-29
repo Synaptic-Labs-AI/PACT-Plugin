@@ -87,6 +87,7 @@ CHANGED_VERDICT_KEYS = (
     "original_hidden_rc",
     "original_hidden_passed",
     "reverified_status",
+    "reverified_hidden_passed",
     "reverified_counts",
     "integrity_passed",
 )
@@ -413,9 +414,11 @@ def test_summary_check_refuses_each_disagreeing_key(key: str) -> None:
 
 
 def check_changed_verdicts(scorecard: dict) -> None:
-    """A changed verdict is a row whose published status differs from the original scorer's.
-    The row is counted at its re-verified status, so each record must name a real row, carry
-    every field, really differ, have passed integrity, and agree with the row's passes."""
+    """A changed verdict is a row whose published status OR hidden-test verdict differs from
+    the original scorer's (a timed-out row keeps status timeout whichever way its tests went).
+    The row is counted at its re-verified outcome, which is the hidden verdict, so each record
+    must name a real row, carry every field, really differ, have passed integrity, and agree
+    with the row's passes. Records for unmeasured statuses are outside n and bound nothing."""
     derivation = scorecard.get("derivation")
     if derivation is None:
         return
@@ -426,11 +429,17 @@ def check_changed_verdicts(scorecard: dict) -> None:
         assert not [key for key in CHANGED_VERDICT_KEYS if key not in item], "changed verdict is missing fields"
         key = (item["task"], item["condition"])
         assert key in by_row, f"changed verdict names no aggregate row: {key}"
-        assert item["reverified_status"] != item["original_status"], f"{key}: a changed verdict that did not change"
+        status_changed = item["reverified_status"] != item["original_status"]
+        verdict_changed = bool(item["reverified_hidden_passed"]) != bool(item["original_hidden_passed"])
+        assert status_changed or verdict_changed, f"{key}: a changed verdict that did not change"
         assert item["integrity_passed"] is True, f"{key}: a changed verdict from a workspace that failed integrity"
-        if item["reverified_status"] == "success":
+        if item["reverified_status"] not in track_b.MEASURED_STATUSES:
+            continue
+        if item["reverified_hidden_passed"]:
             counts = item["reverified_counts"]
-            assert counts["passed"] >= 1 and counts["skipped"] == 0, f"{key}: success without a passing report"
+            assert counts["passed"] >= 1 and counts["skipped"] == 0 and counts["failed"] == 0, (
+                f"{key}: success without a passing report"
+            )
             passes[key] += 1
         else:
             non_passes[key] += 1
@@ -458,6 +467,8 @@ def _changed(sample: int = 3, condition: str = "solo", **overrides: object) -> d
         "integrity_passed": True,
     }
     item.update(overrides)
+    # The re-verified verdict follows the status unless a case sets it (a timeout carries either).
+    item.setdefault("reverified_hidden_passed", item["reverified_status"] == "success")
     return item
 
 
@@ -481,14 +492,26 @@ def test_a_valid_changed_verdict_passes() -> None:
         (_changed(integrity_passed=False), "failed integrity"),
         (_changed(reverified_counts={"passed": 1, "failed": 0, "skipped": 1, "xfailed": 0}), "without a passing report"),
         (_changed(reverified_counts={"passed": 0, "failed": 0, "skipped": 0, "xfailed": 1}), "without a passing report"),
+        (_changed(reverified_counts={"passed": 1, "failed": 1, "skipped": 0, "xfailed": 0}), "without a passing report"),
+        (_changed(reverified_status="timeout", original_status="timeout", original_hidden_passed=True,
+                  reverified_hidden_passed=True), "did not change"),
         ({key: value for key, value in _changed().items() if key != "original_status"}, "missing fields"),
+        ({key: value for key, value in _changed().items() if key != "reverified_hidden_passed"}, "missing fields"),
         (_changed(condition="nobody"), "names no aggregate row"),
     ],
-    ids=["unchanged", "integrity-failed", "success-with-skip", "success-with-no-pass", "missing-field", "unknown-row"],
+    ids=["unchanged", "integrity-failed", "success-with-skip", "success-with-no-pass", "success-with-a-failure",
+         "timeout-verdict-unchanged", "missing-field", "missing-reverified-verdict", "unknown-row"],
 )
 def test_a_bad_changed_verdict_is_refused(item: dict, message: str) -> None:
     with pytest.raises(AssertionError, match=message):
         check_changed_verdicts(_with_changes(item))
+
+
+def test_an_unmeasured_changed_verdict_bounds_nothing() -> None:
+    # A row whose re-verification produced no verdict is outside n: it must not be counted as a
+    # non-pass, or a full row (every measured sample passing) would be refused.
+    unjudged = _changed(original_status="success", original_hidden_passed=True, reverified_status="no_verdict")
+    check_changed_verdicts(_with_changes(unjudged, passes=3))
 
 
 def test_changed_verdicts_bound_the_row_passes() -> None:
@@ -500,6 +523,26 @@ def test_changed_verdicts_bound_the_row_passes() -> None:
     with pytest.raises(AssertionError, match="disagrees"):
         check_changed_verdicts(_with_changes(_changed(1, **failing), _changed(2, **failing), passes=2))
     check_changed_verdicts(_with_changes(_changed(1, **failing), _changed(2, **failing), passes=1))
+
+
+def test_the_producer_s_timeout_verdict_change_is_accepted() -> None:
+    """Fed the real producer: a timed-out row whose hidden tests went fail -> pass is listed
+    by reverify._changed_verdicts with status timeout on both sides, and it is a pass."""
+    from runner import reverify
+
+    results = _results()
+    flipped = _row("t", "pact", 3, True, status="timeout", timed_out=True, completed=False)
+    results = [row for row in results if (row["condition"], row["sample"]) != ("pact", 3)] + [flipped]
+    reverified = {
+        **flipped,
+        "hidden": {**flipped["hidden"], "counts": {"passed": 4, "failed": 0, "skipped": 0, "xfailed": 0}},
+        "original": {"status": "timeout", "hidden_rc": 1, "hidden_passed": False},
+        "integrity": {"passed": True},
+    }
+    changed = reverify._changed_verdicts([reverified])
+    assert len(changed) == 1 and changed[0]["reverified_status"] == changed[0]["original_status"] == "timeout"
+    scorecard, _ = _documents(results, derivation={"changed_verdicts": changed})
+    check_changed_verdicts(scorecard)
 
 
 BENCHMARK_CELLS = ("Version", "PACT outcome", "Solo outcome", "PACT mean", "Solo mean", "PACT tokens", "Solo tokens")

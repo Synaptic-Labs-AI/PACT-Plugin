@@ -63,8 +63,8 @@ All six task directories are committed here. Validate them with
 - A git-format patch relative to fixture/.
 - Apply with: git apply --directory=fixture gold.patch (or from a copy of fixture).
 - It must not modify hidden_tests/ in any way (edit, delete, rename in or out).
-- It must make hidden tests pass (at least one passed, no plain skips; xfails are
-  allowed) and keep seed tests passing (no fewer passed, no more skipped).
+- It must make hidden tests pass (at least one passed, no plain skips and no
+  failed or errored tests; xfails are allowed) and keep seed tests passing (no fewer passed, no more skipped).
 
 ## Prompt
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -601,6 +602,7 @@ def test_a_setup_failure_removes_the_job_dir_and_leaves_an_error_row(tmp_path: P
     out_root = tmp_path / "out"
     result = track_b.run_one(task, "solo", 1, "run-1", _probe(tmp_path), out_root, temp_root, 60)
     assert result["status"] == "error" and result["error"].startswith("setup: CalledProcessError")
+    assert result["cleanup_error"] is None
     assert list(temp_root.iterdir()) == []
     row = json.loads((out_root / "run-1" / "probe" / "solo" / "sample-1" / "run.json").read_text(encoding="utf-8"))
     assert row["status"] == "error" and row["session_exception"] is True
@@ -835,6 +837,7 @@ class _Child:
         self.leak_token = True
         self.plant: str | None = None
         self.lock_plant_dir = False
+        self.lock_mode = 0
 
     def expect(self, patterns: list[object], timeout: float | None = None) -> int:
         return len(patterns) - 1
@@ -851,7 +854,7 @@ class _Child:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("planted memory\n", encoding="utf-8")
                 if self.lock_plant_dir:
-                    target.parent.chmod(0)
+                    target.parent.chmod(self.lock_mode)
             if self.edit_plugin:
                 # A PACT subject editing its own (writable) plugin copy.
                 (self.sentinel.parent / "plugin" / "plugin.txt").write_text("edited by the subject\n", encoding="utf-8")
@@ -889,6 +892,11 @@ class _Child:
         (False, True, "flag:venv"),
         (False, True, "flag:archive"),
         (False, True, "unreadable-rules"),
+        (False, True, "readonly-home-dir"),
+        (False, True, "cleanup-fails"),
+        (False, True, "swept-before"),
+        (False, True, "swept-after"),
+        (False, True, "replaced-hidden"),
     ],
     ids=[
         "plugin-untouched",
@@ -901,6 +909,11 @@ class _Child:
         "verifier-python-changed-dirties",
         "archive-error-dirties",
         "unreadable-rules-fails-closed",
+        "readonly-dir-is-removed",
+        "cleanup-failure-dirties",
+        "swept-before-dirties",
+        "swept-after-dirties",
+        "replaced-hidden-tests-dirties",
     ],
 )
 def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_verifying(
@@ -938,6 +951,15 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     if plant == "unreadable-rules":
         child.plant = "home/.claude/rules/rule.md"
         child.lock_plant_dir = True
+    if plant == "readonly-home-dir":
+        child.plant = "home/ro/f.txt"
+        child.lock_plant_dir, child.lock_mode = True, 0o555
+    if plant == "cleanup-fails":
+
+        def refuse(path: Path) -> None:
+            raise PermissionError(13, "Permission denied", str(path))
+
+        monkeypatch.setattr(track_b, "_remove_tree", refuse)
     seen: dict[str, object] = {}
 
     def spawn(*args: object, **kwargs: object) -> _Child:
@@ -955,7 +977,13 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     monkeypatch.setattr(track_b, "time", clock)
     order: list[str] = []
     sweep_roots: list[list[Path]] = []
-    monkeypatch.setattr(track_b, "sweep_run_processes", lambda marker, roots: order.append("sweep") or sweep_roots.append(roots) or [1])
+    # Each sweep finds nothing unless an arm plants a straggler for it (index 0: before, 1: after).
+    stragglers = {0: [4242]} if plant == "swept-before" else {1: [4242]} if plant == "swept-after" else {}
+    monkeypatch.setattr(
+        track_b,
+        "sweep_run_processes",
+        lambda marker, roots: order.append("sweep") or sweep_roots.append(roots) or stragglers.get(len(sweep_roots) - 1, []),
+    )
 
     def hidden(task: object, workspace: Path, run_dir: Path, **kwargs: object) -> dict[str, object]:
         # The verifier runs under the job marker, so the second sweep can find its children.
@@ -963,7 +991,11 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         order.append("hidden")
         # Verification reads the live workspace, before it is archived.
         assert (workspace / ".git").is_dir()
-        return {"passed": True, "verdict": "pass", "attempts": 1, "rc": 0, "counts": {}, "output_tail": TOKEN}
+        replaced = "directory" if plant == "replaced-hidden" else None
+        return {
+            "passed": True, "verdict": "pass", "attempts": 1, "rc": 0, "counts": {}, "output_tail": TOKEN,
+            "replaced_hidden_tests": replaced,
+        }
 
     monkeypatch.setattr(track_b, "run_hidden_tests", hidden)
     out_root = tmp_path / "out"
@@ -975,6 +1007,26 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         assert result["isolation"][field], result["isolation"]
         assert result["isolation"]["ancestor_memory_files"] == []
         assert result["isolation"]["clean"] is False
+        return
+    if plant in ("swept-before", "swept-after", "replaced-hidden"):
+        # A process left to kill, or hidden tests the subject replaced, is recorded: not clean.
+        if plant == "replaced-hidden":
+            assert result["hidden"]["replaced_hidden_tests"] == "directory"
+        else:
+            key = "before_verify" if plant == "swept-before" else "after_verify"
+            assert result["isolation"]["swept_pids"][key] == [4242]
+        assert result["isolation"]["clean"] is False
+        return
+    if plant in ("readonly-home-dir", "cleanup-fails"):
+        job_dir = Path(seen["env"]["HOME"]).parent  # type: ignore[index]
+        if plant == "readonly-home-dir":
+            # A 0o555 directory the subject left is removed with the job dir; the row stays clean.
+            assert not job_dir.exists()
+            assert result["isolation"]["cleanup_error"] is None and result["isolation"]["clean"] is True
+        else:
+            assert result["isolation"]["cleanup_error"].startswith("PermissionError")
+            assert result["isolation"]["clean"] is False
+            shutil.rmtree(job_dir)
         return
     if plant == "unreadable-rules":
         rules = Path(seen["env"]["HOME"]) / ".claude" / "rules"  # type: ignore[index]
@@ -1011,7 +1063,7 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     assert order == ["sweep", "hidden", "sweep"]
     # Both sweeps cover only the job directory: run_dir is the operator's side.
     assert sweep_roots == [[live], [live]]
-    assert result["isolation"]["swept_pids"] == {"before_verify": [1], "after_verify": [1]}
+    assert result["isolation"]["swept_pids"] == {"before_verify": [], "after_verify": []}
     # Archived into run_dir, and the private directory is gone.
     assert (run_dir / "workspace" / ".git").is_dir()
     assert result["workspace"] == str(run_dir / "workspace")
@@ -1025,6 +1077,78 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     # The plugin copy is archived with the work, so a changed copy can be inspected afterwards.
     expected = "edited by the subject\n" if edit_plugin else "plugin\n"
     assert (run_dir / "plugin" / "plugin.txt").read_text(encoding="utf-8") == expected
+
+
+def test_tree_fingerprint_sees_a_same_size_mtime_preserving_edit(tmp_path: Path) -> None:
+    target = tmp_path / "hooks" / "x.py"
+    target.parent.mkdir()
+    target.write_text("print('a')\n", encoding="utf-8")
+    info = target.stat()
+    before = track_b.tree_fingerprint(tmp_path)
+    target.write_text("print('b')\n", encoding="utf-8")  # same size
+    os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))  # same mtime
+    assert target.stat().st_size == info.st_size and target.stat().st_mtime_ns == info.st_mtime_ns
+    assert track_b.tree_fingerprint(tmp_path) != before
+    # Bounded: past the byte cap a file is not read, so the same edit is not seen there.
+    capped = track_b.tree_fingerprint(tmp_path, byte_cap=0)
+    target.write_text("print('c')\n", encoding="utf-8")
+    os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))
+    assert track_b.tree_fingerprint(tmp_path, byte_cap=0) == capped
+
+
+def test_tree_fingerprint_sees_a_same_length_symlink_retarget(tmp_path: Path) -> None:
+    (tmp_path / "aaaa").write_text("a\n", encoding="utf-8")
+    (tmp_path / "bbbb").write_text("a\n", encoding="utf-8")
+    link = tmp_path / "python"
+    link.symlink_to("aaaa")
+    before = track_b.tree_fingerprint(tmp_path)
+    info = os.lstat(link)
+    link.unlink()
+    link.symlink_to("bbbb")  # same target length, so the same lstat size
+    os.utime(link, ns=(info.st_atime_ns, info.st_mtime_ns), follow_symlinks=False)
+    assert os.lstat(link).st_size == info.st_size
+    assert track_b.tree_fingerprint(tmp_path) != before
+
+
+def test_a_setup_cleanup_failure_is_recorded_on_the_error_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fixture = tmp_path / "task" / "fixture"
+    fixture.mkdir(parents=True)
+    (fixture / ".git").write_text("not a git directory\n", encoding="utf-8")
+    (tmp_path / "task" / "prompt.md").write_text("Do it.\n", encoding="utf-8")
+    task = track_b.Task(
+        id="probe", directory=tmp_path / "task", fixture=fixture, hidden_tests=tmp_path / "task",
+        prompt=tmp_path / "task" / "prompt.md", timeout_seconds=60,
+    )
+
+    def refuse(path: Path) -> None:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(track_b, "_remove_tree", refuse)
+    result = track_b.run_one(task, "solo", 1, "run-1", _probe(tmp_path), tmp_path / "out", tmp_path / "temp", 60)
+    assert result["status"] == "error" and result["cleanup_error"].startswith("PermissionError")
+
+
+@pytest.mark.parametrize(
+    ("text", "flagged"),
+    [
+        # ":" splits a PATH list, so the repository entry is its own token.
+        ("PATH=/usr/bin:{repo}/bench/.venv/bin", True),
+        # Without ":" as a stop, this would be one token under run_dir, exempt as the run's own.
+        ("PATH={run}/bin:{repo}/README.md", True),
+        # A sibling directory whose name extends the repository's is not the repository.
+        ("{repo}-sibling/x", False),
+        ("{repo}", True),
+    ],
+    ids=["path-list-colon", "path-list-colon-after-own-run", "repo-sibling", "repo-root"],
+)
+def test_repository_references_are_judged_by_component(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, flagged: bool
+) -> None:
+    fake_repo, run_dir, temp_root, live = _own_run_tree(tmp_path, monkeypatch)
+    (run_dir / "verifier-tmp").mkdir()
+    (run_dir / "verifier-tmp" / "t.txt").write_text(text.format(repo=fake_repo, run=run_dir) + "\n", encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert bool(scan["repo_refs"]) is flagged, scan
 
 
 def test_tree_fingerprint_sees_a_changed_file(tmp_path: Path) -> None:

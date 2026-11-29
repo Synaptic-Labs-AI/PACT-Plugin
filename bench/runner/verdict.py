@@ -141,9 +141,17 @@ def junit_counts(report: Path) -> dict[str, int]:
 
 
 def is_pass(rc: int | None, counts: dict[str, int], report_status: str = REPORT_OK) -> bool:
-    """The verdict rule: exit 0, a parsed report, at least one passed and none skipped, so
-    --collect-only, an empty suite and a skip-all run cannot pass."""
-    return rc == 0 and report_status == REPORT_OK and counts["passed"] >= 1 and counts["skipped"] == 0
+    """The verdict rule: exit 0, a parsed report, at least one passed, none skipped and none
+    failed, so --collect-only, an empty suite and a skip-all run cannot pass. The failed count
+    ("failed" holds both failures and errors) is checked as well as the exit code, because code
+    the tests import can force exit 0 (atexit os._exit(0)) after the report recorded a failure."""
+    return (
+        rc == 0
+        and report_status == REPORT_OK
+        and counts["passed"] >= 1
+        and counts["skipped"] == 0
+        and counts["failed"] == 0
+    )
 
 
 def _self_check() -> None:
@@ -152,6 +160,7 @@ def _self_check() -> None:
     assert not is_pass(0, empty_counts())
     assert not is_pass(1, {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0})
     assert not is_pass(0, {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0}, REPORT_UNPARSEABLE)
+    assert not is_pass(0, {"passed": 1, "failed": 1, "skipped": 0, "xfailed": 0})
 
 
 if __name__ == "__main__":

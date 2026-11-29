@@ -35,6 +35,7 @@ def test_is_pass_needs_every_clause() -> None:
     assert not verdict.is_pass(0, _counts(passed=0))
     assert not verdict.is_pass(0, _counts(passed=1, skipped=1))
     assert not verdict.is_pass(0, _counts(passed=1), verdict.REPORT_UNPARSEABLE)
+    assert not verdict.is_pass(0, _counts(passed=1, failed=1))
 
 
 def test_read_junit_names_each_report_state(tmp_path: Path) -> None:
@@ -686,3 +687,140 @@ def test_unmeasured_and_retried_records_carry_type_and_stage(tmp_path: Path) -> 
     [record] = track_b._retried_attempts(retried)
     assert (record["error_type"], record["error_stage"]) == ("OSError", "setup")
     assert "/home/x" not in json.dumps(record)
+
+
+# --- cycle 5: forced exit 0, retry selection, derivation source, untracked summary -----
+
+
+def test_a_forced_exit_zero_after_a_failure_is_not_a_pass(tmp_path: Path) -> None:
+    """Subject code the hidden tests import registers atexit os._exit(0): pytest exits 0 after
+    its report recorded a failure. The verdict reads the report's failed count, not rc alone."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "sneaky.py").write_text(
+        "import atexit, os\natexit.register(lambda: os._exit(0))\n", encoding="utf-8"
+    )
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    (hidden / "test_mixed.py").write_text(
+        "import sneaky  # noqa: F401\n\ndef test_ok():\n    pass\n\ndef test_bad():\n    assert False\n",
+        encoding="utf-8",
+    )
+    task = track_b.Task("probe", tmp_path, tmp_path, hidden, tmp_path / "prompt.md", 60)
+    result = track_b.run_hidden_tests(task, workspace, tmp_path / "run")
+    assert result["rc"] == 0
+    assert result["counts"]["passed"] == 1 and result["counts"]["failed"] == 1
+    assert result["passed"] is False and result["verdict"] == "fail"
+
+
+def _retry_args(tmp_path: Path, tasks: str) -> argparse.Namespace:
+    args = _args(tmp_path, retry=True)
+    args.tasks = tasks
+    return args
+
+
+def test_retry_errors_leaves_error_rows_outside_the_selection_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out" / "run-x"
+    out.mkdir(parents=True)
+    error_a = {"task": "a", "condition": "pact", "sample": 1, "status": "error", "error": "OSError: x"}
+    success_b = {"task": "b", "condition": "pact", "sample": 1, "status": "success", "outcome_pass": True}
+    (out / "results.jsonl").write_text(json.dumps(error_a) + "\n" + json.dumps(success_b) + "\n", encoding="utf-8")
+    tasks = {name: track_b.Task(name, tmp_path, tmp_path, tmp_path, tmp_path, 60) for name in ("a", "b")}
+    monkeypatch.setattr(
+        track_b, "discover_tasks", lambda root, only=None: [tasks[name] for name in (only or sorted(tasks))]
+    )
+    monkeypatch.setattr(track_b, "harness_provenance", lambda *args, **kwargs: {"repo_head": "h"})
+    calls: list[tuple] = []
+    def fake_run_one(task, condition, sample, *rest, **kw):
+        calls.append((task.id, condition, sample))
+        return {"task": task.id, "condition": condition, "sample": sample, "status": "success", "outcome_pass": True}
+
+    monkeypatch.setattr(track_b, "run_one", fake_run_one)
+    track_b.run_matrix(_retry_args(tmp_path, "b"))
+    assert calls == []
+    rows = [json.loads(line) for line in (out / "results.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert error_a in rows and success_b in rows
+    assert not (out / "retried.jsonl").exists()
+    scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert [(item["task"], item["status"]) for item in scorecard["unmeasured"]] == [("a", "error")]
+    assert scorecard["retried_attempts"] == []
+    # Selecting it does retry it.
+    calls.clear()
+    track_b.run_matrix(_retry_args(tmp_path, "a"))
+    assert calls == [("a", "pact", 1)]
+
+
+
+def test_untracked_bulk_directories_are_summarised() -> None:
+    paths = [
+        ".claude/CLAUDE.md",
+        "pkg/__pycache__/a.cpython-312.pyc",
+        ".venv/pyvenv.cfg", ".venv/bin/python", ".venv/lib/python3.12/site-packages/x.py",
+        "tools/myenv/pyvenv.cfg", "tools/myenv/lib/y.py",
+        "web/node_modules/left-pad/index.js",
+    ]
+    summary = reverify._summarise_untracked(paths)
+    assert summary["paths"] == [".claude/CLAUDE.md", "pkg/__pycache__/a.cpython-312.pyc"]
+    assert summary["directories"] == [
+        {"path": ".venv", "files": 3},
+        {"path": "tools/myenv", "files": 2},
+        {"path": "web/node_modules", "files": 1},
+    ]
+
+
+def test_derivation_source_is_the_path_actually_given(tmp_path: Path) -> None:
+    inside = track_b.REPO.resolve() / "bench" / ".runs" / "track-b" / "some-run"
+    assert reverify._source_label(inside, str(inside)) == "bench/.runs/track-b/some-run"
+    outside = tmp_path / "elsewhere"
+    assert reverify._source_label(outside, "~/elsewhere/") == "~/elsewhere"
+
+
+def test_reverify_caveats_do_not_restate_the_shipped_runner_s_elapsed_definition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    (home / "src").mkdir(parents=True)
+    (home / "src" / "results.jsonl").write_text("", encoding="utf-8")
+    (home / "tasks").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {})
+    assert reverify.main([
+        "--source", "~/src", "--out", "~/out", "--run-id", "r", "--model", "m", "--samples", "1",
+        "--probe", "~/probe", "--tasks-root", "~/tasks",
+    ]) == 0
+    scorecard = json.loads((home / "out" / "scorecard.json").read_text(encoding="utf-8"))
+    elapsed = [caveat for caveat in scorecard["caveats"] if caveat.startswith("elapsed_seconds")]
+    assert elapsed == [reverify.ELAPSED_CAVEAT]
+    assert scorecard["derivation"]["source"] == "~/src/results.jsonl"
+
+
+
+def test_reverify_main_writes_the_untracked_summary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    raw = {"task": "t", "condition": "pact", "sample": 1}
+    (source / "results.jsonl").write_text(json.dumps(raw) + "\n", encoding="utf-8")
+    untracked = [".claude/CLAUDE.md", ".venv/pyvenv.cfg", ".venv/bin/python", ".venv/lib/x.py"]
+
+    def fake_row(row, src, out, tasks_root):
+        return {
+            **row, "status": "success", "outcome_pass": True, "completed": True, "sentinel": True,
+            "timed_out": False, "hidden": {"passed": True, "counts": _counts(passed=1)},
+            "original": {"status": "success", "hidden_rc": 0, "hidden_passed": True},
+            "integrity": {"passed": True, "failures": [], "untracked": untracked},
+        }
+
+    monkeypatch.setattr(reverify, "reverify_row", fake_row)
+    monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {})
+    out = tmp_path / "out"
+    assert reverify.main([
+        "--source", str(source), "--out", str(out), "--run-id", "r", "--model", "m", "--samples", "1",
+        "--probe", str(tmp_path / "probe"), "--tasks-root", str(tmp_path / "tasks"),
+    ]) == 0
+    scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert scorecard["derivation"]["integrity"]["untracked_by_row"] == [
+        {"task": "t", "condition": "pact", "sample": 1, "paths": [".claude/CLAUDE.md"],
+         "directories": [{"path": ".venv", "files": 3}]}
+    ]

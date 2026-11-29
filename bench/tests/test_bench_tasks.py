@@ -48,9 +48,11 @@ def test_no_bench_test_is_skipped_at_collection() -> None:
 
     The child runs under the same interpreter as this suite, so in CI (which
     runs the suite on bench/.venv) it sees the bench lock's install shape. -rs prints the skip
-    reasons; the return code is asserted separately. -p no:randomly is required:
-    a pytest child does not read the repo config, and child_pytest_census
-    refuses one that leaves pytest-randomly loadable.
+    reasons; the return code is asserted separately. The child runs from the repository root,
+    so it reads pyproject.toml, whose addopts already block pytest-randomly. The argv still
+    passes -p no:randomly: when this test runs inside the plugin suite's session, that suite's
+    child-pytest census (pact-plugin/tests/child_pytest_census.py) checks each pytest child's
+    argv, not its config file, and refuses a child whose argv leaves pytest-randomly loadable.
     """
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "no:randomly", "bench/tests", "--collect-only", "-q", "-rs"],

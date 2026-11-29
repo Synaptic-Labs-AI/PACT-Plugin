@@ -248,7 +248,8 @@ def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python
         if not verdict.is_pass(after.returncode, after_counts, after_report):
             raise TaskInvalid(
                 f"{task_id}: after the gold patch hidden tests must run and pass, none skipped: "
-                f"{after_counts['passed']} passed, {after_counts['skipped']} skipped (report {after_report})"
+                f"{after_counts['passed']} passed, {after_counts['skipped']} skipped, "
+                f"{after_counts['failed']} failed (report {after_report})"
             )
 
         seed_after, seed_after_counts = counted("seed-after", f"--ignore={HIDDEN_DIR}")

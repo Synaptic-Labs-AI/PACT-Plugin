@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 from collections import Counter
 import os
@@ -700,24 +701,47 @@ def sweep_run_processes(marker: str, roots: list[Path], passes: int = 5) -> list
     return sorted(killed)
 
 
-def tree_fingerprint(root: Path) -> list[int] | None:
-    """[files, total bytes, newest mtime_ns] of root without following links, or None when
-    root is absent. Taken before and after a session for bench/.venv: the verifier's own
-    interpreter is not subject-isolated, so a change to it is recorded, never assumed away."""
+def tree_fingerprint(root: Path, byte_cap: int | None = None) -> str | None:
+    """A sha256 over root's entries (relative path, mode, size, and file bytes or link target),
+    walked in sorted order without following links, or None when root is absent. Taken before
+    and after a session for the bench interpreter and the plugin copy, which are not
+    subject-isolated, so a change is recorded even when it keeps a file's size and mtime.
+    Hashes at most byte_cap file bytes (FINGERPRINT_BYTE_CAP); past it, files contribute
+    their size and mtime only, so a huge tree cannot stall the run."""
     if not root.is_dir():
         return None
-    files = size = newest = 0
+    cap = FINGERPRINT_BYTE_CAP if byte_cap is None else byte_cap
+    digest = hashlib.sha256()
+    hashed = 0
     for directory, dirs, names in os.walk(root, followlinks=False):
-        for name in [*dirs, *names]:
+        dirs.sort()
+        for name in sorted([*dirs, *names]):
+            full = os.path.join(directory, name)
+            digest.update(os.fsencode(os.path.relpath(full, root)) + b"\0")
             try:
-                info = os.lstat(os.path.join(directory, name))
-            except OSError:
+                info = os.lstat(full)
+            except OSError as exc:
+                digest.update(f"lstat-error {exc.errno}\0".encode())
                 continue
-            files += 1
-            size += info.st_size
-            newest = max(newest, info.st_mtime_ns)
-    return [files, size, newest]
-
+            digest.update(f"{info.st_mode} {info.st_size}\0".encode())
+            if stat.S_ISLNK(info.st_mode):
+                digest.update(os.fsencode(os.readlink(full)) + b"\0")
+            elif stat.S_ISREG(info.st_mode):
+                if hashed + info.st_size > cap:
+                    digest.update(f"unhashed {info.st_mtime_ns}\0".encode())
+                    continue
+                try:
+                    fd = verdict.open_regular(Path(full))
+                except (OSError, ValueError) as exc:
+                    digest.update(f"unreadable {exc}\0".encode())
+                    continue
+                try:
+                    while block := os.read(fd, SCAN_CHUNK):
+                        digest.update(block)
+                        hashed += len(block)
+                finally:
+                    os.close(fd)
+    return digest.hexdigest()
 
 def _special_files(directory: str, names: list[str]) -> list[str]:
     """copytree ignore: anything that is not a regular file, directory or symlink (a FIFO or
@@ -807,6 +831,18 @@ def _redact_row(result: dict[str, Any], token: str | None) -> bool:
     return True
 
 
+def _cleanup_error(path: Path) -> str | None:
+    """Remove path with _remove_tree; None on success, else the error text (the path may be
+    gone already, which is success)."""
+    try:
+        _remove_tree(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"{type(exc).__name__}: {exc}"
+    return None if not path.exists() else f"left behind: {path}"
+
+
 def _remove_tree(path: Path) -> None:
     """Remove path, making each directory searchable and writable first, so a mode-000
     directory the subject left can still be deleted. os.walk is top-down, so each child is
@@ -844,6 +880,9 @@ PATH_TOKEN_CAP = 64 * 1024
 SCAN_FILE_CAP = 256 * 1024 * 1024
 SCAN_RUN_BUDGET = 2 * 1024 * 1024 * 1024
 SCAN_TIME_BUDGET = 300.0
+# File bytes tree_fingerprint hashes per tree before falling back to size and mtime. The bench
+# venv measured 29,120,441 bytes and the plugin copy about 9.3 MB, both well under it.
+FINGERPRINT_BYTE_CAP = 512 * 1024 * 1024
 
 
 class ScanLimit(Exception):
@@ -993,7 +1032,11 @@ def isolation_scan(
         if str(path).startswith(LEGACY_LIVE_PREFIX):
             found.add("legacy_tmp_refs")
         for key, needle in backstop.items():
-            if needle in token:
+            # The repository and bench/tasks match only as whole components ("<repo>/x" or the
+            # token's end), so a sibling such as "<repo>-sibling" is not the repository; the
+            # legacy needle is a name prefix by design.
+            boundary = "" if key == "legacy_tmp_refs" else r"(?=/|$)"
+            if re.search(re.escape(needle) + boundary, token):
                 found.add(key)
         if "bench_tasks_refs" in found:
             found.add("repo_refs")
@@ -1238,7 +1281,7 @@ def run_one(
         "--mcp-config",
         '{"mcpServers":{}}',
     ]
-    plugin_before: list[int] | None = None
+    plugin_before: str | None = None
     live: Path | None = None
     try:
         workspace = make_workspace(temp_root)
@@ -1261,11 +1304,7 @@ def run_one(
         # for Track A), which must not escape the job, leak the job dir or abort the matrix.
         # Setup failed before any session started: remove the private job directory (it holds
         # the seeded fixture) and leave an error row with its run.json, never an empty run_dir.
-        if live is not None:
-            try:
-                _remove_tree(live)
-            except OSError:
-                pass
+        cleanup_error = _cleanup_error(live) if live is not None else None
         row: dict[str, Any] = {
             "schema": "pact-bench/track-b-run/1",
             "task": task.id,
@@ -1277,6 +1316,7 @@ def run_one(
             "replaced_attempt": replaced,
             "temp_root": str(temp_root),
             "error": f"setup: {type(exc).__name__}: {exc}",
+            "cleanup_error": cleanup_error,
             "session_exception": True,
             "hidden": None,
             "sentinel": False,
@@ -1490,13 +1530,25 @@ def run_one(
         scan["plugin_copy_changed"] = None if plugin_before is None else plugin_before != plugin_after
         scan["ancestor_memory_files"] = memory_after
         # Any flag dirties the row: a clean row means nothing at all was recorded against it.
-        if memory_after or archive["error"] or scan["verifier_python_changed"] or scan["plugin_copy_changed"]:
+        # Only once archived: on a failed move the live directory is the evidence, so it stays.
+        # _remove_tree makes each directory writable first, so a read-only one the subject left
+        # goes too; a removal that still fails is recorded and dirties the row.
+        scan["cleanup_error"] = None
+        if archive["error"] is None:
+            scan["cleanup_error"] = _cleanup_error(live)
+        if (
+            memory_after
+            or archive["error"]
+            or scan["verifier_python_changed"]
+            or scan["plugin_copy_changed"]
+            or scan["cleanup_error"]
+            or swept
+            or swept_after
+            or (result["hidden"] or {}).get("replaced_hidden_tests") is not None
+        ):
             scan["clean"] = False
         result["isolation"] = scan
         _redact_row(result, token)
-        # Only once archived: on a failed move the live directory is the evidence, so it stays.
-        if archive["error"] is None:
-            shutil.rmtree(live, ignore_errors=True)
         result["outcome_pass"] = bool(result["hidden"] and result["hidden"].get("passed"))
         result["completed"] = bool(result["sentinel"])
         result["status"] = classify(result)
@@ -1998,10 +2050,13 @@ def run_matrix(args: argparse.Namespace) -> int:
     replaced_rows: list[dict[str, Any]] = []
     if args.retry_errors:
         # Only a harness error is retryable; a measured outcome (exited_incomplete included)
-        # is the subject's result, and re-running it would re-roll the population.
+        # is the subject's result, and re-running it would re-roll the population. Only rows
+        # inside this invocation's --tasks/--conditions/--samples are retried: a row outside it
+        # would be removed and never re-run.
+        selected = {(task.id, condition, sample) for task, condition, sample in jobs}
         retry = {
             key
-            for key in existing_keys
+            for key in existing_keys & selected
             if any(
                 item.get("status") in RETRYABLE_STATUSES
                 and (item["task"], item["condition"], int(item["sample"])) == key

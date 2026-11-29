@@ -253,6 +253,50 @@ def _changed_verdicts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return changed
 
 
+# What these rows' elapsed_seconds is, stated only as far as the data goes: the value is copied
+# from the original rows, and the runner that recorded it is not in this tree.
+ELAPSED_CAVEAT = (
+    "elapsed_seconds is copied unchanged from the original run rows; the runner that recorded it is not "
+    "in this tree, so the span it measures is not recorded here; session_seconds was not recorded"
+)
+# Untracked directories summarised as one entry: tool-managed trees whose file list says nothing.
+BULK_DIRS = {".venv", "venv", "env", ".tox", "node_modules", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
+
+
+def _summarise_untracked(paths: list[str]) -> dict[str, Any]:
+    """{"paths": files listed one by one, "directories": [{"path", "files"}]}. A path under a
+    bulk directory (by name, or a directory holding an untracked pyvenv.cfg) is counted under
+    the shallowest such directory instead of listed."""
+    venvs = {path.rsplit("/", 1)[0] for path in paths if path.endswith("/pyvenv.cfg")}
+    counts: dict[str, int] = {}
+    listed: list[str] = []
+    for path in paths:
+        parts = path.split("/")
+        prefix = None
+        for depth in range(1, len(parts)):
+            candidate = "/".join(parts[:depth])
+            if parts[depth - 1] in BULK_DIRS or candidate in venvs:
+                prefix = candidate
+                break
+        if prefix is None:
+            listed.append(path)
+        else:
+            counts[prefix] = counts.get(prefix, 0) + 1
+    return {
+        "paths": sorted(listed),
+        "directories": [{"path": path, "files": counts[path]} for path in sorted(counts)],
+    }
+
+
+def _source_label(source: Path, given: str) -> str:
+    """The --source actually used: repository-relative when it is inside the repository (the
+    committed form), else the argument as given."""
+    try:
+        return source.relative_to(track_b.REPO.resolve()).as_posix()
+    except ValueError:
+        return given.rstrip("/")
+
+
 def _file_caveats(path: str | None) -> list[str]:
     if not path:
         return []
@@ -294,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
     integrity_passed = sum(1 for row in rows if row["integrity"]["passed"])
     session_recorded = any(row.get("session_timeout_seconds") for row in rows)
     derivation = {
-        "source": f"bench/.runs/track-b/{source.name}/results.jsonl",
+        "source": _source_label(source, args.source) + "/results.jsonl",
         "producer": "bench/runner/reverify.py through track_b.build_documents",
         "method": "re-verification of every retained workspace under the shipped verifier",
         "raw_runner_revision": ORIGINAL_SCORER,
@@ -324,19 +368,23 @@ def main(argv: list[str] | None = None) -> int:
             # Untracked session output was copied with the workspace and scored, as originally.
             "rows_with_untracked_files": sum(1 for row in rows if row["integrity"]["untracked"]),
             # Workspace-relative paths only, one record per row that had untracked files.
+            # Bulk directories (a virtualenv, node_modules, tool caches) are one entry with a file
+            # count; the full per-file list stays in the gitignored results.jsonl.
             "untracked_by_row": [
                 {"task": row["task"], "condition": row["condition"], "sample": row["sample"],
-                 "paths": row["integrity"]["untracked"]}
+                 **_summarise_untracked(row["integrity"]["untracked"])}
                 for row in rows
                 if row["integrity"]["untracked"]
             ],
         },
         "changed_verdicts": _changed_verdicts(rows),
     }
-    caveats = list(track_b.RUN_CAVEATS) + [
+    # The runner's elapsed_seconds caveat defines what the SHIPPED runner records; these rows
+    # were recorded by the original runner, so that caveat is replaced, not repeated.
+    caveats = [caveat for caveat in track_b.RUN_CAVEATS if not caveat.startswith("elapsed_seconds ")] + [
         "outcomes are from a re-verification of the retained workspaces under the shipped verifier; "
         "the original scorer was " + ORIGINAL_SCORER,
-        "elapsed_seconds is as recorded by the original runner; session_seconds was not recorded",
+        ELAPSED_CAVEAT,
     ] + _file_caveats(args.caveats_file) + list(args.caveat)
     scorecard, summary = track_b.build_documents(
         rows,

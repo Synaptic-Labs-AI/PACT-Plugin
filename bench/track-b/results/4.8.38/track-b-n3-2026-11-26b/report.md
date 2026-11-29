@@ -29,8 +29,9 @@ and still passed the hidden tests; their elapsed times (1,812.9, 1,811.7 and
 those runs, their wall times and token counts are lower bounds, and the
 completion rate is a lower bound on what those sessions would have finished.
 
-Wall time is spawn to the end of the post-run quiet window, so it includes the
-startup screens and up to 15 s of quiet wait in both arms.
+Wall time is the `elapsed_seconds` copied unchanged from the original run rows.
+The runner that recorded it is not in this tree, so the span it measures is not
+recorded here; both arms were timed by the same runner in the same matrix.
 
 The cap is derived, not recorded: no raw row carries a session-cap field. The
 task configs allow 1,200 s (invoice-rounding-bug), 1,500 s (notes-api-crud),
@@ -61,10 +62,14 @@ workspaces passed:
 - no tracked file is modified or staged;
 - no file outside `.git`, tracked or untracked, is newer than the run's `pty.log`.
 
-Untracked files the session left (bytecode caches, a workspace
-`.claude/CLAUDE.md`, an uncommitted `.gitignore`, docs/ written by PACT runs) are part of the tree the
+Untracked files the session left (`__pycache__` bytecode, a workspace
+`.claude/CLAUDE.md` and its `.CLAUDE.md.lock`, an uncommitted `.gitignore`, docs/
+written by PACT runs, one `.venv` virtual environment in jwt-auth pact sample 3
+and one `.ruff_cache` in jwt-auth solo sample 2) are part of the tree the
 original verifier scored. They are copied and scored with it, and listed per row
-(27 of 36 rows have some).
+(27 of 36 rows have some); the virtual environment and the Ruff cache are
+summarised as one entry each with a file count, and the full list stays in the
+retained raw rows.
 
 One verdict changed: job-queue-retries, solo, sample 3. The original
 scorer recorded `hidden_fail` with `hidden.rc: null` because its verifier
