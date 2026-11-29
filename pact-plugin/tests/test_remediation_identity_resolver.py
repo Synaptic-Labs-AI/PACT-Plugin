@@ -772,7 +772,8 @@ class TestTheReadScopeIsNeverNone:
         memory = PACTMemory(session_id="s", db_path=identity_env / "absent.db")
         assert memory._read_project_scopes() == ()
 
-    def test_every_seam_reads_no_rows_for_the_empty_scope(self, identity_env):
+    def test_every_seam_reads_no_rows_for_the_empty_scope(self, identity_env, monkeypatch):
+        from scripts import search
         from scripts.config import store_scope
         from scripts.database import (
             db_connection,
@@ -793,6 +794,15 @@ class TestTheReadScopeIsNeverNone:
             assert get_memory_count(conn, ()) == 0
             assert resolve_memory_id_prefix(conn, "aaaa111", project_id=()) is None
             assert not any(get_graph_stats(conn, ()).values())
+            # Past the empty-scope check the search would embed the query; with
+            # extensions on, that is the step an empty scope must never reach,
+            # since this store has no embeddings to return nothing on its own.
+            monkeypatch.setattr(search, "SQLITE_EXTENSIONS_ENABLED", True)
+
+            def must_not_embed(query):
+                raise AssertionError("the empty scope reached the vector search")
+
+            monkeypatch.setattr(search, "generate_embedding", must_not_embed)
             assert vector_search(conn, "populated", ()) == []
         with store_scope(store):
             assert search_by_file("/abs/shared.py", ()) == []
