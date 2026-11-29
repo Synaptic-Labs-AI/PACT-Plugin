@@ -1357,15 +1357,12 @@ class TestTOCTOUMitigation:
     def test_new_db_file_created_with_600(self, tmp_path):
         """New database file should be created with mode 0o600 via O_CREAT|O_EXCL."""
         import stat
-        from scripts.database import sqlite3 as store_sqlite3
-
         db_path = tmp_path / "new.db"
         assert not db_path.exists()
 
-        with patch("scripts.database.sqlite3", store_sqlite3):
-            from scripts.database import get_connection
-            conn = get_connection(db_path=db_path)
-            conn.close()
+        from scripts.database import get_connection
+        conn = get_connection(db_path=db_path)
+        conn.close()
 
         assert db_path.exists()
         file_mode = stat.S_IMODE(db_path.stat().st_mode)
@@ -1373,8 +1370,6 @@ class TestTOCTOUMitigation:
 
     def test_race_condition_file_exists_error_handled(self, tmp_path):
         """FileExistsError during O_CREAT|O_EXCL should be handled gracefully."""
-        from scripts.database import sqlite3 as store_sqlite3
-
         db_path = tmp_path / "race.db"
 
         # Simulate race: os.open raises FileExistsError
@@ -1384,8 +1379,7 @@ class TestTOCTOUMitigation:
                 raise FileExistsError("simulated race condition")
             return original_open(path, flags, mode)
 
-        with patch("scripts.database.sqlite3", store_sqlite3), \
-             patch("scripts.database.os.open", side_effect=mock_open):
+        with patch("scripts.database.os.open", side_effect=mock_open):
             from scripts.database import get_connection
             conn = get_connection(db_path=db_path)
             conn.close()
@@ -1396,18 +1390,15 @@ class TestTOCTOUMitigation:
     def test_wal_sidecar_permissions_set_on_new_db(self, tmp_path):
         """WAL sidecar files should be chmod'd to 0o600 on new database creation."""
         import stat
-        from scripts.database import sqlite3 as store_sqlite3
-
         db_path = tmp_path / "wal_test.db"
 
-        with patch("scripts.database.sqlite3", store_sqlite3):
-            from scripts.database import get_connection
-            conn = get_connection(db_path=db_path)
-            # Force WAL creation by writing data
-            conn.execute("CREATE TABLE test (id TEXT)")
-            conn.execute("INSERT INTO test VALUES ('x')")
-            conn.commit()
-            conn.close()
+        from scripts.database import get_connection
+        conn = get_connection(db_path=db_path)
+        # Force WAL creation by writing data
+        conn.execute("CREATE TABLE test (id TEXT)")
+        conn.execute("INSERT INTO test VALUES ('x')")
+        conn.commit()
+        conn.close()
 
         # Check sidecar permissions if they exist
         for suffix in ("-wal", "-shm"):
@@ -1420,8 +1411,6 @@ class TestTOCTOUMitigation:
 
     def test_existing_db_skips_toctou(self, tmp_path):
         """Pre-existing database file should not trigger O_CREAT|O_EXCL."""
-        from scripts.database import sqlite3 as store_sqlite3
-
         db_path = tmp_path / "existing.db"
         # Pre-create the file
         db_path.write_bytes(b"")
@@ -1433,8 +1422,7 @@ class TestTOCTOUMitigation:
                 call_log.append(flags)
             return original_open(path, flags, mode)
 
-        with patch("scripts.database.sqlite3", store_sqlite3), \
-             patch("scripts.database.os.open", side_effect=tracking_open):
+        with patch("scripts.database.os.open", side_effect=tracking_open):
             from scripts.database import get_connection
             conn = get_connection(db_path=db_path)
             conn.close()
