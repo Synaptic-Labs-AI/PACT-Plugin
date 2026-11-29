@@ -1479,8 +1479,10 @@ def _project_id_rekey(args, db_path) -> NoReturn:
     from scripts.database import sqlite3 as db_sqlite3
 
     if getattr(args, "candidates", False):
+        # PRESENCE, NOT TRUTH: `--from=` with an empty value is still an option.
         if (
-            args.from_id or args.to_id or args.apply or args.dry_run
+            args.from_id is not None or args.to_id is not None
+            or args.apply or args.dry_run
             or args.only_placed_here or args.into_another_repository
             or args.from_another_repository
         ):

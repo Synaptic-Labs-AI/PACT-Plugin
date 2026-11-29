@@ -5439,7 +5439,7 @@ class TestTheUnresolvedPrefixRefusalHasItsOwnEnvelope:
 
 
 @pytest.mark.parametrize("flag", [
-    "--from=x", "--to=github.com/o/r", "--apply", "--dry-run", "--only-placed-here",
+    "--from=x", "--to=github.com/o/r", "--from=", "--to=", "--apply", "--dry-run", "--only-placed-here",
     "--into-another-repository", "--from-another-repository",
 ])
 def test_candidates_refuses_every_other_option(flag, capfd, cli_db):
