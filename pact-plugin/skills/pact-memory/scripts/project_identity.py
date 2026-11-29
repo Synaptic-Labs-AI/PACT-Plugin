@@ -1708,7 +1708,8 @@ def ssh_alias_detail(url: Optional[str]) -> Optional[str]:
         return None
     host = host.lower()
     if not host or host.startswith("[") or host in ("github.com", "www.github.com", _GITHUB_SSH_443_HOST):
-        return None
+        # No alias note for these, but a port the id keeps is still noted.
+        return _port_split_detail(value) if scheme_match is not None else None
     if host.startswith("github.com") and host[len("github.com"):][:1] not in ("", "."):
         # `github.com-work` is an alias; `github.com.evil.example` is a real,
         # fully qualified host that only starts with the name.

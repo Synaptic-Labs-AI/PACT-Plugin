@@ -3886,6 +3886,11 @@ def test_a_semicolon_login_on_a_home_path_declines():
     ("git://gitlab.example:9418/o/r", False),
     ("https://gitlab.example/o/r", False),
     ("git@gitlab.example:2222/o/r", False),
+    ("ssh://git@github.com:2222/o/r", True),
+    ("ssh://git@ssh.github.com:2222/o/r", True),
+    ("ssh://git@[2001:db8::1]:2222/o/r", True),
+    ("ssh://git@github.com:22/o/r", False),
+    ("ssh://git@ssh.github.com:443/o/r", False),
 ])
 def test_an_origin_whose_id_keeps_a_port_is_noted(url, noted):
     """The id keeps a port that is not its scheme's default, so a clone of
