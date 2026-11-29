@@ -1539,7 +1539,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         # Whether THIS read disclosed --from's unattributed memories itself.
         read_disclosed = any(
             len(key) == 3 and key[1] == from_id
-            and key[2] in ("unattributed", "verified_unattributed")
+            and key[2] in ("unattributed", "verified_unattributed", "unproven_unattributed")
             for key in set(_UNPROVEN_WARNED) - warned_before
         )
     except db_sqlite3.DatabaseError as exc:

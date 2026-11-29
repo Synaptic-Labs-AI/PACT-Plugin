@@ -1819,6 +1819,33 @@ def _hidden_bucket_session(tmp_path, monkeypatch):
     return memory, store
 
 
+def test_the_submodule_and_case_variant_notices_follow_the_quiet_and_preview_rules(
+    tmp_path, caplog
+):
+    """Both notices are quiet during a rekey --apply (and still fire on a
+    later read), and the case-variant notice does not print the preview the
+    run already is. RED WHEN either prints beside an --apply, or the variant
+    being previewed is offered again."""
+    store = tmp_path / "store.db"
+    _seed(store, "Widget")
+    for registry in (memory_api._SUBMODULE_SUPPRESSED, memory_api._CASE_VARIANT_WARNED):
+        registry.clear()
+    with caplog.at_level(logging.WARNING):
+        with memory_api.legacy_notices_quiet():
+            assert memory_api._suppressed_bucket_rows(str(store), "Widget") == 1
+            memory_api._warn_case_variant(str(store), "widget", ["Widget"], CANONICAL)
+    assert caplog.records == [], caplog.text
+    with caplog.at_level(logging.WARNING):
+        with memory_api.rekey_preview("Widget", CANONICAL):
+            memory_api._warn_case_variant(str(store), "widget", ["Widget"], CANONICAL)
+        assert memory_api._suppressed_bucket_rows(str(store), "Widget") == 1
+    text = caplog.text
+    assert "only by case" in text and "rekey --from" not in text, text
+    assert "is a submodule" in text, text
+    for registry in (memory_api._SUBMODULE_SUPPRESSED, memory_api._CASE_VARIANT_WARNED):
+        registry.clear()
+
+
 def _store_capture(store, error):
     """What a failed read of `store` saw: the files beside it with their
     sizes, the database and WAL headers, this process's open handles on

@@ -381,7 +381,9 @@ def _suppressed_bucket_rows(store: str, bucket: Optional[str]) -> int:
         return 0
     count = read_project_bucket_census(store).get(bucket, 0)
     key = (store, bucket)
-    if count and key not in _SUBMODULE_SUPPRESSED:
+    # QUIET DURING A REKEY --apply, as every legacy notice is; the count is
+    # still returned, and a later read still discloses.
+    if count and key not in _SUBMODULE_SUPPRESSED and not _LEGACY_NOTICES_QUIET.get():
         _SUBMODULE_SUPPRESSED.add(key)
         logger.warning(
             "this repository is a submodule, so the pre-upgrade project "
@@ -1109,6 +1111,9 @@ def _warn_legacy_unproven(
     if key in _UNPROVEN_WARNED:
         return
     _UNPROVEN_WARNED.add(key)
+    if unattributed and not shared:
+        # This warning states the count, so a rekey run's note does not again.
+        _UNPROVEN_WARNED.add((store, candidate, "unproven_unattributed"))
     logger.warning(
         "legacy project bucket %r holds %d memor%s and %d file path%s, but "
         "%s, so it is NOT in this read scope: its folder name alone does not "
@@ -1315,18 +1320,23 @@ def _warn_case_variant(
     if key in _CASE_VARIANT_WARNED:
         return
     _CASE_VARIANT_WARNED.add(key)
-    commands = _printed_rekey_remedy(
-        [runnable_rekey_command(variant, target, db_path=store) for variant in variants]
-    )
+    # A RUN THAT IS ALREADY ONE VARIANT'S PREVIEW does not print that
+    # preview again (`_preview_clause`).
+    previewing = _REKEY_PREVIEW.get()
+    listed = [variant for variant in variants if previewing != (variant, target)]
     logger.warning(
         "the legacy project basename %r matches stored bucket(s) %s only by "
         "case, and this filesystem distinguishes case, so none is in this "
         "read scope: on a case-sensitive filesystem those are different "
-        "projects, not one project spelled differently. If a bucket belongs "
-        "to this project, preview the move with: %s",
+        "projects, not one project spelled differently.%s",
         legacy,
         ", ".join(repr(variant) for variant in variants),
-        commands,
+        (
+            " If a bucket belongs to this project, preview the move with: "
+            + _printed_rekey_remedy(
+                [runnable_rekey_command(variant, target, db_path=store) for variant in listed]
+            )
+        ) if listed else "",
     )
 
 

@@ -236,6 +236,24 @@ def test_a_rekey_of_unattributed_rows_says_how_many_it_moves_once(checkout, capf
         assert note in err, err
 
 
+def test_a_dry_run_of_an_unproven_bucket_states_the_count_once(checkout, capfd, caplog):
+    """An unproven bucket's read warning already states how many of its
+    memories came from no recorded session, so the dry run's own note does
+    not repeat it. RED WHEN the count is stated twice."""
+    from scripts.cli import main
+
+    _repo, store, _config = checkout
+    _rows(store, [("m1", None), ("m2", None)])
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(SystemExit) as exit_info:
+            main(["project-id", "rekey", "--from=proj", f"--to={CANONICAL}", "--db-path", str(store)])
+    _out, err = capfd.readouterr()
+    assert exit_info.value.code == 0, err
+    read_lines = [r.getMessage() for r in caplog.records if "came from no recorded session" in r.getMessage()]
+    assert read_lines, caplog.text
+    assert len(read_lines) + err.count("came from no recorded session") == 1, (read_lines, err)
+
+
 def test_a_dry_run_of_another_bucket_prints_no_legacy_notice(checkout, capfd, caplog):
     """A dry run whose --from is not this checkout's legacy bucket reads the
     scope quietly: the legacy notices are about a bucket it does not touch.
