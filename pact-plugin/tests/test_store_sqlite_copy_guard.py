@@ -49,8 +49,6 @@ def _reads_the_store(tree):
             (len(parts) > 1 and parts[1] in MEMORY_MODULES) or name in MEMORY_MODULES
         ):
             return True
-        if len(parts) == 1 and name is None and module in BARE_MEMORY_MODULES:
-            return True
         if len(parts) == 1 and module in BARE_MEMORY_MODULES:
             return True
     return False
