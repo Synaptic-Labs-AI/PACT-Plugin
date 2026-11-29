@@ -113,6 +113,8 @@ def _disagrees(common, text: str) -> bool:
     return answer != (_git_bare(config) if bare_values else False)
 
 
+# Any value, not only the last: git checks every core.bare value, so
+# 'bare = -2147483648' then 'bare = true' exits 128 on git 2.43 and is true on a newer git.
 def _git_versions_differ(value) -> bool:
     """Whether git versions read this core.bare value differently: -2^31,
     which git 2.43 refuses and a newer git accepts."""
@@ -134,10 +136,12 @@ PINNED = [
     "\ufeff\tfetch = +refs/*:refs/*x\\\r\n",
     '\tbare = false\n[remote "\ufeff\torigin"]\n; \rc\n\tbare = 2k\x00url\\',
     '\ufeff[core] [remote "origin"]\n[core]\n\turl = \x0c\thttps://h=/o/r origin\\',
+    # Not a found file: an earlier -2^31 the allowance must excuse on a newer git.
+    "[core]\n\tbare = -2147483648\n\tbare = true\n",
 ]
 
 
-@pytest.mark.parametrize("text", PINNED, ids=["seed-1", "seed-99991", "seed-987654"])
+@pytest.mark.parametrize("text", PINNED, ids=["seed-1", "seed-99991", "seed-987654", "earlier-int-min"])
 def test_the_pinned_files_agree_with_git(tmp_path, text):
     """RED WHEN a file a seeded run once found the readers misreading is
     misread again."""
