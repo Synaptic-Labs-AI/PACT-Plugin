@@ -5400,11 +5400,12 @@ class TestTheUnresolvedPrefixRefusalHasItsOwnEnvelope:
     MEASURED BEFORE THIS FIX: the refusal escaped `cmd_get` because it caught
     only `PrefixTooShortError` and `AmbiguousPrefixError`, so `main()`'s
     generic handler reported `SYSTEM_ERROR` exit 2 — an internal-fault
-    channel for a named, expected refusal. `update` and `delete` already map
-    the parent class to `SCOPE_DISAGREEMENT` exit 1.
+    channel for a named, expected refusal. Every command reports an
+    unresolved identity as `PROJECT_IDENTITY_UNRESOLVED` exit 1, as `save`
+    does; `SCOPE_DISAGREEMENT` is only a real env/record disagreement.
     """
 
-    def test_get_prefix_refuses_as_scope_disagreement_and_full_id_resolves(
+    def test_get_prefix_refuses_as_unresolved_identity_and_full_id_resolves(
         self, cli_db, monkeypatch, capfd
     ):
         from scripts.cli import main
@@ -5426,7 +5427,7 @@ class TestTheUnresolvedPrefixRefusalHasItsOwnEnvelope:
                 main(["get", _PREFIX, "--db-path", str(cli_db)])
             assert refused.value.code == 1, refused.value.code
             envelope = json.loads(capfd.readouterr().err)
-            assert envelope["error"] == "SCOPE_DISAGREEMENT", envelope
+            assert envelope["error"] == "PROJECT_IDENTITY_UNRESOLVED", envelope
             assert "prefix" in envelope["message"].lower(), envelope["message"]
 
             # CONTROL: the same instance still resolves a FULL id, so the
@@ -5452,6 +5453,41 @@ def test_candidates_refuses_every_other_option(flag, capfd, cli_db):
     envelope = json.loads(capfd.readouterr().err)
     assert envelope["error"] == "INVALID_INPUT", envelope
     assert "takes no other option" in envelope["message"], envelope
+
+
+@pytest.mark.parametrize("argv, method", [
+    (["update", "abc123", '{"context": "x"}'], "update"),
+    (["delete", "abc123"], "delete"),
+    (["sync"], "sync"),
+])
+@pytest.mark.parametrize("unresolved", [True, False])
+def test_every_scope_refusal_names_its_kind(argv, method, unresolved, capfd, cli_db):
+    """An unresolved identity is PROJECT_IDENTITY_UNRESOLVED on every command
+    and a real disagreement is SCOPE_DISAGREEMENT, both exit 1. RED WHEN a
+    command reports the unresolved subclass as a disagreement."""
+    from unittest.mock import MagicMock
+
+    from scripts.cli import main
+    from scripts.memory_api import (
+        ProjectIdentityUnresolvedError,
+        ProjectScopeDisagreementError,
+    )
+
+    error = (
+        ProjectIdentityUnresolvedError("no identity")
+        if unresolved
+        else ProjectScopeDisagreementError("env and record disagree")
+    )
+    memory = MagicMock()
+    getattr(memory, method).side_effect = error
+    with patch("scripts.cli.PACTMemory", return_value=memory):
+        with pytest.raises(SystemExit) as refused:
+            main(argv + ["--db-path", str(cli_db)])
+    assert refused.value.code == 1, refused.value.code
+    envelope = json.loads(capfd.readouterr().err)
+    assert envelope["error"] == (
+        "PROJECT_IDENTITY_UNRESOLVED" if unresolved else "SCOPE_DISAGREEMENT"
+    ), envelope
 
 
 # ---------------------------------------------------------------------------

@@ -240,9 +240,11 @@ field instead.
 If no project identity can be resolved, `save` refuses with
 `ProjectIdentityUnresolvedError`, a `ProjectScopeDisagreementError`
 subclass. The CLI surfaces it as exit 1 with `PROJECT_IDENTITY_UNRESOLVED`
-on stderr, and nothing is written. An actual disagreement between
-`CLAUDE_PROJECT_DIR` and the session record uses `SCOPE_DISAGREEMENT`
-instead.
+on stderr, and nothing is written. Every other command refused because no
+identity resolves (such as `get`, `update` or `delete` given an id prefix)
+reports the same `PROJECT_IDENTITY_UNRESOLVED`, exit 1. Only an actual
+disagreement between `CLAUDE_PROJECT_DIR` and the session record uses
+`SCOPE_DISAGREEMENT`, also exit 1.
 
 To proceed, supply `project_id` explicitly in the payload. A supplied
 `project_id` or `session_id`, on `save` or `update`, must be a non-empty
@@ -298,7 +300,7 @@ identity before interpreting them.
 
 For prefixes, the scope also decides discovery: a prefix resolves within the caller's project, so a prefix matching only another project's row is not found, and an `AMBIGUOUS_PREFIX` match list contains no other project's rows or context snippets. A full 32-character ID remains project-blind: `get`, `update` and `delete` accept a full ID stored under any project, which is the by-id capability, not a scoped read.
 
-When the project identity cannot be resolved, a full 32-character ID still resolves, but a prefix is refused with `ProjectIdentityUnresolvedError` (CLI exit 1, `SCOPE_DISAGREEMENT`) instead of listing matches from every project.
+When the project identity cannot be resolved, a full 32-character ID still resolves, but a prefix is refused with `ProjectIdentityUnresolvedError` (CLI exit 1, `PROJECT_IDENTITY_UNRESOLVED`) instead of listing matches from every project.
 
 Addressing mode, not the verb name, decides scope: `list`, `search` and `search_by_file` select from this project's rows, while `get`, `update` and `delete` act on the row a full ID names, whatever project holds it.
 

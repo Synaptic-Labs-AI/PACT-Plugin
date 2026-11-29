@@ -570,6 +570,19 @@ def _scrub(msg: str) -> str:
     return msg
 
 
+def _scope_refusal(exc: BaseException) -> None:
+    """Exit with a scope refusal's envelope, its token by its kind: an
+    identity that does not resolve is `PROJECT_IDENTITY_UNRESOLVED` on every
+    command, and only a real `CLAUDE_PROJECT_DIR`/session-record
+    disagreement is `SCOPE_DISAGREEMENT`. Both exit 1."""
+    _error(
+        "PROJECT_IDENTITY_UNRESOLVED"
+        if isinstance(exc, ProjectIdentityUnresolvedError)
+        else "SCOPE_DISAGREEMENT",
+        _scope_disagreement_message(exc),
+    )
+
+
 def _scope_disagreement_message(exc: BaseException) -> str:
     """A scope-refusal message as RENDERED: its values made inert.
 
@@ -635,9 +648,7 @@ def cmd_save(args, db_path=None):
             save_kwargs["claude_md_root"] = Path(claude_md_root)
         memory_id = memory.save(memory_dict, **save_kwargs)
     except ProjectIdentityUnresolvedError as exc:
-        # THE SAME RENDERER as the disagreement arm below: one escaping
-        # discipline for every rendered refusal message.
-        _error("PROJECT_IDENTITY_UNRESOLVED", _scope_disagreement_message(exc))
+        _scope_refusal(exc)
     except LegacyBucketWriteRefusedError as exc:
         # The payload names a folder-name bucket this session may not write:
         # caller input, exit 2, but no field list and no field-validation note.
@@ -647,7 +658,7 @@ def cmd_save(args, db_path=None):
     except ProjectScopeDisagreementError as exc:
         # An env/session-record disagreement remains distinct from an
         # unresolved identity, whose subclass is caught above.
-        _error("SCOPE_DISAGREEMENT", _scope_disagreement_message(exc))
+        _scope_refusal(exc)
     except PayloadIdRefusedError as exc:
         # Before the field-validation arm: no field list and no field note.
         _error("INVALID_INPUT", escape_for_envelope(_scrub(str(exc))), exit_code=2)
@@ -815,7 +826,7 @@ def cmd_get(args, db_path=None):
         # without this clause it would reach main()'s generic handler as
         # SYSTEM_ERROR exit 3, which sends a caller looking for a bug in the
         # store instead of at its own project declaration.
-        _error("SCOPE_DISAGREEMENT", _scope_disagreement_message(exc))
+        _scope_refusal(exc)
     except PrefixTooShortError as exc:
         _error(
             "PREFIX_TOO_SHORT",
@@ -918,7 +929,7 @@ def cmd_update(args, db_path=None):
         resolved_id = memory.update(args.memory_id, updates, replace=args.replace)
     except ProjectScopeDisagreementError as exc:
         # Same deliberate refusal shape as cmd_save: both values + remedy.
-        _error("SCOPE_DISAGREEMENT", _scope_disagreement_message(exc))
+        _scope_refusal(exc)
     except LegacyBucketWriteRefusedError as exc:
         # Before the field-validation ValueError arm below, for the same
         # envelope as cmd_save's.
@@ -1026,7 +1037,7 @@ def cmd_sync(args, db_path=None):
         memory_ids = memory.sync(**sync_kwargs)
     except ProjectScopeDisagreementError as exc:
         # Same deliberate refusal shape as cmd_save: both values + remedy.
-        _error("SCOPE_DISAGREEMENT", _scope_disagreement_message(exc))
+        _scope_refusal(exc)
     _success({
         "sync_status": memory.last_sync_status,
         "projected": len(memory_ids),
@@ -2023,7 +2034,7 @@ def cmd_delete(args, db_path=None):
         resolved_id = memory.delete(args.memory_id)
     except ProjectScopeDisagreementError as exc:
         # Same deliberate refusal shape as cmd_save: both values + remedy.
-        _error("SCOPE_DISAGREEMENT", _scope_disagreement_message(exc))
+        _scope_refusal(exc)
     except PrefixTooShortError as exc:
         _error("PREFIX_TOO_SHORT", str(exc), minimum=exc.minimum)
     except AmbiguousPrefixError as exc:
