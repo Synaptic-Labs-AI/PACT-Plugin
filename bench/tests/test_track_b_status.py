@@ -1032,12 +1032,65 @@ def test_rebuilt_config_values_are_matched_whole(tmp_path: Path, key: str, value
             reverify._sanitised_git_dir(workspace, scratch)
 
 
+def _with_submodule(tmp_path: Path, marker: Path) -> tuple[dict, Path, Path]:
+    """A retained workspace whose index holds a gitlink to sub/, a repository whose own config
+    sets core.fsmonitor to a script that leaves marker."""
+    row, run_dir = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    env = track_b._git_env()
+    sub = workspace / "sub"
+    sub.mkdir()
+    (sub / "s.py").write_text("y = 1\n", encoding="utf-8")
+    for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "--no-gpg-sign", "-m", "s"]):
+        subprocess.run([*track_b.GIT, *args], cwd=sub, env=env, check=True)
+    subprocess.run([*track_b.GIT, "add", "sub"], cwd=workspace, env=env, check=True)
+    subprocess.run([*track_b.GIT, "commit", "-q", "--no-gpg-sign", "-m", "gitlink"], cwd=workspace, env=env, check=True)
+    subprocess.run(["git", "config", "--file", str(sub / ".git" / "config"), "core.fsmonitor",
+                    str(_script(tmp_path, marker))], check=True, env=env)
+    row["commit"] = _git(workspace, "rev-parse", "HEAD")
+    later = time.time() + 30
+    os.utime(run_dir / "pty.log", (later, later))
+    return row, run_dir, workspace
+
+
+def test_a_submodule_s_config_never_runs_and_the_repository_is_refused(tmp_path: Path) -> None:
+    marker = tmp_path / "submodule.txt"
+    row, run_dir, workspace = _with_submodule(tmp_path, marker)
+    failures, _ = reverify.check_integrity(row, run_dir)
+    assert failures and "nested repository" in failures[0]
+    assert not marker.exists()
+    # Control: a plain status recurses into the submodule, and its fsmonitor runs.
+    _plain_status(workspace)
+    assert marker.exists()
+
+
+def test_a_gitlink_without_a_nested_repository_is_refused(tmp_path: Path) -> None:
+    marker = tmp_path / "gitlink.txt"
+    row, run_dir, workspace = _with_submodule(tmp_path, marker)
+    shutil.move(str(workspace / "sub" / ".git"), str(tmp_path / "moved-sub-git"))
+    failures, _ = reverify.check_integrity(row, run_dir)
+    assert failures and "gitlink" in failures[0]
+    assert not marker.exists()
+
+
+def test_nested_git_dirs_lists_every_kind_below_the_top(tmp_path: Path) -> None:
+    root = tmp_path / "ws"
+    (root / ".git").mkdir(parents=True)
+    (root / "a" / ".git").mkdir(parents=True)
+    (root / "b").mkdir()
+    (root / "b" / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+    (root / "c").mkdir()
+    (root / "c" / ".git").symlink_to(tmp_path, target_is_directory=True)
+    assert reverify._nested_git_dirs(root) == ["a/.git", "b/.git", "c/.git"]
+
+
 def test_the_reader_runs_without_system_config_or_attributes() -> None:
     import inspect
 
+    assert '"--ignore-submodules=all"' in inspect.getsource(reverify.check_integrity)
     source = inspect.getsource(reverify._read_only_git_raw)
     for setting in ('"GIT_CONFIG_NOSYSTEM": "1"', '"GIT_CONFIG_GLOBAL": os.devnull', '"GIT_ATTR_NOSYSTEM": "1"',
-                    'core.attributesFile={os.devnull}'):
+                    'core.attributesFile={os.devnull}', '"status.submoduleSummary=false"', '"diff.ignoreSubmodules=all"'):
         assert setting in source
 
 

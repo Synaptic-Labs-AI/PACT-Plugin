@@ -945,6 +945,11 @@ def _redact_file(path: Path, values: list[bytes], limit: int = SCAN_FILE_CAP) ->
         temp.unlink(missing_ok=True)
 
 
+def _after_store_opened(harness_root: Path | None, label: str) -> None:
+    """A seam between opening the quarantine directory fd and the move, for tests that swap a
+    component for a link at that moment; it does nothing in a run."""
+
+
 def _mask_secrets(path: Path, values: list[bytes]) -> int:
     """Overwrite every occurrence of each value in path with "*" bytes of the same length, in
     place, reading only its data segments (SEEK_DATA/SEEK_HOLE), so a sparse file is not read
@@ -991,40 +996,67 @@ def _mask_secrets(path: Path, values: list[bytes]) -> int:
         os.close(fd)
 
 
-def redact_tree(roots: list[Path], secrets: list[str]) -> list[str]:
-    """Redact every secret form from every regular file under roots (no links followed), for
-    when the reference scan could not run. Returns the files rewritten, as "<root>/<rel>"."""
+def redact_tree(roots: list[Path], secrets: list[str]) -> tuple[list[str], list[dict[str, Any]]]:
+    """Redact every secret form from every file under roots (no links followed), for when the
+    reference scan could not run. Fails closed: a file that cannot be read and rewritten is
+    masked in place (_mask_secrets); one that cannot be masked either, a link naming a secret,
+    or a special file is deleted. Returns (files redacted, [{path, reason, size, action}])."""
     values = _secret_forms(secrets)
-    if not values:
-        return []
-    overlap = max(SCAN_OVERLAP, *(len(value) + 1 for value in values))
     done: list[str] = []
+    failed: list[dict[str, Any]] = []
+    if not values:
+        return done, failed
+    overlap = max(SCAN_OVERLAP, *(len(value) + 1 for value in values))
+
+    def drop(path: Path, label: str, reason: str) -> None:
+        try:
+            size = os.lstat(path).st_size
+        except OSError:
+            size = None
+        try:
+            path.unlink()
+            action = "deleted"
+        except OSError as exc:
+            action = f"not removed: {type(exc).__name__}"
+        failed.append({"path": label, "reason": reason, "size": size, "action": action})
+
     for root in roots:
         if root.is_symlink() or not root.is_dir():
             continue
-        for directory, _dirs, names in os.walk(root, followlinks=False, onerror=lambda exc: None):
-            for name in names:
+        for directory, dirs, names in os.walk(root, followlinks=False, onerror=lambda exc: None):
+            links = [name for name in dirs if (Path(directory) / name).is_symlink()]
+            for name in [*names, *links]:
                 path = Path(directory) / name
+                label = f"{root.name}/{path.relative_to(root).as_posix()}"
+                if path.is_symlink():
+                    if any(value in os.fsencode(os.readlink(path)) for value in values):
+                        drop(path, label, "link names a secret")
+                    continue
                 try:
                     fd = verdict.open_regular(path)
-                except (OSError, ValueError):
+                except (OSError, ValueError) as exc:
+                    drop(path, label, f"unreadable: {exc}")
                     continue
                 try:
                     found = any(
                         value in window for window, _new in _windows(fd, overlap, SCAN_FILE_CAP) for value in values
                     )
                 except (OSError, ScanLimit):
-                    found = True  # unread past the cap: rewrite it anyway, streaming
+                    found = True  # unread past the cap: redact it anyway
                 finally:
                     os.close(fd)
-                if found:
+                if not found:
+                    continue
+                try:
+                    _redact_file(path, values, limit=SCAN_RUN_BUDGET)
+                    done.append(label)
+                except (OSError, ScanLimit):
                     try:
-                        _redact_file(path, values, limit=SCAN_RUN_BUDGET)
-                        done.append(f"{root.name}/{path.relative_to(root).as_posix()}")
-                    except (OSError, ScanLimit):
-                        continue
-    return done
-
+                        _mask_secrets(path, values)
+                        done.append(label)
+                    except (OSError, ValueError) as exc:
+                        drop(path, label, f"redaction failed: {type(exc).__name__}")
+    return done, failed
 
 def isolation_scan(
     roots: list[Path], live: Path, temp_root: Path, secrets: list[str], harness_root: Path | None = None
@@ -1080,14 +1112,91 @@ def isolation_scan(
         if len(record[key]) < SCAN_REFS_LIMIT:
             record[key].append(label)
 
+    # The quarantine store is created by THIS scan (mkdir, no exist_ok) the first time a file is
+    # kept; anything already at that path is the subject's or stale and is scanned like any other
+    # entry, never used as the store or skipped. Every step below is relative to a directory fd
+    # opened O_DIRECTORY|O_NOFOLLOW and checked as a real directory owned by this uid, so a
+    # component swapped for a symlink at any moment cannot redirect a move.
+    store_state: dict[str, Any] = {"made": False}
+
+    def open_component(parent_fd: int, name: str) -> int:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            os.close(fd)
+            raise ValueError(f"quarantine component is not this uid's real directory: {name}")
+        return fd
+
+    def store_dir(label: str) -> int:
+        """An fd on <harness_root>/QUARANTINE_DIR/<label's parent>, every component created
+        here or verified, none followed through a link."""
+        assert harness_root is not None
+        root_fd = os.open(harness_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if not store_state["made"]:
+                os.mkdir(QUARANTINE_DIR, 0o700, dir_fd=root_fd)  # FileExistsError if anything is there
+                store_state["made"] = True
+            fd = open_component(root_fd, QUARANTINE_DIR)
+        finally:
+            os.close(root_fd)
+        for part in Path(label).parent.parts:
+            try:
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                child = open_component(fd, part)
+            finally:
+                os.close(fd)
+            fd = child
+        return fd
+
+    def move_into_store(path: Path, label: str) -> None:
+        """Move path to the store by fds: no path under the store is resolved by name."""
+        dst_fd = store_dir(label)
+        try:
+            _after_store_opened(harness_root, label)
+            name = Path(label).name
+            try:
+                os.stat(name, dir_fd=dst_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise ValueError(f"quarantine target already exists: {label}")
+            src_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                try:
+                    os.rename(path.name, name, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
+                except OSError as exc:
+                    if exc.errno != errno.EXDEV:
+                        raise
+                    # Another filesystem: copy through fds, then remove the source.
+                    src = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=src_fd)
+                    try:
+                        dst = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dst_fd)
+                        try:
+                            while block := os.read(src, SCAN_CHUNK):
+                                os.write(dst, block)
+                        finally:
+                            os.close(dst)
+                    finally:
+                        os.close(src)
+                    os.unlink(path.name, dir_fd=src_fd)
+            finally:
+                os.close(src_fd)
+        finally:
+            os.close(dst_fd)
+
     def quarantine(path: Path, label: str, reason: str, keep: bool = False) -> None:
         """Take an entry out of the archive. keep=True (a file the scan could not afford to read)
         keeps the evidence: the file is first masked in place for every secret form over its
         whole length (_mask_secrets: redaction only, no reference scan, streamed, not bound by
         the scan budget), and only then moved to <harness_root>/QUARANTINE_DIR/<label> (a 0700
-        directory inside the run dir). If that masking cannot complete, the file is deleted and
-        its size recorded: nothing that may still hold the token is kept. Without a harness_root
-        the file is deleted."""
+        directory inside the run dir that this scan creates; every component under it must be a
+        real directory). If masking cannot complete, or the store existed before this scan, or a
+        component is not a real directory, the file is deleted and its size recorded: nothing
+        that may still hold the token is kept, and nothing is moved through a link. Without a
+        harness_root the file is deleted."""
         entry: dict[str, Any] = {"path": label, "reason": reason}
         try:
             if keep and harness_root is not None and path.is_file() and not path.is_symlink():
@@ -1099,12 +1208,15 @@ def isolation_scan(
                     entry.update(reason=f"{reason}; redaction failed, deleted: {type(exc).__name__}", size=size)
                     record["quarantined"].append(entry)
                     return
-                target = harness_root / QUARANTINE_DIR / label
-                store = harness_root / QUARANTINE_DIR
-                store.mkdir(mode=0o700, exist_ok=True)
-                store.chmod(0o700)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(path), str(target))
+                try:
+                    move_into_store(path, label)
+                except (OSError, ValueError) as exc:
+                    # No safe store (one existed before this scan, or a component is not this
+                    # uid's real directory): the masked file is deleted, never moved anywhere unsafe.
+                    path.unlink(missing_ok=True)
+                    entry.update(reason=f"{reason}; no safe quarantine store, deleted: {exc}", size=size)
+                    record["quarantined"].append(entry)
+                    return
                 entry.update(kept=f"{QUARANTINE_DIR}/{label}", redacted=True, masked=masked)
             elif path.is_dir() and not path.is_symlink():
                 _remove_tree(path)
@@ -1272,9 +1384,6 @@ def isolation_scan(
             refs = record["reference_check"] is None and not (
                 root == harness_root and relative.parts and relative.parts[0] == SECRETS_ONLY
             )
-            if root == harness_root and not relative.parts:
-                # The quarantine store holds files moved there unread; it is not rescanned.
-                dirs[:] = [name for name in dirs if name != QUARANTINE_DIR]
             links = [name for name in dirs if (Path(directory) / name).is_symlink()]
             for name in [*names, *links]:
                 path = Path(directory) / name
@@ -1664,7 +1773,7 @@ def run_one(
         except Exception as exc:
             # The reference scan failed outright: redaction still runs on every run file.
             scan = {"error": f"{type(exc).__name__}: {exc}", "clean": False}
-            scan["redacted"] = redact_tree([run_dir, live], [token] if token else [])
+            scan["redacted"], scan["redaction_failed"] = redact_tree([run_dir, live], [token] if token else [])
         scan["swept_pids"] = {"before_verify": swept, "after_verify": swept_after}
         scan["archive_error"] = archive["error"]
         scan["verifier_python_changed"] = venv_before != tree_fingerprint(BENCH_PYTHON.parent.parent)

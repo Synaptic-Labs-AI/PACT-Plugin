@@ -794,7 +794,8 @@ def test_redact_tree_redacts_when_the_scan_itself_fails(tmp_path: Path) -> None:
     (run_dir / "config").mkdir(parents=True)
     (run_dir / "pty.log").write_text(f"x {TOKEN} y\n", encoding="utf-8")
     (run_dir / "config" / "t.jsonl").write_text(json.dumps({"q": QUOTED_TOKEN}) + "\n", encoding="utf-8")
-    done = track_b.redact_tree([run_dir], [TOKEN, QUOTED_TOKEN])
+    done, failed = track_b.redact_tree([run_dir], [TOKEN, QUOTED_TOKEN])
+    assert failed == []
     assert sorted(done) == ["run/config/t.jsonl", "run/pty.log"]
     assert TOKEN not in (run_dir / "pty.log").read_text(encoding="utf-8")
 
@@ -841,13 +842,30 @@ def test_run_one_redacts_run_files_when_the_scan_raises(tmp_path: Path, monkeypa
     assert TOKEN not in (run_dir / "pty.log").read_text(encoding="utf-8")
 
 
-def test_the_quarantine_store_is_not_rescanned(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", ["directory", "symlink"])
+def test_a_preexisting_quarantine_entry_is_scanned_and_never_used_as_the_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    monkeypatch.setattr(track_b, "SCAN_FILE_CAP", 1000)
     temp_root, live, run_dir = _scan_tree(tmp_path)
-    (run_dir / "pty.log").write_text("ok\n", encoding="utf-8")
-    (run_dir / "quarantine" / "run").mkdir(parents=True)
-    (run_dir / "quarantine" / "run" / "kept.bin").write_text(f"{track_b.REPO}/x {TOKEN}\n", encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    if kind == "directory":
+        (run_dir / "quarantine" / "run").mkdir(parents=True)
+        (run_dir / "quarantine" / "run" / "planted.txt").write_text(f"{track_b.REPO}/x {TOKEN}\n", encoding="utf-8")
+    else:
+        (run_dir / "quarantine").symlink_to(elsewhere, target_is_directory=True)
+    (run_dir / "big.bin").write_bytes(b"x" * 1001)
     scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
-    assert scan["repo_refs"] == [] and scan["redacted"] == [] and scan["clean"] is True
+    big = next(item for item in scan["quarantined"] if item["path"] == "run/big.bin")
+    # Not moved into a store this scan did not create: deleted, with its size.
+    assert "kept" not in big and big["size"] == 1001 and "no safe quarantine store" in big["reason"]
+    assert not (run_dir / "big.bin").exists() and list(elsewhere.iterdir()) == []
+    if kind == "directory":
+        # The pre-existing entry is scanned like any other: its reference counts, its token goes.
+        assert scan["repo_refs"] == ["run/quarantine/run/planted.txt"]
+        assert TOKEN not in (run_dir / "quarantine" / "run" / "planted.txt").read_text(encoding="utf-8")
+    assert scan["clean"] is False
 
 
 def test_overlong_tokens_at_the_default_chunk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -960,6 +978,95 @@ def test_reference_check_off_alone_keeps_the_row_from_being_clean(tmp_path: Path
     assert scan["reference_check"].startswith("off:")
     assert scan["redacted"] == [] and scan["quarantined"] == [] and scan["files"] == 1
     assert scan["clean"] is False
+
+
+def test_a_quarantine_component_swapped_for_a_link_is_never_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(track_b, "SCAN_FILE_CAP", 10)
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    (run_dir / "w").mkdir()
+    for name in ("one.bin", "two.bin"):
+        (run_dir / "w" / name).write_bytes(b"x" * 50)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    real_mask = track_b._mask_secrets
+    calls: list[Path] = []
+
+    def mask_then_swap(path: Path, values: list[bytes]) -> int:
+        calls.append(path)
+        if len(calls) == 2:
+            # Between two keeps, a component of the store is replaced by a link out of it.
+            component = run_dir / "quarantine" / "run" / "w"
+            shutil.rmtree(component)
+            component.symlink_to(elsewhere, target_is_directory=True)
+        return real_mask(path, values)
+
+    monkeypatch.setattr(track_b, "_mask_secrets", mask_then_swap)
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    second = next(item for item in scan["quarantined"] if item["path"] == f"run/w/{calls[1].name}")
+    assert "kept" not in second and "no safe quarantine store" in second["reason"]
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_a_component_swapped_after_the_check_cannot_redirect_the_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(track_b, "SCAN_FILE_CAP", 10)
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    (run_dir / "w").mkdir()
+    (run_dir / "w" / "one.bin").write_bytes(b"x" * 50)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    def swap(harness_root: Path, label: str) -> None:
+        # After the store directory fd is open and checked, the component is replaced by a link.
+        component = harness_root / "quarantine" / "run" / "w"
+        shutil.rmtree(component)
+        component.symlink_to(elsewhere, target_is_directory=True)
+
+    monkeypatch.setattr(track_b, "_after_store_opened", swap)
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    [entry] = scan["quarantined"]
+    # The move went through the checked fd, so it cannot land behind the link: refused, deleted.
+    assert "kept" not in entry and "no safe quarantine store" in entry["reason"]
+    assert list(elsewhere.iterdir()) == [] and not (run_dir / "w" / "one.bin").exists()
+
+
+def test_redact_tree_fails_closed_on_what_it_cannot_redact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    locked = run_dir / "locked.txt"
+    locked.write_text(f"x {TOKEN}\n", encoding="utf-8")
+    locked.chmod(0)
+    (run_dir / "named").symlink_to(f"/tmp/{TOKEN}")
+    stuck = run_dir / "stuck.txt"
+    stuck.write_text(f"y {TOKEN}\n", encoding="utf-8")
+    masked_only = run_dir / "masked.txt"
+    masked_only.write_text(f"z {TOKEN}\n", encoding="utf-8")
+    real_mask = track_b._mask_secrets
+
+    def no_rewrite(path: Path, values: list[bytes], limit: int = 0) -> None:
+        raise OSError(28, "No space left on device")
+
+    def mask_or_fail(path: Path, values: list[bytes]) -> int:
+        if path.name == "stuck.txt":
+            raise OSError(5, "Input/output error")
+        return real_mask(path, values)
+
+    monkeypatch.setattr(track_b, "_redact_file", no_rewrite)
+    monkeypatch.setattr(track_b, "_mask_secrets", mask_or_fail)
+    if os.access(locked, os.R_OK):
+        locked.chmod(0o600)
+        pytest.skip("running as a user that can read a mode-000 file")
+    done, failed = track_b.redact_tree([run_dir], [TOKEN])
+    # Rewrite failed, in-place masking succeeded: kept, redacted.
+    assert done == ["run/masked.txt"] and TOKEN not in masked_only.read_text(encoding="utf-8")
+    # Everything that could not be redacted is deleted and recorded, never left in place.
+    assert {item["path"]: item["action"] for item in failed} == {
+        "run/locked.txt": "deleted", "run/named": "deleted", "run/stuck.txt": "deleted",
+    }
+    assert not locked.exists() and not stuck.exists() and not (run_dir / "named").is_symlink()
 
 
 QUOTED_TOKEN = 'sk-q"uo\\te-0123456789'

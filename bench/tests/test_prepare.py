@@ -610,6 +610,7 @@ def test_a_signal_to_the_harness_kills_the_child_group(tmp_path: Path, signum: i
     finally:
         proc.kill()
         proc.wait()
+        proc.stderr.close()
         _kill(grandchild)
 
 

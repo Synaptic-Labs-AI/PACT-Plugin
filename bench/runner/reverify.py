@@ -76,7 +76,16 @@ def _read_only_git_raw(work: Path, *args: str, git_dir: Path) -> str:
     (_sanitised_git_dir), and GIT_OPTIONAL_LOCKS=0 stops `git status` from refreshing an
     index. Output is returned unstripped."""
     proc = subprocess.run(
-        [*track_b.GIT, "-c", f"core.attributesFile={os.devnull}", f"--git-dir={git_dir}", f"--work-tree={work}", *args],
+        [
+            *track_b.GIT,
+            "-c", f"core.attributesFile={os.devnull}",
+            # Never recurse into a submodule, whose own config would apply there.
+            "-c", "status.submoduleSummary=false",
+            "-c", "diff.ignoreSubmodules=all",
+            f"--git-dir={git_dir}",
+            f"--work-tree={work}",
+            *args,
+        ],
         check=True,
         capture_output=True,
         text=True,
@@ -231,14 +240,24 @@ def check_integrity(row: dict[str, Any], run_dir: Path) -> tuple[list[str], list
     if not log.is_file():
         return [f"pty.log missing: {log}"], []
     try:
+        # A nested repository is refused before git runs at all: its own .git/config would apply
+        # if git ever recursed into it.
+        nested = _nested_git_dirs(workspace)
+        if nested:
+            return [f"nested repository in the work tree: {nested[:5]}"], []
         with tempfile.TemporaryDirectory(prefix="pact-track-b-gitdir-") as scratch:
             git_dir = _sanitised_git_dir(workspace, Path(scratch))
             head = _read_only_git(workspace, "rev-parse", "HEAD", git_dir=git_dir)
+            staged = _read_only_git_raw(workspace, "ls-files", "--stage", "-z", git_dir=git_dir).split("\0")
+            gitlinks = [entry.split("\t", 1)[-1] for entry in staged if entry.startswith("160000 ")]
+            if gitlinks:
+                return [f"submodule (gitlink) entries in the index: {gitlinks[:5]}"], []
             # -z and no strip: porcelain lines can start with a space, and a path can too.
             tracked = [
                 entry
                 for entry in _read_only_git_raw(
-                    workspace, "status", "--porcelain=v1", "-z", "--untracked-files=no", git_dir=git_dir
+                    workspace, "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=all",
+                    git_dir=git_dir,
                 ).split("\0")
                 if entry
             ]
@@ -258,6 +277,22 @@ def check_integrity(row: dict[str, Any], run_dir: Path) -> tuple[list[str], list
     if newer:
         failures.append(f"{len(newer)} file(s) newer than pty.log: {sorted(newer)[:5]}")
     return failures, sorted(untracked)
+
+
+def _nested_git_dirs(workspace: Path) -> list[str]:
+    """Workspace-relative paths of every .git entry (directory, gitfile or link) below the top
+    level. The walk never follows a link and never enters a .git it finds."""
+    found = []
+    for directory, dirs, names in os.walk(workspace, followlinks=False):
+        here = Path(directory)
+        if here == workspace:
+            dirs[:] = [name for name in dirs if name != ".git"]
+            names = [name for name in names if name != ".git"]
+        for name in [*dirs, *names]:
+            if name == ".git":
+                found.append((here / name).relative_to(workspace).as_posix())
+        dirs[:] = [name for name in dirs if name != ".git"]
+    return sorted(found)
 
 
 def _newer_than(workspace: Path, cutoff: float) -> list[str]:

@@ -238,6 +238,7 @@ def test_native_eval_records_a_sigterm_and_cleans_up(tmp_path: Path, short_root:
     finally:
         proc.kill()
         proc.wait()
+        proc.stderr.close()
         _kill(claude)
 
 

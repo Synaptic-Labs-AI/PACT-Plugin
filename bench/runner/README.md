@@ -212,7 +212,9 @@ is closable by environment-only isolation:
   reads every file in overlapping chunks, whatever its size, and redacts the
   token, raw and JSON-escaped, in files and in run.json, even across chunk
   boundaries, and also when the reference check is off or the scan fails
-  outright. A directory it cannot list is removed and quarantined. It fails
+  outright. If the scan fails, a fallback redaction masks in place any file it
+  cannot rewrite, and deletes and lists in `isolation.redaction_failed` any file
+  it cannot mask or read or that names the token in a link. A directory it cannot list is removed and quarantined. It fails
   closed: a file it cannot read or
   redact (unreadable, a FIFO or socket, a link naming the token) is removed from
   the archive and listed in `isolation.quarantined` with its reason, and the row
@@ -226,7 +228,10 @@ is closable by environment-only isolation:
   length, then moved to a 0700 `<run_dir>/quarantine/` instead of deleted; its
   `isolation.quarantined` entry records `kept`, `redacted: true` and `masked`
   (occurrences). A file whose masking cannot finish is deleted and its size
-  recorded, so nothing under `quarantine/` holds the token.- The archive renames workspace/, config/ and plugin/ into the run directory when both
+  recorded, so nothing under `quarantine/` holds the token. The scan creates
+  that store itself: a quarantine entry already in the run directory is scanned
+  like any other entry, and a file is never moved into a store the scan did not
+  create or through a link (it is deleted, with its size recorded).- The archive renames workspace/, config/ and plugin/ into the run directory when both
   are on one filesystem; otherwise it copies them, keeping links as links and
   skipping FIFOs and sockets. home/ and tmp/ are not archived.
 - Limit: the subject runs as the operator's OS user, so it can still open any
