@@ -151,6 +151,21 @@ class TestProjectionReplacesTheSection:
         assert result.reason == SyncResult.EMPTY
         assert target.read_bytes() == before
 
+    def test_a_stale_comment_is_rewritten_only_when_the_section_is_written(self, tmp_path):
+        """A section carrying an earlier comment wording keeps it through a
+        sync with nothing to write, and gets the current comment on the next
+        sync that writes entries. RED WHEN the empty sync rewrites the
+        section, or the writing sync keeps the old comment."""
+        stale = "<!-- Auto-managed by pact-memory skill. Keyed by folder name. -->"
+        target = _seed(tmp_path, _SCAFFOLD.replace(wm.WORKING_MEMORY_COMMENT, stale))
+        before = target.read_bytes()
+        assert project_memories_to_claude_md([], target=target).reason == SyncResult.EMPTY
+        assert target.read_bytes() == before
+        written = project_memories_to_claude_md([_record("2026-01-01T00:00:00+00:00", "a")], target=target)
+        assert written.reason == SyncResult.WROTE
+        text = target.read_text(encoding="utf-8")
+        assert stale not in text and wm.WORKING_MEMORY_COMMENT in text
+
     @pytest.mark.parametrize("body", ["# Probe\n", _SCAFFOLD], ids=["no-section", "no-entry"])
     def test_an_empty_replacement_adds_or_rewrites_no_bare_section(self, tmp_path, body):
         """`entries=[]` writes nothing when the file has no section or the
