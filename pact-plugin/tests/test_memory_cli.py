@@ -536,6 +536,17 @@ class TestCliSaveCommand:
         assert err_output["ok"] is False
         assert err_output["error"] == "INVALID_INPUT"
 
+    @pytest.mark.parametrize("blank", ["", "  ", " \n\t"])
+    def test_save_blank_argument_is_missing_input(self, capsys, blank):
+        # A blank argument is no payload, as on stdin: exit 2 MISSING_INPUT,
+        # never exit 1 INVALID_JSON.
+        args = build_parser().parse_args(["save", blank])
+
+        with pytest.raises(SystemExit) as exc_info:
+            cmd_save(args)
+        assert exc_info.value.code == 2
+        assert json.loads(capsys.readouterr().err)["error"] == "MISSING_INPUT"
+
     def test_save_no_input(self, capsys):
         parser = build_parser()
         args = parser.parse_args(["save"])
@@ -1454,6 +1465,15 @@ class TestCliUpdateCommand:
         captured = capsys.readouterr()
         err_output = json.loads(captured.err)
         assert err_output["error"] == "INVALID_JSON"
+
+    @pytest.mark.parametrize("blank", ["", "  ", " \n\t"])
+    def test_update_blank_argument_is_missing_input(self, capsys, blank):
+        args = build_parser().parse_args(["update", "abc123", blank])
+
+        with pytest.raises(SystemExit) as exc_info:
+            cmd_update(args)
+        assert exc_info.value.code == 2
+        assert json.loads(capsys.readouterr().err)["error"] == "MISSING_INPUT"
 
     def test_update_non_dict_json(self, capsys):
         parser = build_parser()

@@ -598,9 +598,10 @@ def cmd_save(args, db_path=None):
                 "--stdin or as an argument",
                 exit_code=2,
             )
-    elif args.json_data:
+    elif args.json_data and args.json_data.strip():
         raw = args.json_data
     else:
+        # An empty or whitespace-only argument is no payload, as on stdin.
         _error("MISSING_INPUT", "Provide JSON as argument or use --stdin", exit_code=2)
 
     try:
@@ -894,9 +895,10 @@ def cmd_update(args, db_path=None):
                 "--stdin or as an argument",
                 exit_code=2,
             )
-    elif args.json_data:
+    elif args.json_data and args.json_data.strip():
         raw = args.json_data
     else:
+        # An empty or whitespace-only argument is no payload, as on stdin.
         _error("MISSING_INPUT", "Provide JSON as argument or use --stdin", exit_code=2)
 
     try:
