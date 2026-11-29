@@ -1842,9 +1842,12 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 "--from-another-repository, only with that approval."
             )
         else:
+            # THE PRINTED COMMAND IS A DRY RUN, as every printed rekey command
+            # is, even when this run carried --apply.
             partial = (
-                f" To move only {PLACED_MEMORIES}, run the same command with "
-                "--only-placed-here."
+                f" To move only {PLACED_MEMORIES}, preview it with "
+                + render_rekey_command(from_id, to_id, db_path=db_path, only_placed=True)
+                + " and add --apply only with the user's approval."
             )
         if args.only_placed_here:
             partial = (

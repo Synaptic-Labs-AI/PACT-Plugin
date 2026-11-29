@@ -3591,3 +3591,33 @@ def test_project_id_show_does_not_tell_the_user_to_run_itself(identity_env, stor
     assert during_show, during_show
     assert not any(remedy in w for w in during_show), during_show
     assert any(remedy in w for w in shown_warnings), shown_warnings
+
+
+def test_the_refusal_prints_the_partial_move_as_a_dry_run_even_under_apply(
+    identity_env, store, monkeypatch, capfd,
+):
+    """The whole-bucket refusal of a shared bucket names the --only-placed-here
+    move as a printed dry-run command, never as 'the same command', which
+    under --apply would carry --apply. RED WHEN the remedy repeats the
+    caller's command or its printed command carries --apply."""
+    from scripts import memory_api
+
+    for memo in (memory_api._LEGACY_SCOPE_CACHE, memory_api._UNPROVEN_WARNED):
+        memo.clear()
+    x = make_repo(identity_env / "x" / "app", remote="https://github.com/a/app.git")
+    y = make_repo(identity_env / "y" / "app", remote="https://github.com/b/app.git")
+    (x / "f.py").write_text("x\n")
+    (y / "g.py").write_text("y\n")
+    _seed_linked(store, "app", "mine00001", [str(x / "f.py")])
+    _seed_linked(store, "app", "theirs001", [str(y / "g.py")])
+    monkeypatch.chdir(x)
+    code, refused = _cli(
+        ["project-id", "rekey", "--from=app", "--to=github.com/a/app", "--apply",
+         "--db-path", str(store)], capfd,
+    )
+    assert (code, refused.get("error")) == (1, "REKEY_REFUSED"), refused
+    message = refused["message"]
+    assert "the same command" not in message, message
+    command = message.split("preview it with ", 1)[1].split(" and add --apply", 1)[0]
+    assert "--only-placed-here" in command and "--apply" not in command, message
+
