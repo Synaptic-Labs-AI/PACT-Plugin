@@ -146,13 +146,27 @@ def _dead(pid: int, wait: float = 5.0) -> bool:
     while True:
         try:
             state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):  # gone before, or while, the read
             return True
         if state == "Z":
             return True
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.05)
+
+
+def test_dead_reads_a_pid_vanishing_mid_read_as_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The pid can exit between opening /proc/<pid>/stat and reading it; the read then raises
+    # ProcessLookupError (ESRCH), which means the process is gone, not a test error.
+    real = Path.read_text
+
+    def read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if str(self) == "/proc/424242/stat":
+            raise ProcessLookupError(3, "No such process")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert _dead(424242, wait=0) is True
 
 
 def _kill(pid: int) -> None:
