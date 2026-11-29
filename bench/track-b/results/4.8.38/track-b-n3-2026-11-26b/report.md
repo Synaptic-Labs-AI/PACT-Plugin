@@ -218,6 +218,9 @@ Committed results live under `bench/track-b/results/<version>/<run-id>/`, not
 ## Limits
 
 - n=3 per task and condition; no confidence interval, no significance claim.
+- The re-verified rows carry no `isolation` record: the retained sessions predate
+  the isolation scan, so no row of this baseline was scanned, and none is marked
+  clean or not clean.
 - Both arms received at least ~54 KB of ancestor `CLAUDE.md`, and runs shared
   host /tmp, including Python environments built in the other arm; the comparison
   is not differentially clean.
