@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import time
+import warnings
 from pathlib import Path
 
 import pytest
@@ -1294,7 +1295,15 @@ def _repo_with_diff_drivers(tmp_path: Path, tag: str, where: str) -> tuple[Path,
 def test_runner_git_never_runs_a_subject_diff_driver(tmp_path: Path, where: str) -> None:
     workspace, markers = _repo_with_diff_drivers(tmp_path, "runner", where)
     for verb in PATCH_VERBS:
-        assert track_b._git(workspace, *verb), verb  # a patch (or blame) was produced
+        try:
+            assert track_b._git(workspace, *verb), verb  # a patch (or blame) was produced
+        except subprocess.CalledProcessError as exc:
+            # Newer git (2.51+) refuses `whatchanged` without --i-still-use-this; a refused
+            # command runs no driver. Any other refusal is a failure. The refusal is raised as a
+            # warning so the host git's own words reach the run's warnings summary.
+            version = subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.strip()
+            warnings.warn(f"{version} refused {verb}: rc {exc.returncode}: {exc.stderr.strip()}", stacklevel=1)
+            assert verb[0] == "whatchanged" and "--i-still-use-this" in exc.stderr, (version, verb, exc.stderr)
     assert {key: path.exists() for key, path in markers.items()} == dict.fromkeys(markers, False)
     # Control: the same verbs through the bare GIT prefix run the subject's drivers.
     control, control_markers = _repo_with_diff_drivers(tmp_path, "prefix", where)
