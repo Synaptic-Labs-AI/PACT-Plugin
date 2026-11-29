@@ -1642,8 +1642,6 @@ def _read_common_dir(directory: str) -> Any:
     """The common dir of the repository whose `.git` sits in `directory`,
     derived from files with no git call: None with no `.git`, UNKNOWN_NAME
     when one cannot be read or resolved. Never raises."""
-    from shared.git_helpers import read_git_file
-
     marker = os.path.join(directory, ".git")
     try:
         info = os.lstat(marker)
@@ -1667,39 +1665,56 @@ def _read_common_dir(directory: str) -> Any:
                 # admin dir's commondir is followed, and a folder that is no
                 # git directory (no HEAD, objects/ and refs/) is refused.
                 real = os.path.realpath(marker)
-                commondir = os.path.join(real, "commondir")
-                if os.path.lexists(commondir):
-                    text = read_git_file(commondir)
-                    named = text.rstrip("\r\n") if text is not None else ""
-                    return os.path.realpath(os.path.join(real, named)) if named else UNKNOWN_NAME
-                if not (
-                    os.path.lexists(os.path.join(real, "HEAD"))
-                    and os.path.isdir(os.path.join(real, "objects"))
-                    and os.path.isdir(os.path.join(real, "refs"))
-                ):
-                    return UNKNOWN_NAME
-                return real
+                followed = _followed_commondir(real)
+                if followed is not None:
+                    return followed
+                return real if _is_git_dir_shape(real) else UNKNOWN_NAME
             if not stat.S_ISREG(target_mode):
                 return UNKNOWN_NAME
         if stat.S_ISDIR(info.st_mode):
-            common = marker
+            # A `.git` folder holding a commondir is a worktree's git dir,
+            # and git uses the commondir's target, as for a gitfile's.
+            followed = _followed_commondir(marker)
+            common = marker if followed is None else followed
         else:
             target = _gitfile_target(marker)
             if target is None:
                 return UNKNOWN_NAME
-            commondir = os.path.join(target, "commondir")
-            if os.path.lexists(commondir):
-                text = read_git_file(commondir)
-                # git drops only trailing CRs and LFs (`get_common_dir_noenv`),
-                # as `project_identity._is_git_directory` does: other blanks
-                # stay in the path.
-                named = text.rstrip("\r\n") if text is not None else ""
-                if not named:
-                    return UNKNOWN_NAME
-                common = os.path.realpath(os.path.join(target, named))
-            else:
-                common = target
+            followed = _followed_commondir(target)
+            common = target if followed is None else followed
     except (OSError, ValueError):
+        return UNKNOWN_NAME
+    return common
+
+
+def _is_git_dir_shape(path: str) -> bool:
+    """Whether `path` holds what git requires of a git directory: HEAD, and
+    objects/ and refs/ folders."""
+    return (
+        os.path.lexists(os.path.join(path, "HEAD"))
+        and os.path.isdir(os.path.join(path, "objects"))
+        and os.path.isdir(os.path.join(path, "refs"))
+    )
+
+
+def _followed_commondir(git_dir: str) -> Any:
+    """The common dir `git_dir`'s commondir names, or None with no commondir.
+    Read as git reads it (`get_common_dir_noenv`): only trailing CRs and LFs
+    are dropped, other blanks stay in the path. UNKNOWN_NAME when it names
+    nothing, or names an existing folder that is no git directory, which git
+    refuses. A target that is gone keeps its path: the name the old resolver
+    gave it while it existed."""
+    from shared.git_helpers import read_git_file
+
+    commondir = os.path.join(git_dir, "commondir")
+    if not os.path.lexists(commondir):
+        return None
+    text = read_git_file(commondir)
+    named = text.rstrip("\r\n") if text is not None else ""
+    if not named:
+        return UNKNOWN_NAME
+    common = os.path.realpath(os.path.join(git_dir, named))
+    if os.path.lexists(common) and not _is_git_dir_shape(common):
         return UNKNOWN_NAME
     return common
 

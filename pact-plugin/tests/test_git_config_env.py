@@ -199,3 +199,65 @@ def test_a_git_symlink_to_a_worktree_admin_dir_follows_its_commondir(tmp_path):
     )
     assert git.returncode == 0 and git.stdout.strip() == os.path.realpath(main / ".git"), git
     assert _read_common_dir(str(checkout)) == os.path.realpath(main / ".git")
+
+
+def _admin_copy(tmp_path, name, commondir):
+    """A copy of a linked worktree's admin dir whose commondir names
+    `commondir`, and the main checkout it was copied from."""
+    import shutil
+
+    main = tmp_path / "main"
+    if not main.exists():
+        _git("init", "-q", str(main))
+        _git("-C", str(main), "commit", "-q", "--allow-empty", "-m", "x")
+        _git("-C", str(main), "worktree", "add", "-q", str(tmp_path / "wt"))
+    admin = tmp_path / name
+    shutil.copytree(main / ".git" / "worktrees" / "wt", admin)
+    (admin / "commondir").write_text(str(commondir) + "\n", encoding="utf-8")
+    return main, admin
+
+
+def _git_common_dir(checkout):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd=checkout, capture_output=True, text=True, env=env,
+    )
+
+
+@pytest.mark.parametrize("layout", ["symlink", "gitfile", "folder"])
+def test_a_commondir_naming_a_non_git_folder_has_no_common_dir(tmp_path, layout):
+    """A worktree git dir (reached through a symlinked .git, a gitfile, or
+    as the .git folder itself) whose commondir names an existing folder that
+    is no git directory: git refuses the checkout, and so does the store's
+    read. RED WHEN the commondir's target is named unchecked."""
+    from scripts.database import UNKNOWN_NAME, _read_common_dir
+
+    (tmp_path / "plain").mkdir()
+    _main, admin = _admin_copy(tmp_path, "admin", tmp_path / "plain")
+    checkout = tmp_path / "proj"
+    checkout.mkdir()
+    if layout == "symlink":
+        (checkout / ".git").symlink_to(admin)
+    elif layout == "gitfile":
+        (checkout / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+    else:
+        admin.rename(checkout / ".git")
+    assert _git_common_dir(checkout).returncode != 0
+    assert _read_common_dir(str(checkout)) is UNKNOWN_NAME
+
+
+def test_a_git_folder_holding_a_commondir_follows_it_as_git_does(tmp_path):
+    """The parity control: a .git folder that is a worktree git dir (it
+    holds a commondir naming the main .git) has the main .git as its common
+    dir, for git and for the store's read. RED WHEN the folder itself is
+    named."""
+    from scripts.database import _read_common_dir
+
+    main, admin = _admin_copy(tmp_path, "admin", tmp_path / "main" / ".git")
+    checkout = tmp_path / "proj"
+    checkout.mkdir()
+    admin.rename(checkout / ".git")
+    git = _git_common_dir(checkout)
+    assert git.returncode == 0 and git.stdout.strip() == os.path.realpath(main / ".git"), git
+    assert _read_common_dir(str(checkout)) == os.path.realpath(main / ".git")
