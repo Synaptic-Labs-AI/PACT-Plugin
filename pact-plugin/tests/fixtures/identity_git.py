@@ -381,7 +381,7 @@ def reason_dict_sites(tree: ast.AST, exempt: frozenset = frozenset()) -> list:
     """
     aliases = import_aliases(tree) if isinstance(tree, ast.Module) else {}
     module = tree if isinstance(tree, ast.Module) else ast.Module(body=[tree], type_ignores=[])
-    class_keys = _class_attributes_bound_to(module, "reason")
+    class_keys = {key: _class_attributes_bound_to(module, key) for key in ("reason", "path")}
     sites, seen = [], set()
     for nodes, scope_bindings in scopes(module):
         for node in nodes:
@@ -407,9 +407,9 @@ def _class_attributes_bound_to(module: ast.Module, value: str) -> frozenset:
     return frozenset(names)
 
 
-def _names_key(node, scope_bindings: dict, class_keys: frozenset, value: str) -> bool:
-    if isinstance(node, ast.Attribute) and node.attr in class_keys:
-        return value == "reason"
+def _names_key(node, scope_bindings: dict, class_keys: dict, value: str) -> bool:
+    if isinstance(node, ast.Attribute) and node.attr in class_keys.get(value, ()):
+        return True
     return resolve_constant(node, scope_bindings) == value
 
 
@@ -420,7 +420,9 @@ def _builds_dict(call: ast.Call, aliases: dict) -> bool:
     return qualified_name(call.func, aliases) == "dict" or method == "update"
 
 
-def _reason_site(node, aliases: dict, scope_bindings: dict, class_keys: frozenset = frozenset()):
+def _reason_site(node, aliases: dict, scope_bindings: dict, class_keys: dict | None = None):
+    class_keys = class_keys or {}
+
     def is_reason(key):
         return _names_key(key, scope_bindings, class_keys, "reason")
 
@@ -470,7 +472,7 @@ def unread_reason_keys(
     `exempt` are skipped."""
     aliases = import_aliases(tree) if isinstance(tree, ast.Module) else {}
     module = tree if isinstance(tree, ast.Module) else ast.Module(body=[tree], type_ignores=[])
-    class_keys = _class_attributes_bound_to(module, "reason")
+    class_keys = {"reason": _class_attributes_bound_to(module, "reason")}
     defined = {
         node.name for node in ast.walk(module)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))

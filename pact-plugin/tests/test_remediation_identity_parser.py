@@ -810,6 +810,10 @@ class TestOneDeclineRecord:
             MODULE_LEVEL = {"reason": "x"}  # decline
             KEY = "reason"
 
+            class K:
+                PATH = "path"
+                REASON = "reason"
+
             def build(base, reason, items, param_key):
                 a = {"reason": reason, "rung": "git"}  # decline
                 b = {**base, "reason": reason}  # decline
@@ -820,6 +824,7 @@ class TestOneDeclineRecord:
                 base.setdefault("reason", reason)  # decline
                 e = {"path": "p", "reason": reason}  # pair
                 f = dict(path="p", reason=reason)  # pair
+                f2 = {K.PATH: "p", K.REASON: reason}  # pair
                 g = {"reasons": reason}  # none
                 h = ["reason", reason]  # none
                 items.update(rung="git")  # none
@@ -848,7 +853,7 @@ class TestOneDeclineRecord:
             for number, line in enumerate(source.splitlines(), start=1)
             if line.rstrip().endswith(("# decline", "# pair", "# none"))
         }
-        assert len(expected) == 25, expected
+        assert len(expected) == 26, expected
         found = {
             line: ("pair" if has_path else "decline")
             for line, has_path in reason_dict_sites(ast.parse(source))
