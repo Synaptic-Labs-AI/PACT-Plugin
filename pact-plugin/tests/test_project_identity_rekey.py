@@ -1042,6 +1042,30 @@ class TestSubsetMove:
                 assert get_file_context(conn, path, scope)["direct_relations"] == [], (path, scope)
                 assert get_graph_stats(conn, scope)["file_relations"] == 0, scope
 
+    def test_a_row_saved_just_before_the_apply_lock_is_counted_with_the_move(self, rekey_env):
+        """Another writer saves a memory into `from` after the rekey checks the
+        store and before it takes the write lock. The row moves, so the
+        result must not call the bucket empty. RED WHEN `from_bucket_empty`
+        is read before BEGIN IMMEDIATE."""
+        _seed(rekey_env, [("m-other", "elsewhere")])
+
+        class SavesJustBeforeTheLock:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+            def execute(self, sql, *args):
+                if sql == "BEGIN IMMEDIATE":
+                    _seed(rekey_env, [("m-late", LEGACY)])
+                return self._conn.execute(sql, *args)
+
+        with db_connection(rekey_env.store) as conn:
+            counters = rekey_project(SavesJustBeforeTheLock(conn), LEGACY, CANONICAL, dry_run=False)
+            assert (counters["memories"], counters["from_bucket_empty"]) == (1, False), counters
+            assert conn.execute("SELECT project_id FROM memories WHERE id = 'm-late'").fetchone()[0] == CANONICAL
+
     def test_a_subset_move_moves_only_its_memories_vectors(self, rekey_env, monkeypatch):
         """With the vector extension loaded, only the moved memory's vector
         changes partition, with the same blob; the staying memory's vector

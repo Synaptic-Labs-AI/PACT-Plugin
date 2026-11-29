@@ -2792,6 +2792,25 @@ def _copy_shared_file_rows(
             )
 
 
+def _count_bucket_state(conn: sqlite3.Connection, from_id: str, counters: Dict[str, Any]) -> None:
+    """Set `from_bucket_empty` and the store's NULL-row counts in `counters`.
+    NULL rows are never moved, so their count is the same before and after."""
+    counters["from_bucket_empty"] = (
+        conn.execute(
+            "SELECT 1 FROM memories WHERE project_id = ? LIMIT 1", (from_id,)
+        ).fetchone() is None
+        and conn.execute(
+            "SELECT 1 FROM files WHERE project_id = ? LIMIT 1", (from_id,)
+        ).fetchone() is None
+    )
+    counters["null_project_memories"] = conn.execute(
+        "SELECT COUNT(*) FROM memories WHERE project_id IS NULL"
+    ).fetchone()[0]
+    counters["null_project_files"] = conn.execute(
+        "SELECT COUNT(*) FROM files WHERE project_id IS NULL"
+    ).fetchone()[0]
+
+
 def rekey_project(
     conn: sqlite3.Connection,
     from_id: str,
@@ -2949,28 +2968,10 @@ def rekey_project(
         counters["schema_absent"] = True
         return counters
 
-    counters["from_bucket_empty"] = (
-        conn.execute(
-            "SELECT 1 FROM memories WHERE project_id = ? LIMIT 1", (from_id,)
-        ).fetchone() is None
-        and conn.execute(
-            "SELECT 1 FROM files WHERE project_id = ? LIMIT 1", (from_id,)
-        ).fetchone() is None
-    )
-
-    # TAKEN BEFORE THE NO-OP RETURN, so every outcome reports the store's
-    # NULL rows. They are never moved, so the count is the same before and
-    # after the move.
-    counters["null_project_memories"] = conn.execute(
-        "SELECT COUNT(*) FROM memories WHERE project_id IS NULL"
-    ).fetchone()[0]
-    counters["null_project_files"] = conn.execute(
-        "SELECT COUNT(*) FROM files WHERE project_id IS NULL"
-    ).fetchone()[0]
-
     if from_id == to_id:
         # NOTHING MOVES, but the bucket's size is still reported, so a no-op
         # on a bucket that holds rows does not read as an empty one.
+        _count_bucket_state(conn, from_id, counters)
         counters["memories"] = conn.execute(
             "SELECT COUNT(*) FROM memories WHERE project_id = ?", (from_id,)
         ).fetchone()[0]
@@ -2983,6 +2984,10 @@ def rekey_project(
         conn.execute("BEGIN IMMEDIATE")
 
     try:
+        # INSIDE THE TRANSACTION, as every other counter: read before BEGIN,
+        # a row saved into `from` in between would move while the result
+        # still called the bucket empty.
+        _count_bucket_state(conn, from_id, counters)
         # Collect the moved memories BEFORE the UPDATE: afterwards they share
         # the target id with rows that were never in `from`.
         bucket_ids = [
