@@ -26,7 +26,8 @@ ID = "github.com/acme/proj"
     ('[include]\n\tpath = x\n[remote "origin"]\n\turl = https://h/o/r\n', None),
     ('[includeIf "gitdir:/x/"]\n\tpath = x\n[remote "origin"]\n\turl = https://h/o/r\n', None),
     ('[remote "origin"]\n\turl = "https://h/o/r"\n', None),
-    ('[remote "origin"]\n\turl = https://h/o/r # note\n', None),
+    ('[remote "origin"]\n\turl = https://h/o/r # note\n', "https://h/o/r"),
+    ('[remote "origin"]\n\turl = # a comment only\n', None),
     ('[remote "origin"]\n\turl = https://h/o/r\\\n', None),
     ("", None),
     # Every origin url is read: an empty or unreadable later one refuses the
@@ -50,6 +51,12 @@ def test_the_strict_origin_reader(tmp_path, text, expected):
     '[remote "origin"] fetch = +refs/*:refs/*\n\turl = https://h/o/r\n',
     '[remote "origin"] # a note\n\turl = https://h/o/r\n',
     '[core] bare = false\n[remote "origin"] url = https://h/o/r\n',
+    '[remote "origin"] url = https://h/o/r # trailing\n',
+    '[remote "origin"] url = https://h/o/r ; trailing\n',
+    '[remote "origin"] url=https://h/o/r#x\n',
+    '[remote "origin"] url=https://h/o/r;x\n',
+    '[remote "origin"]\n\turl = https://h/o/r # note\n',
+    '[remote "origin"]\n\turl = https://h/o/r;x\n',
 ])
 def test_a_key_on_the_header_line_is_read_as_git_reads_it(tmp_path, text):
     """git takes a key on a section header's own line; the file reader gives

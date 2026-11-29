@@ -1903,7 +1903,8 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
     most `GIT_FILE_LIMIT` bytes, an include section anywhere in it, a header
     or key line it cannot read (a dotted header such as `[remote.origin]`,
     which git reads as that section, included), and any origin url (not only the first) that
-    is empty, valueless, or holds a quote, a backslash, `#` or `;`. An
+    is empty (a comment alone included), valueless, or holds a quote or a
+    backslash; an unquoted `#` or `;` starts a comment, as git reads it. An
     empty one is what `read_origin` declines as `empty_entry`. Never raises.
     """
     from shared.git_helpers import read_git_file
@@ -1939,8 +1940,13 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
         if entry is None:
             return None
         if entry.group(1).lower() == "url":
-            value = (entry.group(2) or "").strip()
-            if not value or any(char in value for char in "\"\\#;"):
+            raw = entry.group(2) or ""
+            # A quote or a backslash this reader does not follow; an unquoted
+            # `#` or `;` starts a comment, as git reads it.
+            if any(char in raw for char in "\"\\"):
+                return None
+            value = re.split(r"[#;]", raw, maxsplit=1)[0].strip()
+            if not value:
                 return None
             urls.append(value)
     return urls[0] if urls else None
