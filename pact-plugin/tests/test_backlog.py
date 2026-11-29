@@ -3060,6 +3060,52 @@ def _honest_layout(tmp_path, monkeypatch, row):
     return main
 
 
+# The refusal text each root-guard arm gives, written out so that a fault in
+# the shared wording (a doubled detail, a wrong separator) fails here rather
+# than passing a test that rebuilds the text the way production does.
+# `{marker}` is the repr of the `.git` marker the arm rests on.
+_UNCONFIRMED = "git does not confirm this checkout as a worktree of the repository git reports for it; "
+_ON_MARKER = " (the `.git` marker is {marker})"
+_ROOT_CHECK_CAUSE = {
+    ("broken_git_marker", None):
+        "the directory is at or below a `.git` marker git could not answer for" + _ON_MARKER,
+    ("gitfile_redirect", "unlisted"): _UNCONFIRMED + (
+        "git reports a git directory for it other than the repository's common directory, "
+        "and that repository's worktree list does not hold it") + _ON_MARKER,
+    ("gitfile_redirect", "no_git_dir"): _UNCONFIRMED + "git gave no git directory for it" + _ON_MARKER,
+    ("gitfile_redirect", "unresolvable"): _UNCONFIRMED + "a path git gave for it would not resolve" + _ON_MARKER,
+    ("gitfile_redirect", "unlistable"): _UNCONFIRMED + "git could not list that repository's worktrees" + _ON_MARKER,
+    ("gitfile_redirect", "unreadable_listing"): _UNCONFIRMED + (
+        "git listed that repository's worktrees, but the listing's records are not git's fields "
+        "in git's order") + _ON_MARKER,
+    ("gitfile_redirect", "empty_listing"): _UNCONFIRMED + (
+        "git listed that repository's worktrees, but the listing holds no record, or an empty one"
+    ) + _ON_MARKER,
+    ("gitfile_redirect", "moved"): _UNCONFIRMED + (
+        "git lists the worktree entry its `.git` names at another path, which git marks prunable, "
+        "and not at this checkout") + _ON_MARKER,
+    ("gitfile_redirect", "unlistable, no toplevel"):
+        _UNCONFIRMED + "git could not list that repository's worktrees" + _ON_MARKER,
+    ("no_working_tree", None): "git gives no working tree for the repository",
+}
+# The arm each honest refusal row takes.
+_HONEST_REFUSAL_ARM = {
+    "linked worktree, git gives no listing": ("gitfile_redirect", "unlistable"),
+    "linked worktree, a listing holding no record": ("gitfile_redirect", "empty_listing"),
+    "linked worktree, a listing that is not git's fields": ("gitfile_redirect", "unreadable_listing"),
+    "linked worktree, the first record's path is relative": ("gitfile_redirect", "unlisted"),
+    "linked worktree moved with mv": ("gitfile_redirect", "moved"),
+    "bare repository inside a checkout": ("no_working_tree", None),
+    "bare repository": ("no_working_tree", None),
+    "subdirectory of a bare repository": ("no_working_tree", None),
+    "main checkout, git absent": ("broken_git_marker", None),
+}
+
+
+def _expected_cause(arm, marker) -> str:
+    return _ROOT_CHECK_CAUSE[arm].format(marker=repr(str(marker)))
+
+
 @pytest.mark.parametrize("row", _HONEST_REFUSALS)
 def test_a_refusal_inside_a_checkout_names_the_root_checks_cause(tmp_path, monkeypatch, row):
     """From an honest layout whose root the memory skill's root check
@@ -3076,9 +3122,7 @@ def test_a_refusal_inside_a_checkout_names_the_root_checks_cause(tmp_path, monke
     assert guard is not None, "control: the memory skill's root check refuses this directory"
     reason, detail = guard.decline_reason["reason"], guard.decline_detail
     marker = memory_api.project_identity.find_git_marker(start) if reason != "no_working_tree" else None
-    cause = memory_api._DECLINE_CAUSES[reason] + (f"; {detail}" if detail else "") + (
-        f" (the `.git` marker is {str(marker)!r})" if marker is not None else ""
-    )
+    cause = _expected_cause(_HONEST_REFUSAL_ARM[row], marker)
     remedy = memory_api._decline_remedy(guard.decline_reason, detail)
 
     outcome = _roots_or_refusal()
@@ -3239,6 +3283,11 @@ def _guard_cause_rows() -> list:
     ]
 
 
+def test_every_root_guard_arm_has_its_written_out_cause():
+    assert set(_ROOT_CHECK_CAUSE) == set(_guard_cause_rows())
+    assert set(_HONEST_REFUSAL_ARM) == set(_HONEST_REFUSALS)
+
+
 @pytest.mark.parametrize("row", _guard_cause_rows(), ids=lambda row: f"{row[0]}:{row[1]}")
 def test_both_root_guard_readers_take_the_same_arm_for_every_cause(tmp_path, monkeypatch, row):
     """For every arm the root guard can take (each redirect cause in the
@@ -3255,9 +3304,7 @@ def test_both_root_guard_readers_take_the_same_arm_for_every_cause(tmp_path, mon
     expected_cause = memory_api.REDIRECT_UNLISTABLE if cause == "unlistable, no toplevel" else cause
     detail = memory_api._REDIRECT_CAUSE_DETAILS[expected_cause] if expected_cause is not None else None
     marker = memory_api.project_identity.find_git_marker(start) if reason != "no_working_tree" else None
-    text = memory_api._DECLINE_CAUSES[reason] + (f"; {detail}" if detail else "") + (
-        f" (the `.git` marker is {str(marker)!r})" if marker is not None else ""
-    )
+    text = _expected_cause(row, marker)
 
     guard = memory_api._root_guard(start, common, "probe")
     refusal = memory_api.root_check_refusal(start, common)
