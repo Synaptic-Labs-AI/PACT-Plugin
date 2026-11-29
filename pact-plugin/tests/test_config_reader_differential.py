@@ -31,7 +31,11 @@ LINES = [
     '[remote "origin"]', '[core]', '[remote "upstream"]', '[remote.origin]', '[include]',
     '\turl = https://h/o/r', '\turl = https://h/o/push', '\tbare = true', '\tbare = false',
     '\tbare', '\tbare =', '\tbare = yes', '\tbare = 0', '\tbare = 2k', '\tbare = maybe',
-    '[ "origin"]', '\turl', '\tfetch = +refs/*:refs/*', '\tpath = x', '# c', '; c', '',
+    '[ "origin"]', '\turl',
+    # A quote adds no character before blanks, and a backslash before CRLF
+    # or at the very end of the file continues the value.
+    '\tbare = "" true', '\tbare = ""\t  yes', '\tbare = tr\\\r\nue', '\tbare = true\\',
+    '\turl = https://h/o/r\\', '\tfetch = +refs/*:refs/*', '\tpath = x', '# c', '; c', '',
     '[core] [remote "origin"]', '[remote "origin"] url = https://h/o/r',
 ]
 PIECES = [

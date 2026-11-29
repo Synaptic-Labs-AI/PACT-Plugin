@@ -1810,7 +1810,14 @@ def _git_config_entries(text: str) -> Optional[List[Tuple[str, str, Optional[str
                     pending = 0
                 if c == "\\":
                     i += 1
-                    nxt = text[i] if i < n else ""
+                    # git reads `\r\n` and the end of the file as a newline, so a
+                    # backslash before either continues the value.
+                    if i >= n:
+                        continue
+                    if text.startswith("\r\n", i):
+                        i += 2
+                        continue
+                    nxt = text[i]
                     if nxt == "\n":
                         i += 1
                         continue
@@ -1822,8 +1829,9 @@ def _git_config_entries(text: str) -> Optional[List[Tuple[str, str, Optional[str
                     i += 1
                     continue
                 if c == '"':
+                    # A quote adds no character, so blanks after `""` are still
+                    # leading ones, as git counts them.
                     quoted = not quoted
-                    started = True
                     i += 1
                     continue
                 chars.append(c)
