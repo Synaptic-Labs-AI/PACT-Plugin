@@ -1254,9 +1254,10 @@ def normalize_remote_url(url: object) -> Optional[str]:
         # home.
         #
         # Exactly ONE leading slash is removed, mirroring the URL branch's
-        # `partition("/")`: a doubled separator still declines in BOTH
-        # spellings (`git@host://a/b` and `https://host//a/b`), which stops a
-        # typo from silently naming a different path.
+        # `partition("/")`, so a doubled separator never names a different
+        # path: `https://host//a/b` declines, and `git@host://a/b`, which git
+        # cannot use (`_git_cannot_use`), is no portable origin and takes the
+        # folder-name id.
         scp_path = scp_match.group("path")
         if scp_path.startswith("/"):
             scp_path = scp_path[1:]

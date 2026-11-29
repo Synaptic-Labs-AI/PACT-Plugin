@@ -369,8 +369,10 @@ def _load_vector_extension(connection: Any) -> None:
 def _store_integrity_fault() -> Optional[str]:
     """Why the bound store must not be written, or None when it may be.
 
-    Runs `PRAGMA quick_check` on a READ-ONLY connection, so the check itself
-    writes nothing. A store whose pages are corrupt can still answer the
+    Runs `PRAGMA quick_check` on a READ-ONLY connection, so the check writes
+    no page. On a WAL store SQLite's read-only open still creates the `-wal`
+    and `-shm` files beside it, as the catch-up's own writes that follow a
+    pass do. A store whose pages are corrupt can still answer the
     pending-work query, and the catch-up's vector inserts would then write
     into it. The check reads the whole file, so it runs only once there is
     work to do, never on the common no-pending path, and a pass is kept for

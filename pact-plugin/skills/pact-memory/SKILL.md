@@ -375,7 +375,7 @@ command that names its target, interpreter-prefixed
 with `--db-path=<store>` when the store is not the default one. Run the
 command exactly as printed. Run that command with
 `--apply` ONLY with the user's explicit approval, and NEVER for an excluded
-bucket or for another repository's canonical id. Before asking to move an `unproven` bucket, tell the user that a different checkout with the same folder name may have written its memories from no recorded session, and that such a checkout gets no notice after the move: its next read finds its folder-name bucket empty and says nothing. The CLI refuses an `--apply`
+bucket or for another repository's canonical id. Before asking to move an `unproven` bucket, tell the user that a different checkout with the same folder name may have written its memories from no recorded session, and that such a checkout gets no notice of the move (the warning shows only in this checkout): its next read finds its folder-name bucket empty and says nothing. The CLI refuses an `--apply`
 into another repository's id unless `--into-another-repository` is passed,
 which an agent passes only with the user's explicit approval. It refuses a move into this checkout's own id from an excluded bucket or another repository's canonical id unless `--from-another-repository` is passed, which an agent passes only with the user's explicit approval that the rows belong to this repository. An `update` whose payload `project_id` names another repository's canonical id does move that one row there; only a whole-bucket rekey needs `--into-another-repository`. An `update` that changes `project_id` on a row of a bucket this checkout's reads hide is refused (`LEGACY_BUCKET_WRITE_REFUSED`). The refusal prints a `project-id rekey` dry run only when the update's target is this checkout's own id, and then only the move `project-id show` offers for that bucket; for any other target it prints none, because a rekey moves the whole bucket. The dry run, the default, does not write the store. When the dry run cannot write its temporary copy of the store (no usable temporary folder, or a full one), it fails as `REKEY_FAILED` (exit 3) naming the folder; set `TMPDIR` to a writable folder with room for a copy of the store and run it again. An empty result
 never means that records outside this session's read scope do not exist. A full id still
@@ -412,6 +412,11 @@ set, exactly one of `included`, `excluded` and `unproven` is true:
 
 ### Choosing a Project Identity
 
+- Another clone of this repository whose `origin` is spelled differently
+  (ssh against https, with or without `.git`) counts as a different checkout
+  when an old folder-name bucket is judged. The remedy is the same pin,
+  `.git/pact-project-id` naming this repository's id, in that clone, written
+  by the user as below.
 - `<git-common-dir>/pact-project-id` is a REPOSITORY-scoped pin, shared by
   every checkout of the repository. Only the user writes it: an agent that
   meets a remedy naming this file asks the user for the id instead of writing
