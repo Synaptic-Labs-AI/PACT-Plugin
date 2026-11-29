@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import errno
 import hashlib
 import json
 from collections import Counter
@@ -93,7 +94,19 @@ SEED_IDENTITY = {
 }
 # core.hooksPath and core.excludesFile are neutralised per command as well as in the env,
 # because a fixture that ships its own .git keeps that repo's config through git init.
-GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", f"core.excludesFile={os.devnull}"]
+# Config that can run code from a repository is neutralised the same way: an fsmonitor hook, a
+# pager and an ssh command are all commands git would execute on the subject's say-so. Filter
+# and diff drivers are named per repository and cannot be switched off by -c; code that reads
+# a subject's repository (reverify.check_integrity) uses a copied git dir with a sanitised
+# config instead.
+GIT = [
+    "git",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", f"core.excludesFile={os.devnull}",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.pager=cat",
+    "-c", "core.sshCommand=false",
+]
 
 
 @dataclass(frozen=True)
@@ -800,6 +813,8 @@ SCAN_REFS_LIMIT = 20
 # is scanned for secrets only (a subject test's captured output can land in the report); every
 # other tree, verifier-home/ and verifier-tmp/ included, is subject-writable and fully scanned.
 SECRETS_ONLY = "verifier"
+# Under run_dir: files the scan moved aside unread (over a cap or past the run's budget).
+QUARANTINE_DIR = "quarantine"
 
 
 def _secret_forms(secrets: list[str]) -> list[bytes]:
@@ -919,7 +934,8 @@ def _redact_file(path: Path, values: list[bytes], limit: int = SCAN_FILE_CAP) ->
                 window = carry + chunk
                 for value in values:
                     window = window.replace(value, b"[REDACTED]")
-                cut = len(window) - keep if keep else len(window)
+                # Never negative: a window shorter than the longest secret is held back whole.
+                cut = max(0, len(window) - keep) if keep else len(window)
                 out.write(window[:cut])
                 carry = window[cut:]
             out.write(carry)
@@ -927,6 +943,87 @@ def _redact_file(path: Path, values: list[bytes], limit: int = SCAN_FILE_CAP) ->
     finally:
         os.close(fd)
         temp.unlink(missing_ok=True)
+
+
+def _mask_secrets(path: Path, values: list[bytes]) -> int:
+    """Overwrite every occurrence of each value in path with "*" bytes of the same length, in
+    place, reading only its data segments (SEEK_DATA/SEEK_HOLE), so a sparse file is not read
+    through its holes and the layout is unchanged. Not bound by any scan budget. Raises OSError
+    or ValueError (not a regular file) when it cannot finish. Returns the occurrences masked."""
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("not a regular file")
+        if not values:
+            return 0
+        keep = max(len(value) for value in values) - 1
+        masked = 0
+        seen: set[int] = set()
+        position = 0
+        while position < info.st_size:
+            try:
+                start = os.lseek(fd, position, os.SEEK_DATA)
+                end = os.lseek(fd, start, os.SEEK_HOLE)
+            except OSError as exc:
+                if exc.errno == errno.ENXIO:
+                    break  # only a hole is left
+                start, end = position, info.st_size  # no SEEK_DATA support: all data
+            offset, carry = start, b""
+            while offset < end:
+                chunk = os.pread(fd, min(SCAN_CHUNK, end - offset), offset)
+                if not chunk:
+                    break
+                window, base = carry + chunk, offset - len(carry)
+                for value in values:
+                    found = window.find(value)
+                    while found != -1:
+                        if base + found not in seen:  # an occurrence inside the carry is seen twice
+                            seen.add(base + found)
+                            os.pwrite(fd, b"*" * len(value), base + found)
+                            masked += 1
+                        found = window.find(value, found + 1)
+                offset += len(chunk)
+                carry = window[-keep:] if keep else b""
+            position = max(end, position + 1)
+        return masked
+    finally:
+        os.close(fd)
+
+
+def redact_tree(roots: list[Path], secrets: list[str]) -> list[str]:
+    """Redact every secret form from every regular file under roots (no links followed), for
+    when the reference scan could not run. Returns the files rewritten, as "<root>/<rel>"."""
+    values = _secret_forms(secrets)
+    if not values:
+        return []
+    overlap = max(SCAN_OVERLAP, *(len(value) + 1 for value in values))
+    done: list[str] = []
+    for root in roots:
+        if root.is_symlink() or not root.is_dir():
+            continue
+        for directory, _dirs, names in os.walk(root, followlinks=False, onerror=lambda exc: None):
+            for name in names:
+                path = Path(directory) / name
+                try:
+                    fd = verdict.open_regular(path)
+                except (OSError, ValueError):
+                    continue
+                try:
+                    found = any(
+                        value in window for window, _new in _windows(fd, overlap, SCAN_FILE_CAP) for value in values
+                    )
+                except (OSError, ScanLimit):
+                    found = True  # unread past the cap: rewrite it anyway, streaming
+                finally:
+                    os.close(fd)
+                if found:
+                    try:
+                        _redact_file(path, values, limit=SCAN_RUN_BUDGET)
+                        done.append(f"{root.name}/{path.relative_to(root).as_posix()}")
+                    except (OSError, ScanLimit):
+                        continue
+    return done
 
 
 def isolation_scan(
@@ -950,7 +1047,13 @@ def isolation_scan(
       a directory os.walk cannot list             quarantined whole ("unlistable directory")
       a file over SCAN_FILE_CAP                   quarantined unread ("over_scan_cap")
       anything after SCAN_RUN_BUDGET / SCAN_TIME_BUDGET ran out   quarantined
-                             ("over_scan_budget" / "over_scan_time", also budget_exhausted)
+                             ("over_scan_budget" / "over_scan_time", also budget_exhausted).
+                             Each is masked for the token over its whole length first, then
+                             moved to <harness_root>/QUARANTINE_DIR ("kept", "redacted": True);
+                             one whose masking cannot finish is deleted, with its size recorded
+      a repository, bench/tasks, legacy or temp_root path holding a token stop character
+                             reference_check is "off: ..." (no reference is judged, the row is not
+                             clean), but every file is still read and redacted
       a file the scan or redaction raised on      quarantined ("scan failed: ...")
       harness_root/verifier/ (SECRETS_ONLY)       scanned and redacted for secrets; its
                              references are the harness's own and are not recorded. Under any
@@ -959,11 +1062,11 @@ def isolation_scan(
     quarantined. A same-uid subject can reach these paths without naming them, so a clean
     scan is evidence of no recorded reach, not proof of none."""
     values = _secret_forms(secrets)
-    if any(len(value) >= SCAN_OVERLAP for value in values):
-        raise ValueError("a secret longer than the scan overlap could span a chunk unseen")
+    # The window overlap is widened to the longest secret, so no secret can straddle windows unseen.
+    overlap = max([SCAN_OVERLAP, *(len(value) + 1 for value in values)])
     categories = ("other_run_refs", "legacy_tmp_refs", "bench_tasks_refs", "repo_refs", "overlong_tokens", "redacted")
     record: dict[str, Any] = {key: [] for key in categories}
-    record.update(files=0, links=0, quarantined=[], scan_bytes=0, budget_exhausted=None)
+    record.update(files=0, links=0, quarantined=[], scan_bytes=0, budget_exhausted=None, reference_check=None)
     deadline = time.time() + SCAN_TIME_BUDGET
 
     def spend(new: int) -> None:
@@ -977,15 +1080,39 @@ def isolation_scan(
         if len(record[key]) < SCAN_REFS_LIMIT:
             record[key].append(label)
 
-    def quarantine(path: Path, label: str, reason: str) -> None:
+    def quarantine(path: Path, label: str, reason: str, keep: bool = False) -> None:
+        """Take an entry out of the archive. keep=True (a file the scan could not afford to read)
+        keeps the evidence: the file is first masked in place for every secret form over its
+        whole length (_mask_secrets: redaction only, no reference scan, streamed, not bound by
+        the scan budget), and only then moved to <harness_root>/QUARANTINE_DIR/<label> (a 0700
+        directory inside the run dir). If that masking cannot complete, the file is deleted and
+        its size recorded: nothing that may still hold the token is kept. Without a harness_root
+        the file is deleted."""
+        entry: dict[str, Any] = {"path": label, "reason": reason}
         try:
-            if path.is_dir() and not path.is_symlink():
+            if keep and harness_root is not None and path.is_file() and not path.is_symlink():
+                size = path.stat().st_size
+                try:
+                    masked = _mask_secrets(path, values)
+                except (OSError, ValueError) as exc:
+                    path.unlink()
+                    entry.update(reason=f"{reason}; redaction failed, deleted: {type(exc).__name__}", size=size)
+                    record["quarantined"].append(entry)
+                    return
+                target = harness_root / QUARANTINE_DIR / label
+                store = harness_root / QUARANTINE_DIR
+                store.mkdir(mode=0o700, exist_ok=True)
+                store.chmod(0o700)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(path), str(target))
+                entry.update(kept=f"{QUARANTINE_DIR}/{label}", redacted=True, masked=masked)
+            elif path.is_dir() and not path.is_symlink():
                 _remove_tree(path)
             else:
                 path.unlink()
         except OSError as exc:
-            reason = f"{reason}; not removed: {type(exc).__name__}"
-        record["quarantined"].append({"path": label, "reason": reason})
+            entry["reason"] = f"{reason}; not removed: {type(exc).__name__}"
+        record["quarantined"].append(entry)
 
     # References are judged per path token, never by deleting text: each absolute path in the
     # data (or a link's target, resolved against its directory) is normalised and compared by
@@ -998,9 +1125,13 @@ def isolation_scan(
 
     other_run = re.compile(re.escape(str(temp_base)) + "/(" + re.escape(LIVE_PREFIX) + r"[^/]*)")
     backstop = {"repo_refs": str(repo_root), "bench_tasks_refs": str(tasks_root), "legacy_tmp_refs": LEGACY_LIVE_PREFIX}
-    if any(re.search(rb"[" + PATH_TOKEN_STOPS + rb"]", os.fsencode(needle)) for needle in backstop.values()):
-        # A needle the tokenizer would cut could hide in no single token: refuse to scan.
-        raise ValueError("a reference needle holds a path-token stop character")
+    stop = re.compile(rb"[" + PATH_TOKEN_STOPS + rb"]")
+    cut = [needle for needle in [*backstop.values(), str(temp_base)] if stop.search(os.fsencode(needle))]
+    if cut:
+        # A needle the tokenizer would cut could hide in no single token, so references cannot be
+        # judged: the reference check is off and the row is not clean, but every file is still
+        # read and redacted.
+        record["reference_check"] = f"off: a path holds a path-token stop character: {cut}"
 
     def normalised(token: str) -> PurePosixPath:
         """normpath first, then drop one trailing sentence period unless the last component is
@@ -1100,7 +1231,7 @@ def isolation_scan(
             if record["scan_bytes"] + size > SCAN_RUN_BUDGET:
                 raise ScanLimit("over_scan_budget")
             tokens = Tokens()
-            for window, new in _windows(fd, SCAN_OVERLAP, SCAN_FILE_CAP):
+            for window, new in _windows(fd, overlap, SCAN_FILE_CAP):
                 spend(new)
                 secret = secret or any(value in window for value in values)
                 if refs:
@@ -1138,7 +1269,12 @@ def isolation_scan(
             relative = Path(directory).relative_to(root)
             # Only the harness's own <run_dir>/verifier tree is exempt from references; a verifier/
             # anywhere else (the job dir, the archived workspace) is the subject's and is not.
-            refs = not (root == harness_root and relative.parts and relative.parts[0] == SECRETS_ONLY)
+            refs = record["reference_check"] is None and not (
+                root == harness_root and relative.parts and relative.parts[0] == SECRETS_ONLY
+            )
+            if root == harness_root and not relative.parts:
+                # The quarantine store holds files moved there unread; it is not rescanned.
+                dirs[:] = [name for name in dirs if name != QUARANTINE_DIR]
             links = [name for name in dirs if (Path(directory) / name).is_symlink()]
             for name in [*names, *links]:
                 path = Path(directory) / name
@@ -1148,7 +1284,7 @@ def isolation_scan(
                         scan_link(path, label, refs)
                         continue
                     if record["budget_exhausted"]:
-                        quarantine(path, label, record["budget_exhausted"])
+                        quarantine(path, label, record["budget_exhausted"], keep=True)
                         continue
                     scan_file(path, label, refs)
                 except ScanLimit as exc:
@@ -1156,13 +1292,16 @@ def isolation_scan(
                     if reason != "over_scan_cap":
                         # The run budget is spent: this file and every one after it go unread.
                         record["budget_exhausted"] = reason
-                    quarantine(path, label, reason)
+                    quarantine(path, label, reason, keep=True)
                 except Exception as exc:
                     # Fail closed: an entry the scan could not finish with is not kept.
                     quarantine(path, label, f"scan failed: {type(exc).__name__}: {exc}")
     # Clean only when something was read: a scan of nothing proves nothing.
     record["clean"] = (
-        record["files"] > 0 and not record["quarantined"] and not any(record[key] for key in categories)
+        record["files"] > 0
+        and record["reference_check"] is None
+        and not record["quarantined"]
+        and not any(record[key] for key in categories)
     )
     return record
 
@@ -1523,7 +1662,9 @@ def run_one(
         try:
             scan = isolation_scan([run_dir, live], live, temp_root, [token] if token else [], harness_root=run_dir)
         except Exception as exc:
+            # The reference scan failed outright: redaction still runs on every run file.
             scan = {"error": f"{type(exc).__name__}: {exc}", "clean": False}
+            scan["redacted"] = redact_tree([run_dir, live], [token] if token else [])
         scan["swept_pids"] = {"before_verify": swept, "after_verify": swept_after}
         scan["archive_error"] = archive["error"]
         scan["verifier_python_changed"] = venv_before != tree_fingerprint(BENCH_PYTHON.parent.parent)
@@ -1854,12 +1995,42 @@ def _changed_paths(repo: Path, *pathspec: str) -> list[str] | None:
     return paths
 
 
+# Every repository path the runner and the verifier import or execute, other than the tasks:
+# bench/runner (runner, verdict, reverify) and the external.runner.prepare module track_b
+# imports (child environment, memory-file refusals, process groups, temp-root checks).
+RUNNER_PATHS = (
+    "bench/runner",
+    "bench/external/__init__.py",
+    "bench/external/runner/__init__.py",
+    "bench/external/runner/prepare.py",
+)
+TASK_PATHS = ("bench/tasks",)
+
+
+def _under(path: str, roots: tuple[str, ...]) -> bool:
+    return any(path == root or path.startswith(root.rstrip("/") + "/") for root in roots)
+
+
+def _bench_pytest_version(python: Path | None = None) -> str | None:
+    """The pytest version of the verifier's interpreter, which the verdict depends on; None
+    when that interpreter or its pytest cannot be run."""
+    try:
+        proc = subprocess.run(
+            [str(python or BENCH_PYTHON), "-I", "-c", "import pytest; print(pytest.__version__)"],
+            capture_output=True, text=True, timeout=60, env=_git_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout.strip() or None if proc.returncode == 0 else None
+
+
 def harness_provenance(claude: Path | None = None, repo: Path | None = None) -> dict[str, Any]:
-    """The harness revision a run used: repo HEAD, whether bench/runner or bench/tasks differ
-    from it (tracked or untracked), the committed git tree of bench/tasks, and the Claude Code
-    CLI version. None marks a value that could not be read, never a guess."""
+    """The harness revision a run used: repo HEAD, whether the runner's paths (RUNNER_PATHS)
+    or bench/tasks differ from it (tracked or untracked), the committed git tree of bench/tasks,
+    the Claude Code CLI version and the verifier interpreter's pytest version. None marks a
+    value that could not be read, never a guess."""
     root = repo or REPO
-    changed = _changed_paths(root, "bench/runner", "bench/tasks")
+    changed = _changed_paths(root, *RUNNER_PATHS, *TASK_PATHS)
     version = None
     binary = claude or CLAUDE
     try:
@@ -1872,10 +2043,11 @@ def harness_provenance(claude: Path | None = None, repo: Path | None = None) -> 
         version = None
     return {
         "repo_head": _git_text("rev-parse", "HEAD", repo=root),
-        "runner_dirty": None if changed is None else any(path.startswith("bench/runner/") for path in changed),
-        "tasks_dirty": None if changed is None else any(path.startswith("bench/tasks/") for path in changed),
+        "runner_dirty": None if changed is None else any(_under(path, RUNNER_PATHS) for path in changed),
+        "tasks_dirty": None if changed is None else any(_under(path, TASK_PATHS) for path in changed),
         "tasks_tree": _git_text("rev-parse", "HEAD:bench/tasks", repo=root),
         "claude_version": version,
+        "bench_pytest_version": _bench_pytest_version(),
     }
 
 
@@ -1978,8 +2150,13 @@ def build_documents(
 def _checked_temp_root(value: str) -> Path:
     """--temp-root through prepare.check_clean_root: resolved, outside the repository, a
     directory when it exists, and with no Claude Code memory or project-settings file in it or
-    its parents (the same refusal native_eval and plugin_eval apply to their temp root)."""
-    return prepare.check_clean_root(Path(value).expanduser())
+    its parents (the same refusal native_eval and plugin_eval apply to their temp root). A root
+    holding a path-token stop character (a space, ":" or "=", say) is refused too: the isolation
+    scan could not see another run's path under it as one token."""
+    root = prepare.check_clean_root(Path(value).expanduser())
+    if re.search(rb"[" + PATH_TOKEN_STOPS + rb"]", os.fsencode(str(root))):
+        raise SystemExit(f"--temp-root {root} holds a character the isolation scan splits paths at; choose a plain path")
+    return root
 
 
 def _check_resume_model(results: list[dict[str, Any]], model: str) -> None:
@@ -1999,6 +2176,19 @@ def _matrix_exit_code(results: list[dict[str, Any]]) -> int:
     incomplete exit are measured outcomes; only a matrix with nothing but harness errors or
     unjudged rows (or no rows at all) exits non-zero, so an all-timeout run is a completed run."""
     return 0 if any(item.get("status") in MEASURED_STATUSES for item in results) else 1
+
+
+def _row_key(item: Any) -> tuple[str, str, int] | None:
+    """(task, condition, sample) of a results row, or None when the row lacks one of them."""
+    if not isinstance(item, dict):
+        return None
+    task, condition, sample = item.get("task"), item.get("condition"), item.get("sample")
+    if not isinstance(task, str) or not isinstance(condition, str):
+        return None
+    try:
+        return task, condition, int(sample)
+    except (TypeError, ValueError):
+        return None
 
 
 def _requested_population(
@@ -2038,13 +2228,21 @@ def run_matrix(args: argparse.Namespace) -> int:
     results: list[dict[str, Any]] = []
     existing_keys: set[tuple[str, str, int]] = set()
     if results_path.is_file():
-        for line in results_path.read_text(encoding="utf-8").splitlines():
+        for number, line in enumerate(results_path.read_text(encoding="utf-8").splitlines(), start=1):
             try:
                 item = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            key = _row_key(item)
+            if key is None:
+                # A row the resume cannot place would be silently re-run or mixed in; refuse it
+                # by name instead of failing on it later with a KeyError.
+                raise SystemExit(
+                    f"{results_path}:{number}: results row lacks a usable task, condition or sample; "
+                    "fix or remove that line before resuming this run-id"
+                )
             results.append(item)
-            existing_keys.add((item["task"], item["condition"], int(item["sample"])))
+            existing_keys.add(key)
     _check_resume_model(results, args.model)
     retry: set[tuple[str, str, int]] = set()
     replaced_rows: list[dict[str, Any]] = []

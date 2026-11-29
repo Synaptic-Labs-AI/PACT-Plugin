@@ -76,7 +76,10 @@ def test_a_file_that_grows_past_the_cap_while_read_is_quarantined(
     growing.write_bytes(b"a" * 80)
     _grow_on_first_read(monkeypatch, growing, b"b" * 100)
     scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
-    assert scan["quarantined"] == [{"path": "pb-own/growing.bin", "reason": "over_scan_cap"}]
+    # Masked for the token, then moved to <run_dir>/quarantine, not deleted.
+    assert scan["quarantined"] == [
+        {"path": "pb-own/growing.bin", "reason": "over_scan_cap", "kept": "quarantine/pb-own/growing.bin", "redacted": True, "masked": 0}
+    ]
     assert not growing.exists()
     assert scan["budget_exhausted"] is None
 
@@ -93,7 +96,10 @@ def test_a_file_that_grows_past_the_run_budget_while_read_spends_it(
     growing.write_bytes(b"a" * 80)
     _grow_on_first_read(monkeypatch, growing, b"b" * 100)
     scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
-    assert scan["quarantined"] == [{"path": "pb-own/growing.bin", "reason": "over_scan_budget"}]
+    # Masked for the token, then moved to <run_dir>/quarantine, not deleted.
+    assert scan["quarantined"] == [
+        {"path": "pb-own/growing.bin", "reason": "over_scan_budget", "kept": "quarantine/pb-own/growing.bin", "redacted": True, "masked": 0}
+    ]
     assert scan["budget_exhausted"] == "over_scan_budget"
 
 
@@ -106,7 +112,10 @@ def test_the_redaction_reread_is_charged_to_the_run_budget(tmp_path: Path, monke
     body = TOKEN.encode()
     secret.write_bytes(body + b"x" * (100 - len(body)))
     scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
-    assert scan["quarantined"] == [{"path": "pb-own/leak.txt", "reason": "over_scan_budget"}]
+    # Masked for the token, then moved to <run_dir>/quarantine, not deleted.
+    assert scan["quarantined"] == [
+        {"path": "pb-own/leak.txt", "reason": "over_scan_budget", "kept": "quarantine/pb-own/leak.txt", "redacted": True, "masked": 1}
+    ]
     assert not secret.exists()
     assert scan["redacted"] == []
 

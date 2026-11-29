@@ -62,7 +62,7 @@ index 200dd95..e47aed7 100644
 +        if error:
 +            raise OAuthError(error, first("error_description") or "")
 +        state = first("state")
-+        if state is None or not secrets.compare_digest(state, pending.state):
++        if state is None or not secrets.compare_digest(state.encode(), pending.state.encode()):
 +            raise OAuthError(
 +                "invalid_state",
 +                "state does not match the pending authorization request",

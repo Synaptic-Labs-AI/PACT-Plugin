@@ -34,7 +34,9 @@ import argparse
 import concurrent.futures
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -68,22 +70,140 @@ def _run_dir(source: Path, row: dict[str, Any]) -> Path:
     return source / str(row["task"]) / str(row["condition"]) / f"sample-{int(row['sample'])}"
 
 
-def _read_only_git_raw(work: Path, *args: str) -> str:
-    """git against a retained workspace without writing it: GIT_OPTIONAL_LOCKS=0 stops
-    `git status` from refreshing and rewriting .git/index. Output is returned unstripped."""
+def _read_only_git_raw(work: Path, *args: str, git_dir: Path) -> str:
+    """git against a retained workspace without writing it and without running its config:
+    the repository is read through git_dir, a sanitised copy of the workspace's .git
+    (_sanitised_git_dir), and GIT_OPTIONAL_LOCKS=0 stops `git status` from refreshing an
+    index. Output is returned unstripped."""
     proc = subprocess.run(
-        [*track_b.GIT, "-C", str(work), *args],
+        [*track_b.GIT, "-c", f"core.attributesFile={os.devnull}", f"--git-dir={git_dir}", f"--work-tree={work}", *args],
         check=True,
         capture_output=True,
         text=True,
-        env={**track_b._git_env(), "GIT_OPTIONAL_LOCKS": "0"},
+        env={
+            **track_b._git_env(),
+            "GIT_OPTIONAL_LOCKS": "0",
+            # No system or global config or attributes either (_git_env sets the config pair;
+            # restated so this reader does not depend on it).
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_ATTR_NOSYSTEM": "1",
+        },
+        cwd=str(work),
     )
     return proc.stdout
 
 
-def _read_only_git(work: Path, *args: str) -> str:
+def _read_only_git(work: Path, *args: str, git_dir: Path) -> str:
     """_read_only_git_raw, stripped: only for single-value output such as rev-parse."""
-    return _read_only_git_raw(work, *args).strip()
+    return _read_only_git_raw(work, *args, git_dir=git_dir).strip()
+
+
+# What reading a repository needs, and the only parts of a subject's .git that are copied.
+# Everything else is left behind: config (rebuilt below), config.worktree, commondir,
+# worktrees/, info/ (attributes, excludes), hooks/, logs/ and any other file.
+GIT_READ_SET_FILES = ("HEAD", "index", "packed-refs", "shallow")
+GIT_READ_SET_DIRS = ("objects", "refs", "reftable")
+# Files whose presence points git outside the copy; the repository is refused, not adapted.
+GIT_ESCAPES = ("commondir", "objects/info/alternates", "objects/info/http-alternates")
+# Extension keys carried into the rebuilt config: what git needs to read the object store and
+# refs. Any other extension (worktreeConfig, which re-enables config.worktree, among them)
+# makes the repository refused.
+SAFE_EXTENSIONS = {"objectformat", "refstorage"}
+# The only keys the rebuilt config may hold, each with the exact value shape it accepts. A
+# value is matched whole, so one carrying a newline (a smuggled second config line) fails.
+SAFE_CONFIG_VALUES = {
+    "core.repositoryformatversion": re.compile(r"[01]"),
+    "extensions.objectformat": re.compile(r"sha1|sha256"),
+    "extensions.refstorage": re.compile(r"files|reftable"),
+}
+
+
+class UnsafeRepository(ValueError):
+    """The retained .git cannot be read through an allowlisted copy without trusting it."""
+
+
+def _copy_read_set(source: Path, target: Path) -> None:
+    """Copy only GIT_READ_SET_* from source to target, without following or copying a link:
+    any symlink or special file in the read set refuses the repository."""
+    target.mkdir()
+    for name in GIT_READ_SET_FILES:
+        path = source / name
+        if not os.path.lexists(path):
+            continue
+        if path.is_symlink() or not path.is_file():
+            raise UnsafeRepository(f".git/{name} is not a regular file")
+        shutil.copy2(path, target / name, follow_symlinks=False)
+    for name in GIT_READ_SET_DIRS:
+        root = source / name
+        if not os.path.lexists(root):
+            continue
+        if root.is_symlink() or not root.is_dir():
+            raise UnsafeRepository(f".git/{name} is not a plain directory")
+        for directory, dirs, files in os.walk(root, followlinks=False):
+            here = Path(directory)
+            relative = here.relative_to(source)
+            (target / relative).mkdir(parents=True, exist_ok=True)
+            for entry in dirs + files:
+                path = here / entry
+                mode = path.lstat().st_mode
+                if stat.S_ISLNK(mode):
+                    raise UnsafeRepository(f".git/{(relative / entry).as_posix()} is a symlink")
+                if entry in files:
+                    if not stat.S_ISREG(mode):
+                        raise UnsafeRepository(f".git/{(relative / entry).as_posix()} is not a regular file")
+                    shutil.copy2(path, target / relative / entry, follow_symlinks=False)
+
+
+def _sanitised_git_dir(workspace: Path, scratch: Path) -> Path:
+    """An allowlisted copy of workspace/.git under scratch: only the read set
+    (GIT_READ_SET_*), with a config rebuilt from core.repositoryformatversion and the
+    SAFE_EXTENSIONS keys. Reading the subject's config is data only (--no-includes; nothing in
+    it is run). Raises UnsafeRepository for a .git that is not a plain directory, a link or
+    special file in the read set, a file in GIT_ESCAPES, or any other extension."""
+    source = workspace / ".git"
+    if source.is_symlink() or not source.is_dir():
+        raise UnsafeRepository(".git is not a plain directory (a gitfile, a link or missing)")
+    for escape in GIT_ESCAPES:
+        if os.path.lexists(source / escape):
+            raise UnsafeRepository(f".git/{escape} points outside the repository")
+    config_file = source / "config"
+    if config_file.is_symlink():
+        raise UnsafeRepository(".git/config is a symlink")
+    kept: dict[str, str] = {}
+    if config_file.is_file():
+        # -z: each record is "key\nvalue\0", so a value holding a newline cannot pose as a
+        # second record; it fails the whole-value match below instead.
+        listed = subprocess.run(
+            ["git", "config", "--file", str(config_file), "--no-includes", "-z", "--get-regexp",
+             r"^(core\.repositoryformatversion|extensions\..+)$"],
+            capture_output=True,
+            text=True,
+            env=track_b._git_env(),
+        )
+        if listed.returncode not in (0, 1):
+            raise UnsafeRepository(f".git/config could not be read: {listed.stderr.strip()[:200]}")
+        for record in listed.stdout.split("\0") if listed.returncode == 0 else []:
+            if not record:
+                continue
+            key, _, value = record.partition("\n")
+            key = key.lower()
+            shape = SAFE_CONFIG_VALUES.get(key)
+            if shape is None:
+                raise UnsafeRepository(f"{key} is set; only {sorted(SAFE_CONFIG_VALUES)} are read")
+            if "\n" in value or "\0" in value or not shape.fullmatch(value):
+                raise UnsafeRepository(f"{key} has an unsupported value")
+            kept[key] = value
+    target = scratch / "git"
+    _copy_read_set(source, target)
+    config = target / "config"
+    config.write_text("[core]\n\tbare = false\n", encoding="utf-8")
+    for key, value in kept.items():
+        subprocess.run(
+            ["git", "config", "--file", str(config), key, value],
+            check=True, capture_output=True, text=True, env=track_b._git_env(),
+        )
+    return target
 
 
 def _copy_workspace(source: Path, target: Path) -> list[str]:
@@ -111,10 +231,22 @@ def check_integrity(row: dict[str, Any], run_dir: Path) -> tuple[list[str], list
     if not log.is_file():
         return [f"pty.log missing: {log}"], []
     try:
-        head = _read_only_git(workspace, "rev-parse", "HEAD")
-        # -z and no strip: porcelain lines can start with a space, and a path can too.
-        tracked = [entry for entry in _read_only_git_raw(workspace, "status", "--porcelain=v1", "-z", "--untracked-files=no").split("\0") if entry]
-        untracked = [entry for entry in _read_only_git_raw(workspace, "ls-files", "--others", "-z").split("\0") if entry]
+        with tempfile.TemporaryDirectory(prefix="pact-track-b-gitdir-") as scratch:
+            git_dir = _sanitised_git_dir(workspace, Path(scratch))
+            head = _read_only_git(workspace, "rev-parse", "HEAD", git_dir=git_dir)
+            # -z and no strip: porcelain lines can start with a space, and a path can too.
+            tracked = [
+                entry
+                for entry in _read_only_git_raw(
+                    workspace, "status", "--porcelain=v1", "-z", "--untracked-files=no", git_dir=git_dir
+                ).split("\0")
+                if entry
+            ]
+            untracked = [
+                entry
+                for entry in _read_only_git_raw(workspace, "ls-files", "--others", "-z", git_dir=git_dir).split("\0")
+                if entry
+            ]
     except Exception as exc:
         return [f"git failed: {type(exc).__name__}: {exc}"], []
     if head != row.get("commit"):

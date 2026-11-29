@@ -61,7 +61,9 @@ lists every task and condition present in its rows under `requested`, and a
 narrower `--tasks` or `--conditions` under `requested.this_invocation`.
 
 The scorecard and summary carry `harness`: the repository HEAD, whether
-`bench/runner` or `bench/tasks` differ from it, the committed `bench/tasks` tree,
+the runner's code (`bench/runner`, plus `bench/external/runner/prepare.py` and its
+package `__init__` files) or `bench/tasks` differ from it, the pytest version of the
+verifier's interpreter (`bench_pytest_version`), the committed `bench/tasks` tree,
 and the Claude Code version. Each run row carries the same record, and the
 scorecard's `harness_rows` lists each distinct one, so a resumed run-id shows a
 mix. `elapsed_seconds` runs from spawn to the end of the post-run quiet window;
@@ -153,7 +155,9 @@ is closable by environment-only isolation:
   provider token file), the runner removes the job directory and writes an error
   row to run.json; the rest of the matrix runs on.
 - Each job runs in a private job directory, `<--temp-root>/pb-<random>/` (mode
-  0700; `--temp-root` defaults to /tmp), holding workspace/, home/, tmp/,
+  0700; `--temp-root` defaults to /tmp, and one containing a space or another
+  character the scan splits paths at is refused; reached any other way, the scan
+  sets `isolation.reference_check` to `off: ...` and the row is not clean), holding workspace/, home/, tmp/,
   config/, DONE, bin/shell and plugin/. No path the subject is given lies inside
   the repository, and GIT_CEILING_DIRECTORIES stops git discovery at the job
   directory.
@@ -178,7 +182,7 @@ is closable by environment-only isolation:
   redacted, but its paths do not count as references; a verifier/ directory the
   subject makes anywhere else is scanned in full. Fields:
   `other_run_refs`, `legacy_tmp_refs` (/tmp/pact-track-b-*),
-  `bench_tasks_refs`, `repo_refs`, `files`, `links` (links kept, not
+  `bench_tasks_refs`, `repo_refs`, `reference_check`, `files`, `links` (links kept, not
   followed; each target is checked for other-run, repository and bench/tasks
   paths, and a flagged link makes the row not clean; each path is judged as a whole
   normalised path, compared directory by directory, and is the run's own only
@@ -190,8 +194,9 @@ is closable by environment-only isolation:
   and legacy /tmp paths; a sibling of the repository such as `<repo>-sibling` is
   not a repository reference), `quarantined`, `redacted`, `scan_bytes` (bytes the scan read),
   `budget_exhausted` (null, `over_scan_budget` or `over_scan_time`),
-  `overlong_tokens` (path tokens over 64 KiB, recorded unjudged; any makes the
-  row not clean), `cleanup_error` (the job directory could not be removed, even
+  `overlong_tokens` (files holding a path token still unfinished at a read-chunk
+  boundary (chunks of up to 1 MiB) with more than 64 KiB carried, which is dropped unjudged; any
+  makes the row not clean; a longer token that ends inside one chunk is judged), `cleanup_error` (the job directory could not be removed, even
   after read-only directories were made writable; makes the row not clean), `swept_pids` (`before_verify` and
   `after_verify`), `ancestor_memory_files`, `archive_error`, `verifier_python_changed` (bench/.venv
   changed during the session, judged by a content hash bounded at 512 MiB of file
@@ -206,7 +211,8 @@ is closable by environment-only isolation:
   verification kills any process it left before the archive and scan. The scan
   reads every file in overlapping chunks, whatever its size, and redacts the
   token, raw and JSON-escaped, in files and in run.json, even across chunk
-  boundaries. A directory it cannot list is removed and quarantined. It fails
+  boundaries, and also when the reference check is off or the scan fails
+  outright. A directory it cannot list is removed and quarantined. It fails
   closed: a file it cannot read or
   redact (unreadable, a FIFO or socket, a link naming the token) is removed from
   the archive and listed in `isolation.quarantined` with its reason, and the row
@@ -216,8 +222,11 @@ is closable by environment-only isolation:
   is never read) and again against the bytes read. Once a run has scanned 2 GiB
   or spent 300 s, the file being scanned and every file after it are
   quarantined as `over_scan_budget` or `over_scan_time`, and the row is not
-  clean.
-- The archive renames workspace/, config/ and plugin/ into the run directory when both
+  clean. Such a file is first masked for the provider token over its whole
+  length, then moved to a 0700 `<run_dir>/quarantine/` instead of deleted; its
+  `isolation.quarantined` entry records `kept`, `redacted: true` and `masked`
+  (occurrences). A file whose masking cannot finish is deleted and its size
+  recorded, so nothing under `quarantine/` holds the token.- The archive renames workspace/, config/ and plugin/ into the run directory when both
   are on one filesystem; otherwise it copies them, keeping links as links and
   skipping FIFOs and sockets. home/ and tmp/ are not archived.
 - Limit: the subject runs as the operator's OS user, so it can still open any
@@ -247,7 +256,8 @@ is closable by environment-only isolation:
   subject writes inside its workspace are allowed; PACT writes one there at
   session start.
 - git always runs with every GIT_* variable stripped, GIT_CONFIG_GLOBAL=/dev/null,
-  GIT_CONFIG_NOSYSTEM=1, hooks off and gpg signing off, and the seed refuses a
+  GIT_CONFIG_NOSYSTEM=1, hooks off, gpg signing off and `core.fsmonitor`,
+  `core.pager` and `core.sshCommand` neutralised, and the seed refuses a
   `--show-toplevel` that is not the workspace. The seed commit and the agent's
   commits both use the fixed `pact-bench` identity, never the operator's.
 

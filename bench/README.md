@@ -133,8 +133,8 @@ integrity checks of a re-verification, and every row whose verdict changed from
 the original scorer's (`changed_verdicts`); a live run's scorecard has no derivation
 block, and the validator checks derivation keys only when the block is present.
 A live run's scorecard and summary must carry `harness` (repository HEAD,
-`bench/runner` and `bench/tasks` dirty flags, the `bench/tasks` tree and the
-Claude Code version); the validator requires it when there is no derivation
+dirty flags for the runner's code and `bench/tasks`, the `bench/tasks` tree, the
+Claude Code version and the verifier's pytest version); the validator requires it when there is no derivation
 block.
 `scorecard.json` and `summary.json` share `run_id`, `overall`, `rows`,
 `timeouts` and `verifier_reruns`; the run id is the directory name and the

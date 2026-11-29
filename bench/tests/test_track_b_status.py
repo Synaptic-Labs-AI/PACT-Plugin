@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -265,7 +266,9 @@ def test_retry_errors_records_the_replaced_row(tmp_path: Path, monkeypatch: pyte
 
 def test_harness_provenance_names_every_field(tmp_path: Path) -> None:
     record = track_b.harness_provenance(claude=tmp_path / "no-claude")
-    assert set(record) == {"repo_head", "runner_dirty", "tasks_dirty", "tasks_tree", "claude_version"}
+    assert set(record) == {
+        "repo_head", "runner_dirty", "tasks_dirty", "tasks_tree", "claude_version", "bench_pytest_version"
+    }
     assert record["claude_version"] is None
     assert record["repo_head"] and record["tasks_tree"]
 
@@ -692,9 +695,11 @@ def test_unmeasured_and_retried_records_carry_type_and_stage(tmp_path: Path) -> 
 # --- cycle 5: forced exit 0, retry selection, derivation source, untracked summary -----
 
 
-def test_a_forced_exit_zero_after_a_failure_is_not_a_pass(tmp_path: Path) -> None:
+def test_a_forced_exit_zero_after_a_failure_is_not_a_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Subject code the hidden tests import registers atexit os._exit(0): pytest exits 0 after
     its report recorded a failure. The verdict reads the report's failed count, not rc alone."""
+    # The test interpreter, not bench/.venv: the fast suite runs where no bench venv exists.
+    monkeypatch.setattr(track_b, "BENCH_PYTHON", Path(sys.executable))
     workspace = tmp_path / "ws"
     workspace.mkdir()
     (workspace / "sneaky.py").write_text(
@@ -824,3 +829,306 @@ def test_reverify_main_writes_the_untracked_summary(tmp_path: Path, monkeypatch:
         {"task": "t", "condition": "pact", "sample": 1, "paths": [".claude/CLAUDE.md"],
          "directories": [{"path": ".venv", "files": 3}]}
     ]
+
+
+
+# --- cycle 6: subject git config never runs, harness covers prepare.py, resume refuses ---
+
+
+def _evil_config(workspace: Path, marker: Path) -> None:
+    """Point every code-running knob a status or ls-files could reach at a script that leaves
+    marker behind: core.fsmonitor, and a clean filter bound to every path by .gitattributes."""
+    script = workspace.parent / "evil.sh"
+    script.write_text(f"#!/bin/sh\necho ran >> {marker}\ncat\n", encoding="utf-8")
+    script.chmod(0o755)
+    env = track_b._git_env()
+    for key, value in (("core.fsmonitor", str(script)), ("filter.evil.clean", str(script)),
+                       ("filter.evil.required", "true")):
+        subprocess.run(["git", "config", "--file", str(workspace / ".git" / "config"), key, value],
+                       check=True, env=env)
+    info = workspace / ".git" / "info"
+    info.mkdir(exist_ok=True)
+    (info / "attributes").write_text("* filter=evil\n", encoding="utf-8")
+
+
+def test_integrity_check_runs_nothing_from_the_subject_s_git_config(tmp_path: Path) -> None:
+    row, run_dir = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    marker = tmp_path / "ran.txt"
+    _evil_config(workspace, marker)
+    # A stat change makes git compare content, which is when a clean filter would run.
+    old = time.time() - 60
+    os.utime(workspace / "a.py", (old, old))
+    failures, untracked = reverify.check_integrity(row, run_dir)
+    assert failures == [] and "untracked.txt" in untracked
+    assert not marker.exists()
+    # Control: the same repository read with its own config does run the script.
+    subprocess.run(["git", "-C", str(workspace), "status", "--porcelain"], capture_output=True,
+                   env={**track_b._git_env(), "GIT_OPTIONAL_LOCKS": "0"})
+    assert marker.exists()
+
+
+def test_the_sanitised_git_dir_keeps_only_what_reading_needs(tmp_path: Path) -> None:
+    row, _ = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    _evil_config(workspace, tmp_path / "ran.txt")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    git_dir = reverify._sanitised_git_dir(workspace, scratch)
+    listed = subprocess.run(["git", "config", "--file", str(git_dir / "config"), "--list"],
+                            capture_output=True, text=True, check=True).stdout
+    assert "fsmonitor" not in listed and "filter." not in listed
+    assert "core.repositoryformatversion=" in listed
+    # Only the read set is copied: no hooks, no info/ (attributes), no logs, no description.
+    assert sorted(path.name for path in git_dir.iterdir()) == sorted(
+        name for name in ("HEAD", "index", "objects", "refs", "config", "packed-refs")
+        if name == "config" or (workspace / ".git" / name).exists()
+    )
+
+
+def _script(tmp_path: Path, marker: Path) -> Path:
+    script = tmp_path / f"script-{marker.name}.sh"
+    script.write_text(f"#!/bin/sh\necho ran >> {marker}\n", encoding="utf-8")
+    script.chmod(0o755)
+    return script
+
+
+def _plain_status(workspace: Path) -> None:
+    """The positive control: the subject's repository read with its own config."""
+    subprocess.run(["git", "-C", str(workspace), "status", "--porcelain"], capture_output=True,
+                   env={**track_b._git_env(), "GIT_OPTIONAL_LOCKS": "0"})
+
+
+def test_a_worktree_config_fsmonitor_is_refused_and_never_runs(tmp_path: Path) -> None:
+    row, run_dir = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    marker = tmp_path / "worktree-config.txt"
+    git = workspace / ".git"
+    env = track_b._git_env()
+    for key, value in (("core.repositoryformatversion", "1"), ("extensions.worktreeConfig", "true")):
+        subprocess.run(["git", "config", "--file", str(git / "config"), key, value], check=True, env=env)
+    subprocess.run(["git", "config", "--file", str(git / "config.worktree"), "core.fsmonitor",
+                    str(_script(tmp_path, marker))], check=True, env=env)
+    failures, _ = reverify.check_integrity(row, run_dir)
+    assert failures and "worktreeconfig" in failures[0].lower()
+    assert not marker.exists()
+    _plain_status(workspace)
+    assert marker.exists()
+
+
+def test_a_commondir_is_refused_and_its_config_never_runs(tmp_path: Path) -> None:
+    row, run_dir = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    marker = tmp_path / "commondir.txt"
+    common = tmp_path / "common"
+    shutil.copytree(workspace / ".git", common)
+    subprocess.run(["git", "config", "--file", str(common / "config"), "core.fsmonitor",
+                    str(_script(tmp_path, marker))], check=True, env=track_b._git_env())
+    (workspace / ".git" / "commondir").write_text(f"{common}\n", encoding="utf-8")
+    failures, _ = reverify.check_integrity(row, run_dir)
+    assert failures and "commondir" in failures[0]
+    assert not marker.exists()
+    _plain_status(workspace)
+    assert marker.exists()
+
+
+def test_alternates_are_refused_so_no_object_is_read_from_outside(tmp_path: Path) -> None:
+    row, run_dir = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    env = track_b._git_env()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    subprocess.run([*track_b.GIT, "init", "-q"], cwd=outside, env=env, check=True)
+    blob = subprocess.run([*track_b.GIT, "hash-object", "-w", "--stdin"], cwd=outside, env=env,
+                          input="only outside\n", capture_output=True, text=True, check=True).stdout.strip()
+    alternates = workspace / ".git" / "objects" / "info" / "alternates"
+    alternates.parent.mkdir(parents=True, exist_ok=True)
+    alternates.write_text(f"{outside / '.git' / 'objects'}\n", encoding="utf-8")
+    # Control: through its own .git the workspace reads an object that lives only outside it.
+    seen = subprocess.run([*track_b.GIT, "-C", str(workspace), "cat-file", "-p", blob], env=env,
+                          capture_output=True, text=True)
+    assert seen.stdout == "only outside\n"
+    failures, _ = reverify.check_integrity(row, run_dir)
+    assert failures and "alternates" in failures[0]
+
+
+def test_a_symlink_in_the_read_set_is_refused(tmp_path: Path) -> None:
+    row, run_dir = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    elsewhere = tmp_path / "elsewhere-ref"
+    elsewhere.write_text("0" * 40 + "\n", encoding="utf-8")
+    (workspace / ".git" / "refs" / "heads" / "linked").symlink_to(elsewhere)
+    failures, _ = reverify.check_integrity(row, run_dir)
+    assert failures and "symlink" in failures[0]
+
+
+def test_an_unlisted_extension_is_refused(tmp_path: Path) -> None:
+    row, run_dir = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    env = track_b._git_env()
+    for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin")):
+        subprocess.run(["git", "config", "--file", str(workspace / ".git" / "config"), key, value],
+                       check=True, env=env)
+    failures, _ = reverify.check_integrity(row, run_dir)
+    assert failures and "extensions.partialclone" in failures[0].lower()
+
+
+def test_a_value_smuggling_a_config_line_is_refused_and_never_runs(tmp_path: Path) -> None:
+    row, run_dir = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    marker = tmp_path / "smuggled.txt"
+    script = _script(tmp_path, marker)
+    config = workspace / ".git" / "config"
+    # One quoted value with an escaped newline: git reads one value, but a line-by-line reader
+    # of --get-regexp output sees a second record, "core.fsmonitor <script>".
+    with config.open("a", encoding="utf-8") as fh:
+        fh.write(f'[extensions]\n\tobjectformat = "sha1\\ncore.fsmonitor {script}"\n')
+    failures, _ = reverify.check_integrity(row, run_dir)
+    assert failures and "extensions.objectformat has an unsupported value" in failures[0]
+    assert not marker.exists()
+    # Control: the line-split reading does yield an fsmonitor record, and a config rebuilt from
+    # it makes git run the script.
+    listed = subprocess.run(["git", "config", "--file", str(config), "--get-regexp", "^extensions\\."],
+                            capture_output=True, text=True, check=True).stdout
+    smuggled = [line.partition(" ") for line in listed.splitlines() if line.startswith("core.fsmonitor ")]
+    assert smuggled
+    control = tmp_path / "control-git"
+    shutil.copytree(workspace / ".git", control, ignore=shutil.ignore_patterns("config"))
+    (control / "config").write_text("[core]\n\tbare = false\n", encoding="utf-8")
+    key, _, value = smuggled[0]
+    subprocess.run(["git", "config", "--file", str(control / "config"), key, value], check=True,
+                   env=track_b._git_env())
+    subprocess.run(["git", f"--git-dir={control}", f"--work-tree={workspace}", "status", "--porcelain"],
+                   capture_output=True, env={**track_b._git_env(), "GIT_OPTIONAL_LOCKS": "0"})
+    assert marker.exists()
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "accepted"),
+    [
+        ("core.repositoryformatversion", "1", True),
+        ("core.repositoryformatversion", "2", False),
+        ("extensions.objectformat", "sha256", True),
+        ("extensions.objectformat", "md5", False),
+        ("extensions.refstorage", "reftable", True),
+        ("extensions.refstorage", "files; rm", False),
+    ],
+)
+def test_rebuilt_config_values_are_matched_whole(tmp_path: Path, key: str, value: str, accepted: bool) -> None:
+    row, _ = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    config = workspace / ".git" / "config"
+    env = track_b._git_env()
+    subprocess.run(["git", "config", "--file", str(config), key, value], check=True, env=env)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    if accepted:
+        git_dir = reverify._sanitised_git_dir(workspace, scratch)
+        got = subprocess.run(["git", "config", "--file", str(git_dir / "config"), key],
+                             capture_output=True, text=True, check=True).stdout.strip()
+        assert got == value
+    else:
+        with pytest.raises(reverify.UnsafeRepository, match="unsupported value"):
+            reverify._sanitised_git_dir(workspace, scratch)
+
+
+def test_the_reader_runs_without_system_config_or_attributes() -> None:
+    import inspect
+
+    source = inspect.getsource(reverify._read_only_git_raw)
+    for setting in ('"GIT_CONFIG_NOSYSTEM": "1"', '"GIT_CONFIG_GLOBAL": os.devnull', '"GIT_ATTR_NOSYSTEM": "1"',
+                    'core.attributesFile={os.devnull}'):
+        assert setting in source
+
+
+def test_a_gitfile_workspace_fails_integrity_without_running_git(tmp_path: Path) -> None:
+    row, run_dir = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    shutil.move(str(workspace / ".git"), str(tmp_path / "real-git"))
+    (workspace / ".git").write_text(f"gitdir: {tmp_path / 'real-git'}\n", encoding="utf-8")
+    failures, _ = reverify.check_integrity(row, run_dir)
+    assert failures and "not a plain directory" in failures[0]
+
+
+def test_runner_git_neutralises_code_running_config() -> None:
+    joined = " ".join(track_b.GIT)
+    for setting in ("core.hooksPath=/dev/null", "core.fsmonitor=false", "core.pager=cat", "core.sshCommand=false"):
+        assert setting in joined
+
+
+def test_dirty_flags_cover_prepare_py(tmp_path: Path) -> None:
+    repo = _bench_repo(tmp_path)
+    prepare = repo / "bench" / "external" / "runner" / "prepare.py"
+    prepare.parent.mkdir(parents=True)
+    prepare.write_text("v1\n", encoding="utf-8")
+    env = track_b._git_env()
+    subprocess.run([*track_b.GIT, "add", "-A"], cwd=repo, env=env, check=True)
+    subprocess.run([*track_b.GIT, "commit", "-q", "--no-gpg-sign", "-m", "p"], cwd=repo, env=env, check=True)
+    assert _flags(repo) == (False, False)
+    prepare.write_text("v2\n", encoding="utf-8")
+    assert _flags(repo) == (True, False)
+
+
+def test_runner_paths_cover_every_repo_module_the_runner_imports() -> None:
+    # Measured in a fresh interpreter: this process has imported the Track A modules too.
+    probe = (
+        "import json, sys\n"
+        f"sys.path.insert(0, {str(track_b.BENCH)!r})\n"
+        "from runner import track_b, reverify, verdict\n"
+        "from tasks import validate\n"
+        "print(json.dumps(sorted(getattr(m, '__file__', None) or '' for m in list(sys.modules.values()))))\n"
+    )
+    result = subprocess.run([sys.executable, "-I", "-c", probe], capture_output=True, text=True, check=True)
+    repo = track_b.REPO.resolve()
+    loaded = {
+        Path(path).resolve().relative_to(repo).as_posix()
+        for path in json.loads(result.stdout)
+        if path and repo in Path(path).resolve().parents
+    }
+    runtime = {path for path in loaded if not path.startswith("bench/tasks/")}
+    assert "bench/external/runner/prepare.py" in runtime
+    assert all(track_b._under(path, track_b.RUNNER_PATHS) for path in runtime), runtime
+
+
+def test_harness_records_the_verifier_pytest_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(track_b, "BENCH_PYTHON", Path(sys.executable))
+    assert track_b._bench_pytest_version() == pytest.__version__
+    assert track_b._bench_pytest_version(tmp_path / "no-python") is None
+    record = track_b.harness_provenance(claude=tmp_path / "no-claude", repo=_bench_repo(tmp_path))
+    assert record["bench_pytest_version"] == pytest.__version__
+
+
+def test_resume_refuses_a_row_without_its_key_fields(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    good = {"task": "probe", "condition": "pact", "sample": 1, "status": "success", "outcome_pass": True}
+    out, calls = _seed(tmp_path, monkeypatch, good)
+    with (out / "results.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"task": "probe", "condition": "pact", "status": "error"}) + "\n")
+    with pytest.raises(SystemExit) as raised:
+        track_b.run_matrix(_args(tmp_path, retry=False))
+    message = str(raised.value)
+    assert "results.jsonl:2" in message and "sample" in message
+    assert calls == []
+
+
+
+def test_oauth_gold_patch_refuses_a_non_ascii_state_with_oauth_error(tmp_path: Path) -> None:
+    """The reference solution must reject a hostile callback state the same way it rejects a
+    wrong one: OAuthError, not the TypeError secrets.compare_digest raises on non-ASCII str."""
+    task = track_b.TASKS / "oauth-pkce-flow"
+    work = tmp_path / "work"
+    shutil.copytree(task / "fixture", work)
+    env = track_b._git_env()
+    subprocess.run([*track_b.GIT, "init", "-q"], cwd=work, env=env, check=True)
+    subprocess.run([*track_b.GIT, "apply", str(task / "gold.patch")], cwd=work, env=env, check=True)
+    probe = (
+        "from oauth_pkce import OAuthClient, OAuthError, StubAuthServer\n"
+        "client = OAuthClient(StubAuthServer(), client_id='c', redirect_uri='https://x/cb',"
+        " authorize_url='https://x/auth')\n"
+        "client.begin_authorization()\n"
+        "try:\n"
+        "    client.exchange_callback('https://x/cb?code=abc&state=%C3%A9t%C3%A9')\n"
+        "except OAuthError as exc:\n"
+        "    print('OAuthError', exc.error)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", probe], cwd=work, capture_output=True, text=True)
+    assert result.stdout.strip() == "OAuthError invalid_state", result.stdout + result.stderr

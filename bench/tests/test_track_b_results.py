@@ -68,7 +68,7 @@ SUMMARY_KEYS = (
     "verifier_reruns",
     "caveats",
 )
-HARNESS_KEYS = ("repo_head", "runner_dirty", "tasks_dirty", "tasks_tree", "claude_version")
+HARNESS_KEYS = ("repo_head", "runner_dirty", "tasks_dirty", "tasks_tree", "claude_version", "bench_pytest_version")
 DERIVATION_KEYS = (
     "source",
     "producer",
@@ -182,6 +182,7 @@ HARNESS = {
     "tasks_dirty": False,
     "tasks_tree": "1" * 40,
     "claude_version": "2.1.332 (Claude Code)",
+    "bench_pytest_version": "9.2.0",
 }
 
 

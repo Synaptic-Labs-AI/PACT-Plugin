@@ -36,9 +36,12 @@ recorded here; both arms were timed by the same runner in the same matrix.
 The cap is derived, not recorded: no raw row carries a session-cap field. The
 task configs allow 1,200 s (invoice-rounding-bug), 1,500 s (notes-api-crud),
 2,100 s (jwt-auth and discount-strategy-refactor) and 2,700 s
-(job-queue-retries and oauth-pkce-flow); four of the six allow more than
-1,800 s, so the published completion rate is shorter-capped than those configs
-permit.
+(job-queue-retries and oauth-pkce-flow). Four of the six allow more than
+1,800 s, so for them the published completion rate is shorter-capped than their
+configs permit. The other two allow less: invoice-rounding-bug (1,200 s) and
+notes-api-crud (1,500 s) ran under a cap longer than their configs. No run of
+either came near its own config (longest 903.9 s and 622.9 s), so the longer cap
+changed none of their outcomes.
 
 ## Re-verification
 

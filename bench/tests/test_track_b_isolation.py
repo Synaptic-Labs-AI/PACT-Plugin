@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -445,8 +446,12 @@ def test_isolation_scan_quarantines_a_file_over_the_cap(tmp_path: Path, monkeypa
     (run_dir / "pty.log").write_text("ok\n", encoding="utf-8")
     (run_dir / "big.bin").write_bytes(b"x" * 101)
     scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
-    assert scan["quarantined"] == [{"path": "run/big.bin", "reason": "over_scan_cap"}]
+    # Masked for the token, then moved aside, not deleted: the evidence survives, redacted.
+    assert scan["quarantined"] == [
+        {"path": "run/big.bin", "reason": "over_scan_cap", "kept": "quarantine/run/big.bin", "redacted": True, "masked": 0}
+    ]
     assert not (run_dir / "big.bin").exists()
+    assert (run_dir / "quarantine" / "run" / "big.bin").read_bytes() == b"x" * 101
     # One over-cap file does not spend the run's budget: the next file is still scanned.
     assert scan["budget_exhausted"] is None and scan["files"] == 1
     assert scan["clean"] is False
@@ -463,7 +468,7 @@ def test_isolation_scan_refuses_a_sparse_file_without_reading_it(
     real_read = os.read
     monkeypatch.setattr(track_b.os, "read", lambda fd, n: reads.append(n) or real_read(fd, n))
     scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
-    assert scan["quarantined"] == [{"path": "run/sparse.bin", "reason": "over_scan_cap"}]
+    assert [(item["path"], item["reason"]) for item in scan["quarantined"]] == [("run/sparse.bin", "over_scan_cap")]
     assert reads == [] and scan["scan_bytes"] == 0
 
 
@@ -478,8 +483,10 @@ def test_isolation_scan_quarantines_the_rest_once_the_budget_is_spent(
     assert scan["files"] == 1
     assert [item["reason"] for item in scan["quarantined"]] == ["over_scan_budget"] * 2
     assert scan["budget_exhausted"] == "over_scan_budget"
-    # The one file scanned before the budget ran out is kept; the rest are removed.
-    assert len(list(run_dir.iterdir())) == 1
+    # The one file scanned before the budget ran out stays; the rest are moved to quarantine/.
+    assert len([path for path in run_dir.iterdir() if path.name != "quarantine"]) == 1
+    assert len(list((run_dir / "quarantine" / "run").iterdir())) == 2
+    assert all(item["redacted"] for item in scan["quarantined"])
     assert scan["clean"] is False
 
 
@@ -746,6 +753,213 @@ def test_path_tokens_are_normalised_before_the_trailing_period_is_dropped(
     scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
     flagged = {k for k in ("repo_refs", "legacy_tmp_refs", "other_run_refs", "bench_tasks_refs") if scan[k]}
     assert flagged == (set(key.split("+")) if key else set()), scan
+
+
+def test_a_temp_root_with_a_stop_character_is_refused_and_never_scans_clean(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spaced = tmp_path / "my runs"
+    spaced.mkdir()
+    with pytest.raises(SystemExit, match="splits paths at"):
+        track_b._checked_temp_root(str(spaced))
+    # The probe's case, reached without run_matrix: the scan turns its reference check off
+    # (not clean) instead of reporting a false clean, and still redacts.
+    live = spaced / "pb-own"
+    live.mkdir()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "pty.log").write_text(f"cat {spaced}/pb-other/workspace/secret.py {TOKEN}\n", encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, spaced, [TOKEN], harness_root=run_dir)
+    assert scan["reference_check"].startswith("off:")
+    assert scan["clean"] is False
+    assert scan["redacted"] == ["run/pty.log"] and TOKEN not in (run_dir / "pty.log").read_text(encoding="utf-8")
+
+
+def test_redaction_runs_when_the_reference_check_is_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A repository path holding a stop character turns the reference check off; files are
+    # still read and the token is still redacted from them.
+    spaced_repo = tmp_path / "re po"
+    monkeypatch.setattr(track_b, "REPO", spaced_repo)
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    (run_dir / "verifier").mkdir()
+    (run_dir / "verifier" / "junit.xml").write_text(f"<x>{TOKEN}</x>", encoding="utf-8")
+    (run_dir / "t.jsonl").write_text(json.dumps({"t": TOKEN}) + "\n", encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert scan["reference_check"].startswith("off:") and scan["clean"] is False
+    assert sorted(scan["redacted"]) == ["run/t.jsonl", "run/verifier/junit.xml"]
+
+
+def test_redact_tree_redacts_when_the_scan_itself_fails(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    (run_dir / "config").mkdir(parents=True)
+    (run_dir / "pty.log").write_text(f"x {TOKEN} y\n", encoding="utf-8")
+    (run_dir / "config" / "t.jsonl").write_text(json.dumps({"q": QUOTED_TOKEN}) + "\n", encoding="utf-8")
+    done = track_b.redact_tree([run_dir], [TOKEN, QUOTED_TOKEN])
+    assert sorted(done) == ["run/config/t.jsonl", "run/pty.log"]
+    assert TOKEN not in (run_dir / "pty.log").read_text(encoding="utf-8")
+
+
+def test_run_one_redacts_run_files_when_the_scan_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[Path]] = []
+
+    def boom(*args: object, **kwargs: object) -> dict[str, object]:
+        raise RuntimeError("scan blew up")
+
+    monkeypatch.setattr(track_b, "isolation_scan", boom)
+    real = track_b.redact_tree
+    monkeypatch.setattr(track_b, "redact_tree", lambda roots, secrets: calls.append(roots) or real(roots, secrets))
+    fixture = tmp_path / "task" / "fixture"
+    fixture.mkdir(parents=True)
+    (fixture / "file.txt").write_text("x\n", encoding="utf-8")
+    (tmp_path / "task" / "prompt.md").write_text("Do it.\n", encoding="utf-8")
+    task = track_b.Task(
+        id="probe", directory=tmp_path / "task", fixture=fixture, hidden_tests=tmp_path / "task",
+        prompt=tmp_path / "task" / "prompt.md", timeout_seconds=60,
+    )
+    clock = _Clock()
+    child = _Child(clock)
+
+    def spawn(*args: object, **kwargs: object) -> _Child:
+        child.sentinel = Path(kwargs["env"]["HOME"]).parent / "DONE"  # type: ignore[index]
+        return child
+
+    module = types.ModuleType("pexpect")
+    module.spawn = spawn  # type: ignore[attr-defined]
+    module.TIMEOUT = _Timeout  # type: ignore[attr-defined]
+    module.EOF = _Eof  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pexpect", module)
+    monkeypatch.setattr(track_b, "time", clock)
+    monkeypatch.setattr(track_b, "sweep_run_processes", lambda marker, roots: [])
+    monkeypatch.setattr(
+        track_b, "run_hidden_tests",
+        lambda *a, **k: {"passed": True, "verdict": "pass", "attempts": 1, "rc": 0, "counts": {}, "output_tail": ""},
+    )
+    result = track_b.run_one(task, "solo", 1, "run-1", _probe(tmp_path), tmp_path / "out", tmp_path / "temp", 60)
+    run_dir = tmp_path / "out" / "run-1" / "probe" / "solo" / "sample-1"
+    assert calls and result["isolation"]["clean"] is False
+    assert "sample-1/pty.log" in result["isolation"]["redacted"]
+    assert TOKEN not in (run_dir / "pty.log").read_text(encoding="utf-8")
+
+
+def test_the_quarantine_store_is_not_rescanned(tmp_path: Path) -> None:
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    (run_dir / "pty.log").write_text("ok\n", encoding="utf-8")
+    (run_dir / "quarantine" / "run").mkdir(parents=True)
+    (run_dir / "quarantine" / "run" / "kept.bin").write_text(f"{track_b.REPO}/x {TOKEN}\n", encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert scan["repo_refs"] == [] and scan["redacted"] == [] and scan["clean"] is True
+
+
+def test_overlong_tokens_at_the_default_chunk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _repo, run_dir, temp_root, live = _own_run_tree(tmp_path, monkeypatch)
+    (run_dir / "verifier-tmp").mkdir()
+    finished = run_dir / "verifier-tmp" / "finished.txt"
+    # A finished 70 KiB token naming bench/tasks inside one chunk is judged in full.
+    finished.write_text(f"x {track_b.TASKS}/" + "a" * (70 * 1024) + " y\n", encoding="utf-8")
+    unfinished = run_dir / "verifier-tmp" / "unfinished.txt"
+    # A token begun 70 KiB before the first SCAN_CHUNK boundary is still open there: not judged.
+    head = track_b.SCAN_CHUNK - 70 * 1024
+    unfinished.write_bytes(b"p" * (head - 1) + b" /" + b"b" * (80 * 1024) + b" end\n")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert scan["bench_tasks_refs"] == ["sample-1/verifier-tmp/finished.txt"]
+    assert scan["overlong_tokens"] == ["sample-1/verifier-tmp/unfinished.txt"]
+
+
+def test_a_quarantined_file_is_kept_only_redacted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(track_b, "SCAN_FILE_CAP", 100)
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    (run_dir / "pty.log").write_text("ok\n", encoding="utf-8")
+    (run_dir / "workspace").mkdir()
+    leak = run_dir / "workspace" / "leak.txt"
+    # Over the cap, the token straddling a 16-byte read and written raw and JSON-escaped.
+    monkeypatch.setattr(track_b, "SCAN_CHUNK", 16)
+    leak.write_text("x" * 9 + TOKEN + " " + json.dumps(QUOTED_TOKEN) + "y" * 120, encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN, QUOTED_TOKEN], harness_root=run_dir)
+    [entry] = scan["quarantined"]
+    assert entry == {
+        "path": "run/workspace/leak.txt", "reason": "over_scan_cap", "kept": "quarantine/run/workspace/leak.txt",
+        "redacted": True, "masked": 2,
+    }
+    kept = run_dir / "quarantine" / "run" / "workspace" / "leak.txt"
+    text = kept.read_text(encoding="utf-8")
+    assert TOKEN not in text and json.dumps(QUOTED_TOKEN)[1:-1] not in text and len(text) == 9 + len(TOKEN) + 1 + len(json.dumps(QUOTED_TOKEN)) + 120
+    assert stat.S_IMODE((run_dir / "quarantine").stat().st_mode) == 0o700
+    assert scan["clean"] is False
+    # The token survives nowhere under the run directory.
+    assert not any(TOKEN.encode() in p.read_bytes() for p in run_dir.rglob("*") if p.is_file() and not p.is_symlink())
+
+
+def test_mask_counts_each_occurrence_once_across_a_long_carry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A long secret makes the carry longer than a short one, so the short one is seen again in
+    # the next window; it is masked and counted once.
+    monkeypatch.setattr(track_b, "SCAN_CHUNK", 16)
+    target = tmp_path / "f.txt"
+    target.write_bytes(b"....SHORT" + b"." * 100)
+    assert track_b._mask_secrets(target, [b"SHORT", b"L" * 40]) == 1
+    assert target.read_bytes() == b"....*****" + b"." * 100
+
+
+def test_a_quarantine_file_that_cannot_be_redacted_is_deleted_with_its_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(track_b, "SCAN_FILE_CAP", 10)
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    (run_dir / "pty.log").write_text("ok\n", encoding="utf-8")
+    locked = run_dir / "locked.bin"
+    locked.write_text(f"{TOKEN} " + "z" * 40, encoding="utf-8")
+    locked.chmod(0o444)  # readable for the cap check, not writable for the in-place mask
+    if os.access(locked, os.W_OK):
+        pytest.skip("running as a user that can write a 0444 file")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    [entry] = scan["quarantined"]
+    assert entry["path"] == "run/locked.bin" and entry["size"] == len(TOKEN) + 41
+    assert entry["reason"].startswith("over_scan_cap; redaction failed, deleted:")
+    assert "kept" not in entry and not locked.exists() and not (run_dir / "quarantine").exists()
+
+
+def test_a_sparse_quarantined_file_is_masked_without_reading_its_holes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    sparse = run_dir / "sparse.bin"
+    with open(sparse, "wb") as fh:
+        fh.write(TOKEN.encode())
+        fh.truncate(1 << 40)  # 1 TiB claimed: data only at the start
+    reads: list[int] = []
+    real = os.pread
+    monkeypatch.setattr(track_b.os, "pread", lambda fd, n, off: reads.append(n) or real(fd, n, off))
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    [entry] = scan["quarantined"]
+    assert entry["kept"] == "quarantine/run/sparse.bin" and entry["masked"] == 1
+    assert sum(reads) < (16 << 20)  # the data segment only, never the hole
+    with open(run_dir / "quarantine" / "run" / "sparse.bin", "rb") as fh:
+        assert fh.read(len(TOKEN)) == b"*" * len(TOKEN)
+
+
+def test_a_secret_longer_than_the_overlap_is_redacted_across_a_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(track_b, "SCAN_CHUNK", 1024)
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    secret = "S" + "k" * (track_b.SCAN_OVERLAP + 1000)  # longer than SCAN_OVERLAP
+    log = run_dir / "pty.log"
+    log.write_text("p" * 500 + secret + " tail\n", encoding="utf-8")  # straddles window edges
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [secret], harness_root=run_dir)
+    assert scan["redacted"] == ["run/pty.log"]
+    assert secret not in log.read_text(encoding="utf-8")
+
+
+def test_reference_check_off_alone_keeps_the_row_from_being_clean(tmp_path: Path) -> None:
+    spaced = tmp_path / "my runs"
+    live = spaced / "pb-own"
+    live.mkdir(parents=True)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "pty.log").write_text("nothing to see\n", encoding="utf-8")  # otherwise clean
+    scan = track_b.isolation_scan([run_dir, live], live, spaced, [TOKEN], harness_root=run_dir)
+    assert scan["reference_check"].startswith("off:")
+    assert scan["redacted"] == [] and scan["quarantined"] == [] and scan["files"] == 1
+    assert scan["clean"] is False
 
 
 QUOTED_TOKEN = 'sk-q"uo\\te-0123456789'
@@ -1171,4 +1385,30 @@ def test_task_code_never_puts_the_workspace_ahead_of_installed_modules() -> None
     )
     assert len({path.parts[len(track_b.TASKS.parts)] for path in files}) >= 6
     for path in files:
-        assert "sys.path.insert(" not in path.read_text(encoding="utf-8"), path
+        assert not PUTS_PATH_FIRST.search(path.read_text(encoding="utf-8")), path
+
+
+# Every spelling that puts an entry ahead of what is already on sys.path: insert, a slice
+# assignment at the front, or a rebuilt list with something before the old one.
+PUTS_PATH_FIRST = re.compile(
+    r"sys\.path\.insert\s*\("
+    r"|sys\.path\s*\[\s*0?\s*:\s*0\s*\]\s*="
+    r"|sys\.path\s*=\s*\[[^\]]*\]\s*\+\s*sys\.path"
+    r"|sys\.path\s*=\s*\[[^\]]*,\s*\*\s*sys\.path"
+)
+
+
+@pytest.mark.parametrize(
+    ("line", "first"),
+    [
+        ("sys.path.insert(0, str(ROOT))", True),
+        ("sys.path[0:0] = [str(ROOT)]", True),
+        ("sys.path[:0] = [str(ROOT)]", True),
+        ("sys.path = [str(ROOT)] + sys.path", True),
+        ("sys.path = [str(ROOT), *sys.path]", True),
+        ("sys.path.append(str(ROOT))", False),
+        ("sys.path.extend([str(ROOT)])", False),
+    ],
+)
+def test_the_sys_path_guard_catches_every_way_to_go_first(line: str, first: bool) -> None:
+    assert bool(PUTS_PATH_FIRST.search(line)) is first
