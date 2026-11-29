@@ -5,11 +5,12 @@
   "plugin_sha": "1befafb314dd8124ad9225b87d0d5b064f0a6af6",
   "plugin_tree_sha": "e668fbf505d74f4eb7b35a543cfa26e70e8b0f1b",
   "harness": {
-    "repo_head": "f88dc308a65148c5fdd30e373c6f063cbb829379",
+    "repo_head": "4558eb89f0d3a8760976db9b90ba8806cfd40422",
     "runner_dirty": false,
     "tasks_dirty": false,
-    "tasks_tree": "7846d44dcb8500f398f099e972d17952635274c3",
-    "claude_version": "2.1.332 (Claude Code)"
+    "tasks_tree": "58353447b7897eac60f609861b39ca85ffeb833e",
+    "claude_version": "2.1.332 (Claude Code)",
+    "bench_pytest_version": "9.2.0"
   },
   "harness_rows": [],
   "model": "deepseek-flash[1m]",

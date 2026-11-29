@@ -96,13 +96,15 @@ verdicts are unchanged. The scorecard lists the change under
 - Not recorded by the raw rows: the session cap (derived above). The verifier
   cap is the re-verification's own, 300 s, recorded in every row.
 - `harness` in the scorecard names the code the re-verification ran: repository
-  HEAD f88dc308, with `bench/runner` and `bench/tasks` unmodified from it, the
-  `bench/tasks` tree 7846d44d, and Claude Code 2.1.332. Since the sessions ran,
-  ten task files changed how they put the workspace on `sys.path` (appended
-  instead of inserted first): four fixture `conftest.py` files, which the
-  retained workspaces predate, and six hidden-test files the re-verification ran
-  (two each in discount-strategy-refactor and jwt-auth, and the hidden
-  `conftest.py` of job-queue-retries and oauth-pkce-flow). Re-verified under the
+  HEAD 4558eb89, with the runner's code and `bench/tasks` unmodified from it, the
+  `bench/tasks` tree 58353447, Claude Code 2.1.332 and the verifier's pytest
+  9.2.0. Since the sessions ran, ten task files changed how they put the
+  workspace on `sys.path` (appended instead of inserted first): four fixture
+  `conftest.py` files, which the retained workspaces predate, and six hidden-test
+  files the re-verification ran (two each in discount-strategy-refactor and
+  jwt-auth, and the hidden `conftest.py` of job-queue-retries and
+  oauth-pkce-flow). notes-api-crud's hidden tests also gained two tests, so its
+  rows now run 28 tests where the sessions' suite had 26. Re-verified under the
   edited hidden tests, every verdict is identical.
 - The discount-strategy-refactor and jwt-auth fixtures carry a `.gitignore` that
   was seeded into the baseline's workspaces (byte-identical in every workspace
