@@ -2249,6 +2249,17 @@ class _HeldWarnings(logging.Filter):
     def __exit__(self, *_exc: Any) -> None:
         self.logger.removeFilter(self)
 
+    def drop(self) -> None:
+        """Discard the held warnings for a refusal they cannot explain (an
+        unknown item id, a field the file rules refuse): printed first, they
+        would point the reader at the identity instead of the cause. Acts
+        once, as `replay` does, so the later replay does nothing."""
+        if self.replayed:
+            return
+        self.replayed = True
+        self.__exit__()
+        self.records = []
+
     def replay(self) -> None:
         """Print the held warnings as the memory skill would have. Acts once
         per command: a later call does nothing."""
@@ -2268,9 +2279,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # the roots, a refusal's root check and a memory store the command opens
     # read the same git answers, each asked once, so a refusal names the
     # cause the guard decided on.
-    # A REFUSAL REPLAYS AT ITS OWN PRINT (`_main`, `_handle_write_or_show`),
-    # so the decline precedes the refusal text. Here a raised command, or a
-    # failing one that did not replay, replays; `replay` acts once.
+    # A REFUSAL REPLAYS AT ITS OWN PRINT (`_main`), so the decline precedes
+    # the refusal text, or drops the warnings when they cannot explain it
+    # (`_handle_write_or_show`). Here a raised command, or a failing one that
+    # did neither, replays; `replay` and `drop` act once between them.
     with _HeldWarnings() as held, _memory_api().detection_pass():
         try:
             code = _main(args, backlog_dir, held)
@@ -2323,8 +2335,10 @@ def _handle_repair(path: Path, force: bool = False) -> int:
 
 
 def _handle_write_or_show(args: argparse.Namespace, path: Path, held: _HeldWarnings) -> int:
-    """Run `show` or a write. A refusal printed here prints the held
-    decline first (`held.replay`), as a refusal raised to `_main` does."""
+    """Run `show` or a write. A refusal printed here is about the file's own
+    content (an unknown item, a field the rules refuse), which no identity
+    warning explains, so it drops the held warnings (`held.drop`); a
+    refusal raised to `_main` prints them first."""
     data = load_or_create(path)
     # Schema problems are file-local, so they show even with --no-reconcile.
     schema = [f"schema: {problem}" for problem in validate(data)]
@@ -2353,7 +2367,7 @@ def _handle_write_or_show(args: argparse.Namespace, path: Path, held: _HeldWarni
     else:
         item = find_item(data, args.item_id)
         if item is None:
-            held.replay()
+            held.drop()
             if any(i.get("id") == args.item_id for i in _archived(data)):
                 print(
                     f"refused: item {args.item_id!r} is archived. "
@@ -2371,7 +2385,7 @@ def _handle_write_or_show(args: argparse.Namespace, path: Path, held: _HeldWarni
 
     problems = save(data, path)
     if problems:
-        held.replay()
+        held.drop()
         print("refused, nothing written:", file=sys.stderr)
         for problem in problems:
             print(f"  {problem}", file=sys.stderr)

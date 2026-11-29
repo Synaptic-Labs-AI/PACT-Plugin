@@ -3539,12 +3539,13 @@ def _cli_run(start: Path, store: Path, *argv: str) -> "subprocess.CompletedProce
     )
 
 
-def test_every_refused_write_prints_the_decline_before_its_refusal(tmp_path):
-    """A write refused after the backlog file is read (no such item, an
-    archived item, a document `save` refuses) prints the memory skill's
-    decline of the canonical id first, then the refusal, as a refusal
-    raised before the read does. The controls show the same checkout's
-    successful writes print nothing.
+def test_a_refusal_of_the_files_own_content_prints_no_identity_decline(tmp_path):
+    """A write refused for the backlog file's own content (no such item, an
+    archived item, a document `save` refuses) prints only its refusal: the
+    memory skill's decline of the canonical id cannot explain it, and
+    printed first it would point the reader at the identity. The controls
+    show the same checkout's successful writes print nothing. RED WHEN such
+    a refusal replays the identity warnings.
 
     Real repositories, real git, the CLI; a submodule with no origin is the
     layout whose canonical id the memory skill declines."""
@@ -3564,10 +3565,10 @@ def test_every_refused_write_prints_the_decline_before_its_refusal(tmp_path):
     }
 
     outcomes = {
-        refusal: (run.returncode, 0 <= run.stderr.find("so no project id was derived") < run.stderr.find(refusal))
+        refusal: (run.returncode, refusal in run.stderr, "so no project id was derived" in run.stderr)
         for refusal, run in refusals.items()
     }
-    assert outcomes == {refusal: (backlog._EXIT_REFUSED, True) for refusal in refusals}, {
+    assert outcomes == {refusal: (backlog._EXIT_REFUSED, True, False) for refusal in refusals}, {
         refusal: run.stderr for refusal, run in refusals.items()}
 
 
