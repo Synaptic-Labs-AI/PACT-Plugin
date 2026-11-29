@@ -2919,6 +2919,36 @@ def test_only_placed_here_moves_only_this_checkouts_memories(shared_app, store, 
     assert _placed_rows(store) == after
 
 
+def test_the_refusal_offers_only_placed_here_only_when_it_moves_something(
+    identity_env, store, monkeypatch, capfd,
+):
+    """x/app and y/app both wrote 'app', and no memory of it has every file
+    row in x/app: the whole-bucket refusal from x/app does not send the user
+    to --only-placed-here, which would move nothing, and says so. RED WHEN the
+    refusal suggests the flag regardless."""
+    from scripts import memory_api
+
+    for memo in (memory_api._LEGACY_SCOPE_CACHE, memory_api._UNPROVEN_WARNED):
+        memo.clear()
+    x = make_repo(identity_env / "x" / "app", remote="https://github.com/a/app.git")
+    y = make_repo(identity_env / "y" / "app", remote="https://github.com/b/app.git")
+    (y / "g.py").write_text("y\n")
+    _seed_linked(store, "app", "theirs001", [str(y / "g.py")])
+    _seed_linked(store, "app", "bare00001", [])
+    monkeypatch.chdir(x)
+    code, refused = _cli(
+        ["project-id", "rekey", "--from=app", "--to=github.com/a/app", "--db-path", str(store)], capfd,
+    )
+    assert (code, refused.get("error")) == (1, "REKEY_REFUSED"), refused
+    assert "run the same command with --only-placed-here" not in refused["message"], refused
+    assert "--only-placed-here would move nothing" in refused["message"], refused
+    code, plan = _cli(
+        ["project-id", "rekey", "--from=app", "--to=github.com/a/app", "--only-placed-here",
+         "--db-path", str(store)], capfd,
+    )
+    assert code == 0 and plan["result"]["memories"] == 0, plan
+
+
 def test_only_placed_here_is_refused_for_another_target(shared_app, store, capfd):
     """Only this checkout's own id takes the partial move: any other
     well-formed target is a policy refusal (REKEY_REFUSED, exit 1), as every

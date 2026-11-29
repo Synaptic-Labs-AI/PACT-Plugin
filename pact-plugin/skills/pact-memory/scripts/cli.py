@@ -1784,14 +1784,25 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         # A MOVE INTO THIS CHECKOUT'S ID OF A BUCKET THE READ RULES SAY IS NOT
         # ITS OWN merges another repository's rows into this one and cannot be
         # undone, so the dry run refuses too rather than report a clean plan.
-        partial = (
-            " To move only the memories whose every file row lies in this "
-            "checkout, pass --only-placed-here together with "
-            "--from-another-repository, only with that approval."
-            if canonical_foreign
-            else " To move only the memories whose every file row lies in this "
-            "checkout, run the same command with --only-placed-here."
-        )
+        # OFFERED ONLY WHEN IT MOVES SOMETHING, as the shared-bucket warning
+        # offers it: a bucket with no memory placed here has the whole move
+        # above as its only route.
+        if not args.only_placed_here and not _placed_split(memory, store, from_id)["placed"]:
+            partial = (
+                " --only-placed-here would move nothing: no memory of the "
+                "bucket has every file row in this checkout."
+            )
+        elif canonical_foreign:
+            partial = (
+                " To move only the memories whose every file row lies in this "
+                "checkout, pass --only-placed-here together with "
+                "--from-another-repository, only with that approval."
+            )
+        else:
+            partial = (
+                " To move only the memories whose every file row lies in this "
+                "checkout, run the same command with --only-placed-here."
+            )
         if args.only_placed_here:
             partial = (
                 " With --only-placed-here, add --from-another-repository, only "
