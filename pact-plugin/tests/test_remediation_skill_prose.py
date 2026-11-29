@@ -7708,7 +7708,7 @@ class TestEveryRouteEntryConditionIsARoute:
         ("call", "<name imported from a project module cli: LegacyBucketWriteRefusedError>"): (
             "memory_api's error class, caught by a command"
         ),
-        ("call", "<name imported from a project module cli: GitHubPayloadIdRefusedError>"): (
+        ("call", "<name imported from a project module cli: PayloadIdRefusedError>"): (
             "memory_api's error class, caught by a command"
         ),
         ("call", "<name imported from a project module cli: ProjectIdentityUnresolvedError>"): (

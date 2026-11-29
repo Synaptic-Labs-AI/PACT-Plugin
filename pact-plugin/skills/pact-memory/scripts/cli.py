@@ -62,7 +62,7 @@ from scripts.database import (
     origin_url_in_config,
 )
 from scripts.memory_api import (
-    GitHubPayloadIdRefusedError,
+    PayloadIdRefusedError,
     LegacyBucketWriteRefusedError,
     PACTMemory,
     ProjectIdentityUnresolvedError,
@@ -646,7 +646,7 @@ def cmd_save(args, db_path=None):
         # An env/session-record disagreement remains distinct from an
         # unresolved identity, whose subclass is caught above.
         _error("SCOPE_DISAGREEMENT", _scope_disagreement_message(exc))
-    except GitHubPayloadIdRefusedError as exc:
+    except PayloadIdRefusedError as exc:
         # Before the field-validation arm: no field list and no field note.
         _error("INVALID_INPUT", escape_for_envelope(_scrub(str(exc))), exit_code=2)
     except ValueError as exc:
@@ -922,7 +922,7 @@ def cmd_update(args, db_path=None):
         _error(
             "LEGACY_BUCKET_WRITE_REFUSED", _scope_disagreement_message(exc), exit_code=2
         )
-    except GitHubPayloadIdRefusedError as exc:
+    except PayloadIdRefusedError as exc:
         # Before the field-validation arm: no field list and no field note.
         _error("INVALID_INPUT", escape_for_envelope(_scrub(str(exc))), exit_code=2)
     except PrefixTooShortError as exc:

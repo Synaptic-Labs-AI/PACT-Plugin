@@ -121,6 +121,8 @@ def test_a_supplied_project_id_takes_the_payload_fold(tmp_path):
     assert memory_api.PACTMemory(project_id="GitHub.com/Acme/Widget", db_path=db)._project_id == "github.com/acme/widget"
     with pytest.raises(ValueError):
         memory_api.PACTMemory(project_id="h.example/o/r;tok", db_path=db)
+    with pytest.raises(ValueError, match="names no GitHub repository"):
+        memory_api.PACTMemory(project_id="github.com/Acme", db_path=db)
     assert memory_api.PACTMemory(project_id="my;folder", db_path=db)._project_id == "my;folder"
 
 

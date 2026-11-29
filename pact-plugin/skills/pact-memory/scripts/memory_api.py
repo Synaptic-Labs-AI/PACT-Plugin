@@ -1378,12 +1378,13 @@ _REDIRECT_MOVED_REMEDY = (
 
 def _folded_payload_project(payload_id: Any) -> Any:
     """A caller's `project_id` through `database.folded_github_id`, the fold
-    a rekey target takes too. Raises GitHubPayloadIdRefusedError for a
-    port-less github.com value no pin may hold."""
+    a rekey target takes too. Raises PayloadIdRefusedError for a value it
+    refuses: a `/` and a `;` anywhere (any host), or a port-less github.com
+    value that is not owner/repo."""
     try:
         return folded_github_id(payload_id, "project_id")
     except ValueError as exc:
-        raise GitHubPayloadIdRefusedError(f"{exc} Nothing was written.") from None
+        raise PayloadIdRefusedError(f"{exc} Nothing was written.") from None
 
 
 def _decline_cause(token: Optional[str], cause_detail: Optional[str]) -> Optional[str]:
@@ -3150,10 +3151,12 @@ class LegacyBucketWriteRefusedError(ValueError):
     it as `LEGACY_BUCKET_WRITE_REFUSED`, exit 2, with no field list."""
 
 
-class GitHubPayloadIdRefusedError(ValueError):
-    """A save or update payload's port-less github.com `project_id` is not
-    owner/repo of GitHub names (`_folded_payload_project`). Invalid input:
-    the CLI reports it as `INVALID_INPUT`, exit 2, with no field list."""
+class PayloadIdRefusedError(ValueError):
+    """A save or update payload's `project_id` that the payload fold refuses
+    (`_folded_payload_project`): an id holding a `/` and a `;` anywhere, on
+    any host, or a port-less github.com id that is not owner/repo of GitHub
+    names. Invalid input: the CLI reports it as `INVALID_INPUT`, exit 2, with
+    no field list, and the message names the rule, never the value."""
 
 
 class HiddenBucketMoveRefusedError(LegacyBucketWriteRefusedError):
@@ -3229,7 +3232,12 @@ class PACTMemory:
         Raises:
             ValueError: If a SUPPLIED `project_id` or `session_id` is not a
                 non-empty string free of control characters and lone
-                surrogates. A falsy supplied value still means "auto-detect"
+                surrogates, or a supplied `project_id` is one the payload
+                fold refuses (`database.folded_github_id`): a `/` and a `;`
+                anywhere in it, or a port-less github.com id that is not
+                owner/repo (`github.com/Acme`). A supplied github.com id is
+                folded as a pin is (`github.com/Acme/Widget` becomes
+                `github.com/acme/widget`). A falsy supplied value still means "auto-detect"
                 — the guard sits INSIDE the truthy branch, so
                 `project_id=""` keeps its documented detection meaning
                 instead of becoming a refusal. A value is refused here
@@ -3267,9 +3275,9 @@ class PACTMemory:
             project_id = folded_github_id(project_id, "project_id")
             self._project_id: Optional[str] = project_id
             self._project_id_source = "supplied"
-            # A SUPPLIED value is arbitrary by design: the caller named the
-            # destination. It is neither canonicalised nor classified as a
-            # folder name, so the disclosure says so rather than guessing.
+            # A SUPPLIED value names its own destination: past the payload fold
+            # above it is not classified as canonical or as a folder name, so
+            # the disclosure says so rather than guessing.
             self._project_id_shape = "caller"
             self._legacy_project_basename = None
             self._override_ignored = None

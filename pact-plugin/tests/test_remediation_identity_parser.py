@@ -3820,7 +3820,7 @@ def test_an_id_whose_path_holds_a_semicolon_is_refused_everywhere(value):
     assert "tok" not in str(refused.value)
     from scripts import memory_api
 
-    with pytest.raises(memory_api.GitHubPayloadIdRefusedError):
+    with pytest.raises(memory_api.PayloadIdRefusedError):
         memory_api._folded_payload_project(value)
 
 
