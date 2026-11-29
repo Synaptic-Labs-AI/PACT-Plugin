@@ -172,9 +172,36 @@ class TestOverrideReadIsBounded:
         common = tmp_path / "common"
         common.mkdir()
         (common / "pact-project-id").write_bytes(b"a" * 8192)
-        read = project_identity.read_override(common)
+        sizes = []
+        real_open = open
+
+        class _Unbounded(Exception):
+            pass
+
+        class _Recording:
+            def __init__(self, handle):
+                self._handle = handle
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return self._handle.__exit__(*exc)
+
+            def read(self, size=-1):
+                if size is None or size < 0:
+                    raise _Unbounded("the override file was read whole")
+                sizes.append(size)
+                return self._handle.read(size)
+
+        def recording_open(*args, **kwargs):
+            return _Recording(real_open(*args, **kwargs))
+
+        with patch.object(project_identity, "open", recording_open, create=True):
+            read = project_identity.read_override(common)
         assert read.value is None
         assert read.reason == "too_long"
+        assert sizes == [project_identity._MAX_OVERRIDE_BYTES + 1], sizes
 
     def test_a_usable_file_still_reads(self, tmp_path):
         """Positive control: the bound must not break the ordinary file."""
