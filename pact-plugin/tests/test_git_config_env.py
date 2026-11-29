@@ -1,0 +1,68 @@
+"""
+Location: pact-plugin/tests/test_git_config_env.py
+Summary: Every `git config --local` read the identity and the project-root
+         check make still answers with GIT_CONFIG set in the environment:
+         git refuses `--local` beside GIT_CONFIG (exit 129), so each read
+         drops it. Covers the core.bare reads in project_identity and
+         project_scope and the submodule core.worktree read.
+Used by: pytest; real git, real files, no network.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+
+import pytest
+
+from scripts import project_identity as pi
+from shared import project_scope
+
+
+def _git(*args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", *args], check=True, capture_output=True, env=env)
+
+
+@pytest.fixture
+def git_config_set(monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG", os.devnull)
+
+
+def test_git_refuses_local_beside_git_config(tmp_path, git_config_set):
+    """The premise: with GIT_CONFIG set, `git config --local` exits 129."""
+    _git("init", "-q", str(tmp_path / "r"))
+    result = subprocess.run(
+        ["git", "--git-dir", str(tmp_path / "r" / ".git"), "config", "--local", "--get", "core.bare"],
+        capture_output=True,
+    )
+    assert result.returncode == 129, result
+
+
+def test_the_identity_bare_read_answers_with_git_config_set(tmp_path, git_config_set):
+    """A separate-git-dir checkout reads not bare, and a bare repository
+    bare. RED WHEN GIT_CONFIG reaches the `--local` read (None)."""
+    _git("init", "-q", "--separate-git-dir", str(tmp_path / "store.git"), str(tmp_path / "work"))
+    _git("init", "-q", "--bare", str(tmp_path / "hub.git"))
+    assert pi._git_dir_is_bare(tmp_path / "store.git") is False
+    assert pi._git_dir_is_bare(tmp_path / "hub.git") is True
+
+
+def test_the_root_check_takes_a_bare_repository_with_git_config_set(tmp_path, git_config_set):
+    """A linked worktree of a bare repository is a real checkout: its common
+    dir reads bare. RED WHEN GIT_CONFIG reaches the `--local` read."""
+    hub = tmp_path / "hub.git"
+    _git("init", "-q", "--bare", str(hub))
+    _git("--git-dir", str(hub), "worktree", "add", "-q", "--orphan", str(tmp_path / "wt"))
+    assert project_scope._repository_is_bare(hub) is True
+
+
+def test_the_submodule_worktree_read_answers_with_git_config_set(tmp_path, git_config_set):
+    """A submodule admin dir whose core.worktree names the checkout is
+    accepted. RED WHEN GIT_CONFIG reaches the `--local` read (unread)."""
+    admin = tmp_path / "super" / ".git" / "modules" / "sub"
+    checkout = tmp_path / "super" / "sub"
+    admin.parent.mkdir(parents=True)
+    _git("init", "-q", "--separate-git-dir", str(admin), str(checkout))
+    _git("--git-dir", str(admin), "config", "core.worktree", "../../../sub")
+    assert pi._admin_dir_refusal(admin, checkout) is None

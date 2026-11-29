@@ -409,7 +409,8 @@ def _repository_is_bare(common_dir: Path) -> bool:
             ["--git-dir", str(common_dir), *CORE_BARE_ARGS],
             timeout=5,
             text=False,
-            env=git_env_without_location(),
+            # `--local` with GIT_CONFIG set exits 129, which reads as not bare.
+            env=git_env_without_location(without=("GIT_CONFIG",)),
         )
     except (OSError, ValueError):
         return False

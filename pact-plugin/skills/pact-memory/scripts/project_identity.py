@@ -2739,6 +2739,7 @@ def _admin_dir_refusal(admin_dir: Path, asked_root: Path) -> Optional[str]:
         # `--local`: the admin dir's OWN config only. A global, system or
         # environment `core.worktree` is not this submodule's record, and
         # reading one would let machine-local config vouch for a pointer.
+        # GIT_CONFIG is dropped: `--local` with it set exits 129.
         argv = ["git", "--git-dir", str(admin_dir), "config", "--local", "--get", "core.worktree"]
         result = answered_once(
             argv,
@@ -2747,10 +2748,10 @@ def _admin_dir_refusal(admin_dir: Path, asked_root: Path) -> Optional[str]:
                 capture_output=True,
                 text=False,
                 timeout=5,
-                env=git_env_without_location(),
+                env=git_env_without_location(without=("GIT_CONFIG",)),
             ),
             text=False,
-            env=git_env_without_location(),
+            env=git_env_without_location(without=("GIT_CONFIG",)),
         )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError, ValueError):
         # UNPROVABLE, so FAIL CLOSED. This function is reached only for the
@@ -3006,7 +3007,8 @@ def _git_dir_is_bare(common_dir: Path) -> Optional[bool]:
     `bare =` false. An unset key is not bare. None when git cannot answer (a
     timeout, no git, or an exit other than 0 or 1, which includes a config
     or a value git refuses). `database.core_bare_answer` gives the same
-    answers from the config file.
+    answers from the config file. GIT_CONFIG is dropped from git's
+    environment: `--local` with it set exits 129.
     """
     try:
         from shared.git_helpers import CORE_BARE_ARGS, answered_once, core_bare_answer_from
@@ -3020,10 +3022,10 @@ def _git_dir_is_bare(common_dir: Path) -> Optional[bool]:
                 capture_output=True,
                 text=False,
                 timeout=5,
-                env=git_env_without_location(),
+                env=git_env_without_location(without=("GIT_CONFIG",)),
             ),
             text=False,
-            env=git_env_without_location(),
+            env=git_env_without_location(without=("GIT_CONFIG",)),
         )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError, ValueError):
         return None
