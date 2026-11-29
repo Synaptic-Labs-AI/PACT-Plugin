@@ -943,6 +943,58 @@ class TestRekeyCounterMeaning:
 # ---------------------------------------------------------------------------
 
 class TestSubsetMove:
+    def test_relations_repointed_counts_only_edges_that_existed_and_survive(self, rekey_env):
+        """Merging f-old into f-new repoints its one live relation; two orphan
+        relations (their other file gone) are dropped and not counted. RED
+        WHEN relations_repointed counts the dropped orphans."""
+        _seed(
+            rekey_env,
+            [("m1", LEGACY)],
+            files=[
+                ("f-old", "src/x.py", LEGACY),
+                ("f-new", "src/x.py", CANONICAL),
+                ("f-other", "src/other.py", CANONICAL),
+            ],
+            links=[("m1", "f-old")],
+            relations=[("f-old", "f-other")],
+        )
+        raw = db_sqlite3.connect(str(rekey_env.store))
+        raw.execute("PRAGMA foreign_keys = OFF")
+        raw.execute(
+            "INSERT INTO file_relations (source_file, target_file, relationship) "
+            "VALUES ('f-old', 'f-gone', 'imports'), ('f-gone2', 'f-old', 'imports')"
+        )
+        raw.commit()
+        raw.close()
+        with db_connection(rekey_env.store) as conn:
+            plan = rekey_project(conn, LEGACY, CANONICAL, dry_run=True)
+            assert plan["relations_repointed"] == 1, plan
+            applied = rekey_project(conn, LEGACY, CANONICAL, dry_run=False)
+            assert applied["relations_repointed"] == 1, applied
+            assert conn.execute("SELECT COUNT(*) FROM file_relations").fetchone()[0] == 1
+
+    def test_a_partial_move_does_not_count_the_edges_its_copy_creates(self, rekey_env):
+        """m1 moves; f-merge (its own row) merges into the target's row of that
+        path, and f-shared, also linked by the staying m2, is copied. The copy
+        adds an edge copy -> f-merge that did not exist before the move, so
+        relations_repointed counts only the original f-shared -> f-merge. RED
+        WHEN the copy's new edge is counted."""
+        _seed(
+            rekey_env,
+            [("m1", LEGACY), ("m2", LEGACY)],
+            files=[
+                ("f-merge", "src/m.py", LEGACY),
+                ("f-target", "src/m.py", CANONICAL),
+                ("f-shared", "src/s.py", LEGACY),
+            ],
+            links=[("m1", "f-merge"), ("m1", "f-shared"), ("m2", "f-shared")],
+            relations=[("f-shared", "f-merge")],
+        )
+        with db_connection(rekey_env.store) as conn:
+            applied = rekey_project(conn, LEGACY, CANONICAL, dry_run=False, memory_ids=["m1"])
+            assert applied["files_copied"] == 1, applied
+            assert applied["relations_repointed"] == 1, applied
+
     def test_an_orphan_link_is_no_memory_that_stays_in_a_partial_move(self, rekey_env):
         """A file row linked by the moved memory and by an orphan link (its
         memory gone) belongs to the moved memory alone: it moves, nothing is

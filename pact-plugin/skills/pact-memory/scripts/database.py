@@ -3127,15 +3127,16 @@ def rekey_project(
                 if not linkers & moved:
                     continue
                 (exclusive if linkers <= moved else shared).append((old_id, old_path))
-            _copy_shared_file_rows(
-                conn, shared, {old_id for old_id, _path in exclusive}, to_id, moved, counters
-            )
+            copy_plan = (shared, {old_id for old_id, _path in exclusive})
             old_files = exclusive
 
         # EACH EDGE COUNTS ONCE, so the count is taken once, BEFORE any row
-        # moves: every relation with at least one end on a `from` row that
-        # merges into an existing target row. Counting per merged row instead
-        # counted an edge twice when both of its ends merged.
+        # moves or is copied: every relation with at least one end on a
+        # `from` row that merges into an existing target row, and the other
+        # end on a file row that exists. Counting per merged row instead
+        # counted an edge twice when both of its ends merged; an orphan
+        # relation is dropped with its row, and an edge a copy creates
+        # (`_copy_shared_file_rows`) did not exist before the move.
         merging = {
             row[0] for row in conn.execute(
                 "SELECT o.id FROM files o JOIN files t "
@@ -3143,12 +3144,19 @@ def rekey_project(
                 (to_id, from_id),
             ).fetchall()
         } & {old_id for old_id, _path in old_files}
-        counters["relations_repointed"] = sum(
-            1 for source_file, target_file in conn.execute(
-                "SELECT source_file, target_file FROM file_relations"
-            ).fetchall()
-            if source_file in merging or target_file in merging
-        ) if merging else 0
+        if merging:
+            existing_files = {row[0] for row in conn.execute("SELECT id FROM files").fetchall()}
+            counters["relations_repointed"] = sum(
+                1 for source_file, target_file in conn.execute(
+                    "SELECT source_file, target_file FROM file_relations"
+                ).fetchall()
+                if (source_file in merging and target_file in existing_files)
+                or (target_file in merging and source_file in existing_files)
+            )
+        else:
+            counters["relations_repointed"] = 0
+        if memory_ids is not None:
+            _copy_shared_file_rows(conn, copy_plan[0], copy_plan[1], to_id, moved, counters)
 
         for old_id, old_path in old_files:
             target = conn.execute(
