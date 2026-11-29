@@ -1678,11 +1678,19 @@ def read_session_record(folder) -> dict | None:
     if first is None:
         record.pop("started_at", None)
         return record
+    recorded = record.get("started_at")
     try:
-        if datetime.fromisoformat(record["started_at"]) < datetime.fromisoformat(first):
-            return record
-    except Exception:
-        pass
+        recorded_time = datetime.fromisoformat(recorded) if isinstance(recorded, str) else None
+    except ValueError:
+        recorded_time = None
+    # A recorded start with no zone cannot be ordered against the journal's
+    # zone-aware one, so it is unusable and the journal's time dates the session.
+    if (
+        recorded_time is not None
+        and recorded_time.tzinfo is not None
+        and recorded_time < datetime.fromisoformat(first)
+    ):
+        return record
     record["started_at"] = first
     return record
 

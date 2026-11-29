@@ -2063,6 +2063,20 @@ def test_a_journal_that_starts_later_does_not_move_the_start(tmp_path):
     assert pact_context.read_session_record(tmp_path)["started_at"] == "2021-01-01T00:00:00+00:00"
 
 
+@pytest.mark.parametrize("recorded", ["2021-01-01T00:00:00", "not a time", 20210101, None])
+def test_a_zoneless_or_unreadable_recorded_start_takes_the_journal_time(tmp_path, recorded):
+    """A recorded started_at with no zone (or no readable time) cannot be
+    ordered against the journal's zone-aware first event, so the journal's
+    time dates the session, even though the recorded value is earlier.
+    RED WHEN the zoneless recorded value is kept or the read raises."""
+    record = {"session_id": "s"}
+    if recorded is not None:
+        record["started_at"] = recorded
+    (tmp_path / "pact-session-context.json").write_text(json.dumps(record))
+    _journal(tmp_path, "2022-01-01T00:00:00Z")
+    assert pact_context.read_session_record(tmp_path)["started_at"] == "2022-01-01T00:00:00Z"
+
+
 @pytest.mark.parametrize("how", ["no_journal", "symlinked_journal", "zoneless_first_event"])
 def test_a_session_with_no_confirmed_start_is_not_evidence(tmp_path, how):
     """A healed or resumed session whose journal gives no readable first
