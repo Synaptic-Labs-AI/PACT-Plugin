@@ -487,6 +487,12 @@ def unread_reason_keys(
                 continue
             if isinstance(node, ast.keyword):
                 call = parents[id(node)]
+                if not isinstance(call, ast.Call):
+                    # A class keyword (`class X(Base, reason=...)`) is no form
+                    # this census reads, so it is reported, not skipped.
+                    if node.arg == "reason":
+                        lines.add(call.lineno)
+                    continue
                 callee = (qualified_name(call.func, aliases) or "").rpartition(".")[2]
                 if node.arg == "reason" and not (_builds_dict(call, aliases) or callee in defined):
                     lines.add(call.lineno)

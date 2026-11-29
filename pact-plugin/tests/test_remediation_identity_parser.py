@@ -762,6 +762,9 @@ class TestOneDeclineRecord:
             class Keys:
                 REASON = "reason"  # read
 
+            class Tagged(Keys, reason="r"):  # unread
+                pass
+
             def helper(reason=None):
                 return reason
 
@@ -791,7 +794,7 @@ class TestOneDeclineRecord:
             for number, line in enumerate(source.splitlines(), start=1)
             if line.rstrip().endswith(("# unread", "# read"))
         }
-        assert len(expected) == 20, expected
+        assert len(expected) == 21, expected
         found = set(unread_reason_keys(ast.parse(source)))
         assert {number: ("unread" if number in found else "read") for number in expected} == expected
         assert found <= set(expected), sorted(found - set(expected))
