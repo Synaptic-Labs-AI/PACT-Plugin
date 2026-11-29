@@ -3380,10 +3380,11 @@ def test_an_unproven_bucket_says_its_sessionless_rows_may_be_another_checkouts(
     with caplog.at_level(logging.WARNING):
         _cli(["list", "--db-path", str(store)], capfd)
     assert phrase in caplog.text, caplog.text
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as exited:
         main(["project-id", "rekey", "--from=widget", "--to=github.com/acme/widget",
               "--db-path", str(store)])
     captured = capfd.readouterr()
+    assert exited.value.code == 0, captured
     assert phrase in captured.out + captured.err, captured
 
 
