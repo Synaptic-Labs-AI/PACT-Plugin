@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -842,6 +843,48 @@ def test_reverify_main_writes_the_untracked_summary(tmp_path: Path, monkeypatch:
          "directories": [{"path": ".venv", "files": 3}]}
     ]
 
+
+def test_reverify_outputs_are_private_and_redacted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    token = "sk-reverify-token-0123456789"
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    (tmp_path / "token").write_text(token + "\n", encoding="utf-8")
+    (probe / "manifest.json").write_text(json.dumps({"provider": {"token_file": str(tmp_path / "token")}}), encoding="utf-8")
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "results.jsonl").write_text(json.dumps({"task": "t", "condition": "pact", "sample": 1}) + "\n", encoding="utf-8")
+    caveats = tmp_path / "caveats.json"
+    caveats.write_text(json.dumps([f"a caveat naming {token}"]), encoding="utf-8")
+
+    def fake_row(row, src, out, tasks_root):
+        return {
+            **row, "status": "success", "outcome_pass": True, "completed": True, "sentinel": True,
+            "timed_out": False, "hidden": {"passed": True, "counts": _counts(passed=1)}, "error": f"saw {token}",
+            "original": {"status": "success", "hidden_rc": 0, "hidden_passed": True},
+            "integrity": {"passed": True, "failures": [], "untracked": []},
+        }
+
+    monkeypatch.setattr(reverify, "reverify_row", fake_row)
+    monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {"claude_version": "9.9.9 (host)"})
+    before = os.umask(0o022)
+    try:
+        out = tmp_path / "out"
+        assert reverify.main([
+            "--source", str(source), "--out", str(out), "--run-id", "r", "--model", "m", "--samples", "1",
+            "--probe", str(probe), "--tasks-root", str(tmp_path / "tasks"), "--caveats-file", str(caveats),
+        ]) == 0
+        assert os.umask(0o022) == 0o022  # the caller's umask is restored
+    finally:
+        os.umask(before)
+    assert stat.S_IMODE(out.stat().st_mode) == 0o700
+    for name in ("results.jsonl", "scorecard.json", "summary.json"):
+        assert stat.S_IMODE((out / name).stat().st_mode) == 0o600, name
+        assert token not in (out / name).read_text(encoding="utf-8"), name
+    assert "saw [REDACTED]" in (out / "results.jsonl").read_text(encoding="utf-8")
+    assert "a caveat naming [REDACTED]" in (out / "scorecard.json").read_text(encoding="utf-8")
+    # The re-verifying host's CLI version is the verifier's, never published as the sessions'.
+    harness = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))["harness"]
+    assert harness == {"verifier_claude_version": "9.9.9 (host)"}
 
 
 # --- cycle 6: subject git config never runs, harness covers prepare.py, resume refuses ---

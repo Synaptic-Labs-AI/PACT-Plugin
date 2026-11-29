@@ -72,8 +72,12 @@ mix. `elapsed_seconds` runs from spawn to the end of the post-run quiet window;
 `bench/runner/reverify.py` re-scores a retained run's workspaces under the
 shipped verifier, after integrity checks (recorded HEAD, no modified tracked
 file, nothing newer than `pty.log`), and writes a scorecard through the same
-producer with a `derivation` block. The verdict rule itself lives in
-`bench/runner/verdict.py`, shared with `bench/tasks/validate.py`.
+producer with a `derivation` block. Its outputs are private (files 0600,
+directories 0700) and have the provider token redacted, as the runner's are. Its
+`harness` names the re-verifying host's CLI as `verifier_claude_version` and has
+no `claude_version`: the version the sessions ran under was not recorded. The
+verdict rule itself lives in `bench/runner/verdict.py`, shared with
+`bench/tasks/validate.py`.
 
 ## Startup and safety
 

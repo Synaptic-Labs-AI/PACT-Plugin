@@ -15,7 +15,9 @@ WHAT THIS OWNS
     (track_b.collect_evidence): a value the run did not record stays None, never 0.
   - results.jsonl, scorecard.json and summary.json in --out, produced by track_b.build_documents
     (the same producer a live matrix uses) with a derivation block that names the original
-    scorer, the integrity checks, and every row whose verdict changed.
+    scorer, the integrity checks, and every row whose verdict changed. They are written 0600
+    (directories 0700) with the provider token redacted, as the runner's outputs are, and the
+    harness names this host's CLI as verifier_claude_version, never as the sessions' version.
 
 A row that fails integrity is status "error" (no verdict produced) and leaves n; the original
 verdict is never reused for it.
@@ -26,7 +28,7 @@ USED BY
       --source bench/.runs/track-b/n3-2026-11-26b --run-id track-b-n3-2026-11-26b \
       --model 'deepseek-flash[1m]' --samples 3 --derived-session-cap 1800 \
       --caveats-file bench/track-b/results/4.8.38/track-b-n3-2026-11-26b/reverify-caveats.json \
-      --out bench/.runs/track-b/n3-2026-11-26b-reverify
+      --out bench/.runs/track-b/n3-2026-11-26b-reverify-r7
 """
 from __future__ import annotations
 
@@ -472,6 +474,13 @@ def _file_caveats(path: str | None) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Rows, scorecard and summary can carry the provider token (an error text, a caveat), as the
+    # runner's can: create everything 0600/0700 under a private umask, as track_b.main does.
+    with track_b.prepare.private_umask():
+        return _reverify(argv)
+
+
+def _reverify(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(description="Re-verify retained Track B workspaces under the shipped verifier.")
     parser.add_argument("--source", required=True, help="retained raw run directory holding results.jsonl")
     parser.add_argument("--out", required=True, help="output directory (gitignored run state)")
@@ -498,8 +507,14 @@ def main(argv: list[str] | None = None) -> int:
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         rows = list(pool.map(lambda row: reverify_row(row, source, out, tasks_root), raw))
     rows.sort(key=lambda row: (row["task"], row["condition"], int(row["sample"])))
+    token = track_b._provider_token(probe)
+    for row in rows:
+        track_b._redact_row(row, token)
     (out / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     harness = track_b.harness_provenance()
+    # The CLI on this host did not run the sessions; the version the sessions ran under was
+    # not recorded. Named for the verifier so it is never read as the sessions' version.
+    harness["verifier_claude_version"] = harness.pop("claude_version", None)
     integrity_passed = sum(1 for row in rows if row["integrity"]["passed"])
     session_recorded = any(row.get("session_timeout_seconds") for row in rows)
     derivation = {
@@ -566,6 +581,8 @@ def main(argv: list[str] | None = None) -> int:
         caveats=caveats,
         derivation=derivation,
     )
+    track_b._redact_row(scorecard, token)
+    track_b._redact_row(summary, token)
     (out / "scorecard.json").write_text(json.dumps(scorecard, indent=2) + "\n", encoding="utf-8")
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"rows": len(rows), "integrity_passed": integrity_passed,
