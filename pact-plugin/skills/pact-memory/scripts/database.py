@@ -1697,16 +1697,17 @@ def core_bare_answer(common: Any) -> Optional[bool]:
     last). The file is read as git's config parser reads it
     (`_git_config_values`): one file only (no includes), the last value
     wins, a leading UTF-8 BOM is skipped. Never raises."""
-    from shared.git_helpers import git_config_bool
+    from shared.git_helpers import git_config_bool, read_git_file
 
+    # `read_git_file`: a regular file only, opened non-blocking, so a FIFO
+    # named `config` cannot hang the read; larger than 1 MiB reads as None.
     try:
-        with open(os.path.join(common, "config"), "rb") as handle:
-            data = handle.read(_CONFIG_READ_LIMIT + 1)
+        text = read_git_file(os.path.join(common, "config"))
     except (OSError, ValueError):
         return None
-    if len(data) > _CONFIG_READ_LIMIT:
+    if text is None:
         return None
-    values = _git_config_values(os.fsdecode(data), "core", "bare")
+    values = _git_config_values(text, "core", "bare")
     if values is None:
         return None
     if not values:
@@ -1856,9 +1857,6 @@ def _git_config_entries(text: str) -> Optional[List[Tuple[str, str, Optional[str
 _CONFIG_SECTION_RE = re.compile(r"[A-Za-z0-9.-]+")
 _CONFIG_HEADER_RE = re.compile(r'[A-Za-z0-9.-]+(?:[ \t\r]+"(?:[^"\\\n]|\\.)*")?|[ \t\r]+"(?:[^"\\\n]|\\.)*"')
 
-
-# A git config file larger than this is not read for `core.bare`.
-_CONFIG_READ_LIMIT = 1 << 20
 
 
 def own_folder_name(directory: str, cache: Optional[Dict[Any, Any]] = None) -> Any:

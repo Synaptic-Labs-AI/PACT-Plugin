@@ -66,3 +66,30 @@ def test_the_submodule_worktree_read_answers_with_git_config_set(tmp_path, git_c
     _git("init", "-q", "--separate-git-dir", str(admin), str(checkout))
     _git("--git-dir", str(admin), "config", "core.worktree", "../../../sub")
     assert pi._admin_dir_refusal(admin, checkout) is None
+
+
+def test_a_fifo_config_does_not_hang_the_bare_file_read(tmp_path):
+    """A git dir whose `config` is a FIFO: the core.bare file reader and the
+    folder-name read on top of it return at once with no answer. RED WHEN
+    the file is opened blocking (the read waits for a writer forever)."""
+    import threading
+
+    from scripts.database import core_bare_answer, own_folder_name
+
+    common = tmp_path / "store.git"
+    _git("init", "-q", "--separate-git-dir", str(common), str(tmp_path / "work"))
+    (common / "config").unlink()
+    os.mkfifo(common / "config")
+    answers = {}
+
+    def read():
+        answers["bare"] = core_bare_answer(str(common))
+        answers["name"] = own_folder_name(str(tmp_path / "work"))
+
+    # A daemon thread, so a read that blocks fails the test instead of
+    # hanging the run.
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(timeout=5)
+    assert not reader.is_alive(), "the core.bare read blocked on a FIFO"
+    assert answers == {"bare": None, "name": "store"}
