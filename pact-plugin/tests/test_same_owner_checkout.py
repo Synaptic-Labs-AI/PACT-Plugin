@@ -77,6 +77,46 @@ def test_a_key_on_the_header_line_is_read_as_git_reads_it(tmp_path, text):
     assert origin_url_in_config(config) == git.stdout.splitlines()[0] == "https://h/o/r"
 
 
+@pytest.mark.parametrize("text", [
+    '[remote "origin"]\n\turl = https://h/o/r # "q"\n',
+    '[remote "origin"]\n\turl = https://h/o/r # back\\slash\n',
+    '[remote "origin"]\n\turl = https://h/o/r ; "q" and \\ both\n',
+    '[remote "origin"] url = https://h/o/r # "q"\n',
+    '[remote "origin"] url = https://h/o/r # back\\slash\n',
+    '[remote "origin"] url = https://h/o/r ; "q" and \\ both\n',
+])
+def test_a_quote_or_backslash_in_a_trailing_comment_is_not_read(tmp_path, text):
+    """git skips a trailing comment whole, so a quote or a backslash in it
+    does not change the url; the file reader gives the url git config
+    --get-all gives, on a key line and on the header's own line. RED WHEN the
+    quote or backslash refusal runs before the comment is cut."""
+    import os
+    import subprocess
+
+    config = tmp_path / "config"
+    config.write_text(text, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    git = subprocess.run(
+        ["git", "config", "--file", str(config), "--get-all", "remote.origin.url"],
+        capture_output=True, text=True, env=env,
+    )
+    assert git.returncode == 0, git.stderr
+    assert origin_url_in_config(config) == git.stdout.splitlines()[0] == "https://h/o/r"
+
+
+@pytest.mark.parametrize("text", [
+    '[remote "origin"]\n\turl = https://h/o/r"q" # c\n',
+    '[remote "origin"] url = https://h/o/r\\x # c\n',
+])
+def test_a_quote_or_backslash_in_the_value_still_refuses(tmp_path, text):
+    """The control: a quote or a backslash before the comment is in the value,
+    which this reader does not follow."""
+    config = tmp_path / "config"
+    config.write_text(text, encoding="utf-8")
+    assert origin_url_in_config(config) is None
+
+
 def test_a_fifo_config_is_not_read(tmp_path):
     import os
 

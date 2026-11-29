@@ -1904,7 +1904,8 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
     or key line it cannot read (a dotted header such as `[remote.origin]`,
     which git reads as that section, included), and any origin url (not only the first) that
     is empty (a comment alone included), valueless, or holds a quote or a
-    backslash; an unquoted `#` or `;` starts a comment, as git reads it. An
+    backslash before its comment; an unquoted `#` or `;` starts a comment,
+    as git reads it, and nothing after it is read. An
     empty one is what `read_origin` declines as `empty_entry`. Never raises.
     """
     from shared.git_helpers import read_git_file
@@ -1940,12 +1941,13 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
         if entry is None:
             return None
         if entry.group(1).lower() == "url":
-            raw = entry.group(2) or ""
-            # A quote or a backslash this reader does not follow; an unquoted
-            # `#` or `;` starts a comment, as git reads it.
-            if any(char in raw for char in "\"\\"):
+            # The comment is cut first, at the first `#` or `;`: git skips
+            # everything after it, quotes and backslashes too. A quote or a
+            # backslash left in the value is one this reader does not follow.
+            value = re.split(r"[#;]", entry.group(2) or "", maxsplit=1)[0]
+            if any(char in value for char in "\"\\"):
                 return None
-            value = re.split(r"[#;]", raw, maxsplit=1)[0].strip()
+            value = value.strip()
             if not value:
                 return None
             urls.append(value)
