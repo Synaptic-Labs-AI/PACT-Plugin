@@ -80,6 +80,7 @@ def test_a_setting_is_folded_as_a_pin_is(tmp_path, value, expected):
     ("h.example;tok/o/r", "path_parameter"),
     ("github.com/Acme", "not_canonical"),
     ("h.example/a b", "not_canonical"),
+    ("#x/y", "not_canonical"),
 ])
 def test_a_setting_a_pin_would_ignore_is_ignored_with_its_reason(tmp_path, value, reason):
     """RED WHEN a value a pin would ignore becomes the id."""

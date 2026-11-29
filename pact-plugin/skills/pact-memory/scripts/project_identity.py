@@ -1938,9 +1938,10 @@ def read_override(common_dir: Path) -> OverrideRead:
 def read_user_setting(config_path: Path, ignored: Optional[list] = None) -> Optional[str]:
     """The `project_id` from `<memory_dir>/config.json`, or None.
 
-    A value holding a `/` is an id and follows a pin's rules
-    (`database.pin_file_value`): it is folded as a pin is, and one a pin
-    would refuse is None, with `{path, reason}` (the pin's reason:
+    A value holding a `/` is an id and follows a pin's id rules
+    (`database.pin_file_value`), but it is not a file line, so a leading `#`
+    is part of it (`#x/y` is "not_canonical"), never a comment: it is
+    folded as a pin is, and one a pin would refuse is None, with `{path, reason}` (the pin's reason:
     `path_parameter`, `not_canonical`, ...) appended to `ignored` when a
     list is given, the disclosure an ignored pin gets. A
     folder-name value is returned as written.
@@ -1990,7 +1991,12 @@ def read_user_setting(config_path: Path, ignored: Optional[list] = None) -> Opti
         return value
     from .database import pin_file_value
 
-    folded, reason = pin_file_value(value.encode("utf-8"))
+    # A config value is not a file line: a leading '#' is part of the id (no
+    # canonical id starts with one), never a comment.
+    if value.lstrip(" \t").startswith("#"):
+        folded, reason = None, "not_canonical"
+    else:
+        folded, reason = pin_file_value(value.encode("utf-8"))
     if folded is None and ignored is not None:
         ignored.append({"path": str(path), "reason": reason})
     return folded
