@@ -158,7 +158,8 @@ is closable by environment-only isolation:
   harness-only verifier/, verifier-home/ and verifier-tmp/ trees are skipped):
   `other_run_refs`, `legacy_tmp_refs` (/tmp/pact-track-b-*),
   `bench_tasks_refs`, `repo_refs`, `files`, `links` (links kept, not
-  followed), `quarantined`, `redacted`, `swept_pids` (`before_verify` and
+  followed), `quarantined`, `redacted`, `scan_bytes` (bytes the scan read),
+  `budget_exhausted` (null, `over_scan_budget` or `over_scan_time`), `swept_pids` (`before_verify` and
   `after_verify`), `archive_error`, `verifier_python_changed` (bench/.venv
   changed during the session) and `plugin_copy_changed` (the PACT arm's plugin
   copy changed during the run; null for solo). `clean` is false when nothing was
@@ -171,6 +172,12 @@ is closable by environment-only isolation:
   redact (unreadable, a FIFO or socket, a link naming the token) is removed from
   the archive and listed in `isolation.quarantined` with its reason, and the row
   is then not clean.
+- The scan is bounded. A file over 256 MiB is quarantined as `over_scan_cap`;
+  the cap is checked against its size before anything is read (so a sparse file
+  is never read) and again against the bytes read. Once a run has scanned 2 GiB
+  or spent 300 s, the file being scanned and every file after it are
+  quarantined as `over_scan_budget` or `over_scan_time`, and the row is not
+  clean.
 - The archive renames workspace/, config/ and plugin/ into the run directory when both
   are on one filesystem; otherwise it copies them, keeping links as links and
   skipping FIFOs and sockets. home/ and tmp/ are not archived.

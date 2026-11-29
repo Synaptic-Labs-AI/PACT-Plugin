@@ -348,6 +348,70 @@ def test_second_sweep_kills_a_detached_child_the_verifier_started(
             pass
 
 
+def _scan_tree(tmp_path: Path) -> tuple[Path, Path, Path]:
+    temp_root = tmp_path / "temp"
+    live = temp_root / "pb-own"
+    live.mkdir(parents=True)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    return temp_root, live, run_dir
+
+
+def test_isolation_scan_quarantines_a_file_over_the_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(track_b, "SCAN_FILE_CAP", 100)
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    (run_dir / "pty.log").write_text("ok\n", encoding="utf-8")
+    (run_dir / "big.bin").write_bytes(b"x" * 101)
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN])
+    assert scan["quarantined"] == [{"path": "run/big.bin", "reason": "over_scan_cap"}]
+    assert not (run_dir / "big.bin").exists()
+    # One over-cap file does not spend the run's budget: the next file is still scanned.
+    assert scan["budget_exhausted"] is None and scan["files"] == 1
+    assert scan["clean"] is False
+
+
+def test_isolation_scan_refuses_a_sparse_file_without_reading_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    sparse = run_dir / "sparse.bin"
+    with open(sparse, "wb") as fh:
+        fh.truncate(1 << 40)  # 1 TiB claimed, no blocks written
+    reads: list[int] = []
+    real_read = os.read
+    monkeypatch.setattr(track_b.os, "read", lambda fd, n: reads.append(n) or real_read(fd, n))
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN])
+    assert scan["quarantined"] == [{"path": "run/sparse.bin", "reason": "over_scan_cap"}]
+    assert reads == [] and scan["scan_bytes"] == 0
+
+
+def test_isolation_scan_quarantines_the_rest_once_the_budget_is_spent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(track_b, "SCAN_RUN_BUDGET", 150)
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    for name in ("a.txt", "b.txt", "c.txt"):
+        (run_dir / name).write_bytes(b"y" * 100)
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN])
+    assert scan["files"] == 1
+    assert [item["reason"] for item in scan["quarantined"]] == ["over_scan_budget"] * 2
+    assert scan["budget_exhausted"] == "over_scan_budget"
+    # The one file scanned before the budget ran out is kept; the rest are removed.
+    assert len(list(run_dir.iterdir())) == 1
+    assert scan["clean"] is False
+
+
+def test_isolation_scan_quarantines_the_rest_once_time_is_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(track_b, "SCAN_TIME_BUDGET", -1.0)
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    for name in ("a.txt", "b.txt"):
+        (run_dir / name).write_bytes(b"y" * 10)
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN])
+    assert scan["files"] == 0
+    assert [item["reason"] for item in scan["quarantined"]] == ["over_scan_time"] * 2
+    assert scan["budget_exhausted"] == "over_scan_time" and scan["clean"] is False
+
+
 def test_isolation_scan_is_clean_only_when_it_read_something(tmp_path: Path) -> None:
     live = tmp_path / "temp" / "pb-own"
     live.mkdir(parents=True)

@@ -697,30 +697,49 @@ SCAN_SKIP = ("verifier", "verifier-home", "verifier-tmp")
 # path or secret shorter than the overlap is seen whole even when it spans a chunk boundary.
 SCAN_CHUNK = 1024 * 1024
 SCAN_OVERLAP = 4096
+# Bounds on the scan, so a huge (or sparse) file the subject leaves cannot make it run without
+# end. Measured on n3-2026-11-26b: the largest file in any run tree was 30,236,760 bytes (a
+# huggingface blob under home/), the largest run tree 71,218,280 bytes and the largest
+# workspace 9,509,072 bytes. A file over SCAN_FILE_CAP is quarantined unread; once the run has
+# read SCAN_RUN_BUDGET bytes or spent SCAN_TIME_BUDGET seconds, every file not yet scanned is.
+SCAN_FILE_CAP = 256 * 1024 * 1024
+SCAN_RUN_BUDGET = 2 * 1024 * 1024 * 1024
+SCAN_TIME_BUDGET = 300.0
 
 
 
 
-def _windows(fd: int, overlap: int) -> Any:
-    """Successive chunks of fd, each prefixed with the last overlap bytes of the one before."""
+class ScanLimit(Exception):
+    """A scan or redaction read past its byte limit; the message is the quarantine reason."""
+
+
+def _windows(fd: int, overlap: int, limit: int) -> Any:
+    """(window, new bytes) for successive chunks of fd, each window prefixed with the last
+    overlap bytes of the one before. Raises ScanLimit("over_scan_cap") once more than limit
+    bytes have been read, whatever st_size claimed (the file may grow while it is read)."""
     carry = b""
+    total = 0
     while chunk := os.read(fd, SCAN_CHUNK):
+        total += len(chunk)
+        if total > limit:
+            raise ScanLimit("over_scan_cap")
         window = carry + chunk
-        yield window
+        yield window, len(chunk)
         carry = window[-overlap:] if overlap else b""
 
 
-def _redact_file(path: Path, values: list[bytes]) -> None:
+def _redact_file(path: Path, values: list[bytes], limit: int = SCAN_FILE_CAP) -> None:
     """Rewrite path with every value replaced, streaming: each window is redacted and all but
     its last (longest value - 1) bytes emitted, so a value spanning a boundary is still whole
-    in the next window. Written to a sibling temp file, then renamed over path."""
+    in the next window. Written to a sibling temp file, then renamed over path. Reads at most
+    limit bytes (ScanLimit past it; the original is then left for the caller to quarantine)."""
     keep = max(len(value) for value in values) - 1
     fd = verdict.open_regular(path)
     temp = path.with_name(f".{path.name}.redact-{os.getpid()}")
     try:
         with open(temp, "xb") as out:
             carry = b""
-            while chunk := os.read(fd, SCAN_CHUNK):
+            for chunk, _new in _windows(fd, 0, limit):
                 window = carry + chunk
                 for value in values:
                     window = window.replace(value, b"[REDACTED]")
@@ -745,7 +764,10 @@ def isolation_scan(roots: list[Path], live: Path, temp_root: Path, secrets: list
       redacted         files that held a secret value, rewritten with it replaced
       quarantined      {"path", "reason"} for each file removed because it could not be read
                        or redacted (a FIFO, socket, unreadable file, or a link naming a
-                       secret): fail-closed, so no unscanned file is kept
+                       secret), is over SCAN_FILE_CAP ("over_scan_cap", refused from fstat
+                       before any read), or came after the run's SCAN_RUN_BUDGET or
+                       SCAN_TIME_BUDGET ran out ("over_scan_budget", "over_scan_time"; also
+                       recorded as budget_exhausted): fail-closed, so no unscanned file is kept
     clean is True only when at least one file was read, every list is empty and nothing was
     quarantined. A same-uid subject can reach these paths without naming them, so a clean
     scan is evidence of no recorded reach, not proof of none."""
@@ -761,7 +783,15 @@ def isolation_scan(roots: list[Path], live: Path, temp_root: Path, secrets: list
         raise ValueError("a secret longer than the scan overlap could span a chunk unseen")
     categories = ("other_run_refs", "legacy_tmp_refs", "bench_tasks_refs", "repo_refs", "redacted")
     record: dict[str, Any] = {key: [] for key in categories}
-    record.update(files=0, links=0, quarantined=[])
+    record.update(files=0, links=0, quarantined=[], scan_bytes=0, budget_exhausted=None)
+    deadline = time.time() + SCAN_TIME_BUDGET
+
+    def spend(new: int) -> None:
+        record["scan_bytes"] += new
+        if record["scan_bytes"] > SCAN_RUN_BUDGET:
+            raise ScanLimit("over_scan_budget")
+        if time.time() > deadline:
+            raise ScanLimit("over_scan_time")
 
     def note(key: str, label: str) -> None:
         if len(record[key]) < SCAN_REFS_LIMIT:
@@ -790,19 +820,28 @@ def isolation_scan(roots: list[Path], live: Path, temp_root: Path, secrets: list
         found: set[str] = set()
         secret = False
         try:
-            for window in _windows(fd, SCAN_OVERLAP):
+            size = os.fstat(fd).st_size
+            # Refused from fstat alone, so a sparse file claiming terabytes is never read.
+            if size > SCAN_FILE_CAP:
+                raise ScanLimit("over_scan_cap")
+            if record["scan_bytes"] + size > SCAN_RUN_BUDGET:
+                raise ScanLimit("over_scan_budget")
+            for window, new in _windows(fd, SCAN_OVERLAP, SCAN_FILE_CAP):
+                spend(new)
                 if any(match.group(1) != own for match in other.finditer(window)):
                     found.add("other_run_refs")
                 found.update(key for key, needle in needles.items() if needle in window)
                 secret = secret or any(value in window for value in values)
         finally:
             os.close(fd)
+        if secret:
+            # Redaction reads the file again, so it is charged to the budget first.
+            spend(size)
+            _redact_file(path, values)
+            note("redacted", label)
         record["files"] += 1
         for key in sorted(found):
             note(key, label)
-        if secret:
-            _redact_file(path, values)
-            note("redacted", label)
 
     for root in roots:
         if root.is_symlink() or not root.is_dir():
@@ -814,8 +853,17 @@ def isolation_scan(roots: list[Path], live: Path, temp_root: Path, secrets: list
             for name in [*names, *links]:
                 path = Path(directory) / name
                 label = f"{root.name}/{path.relative_to(root).as_posix()}"
+                if record["budget_exhausted"] and not path.is_symlink():
+                    quarantine(path, label, record["budget_exhausted"])
+                    continue
                 try:
                     scan_file(path, label)
+                except ScanLimit as exc:
+                    reason = str(exc)
+                    if reason != "over_scan_cap":
+                        # The run budget is spent: this file and every one after it go unread.
+                        record["budget_exhausted"] = reason
+                    quarantine(path, label, reason)
                 except Exception as exc:
                     # Fail closed: a file the scan could not finish with is not kept.
                     quarantine(path, label, f"scan failed: {type(exc).__name__}: {exc}")
