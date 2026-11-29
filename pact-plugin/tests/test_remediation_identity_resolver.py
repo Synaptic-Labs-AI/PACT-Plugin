@@ -5419,9 +5419,11 @@ class TestARedirectRefusalNamesWhatWasObserved:
             )
             mode = "PASS"
         answers = _route_answers(tmp_path / "cells", shape, mode)
-        refused = {route: a for route, a in answers.items() if a[1] == "gitfile_redirect"}
-        assert refused, f"control: {shape} refused on some route ({answers})"
-        wrong = {route: a for route, a in refused.items() if self.OBSERVED[key] not in (a[2] or "")}
+        assert answers, f"control: {shape} ran on no route"
+        wrong = {
+            route: a for route, a in answers.items()
+            if a[1] != "gitfile_redirect" or self.OBSERVED[key] not in (a[2] or "")
+        }
         assert wrong == {}, f"{shape} under {fake} did not say {self.OBSERVED[key]!r}: {wrong}"
 
     def test_each_detail_names_one_observation(self):
@@ -5642,10 +5644,10 @@ class TestAnUnreadableCoreWorktreeIsNamed:
 
         assert_outside_repository(tmp_path)
         answers = _route_answers(tmp_path, "control_own_submodule", "FAIL_CORE_WORKTREE")
-        refused = {route: a for route, a in answers.items() if a[1] == "gitfile_redirect"}
-        assert refused, f"control: the submodule refused on some route ({answers})"
+        assert answers, "control: the submodule ran on no route"
         wrong = {
-            route: a for route, a in refused.items() if a[2] != pi.CORE_WORKTREE_UNREAD_DETAIL
+            route: a for route, a in answers.items()
+            if a[1] != "gitfile_redirect" or a[2] != pi.CORE_WORKTREE_UNREAD_DETAIL
         }
         assert wrong == {}, wrong
 
