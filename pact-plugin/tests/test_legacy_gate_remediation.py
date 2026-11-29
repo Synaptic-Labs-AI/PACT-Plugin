@@ -1846,6 +1846,47 @@ def test_the_submodule_and_case_variant_notices_follow_the_quiet_and_preview_rul
         registry.clear()
 
 
+def test_a_session_started_in_the_clones_second_predates_nothing(tmp_path):
+    """A start the journal cut to whole seconds, in the same second as the
+    clone, still counts as after it; the second before does not, and a
+    start with a fraction is compared strictly. RED WHEN the whole-second
+    start must be strictly later than the description's ctime."""
+    import math
+    import os
+    from datetime import datetime, timezone
+
+    (tmp_path / "description").write_text("x\n")
+    ctime = os.lstat(tmp_path / "description").st_ctime
+    second = math.floor(ctime)
+
+    def stamp(seconds, fraction=False):
+        moment = datetime.fromtimestamp(seconds, timezone.utc)
+        return (
+            moment.isoformat() if fraction
+            else moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
+
+    assert memory_api._description_predates(tmp_path, stamp(second)) is True
+    assert memory_api._description_predates(tmp_path, stamp(second - 1)) is False
+    assert memory_api._description_predates(tmp_path, stamp(ctime - 0.001, fraction=True)) is False
+    assert memory_api._description_predates(tmp_path, stamp(ctime + 0.001, fraction=True)) is True
+
+
+def test_a_memory_saved_in_the_clones_second_dates_its_file_row(tmp_path):
+    """The file-row dating rule shares the whole-second reading."""
+    import math
+    import os
+    from datetime import datetime, timezone
+
+    from scripts.database import recorded_after
+
+    (tmp_path / "description").write_text("x\n")
+    ctime = os.lstat(tmp_path / "description").st_ctime
+    whole = datetime.fromtimestamp(math.floor(ctime), timezone.utc)
+    assert recorded_after(ctime, whole) is True
+    assert recorded_after(ctime, datetime.fromtimestamp(ctime - 0.001, timezone.utc)) is False
+
+
 def _store_capture(store, error):
     """What a failed read of `store` saw: the files beside it with their
     sizes, the database and WAL headers, this process's open handles on

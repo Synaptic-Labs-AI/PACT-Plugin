@@ -67,6 +67,7 @@ from .database import (
     BUCKET_EVIDENCE_KEYS,
     UNKNOWN_NAME,
     checkout_is_same_owner,
+    recorded_after,
     common_dir_parent_name,
     origin_url_in_config,
     folded_github_id,
@@ -414,8 +415,9 @@ def _description_predates(common_dir: Optional[Path], started_at: Any) -> bool:
     `started_at` must be an ISO-8601 timestamp that carries its zone; a naive
     or unparseable one fails closed. A description that exists must be a
     regular file by `lstat` (a symlink to an old file is refused), and its
-    ctime must be STRICTLY earlier than the session's start. The ctime is the
-    file's last status change, not its creation: a copied, restored or
+    ctime must be earlier than the session's start (`recorded_after`: a
+    start cut to whole seconds counts from the end of its second). The ctime
+    is the file's last status change, not its creation: a copied, restored or
     re-cloned repository (an `rsync -a` copy included) has a new description,
     and a `chmod` or `chown` that reaches the file moves its ctime later too,
     so in each case the old sessions fail.
@@ -441,7 +443,7 @@ def _description_predates(common_dir: Optional[Path], started_at: Any) -> bool:
             return True
         return (
             stat.S_ISREG(described.st_mode)
-            and described.st_ctime < started.timestamp()
+            and recorded_after(described.st_ctime, started)
         )
     except Exception:
         return False

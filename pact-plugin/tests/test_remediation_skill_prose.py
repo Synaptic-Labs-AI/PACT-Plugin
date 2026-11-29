@@ -7788,6 +7788,11 @@ class TestEveryRouteEntryConditionIsARoute:
             "reads the Memory ID a Working Memory entry names, to decide whether a stale section is emptied"
             + _AFTER_DETECTION
         ),
+        ("call", "recorded_after"): (
+            "database's one comparison of a recorded time against the description file's "
+            "status-change time, reading a whole-second time as its whole second; pure, it asks "
+            "git nothing" + _AFTER_DETECTION
+        ),
         ('call', '_linked_after_description'): (
             "reads from the store whether a memory linked to a file row was saved after the repository's description changed, for the earlier-id notice; it asks git nothing" + _AFTER_DETECTION
         ),

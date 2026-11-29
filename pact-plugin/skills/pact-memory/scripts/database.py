@@ -2336,6 +2336,16 @@ def pin_file_value(raw: bytes) -> Tuple[Optional[str], Optional[str]]:
     return None, "empty"
 
 
+def recorded_after(ctime: float, when: datetime) -> bool:
+    """Whether the instant recorded as the zoned `when` came after `ctime`
+    (a file's status-change time). A time with no fraction of a second may
+    have been cut to whole seconds from a later instant in that second (the
+    session journal writes its `ts` so), so that whole second counts as after
+    a `ctime` inside it; a time with a fraction is compared strictly."""
+    stamp = when.timestamp()
+    return ctime < (stamp + 1 if when.microsecond == 0 else stamp)
+
+
 def checkout_is_same_owner(checkout: str, own_id: str, own_url: Optional[str]) -> bool:
     """Whether `checkout`, a directory a store row names, is a plain clone of
     this session's repository, judged from its files: its usable pin
@@ -2515,7 +2525,7 @@ def _linked_after_description(
             when = datetime.fromisoformat(str(created))
         except ValueError:
             continue
-        if when.tzinfo is not None and when.timestamp() > described.st_ctime:
+        if when.tzinfo is not None and recorded_after(described.st_ctime, when):
             return True
     return False
 
