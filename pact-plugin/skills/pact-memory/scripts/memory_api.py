@@ -2625,8 +2625,17 @@ def _with_store_scope(method):
     """
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
-        with store_scope(self._db_path):
-            return method(self, *args, **kwargs)
+        depth = getattr(self, "_store_call_depth", 0)
+        self._store_call_depth = depth + 1
+        try:
+            with store_scope(self._db_path):
+                return method(self, *args, **kwargs)
+        finally:
+            self._store_call_depth = depth
+            if depth == 0:
+                # A read verb's prepared scope (`_ensure_ready_for_read`) never
+                # outlives its call: a verb that did not take it leaves none.
+                self._ready_read_scope = None
     return wrapper
 
 
@@ -4371,9 +4380,12 @@ class PACTMemory:
                 try:
                     scope = self._read_project_scopes()
                 except Exception:
-                    scope = ()
-                with catchup_projects(scope):
+                    scope = None
+                with catchup_projects(scope or ()):
                     _ensure_ready()
+                if scope is not None:
+                    # The read verb takes this scope instead of judging again.
+                    self._ready_read_scope = scope
         else:
             _ensure_ready()
             # THE SCHEMA IS CREATED HERE, not left to `_ensure_ready()`: only
@@ -4837,6 +4849,13 @@ class PACTMemory:
         `_store_stat_key`). An in-process write clears the cache as well, so a save
         that changes the bucket set is observed immediately.
         """
+        # A READ VERB'S OWN SCOPE, ALREADY COMPUTED by `_ensure_ready_for_read`
+        # a moment before: taken once, so the verb does not judge the buckets
+        # twice. Only the vector catch-up ran between, which moves no row.
+        ready = getattr(self, "_ready_read_scope", None)
+        if ready is not None:
+            self._ready_read_scope = None
+            return ready
         # THE OUTERMOST CALL CLEARS the worktree list the earlier-id scan
         # shares with the legacy check, so no later write-path verdict reuses
         # this read's list.

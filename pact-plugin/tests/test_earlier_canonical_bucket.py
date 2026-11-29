@@ -141,6 +141,34 @@ def test_the_earlier_id_answer_lives_one_detection_pass(renamed):
     assert memory_api._EARLIER_CANONICAL == {}
 
 
+def test_a_read_verb_judges_the_buckets_once(renamed, monkeypatch):
+    """A read verb outside a detection pass judges its scope once: the scope
+    _ensure_ready_for_read computed is the one the verb reads. RED WHEN the
+    verb computes it again."""
+    from unittest.mock import patch
+
+    from scripts import memory_api
+
+    _repo, store = renamed
+    calls = []
+    real = memory_api.PACTMemory._earlier_canonical_buckets
+
+    def counting(self, *args, **kwargs):
+        calls.append(1)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(memory_api.PACTMemory, "_earlier_canonical_buckets", counting)
+    memory = PACTMemory(session_id="s", db_path=store)
+    calls.clear()
+    with patch("scripts.memory_api._ensure_ready"):
+        memory.list(limit=5)
+    assert len(calls) == 1, calls
+    # A verb that does not take its prepared scope leaves none behind.
+    with patch("scripts.memory_api._ensure_ready"):
+        memory.get("0" * 32)
+    assert getattr(memory, "_ready_read_scope", None) is None
+
+
 def test_status_names_the_earlier_id_as_project_id_show_does(renamed):
     """status's census is the one project-id show builds: the earlier id is
     an earlier_id row with its rekey command. RED WHEN status passes no
