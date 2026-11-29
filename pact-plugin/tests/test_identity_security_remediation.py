@@ -334,10 +334,14 @@ class TestRedirectedCheckouts:
         assert _worktree_redirect(forged, _common(repo)) is True
 
     def test_a_plain_checkout_and_a_submodule_are_not_redirects(self, tmp_path):
+        from fixtures.identity_routes import SHAPES
         from scripts.memory_api import _worktree_redirect
 
         repo = _repo(tmp_path / "repo", "https://github.com/owner/repo")
         assert _worktree_redirect(repo, _common(repo)) is False
+        submodule = SHAPES["control_own_submodule"](tmp_path / "super")
+        assert (submodule / ".git").is_file(), "control: the shape is a real submodule"
+        assert _worktree_redirect(submodule, _common(submodule)) is False
 
 
 # ---------------------------------------------------------------------------
