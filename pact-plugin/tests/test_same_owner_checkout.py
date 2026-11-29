@@ -228,6 +228,7 @@ def test_the_pin_size_cap_is_the_resolvers(tmp_path):
 
     assert database.PIN_FILE_MAX_BYTES == project_identity._MAX_OVERRIDE_BYTES
 
+
 def _git(repo, *args):
     import subprocess
 

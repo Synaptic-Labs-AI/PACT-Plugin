@@ -236,7 +236,7 @@ def test_a_pass_answers_each_git_question_once_and_no_other(tmp_path, monkeypatc
         first = ask(["git", "-C", str(a), "rev-parse", "--git-dir"], env=env)
         same = [
             ask(["git", "-C", str(a), "rev-parse", "--git-dir"], env=env),
-            ask(["git", "rev-parse", "--git-dir"], env=env),  # the cwd is a
+            ask(["git", "rev-parse", "--git-dir"], env=env),  # run in the cwd, a
             ask(["git", "-C", str(tmp_path / "link"), "rev-parse", "--git-dir"], env=env),
             ask(["git", "-C", str(a), "rev-parse", "--git-dir"], env={**env, "UNRELATED": "2"}),
         ]
