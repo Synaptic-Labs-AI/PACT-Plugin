@@ -1698,7 +1698,8 @@ def core_bare_answer(common: Any) -> Optional[bool]:
     true, an empty `bare =` false), False when the key is unset, None when
     the file cannot be read, git refuses it as fatal, or any of its values
     is one git refuses as a boolean (git checks every value, not only the
-    last). The file is read as git's config parser reads it
+    last), -2^31 included: git 2.43 refuses it, and a newer git that accepts
+    it makes `_git_dir_is_bare` answer where this answers None. The file is read as git's config parser reads it
     (`_git_config_values`): one file only (no includes), the last value
     wins, a leading UTF-8 BOM is skipped. Never raises."""
     from shared.git_helpers import git_config_bool, read_git_file
@@ -1716,7 +1717,10 @@ def core_bare_answer(common: Any) -> Optional[bool]:
         return None
     if not values:
         return False
-    answers = [True if value is None else git_config_bool(value) if value else False for value in values]
+    answers = [
+        True if value is None else git_config_bool(value, refuse_int_min=True) if value else False
+        for value in values
+    ]
     return None if None in answers else answers[-1]
 
 

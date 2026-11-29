@@ -257,7 +257,7 @@ _GIT_BOOL_UNITS = {"": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30}
 _GIT_INT_MAX = (1 << 31) - 1
 
 
-def git_config_bool(value: str) -> Optional[bool]:
+def git_config_bool(value: str, refuse_int_min: bool = False) -> Optional[bool]:
     """`value` read as git's `git_config_bool` reads it, or None where git
     refuses the value and stops (`fatal: bad boolean config value`).
 
@@ -268,8 +268,9 @@ def git_config_bool(value: str) -> Optional[bool]:
     trailing text of any kind is refused, and a value whose signed value
     times its unit lies outside a C int (-2^31 through 2^31-1) is refused.
     Git versions differ at exactly -2^31 (git 2.43 refuses it, a newer git
-    accepts it); this accepts every value any of them accepts. The caller
-    decides what an unknown value means for it.
+    accepts it); this accepts every value any of them accepts, unless
+    `refuse_int_min` asks for git 2.43's answer (None). The caller decides
+    what an unknown value means for it.
     """
     if value.isascii() and value.lower() in _GIT_BOOL_TRUE:
         return True
@@ -290,7 +291,7 @@ def git_config_bool(value: str) -> Optional[bool]:
     else:
         number = int(match["dec"])
     factor = _GIT_BOOL_UNITS[match["unit"].lower()]
-    limit = _GIT_INT_MAX + 1 if match["sign"] == "-" else _GIT_INT_MAX
+    limit = _GIT_INT_MAX + 1 if match["sign"] == "-" and not refuse_int_min else _GIT_INT_MAX
     if number > limit // factor:
         return None
     return number != 0

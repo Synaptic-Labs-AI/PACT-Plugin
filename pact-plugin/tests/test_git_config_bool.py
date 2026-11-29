@@ -80,6 +80,23 @@ def test_minus_two_to_the_31_is_accepted_as_a_newer_git_accepts_it(value):
     assert git_config_bool(value) is True
 
 
+@pytest.mark.parametrize("value", [
+    "-2147483648", "-0x80000000", "-020000000000", "-2097152k", "-2048m", "-2g",
+])
+def test_minus_two_to_the_31_is_refused_as_git_243_refuses_it_when_asked(value, tmp_path):
+    """`refuse_int_min` gives git 2.43's answer, and the core.bare file
+    reader asks for it, so it agrees with the installed git. RED WHEN the
+    flag still accepts -2^31, or the file reader does not pass it."""
+    from scripts.database import core_bare_answer
+
+    assert git_config_bool(value, refuse_int_min=True) is None
+    assert git_config_bool("-2147483647", refuse_int_min=True) is True
+    common = tmp_path / "repo.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(common)], check=True)
+    (common / "config").write_text(f"[core]\n\tbare = {value}\n", encoding="utf-8")
+    assert core_bare_answer(str(common)) is None
+
+
 @pytest.mark.parametrize("value", ["-2147483649", "-2097153k", "-3g", "2147483648", "2g"])
 def test_beyond_a_c_int_is_refused_by_every_git(value):
     assert git_config_bool(value) is None

@@ -3007,7 +3007,8 @@ def _git_dir_is_bare(common_dir: Path) -> Optional[bool]:
     `bare =` false. An unset key is not bare. None when git cannot answer (a
     timeout, no git, or an exit other than 0 or 1, which includes a config
     or a value git refuses). `database.core_bare_answer` gives the same
-    answers from the config file. GIT_CONFIG is dropped from git's
+    answers from the config file, except for a `core.bare` of -2^31, which
+    git 2.43 refuses and a newer git accepts: the file reader answers None. GIT_CONFIG is dropped from git's
     environment: `--local` with it set exits 129.
     """
     try:

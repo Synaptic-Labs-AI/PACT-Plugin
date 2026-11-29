@@ -26,14 +26,15 @@ FILES = 2000
 
 # Whole lines and fragments the files are built from: the grammar's pieces,
 # the blanks git does and does not take, and the characters a reader can
-# misread (quotes, backslashes, comment marks, brackets, NUL, BOM). No
-# `bare = -2097152k`: -2^31 is the one value git versions read differently,
-# and `git_config_bool` accepts it by its documented contract.
+# misread (quotes, backslashes, comment marks, brackets, NUL, BOM). The
+# -2^31 spellings are what the installed git 2.43 refuses and a newer git
+# accepts; the file reader answers as git 2.43 does.
 LINES = [
     '[remote "origin"]', '[core]', '[remote "upstream"]', '[remote.origin]', '[include]',
     '\turl = https://h/o/r', '\turl = https://h/o/push', '\tbare = true', '\tbare = false',
     '\tbare', '\tbare =', '\tbare = yes', '\tbare = 0', '\tbare = 2k', '\tbare = maybe',
-    '[ "origin"]', '\turl',
+    '[ "origin"]', '\tbare = -2147483648', '\tbare = -0x80000000', '\tbare = -2097152k',
+    '\tbare = -2g', '\tbare = -2147483647', '\turl',
     # A quote adds no character before blanks, and a backslash before CRLF
     # or at the very end of the file continues the value.
     '\tbare = "" true', '\tbare = ""\t  yes', '\tbare = tr\\\r\nue', '\tbare = true\\',
