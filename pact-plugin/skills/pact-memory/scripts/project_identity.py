@@ -1600,7 +1600,13 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
                     return "its host is not a valid host name"
             return None
         authority = scp_match.group("host")
-    if "?" in value or "#" in value:
+    # Only a url whose '?' or '#' starts a query or fragment declines on it: an
+    # scp, ssh or git:// path holds them as ordinary characters.
+    if (
+        scheme_match is not None
+        and scheme_match.group("scheme").lower() not in _DECODED_PATH_SCHEMES
+        and ("?" in value or "#" in value)
+    ):
         return "the origin url carries a query or fragment ('?' or '#'), which names no repository"
     if scheme_match is not None:
         sent = value[scheme_match.end():].partition("/")[2]

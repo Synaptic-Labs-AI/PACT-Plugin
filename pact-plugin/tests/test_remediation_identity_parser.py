@@ -3832,6 +3832,25 @@ def test_a_folder_name_id_and_an_escaped_semicolon_are_kept():
     assert pin_file_value(b"h.example/o/r%3Btok") == ("h.example/o/r%3Btok", None)
 
 
+@pytest.mark.parametrize("url, reason", [
+    ("h.example:a#b;c/r", "its path holds a ';' path parameter, which can carry a credential"),
+    ("git@h.example:a?b;c/r", "its path holds a ';' path parameter, which can carry a credential"),
+    ("git@-bad.example:a#b/r", "its host is not a valid host name"),
+    ("ssh://-bad.example/a?b/r", "its host is not a valid host name"),
+])
+def test_a_question_mark_or_hash_names_no_decline_outside_a_url_query(url, reason):
+    """'?' and '#' are ordinary path characters in an scp, ssh or git://
+    remote (h.example:a#b/r is h.example/a%23b/r), so a decline there names
+    its real cause, never the query-or-fragment reason. RED WHEN the
+    query-or-fragment reason is given before the real one."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None), url
+    assert pi.unrepresentable_detail(url) == reason, url
+    assert pi.classify_remote_origin("h.example:a#b/r") == (pi.OUTCOME_CANONICAL, "h.example/a%23b/r")
+    assert pi.unrepresentable_detail("https://h.example/o/r#x") == (
+        "the origin url carries a query or fragment ('?' or '#'), which names no repository"
+    )
+
+
 def test_a_semicolon_login_on_a_home_path_declines():
     """A ';' in the login of a ~ path would land in the id too."""
     assert pi.classify_remote_origin("alice;x@box:~/p") == (pi.OUTCOME_DECLINE, None)
