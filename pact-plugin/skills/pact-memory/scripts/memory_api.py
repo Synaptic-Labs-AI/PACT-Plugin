@@ -602,9 +602,11 @@ def _legacy_session_census(
     common_dir: Optional[Path],
     own: Optional[Tuple[str, Optional[str]]] = None,
     exclude_sessions: frozenset = frozenset(),
+    here_sessions: Optional[set] = None,
 ) -> Dict[str, int]:
     """`candidate`'s memories counted by where their writing session is
-    recorded (`_SESSION_CENSUS_KEYS`).
+    recorded (`_SESSION_CENSUS_KEYS`). `here_sessions`, when given, gains
+    the id of every session the census counts `here`.
 
     EVERY SLUG FOLDER UNDER THE SESSIONS ROOT, NOT ONLY THE GATE ROOTS'. A
     session recorded at ANOTHER checkout is what marks a row as that
@@ -771,6 +773,8 @@ def _legacy_session_census(
         for place in ("elsewhere", "here", "subfolder", "description_newer", "undated"):
             if place in places:
                 counts[place] += count
+                if place == "here" and here_sessions is not None:
+                    here_sessions.add(session_id)
                 break
         else:
             counts["unattributed"] += count
@@ -7081,6 +7085,22 @@ class PACTMemory:
 
             return memories
 
+    def _sessions_recorded_here(self, bucket: str) -> set:
+        """The ids of `bucket`'s writing sessions the session census counts
+        as recorded at this checkout (live record or prune ledger). Empty
+        when the store or the records cannot be read. Never raises."""
+        here: set = set()
+        try:
+            roots, common = self._legacy_gate_roots(self._project_identity_root)
+            own = self._own_identity(common)
+            store = str(self._db_path or resolve_db_path())
+            with _legacy_probe_context(store, None) as (connection, _reason):
+                if connection is not None:
+                    _legacy_session_census(connection, bucket, roots, common, own, here_sessions=here)
+        except Exception:
+            return set()
+        return here
+
     @_with_store_scope
     def sync(self, claude_md_root: Optional[Path] = None) -> List[str]:
         """Rebuild CLAUDE.md's Working Memory section from the store.
@@ -7143,6 +7163,20 @@ class PACTMemory:
             self._last_sync_status = SyncResult.EMPTY
             return []
         records = self.list(limit=MAX_WORKING_MEMORIES)
+        # A BUCKET READ ON SESSION EVIDENCE ALONE (`included_unverified`) is
+        # projected only through its rows written by a session recorded at
+        # this checkout: Working Memory goes into this repository's CLAUDE.md,
+        # and such a bucket can hold another same-name repository's rows,
+        # which reads still return with their warning. The list is widened by
+        # the bucket's size so the section still gets its full count.
+        legacy = self._legacy_scope_state or {}
+        unverified = legacy.get("candidate") if legacy.get("included_unverified") else None
+        if unverified is not None:
+            here = self._sessions_recorded_here(unverified)
+            widened = self.list(limit=MAX_WORKING_MEMORIES + int(legacy.get("memory_count") or 0))
+            records = [
+                r for r in widened if r.project_id != unverified or r.session_id in here
+            ][:MAX_WORKING_MEMORIES]
         payload = [r.to_dict() for r in records]
         hidden = hidden_legacy_buckets(self._legacy_scope_state)
         if not payload and not hidden:

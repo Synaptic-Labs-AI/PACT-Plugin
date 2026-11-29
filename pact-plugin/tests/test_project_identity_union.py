@@ -773,6 +773,40 @@ class TestPerSeamUnion:
             "search did not use the widened scope, or a foreign row leaked"
         )
 
+    def test_sync_leaves_out_a_same_name_repositorys_row_of_a_session_admitted_bucket(self, union_env):
+        """A legacy bucket admitted because session "s" of it is recorded at
+        this checkout also holds a row another same-name repository wrote
+        (its session is recorded nowhere here). Both rows are read; only the
+        "s" row is written into Working Memory, which is filled to its count
+        from the canonical rows. RED WHEN the other repository's row is
+        projected, or the section comes up short."""
+        _seed(
+            union_env,
+            [
+                ("l1", "this repository's legacy row", LEGACY, "2026-02-02T00:00:00+00:00"),
+                ("o1", "another repository's row", LEGACY, "2026-02-03T00:00:00+00:00"),
+            ]
+            + [
+                (f"c{n}", f"canonical row {n}", CANONICAL, f"2026-01-0{n}T00:00:00+00:00")
+                for n in range(1, 5)
+            ],
+        )
+        with db_connection(union_env.store) as conn:
+            conn.execute("UPDATE memories SET session_id = 'elsewhere-s' WHERE id = 'o1'")
+            conn.commit()
+        memory = _memory(union_env)
+        from fixtures.claude_md_seed import seed_claude_md
+
+        seed_claude_md(union_env.repo)
+        with pytest.MonkeyPatch.context() as patcher:
+            patcher.setattr(memory_api, "_ensure_ready", lambda: None)
+            projected = memory.sync(claude_md_root=union_env.repo)
+            listed = [item.id for item in memory.list(limit=10)]
+        assert memory._legacy_scope_state["included_unverified"], memory._legacy_scope_state
+        assert {"l1", "o1"} <= set(listed), listed
+        assert "o1" not in projected and "l1" in projected, projected
+        assert len(projected) == memory_api.MAX_WORKING_MEMORIES, projected
+
     def test_sync_projects_the_union(self, union_env):
         """A sync that reads only the canonical bucket writes an empty Working
         Memory while 2,000 legacy rows exist — the reported incident."""
