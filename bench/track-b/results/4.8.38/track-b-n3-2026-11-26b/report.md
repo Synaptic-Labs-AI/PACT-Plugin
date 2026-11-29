@@ -8,33 +8,29 @@ Mode: real interactive Claude Code in a PTY; PACT arm used the PACT plugin and
 PACT:pact-orchestrator; solo arm used no plugin. Completion was detected with an
 absolute sentinel; hidden tests were run only after the agent exited.
 
-## Superseded figures
-
-This report replaces the first version committed with the 4.8.38 baseline. That
-version published solo 18/18 and said both arms passed every hidden-test
-outcome. Those figures are withdrawn: one solo run's recorded pass has no
-retained evidence (see "The excluded pass"), and the committed aggregates had
-been hand-normalized rather than produced from the retained rows. Every number
-here is re-derived from the raw row file, and the scorecard records how.
-
 ## Headline
 
-PACT passed 18/18 hidden-test outcomes; solo passed 17/18. At n=3 that is one
-failure in eighteen, not outcome separation.
+PACT passed 18/18 hidden-test outcomes and solo passed 18/18. At n=3 there is no
+outcome separation.
 
 | Metric | PACT | Solo |
 |---|---:|---:|
-| Hidden-test outcomes | 18/18 | 17/18 |
+| Hidden-test outcomes | 18/18 | 18/18 |
 | Sentinel/exit completion | 15/18 | 18/18 |
 | Mean wall time | 1,103 s | 233 s |
-| Mean tokens (main + subagents) | 74.1M | 4.2M |
+| Mean tokens (main + subagents) | 32.4M | 1.7M |
 | Timeouts | 3 | 0 |
 
-PACT was about 4.7x slower and 17.6x more token-heavy. Three PACT runs hit the
-session cap and still passed the hidden tests; their elapsed times (1,812.9,
-1,811.7 and 1,811.0 s) are the evidence for a cap near 1,800 s. Because the cap
-censored those runs, their wall times and token counts are lower bounds, and the
+The outcomes come from re-verifying all 36 retained workspaces under the shipped
+verifier (see "Re-verification"), not from the original scorer. PACT was about
+4.7x slower and 19.6x more token-heavy. Three PACT runs hit the session cap
+and still passed the hidden tests; their elapsed times (1,812.9, 1,811.7 and
+1,811.0 s) are the evidence for a cap near 1,800 s. Because the cap censored
+those runs, their wall times and token counts are lower bounds, and the
 completion rate is a lower bound on what those sessions would have finished.
+
+Wall time is spawn to the end of the post-run quiet window, so it includes the
+startup screens and up to 15 s of quiet wait in both arms.
 
 The cap is derived, not recorded: no raw row carries a session-cap field. The
 task configs allow 1,200 s (invoice-rounding-bug), 1,500 s (notes-api-crud),
@@ -43,53 +39,72 @@ task configs allow 1,200 s (invoice-rounding-bug), 1,500 s (notes-api-crud),
 1,800 s, so the published completion rate is shorter-capped than those configs
 permit.
 
-## The excluded pass
+## Re-verification
 
-One solo row is not published as a pass: job-queue-retries, sample 3.
+The original scorer was an earlier runner revision that is not in this tree. It
+ran `python -m pytest -q hidden_tests` from the workspace with the host
+environment, scored a pass on exit code 0 alone (no JUnit report and no
+passed/skipped check), and capped the verifier at 120 s with no retry.
 
-- The authoritative raw row (`results.jsonl`) records `status: hidden_fail`,
-  `hidden.rc: null`, `hidden.passed: false`, and an output tail of
-  `TimeoutExpired: Command '['<venv>/bin/python', '-m', 'pytest', '-q', 'hidden_tests']' timed out after 120 seconds`
-  (the absolute venv path is elided here; the retained row carries it).
-- The per-run `run.json` in the same retained directory disagrees with that row:
-  it says `hidden.passed: true`, `hidden.rc: 0`, `hidden.rerun: true`, and adds a
-  hand-typed `rerun_output_tail` of `12 passed in 7.69s after 120s verifier
-  timeout under load`. That file's modification time is 47 minutes after the
-  run's `pty.log`.
-- No second-attempt evidence is retained: no rc, JUnit report, command or
-  timestamp for a rerun exists in the run directory. A pass with no retained
-  evidence is not published.
+Every outcome here comes instead from `bench/runner/reverify.py`, which scores a
+scratch copy of each retained workspace with the shipped verifier: an
+allowlisted environment, the runner's own pytest config, and a pass only on
+exit 0 with a JUnit report showing at least one passed and no skipped test. The
+retained workspace itself is never written. Before scoring, each workspace had
+to pass integrity checks under this rule: integrity = HEAD equals the recorded
+commit AND no tracked file modified; untracked session output is allowed because
+the original verifier scored the same tree. The checks, all of which all 36
+workspaces passed:
 
-Disposition: the row counts as a hidden failure, so solo is 17/18. It is named
-in `scorecard.json` under `derivation.excluded_runs` with the same evidence.
+- the workspace recorded in the row exists;
+- git HEAD equals the commit the row recorded;
+- no tracked file is modified or staged;
+- no file outside `.git`, tracked or untracked, is newer than the run's `pty.log`.
 
-## Provenance: what "re-derived" means
+Untracked files the session left (bytecode caches, a workspace
+`.claude/CLAUDE.md`, an uncommitted `.gitignore`, docs/ written by PACT runs) are part of the tree the
+original verifier scored. They are copied and scored with it, and listed per row
+(27 of 36 rows have some).
 
-- Source: `bench/.runs/track-b/n3-2026-11-26b/results.jsonl`, 36 rows. All 36
-  rows were compared field-for-field against their per-run `run.json`; exactly
-  one disagrees, the row above, and the other 35 agree field-for-field. That
-  `run.json`'s modification time is 47 minutes after its `pty.log`.
-- The raw rows were produced by an earlier runner revision than the one in this
-  tree: the verifier cap was 120 s (the shipped runner now uses 300 s), the rows
-  carry no `attempts` or `attempt_records` field, and no row records a session
-  cap. The aggregates are therefore re-derived from the retained rows, not
-  reproduced by this code.
-- Fields normalised to the fixed runner's definitions: `outcome_pass =
-  hidden.passed`, `completed = sentinel`, `verifier_timeout_seconds = 120`.
-- The verifier cap is recorded as 120 s, evidenced by the retained timeout text.
-  The session cap has no raw source; it is stated as derived (~1,800 s)
-  everywhere it appears, never as a recorded field.
+One verdict changed: job-queue-retries, solo, sample 3. The original
+scorer recorded `hidden_fail` with `hidden.rc: null` because its verifier
+timed out at 120 s, so it never judged the code. Re-verified, the same commit passes
+12 tests with 0 skipped. The other 35
+verdicts are unchanged. The scorecard lists the change under
+`derivation.changed_verdicts`.
+
+## Provenance
+
+- Source: `bench/.runs/track-b/n3-2026-11-26b/results.jsonl`, 36 rows, with each
+  run's retained directory and workspace.
+- Producer: `bench/runner/reverify.py`, through the same `build_documents`
+  aggregation a live matrix uses.
+- Recorded as measured: `sentinel`, `timed_out` and `elapsed_seconds`.
+- Recomputed with the shipped parsers from the retained transcripts and journals:
+  tokens (each `(message.id, requestId)` counted once), HANDOFFs and teammate
+  tool use. The original runner summed usage on every transcript line, which
+  counted one response's usage once per content block. Its token figures were
+  about 2.3x (PACT) and 2.5x (solo) too high.
+- Not recorded by the raw rows: the session cap (derived above). The verifier
+  cap is the re-verification's own, 300 s, recorded in every row.
+- `harness` in the scorecard names the code the re-verification ran: repository
+  HEAD ae11e4af, with `bench/runner` and `bench/tasks` unmodified from it, the
+  `bench/tasks` tree 6402a498, and Claude Code 2.1.332.
+- The discount-strategy-refactor and jwt-auth fixtures carry a `.gitignore` that
+  was seeded into the baseline's workspaces (byte-identical in every workspace
+  checked) but was kept out of git by a global ignore rule until ae11e4af; the
+  committed fixtures now match what was measured.
 
 ## Per-task results
 
 | Task | Class | PACT outcome | Solo outcome | PACT mean time | Solo mean time | PACT mean tokens | Solo mean tokens | PACT HANDOFFs |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| discount-strategy-refactor | medium | 3/3 | 3/3 | 1,200 s | 198 s | 93.8M | 3.9M | 4.67 |
-| invoice-rounding-bug | low | 3/3 | 3/3 | 657 s | 170 s | 43.7M | 2.6M | 2.67 |
-| job-queue-retries | high | 3/3 | 2/3 | 1,748 s | 334 s | 116.4M | 5.3M | 5.33 |
-| jwt-auth | medium | 3/3 | 3/3 | 1,544 s | 348 s | 87.1M | 6.7M | 3.33 |
-| notes-api-crud | low | 3/3 | 3/3 | 450 s | 147 s | 22.6M | 2.6M | 0.67 |
-| oauth-pkce-flow | high | 3/3 | 3/3 | 1,021 s | 203 s | 81.1M | 4.0M | 3.67 |
+| discount-strategy-refactor | medium | 3/3 | 3/3 | 1,200 s | 198 s | 40.0M | 1.5M | 4.67 |
+| invoice-rounding-bug | low | 3/3 | 3/3 | 657 s | 170 s | 18.5M | 1.0M | 2.67 |
+| job-queue-retries | high | 3/3 | 3/3 | 1,748 s | 334 s | 52.1M | 2.2M | 5.33 |
+| jwt-auth | medium | 3/3 | 3/3 | 1,544 s | 348 s | 39.2M | 2.6M | 3.33 |
+| notes-api-crud | low | 3/3 | 3/3 | 450 s | 147 s | 9.8M | 1.1M | 0.67 |
+| oauth-pkce-flow | high | 3/3 | 3/3 | 1,021 s | 203 s | 34.6M | 1.6M | 3.67 |
 
 ## True-team evidence
 
@@ -123,11 +138,38 @@ baseline must run under the shipped runner, which sets
 `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and refuses a workspace with a memory file
 above it.
 
+## Environment caveat: runs shared host /tmp
+
+The sessions also shared the host's /tmp. Six solo runs used a Python
+environment built in another run of this baseline, and four of those six were
+built by PACT runs: jwt-auth solo samples 1 and 3, oauth-pkce-flow solo samples 1
+and 2, and job-queue-retries solo samples 1 and 2 (PACT-built for jwt-auth
+sample 1, oauth-pkce-flow sample 2 and both job-queue-retries samples). One PACT
+run, jwt-auth sample 1, used the environment another PACT run had built. 18 of
+36 runs listed or searched /tmp.
+
+Method: a run "used" an environment when a Bash command in its transcript named
+the environment's path; the environment was "built" in another run when that
+run's transcript holds the command that created it. Only this run-id was
+searched, so an environment may predate it; the use across runs is direct
+evidence either way.
+
+This is cross-arm contamination: work done in one arm reached the other, so the
+time and token gap is not readable as a difference between the arms. The shipped
+runner gives every job a private directory; see the runner README for what that
+does and does not isolate.
+
 ## Reproduction
 
-This report cannot be reproduced by running the shipped runner: these rows came
-from an earlier revision, and a live run needs a provider and PTYs. What can be
-checked is the derivation from the retained rows.
+The sessions cannot be re-run by the shipped runner: these rows came from an
+earlier revision, and a live run needs a provider and PTYs. Anyone holding the
+retained run can repeat the re-verification and the aggregation:
+
+    bench/.venv/bin/python bench/runner/reverify.py \
+      --source bench/.runs/track-b/n3-2026-11-26b --run-id track-b-n3-2026-11-26b \
+      --model 'deepseek-flash[1m]' --samples 3 --derived-session-cap 1800 \
+      --caveats-file bench/track-b/results/4.8.38/track-b-n3-2026-11-26b/reverify-caveats.json \
+      --out bench/.runs/track-b/n3-2026-11-26b-reverify
 
 To produce a NEW dataset with the shipped runner and its defaults:
 
@@ -146,7 +188,7 @@ Committed results live under `bench/track-b/results/<version>/<run-id>/`, not
 ## Interpretation
 
 - These six tasks are within solo capability; PACT's process did not improve
-  hidden-test outcomes at n=3 (18/18 vs 17/18 is not separation).
+  hidden-test outcomes at n=3 (18/18 vs 18/18).
 - PACT's coordination overhead is substantial in wall time and tokens. The large
   token figure includes the main session and all teammate transcripts.
 - The PACT arm is not merely a wrapper: true teammates used task tools and
@@ -154,16 +196,19 @@ Committed results live under `bench/track-b/results/<version>/<run-id>/`, not
   measured under the contaminated environment above.
 - Three PACT runs hit the derived ~1,800 s cap and had hidden-passing code. This
   is a completion/harness finding, not evidence that the code was wrong.
-- One solo run's verifier hit its 120 s cap under load; without a retained
-  second attempt the run stays a failure in this artifact.
+- One solo run's original verifier hit its 120 s cap and never judged the code;
+  re-verified, that commit passes. The cause of the original timeout was not
+  recorded.
 
 ## Limits
 
 - n=3 per task and condition; no confidence interval, no significance claim.
-- Both arms received at least ~54 KB of ancestor `CLAUDE.md`; the comparison is
-  not differentially clean.
-- The raw rows predate the shipped runner revision, so their caps and attempt
-  records are weaker than a new run's.
+- Both arms received at least ~54 KB of ancestor `CLAUDE.md`, and runs shared
+  host /tmp, including Python environments built in the other arm; the comparison
+  is not differentially clean.
+- The sessions predate the shipped runner revision: the session cap and the
+  original verifier's attempts were not recorded, and the outcomes rest on a
+  re-verification of the retained workspaces rather than on the run itself.
 - Token counts are self-reported by the agent runtime; treat them as
   diagnostics, not as the primary outcome.
 - The verifier imports subject code in-process; a hostile subject could tamper

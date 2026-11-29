@@ -6,25 +6,27 @@ Track A diagnostics.
 
 | Version | Plugin SHA | Date | Mode | Samples | PACT outcome | Solo outcome | PACT mean | Solo mean | PACT tokens | Solo tokens |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 4.8.38 | 1befafb3 | 2026-11-26 | interactive PTY | 3 | 18/18 | 17/18 | 1,103 s | 233 s | 74.1M | 4.2M |
+| 4.8.38 | 1befafb3 | 2026-11-26 | interactive PTY | 3 | 18/18 | 18/18 | 1,103 s | 233 s | 32.4M | 1.7M |
 
 Full report: bench/track-b/results/4.8.38/track-b-n3-2026-11-26b/report.md.
 
-Correction: this row first published solo 18/18. It is now 17/18 because one
-solo run (job-queue-retries, sample 3) is a hidden failure in the retained raw
-row; a later pass claim for it has no retained rc, report, command or
-timestamp. The scorecard names the row under `derivation.excluded_runs`.
+Outcomes come from re-verifying all 36 retained workspaces under the shipped
+verifier (bench/runner/reverify.py), after each passed integrity checks. The
+original scorer was an earlier runner revision that scored on exit code alone
+with a 120 s verifier cap; one verdict changed under re-verification
+(job-queue-retries, solo, sample 3), and the scorecard lists it under
+`derivation.changed_verdicts`. Token counts are recomputed from the retained
+transcripts, counting each API response once.
 
 PACT completion was 15/18; three runs hit the session cap but hidden-passed.
 The cap is not recorded in the raw rows and is derived at about 1,800 s from
-their elapsed times. The verifier cap was 120 s. The rows came from an earlier
-runner revision than this tree, so the aggregates are re-derived from the
-retained rows, not reproduced by the shipped code.
+their elapsed times.
 
-All 36 runs received 28,184 + 461 + 25,299 = 53,944 characters (~54 KB) of
-ancestor CLAUDE.md. 4 of 18 PACT runs received a further 640-645-character
-workspace .claude/CLAUDE.md; no solo run did. Both arms carried the ~54 KB and
-were never differentially clean, so the time and token gap cannot be attributed
-to the plugin and cannot be read as favouring solo either. See the report.
+The comparison is not differentially clean. All 36 runs received 53,944
+characters (~54 KB) of ancestor CLAUDE.md, and 4 of 18 PACT runs a further
+640-645-character workspace .claude/CLAUDE.md. Runs also shared host /tmp: six
+solo runs used Python environments built in other runs, four of them by PACT
+runs. The time and token gap cannot be attributed to the plugin and cannot be
+read as favouring solo either. See the report.
 
 No statistical superiority claim is made at n=3.
