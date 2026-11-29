@@ -1156,14 +1156,46 @@ def test_nested_git_dirs_lists_every_kind_below_the_top(tmp_path: Path) -> None:
     assert reverify._nested_git_dirs(root) == ["a/.git", "b/.git", "c/.git"]
 
 
-def test_the_reader_runs_without_system_config_or_attributes() -> None:
-    import inspect
+def _marker_script(tmp_path: Path, name: str, body: str = "") -> tuple[Path, Path]:
+    """(marker, script): the script appends to marker when anything runs it, then runs body."""
+    marker = tmp_path / f"{name}.txt"
+    script = tmp_path / f"run-{name}.sh"
+    script.write_text(f"#!/bin/sh\necho ran >> {marker}\n{body}", encoding="utf-8")
+    script.chmod(0o755)
+    return marker, script
 
-    assert '"--ignore-submodules=all"' in inspect.getsource(reverify.check_integrity)
-    source = inspect.getsource(reverify._read_only_git_raw)
-    for setting in ('"GIT_CONFIG_NOSYSTEM": "1"', '"GIT_CONFIG_GLOBAL": os.devnull', '"GIT_ATTR_NOSYSTEM": "1"',
-                    'core.attributesFile={os.devnull}', '"status.submoduleSummary=false"', '"diff.ignoreSubmodules=all"'):
-        assert setting in source
+
+def test_the_reader_runs_no_system_or_global_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A clean filter named in a global or a system config runs on `git status` for a file
+    # whose stat differs from the index. The reader must not run either, even when the env it
+    # is given does not neutralise them (the reader restates the settings itself).
+    row, run_dir = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    (workspace / "b.py").write_text("y = 1\n", encoding="utf-8")
+    # In-tree attributes name the filters; only a config defines what a filter runs.
+    (workspace / ".gitattributes").write_text("a.py filter=g\nb.py filter=s\n", encoding="utf-8")
+    for args in (["add", "b.py", ".gitattributes"], ["commit", "-q", "--no-gpg-sign", "-m", "b"]):
+        subprocess.run([*track_b.GIT, *args], cwd=workspace, env=track_b._git_env(), check=True)
+    row["commit"] = _git(workspace, "rev-parse", "HEAD")
+    stale = time.time() - 120  # stat-dirty against the index, still older than pty.log
+    for name in ("a.py", "b.py", ".gitattributes"):
+        os.utime(workspace / name, (stale, stale))
+    home = tmp_path / "home"
+    home.mkdir()
+    global_marker, global_filter = _marker_script(tmp_path, "global", "cat\n")
+    system_marker, system_filter = _marker_script(tmp_path, "system", "cat\n")
+    (home / ".gitconfig").write_text(f'[filter "g"]\n\tclean = {global_filter}\n', encoding="utf-8")
+    system = tmp_path / "system.gitconfig"
+    system.write_text(f'[filter "s"]\n\tclean = {system_filter}\n', encoding="utf-8")
+    hostile = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    hostile.update(track_b.SEED_IDENTITY, HOME=str(home), GIT_CONFIG_SYSTEM=str(system))
+    monkeypatch.setattr(track_b, "_git_env", lambda: dict(hostile))
+    assert reverify.check_integrity(row, run_dir) == ([], ["untracked.txt"])
+    assert not global_marker.exists() and not system_marker.exists()
+    # Control: plain git under the same env runs both filters.
+    subprocess.run(["git", "status", "--porcelain"], cwd=workspace, capture_output=True,
+                   env={**hostile, "GIT_OPTIONAL_LOCKS": "0"})
+    assert global_marker.exists() and system_marker.exists()
 
 
 def test_a_gitfile_workspace_fails_integrity_without_running_git(tmp_path: Path) -> None:
@@ -1175,10 +1207,46 @@ def test_a_gitfile_workspace_fails_integrity_without_running_git(tmp_path: Path)
     assert failures and "not a plain directory" in failures[0]
 
 
-def test_runner_git_neutralises_code_running_config() -> None:
-    joined = " ".join(track_b.GIT)
-    for setting in ("core.hooksPath=/dev/null", "core.fsmonitor=false", "core.pager=cat", "core.sshCommand=false"):
-        assert setting in joined
+def _repo_running_config(tmp_path: Path, git: list[str], tag: str) -> dict[str, Path]:
+    """A repository whose own config names a script for core.fsmonitor, core.sshCommand and
+    core.pager and whose pre-commit hook is a script; commit, status, an ssh ls-remote and a
+    paged log (stdout on a pty) are run with git. Returns each marker."""
+    import pty
+
+    workspace = tmp_path / f"ws-{tag}"
+    workspace.mkdir()
+    env = track_b._git_env()
+    subprocess.run([*track_b.GIT, "init", "-q", "-b", "main"], cwd=workspace, env=env, check=True)
+    markers: dict[str, Path] = {}
+    for key in ("fsmonitor", "sshCommand", "pager"):
+        markers[key], script = _marker_script(tmp_path, f"{tag}-{key}")
+        subprocess.run(["git", "config", "--file", str(workspace / ".git" / "config"), f"core.{key}", str(script)],
+                       env=env, check=True)
+    markers["hook"], hook = _marker_script(tmp_path, f"{tag}-hook")
+    (workspace / ".git" / "hooks").mkdir(exist_ok=True)
+    (workspace / ".git" / "hooks" / "pre-commit").symlink_to(hook)
+    (workspace / "a.py").write_text("x = 1\n", encoding="utf-8")
+    quiet = {"cwd": workspace, "env": env, "capture_output": True, "stdin": subprocess.DEVNULL, "timeout": 60}
+    subprocess.run([*git, "add", "-A"], **quiet)
+    subprocess.run([*git, "commit", "-q", "--no-gpg-sign", "-m", "s"], **quiet)
+    subprocess.run([*git, "status", "--porcelain"], **quiet)
+    subprocess.run([*git, "ls-remote", "ssh://example.invalid/x"], **quiet)
+    primary, secondary = pty.openpty()
+    try:
+        subprocess.run([*git, "log", "-1"], cwd=workspace, env={**env, "TERM": "xterm"},
+                       stdin=secondary, stdout=secondary, stderr=secondary, timeout=60)
+    finally:
+        os.close(secondary)
+        os.close(primary)
+    return markers
+
+
+def test_runner_git_runs_no_code_named_by_the_repository(tmp_path: Path) -> None:
+    markers = _repo_running_config(tmp_path, list(track_b.GIT), "runner")
+    assert {key: path.exists() for key, path in markers.items()} == dict.fromkeys(markers, False)
+    # Control: plain git runs every one of them.
+    control = _repo_running_config(tmp_path, ["git"], "plain")
+    assert {key: path.exists() for key, path in control.items()} == dict.fromkeys(control, True)
 
 
 def test_dirty_flags_cover_prepare_py(tmp_path: Path) -> None:
