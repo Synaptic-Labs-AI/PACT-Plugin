@@ -1880,7 +1880,7 @@ def read_origin(git_dir: Path, own_dir: Optional[Path] = None) -> OriginRead:
         return OriginRead(ORIGIN_UNAVAILABLE, None)
     if result.returncode == 1 and not result.stdout:
         # `git config --get-all` exits 1 when the key is not set.
-        return _absent_origin(git_dir)
+        return _absent_origin(own_dir or git_dir)
     if result.returncode != 0:
         return OriginRead(ORIGIN_UNAVAILABLE, None)
     # Each value is preceded by its origin (`file:<path>`), and both are
@@ -1890,7 +1890,7 @@ def read_origin(git_dir: Path, own_dir: Optional[Path] = None) -> OriginRead:
         return OriginRead(ORIGIN_UNAVAILABLE, None)
     origins, values = pieces[0::2], pieces[1::2]
     if not values:
-        return _absent_origin(git_dir)
+        return _absent_origin(own_dir or git_dir)
     if any(not value for value in values):
         return OriginRead(ORIGIN_EMPTY_ENTRY, None)
     own = os.path.realpath(os.path.join(own_dir or git_dir, "config"))
@@ -2922,13 +2922,19 @@ def _headless_common_worktree_git_dir(common_dir: Path) -> Optional[Path]:
     try:
         if os.path.lexists(Path(common_dir) / "HEAD"):
             return None
-        for git_dir in sorted((Path(common_dir) / "worktrees").iterdir()):
+        entries = sorted((Path(common_dir) / "worktrees").iterdir())
+    except (OSError, ValueError):
+        return None
+    for git_dir in entries:
+        # ONE BAD ENTRY (no commondir, a dangling one, a stray file) is
+        # skipped, as git skips it, rather than ending the search.
+        try:
             text = read_git_file(git_dir / "commondir")
             named = text.rstrip("\r\n") if text is not None else ""
             if named and os.path.samefile(git_dir / named, common_dir) and _is_git_directory(git_dir):
                 return git_dir
-    except (OSError, ValueError):
-        return None
+        except (OSError, ValueError):
+            continue
     return None
 
 

@@ -3347,6 +3347,62 @@ def test_sessions_place_nothing_in_a_bucket_its_file_rows_exclude(
     assert _placed_rows(store)["memories"] == {"theirs001": "widget", "memA00001": "widget"}
 
 
+@pytest.mark.parametrize("stray", ["no commondir", "a stray file", "a dangling commondir"])
+def test_a_stray_worktree_entry_does_not_end_the_headless_search(
+    identity_env, store, monkeypatch, capfd, stray
+):
+    """One bad entry under worktrees/ is skipped, as git skips it, and the
+    worktree still resolves through its own entry. RED WHEN the bad entry
+    ends the search (an origin_unreadable decline)."""
+    from fixtures.identity_git import run_git
+
+    main = make_repo(identity_env / "main" / "widget", remote="https://github.com/Acme/Widget.git")
+    worktree = identity_env / "wt"
+    run_git("worktree", "add", "-q", str(worktree), cwd=main)
+    admin = main / ".git" / "worktrees"
+    if stray == "a stray file":
+        (admin / "aaa").write_text("x\n")
+    else:
+        (admin / "aaa").mkdir()
+        if stray == "a dangling commondir":
+            (admin / "aaa" / "commondir").write_text("../../gone\n")
+    (main / ".git" / "HEAD").unlink()
+    monkeypatch.chdir(worktree)
+    code, shown = _cli(["project-id", "show", "--db-path", str(store)], capfd)
+    assert code == 0, shown
+    assert (shown["result"]["project_id"], shown["result"]["decline_reason"]) == (
+        "github.com/acme/widget", None,
+    ), shown
+
+
+@pytest.mark.parametrize("headless", [False, True])
+def test_an_include_only_origin_declines_with_or_without_the_main_head(
+    identity_env, store, monkeypatch, capfd, headless
+):
+    """An origin set only by a conditional include declines the same way whether
+    the main checkout has its HEAD or not: the include check reads the
+    repository's own config, not the worktree's admin dir. RED WHEN the
+    headless read binds the folder name instead."""
+    from fixtures.identity_git import run_git
+
+    main = make_repo(identity_env / "main" / "widget")
+    (main / ".git" / "extra.cfg").write_text('[remote "origin"]\n\turl = https://github.com/Acme/Widget.git\n')
+    with open(main / ".git" / "config", "a", encoding="utf-8") as config:
+        # A condition no branch meets: git answers no origin at all, so the
+        # read falls to the own config's include check.
+        config.write('[includeIf "onbranch:no-such-branch"]\n\tpath = extra.cfg\n')
+    worktree = identity_env / "wt"
+    run_git("worktree", "add", "-q", str(worktree), cwd=main)
+    monkeypatch.chdir(worktree)
+    _, with_head = _cli(["project-id", "show", "--db-path", str(store)], capfd)
+    if headless:
+        (main / ".git" / "HEAD").unlink()
+    _, shown = _cli(["project-id", "show", "--db-path", str(store)], capfd)
+    assert with_head["result"]["decline_reason"] is not None, with_head
+    assert shown["result"]["project_id"] == with_head["result"]["project_id"], shown
+    assert shown["result"]["decline_reason"] == with_head["result"]["decline_reason"], shown
+
+
 def test_a_linked_worktree_of_a_main_checkout_with_no_head_resolves_as_git_does(
     identity_env, store, monkeypatch, capfd
 ):
