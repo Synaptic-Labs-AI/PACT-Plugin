@@ -648,8 +648,6 @@ def cmd_save(args, db_path=None):
         if claude_md_root:
             save_kwargs["claude_md_root"] = Path(claude_md_root)
         memory_id = memory.save(memory_dict, **save_kwargs)
-    except ProjectIdentityUnresolvedError as exc:
-        _scope_refusal(exc)
     except LegacyBucketWriteRefusedError as exc:
         # The payload names a folder-name bucket this session may not write:
         # caller input, exit 2, but no field list and no field-validation note.
@@ -657,8 +655,8 @@ def cmd_save(args, db_path=None):
             "LEGACY_BUCKET_WRITE_REFUSED", _scope_disagreement_message(exc), exit_code=2
         )
     except ProjectScopeDisagreementError as exc:
-        # An env/session-record disagreement remains distinct from an
-        # unresolved identity, whose subclass is caught above.
+        # An unresolved identity (the subclass) and an env/session-record
+        # disagreement each get their own token (`_scope_refusal`).
         _scope_refusal(exc)
     except PayloadIdRefusedError as exc:
         # Before the field-validation arm: no field list and no field note.
