@@ -2211,6 +2211,7 @@ def test_a_canonical_shaped_id_that_is_not_canonical_is_not_called_a_folder_name
 @pytest.mark.parametrize("remote, token", [
     ("ext::sh -c cat%20/srv/token-abc123", "token-abc123"),
     ("1ext::sh -c cat%20/srv/TOKC-abc123", "TOKC-abc123"),
+    ("::sh -c cat%20/srv/TOKD-abc123", "TOKD-abc123"),
 ])
 def test_a_remote_helper_origin_shows_the_helper_detail_and_no_command(tmp_path, remote, token):
     """project-id show and save for a helper origin whose command holds a
