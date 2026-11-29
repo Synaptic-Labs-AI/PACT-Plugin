@@ -1855,8 +1855,10 @@ def read_origin(git_dir: Path, own_dir: Optional[Path] = None) -> OriginRead:
     `VALUE_n`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG`) and `config.worktree`
     are NOT identity inputs: they are machine-local or per-worktree, so
     reading them would give one repository different ids on different
-    machines or worktrees. That is the same reason `git remote get-url` is
-    not used: it applies the machine-local `url.*.insteadOf` rewrite table.
+    machines or worktrees. `git remote get-url` is not used either: it
+    applies the `url.*.insteadOf` rewrites, which usually live in that
+    machine-local config, and the id is read from the url as written, so a
+    rewrite in the repository's own config does not change it either.
     These exclusions are the rule, not exceptions to it.
 
     `GIT_CONFIG` is also REMOVED from the environment, not only ignored: it
