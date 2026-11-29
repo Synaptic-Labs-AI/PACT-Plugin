@@ -1859,19 +1859,23 @@ class TestRekeyInputAndStoreEdges:
         _seed(store, "proj", memory_id="legacy01", path="rel.py")
         seed_session_evidence(identity_env / "home" / ".claude", repo, "legacy-session")
         monkeypatch.chdir(repo)
-        # A constant stamp: only the explicit clear can drop the cached scope.
+        # A constant stamp, and the reads and the move inside one detection
+        # pass (the cache is consulted only while a pass is open, and the CLI
+        # joins this one), so only the explicit clear can drop the cached scope.
         monkeypatch.setattr(memory_api, "_store_stat_key", lambda store: ("fixed",))
-        assert PACTMemory(db_path=store)._read_project_scopes() == (
-            "github.com/o/proj", "proj",
-        )
-        # Admitted on session evidence alone, so the move names its target.
-        code, envelope = _cli(
-            ["project-id", "rekey", "--from=proj", "--to=github.com/o/proj", "--apply",
-             "--db-path", str(store)],
-            capfd,
-        )
-        assert code == 0, envelope
-        assert PACTMemory(db_path=store)._read_project_scopes() == ("github.com/o/proj",)
+        with memory_api.detection_pass():
+            assert PACTMemory(db_path=store)._read_project_scopes() == (
+                "github.com/o/proj", "proj",
+            )
+            assert memory_api._LEGACY_SCOPE_CACHE, "control: the read cached its scope"
+            # Admitted on session evidence alone, so the move names its target.
+            code, envelope = _cli(
+                ["project-id", "rekey", "--from=proj", "--to=github.com/o/proj", "--apply",
+                 "--db-path", str(store)],
+                capfd,
+            )
+            assert code == 0, envelope
+            assert PACTMemory(db_path=store)._read_project_scopes() == ("github.com/o/proj",)
 
 
 # ---------------------------------------------------------------------------
