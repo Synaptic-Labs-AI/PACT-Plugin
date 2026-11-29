@@ -214,12 +214,13 @@ class TestRekeyLifecycle:
         report that sums NULL memories and NULL files into one number."""
         _seed(
             rekey_env,
-            [("m1", LEGACY), ("n1", None)],
+            [("m1", LEGACY), ("n1", None), ("n2", None)],
             files=[("f-null", "src/x.py", None)],
         )
         with db_connection(rekey_env.store) as conn:
             counters = rekey_project(conn, LEGACY, CANONICAL, dry_run=False)
-            assert counters["null_project_memories"] == 1
+            # Unequal counts, so a counter read from the other table differs.
+            assert counters["null_project_memories"] == 2
             assert counters["null_project_files"] == 1
             assert conn.execute(
                 "SELECT project_id FROM memories WHERE id = 'n1'"
