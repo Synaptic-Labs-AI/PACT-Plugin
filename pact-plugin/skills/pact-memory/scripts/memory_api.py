@@ -7164,12 +7164,20 @@ class PACTMemory:
             roots, common = self._legacy_gate_roots(self._project_identity_root)
             own = self._own_identity(common)
             store = str(self._db_path or resolve_db_path())
-            with _legacy_probe_context(store, None) as (connection, _reason):
-                if connection is not None:
-                    _legacy_session_census(connection, bucket, roots, common, own, here_sessions=here)
+
+            def read() -> set:
+                # A REPEAT STARTS EMPTY, so a moved first read adds nothing.
+                here.clear()
+                with _legacy_probe_context(store, None) as (connection, _reason):
+                    if connection is not None:
+                        _legacy_session_census(connection, bucket, roots, common, own, here_sessions=here)
+                return here
+
+            # Through the stable-read retry, as every read-only open is: an
+            # immutable read beside a writer can miss rows.
+            return _stable_read_only(store, read)
         except Exception:
             return set()
-        return here
 
     @_with_store_scope
     def sync(self, claude_md_root: Optional[Path] = None) -> List[str]:
@@ -7268,18 +7276,24 @@ class PACTMemory:
                 ids = [entry_memory_id(entry) for entry in existing]
                 if not ids or None in ids:
                     return False
-                with _legacy_probe_context(store, None) as (connection, _reason):
-                    if connection is None:
-                        return False
-                    found = {
-                        row[0] for row in connection.execute(
-                            "SELECT id, project_id FROM memories WHERE id IN "
-                            f"({', '.join('?' * len(ids))})",
-                            ids,
-                        )
-                        if row[1] in hidden
-                    }
-                return set(ids) <= found
+
+                def read() -> Optional[set]:
+                    with _legacy_probe_context(store, None) as (connection, _reason):
+                        if connection is None:
+                            return None
+                        return {
+                            row[0] for row in connection.execute(
+                                "SELECT id, project_id FROM memories WHERE id IN "
+                                f"({', '.join('?' * len(ids))})",
+                                ids,
+                            )
+                            if row[1] in hidden
+                        }
+
+                # THE STABLE-READ RETRY, as every read-only open takes: this
+                # answer decides whether the section is emptied.
+                found = _stable_read_only(store, read)
+                return found is not None and set(ids) <= found
 
             try:
                 cleared = sync_to_claude_md(

@@ -795,6 +795,36 @@ class TestTheSyncHelpMatchesWhatSyncReports:
         "**Memory ID**: {memory_id}\n"
     )
 
+    def test_the_clear_decision_reads_through_the_stable_read_retry(
+        self, identity_env, store, monkeypatch, capfd
+    ):
+        """The read that decides whether sync empties the section, and the
+        session census sync places rows by, take the stable-read retry every
+        read-only open takes. RED WHEN either opens the store without it."""
+        from scripts import memory_api
+
+        where = make_repo(identity_env / "proj", remote="https://github.com/o/proj.git")
+        monkeypatch.chdir(where)
+        _seed(store, "proj", memory_id="row000001", path="a.py")
+        (where / "CLAUDE.md").write_text(self.STALE.format(memory_id="row000001"), encoding="utf-8")
+        real = memory_api._stable_read_only
+        reads = []
+
+        def spy(path, read):
+            reads.append(read.__qualname__)
+            return real(path, read)
+
+        monkeypatch.setattr(memory_api, "_stable_read_only", spy)
+        code, envelope = _cli(
+            ["sync", "--db-path", str(store), "--claude-md-root", str(where)], capfd
+        )
+        assert code == 0, envelope
+        assert any("entries_from_hidden_bucket" in name for name in reads), reads
+        memory = memory_api.PACTMemory(session_id="s", db_path=store)
+        reads.clear()
+        memory._sessions_recorded_here("proj")
+        assert any("_sessions_recorded_here" in name for name in reads), reads
+
     @pytest.mark.parametrize(
         "shape",
         ["upgrade", "case-variant", "unrelated", "mixed", "fresh", "declined", "no-section"],
