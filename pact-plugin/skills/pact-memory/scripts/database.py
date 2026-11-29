@@ -2679,72 +2679,87 @@ def bucket_rows_here(
     )
 
 
-def _copy_shared_file_links(
+def _copy_shared_file_rows(
     conn: sqlite3.Connection,
-    old_id: str,
-    old_path: str,
+    shared: Sequence[Tuple[str, str]],
+    moving: set,
     to_id: str,
     moved: set,
     counters: Dict[str, Any],
 ) -> None:
-    """Re-point the moved memories' links on a `from` file row that a staying
-    memory also links to the target's row for the same path, created when
-    absent, and give that row the original's file relations. The original
-    row keeps its other links and its file relations.
+    """For each `from` file row a staying memory also links (`shared`, as
+    (id, path)), re-point the moved memories' links to the target's row for
+    the same path, created when absent. The original row keeps its other
+    links and its file relations.
+
+    The copy takes only the file relations whose other end ends up in the
+    target bucket too: a row that moves whole (`moving`, kept by id) or
+    another shared row's copy. So `Y -> S` with Y moving gives `Y -> S'`,
+    `S -> T` with T also shared gives `S' -> T'`, a self-relation gives the
+    copy's own (`S' -> S'`), and a relation to or from a row that stays (or
+    belongs to another project) is not copied, so no row outside the target
+    bucket gains an edge to the copy.
     A target link for the same pair keeps its own relationship (the whole
     move's keeper rule), counted in `links_conflicted`."""
-    target = conn.execute(
-        "SELECT id FROM files WHERE path = ? AND project_id = ?", (old_path, to_id)
-    ).fetchone()
-    if target is None:
-        last_modified = conn.execute(
-            "SELECT last_modified FROM files WHERE id = ?", (old_id,)
-        ).fetchone()[0]
-        # The id is given (`generate_id`), as `graph.track_file` gives it.
-        target_id = generate_id()
-        conn.execute(
-            "INSERT INTO files (id, path, project_id, last_modified) VALUES (?, ?, ?, ?)",
-            (target_id, old_path, to_id, last_modified),
-        )
-    else:
-        target_id = target[0]
-    counters["files_copied"] += 1
-    # The copy takes the row's file relations (imports, tests), so the moved
-    # memory's file keeps its edges; the original keeps them too. An edge
-    # already present is not added twice. A SELF-RELATION (the row to itself)
-    # becomes the copy to itself only, never an edge between copy and original.
-    conn.execute(
-        "INSERT OR IGNORE INTO file_relations (source_file, target_file, relationship) "
-        "SELECT ?, CASE WHEN target_file = ? THEN ? ELSE target_file END, relationship "
-        "FROM file_relations WHERE source_file = ?",
-        (target_id, old_id, target_id, old_id),
-    )
-    conn.execute(
-        "INSERT OR IGNORE INTO file_relations (source_file, target_file, relationship) "
-        "SELECT source_file, ?, relationship FROM file_relations "
-        "WHERE target_file = ? AND source_file != ?",
-        (target_id, old_id, old_id),
-    )
-    for memory_id, relationship in conn.execute(
-        "SELECT memory_id, relationship FROM memory_files WHERE file_id = ?", (old_id,)
-    ).fetchall():
-        if memory_id not in moved:
-            continue
-        counters["links_repointed"] += 1
-        existing = conn.execute(
-            "SELECT relationship FROM memory_files WHERE memory_id = ? AND file_id = ?",
-            (memory_id, target_id),
+    copies: Dict[str, str] = {}
+    for old_id, old_path in shared:
+        target = conn.execute(
+            "SELECT id FROM files WHERE path = ? AND project_id = ?", (old_path, to_id)
         ).fetchone()
-        if existing is None:
+        if target is None:
+            last_modified = conn.execute(
+                "SELECT last_modified FROM files WHERE id = ?", (old_id,)
+            ).fetchone()[0]
+            # The id is given (`generate_id`), as `graph.track_file` gives it.
+            target_id = generate_id()
             conn.execute(
-                "INSERT INTO memory_files (memory_id, file_id, relationship) VALUES (?, ?, ?)",
-                (memory_id, target_id, relationship),
+                "INSERT INTO files (id, path, project_id, last_modified) VALUES (?, ?, ?, ?)",
+                (target_id, old_path, to_id, last_modified),
             )
-        elif existing[0] != relationship:
-            counters["links_conflicted"] += 1
-        conn.execute(
-            "DELETE FROM memory_files WHERE memory_id = ? AND file_id = ?", (memory_id, old_id)
-        )
+        else:
+            target_id = target[0]
+        counters["files_copied"] += 1
+        copies[old_id] = target_id
+
+    def in_target(file_id: str) -> Optional[str]:
+        """The id `file_id` has in the target bucket after the move, or None."""
+        return copies.get(file_id) or (file_id if file_id in moving else None)
+
+    for old_id, target_id in copies.items():
+        for source_file, target_file, relationship in conn.execute(
+            "SELECT source_file, target_file, relationship FROM file_relations "
+            "WHERE source_file = ? OR target_file = ?",
+            (old_id, old_id),
+        ).fetchall():
+            new_source, new_target = in_target(source_file), in_target(target_file)
+            if new_source is None or new_target is None:
+                continue
+            # An edge already present is not added twice.
+            conn.execute(
+                "INSERT OR IGNORE INTO file_relations (source_file, target_file, relationship) "
+                "VALUES (?, ?, ?)",
+                (new_source, new_target, relationship),
+            )
+        for memory_id, relationship in conn.execute(
+            "SELECT memory_id, relationship FROM memory_files WHERE file_id = ?", (old_id,)
+        ).fetchall():
+            if memory_id not in moved:
+                continue
+            counters["links_repointed"] += 1
+            existing = conn.execute(
+                "SELECT relationship FROM memory_files WHERE memory_id = ? AND file_id = ?",
+                (memory_id, target_id),
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO memory_files (memory_id, file_id, relationship) VALUES (?, ?, ?)",
+                    (memory_id, target_id, relationship),
+                )
+            elif existing[0] != relationship:
+                counters["links_conflicted"] += 1
+            conn.execute(
+                "DELETE FROM memory_files WHERE memory_id = ? AND file_id = ?", (memory_id, old_id)
+            )
 
 
 def rekey_project(
@@ -2974,8 +2989,9 @@ def rekey_project(
                 if not linkers & moved:
                     continue
                 (exclusive if linkers <= moved else shared).append((old_id, old_path))
-            for old_id, old_path in shared:
-                _copy_shared_file_links(conn, old_id, old_path, to_id, moved, counters)
+            _copy_shared_file_rows(
+                conn, shared, {old_id for old_id, _path in exclusive}, to_id, moved, counters
+            )
             old_files = exclusive
 
         # EACH EDGE COUNTS ONCE, so the count is taken once, BEFORE any row

@@ -903,9 +903,9 @@ class TestRekeyCounterMeaning:
 class TestSubsetMove:
     def test_a_shared_file_row_is_copied_for_the_moved_memory_only(self, rekey_env):
         """m1 moves, m2 stays, and both link one file row that also has a file
-        relation. The moved memory links a copy under the target, which takes
-        the row's relation; the staying memory keeps the original row and its
-        relation; the dry run reports
+        relation to a row that stays. The moved memory links a copy under the
+        target, which takes no relation to the staying row; the staying memory
+        keeps the original row and its relation; the dry run reports
         the copy apart from moved rows; a re-run copies nothing again. RED
         WHEN the staying memory loses its row or relation, the moved memory
         keeps the source row, or a re-run duplicates the copy."""
@@ -935,21 +935,23 @@ class TestSubsetMove:
             ).fetchone()[0]
             assert sorted(tuple(row) for row in conn.execute(
                 "SELECT source_file, target_file FROM file_relations"
-            ).fetchall()) == sorted([("f-shared", "f-other"), (copy_id, "f-other")])
+            ).fetchall()) == [("f-shared", "f-other")]
+            assert copy_id not in {row[0] for row in conn.execute("SELECT source_file FROM file_relations")}
             assert dict(conn.execute("SELECT id, project_id FROM memories").fetchall()) == {
                 "m1": CANONICAL, "m2": LEGACY,
             }
             again = rekey_project(conn, LEGACY, CANONICAL, dry_run=False, memory_ids=["m1"])
             assert (again["memories"], again["files_copied"]) == (0, 0), again
             assert conn.execute("SELECT COUNT(*) FROM files WHERE path = 'src/x.py'").fetchone()[0] == 2
-            assert conn.execute("SELECT COUNT(*) FROM file_relations").fetchone()[0] == 2
+            assert conn.execute("SELECT COUNT(*) FROM file_relations").fetchone()[0] == 1
             assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
     def test_a_copied_row_takes_a_self_relation_as_its_own(self, rekey_env):
-        """A shared row related to itself, with an incoming edge from another
-        row: the copy is related to itself and takes the incoming edge, and no
-        edge joins the copy and the original. RED WHEN the self-relation f->f
-        also becomes copy->f and f->copy."""
+        """A shared row related to itself, with an incoming edge from a row
+        that stays: the copy is related to itself, takes no edge from the
+        staying row, and no edge joins the copy and the original. RED WHEN the
+        self-relation f->f also becomes copy->f and f->copy, or the staying
+        row gains an edge to the copy."""
         _seed(
             rekey_env,
             [("m1", LEGACY), ("m2", LEGACY)],
@@ -966,9 +968,49 @@ class TestSubsetMove:
             assert sorted(tuple(row) for row in conn.execute(
                 "SELECT source_file, target_file FROM file_relations"
             ).fetchall()) == sorted([
-                ("f-shared", "f-shared"), (copy_id, copy_id),
-                ("f-other", "f-shared"), ("f-other", copy_id),
+                ("f-shared", "f-shared"), (copy_id, copy_id), ("f-other", "f-shared"),
             ])
+            assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    def test_a_copy_takes_only_relations_whose_other_end_reaches_the_target(self, rekey_env):
+        """X stays (only m2 links it) with X->S; S and T are shared (m1 and m2
+        link both) with S->T; Y moves whole (only m1 links it) with Y->S. The
+        copies S' and T' take S'->T' and Y->S' (Y keeps its id as it moves),
+        and X gains no edge into the target bucket; the originals keep every
+        edge they had. RED WHEN a row outside the target bucket gains an edge
+        to a copy, or an edge between two rows that reach the target is not
+        copied."""
+        _seed(
+            rekey_env,
+            [("m1", LEGACY), ("m2", LEGACY)],
+            files=[
+                ("f-s", "src/s.py", LEGACY), ("f-t", "src/t.py", LEGACY),
+                ("f-x", "src/x.py", LEGACY), ("f-y", "src/y.py", LEGACY),
+            ],
+            links=[
+                ("m1", "f-s"), ("m2", "f-s"), ("m1", "f-t"), ("m2", "f-t"),
+                ("m2", "f-x"), ("m1", "f-y"),
+            ],
+            relations=[("f-x", "f-s"), ("f-s", "f-t"), ("f-y", "f-s")],
+        )
+        with db_connection(rekey_env.store) as conn:
+            applied = rekey_project(conn, LEGACY, CANONICAL, dry_run=False, memory_ids=["m1"])
+            assert (applied["files_copied"], applied["files_in_place"]) == (2, 1), applied
+            ids = dict(conn.execute(
+                "SELECT path, id FROM files WHERE project_id = ?", (CANONICAL,)
+            ).fetchall())
+            assert ids["src/y.py"] == "f-y"
+            s_copy, t_copy = ids["src/s.py"], ids["src/t.py"]
+            assert sorted(tuple(row) for row in conn.execute(
+                "SELECT source_file, target_file FROM file_relations"
+            ).fetchall()) == sorted([
+                ("f-x", "f-s"), ("f-s", "f-t"), ("f-y", "f-s"),
+                (s_copy, t_copy), ("f-y", s_copy),
+            ])
+            target_rows = set(ids.values())
+            for source, target in conn.execute("SELECT source_file, target_file FROM file_relations"):
+                if target in target_rows - {"f-y"}:
+                    assert source in target_rows, (source, target)
             assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
     def test_a_subset_move_moves_only_its_memories_vectors(self, rekey_env, monkeypatch):
