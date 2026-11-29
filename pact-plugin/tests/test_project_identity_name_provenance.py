@@ -19,12 +19,11 @@ legacy candidate: a submodule whose origin is a non-portable local path falls
 through to the checkout root's basename, so a bucket named after the
 repository's own directory becomes the binding id.
 
-INTERFACE CONTRACT for the fix: the case arms force
-`filesystem_case_insensitive`, which the fix must consult before folding.
-The stub is created when absent (`raising=False`) so the UNFIXED tree reddens
-for the fold it actually performs; a fix that renames the probe without
-updating this module fails the case-INSENSITIVE control loudly instead of
-silently depending on the host filesystem (this suite also runs on APFS).
+INTERFACE CONTRACT: the case arms force `filesystem_case_insensitive`, which
+the resolver consults before folding, so each arm runs the same on any host
+filesystem (this suite also runs on APFS). A rename of the probe that skips
+this module makes the stub a no-op, and the case-INSENSITIVE control then
+fails loudly instead of silently depending on the host.
 
 POSITIVE CONTROLS. A blanket suppression would pass every negative arm, so
 each one is paired: the fold must still happen on a case-insensitive root, and
