@@ -138,6 +138,9 @@ def test_the_pin_marker_writer_writes(sep_worktree, monkeypatch):
     assert outcome == "written", (
         f"the pin writer did not write the worktree's own copy: {outcome}"
     )
+    assert wt_md.read_text(encoding="utf-8") != original, (
+        "the pin writer reported a write but the worktree's own copy is unchanged"
+    )
 
 
 def test_the_realign_team_line_writes_the_worktree_copy(sep_worktree, monkeypatch, capsys):
