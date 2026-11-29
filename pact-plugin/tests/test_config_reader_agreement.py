@@ -84,6 +84,14 @@ CASES = {
     "vtab_before_key": '[remote "origin"]\n\v\turl = https://h/o/r\n',
     "formfeed_line_elsewhere": '[core]\n\f\n[remote "origin"]\n\turl = https://h/o/r\n',
     "unterminated_quote_elsewhere": '[core]\n\tfoo = "bar\n[remote "origin"]\n\turl = https://h/o/r\n',
+    # Several headers may share a line, and a key may follow the last one.
+    "two_headers_one_line": '[core] [remote "origin"]\n\turl = https://h/o/r\n[remote "origin"]\n\turl = https://h/o/push\n',
+    "three_headers_one_line": '[core][remote "upstream"] [remote "origin"]\n\turl = https://h/o/r\n',
+    "key_after_second_header": '[core] [remote "origin"] url = https://h/o/r\n',
+    "origin_header_then_other_header": '[remote "origin"] [core]\n\turl = https://h/x/y\n[remote "origin"]\n\turl = https://h/o/r\n',
+    # git cuts a value at a NUL, as its C string is.
+    "nul_in_url": '[remote "origin"]\n\turl = https://h/o/r\x00x\n',
+    "key_before_any_header": 'url = https://h/x/y\n[remote "origin"]\n\turl = https://h/o/r\n',
 }
 
 # Files written beside the config, per case: an include that sets an origin

@@ -1718,18 +1718,37 @@ def core_bare_answer(common: Any) -> Optional[bool]:
 
 def _git_config_values(text: str, section: str, key: str) -> Optional[List[Optional[str]]]:
     """The values of `<section>.<key>` (no subsection) in a git config file,
-    parsed as git's `config.c` parses it: section and key names compared
-    case-insensitively, a valueless key as None, a value's leading and
-    trailing unquoted blanks dropped and inner runs kept, `"` quoting,
-    `#`/`;` comments outside quotes, the escapes `\\\\`, `\\"`, `\\n`, `\\t`,
-    `\\b` and a backslash-newline continuation, a value cut at a NUL as git's
-    C string is. None for a file git refuses (a bad header, key, escape,
-    unterminated quote or a line with no `=` after a key)."""
+    read by `_git_config_entries`: section and key names compared
+    case-insensitively. None for a file git refuses."""
+    entries = _git_config_entries(text)
+    if entries is None:
+        return None
+    found: List[Optional[str]] = []
+    for header, name, value, _raw in entries:
+        if _CONFIG_SECTION_RE.fullmatch(header) and header.lower() == section and name == key:
+            found.append(value)
+    return found
+
+
+def _git_config_entries(text: str) -> Optional[List[Tuple[str, str, Optional[str], str]]]:
+    """Every entry of a git config file in order, as `(header, key, value,
+    raw)`: the header text between `[` and `]` as written, the key
+    lower-cased, the value as git's `config.c` parses it, and `raw`, the
+    value's text as written from after the `=` up to its comment or line end
+    (`""` for a valueless key). Parsed as git parses it: several headers,
+    and a key, may share a line; a valueless key is None; a value's leading
+    and trailing unquoted blanks are dropped and each inner blank (a tab or
+    a carriage return too) is a space; `"` quoting; `#`/`;` comments
+    outside quotes; the escapes `\\\\`, `\\"`, `\\n`, `\\t`, `\\b` and a
+    backslash-newline continuation; a value cut at a NUL as git's C string
+    is; a leading UTF-8 BOM skipped. None for a file git refuses (a bad
+    header, key, escape, unterminated quote or a line with no `=` after a
+    key)."""
     if text.startswith("\ufeff"):
         text = text[1:]
     n, i = len(text), 0
     current: Optional[str] = None
-    found: List[Optional[str]] = []
+    found: List[Tuple[str, str, Optional[str], str]] = []
     while i < n:
         c = text[i]
         if c in " \t\r\n":
@@ -1744,8 +1763,7 @@ def _git_config_values(text: str, section: str, key: str) -> Optional[List[Optio
             match = _CONFIG_HEADER_RE.match(text, i + 1)
             if match is None or not text.startswith("]", match.end()):
                 return None
-            header = match.group(0)
-            current = header.lower() if _CONFIG_SECTION_RE.fullmatch(header) else None
+            current = match.group(0)
             i = match.end() + 1
             continue
         start = i
@@ -1756,10 +1774,13 @@ def _git_config_values(text: str, section: str, key: str) -> Optional[List[Optio
             return None
         while i < n and text[i] in " \t":
             i += 1
+        raw = ""
         if i >= n or text[i] in "\r\n":
             value: Optional[str] = None
         elif text[i] == "=":
             i += 1
+            raw_start = i
+            raw_end: Optional[int] = None
             chars: List[str] = []
             pending = 0
             quoted = False
@@ -1780,6 +1801,7 @@ def _git_config_values(text: str, section: str, key: str) -> Optional[List[Optio
                     i += 1
                     continue
                 if c in "#;" and not quoted:
+                    raw_end = i
                     while i < n and text[i] != "\n":
                         i += 1
                     break
@@ -1807,11 +1829,12 @@ def _git_config_values(text: str, section: str, key: str) -> Optional[List[Optio
                 chars.append(c)
                 started = True
                 i += 1
+            raw = text[raw_start:i if raw_end is None else raw_end]
             value = "".join(chars).split("\0", 1)[0]
         else:
             return None
-        if current == section and name.lower() == key:
-            found.append(value)
+        if current is not None:
+            found.append((current, name.lower(), value, raw))
         while i < n and text[i] != "\n":
             i += 1
     return found
@@ -1892,24 +1915,22 @@ def pre_change_name(directory: str, cache: Optional[Dict[str, Any]] = None) -> A
 def origin_url_in_config(config_path: Any) -> Optional[str]:
     """The first `remote.origin.url` in the git config FILE at `config_path`,
     read with no git, or None when the file holds none or uses any form this
-    strict reader does not take.
+    reader does not take. None means both, and every caller treats both alike:
+    a checkout whose url cannot be read is not the same owner.
 
-    It agrees with `project_identity.read_origin`'s rule (the first value in
-    the repository's own file) on the plain form a clone writes,
-    `[remote "origin"]` then `url = <value>` (a key on the header's own line,
-    `[remote "origin"] url = <value>`, is read as git reads it), and refuses wherever that rule
-    declines or this reader cannot follow git: EVERY line of the file is read
-    before the answer, so it refuses a file that is not a regular file of at
-    most `GIT_FILE_LIMIT` bytes, an include section anywhere in it, a header
-    or key line it cannot read (a dotted header such as `[remote.origin]`,
-    which git reads as that section, included), and any origin url (not only the first) that
-    is empty (a comment alone included), valueless, or holds a quote or a
-    backslash before its comment, or a tab or carriage return inside it; an
-    unquoted `#` or `;` starts a comment, as git reads it, and nothing
-    after it is read. It also refuses a file git refuses
-    (`_git_config_values`), and any line, in any section, ending in an
-    unescaped backslash, which joins the next line to a value. An
-    empty one is what `read_origin` declines as `empty_entry`. Never raises.
+    The file is parsed by `_git_config_entries`, the one parser that reads a
+    config as git does (several headers on one line, a key after a header,
+    comments, quotes, escapes, continuations, a value cut at a NUL), so a url
+    it gives is the one git gives. It refuses wherever git refuses the file
+    and, beyond that, on every form `project_identity.read_origin`'s rule
+    declines or this reader does not follow: a file that is not a regular file
+    of at most `GIT_FILE_LIMIT` bytes, an include section anywhere, a dotted
+    header (`[remote.origin]`, which git reads as that section) or an escaped
+    subsection anywhere, any line ending in an unescaped backslash, and any
+    origin url (not only the first) that is valueless, empty (a comment alone
+    included), or holds, before its comment, a quote, a backslash, a tab or a
+    carriage return. An empty one is what `read_origin` declines as
+    `empty_entry`. Never raises.
     """
     from shared.git_helpers import read_git_file
 
@@ -1919,54 +1940,31 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
         return None
     if text is None:
         return None
-    # git skips a UTF-8 BOM at the start of the file, as _git_config_values does.
     if text.startswith("\ufeff"):
         text = text[1:]
-    # A file git refuses has no url to agree with.
-    if _git_config_values(text, "", "") is None:
-        return None
-    section: Optional[Tuple[str, Optional[str]]] = None
-    urls: List[str] = []
-    for raw in text.split("\n"):
-        # A line ending in an unescaped backslash joins the next line to a
-        # value, which this line-by-line reader does not follow.
-        unjoined = raw[:-1] if raw.endswith("\r") else raw
+    for raw_line in text.split("\n"):
+        # A backslash ending a line joins the next line to a value; refused
+        # even in a comment, the safe direction.
+        unjoined = raw_line[:-1] if raw_line.endswith("\r") else raw_line
         if (len(unjoined) - len(unjoined.rstrip("\\"))) % 2:
             return None
-        # git's blanks are space, tab and carriage return, never `\v` or `\f`.
-        line = raw.strip(" \t\r")
-        if not line or line[0] in "#;":
-            continue
-        if line.startswith("["):
-            # No dot in the name: git reads a deprecated `[remote.origin]` as
-            # remote.origin, so a dotted header refuses the file rather than
-            # be skipped while git takes a url from it.
-            # git takes a key on the header's own line (`[remote "origin"] url
-            # = x`), so the rest of the line is read as one.
-            header = re.match(r'\[([A-Za-z0-9-]+)(?:[ \t\r]+"([^"\\]*)")?\][ \t\r]*(.*)$', line)
-            if header is None or header.group(1).lower() in ("include", "includeif"):
-                return None
-            section = (header.group(1).lower(), header.group(2))
-            line = header.group(3)
-            if not line or line[0] in "#;":
-                continue
-        if section != ("remote", "origin"):
-            continue
-        entry = re.fullmatch(r"([A-Za-z][A-Za-z0-9-]*)[ \t]*(?:=[ \t\r]*(.*))?", line)
-        if entry is None:
+    entries = _git_config_entries(text)
+    if entries is None:
+        return None
+    urls: List[str] = []
+    for header, name, value, raw in entries:
+        section, _, subsection = header.partition('"')
+        section = section.rstrip(" \t\r").lower()
+        if section.split(".")[0] in ("include", "includeif") or "." in section:
             return None
-        if entry.group(1).lower() == "url":
-            # The comment is cut first, at the first `#` or `;`: git skips
-            # everything after it, quotes and backslashes too. A quote or a
-            # backslash left in the value is one this reader does not follow.
-            value = re.split(r"[#;]", entry.group(2) or "", maxsplit=1)[0]
-            if any(char in value for char in "\"\\"):
-                return None
-            # git turns a tab or a carriage return inside a value into a space.
-            value = value.strip(" \t\r")
-            if not value or "\t" in value or "\r" in value:
-                return None
-            urls.append(value)
+        if "\\" in subsection:
+            return None
+        if (section, subsection[:-1], name) != ("remote", "origin", "url"):
+            continue
+        written = raw.strip(" \t\r")
+        if value is None or not value or any(char in written for char in "\"\\\t\r"):
+            return None
+        urls.append(value)
     return urls[0] if urls else None
 
 
