@@ -159,3 +159,43 @@ def test_a_git_symlink_to_a_gitfile_reads_it_as_git_does(tmp_path):
     checkout.mkdir()
     (checkout / ".git").symlink_to(tmp_path / "work" / ".git")
     assert _read_common_dir(str(checkout)) == os.path.realpath(tmp_path / "store.git")
+
+
+def test_a_git_symlink_to_a_plain_folder_has_no_common_dir(tmp_path):
+    """A `.git` symlinked to a folder that is no git directory: git refuses
+    the checkout, and the store's common-dir read gives no answer. RED WHEN
+    the link's folder is named."""
+    from scripts.database import UNKNOWN_NAME, _read_common_dir
+
+    (tmp_path / "plain").mkdir()
+    checkout = tmp_path / "proj"
+    checkout.mkdir()
+    (checkout / ".git").symlink_to(tmp_path / "plain")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CEILING_DIRECTORIES"] = str(tmp_path)
+    git = subprocess.run(["git", "rev-parse", "--git-dir"], cwd=checkout, capture_output=True, env=env)
+    assert git.returncode != 0, git
+    assert _read_common_dir(str(checkout)) is UNKNOWN_NAME
+
+
+def test_a_git_symlink_to_a_worktree_admin_dir_follows_its_commondir(tmp_path):
+    """A `.git` symlinked to a linked worktree's admin dir: git uses the
+    admin dir's commondir, the main checkout's `.git`, and so does the
+    store's read (not the admin dir's own 'wt'). RED WHEN the admin dir is
+    named."""
+    from scripts.database import _read_common_dir
+
+    main = tmp_path / "main"
+    _git("init", "-q", str(main))
+    _git("-C", str(main), "commit", "-q", "--allow-empty", "-m", "x")
+    _git("-C", str(main), "worktree", "add", "-q", str(tmp_path / "wt"))
+    checkout = tmp_path / "proj"
+    checkout.mkdir()
+    (checkout / ".git").symlink_to(main / ".git" / "worktrees" / "wt")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    git = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd=checkout, capture_output=True, text=True, env=env,
+    )
+    assert git.returncode == 0 and git.stdout.strip() == os.path.realpath(main / ".git"), git
+    assert _read_common_dir(str(checkout)) == os.path.realpath(main / ".git")

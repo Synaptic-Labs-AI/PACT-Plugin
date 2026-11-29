@@ -1663,7 +1663,22 @@ def _read_common_dir(directory: str) -> Any:
             except FileNotFoundError:
                 return os.path.realpath(marker)
             if stat.S_ISDIR(target_mode):
-                return os.path.realpath(marker)
+                # A folder is judged as a `.git` folder is: a worktree
+                # admin dir's commondir is followed, and a folder that is no
+                # git directory (no HEAD, objects/ and refs/) is refused.
+                real = os.path.realpath(marker)
+                commondir = os.path.join(real, "commondir")
+                if os.path.lexists(commondir):
+                    text = read_git_file(commondir)
+                    named = text.rstrip("\r\n") if text is not None else ""
+                    return os.path.realpath(os.path.join(real, named)) if named else UNKNOWN_NAME
+                if not (
+                    os.path.lexists(os.path.join(real, "HEAD"))
+                    and os.path.isdir(os.path.join(real, "objects"))
+                    and os.path.isdir(os.path.join(real, "refs"))
+                ):
+                    return UNKNOWN_NAME
+                return real
             if not stat.S_ISREG(target_mode):
                 return UNKNOWN_NAME
         if stat.S_ISDIR(info.st_mode):
