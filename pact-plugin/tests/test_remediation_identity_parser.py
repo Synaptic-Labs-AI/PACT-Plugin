@@ -3963,3 +3963,28 @@ def test_whitespace_in_an_scp_host_gets_the_invalid_host_reason(ws):
     for url in (f"git@ho{ws}st:o/r", f"ssh://git@ho{ws}st/o/r"):
         assert pi.classify_remote_origin(url)[0] == pi.OUTCOME_DECLINE, url
         assert pi.unrepresentable_detail(url) == "its host is not a valid host name", url
+
+
+def test_a_timed_out_git_dir_answer_is_not_kept_for_the_pass(tmp_path, monkeypatch):
+    """git_dir_answer keeps no timeout, as answered_once keeps none: a later
+    asker in the same detection pass asks git again. RED WHEN the first
+    asker's timeout is served to the second as a None answer."""
+    calls = []
+    real_run = subprocess.run
+
+    def run(command, *args, **kwargs):
+        calls.append(command)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(command, 5)
+        return real_run(command, *args, **kwargs)
+
+    repo = tmp_path / "r"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.setattr(pi.subprocess, "run", run)
+    token = pi.DETECTION_GIT_DIRS.set({})
+    try:
+        assert pi.git_dir_answer(str(repo)) is None
+        assert pi.git_dir_answer(str(repo)) is not None
+    finally:
+        pi.DETECTION_GIT_DIRS.reset(token)
+    assert len(calls) == 2, calls
