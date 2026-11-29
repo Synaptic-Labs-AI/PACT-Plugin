@@ -2388,6 +2388,11 @@ def run_matrix(args: argparse.Namespace) -> int:
     for condition in conditions:
         if condition not in {"pact", "solo"}:
             raise SystemExit(f"unknown condition: {condition}")
+    # Every argument is validated before anything is written: a refused --temp-root must not
+    # leave results.jsonl rewritten and retried.jsonl appended for a retry that never runs.
+    # check_clean_root also resolves the path: the workspace joins the verifier child's
+    # sys.path, where a relative entry would resolve against the child's cwd (wrong tree).
+    temp_root = _checked_temp_root(args.temp_root)
     run_id = args.run_id or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
     out_dir = out_root / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2464,9 +2469,6 @@ def run_matrix(args: argparse.Namespace) -> int:
         staged.write_text("".join(json.dumps(item) + "\n" for item in results), encoding="utf-8")
         os.replace(staged, results_path)
     harness = harness_provenance()
-    # check_clean_root also resolves the path: the workspace joins the verifier child's
-    # sys.path, where a relative entry would resolve against the child's cwd (wrong tree).
-    temp_root = _checked_temp_root(args.temp_root)
     with results_path.open("a", encoding="utf-8") as fh:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures = {

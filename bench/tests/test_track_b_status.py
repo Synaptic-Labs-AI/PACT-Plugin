@@ -259,6 +259,23 @@ def test_retry_errors_does_not_rerun_an_incomplete_exit(tmp_path: Path, monkeypa
     assert not (out / "retried.jsonl").exists()
 
 
+def test_a_refused_temp_root_changes_nothing_on_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    row = {"task": "probe", "condition": "pact", "sample": 1, "status": "error", "error": "OSError: boom"}
+    out, calls = _seed(tmp_path, monkeypatch, row)
+    before = (out / "results.jsonl").read_bytes()
+    args = _args(tmp_path, retry=True)
+    args.temp_root = str(tmp_path / "has space")  # a path-token stop: refused by _checked_temp_root
+    with pytest.raises(SystemExit, match="--temp-root"):
+        track_b.run_matrix(args)
+    assert calls == [] and (out / "results.jsonl").read_bytes() == before
+    assert not (out / "retried.jsonl").exists()
+    # A new run-id is not even created.
+    args.run_id = "run-new"
+    with pytest.raises(SystemExit, match="--temp-root"):
+        track_b.run_matrix(args)
+    assert not (tmp_path / "out" / "run-new").exists()
+
+
 def test_retry_errors_records_the_replaced_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     row = {"task": "probe", "condition": "pact", "sample": 1, "status": "error", "error": "OSError: /home/x boom"}
     out, calls = _seed(tmp_path, monkeypatch, row)
