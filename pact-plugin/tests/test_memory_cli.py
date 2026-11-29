@@ -5428,6 +5428,23 @@ class TestTheUnresolvedPrefixRefusalHasItsOwnEnvelope:
             assert json.loads(capfd.readouterr().out)["result"]["id"] == _ROW_A1
 
 
+@pytest.mark.parametrize("flag", [
+    "--from=x", "--to=github.com/o/r", "--apply", "--dry-run", "--only-placed-here",
+    "--into-another-repository", "--from-another-repository",
+])
+def test_candidates_refuses_every_other_option(flag, capfd, cli_db):
+    """--candidates takes no other option, as its help says. RED WHEN one is
+    accepted silently."""
+    from scripts.cli import main
+
+    with pytest.raises(SystemExit) as refused:
+        main(["project-id", "rekey", "--candidates", flag, "--db-path", str(cli_db)])
+    assert refused.value.code == 2, refused.value.code
+    envelope = json.loads(capfd.readouterr().err)
+    assert envelope["error"] == "INVALID_INPUT", envelope
+    assert "takes no other option" in envelope["message"], envelope
+
+
 # ---------------------------------------------------------------------------
 # #1688 remediation: the envelope escaper is total and injective
 # ---------------------------------------------------------------------------
