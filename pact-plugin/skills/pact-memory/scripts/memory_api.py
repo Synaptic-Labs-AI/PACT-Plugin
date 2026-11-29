@@ -6475,6 +6475,41 @@ class PACTMemory:
 
             return memory_from_db_row(memory_dict, file_paths)
 
+    def _hidden_bucket_move_remedy(self, bucket: Any, target: Any) -> str:
+        """The remedy sentence of an `update` refused for moving a row out of
+        a hidden bucket.
+
+        A REKEY COMMAND IS PRINTED ONLY FOR A MOVE INTO THIS CHECKOUT'S OWN ID,
+        and only the one this read already decided for that bucket (the
+        whole-bucket move, the --only-placed-here move of a bucket holding
+        another checkout's rows, or none), as `project-id show` decides it.
+        A rekey moves the WHOLE bucket, so a command built from the update's
+        target would move every row of it into whatever repository that one
+        row was headed for.
+        """
+        own_id = self._project_scope()
+        if target is not None and target == own_id:
+            # The census builder's remedy, so this refusal and `project-id
+            # show` never disagree about which move a bucket gets.
+            command = project_candidate_rows(
+                {bucket: 1}, store=self._db_path, current_id=own_id,
+                legacy_state=self._legacy_scope_state,
+            )[0]["rekey"]
+            if command:
+                return (
+                    f"Preview moving that bucket with {command} and add --apply "
+                    "only with the user's approval."
+                )
+            return (
+                "No move of that bucket into this checkout's id is offered "
+                "from here; `project-id show` says why."
+            )
+        return (
+            "A rekey moves that whole bucket, so it is not offered for this "
+            "row's target; `project-id show` prints the move this checkout "
+            "can make, if any."
+        )
+
     @_with_store_scope
     def update(
         self,
@@ -6640,17 +6675,10 @@ class PACTMemory:
                         "in the bucket "
                         f"{stored.get('project_id')!r}, which this checkout's "
                         "reads hide (`project-id show` says why). Nothing was "
-                        "written. Preview moving that bucket with "
-                        # A target the id rules refuse is never echoed.
-                        + (
-                            render_rekey_command(
-                                stored.get("project_id"), updates["project_id"],
-                                db_path=self._db_path,
-                            )
-                            if is_canonical(updates["project_id"])
-                            else "`project-id rekey` (--from that bucket, --to a host/owner/repo id)"
+                        "written. "
+                        + self._hidden_bucket_move_remedy(
+                            stored.get("project_id"), updates["project_id"]
                         )
-                        + " and add --apply only with the user's approval."
                     )
 
             # THE WRITE-INGRESS RULE PROTECTS FOLDER-NAME BUCKETS ONLY: a

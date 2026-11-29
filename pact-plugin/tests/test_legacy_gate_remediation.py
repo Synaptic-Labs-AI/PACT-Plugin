@@ -1901,13 +1901,17 @@ def test_an_update_may_not_move_a_row_out_of_a_bucket_the_read_hides(
     tmp_path, monkeypatch, scopes_clean
 ):
     """A per-row project_id change would do what `project-id rekey` refuses.
-    RED WHEN the row moves, or the refusal does not point to rekey."""
+    RED WHEN the row moves, or the refusal offers a rekey into the row's
+    target: a rekey moves the whole bucket, here into an unrelated
+    repository's id."""
     memory, store = _hidden_bucket_session(tmp_path, monkeypatch)
     with pytest.raises(memory_api.HiddenBucketMoveRefusedError) as refused:
         memory.update(_ROW, {"project_id": "gitlab.com/other/widget"})
     message = str(refused.value)
     assert f"in the bucket {NAME!r}, which this checkout's reads hide" in message, message
-    assert "project-id rekey --from=widget --to=gitlab.com/other/widget" in message, message
+    assert "rekey --from" not in message, message
+    assert "not offered for this row's target" in message, message
+    assert "`project-id show` prints the move" in message, message
     assert "Nothing was written" in message, message
     assert _row_project(store) == NAME
     # Another field of the same row is still editable.
@@ -1926,7 +1930,53 @@ def test_the_cli_refuses_the_hidden_bucket_move_with_its_envelope(
     )
     assert code == 2, envelope
     assert envelope["error"] == "LEGACY_BUCKET_WRITE_REFUSED", envelope
-    assert "project-id rekey" in envelope["message"], envelope
+    assert "project-id show" in envelope["message"], envelope
+    assert "rekey --from" not in envelope["message"], envelope
+
+
+def test_an_update_into_this_checkouts_id_gets_the_reads_own_remedy(
+    tmp_path, monkeypatch, scopes_clean
+):
+    """Into this checkout's own id, the refusal prints the move `project-id
+    show` offers for the bucket: none for an excluded bucket with nothing
+    placed here, the --only-placed-here move once a memory of it is placed
+    here. RED WHEN it prints a whole-bucket move of a bucket holding another
+    checkout's rows, or a command where the read offers none."""
+    memory, store = _hidden_bucket_session(tmp_path, monkeypatch)
+    with pytest.raises(memory_api.HiddenBucketMoveRefusedError) as refused:
+        memory.update(_ROW, {"project_id": CANONICAL})
+    message = str(refused.value)
+    assert "rekey --from" not in message, message
+    assert "No move of that bucket into this checkout's id is offered" in message, message
+
+    # A second memory of the bucket, linked to a file in this checkout.
+    (tmp_path / NAME / "mine.py").write_text("x\n")
+    with sqlite3.connect(str(store)) as conn:
+        conn.execute(
+            "INSERT INTO memories (id, context, project_id, session_id, created_at, "
+            "updated_at) VALUES ('m-mine', 'ctx', ?, 's', '2026-01-01T00:00:00+00:00', "
+            "'2026-01-01T00:00:00+00:00')",
+            (NAME,),
+        )
+        conn.execute(
+            "INSERT INTO files (id, path, project_id) VALUES ('f-mine', ?, ?)",
+            (str(tmp_path / NAME / "mine.py"), NAME),
+        )
+        conn.execute(
+            "INSERT INTO memory_files (memory_id, file_id, relationship) "
+            "VALUES ('m-mine', 'f-mine', 'modified')"
+        )
+        conn.commit()
+    memory_api._LEGACY_SCOPE_CACHE.clear()
+    memory = PACTMemory(session_id="s", db_path=store)
+    memory._read_project_scopes()
+    assert NAME in memory_api.hidden_legacy_buckets(memory._legacy_scope_state)
+    with pytest.raises(memory_api.HiddenBucketMoveRefusedError) as refused:
+        memory.update(_ROW, {"project_id": CANONICAL})
+    message = str(refused.value)
+    assert f"rekey --from=widget --to={CANONICAL} --only-placed-here" in message, message
+    assert message.count("rekey --from") == 1, message
+    assert _row_project(store) == NAME
     assert _row_project(store) == NAME
 
 
