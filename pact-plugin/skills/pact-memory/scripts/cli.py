@@ -1909,7 +1909,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         _success({
             "from": from_id,
             "to": to_id,
-            "dry_run": not args.apply,
+            "dry_run": not args.apply or noop,
             "store_absent": True,
             "from_bucket_empty": True,
             "schema_absent": True,
@@ -1939,8 +1939,9 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         else:
             counters = _stable_read_only(
                 str(store),
+                # A NO-OP --apply writes nothing, so it reports a dry run.
                 lambda: _rekey_on_copy(
-                    store, from_id, to_id, not args.apply, own_target, subset
+                    store, from_id, to_id, not args.apply or noop, own_target, subset
                 ),
             )
     except ValueError as exc:

@@ -3621,3 +3621,16 @@ def test_the_refusal_prints_the_partial_move_as_a_dry_run_even_under_apply(
     command = message.split("preview it with ", 1)[1].split(" and add --apply", 1)[0]
     assert "--only-placed-here" in command and "--apply" not in command, message
 
+
+def test_a_no_op_apply_reports_a_dry_run(identity_env, store, monkeypatch, capfd):
+    """--from equal to --to moves nothing, so even with --apply the result
+    says dry_run true beside noop. RED WHEN it reports dry_run false."""
+    where = make_repo(identity_env / "proj", remote="https://github.com/o/proj.git")
+    monkeypatch.chdir(where)
+    _seed(store, "github.com/o/proj", memory_id="row000001", path="a.py")
+    code, result = _cli(
+        ["project-id", "rekey", "--from=github.com/o/proj", "--to=github.com/o/proj",
+         "--apply", "--db-path", str(store)], capfd,
+    )
+    assert code == 0, result
+    assert result["result"]["noop"] is True and result["result"]["dry_run"] is True, result

@@ -3046,7 +3046,8 @@ def rekey_project(
     counters: Dict[str, Any] = {
         "from": from_id,
         "to": to_id,
-        "dry_run": dry_run,
+        # A NO-OP WRITES NOTHING, so it is reported as the dry run it is.
+        "dry_run": dry_run or from_id == to_id,
         "memories": 0,
         "files_in_place": 0,
         "files_conflicted": 0,
