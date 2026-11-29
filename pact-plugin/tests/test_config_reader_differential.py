@@ -5,7 +5,9 @@ Summary: A seeded randomized differential test of the git config file readers
          by `git config --file F --no-includes --list -z`, and
          `origin_url_in_config` must give git's first remote.origin.url or
          None (never another url, never a url from a file git refuses), and
-         `core_bare_answer` must give None for a file git refuses.
+         `core_bare_answer` must give git's `--type=bool` answer for core.bare
+         (False when unset), and None for a file git refuses or a value git
+         cannot read as a boolean.
 Used by: pytest; real git, real files, no network.
 """
 
@@ -22,11 +24,14 @@ FILES = 2000
 
 # Whole lines and fragments the files are built from: the grammar's pieces,
 # the blanks git does and does not take, and the characters a reader can
-# misread (quotes, backslashes, comment marks, brackets, NUL, BOM).
+# misread (quotes, backslashes, comment marks, brackets, NUL, BOM). No
+# `bare = -2097152k`: -2^31 is the one value git versions read differently,
+# and `git_config_bool` accepts it by its documented contract.
 LINES = [
     '[remote "origin"]', '[core]', '[remote "upstream"]', '[remote.origin]', '[include]',
     '\turl = https://h/o/r', '\turl = https://h/o/push', '\tbare = true', '\tbare = false',
-    '\tbare', '\turl', '\tfetch = +refs/*:refs/*', '\tpath = x', '# c', '; c', '',
+    '\tbare', '\tbare =', '\tbare = yes', '\tbare = 0', '\tbare = 2k', '\tbare = maybe',
+    '[ "origin"]', '\turl', '\tfetch = +refs/*:refs/*', '\tpath = x', '# c', '; c', '',
     '[core] [remote "origin"]', '[remote "origin"] url = https://h/o/r',
 ]
 PIECES = [
@@ -45,14 +50,30 @@ def _generate(rng: random.Random) -> str:
     return rng.choice(["", "", "\ufeff", "\ufeff\ufeff"]) + text
 
 
+def _git_env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    return env
+
+
+def _git_bare(config):
+    """git's `--type=bool` core.bare for the one file: True or False, or
+    None when git cannot read the value as a boolean."""
+    result = subprocess.run(
+        ["git", "config", "--file", str(config), "--no-includes", "--type=bool", "--get", "core.bare"],
+        capture_output=True, env=_git_env(),
+    )
+    if result.returncode != 0:
+        return None
+    return {b"true\n": True, b"false\n": False}[result.stdout]
+
+
 def _git_list(config):
     """git's entries for the one file as (name, value) pairs, or None when git
     refuses the file."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
     result = subprocess.run(
         ["git", "config", "--file", str(config), "--no-includes", "--list", "-z"],
-        capture_output=True, env=env,
+        capture_output=True, env=_git_env(),
     )
     if result.returncode != 0:
         return None
@@ -66,7 +87,7 @@ def _git_list(config):
 def test_the_file_readers_never_give_what_git_does_not(tmp_path):
     """RED WHEN, for any generated file, the origin reader gives a url git
     does not give first, or a url from a file git refuses, or the core.bare
-    reader answers for a file git refuses."""
+    reader's answer differs from git's (None for a refused file)."""
     rng = random.Random(SEED)
     wrong = []
     for index in range(FILES):
@@ -83,5 +104,8 @@ def test_the_file_readers_never_give_what_git_does_not(tmp_path):
             continue
         urls = [value for name, value in listed if name == "remote.origin.url"]
         if url is not None and (not urls or url != urls[0]):
+            wrong.append(text)
+        set_bare = any(name == "core.bare" for name, _value in listed)
+        if core_bare_answer(str(common)) != (_git_bare(config) if set_bare else False):
             wrong.append(text)
     assert not wrong, [ascii(text) for text in wrong[:5]]

@@ -1692,8 +1692,9 @@ def core_bare_answer(common: Any) -> Optional[bool]:
     `project_identity._git_dir_is_bare` takes from `git config --local
     --bool`: True or False as git reads the boolean (a valueless `bare` is
     true, an empty `bare =` false), False when the key is unset, None when
-    the file cannot be read, git refuses it as fatal, or the value is one git
-    refuses as a boolean. The file is read as git's config parser reads it
+    the file cannot be read, git refuses it as fatal, or any of its values
+    is one git refuses as a boolean (git checks every value, not only the
+    last). The file is read as git's config parser reads it
     (`_git_config_values`): one file only (no includes), the last value
     wins, a leading UTF-8 BOM is skipped. Never raises."""
     from shared.git_helpers import git_config_bool
@@ -1710,10 +1711,8 @@ def core_bare_answer(common: Any) -> Optional[bool]:
         return None
     if not values:
         return False
-    value = values[-1]
-    if value is None:
-        return True
-    return git_config_bool(value) if value else False
+    answers = [True if value is None else git_config_bool(value) if value else False for value in values]
+    return None if None in answers else answers[-1]
 
 
 def _git_config_values(text: str, section: str, key: str) -> Optional[List[Optional[str]]]:
@@ -1843,10 +1842,11 @@ def _git_config_entries(text: str) -> Optional[List[Tuple[str, str, Optional[str
 
 # The config file grammar git accepts (`config.c`): a section name of
 # alphanumerics, `-` and `.`, with an optional quoted subsection after a
-# run of spaces, tabs and carriage returns (git 2.43 refuses a vertical tab, a
+# run of spaces, tabs and carriage returns (the name may be empty before a
+# subsection: `[ "x"]` is read, `[]` and `["x"]` are not) (git 2.43 refuses a vertical tab, a
 # form feed and a newline there).
 _CONFIG_SECTION_RE = re.compile(r"[A-Za-z0-9.-]+")
-_CONFIG_HEADER_RE = re.compile(r'[A-Za-z0-9.-]+(?:[ \t\r]+"(?:[^"\\\n]|\\.)*")?')
+_CONFIG_HEADER_RE = re.compile(r'[A-Za-z0-9.-]+(?:[ \t\r]+"(?:[^"\\\n]|\\.)*")?|[ \t\r]+"(?:[^"\\\n]|\\.)*"')
 
 
 # A git config file larger than this is not read for `core.bare`.
