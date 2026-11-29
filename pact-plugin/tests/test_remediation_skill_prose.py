@@ -1730,7 +1730,8 @@ class TestNullOverridePathIsMeasured:
             "folder-name id from an origin whose host is this machine), or when source is origin "
             "remote and the origin is an ssh or scp url whose host looks like an ssh "
             "host alias (no dot, or a name in which github.com is followed by a "
-            "character other than a dot, such as github.com-work); else null."
+            "character other than a dot, such as github.com-work) or an ssh:// url "
+            "whose id keeps a port that is not ssh's default; else null."
         ) in _show_fields()
 
     def test_the_show_fields_name_every_source_the_code_discloses(self):

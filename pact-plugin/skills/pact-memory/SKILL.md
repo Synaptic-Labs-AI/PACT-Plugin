@@ -360,7 +360,7 @@ Addressing mode, not the verb name, decides scope: `list`, `search` and `search_
 - Each candidate row is `{id, memory_count, relation, rekey}`, `relation` one of `current`, `legacy_candidate`, `case_variant`, `earlier_id` or `other`; `rekey` is `null` on a row no move is safe for.
 - `source` says how the id was decided: `origin remote` (this repository's origin), `override file` (the pin at `<git-common-dir>/pact-project-id`), `git root` (the repository's folder name, with no portable origin), `remote helper` (the folder-name id of a remote-helper or ftp origin), `unusable origin` (the folder-name id of an origin git cannot use), `loopback origin` (the folder-name id of an origin whose host is this machine), `CLAUDE_PROJECT_DIR`, `session record` or `worktree identity record` (the declared or recorded project directory), `cwd` (the current folder, when no repository or declaration decided it), `user setting` (the user-scope `project_id` setting), or `unresolved` (no id).
 - `repo_root` is the identity root; `process_repo_root` is the root of the process's repository, the main checkout from a linked worktree.
-- `identity_detail` names the remedy when `source` is `remote helper` (a folder-name id from a remote-helper or ftp origin), `unusable origin` (a folder-name id from an origin git cannot use) or `loopback origin` (a folder-name id from an origin whose host is this machine), or when `source` is `origin remote` and the origin is an ssh or scp url whose host looks like an ssh host alias (no dot, or a name in which `github.com` is followed by a character other than a dot, such as `github.com-work`); else `null`.
+- `identity_detail` names the remedy when `source` is `remote helper` (a folder-name id from a remote-helper or ftp origin), `unusable origin` (a folder-name id from an origin git cannot use) or `loopback origin` (a folder-name id from an origin whose host is this machine), or when `source` is `origin remote` and the origin is an ssh or scp url whose host looks like an ssh host alias (no dot, or a name in which `github.com` is followed by a character other than a dot, such as `github.com-work`) or an `ssh://` url whose id keeps a port that is not ssh's default; else `null`.
 - `decline_reason` is `{source, reason, override_path}` whenever resolution declined for a named cause, and `null` otherwise: `reason` is one of `origin_unreadable`, `origin_unrepresentable`, `gitfile_redirect`, `broken_git_marker`, `no_working_tree`, `submodule_checkout` or `declaration_unresolved`, and `override_path` is the `<git-common-dir>/pact-project-id` file that remedies it, or `null` in two cases. First, when no override file can remedy the decline: that is the case for `gitfile_redirect`, `no_working_tree`, `broken_git_marker` and `declaration_unresolved`. Second, for any other cause when the checkout's `.git` points at a git directory outside it that is neither a linked worktree's nor a submodule's admin directory.
 
 `project-id rekey` rules:
@@ -468,11 +468,15 @@ store could not be checked, else `null`.
   id joins them: an ssh host alias (`git@github-work:Acme/Widget` gives
   `github-work/Acme/Widget`, an https clone `github.com/acme/widget`), a git
   `insteadOf` alias (`gh:acme/widget` gives `gh/acme/widget`), remotes on a
-  host other than `github.com` that differ only in case, and a plain ssh path
+  host other than `github.com` that differ only in case, an `ssh://` url with a
+  port that is not ssh's default (`ssh://git@host:2222/o/r` gives
+  `host:2222/o/r`, an https clone `host/o/r`), and a plain ssh path
   written with and without `~` (`alice@box:~/proj` gives `box/~alice/proj`,
   `box:~/proj` gives `box/~/proj`). On a plain ssh server (not a forge),
   `alice@box:proj`, `bob@box:proj` and `box:/proj` all give `box/proj` though
-  they can be three repositories; a pin gives each its own id. A `~` path
+  they can be three repositories; a pin gives each its own id. When the same
+  repository shows under two ids that differ only by a port, suggest the pin
+  to the user. A `~` path
   whose login an id cannot hold (` alice@box:~/proj`) declines as
   `origin_unrepresentable`.
   It must be a regular file: a FIFO or a symlink in that position is refused, and an

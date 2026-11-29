@@ -3872,6 +3872,26 @@ def test_a_semicolon_login_on_a_home_path_declines():
     assert pi.classify_remote_origin("https://u;x@h.example/o/r") == (pi.OUTCOME_CANONICAL, "h.example/o/r")
 
 
+@pytest.mark.parametrize("url, noted", [
+    ("ssh://git@gitlab.example:2222/o/r", True),
+    ("ssh://gitlab.example:2222/o/r.git", True),
+    ("git+ssh://git@gitlab.example:2222/o/r", True),
+    ("ssh://git@gitlab.example:22/o/r", False),
+    ("ssh://git@gitlab.example/o/r", False),
+    ("git@gitlab.example:2222/o/r", False),
+    ("https://gitlab.example:8443/o/r", False),
+])
+def test_an_ssh_origin_whose_id_keeps_a_port_is_noted(url, noted):
+    """The id keeps a port that is not ssh's default, so the https clone of
+    the same repository gets another id: show notes it and names the pin.
+    The default port folds away and an scp path's digits are a path, so
+    those get no note. RED WHEN the ported ssh origin gets no note, or a
+    port-less id gets one."""
+    assert (pi.ssh_alias_detail(url) == pi.SSH_PORT_DETAIL) is noted, url
+    if noted:
+        assert ":2222/" in pi.classify_remote_origin(url)[1]
+
+
 def test_an_at_sign_in_an_scp_path_still_declines():
     """The one character the scp escaping leaves raw: 'token:SECRET@host/o/r'
     is the CI credential shape, and its path would carry the token, so an

@@ -13,7 +13,10 @@ The id is built from the remote URL as written. An ssh host alias
 (`git@github-work:o/r`, where `github-work` is a `Host` entry in the ssh
 config) stays in the id, because git cannot tell an alias from a host name:
 that clone gets `github-work/o/r`, not the `github.com/o/r` an https clone
-of the same repository gets. The repository override file
+of the same repository gets. A port that is not its scheme's default stays
+in the id too (only github.com's default ports fold), since two ports can be
+two servers: `ssh://git@host:2222/o/r` gives `host:2222/o/r` while the https
+clone of the same repository gives `host/o/r`. The repository override file
 (`<git-common-dir>/pact-project-id`) is the remedy that makes them one id.
 
 Used by:
@@ -1657,6 +1660,16 @@ SSH_ALIAS_DETAIL = (
     "names this repository, written to <git-common-dir>/pact-project-id, gives "
     "this clone the same id as theirs; only the user writes it"
 )
+# The `identity_detail` for an ssh origin whose id keeps a port (one that is
+# not ssh's default): a clone of the same repository over https or another
+# port gets an id without it, or with another (`ssh_alias_detail`).
+SSH_PORT_DETAIL = (
+    "its origin's ssh url names a port that is not ssh's default, so the id "
+    "keeps the port, and a clone of the same repository over https or another "
+    "port gets another id. The canonical id that names this repository, "
+    "written to <git-common-dir>/pact-project-id, gives this clone the same id "
+    "as theirs; only the user writes it"
+)
 SSH_ALIAS_GITHUB_DETAIL = (
     "its origin's host looks like an ssh host alias of github.com (a name from an "
     "ssh config), so the id is that alias's, and clones of the same repository "
@@ -1672,7 +1685,10 @@ def ssh_alias_detail(url: Optional[str]) -> Optional[str]:
     alias, or None: a host with no dot (not a fully qualified name), or one
     that starts with `github.com` followed by a character other than a dot
     (`git@github.com-work:o/r`), which gets the github.com example. A fully qualified host that merely contains "github" (a GitHub
-    Enterprise host such as `github.mycorp.com`) gets none."""
+    Enterprise host such as `github.mycorp.com`) gets none. An ssh:// origin
+    whose id keeps a port (`ssh://git@host:2222/o/r` gives `host:2222/o/r`)
+    gets `SSH_PORT_DETAIL`, since the same repository over https has no port
+    in its id."""
     if not isinstance(url, str):
         return None
     value = _strip_one_terminator(url)
@@ -1695,7 +1711,12 @@ def ssh_alias_detail(url: Optional[str]) -> Optional[str]:
         # `github.com-work` is an alias; `github.com.evil.example` is a real,
         # fully qualified host that only starts with the name.
         return SSH_ALIAS_GITHUB_DETAIL
-    return SSH_ALIAS_DETAIL if "." not in host else None
+    if "." not in host:
+        return SSH_ALIAS_DETAIL
+    identifier = normalize_remote_url(value) if scheme_match is not None else None
+    if identifier is not None and re.search(r":[0-9]+$", identifier.split("/", 1)[0]):
+        return SSH_PORT_DETAIL
+    return None
 
 
 def classify_remote_origin(url: Optional[str]) -> "tuple[str, Optional[str]]":
