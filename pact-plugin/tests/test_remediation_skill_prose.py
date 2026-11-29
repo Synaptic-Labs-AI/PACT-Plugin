@@ -7633,6 +7633,10 @@ class TestEveryRouteEntryConditionIsARoute:
             "the identity layer's fixed set of unproven reasons that place rows in another "
             "checkout, which the rekey refusal reads to refuse a shared bucket"
         ),
+        ("call", "<name imported from a project module cli: PLACED_MEMORIES>"): (
+            "the identity layer's fixed wording for which memories --only-placed-here "
+            "moves, which the rekey messages print"
+        ),
         ("call", "<name imported from a project module cli: AmbiguousPrefixError>"): (
             "database's error class, caught by a command"
         ),

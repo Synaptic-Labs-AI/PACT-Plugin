@@ -3194,3 +3194,128 @@ def test_a_save_from_a_remote_helper_scheme_origin_uses_the_folder_name(
     assert code == 0, saved
     code, shown = _cli(["project-id", "show", "--db-path", str(store)], capfd)
     assert (shown["result"]["project_id"], shown["result"]["source"]) == ("widget", "remote helper"), shown
+
+
+def _seed_session_memory(store, bucket, memory_id, session_id):
+    """A memory in `bucket` written by `session_id` (None: no session), with
+    no file row."""
+    conn = sqlite3.connect(str(store))
+    conn.execute(
+        "INSERT INTO memories (id, context, project_id, session_id, created_at, updated_at) "
+        "VALUES (?, 'row', ?, ?, ?, ?)",
+        (memory_id, bucket, session_id, CREATED_AT, CREATED_AT),
+    )
+    conn.commit()
+    conn.close()
+
+
+@pytest.fixture
+def two_widgets(identity_env, store):
+    """a/widget (github.com/Acme/Widget) and b/widget (gitlab.com/other/widget)
+    both wrote into the folder-name bucket 'widget'."""
+    from scripts import memory_api
+
+    for memo in (memory_api._LEGACY_SCOPE_CACHE, memory_api._UNPROVEN_WARNED):
+        memo.clear()
+    a = make_repo(identity_env / "a" / "widget", remote="https://github.com/Acme/Widget.git")
+    b = make_repo(identity_env / "b" / "widget", remote="https://gitlab.com/other/widget.git")
+    return a, b
+
+
+def test_only_placed_here_moves_the_memories_a_session_recorded_here_wrote(
+    two_widgets, identity_env, store, monkeypatch, capfd
+):
+    """Each checkout's session wrote one file-less memory into 'widget', so
+    the bucket is unproven (recorded elsewhere) for both. From a/widget,
+    show offers --only-placed-here, and it moves only a's memory; b's stays
+    in 'widget' and b can move its own the same way. RED WHEN a memory is
+    placed by file rows alone (nothing moves), or a session recorded at the
+    other checkout places a memory here."""
+    from fixtures.identity_git import seed_session_evidence
+    from scripts import memory_api
+
+    a, b = two_widgets
+    config = identity_env / "home" / ".claude"
+    seed_session_evidence(config, a, "sessA")
+    seed_session_evidence(config, b, "sessB")
+    _seed_session_memory(store, "widget", "memA00001", "sessA")
+    _seed_session_memory(store, "widget", "memB00001", "sessB")
+    monkeypatch.chdir(a)
+    code, shown = _cli(["project-id", "show", "--db-path", str(store)], capfd)
+    rows = {row["id"]: row for row in shown["result"]["candidates"]}
+    assert rows["widget"]["rekey"] and "--only-placed-here" in rows["widget"]["rekey"], rows
+    argv = ["project-id", "rekey", "--from=widget", "--to=github.com/acme/widget",
+            "--only-placed-here", "--apply", "--db-path", str(store)]
+    code, applied = _cli(argv, capfd)
+    assert code == 0, applied
+    result = applied["result"]
+    assert (result["placed_by_session"], result["left_no_files"]) == (1, 1), result
+    assert _placed_rows(store)["memories"] == {
+        "memA00001": "github.com/acme/widget", "memB00001": "widget",
+    }
+    memory_api._LEGACY_SCOPE_CACHE.clear()
+    monkeypatch.chdir(b)
+    code, applied = _cli(
+        ["project-id", "rekey", "--from=widget", "--to=gitlab.com/other/widget",
+         "--only-placed-here", "--apply", "--db-path", str(store)], capfd,
+    )
+    assert code == 0, applied
+    assert _placed_rows(store)["memories"] == {
+        "memA00001": "github.com/acme/widget", "memB00001": "gitlab.com/other/widget",
+    }
+
+
+def test_a_session_placed_memory_with_a_file_row_elsewhere_stays(
+    two_widgets, identity_env, store, monkeypatch, capfd
+):
+    """A memory a's session wrote that links a file outside a/widget is not
+    placed here by its session. RED WHEN a file row outside this checkout
+    does not keep it in the bucket."""
+    from fixtures.identity_git import seed_session_evidence
+
+    a, b = two_widgets
+    seed_session_evidence(identity_env / "home" / ".claude", a, "sessA")
+    outside = identity_env / "elsewhere"
+    outside.mkdir()
+    (outside / "g.py").write_text("y\n")
+    _seed_linked(store, "widget", "mixed0001", [str(outside / "g.py")])
+    conn = sqlite3.connect(str(store))
+    conn.execute("UPDATE memories SET session_id = 'sessA' WHERE id = 'mixed0001'")
+    conn.commit()
+    conn.close()
+    monkeypatch.chdir(a)
+    code, applied = _cli(
+        ["project-id", "rekey", "--from=widget", "--to=github.com/acme/widget",
+         "--only-placed-here", "--apply", "--db-path", str(store)], capfd,
+    )
+    assert code == 0, applied
+    assert applied["result"]["left_files_elsewhere"] == 1, applied
+    assert _placed_rows(store)["memories"] == {"mixed0001": "widget"}
+
+
+def test_sessions_place_nothing_in_a_bucket_its_file_rows_exclude(
+    two_widgets, identity_env, store, monkeypatch, capfd
+):
+    """'widget' has a file row in b/widget, a rival checkout with the bucket's
+    name, so its file rows exclude it here and the read skips the session
+    census. Then a file-less memory a's session wrote is not placed by that
+    session: show offers no command and --only-placed-here moves nothing, so
+    the two agree. RED WHEN the rekey places by sessions where show does
+    not."""
+    from fixtures.identity_git import seed_session_evidence
+
+    a, b = two_widgets
+    seed_session_evidence(identity_env / "home" / ".claude", a, "sessA")
+    (b / "g.py").write_text("y\n")
+    _seed_linked(store, "widget", "theirs001", [str(b / "g.py")])
+    _seed_session_memory(store, "widget", "memA00001", "sessA")
+    monkeypatch.chdir(a)
+    code, shown = _cli(["project-id", "show", "--db-path", str(store)], capfd)
+    rows = {row["id"]: row for row in shown["result"]["candidates"]}
+    assert rows["widget"]["rekey"] is None, rows
+    code, applied = _cli(
+        ["project-id", "rekey", "--from=widget", "--to=github.com/acme/widget",
+         "--only-placed-here", "--apply", "--db-path", str(store)], capfd,
+    )
+    assert code == 0 and applied["result"]["memories"] == 0, applied
+    assert _placed_rows(store)["memories"] == {"theirs001": "widget", "memA00001": "widget"}

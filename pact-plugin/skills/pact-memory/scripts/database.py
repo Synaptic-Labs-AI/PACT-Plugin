@@ -2699,14 +2699,19 @@ def placed_memory_split(
     bucket: str,
     roots: Sequence[Any],
     root_common: Optional[Union[Path, str]] = None,
+    here_sessions: frozenset = frozenset(),
 ) -> Dict[str, Any]:
     """Which of `bucket`'s memories are PLACED in a checkout whose gate roots
     are `roots` (its identity root and linked worktrees; `root_common` as
     `bucket_evidence` takes it): a memory is placed when it links at least
     one file row and the gate counts every row it links as here
     (`_row_place` gives `contained_rows`, the class `bucket_evidence`
-    counts for this repository). Returns `{placed: [ids], left_no_files: N,
-    left_files_elsewhere: N}`. Read only."""
+    counts for this repository), or when its writing session is one of
+    `here_sessions` (the sessions the session census counts as recorded at
+    this checkout) and none of its file rows lies outside the roots.
+    Returns `{placed: [ids], placed_by_session: N, left_no_files: N,
+    left_files_elsewhere: N}`, `placed_by_session` counting the placed
+    memories their file rows alone do not place. Read only."""
     root_paths = _gate_root_paths(roots)
     verified_common: Optional[str] = None
     if root_common:
@@ -2717,11 +2722,10 @@ def placed_memory_split(
     nested: Dict[tuple, bool] = {}
     strict: Dict[tuple, bool] = {}
     real_dirs: Dict[str, str] = {}
-    rows: Dict[str, List[Any]] = {
-        row[0]: [] for row in conn.execute(
-            "SELECT id FROM memories WHERE project_id = ?", (bucket,)
-        ).fetchall()
-    }
+    sessions: Dict[str, Any] = dict(conn.execute(
+        "SELECT id, session_id FROM memories WHERE project_id = ?", (bucket,)
+    ).fetchall())
+    rows: Dict[str, List[Any]] = {memory_id: [] for memory_id in sessions}
     for memory_id, file_id, path in conn.execute(
         "SELECT mf.memory_id, f.id, f.path FROM memory_files mf "
         "JOIN files f ON f.id = mf.file_id "
@@ -2729,19 +2733,24 @@ def placed_memory_split(
         (bucket,),
     ).fetchall():
         rows[memory_id].append((file_id, path))
-    split: Dict[str, Any] = {"placed": [], "left_no_files": 0, "left_files_elsewhere": 0}
+    split: Dict[str, Any] = {
+        "placed": [], "placed_by_session": 0, "left_no_files": 0, "left_files_elsewhere": 0,
+    }
     for memory_id in sorted(rows):
-        linked = rows[memory_id]
-        if not linked:
-            split["left_no_files"] += 1
-        elif all(
+        places = {
             _row_place(
                 conn, file_id, path, bucket, root_paths, nested, verified_common,
                 real_dirs, strict, False,
-            )[0] == "contained_rows"
-            for file_id, path in linked
-        ):
+            )[0]
+            for file_id, path in rows[memory_id]
+        }
+        if places == {"contained_rows"}:
             split["placed"].append(memory_id)
+        elif sessions[memory_id] in here_sessions and "outside" not in places:
+            split["placed"].append(memory_id)
+            split["placed_by_session"] += 1
+        elif not places:
+            split["left_no_files"] += 1
         else:
             split["left_files_elsewhere"] += 1
     return split

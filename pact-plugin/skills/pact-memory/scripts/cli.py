@@ -67,6 +67,7 @@ from scripts.memory_api import (
     PACTMemory,
     ProjectIdentityUnresolvedError,
     ProjectScopeDisagreementError,
+    PLACED_MEMORIES,
     SHARED_BUCKET_REASONS,
     _UNPROVEN_WARNED,
     _invalidate_legacy_scope_cache,
@@ -1351,8 +1352,10 @@ def _bucket_file_rows(store: Path, bucket: str) -> int:
 
 
 def _placed_split(memory, store: Path, bucket: str) -> dict:
-    """`database.placed_memory_split` of `bucket` for this checkout's roots,
-    read without writing; every memory is left (`left_files_elsewhere` or
+    """`database.placed_memory_split` of `bucket` for this checkout's roots
+    and the sessions the census counts as recorded here
+    (`PACTMemory._sessions_recorded_here`, as `sync` reads them), read
+    without writing; every memory is left (`left_files_elsewhere` or
     `left_no_files`) when the checkout has no identity root or the store is
     absent."""
     from scripts.database import placed_memory_split
@@ -1360,12 +1363,17 @@ def _placed_split(memory, store: Path, bucket: str) -> dict:
     root = memory._project_identity_root
     roots, common = memory._legacy_gate_roots(root) if root is not None else ([], None)
     if not store.exists():
-        return {"placed": [], "left_no_files": 0, "left_files_elsewhere": 0}
+        return {"placed": [], "placed_by_session": 0, "left_no_files": 0, "left_files_elsewhere": 0}
+    # A LEGACY BUCKET WHOSE CENSUS THE READ SKIPPED (its file rows decide it
+    # foreign) is placed by file rows alone, as `project-id show` places it.
+    state = memory._legacy_scope_state or {}
+    skipped = state.get("candidate") == bucket and state.get("sessions") is None
+    here = frozenset() if skipped else frozenset(memory._sessions_recorded_here(bucket))
 
     def split() -> dict:
         conn = _read_only_connection(str(store))
         try:
-            return placed_memory_split(conn, bucket, roots, common)
+            return placed_memory_split(conn, bucket, roots, common, here)
         finally:
             conn.close()
 
@@ -1790,18 +1798,18 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         if not args.only_placed_here and not _placed_split(memory, store, from_id)["placed"]:
             partial = (
                 " --only-placed-here would move nothing: no memory of the "
-                "bucket has every file row in this checkout."
+                "bucket is placed in this checkout (every file row in it, or "
+                "written by a session recorded here with no file row elsewhere)."
             )
         elif canonical_foreign:
             partial = (
-                " To move only the memories whose every file row lies in this "
-                "checkout, pass --only-placed-here together with "
+                f" To move only {PLACED_MEMORIES}, pass --only-placed-here together with "
                 "--from-another-repository, only with that approval."
             )
         else:
             partial = (
-                " To move only the memories whose every file row lies in this "
-                "checkout, run the same command with --only-placed-here."
+                f" To move only {PLACED_MEMORIES}, run the same command with "
+                "--only-placed-here."
             )
         if args.only_placed_here:
             partial = (
@@ -1931,9 +1939,9 @@ def _project_id_rekey(args, db_path) -> NoReturn:
     if args.apply:
         # The move changed the bucket set this process cached.
         _invalidate_legacy_scope_cache()
-    # A PARTIAL MOVE (--only-placed-here) MOVES ONLY MEMORIES ITS OWN FILE
-    # ROWS PLACE HERE, so the bucket-wide count of memories no session wrote
-    # says nothing about what it moved: no note.
+    # A PARTIAL MOVE (--only-placed-here) MOVES ONLY MEMORIES PLACED HERE, by
+    # their file rows or their recorded session, so the bucket-wide count of
+    # memories no session wrote says nothing about what it moved: no note.
     unattributed = (
         (state.get("sessions") or {}).get("unattributed", 0)
         if legacy_verdict is not None and not noop and placed_split is None
@@ -1966,8 +1974,8 @@ def _project_id_rekey(args, db_path) -> NoReturn:
     if placed_split is not None:
         _best_effort_report(
             print,
-            "note: --only-placed-here moves only the memories whose every file "
-            "row lies in this checkout, with their vectors; memories keep their "
+            f"note: --only-placed-here moves only {PLACED_MEMORIES}, with their "
+            "vectors; memories keep their "
             "ids, so no link to a memory is lost, and a file row a staying "
             "memory also links is copied to the target and kept for it.",
             file=_envelope_stream(),
@@ -1980,6 +1988,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         **(
             {
                 "only_placed_here": True,
+                "placed_by_session": placed_split["placed_by_session"],
                 "left_no_files": placed_split["left_no_files"],
                 "left_files_elsewhere": placed_split["left_files_elsewhere"],
             }
@@ -2462,8 +2471,9 @@ def build_parser():
         dest="only_placed_here",
         action="store_true",
         help=(
-            "Move only the memories of --from whose every file row lies in this "
-            "checkout, into this checkout's own --to; the rest stay. Needs no "
+            "Move only the memories of --from placed in this checkout (every "
+            "file row in it, or written by a session recorded here with no file "
+            "row elsewhere), into this checkout's own --to; the rest stay. Needs no "
             "--from-another-repository."
         ),
     )

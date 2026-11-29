@@ -1074,6 +1074,13 @@ def _evidence_part(verdict: BucketVerdict) -> Dict[str, int]:
     return {key: verdict.counts[key] for key in BUCKET_EVIDENCE_KEYS}
 
 
+# Which memories `project-id rekey --only-placed-here` moves
+# (`database.placed_memory_split`), as every notice and the CLI name them.
+PLACED_MEMORIES = (
+    "the memories placed in this checkout (every file row in it, or written by "
+    "a session recorded here with no file row elsewhere)"
+)
+
 # The unproven reasons whose evidence places rows in another checkout too:
 # such a bucket is shared, so no surface offers a whole-bucket move.
 SHARED_BUCKET_REASONS = frozenset({"foreign_rows", "recorded_elsewhere"})
@@ -1116,8 +1123,7 @@ def _warn_legacy_unproven(
             "--from-another-repository to `project-id rekey`."
             + (
                 _preview_clause(
-                    "To move only the memories whose every file row lies in this "
-                    "checkout, preview it with:",
+                    f"To move only {PLACED_MEMORIES}, preview it with:",
                     candidate, target, placed_command,
                 )
                 if placed_command
@@ -4899,8 +4905,16 @@ class PACTMemory:
                     from .database import placed_memory_split
 
                     gate_roots, gate_common = self._legacy_gate_roots(repo_root)
+                    # Sessions place memories only where the census ran: a
+                    # bucket whose file rows decide it foreign skips it.
+                    here: set = set()
+                    if verdict.sessions_counted:
+                        _legacy_session_census(
+                            connection, candidate, gate_roots, gate_common,
+                            self._own_identity(gate_common), here_sessions=here,
+                        )
                     placed = placed_memory_split(
-                        connection, candidate, gate_roots, gate_common
+                        connection, candidate, gate_roots, gate_common, frozenset(here)
                     )["placed"]
                     placed_command = (
                         runnable_rekey_command(candidate, scope, db_path=store, only_placed=True)
