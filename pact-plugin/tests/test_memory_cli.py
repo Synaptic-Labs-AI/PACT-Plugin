@@ -2980,6 +2980,14 @@ class TestSearchWindowContainment:
     def test_target_below_window_invisible_at_5_visible_at_default(
         self, cli_script_path, cli_db
     ):
+        from scripts import embeddings
+
+        embeddings.reset_embedding_service()
+        if embeddings.generate_embedding("vector path probe") is None:
+            # As the load-failure arm: with no model the seed degrades for that
+            # cause alone, and the ranked window this arm measures does not exist.
+            embeddings.reset_embedding_service()
+            pytest.skip("no embedding model available, so the seed cannot embed")
         target_id = self._seed(cli_db)
 
         at_five = self._search(cli_script_path, cli_db, "--limit", "5")
