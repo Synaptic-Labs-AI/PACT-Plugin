@@ -668,6 +668,36 @@ def test_a_sibling_saved_into_from_this_checkout_is_not_an_earlier_name(tmp_path
     assert "may be an earlier name" not in caplog.text
 
 
+def test_a_sibling_with_a_file_in_its_own_checkout_is_not_an_earlier_name(tmp_path, monkeypatch, caplog):
+    """A session recorded here saved one memory into the live sibling
+    github.com/acme/other, linked to a file that exists in the sibling's own
+    checkout, and never saved into this id. The existing file outside this
+    checkout rules the sibling out of the file-row scan, and it must stay out
+    of the session branch too. RED WHEN the sibling is named with a rekey
+    into this id."""
+    from fixtures.identity_git import seed_session_evidence
+
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote="https://github.com/acme/widget.git")
+    sibling = make_repo(tmp_path / "other", remote="https://github.com/acme/other.git")
+    (sibling / "own.py").write_text("x\n")
+    store = _session_store(tmp_path, [("m1", "github.com/acme/other", "s-here")])
+    with db_connection(store) as conn:
+        conn.execute(
+            "INSERT INTO files (id, path, project_id) VALUES ('f1', ?, 'github.com/acme/other')",
+            (str(sibling / "own.py"),),
+        )
+        conn.execute("INSERT INTO memory_files (memory_id, file_id) VALUES ('m1', 'f1')")
+        conn.commit()
+    seed_session_evidence(tmp_path / "home" / ".claude", repo, "s-here")
+    _fresh(monkeypatch, repo)
+    with caplog.at_level(logging.WARNING):
+        memory = PACTMemory(session_id="s", db_path=store)
+        memory._read_project_scopes()
+    assert not memory._earlier_canonical, memory._earlier_canonical
+    assert "may be an earlier name" not in caplog.text
+
+
 def test_the_earlier_name_notice_counts_memories_no_session_wrote(tmp_path, monkeypatch, caplog):
     """An earlier name with 1 memory written by a session here and 20 with no
     recorded session is still named, and its flagless move takes all 21, so

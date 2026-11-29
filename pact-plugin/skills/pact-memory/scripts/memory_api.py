@@ -4429,9 +4429,8 @@ class PACTMemory:
                     # out here, before any git call. shortcut: a row in a
                     # linked worktree outside the root also rules it out, so
                     # such an earlier id stays silent rather than misnamed.
-                    with_files = [
-                        bucket for bucket in with_files
-                        if not any(
+                    def has_file_outside(bucket: str) -> bool:
+                        return any(
                             os.path.isabs(path) and os.path.lexists(path)
                             for (path,) in connection.execute(
                                 "SELECT path FROM files WHERE project_id = ? "
@@ -4439,7 +4438,11 @@ class PACTMemory:
                                 [bucket, *params[1:]],
                             )
                         )
-                    ]
+
+                    # EVERY BUCKET A CHECK BELOW RULES OUT stays out of the
+                    # session branch too, which would otherwise name it.
+                    ruled_out = {bucket for bucket in with_files if has_file_outside(bucket)}
+                    with_files = [bucket for bucket in with_files if bucket not in ruled_out]
                     # NO ROW HERE LINKED AFTER THE CLONE: it can never be
                     # named (`dated_only` below), so it is ruled out before
                     # git too. Without a recorded common dir the date is
@@ -4486,6 +4489,8 @@ class PACTMemory:
                         # A LIVE OTHER REPOSITORY that cross-links one file here
                         # also has rows in its own checkout (outside): those
                         # rule it out, so every existing row must lie here.
+                        if evidence["foreign_rows"] or evidence["neutral_outside"]:
+                            ruled_out.add(bucket)
                         if (
                             evidence["contained_rows"]
                             and not evidence["foreign_rows"]
@@ -4535,7 +4540,12 @@ class PACTMemory:
                             "AND session_id IS NOT NULL AND session_id != ''",
                             (scope,),
                         ).fetchall()
-                        if bucket not in found and _may_be_earlier_name(bucket, scope)
+                        if bucket not in found
+                        and bucket not in ruled_out
+                        and _may_be_earlier_name(bucket, scope)
+                        # A bucket with an existing file outside this
+                        # checkout is another live repository's.
+                        and not has_file_outside(bucket)
                     ]
                     if named and roots is None:
                         roots, common = self._legacy_gate_roots(root)
