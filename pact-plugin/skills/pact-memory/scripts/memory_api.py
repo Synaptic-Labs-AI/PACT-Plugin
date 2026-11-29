@@ -234,7 +234,8 @@ _EXCLUSION_WARNED: set = set()
 # Roots whose remote-helper folder-name id was disclosed, once per process.
 _REMOTE_HELPER_WARNED: set = set()
 # Earlier canonical buckets of this repository, computed once per store stamp
-# and root (`PACTMemory._earlier_canonical_buckets`), and the ones named.
+# and root within one detection pass (`PACTMemory._earlier_canonical_buckets`;
+# emptied with `_LEGACY_SCOPE_CACHE` when the pass ends), and the ones named.
 _EARLIER_CANONICAL: Dict[tuple, Dict[str, Optional[str]]] = {}
 _EARLIER_CANONICAL_WARNED: set = set()
 
@@ -2688,6 +2689,7 @@ def detection_pass():
         for var, token in reversed(tokens):
             var.reset(token)
         _LEGACY_SCOPE_CACHE.clear()
+        _EARLIER_CANONICAL.clear()
 
 
 def main_repo_common_dir(start: Optional[str] = None) -> Optional[Path]:
@@ -4494,7 +4496,11 @@ class PACTMemory:
         if root is None or stat_key is None:
             return {}
         key = ("earlier", store, stat_key, str(root), scope)
-        if key in _EARLIER_CANONICAL:
+        # HELD FOR ONE DETECTION PASS, as `_LEGACY_SCOPE_CACHE` is: the answer
+        # depends on worktree listings, session records and `description`,
+        # which the store stamp does not cover.
+        in_pass = project_identity.DETECTION_ANSWERS.get() is not None
+        if in_pass and key in _EARLIER_CANONICAL:
             return _EARLIER_CANONICAL[key]
         found: Dict[str, Optional[str]] = {}
         counts: Dict[str, Tuple[int, int]] = {}
@@ -4675,10 +4681,11 @@ class PACTMemory:
         # suppressed, and a cached answer would keep a later read silent.
         if _LEGACY_NOTICES_QUIET.get():
             return found
-        # One entry per store, root and scope: a newer store stamp replaces it.
-        for stale in [k for k in _EARLIER_CANONICAL if k[1] == store and k[3:] == key[3:]]:
-            del _EARLIER_CANONICAL[stale]
-        _EARLIER_CANONICAL[key] = found
+        if in_pass:
+            # One entry per store, root and scope: a newer store stamp replaces it.
+            for stale in [k for k in _EARLIER_CANONICAL if k[1] == store and k[3:] == key[3:]]:
+                del _EARLIER_CANONICAL[stale]
+            _EARLIER_CANONICAL[key] = found
         for bucket, command in found.items():
             memories, linked, in_submodules = counts.get(bucket, (0, 0, 0))
             sessions_here, unattributed = by_sessions.get(bucket, (0, 0))

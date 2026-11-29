@@ -125,6 +125,22 @@ def test_a_renamed_origins_placed_bucket_is_named_with_its_command(renamed, capl
     assert NESTED not in caplog.text, "a checkout nested in this one was named"
 
 
+def test_the_earlier_id_answer_lives_one_detection_pass(renamed):
+    """The earlier-id answer is kept only while a detection pass is open and
+    is emptied when it ends, as the read-scope cache is. RED WHEN it outlives
+    the pass, or is kept by a read outside any pass."""
+    from scripts import memory_api
+
+    _repo, store = renamed
+    memory_api._EARLIER_CANONICAL.clear()
+    PACTMemory(session_id="s", db_path=store)._read_project_scopes()
+    assert memory_api._EARLIER_CANONICAL == {}
+    with memory_api.detection_pass():
+        PACTMemory(session_id="s", db_path=store)._read_project_scopes()
+        assert memory_api._EARLIER_CANONICAL
+    assert memory_api._EARLIER_CANONICAL == {}
+
+
 def test_status_names_the_earlier_id_as_project_id_show_does(renamed):
     """status's census is the one project-id show builds: the earlier id is
     an earlier_id row with its rekey command. RED WHEN status passes no
@@ -533,15 +549,17 @@ def test_a_reads_shared_worktree_list_does_not_outlive_it(renamed):
 
 
 def test_a_new_store_stamp_replaces_the_cached_answer(renamed):
-    """RED WHEN each store stamp adds a cache entry that is never trimmed."""
+    """RED WHEN each store stamp adds a cache entry that is never trimmed
+    within a pass (the cache lives one detection pass)."""
     _repo, store = renamed
-    memory = PACTMemory(session_id="s", db_path=store)
-    memory._read_project_scopes()
-    with db_connection(store) as conn:
-        _memory(conn, "m9", ELSEWHERE, _later())
-        conn.commit()
-    memory._read_project_scopes()
-    assert len(memory_api._EARLIER_CANONICAL) == 1, list(memory_api._EARLIER_CANONICAL)
+    with memory_api.detection_pass():
+        memory = PACTMemory(session_id="s", db_path=store)
+        memory._read_project_scopes()
+        with db_connection(store) as conn:
+            _memory(conn, "m9", ELSEWHERE, _later())
+            conn.commit()
+        memory._read_project_scopes()
+        assert len(memory_api._EARLIER_CANONICAL) == 1, list(memory_api._EARLIER_CANONICAL)
 
 
 def test_a_bucket_with_no_memories_is_not_named(caplog):
