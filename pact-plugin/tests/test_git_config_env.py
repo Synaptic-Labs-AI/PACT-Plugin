@@ -21,6 +21,12 @@ from shared import project_scope
 
 def _git(*args):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    # An explicit identity: a runner whose hostname has no domain gives git
+    # none to guess, and `commit` exits 128.
+    env.update(
+        GIT_AUTHOR_NAME="Identity Test", GIT_AUTHOR_EMAIL="identity-test@example.invalid",
+        GIT_COMMITTER_NAME="Identity Test", GIT_COMMITTER_EMAIL="identity-test@example.invalid",
+    )
     subprocess.run(["git", *args], check=True, capture_output=True, env=env)
 
 

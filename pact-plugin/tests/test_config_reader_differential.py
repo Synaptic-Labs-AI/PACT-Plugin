@@ -20,6 +20,7 @@ import subprocess
 import pytest
 
 from scripts.database import core_bare_answer, origin_url_in_config
+from shared.git_helpers import git_config_bool
 
 SEED = 1677
 FILES = 2000
@@ -103,8 +104,19 @@ def _disagrees(common, text: str) -> bool:
     urls = [value for name, value in listed if name == "remote.origin.url"]
     if url is not None and (not urls or url != urls[0]):
         return True
-    set_bare = any(name == "core.bare" for name, _value in listed)
-    return core_bare_answer(str(common)) != (_git_bare(config) if set_bare else False)
+    bare_values = [value for name, value in listed if name == "core.bare"]
+    answer = core_bare_answer(str(common))
+    if answer is None and any(_git_versions_differ(value) for value in bare_values):
+        # The file reader answers -2^31 as git 2.43 does (None); a newer git
+        # accepts it. Either git's answer or that decline agrees.
+        return False
+    return answer != (_git_bare(config) if bare_values else False)
+
+
+def _git_versions_differ(value) -> bool:
+    """Whether git versions read this core.bare value differently: -2^31,
+    which git 2.43 refuses and a newer git accepts."""
+    return bool(value) and git_config_bool(value) is not None and git_config_bool(value, refuse_int_min=True) is None
 
 
 def test_the_file_readers_never_give_what_git_does_not(tmp_path):
