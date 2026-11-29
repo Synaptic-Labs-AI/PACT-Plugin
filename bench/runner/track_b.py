@@ -50,7 +50,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 REPO = Path(__file__).resolve().parents[2]
@@ -186,18 +186,28 @@ def memory_outside_workspace(live: Path) -> list[str]:
     """Claude Code memory or project-settings files that exist, after the session, in the job
     directory or any of its parents, or in the subject's config dir or HOME: places the runner
     never writes one, and from which the CLI would load it. Memory files inside the workspace
-    are the subject's own writes and are not listed."""
-    found = [str(path) for path in prepare.memory_files_above(live)]
-    found += [str(path) for path in prepare.config_memory_files(live / "config")]
+    are the subject's own writes and are not listed.
+    A place the check cannot read is listed as "unreadable: <path>" rather than raising, so the
+    run's finally still verifies, archives and cleans up, and the row is not clean."""
     home = live / "home"
-    found += [
-        str(path)
-        for path in (home / "CLAUDE.md", home / "CLAUDE.local.md", home / ".claude" / "CLAUDE.md")
-        if path.is_file()
-    ]
+    found: list[str] = []
+
+    def check(where: Path, probe: Any) -> None:
+        try:
+            found.extend(str(path) for path in probe())
+        except OSError as exc:
+            found.append(f"unreadable: {exc.filename or where}")
+
+    check(live, lambda: prepare.memory_files_above(live))
+    check(live / "config", lambda: prepare.config_memory_files(live / "config"))
+    check(
+        home,
+        lambda: [
+            path for path in (home / "CLAUDE.md", home / "CLAUDE.local.md", home / ".claude" / "CLAUDE.md") if path.is_file()
+        ],
+    )
     rules = home / ".claude" / "rules"
-    if rules.is_dir() and any(rules.iterdir()):
-        found.append(str(rules))
+    check(rules, lambda: [rules] if rules.is_dir() and any(rules.iterdir()) else [])
     return sorted(set(found))
 
 
@@ -817,6 +827,9 @@ def _remove_tree(path: Path) -> None:
 # path or secret shorter than the overlap is seen whole even when it spans a chunk boundary.
 SCAN_CHUNK = 1024 * 1024
 SCAN_OVERLAP = 4096
+# An absolute path token: a "/" and everything up to whitespace, a quote, a bracket or a
+# separator that cannot sit in the paths the scan looks for (":" and "=" split PATH-like lists).
+PATH_TOKEN = re.compile(rb"/[^\x00-\x20\"'<>`|;,:=()\[\]{}\\]*")
 # Bounds on the scan, so a huge (or sparse) file the subject leaves cannot make it run without
 # end. Measured on n3-2026-11-26b: the largest file in any run tree was 30,236,760 bytes (a
 # huggingface blob under home/), the largest run tree 71,218,280 bytes and the largest
@@ -825,8 +838,6 @@ SCAN_OVERLAP = 4096
 SCAN_FILE_CAP = 256 * 1024 * 1024
 SCAN_RUN_BUDGET = 2 * 1024 * 1024 * 1024
 SCAN_TIME_BUDGET = 300.0
-
-
 
 
 class ScanLimit(Exception):
@@ -901,13 +912,6 @@ def isolation_scan(
     clean is True only when at least one file was read, every list is empty and nothing was
     quarantined. A same-uid subject can reach these paths without naming them, so a clean
     scan is evidence of no recorded reach, not proof of none."""
-    own = live.name.encode()
-    other = re.compile(re.escape(str(temp_root).rstrip("/").encode()) + rb"/(" + re.escape(LIVE_PREFIX.encode()) + rb"[A-Za-z0-9_]+)")
-    needles = {
-        "legacy_tmp_refs": LEGACY_LIVE_PREFIX.encode(),
-        "bench_tasks_refs": str(TASKS).encode(),
-        "repo_refs": str(REPO).encode(),
-    }
     values = _secret_forms(secrets)
     if any(len(value) >= SCAN_OVERLAP for value in values):
         raise ValueError("a secret longer than the scan overlap could span a chunk unseen")
@@ -937,33 +941,52 @@ def isolation_scan(
             reason = f"{reason}; not removed: {type(exc).__name__}"
         record["quarantined"].append({"path": label, "reason": reason})
 
-    # The run's own run_dir is inside the repository (the default --out is), so a path into it
-    # (pytest's *current links under verifier-tmp, a test printing its tmp_path) names the run
-    # itself, not the repository; it is removed before the reference check. Secrets are still
-    # matched on the untouched bytes.
-    # A path that climbs back out of run_dir ("<run_dir>/../..") is not the run's own and stays.
-    own_paths = (
-        [re.compile(re.escape(os.fsencode(str(harness_root))) + rb"(?!/\.\.(?:/|$))")] if harness_root is not None else []
-    )
+    # References are judged per path token, never by deleting text: each absolute path in the
+    # data (or a link's target, resolved against its directory) is normalised and compared by
+    # component. A token inside the run's own run_dir names the run itself (run_dir sits inside
+    # the repository when --out does, so pytest's *current links under verifier-tmp and a test
+    # printing its tmp_path land there); "<run_dir>/../.." and a sibling such as sample-10 do not.
+    own_run = PurePosixPath(os.path.normpath(str(harness_root))) if harness_root is not None else None
+    repo_root, tasks_root = PurePosixPath(str(REPO)), PurePosixPath(str(TASKS))
+    temp_base = PurePosixPath(os.path.normpath(str(temp_root)))
 
-    def references(data: bytes) -> set[str]:
-        for own_path in own_paths:
-            data = own_path.sub(b"", data)
-        found = {key for key, needle in needles.items() if needle in data}
-        if any(match.group(1) != own for match in other.finditer(data)):
-            found.add("other_run_refs")
+    def classify(token: str) -> set[str]:
+        path = PurePosixPath(os.path.normpath("/" + token.lstrip("/")))
+        if own_run is not None and path.is_relative_to(own_run):
+            return set()
+        found: set[str] = set()
+        if path.is_relative_to(tasks_root):
+            found |= {"bench_tasks_refs", "repo_refs"}
+        elif path.is_relative_to(repo_root):
+            found.add("repo_refs")
+        if path.is_relative_to(temp_base):
+            parts = path.relative_to(temp_base).parts
+            if parts and parts[0].startswith(LIVE_PREFIX) and parts[0] != live.name:
+                found.add("other_run_refs")
+        if str(path).startswith(LEGACY_LIVE_PREFIX):
+            found.add("legacy_tmp_refs")
+        return found
+
+    def references(data: bytes, first: bool = True, last: bool = True) -> set[str]:
+        """Classify every path token in data. A token cut by the window edge is skipped unless
+        the edge is the file's own start or end: the SCAN_OVERLAP carry shows it whole in the
+        neighbouring window."""
+        found: set[str] = set()
+        for match in PATH_TOKEN.finditer(data):
+            if (match.start() == 0 and not first) or (match.end() == len(data) and not last):
+                continue
+            found |= classify(os.fsdecode(match.group().rstrip(b".")))
         return found
 
     def scan_link(path: Path, label: str, refs: bool) -> None:
-        target = os.fsencode(os.readlink(path))
-        # Relative targets are checked as written and as resolved against the link's directory.
-        resolved = os.fsencode(os.path.normpath(os.path.join(os.path.dirname(path), os.fsdecode(target))))
-        if any(value in target for value in values):
+        target = os.readlink(path)
+        if any(value in os.fsencode(target) for value in values):
             quarantine(path, label, "link names a secret")
             return
         record["links"] += 1
         if refs:
-            for key in sorted(references(target) | references(resolved)):
+            # Judged on where the link points: its target resolved against the link's directory.
+            for key in sorted(classify(os.path.join(os.path.dirname(path), target))):
                 note(key, label)
 
     def scan_file(path: Path, label: str, refs: bool) -> None:
@@ -981,11 +1004,19 @@ def isolation_scan(
                 raise ScanLimit("over_scan_cap")
             if record["scan_bytes"] + size > SCAN_RUN_BUDGET:
                 raise ScanLimit("over_scan_budget")
+            # One window of lookahead, so references() knows whether a window ends the file; a
+            # window starts the file when every byte read so far is in it.
+            pending: tuple[bytes, bool] | None = None
+            total = 0
             for window, new in _windows(fd, SCAN_OVERLAP, SCAN_FILE_CAP):
+                total += new
+                if pending is not None and refs:
+                    found |= references(pending[0], pending[1], last=False)
+                pending = (window, total == len(window))
                 spend(new)
-                if refs:
-                    found |= references(window)
                 secret = secret or any(value in window for value in values)
+            if pending is not None and refs:
+                found |= references(pending[0], pending[1], last=True)
         finally:
             os.close(fd)
         if secret:
@@ -1041,6 +1072,7 @@ def isolation_scan(
         record["files"] > 0 and not record["quarantined"] and not any(record[key] for key in categories)
     )
     return record
+
 
 def _finalise_completion(sentinel: Path, seen_in_loop: bool, deadline: float) -> tuple[bool, bool]:
     """(completed, timed_out). The sentinel is re-read once after the wait loop, because a
@@ -1174,7 +1206,9 @@ def run_one(
             # The copy is subject-writable during the run; a changed fingerprint is recorded.
             plugin_before = tree_fingerprint(plugin)
             args += ["--plugin-dir", str(plugin), "--agent", "PACT:pact-orchestrator"]
-    except Exception as exc:
+    except (Exception, SystemExit) as exc:
+        # SystemExit too: prepare.build_child_env exits on an empty token file (its CLI contract
+        # for Track A), which must not escape the job, leak the job dir or abort the matrix.
         # Setup failed before any session started: remove the private job directory (it holds
         # the seeded fixture) and leave an error row with its run.json, never an empty run_dir.
         if live is not None:
@@ -1405,7 +1439,8 @@ def run_one(
         scan["verifier_python_changed"] = venv_before != tree_fingerprint(BENCH_PYTHON.parent.parent)
         scan["plugin_copy_changed"] = None if plugin_before is None else plugin_before != plugin_after
         scan["ancestor_memory_files"] = memory_after
-        if memory_after:
+        # Any flag dirties the row: a clean row means nothing at all was recorded against it.
+        if memory_after or archive["error"] or scan["verifier_python_changed"] or scan["plugin_copy_changed"]:
             scan["clean"] = False
         result["isolation"] = scan
         _redact_row(result, token)
@@ -1586,15 +1621,34 @@ def _unmeasured_rows(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
             # Recorded apart from status: an unjudged run can also have hit the session cap.
             "timed_out": bool(item.get("timed_out")),
             # The exception type only: the message can carry host paths, which stay in run.json.
-            "error_type": _error_type(item.get("error")),
+            "error_type": _error_parts(item.get("error"))[0],
+            "error_stage": _error_parts(item.get("error"))[1],
         }
         for item in results
         if item.get("status") not in MEASURED_STATUSES
     ]
 
 
-def _error_type(error: Any) -> str | None:
-    return str(error).split(":", 1)[0].strip() or None if error else None
+# "[setup: ]Type: message", optionally followed by "; evidence: Type: message"; a row whose
+# only error is an evidence note starts with "; evidence:".
+_ERROR_HEAD = re.compile(r"(?:(?P<stage>setup): )?(?P<type>[A-Za-z_][\w.]*)(?::|$)")
+
+
+def _error_parts(error: Any) -> tuple[str | None, str | None]:
+    """(exception type name, stage). The stage is "setup" for a job that failed before its
+    session started, "evidence" when the only error is an evidence-parse note, else None (the
+    session or verifier itself). Never the message, which can carry host paths."""
+    if not error:
+        return None, None
+    text = str(error).strip()
+    stage = None
+    if text.startswith("; evidence:"):
+        stage = "evidence"
+        text = text[len("; evidence:"):].strip()
+    match = _ERROR_HEAD.match(text)
+    if not match:
+        return None, stage
+    return match.group("type"), match.group("stage") or stage
 
 
 def _retried_attempts(path: Path) -> list[dict[str, Any]]:
@@ -1613,7 +1667,8 @@ def _retried_attempts(path: Path) -> list[dict[str, Any]]:
                 "condition": item.get("condition"),
                 "sample": item.get("sample"),
                 "status": item.get("status"),
-                "error_type": _error_type(item.get("error")),
+                "error_type": _error_parts(item.get("error"))[0],
+                "error_stage": _error_parts(item.get("error"))[1],
                 "retried_at": item.get("retried_at"),
             }
         )
@@ -1659,18 +1714,50 @@ def _summary_document(
     }
 
 
-def _git_text(*args: str) -> str | None:
+def _git_text(*args: str, repo: Path | None = None) -> str | None:
     try:
-        return _git(REPO, *args)
+        return _git(repo or REPO, *args)
     except (OSError, subprocess.CalledProcessError):
         return None
 
 
-def harness_provenance(claude: Path | None = None) -> dict[str, Any]:
+def _changed_paths(repo: Path, *pathspec: str) -> list[str] | None:
+    """Every tracked-modified, staged or untracked path under pathspec, from
+    `git status --porcelain -z`, never stripped: porcelain lines start with a status column
+    that may be a space (" M path"), and stripping the output eats it from the first line.
+    None when git cannot be read."""
+    try:
+        proc = subprocess.run(
+            [*GIT, "-C", str(repo), "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *pathspec],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=_git_env(),
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    paths: list[str] = []
+    entries = proc.stdout.split("\0")
+    index = 0
+    while index < len(entries):
+        entry = entries[index]
+        index += 1
+        if len(entry) < 4:
+            continue
+        paths.append(entry[3:])
+        # A rename or copy entry is followed by its source path as a separate field.
+        if entry[0] in "RC" or entry[1] in "RC":
+            paths.append(entries[index] if index < len(entries) else "")
+            index += 1
+    return paths
+
+
+def harness_provenance(claude: Path | None = None, repo: Path | None = None) -> dict[str, Any]:
     """The harness revision a run used: repo HEAD, whether bench/runner or bench/tasks differ
     from it (tracked or untracked), the committed git tree of bench/tasks, and the Claude Code
     CLI version. None marks a value that could not be read, never a guess."""
-    status = _git_text("status", "--porcelain", "--untracked-files=all", "--", "bench/runner", "bench/tasks")
+    root = repo or REPO
+    changed = _changed_paths(root, "bench/runner", "bench/tasks")
     version = None
     binary = claude or CLAUDE
     try:
@@ -1682,14 +1769,10 @@ def harness_provenance(claude: Path | None = None) -> dict[str, Any]:
     except (OSError, subprocess.SubprocessError):
         version = None
     return {
-        "repo_head": _git_text("rev-parse", "HEAD"),
-        "runner_dirty": None if status is None else any(
-            line[3:].startswith("bench/runner") for line in status.splitlines()
-        ),
-        "tasks_dirty": None if status is None else any(
-            line[3:].startswith("bench/tasks") for line in status.splitlines()
-        ),
-        "tasks_tree": _git_text("rev-parse", "HEAD:bench/tasks"),
+        "repo_head": _git_text("rev-parse", "HEAD", repo=root),
+        "runner_dirty": None if changed is None else any(path.startswith("bench/runner/") for path in changed),
+        "tasks_dirty": None if changed is None else any(path.startswith("bench/tasks/") for path in changed),
+        "tasks_tree": _git_text("rev-parse", "HEAD:bench/tasks", repo=root),
         "claude_version": version,
     }
 

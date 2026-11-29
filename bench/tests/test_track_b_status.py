@@ -254,7 +254,7 @@ def test_retry_errors_records_the_replaced_row(tmp_path: Path, monkeypatch: pyte
     scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert scorecard["retried_attempts"] == [
         {"task": "probe", "condition": "pact", "sample": 1, "status": "error", "error_type": "OSError",
-         "retried_at": retried["retried_at"]}
+         "error_stage": None, "retried_at": retried["retried_at"]}
     ]
     assert scorecard["harness"] == {"repo_head": "h"}
     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
@@ -549,3 +549,140 @@ def test_a_narrowed_resume_keeps_every_task_and_condition_in_requested(
     assert requested["tasks"] == ["earlier-task", "probe"]
     assert requested["conditions"] == ["pact", "solo"]
     assert requested["this_invocation"] == {"tasks": ["probe"], "conditions": ["pact"]}
+
+
+# --- cycle 4: porcelain dirty flags, verdict-level changed_verdicts, error type/stage ---
+
+
+def _bench_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    for relative in ("bench/runner/x.py", "bench/runner/y.py", "bench/tasks/t/task.json", "other.txt"):
+        (repo / relative).parent.mkdir(parents=True, exist_ok=True)
+        (repo / relative).write_text("v1\n", encoding="utf-8")
+    env = track_b._git_env()
+    for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "--no-gpg-sign", "-m", "s"]):
+        subprocess.run([*track_b.GIT, *args], cwd=repo, env=env, check=True)
+    return repo
+
+
+def _flags(repo: Path) -> tuple[bool | None, bool | None]:
+    record = track_b.harness_provenance(claude=repo / "no-claude", repo=repo)
+    return record["runner_dirty"], record["tasks_dirty"]
+
+
+def test_dirty_flags_see_an_unstaged_edit_on_the_first_porcelain_line(tmp_path: Path) -> None:
+    repo = _bench_repo(tmp_path)
+    assert _flags(repo) == (False, False)
+    # " M bench/runner/x.py" is the first (and only) porcelain line: its leading space is the
+    # status column that a stripped read eats.
+    (repo / "bench/runner/x.py").write_text("v2\n", encoding="utf-8")
+    assert _flags(repo) == (True, False)
+    (repo / "bench/tasks/t/task.json").write_text("v2\n", encoding="utf-8")
+    assert _flags(repo) == (True, True)
+
+
+@pytest.mark.parametrize(
+    ("change", "flags"),
+    [
+        ("untracked-runner", (True, False)),
+        ("untracked-tasks", (False, True)),
+        ("staged-tasks", (False, True)),
+        ("renamed-runner", (True, False)),
+        # The source of a rename is a changed path too: a file moved out of bench/runner.
+        ("renamed-out-of-runner", (True, False)),
+        ("outside", (False, False)),
+    ],
+)
+def test_dirty_flags_cover_untracked_staged_and_renamed_paths(tmp_path: Path, change: str, flags: tuple) -> None:
+    repo = _bench_repo(tmp_path)
+    env = track_b._git_env()
+    if change == "untracked-runner":
+        (repo / "bench/runner/new.py").write_text("x\n", encoding="utf-8")
+    elif change == "untracked-tasks":
+        (repo / "bench/tasks/t/new.txt").write_text("x\n", encoding="utf-8")
+    elif change == "staged-tasks":
+        (repo / "bench/tasks/t/task.json").write_text("v2\n", encoding="utf-8")
+        subprocess.run([*track_b.GIT, "add", "bench/tasks/t/task.json"], cwd=repo, env=env, check=True)
+    elif change == "renamed-runner":
+        subprocess.run([*track_b.GIT, "mv", "bench/runner/y.py", "bench/runner/z.py"], cwd=repo, env=env, check=True)
+    elif change == "renamed-out-of-runner":
+        subprocess.run([*track_b.GIT, "mv", "bench/runner/y.py", "moved.py"], cwd=repo, env=env, check=True)
+    else:
+        (repo / "other.txt").write_text("v2\n", encoding="utf-8")
+    assert _flags(repo) == flags
+
+
+def test_changed_paths_lists_both_sides_of_a_rename(tmp_path: Path) -> None:
+    repo = _bench_repo(tmp_path)
+    env = track_b._git_env()
+    subprocess.run([*track_b.GIT, "mv", "bench/runner/y.py", "bench/runner/z.py"], cwd=repo, env=env, check=True)
+    (repo / "bench/runner/x.py").write_text("v2\n", encoding="utf-8")
+    assert sorted(track_b._changed_paths(repo, "bench/runner")) == [
+        "bench/runner/x.py", "bench/runner/y.py", "bench/runner/z.py"
+    ]
+
+
+def test_changed_paths_is_none_outside_a_repository(tmp_path: Path) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert track_b._changed_paths(plain, "bench/runner") is None
+
+
+def test_integrity_lists_an_untracked_path_with_a_leading_space_exactly(tmp_path: Path) -> None:
+    row, run_dir = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    leading = workspace / " lead.txt"
+    leading.write_text("x\n", encoding="utf-8")
+    old = time.time() - 60
+    os.utime(leading, (old, old))
+    failures, untracked = reverify.check_integrity(row, run_dir)
+    assert failures == []
+    assert " lead.txt" in untracked
+
+
+def _reverified(status: str, passed: bool, original_status: str, original_passed: bool) -> dict:
+    return {
+        "task": "t", "condition": "pact", "sample": 1, "status": status,
+        "hidden": {"passed": passed, "counts": _counts(passed=1 if passed else 0)},
+        "original": {"status": original_status, "hidden_rc": 0, "hidden_passed": original_passed},
+        "integrity": {"passed": True},
+    }
+
+
+def test_changed_verdicts_lists_a_verdict_change_under_an_unchanged_status() -> None:
+    # A timed-out row stays "timeout" whichever way its hidden tests went.
+    flipped = _reverified("timeout", True, "timeout", False)
+    same = _reverified("timeout", True, "timeout", True)
+    status_only = _reverified("success", True, "hidden_fail", False)
+    changed = reverify._changed_verdicts([flipped, same, status_only])
+    assert len(changed) == 2
+    assert changed[0]["original_hidden_passed"] is False and changed[0]["reverified_hidden_passed"] is True
+    assert changed[0]["original_status"] == changed[0]["reverified_status"] == "timeout"
+
+
+@pytest.mark.parametrize(
+    ("error", "parts"),
+    [
+        (None, (None, None)),
+        ("RuntimeError: spawn failed at /home/x", ("RuntimeError", None)),
+        ("setup: OSError: [Errno 28] No space left", ("OSError", "setup")),
+        ("; evidence: JSONDecodeError: bad line", ("JSONDecodeError", "evidence")),
+        ("pexpect.exceptions.EOF: End Of File", ("pexpect.exceptions.EOF", None)),
+        ("TimeoutError", ("TimeoutError", None)),
+        ("RuntimeError: x; evidence: OSError: y", ("RuntimeError", None)),
+        ("not an exception shape!", (None, None)),
+    ],
+)
+def test_error_parts_records_the_type_and_the_stage_apart(error, parts) -> None:
+    assert track_b._error_parts(error) == parts
+
+
+def test_unmeasured_and_retried_records_carry_type_and_stage(tmp_path: Path) -> None:
+    rows = [{"task": "t", "condition": "pact", "sample": 1, "status": "error", "error": "setup: OSError: /home/x"}]
+    [record] = track_b._unmeasured_rows(rows)
+    assert (record["error_type"], record["error_stage"]) == ("OSError", "setup")
+    retried = tmp_path / "retried.jsonl"
+    retried.write_text(json.dumps({**rows[0], "retried_at": "now"}) + "\n", encoding="utf-8")
+    [record] = track_b._retried_attempts(retried)
+    assert (record["error_type"], record["error_stage"]) == ("OSError", "setup")
+    assert "/home/x" not in json.dumps(record)

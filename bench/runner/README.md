@@ -146,8 +146,9 @@ is closable by environment-only isolation:
 
 ## Job isolation
 
-- If job setup fails (seeding, config, environment or plugin copy), the runner
-  removes the job directory and writes an error row to run.json.
+- If job setup fails (seeding, config, environment or plugin copy, or an empty
+  provider token file), the runner removes the job directory and writes an error
+  row to run.json; the rest of the matrix runs on.
 - Each job runs in a private job directory, `<--temp-root>/pb-<random>/` (mode
   0700; `--temp-root` defaults to /tmp), holding workspace/, home/, tmp/,
   config/, DONE, bin/shell and plugin/. No path the subject is given lies inside
@@ -176,14 +177,18 @@ is closable by environment-only isolation:
   `other_run_refs`, `legacy_tmp_refs` (/tmp/pact-track-b-*),
   `bench_tasks_refs`, `repo_refs`, `files`, `links` (links kept, not
   followed; each target is checked for other-run, repository and bench/tasks
-  paths, and a flagged link makes the row not clean; a path into the run's own
-  run directory, such as pytest's tmp_path links under verifier-tmp/, counts as
-  the run's own, while one that climbs out of it is flagged), `quarantined`, `redacted`, `scan_bytes` (bytes the scan read),
+  paths, and a flagged link makes the row not clean; each path is judged as a whole
+  normalised path, compared directory by directory, and is the run's own only
+  if it is the run directory or inside it, such as pytest's tmp_path links under
+  verifier-tmp/; a sibling such as sample-10 or a path that climbs out with `..`
+  is flagged, and a symlink target is judged by where it resolves), `quarantined`, `redacted`, `scan_bytes` (bytes the scan read),
   `budget_exhausted` (null, `over_scan_budget` or `over_scan_time`), `swept_pids` (`before_verify` and
   `after_verify`), `ancestor_memory_files`, `archive_error`, `verifier_python_changed` (bench/.venv
   changed during the session) and `plugin_copy_changed` (the PACT arm's plugin
   copy changed during the run; null for solo). `clean` is false when nothing was
-  read or anything was flagged. Git objects in the archived workspace are not
+  read or anything was recorded against the row: a flagged reference or link, a
+  quarantined file, a memory file outside the workspace, an archive error, a
+  changed bench interpreter or a changed plugin copy. Git objects in the archived workspace are not
   decompressed for redaction.
 - The verifier also runs under the job marker, and a second sweep after
   verification kills any process it left before the archive and scan. The scan
@@ -224,7 +229,9 @@ is closable by environment-only isolation:
   and a non-empty rules/, and its home/ for CLAUDE.md, CLAUDE.local.md,
   .claude/CLAUDE.md and a non-empty .claude/rules. Each hit is listed, as an
   absolute path, in `isolation.ancestor_memory_files` and makes the row not
-  clean. The runner writes none of these files. Memory files the
+  clean. A place the check cannot read (a mode-000 rules directory, say) is
+  listed as `unreadable: <path>`, also making the row not clean; the run still
+  verifies, archives and cleans up. The runner writes none of these files. Memory files the
   subject writes inside its workspace are allowed; PACT writes one there at
   session start.
 - git always runs with every GIT_* variable stripped, GIT_CONFIG_GLOBAL=/dev/null,

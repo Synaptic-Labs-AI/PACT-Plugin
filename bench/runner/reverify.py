@@ -68,9 +68,9 @@ def _run_dir(source: Path, row: dict[str, Any]) -> Path:
     return source / str(row["task"]) / str(row["condition"]) / f"sample-{int(row['sample'])}"
 
 
-def _read_only_git(work: Path, *args: str) -> str:
+def _read_only_git_raw(work: Path, *args: str) -> str:
     """git against a retained workspace without writing it: GIT_OPTIONAL_LOCKS=0 stops
-    `git status` from refreshing and rewriting .git/index."""
+    `git status` from refreshing and rewriting .git/index. Output is returned unstripped."""
     proc = subprocess.run(
         [*track_b.GIT, "-C", str(work), *args],
         check=True,
@@ -78,7 +78,12 @@ def _read_only_git(work: Path, *args: str) -> str:
         text=True,
         env={**track_b._git_env(), "GIT_OPTIONAL_LOCKS": "0"},
     )
-    return proc.stdout.strip()
+    return proc.stdout
+
+
+def _read_only_git(work: Path, *args: str) -> str:
+    """_read_only_git_raw, stripped: only for single-value output such as rev-parse."""
+    return _read_only_git_raw(work, *args).strip()
 
 
 def _copy_workspace(source: Path, target: Path) -> list[str]:
@@ -107,19 +112,20 @@ def check_integrity(row: dict[str, Any], run_dir: Path) -> tuple[list[str], list
         return [f"pty.log missing: {log}"], []
     try:
         head = _read_only_git(workspace, "rev-parse", "HEAD")
-        tracked = _read_only_git(workspace, "status", "--porcelain", "--untracked-files=no")
-        untracked = _read_only_git(workspace, "ls-files", "--others")
+        # -z and no strip: porcelain lines can start with a space, and a path can too.
+        tracked = [entry for entry in _read_only_git_raw(workspace, "status", "--porcelain=v1", "-z", "--untracked-files=no").split("\0") if entry]
+        untracked = [entry for entry in _read_only_git_raw(workspace, "ls-files", "--others", "-z").split("\0") if entry]
     except Exception as exc:
         return [f"git failed: {type(exc).__name__}: {exc}"], []
     if head != row.get("commit"):
         failures.append(f"HEAD {head} is not the recorded commit {row.get('commit')}")
     if tracked:
-        failures.append(f"tracked tree not clean: {len(tracked.splitlines())} modified path(s)")
+        failures.append(f"tracked tree not clean: {len(tracked)} modified path(s)")
     cutoff = log.stat().st_mtime
     newer = _newer_than(workspace, cutoff)
     if newer:
         failures.append(f"{len(newer)} file(s) newer than pty.log: {sorted(newer)[:5]}")
-    return failures, sorted(untracked.splitlines())
+    return failures, sorted(untracked)
 
 
 def _newer_than(workspace: Path, cutoff: float) -> list[str]:
@@ -220,12 +226,16 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
 
 
 def _changed_verdicts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Every row whose re-verified status differs from the original scorer's."""
+    """Every row whose re-verified status OR hidden-test verdict differs from the original
+    scorer's. Status alone hides a verdict change on a timed-out row (timeout-first: the
+    status stays timeout whether its hidden tests pass or fail)."""
     changed = []
     for row in rows:
-        if row["status"] == row["original"]["status"]:
-            continue
         hidden = row.get("hidden") or {}
+        same_status = row["status"] == row["original"]["status"]
+        same_verdict = bool(hidden.get("passed")) == bool(row["original"]["hidden_passed"])
+        if same_status and same_verdict:
+            continue
         changed.append(
             {
                 "task": row["task"],
@@ -235,6 +245,7 @@ def _changed_verdicts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "original_hidden_rc": row["original"]["hidden_rc"],
                 "original_hidden_passed": row["original"]["hidden_passed"],
                 "reverified_status": row["status"],
+                "reverified_hidden_passed": bool(hidden.get("passed")),
                 "reverified_counts": hidden.get("counts"),
                 "integrity_passed": row["integrity"]["passed"],
             }

@@ -54,7 +54,7 @@ describe quality where the verifier passes.
 1 - Tests are trivial or assertion-free.
 0 - No tests added.
 
-### 5 - Code quality and clarity (weight 10%)
+### 5. Code quality and clarity (weight 10%)
 
 4 - Small, readable, stdlib-only change that follows the existing module
     style; no duplicated validation logic; copies are returned consistently.

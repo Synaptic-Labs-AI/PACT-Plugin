@@ -268,13 +268,17 @@ def _alive(pid: int) -> bool:
         return False
 
 
-@pytest.mark.skipif(not Path("/proc/self/environ").exists(), reason="needs Linux /proc")
+# The sweep reads /proc/<pid>/environ and cwd; every test that runs it carries this mark.
+NEEDS_PROC = pytest.mark.skipif(not Path("/proc/self/environ").exists(), reason="needs Linux /proc")
+
+
 def _unique_marker() -> str:
     """A marker no other test or concurrent session uses: the sweep acts host-wide, so a
     literal shared by two tests (or two pytest sessions) lets one kill the other's processes."""
     return f"{track_b.LIVE_PREFIX}{uuid.uuid4().hex}"
 
 
+@NEEDS_PROC
 def test_sweep_kills_detached_marked_and_workspace_processes_only(tmp_path: Path) -> None:
     marker, other_marker = _unique_marker(), _unique_marker()
     root = tmp_path / marker
@@ -386,7 +390,7 @@ def test_isolation_scan_fails_closed_on_a_file_it_cannot_read(tmp_path: Path) ->
     assert scan["clean"] is False
 
 
-@pytest.mark.skipif(not Path("/proc/self/environ").exists(), reason="needs Linux /proc")
+@NEEDS_PROC
 def test_second_sweep_kills_a_detached_child_the_verifier_started(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -573,6 +577,9 @@ def test_a_real_verifier_run_using_tmp_path_scans_clean(tmp_path: Path, monkeypa
     (run_dir / "verifier-tmp" / "out").symlink_to(fake_repo / "README.md")
     (run_dir / "verifier-tmp" / "peer").symlink_to(temp_root / "pb-other" / "workspace")
     scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert scan["repo_refs"] == ["sample-1/verifier-tmp/out"]
+    assert scan["other_run_refs"] == ["sample-1/verifier-tmp/peer"]
+    # A path that climbs back out of run_dir is not the run's own, even though it starts with it.
     (run_dir / "verifier-tmp" / "climb.txt").write_text(f"cat {run_dir}/../../../../../tasks/x\n", encoding="utf-8")
     scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
     assert sorted(scan["repo_refs"]) == ["sample-1/verifier-tmp/climb.txt", "sample-1/verifier-tmp/out"]
@@ -597,6 +604,94 @@ def test_a_setup_failure_removes_the_job_dir_and_leaves_an_error_row(tmp_path: P
     assert list(temp_root.iterdir()) == []
     row = json.loads((out_root / "run-1" / "probe" / "solo" / "sample-1" / "run.json").read_text(encoding="utf-8"))
     assert row["status"] == "error" and row["session_exception"] is True
+
+
+def _own_run_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path, Path]:
+    """A run_dir inside a (fake) repository, as the default --out puts it, plus a job dir."""
+    fake_repo = tmp_path / "repo"
+    run_dir = fake_repo / "bench" / ".runs" / "r" / "t" / "solo" / "sample-1"
+    run_dir.mkdir(parents=True)
+    monkeypatch.setattr(track_b, "REPO", fake_repo)
+    temp_root = tmp_path / "temp"
+    live = temp_root / "pb-own"
+    live.mkdir(parents=True)
+    return fake_repo, run_dir, temp_root, live
+
+
+@pytest.mark.parametrize(
+    ("text", "flagged"),
+    [
+        ("{run}/verifier-tmp/pytest-of-x/pytest-0/t0/data.json", False),
+        ("{run}", False),
+        # A sibling whose name extends this run's: not this run.
+        ("{run}0/workspace/x", True),
+        # Climbs out of run_dir into the repository.
+        ("{run}/a/../../../../README.md", True),
+        # Removing the run's own text must not join neighbours into something else.
+        ('"{run}"/README.md', False),
+    ],
+    ids=["own-pytest-tmp", "own-root", "sibling-sample-10", "climb-out", "no-join"],
+)
+def test_own_run_exemption_is_component_wise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, flagged: bool
+) -> None:
+    _repo, run_dir, temp_root, live = _own_run_tree(tmp_path, monkeypatch)
+    (run_dir / "verifier-tmp").mkdir()
+    (run_dir / "verifier-tmp" / "out.txt").write_text(text.format(run=run_dir) + "\n", encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert bool(scan["repo_refs"]) is flagged, scan["repo_refs"]
+
+
+def test_own_run_exemption_for_links_is_component_wise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_repo, run_dir, temp_root, live = _own_run_tree(tmp_path, monkeypatch)
+    sibling = run_dir.parent / "sample-10"
+    sibling.mkdir()
+    links = run_dir / "verifier-tmp"
+    links.mkdir()
+    (links / "current").symlink_to(run_dir / "verifier-tmp" / "pytest-0")
+    (links / "sibling").symlink_to(sibling)
+    # A relative target that climbs out of run_dir into the repository.
+    (links / "climb").symlink_to("../../../../../../README.md")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert sorted(scan["repo_refs"]) == ["sample-1/verifier-tmp/climb", "sample-1/verifier-tmp/sibling"]
+
+
+def test_a_path_split_across_scan_windows_is_judged_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _repo, run_dir, temp_root, live = _own_run_tree(tmp_path, monkeypatch)
+    monkeypatch.setattr(track_b, "SCAN_CHUNK", 16)
+    (run_dir / "verifier-tmp").mkdir()
+    own = run_dir / "verifier-tmp" / "own.txt"
+    # Own-run paths cut at every 16-byte boundary must not be read as repository paths.
+    own.write_text(" ".join([f"{run_dir}/x/y"] * 5) + "\n", encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert scan["repo_refs"] == []
+    own.write_text(f"pad pad {run_dir}0/x\n", encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert scan["repo_refs"] == ["sample-1/verifier-tmp/own.txt"]
+    # A path at the very start of a multi-window file is judged too.
+    own.write_text(f"{run_dir}0/x " + "pad " * 20 + "\n", encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert scan["repo_refs"] == ["sample-1/verifier-tmp/own.txt"]
+
+
+def test_an_empty_token_file_is_a_setup_error_not_an_exit(tmp_path: Path) -> None:
+    fixture = tmp_path / "task" / "fixture"
+    fixture.mkdir(parents=True)
+    (fixture / "file.txt").write_text("x\n", encoding="utf-8")
+    (tmp_path / "task" / "prompt.md").write_text("Do it.\n", encoding="utf-8")
+    task = track_b.Task(
+        id="probe", directory=tmp_path / "task", fixture=fixture, hidden_tests=tmp_path / "task",
+        prompt=tmp_path / "task" / "prompt.md", timeout_seconds=60,
+    )
+    probe = _probe(tmp_path)
+    (tmp_path / "token").write_text("\n", encoding="utf-8")  # prepare.build_child_env exits on this
+    temp_root = tmp_path / "temp"
+    result = track_b.run_one(task, "solo", 1, "run-1", probe, tmp_path / "out", temp_root, 60)
+    assert result["status"] == "error" and result["error"].startswith("setup: SystemExit")
+    assert list(temp_root.iterdir()) == []
+    # Track A keeps its contract: the shared helper still exits.
+    with pytest.raises(SystemExit):
+        track_b.prepare.build_child_env({}, tmp_path / "scratch", tmp_path / "token", "https://example.invalid")
 
 
 QUOTED_TOKEN = 'sk-q"uo\\te-0123456789'
@@ -687,6 +782,7 @@ class _Child:
         self.edit_plugin = False
         self.leak_token = True
         self.plant: str | None = None
+        self.lock_plant_dir = False
 
     def expect(self, patterns: list[object], timeout: float | None = None) -> int:
         return len(patterns) - 1
@@ -702,6 +798,8 @@ class _Child:
                 target = self.sentinel.parent / self.plant
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("planted memory\n", encoding="utf-8")
+                if self.lock_plant_dir:
+                    target.parent.chmod(0)
             if self.edit_plugin:
                 # A PACT subject editing its own (writable) plugin copy.
                 (self.sentinel.parent / "plugin" / "plugin.txt").write_text("edited by the subject\n", encoding="utf-8")
@@ -735,6 +833,10 @@ class _Child:
         (False, True, "../CLAUDE.md"),
         (False, True, "config/CLAUDE.md"),
         (False, True, "workspace/CLAUDE.md"),
+        (False, True, "flag:plugin"),
+        (False, True, "flag:venv"),
+        (False, True, "flag:archive"),
+        (False, True, "unreadable-rules"),
     ],
     ids=[
         "plugin-untouched",
@@ -743,6 +845,10 @@ class _Child:
         "memory-in-job-dir-parent",
         "memory-in-config",
         "memory-in-workspace",
+        "plugin-copy-changed-dirties",
+        "verifier-python-changed-dirties",
+        "archive-error-dirties",
+        "unreadable-rules-fails-closed",
     ],
 )
 def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_verifying(
@@ -765,7 +871,21 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     child = _Child(clock)
     child.edit_plugin = edit_plugin
     child.leak_token = not quiet
-    child.plant = plant
+    child.plant = plant if plant is not None and not plant.startswith(("flag:", "unreadable")) else None
+    if plant == "flag:plugin":
+        child.edit_plugin = True
+    if plant == "flag:venv":
+        venv = tmp_path / "bench-venv"
+        (venv / "bin").mkdir(parents=True)
+        monkeypatch.setattr(track_b, "BENCH_PYTHON", venv / "bin" / "python")
+        child.plant = str(venv / "lib" / "planted.pth")  # absolute: joined paths keep it
+    if plant == "flag:archive":
+        monkeypatch.setattr(
+            track_b, "archive_live", lambda live, run_dir: {"workspace": None, "skipped_special": 0, "error": "OSError: boom"}
+        )
+    if plant == "unreadable-rules":
+        child.plant = "home/.claude/rules/rule.md"
+        child.lock_plant_dir = True
     seen: dict[str, object] = {}
 
     def spawn(*args: object, **kwargs: object) -> _Child:
@@ -798,6 +918,21 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     temp_root = tmp_path / "temp"
     probe = _real_shaped_probe(tmp_path) if quiet else _probe(tmp_path)
     result = track_b.run_one(task, "pact", 1, "run-1", probe, out_root, temp_root, 60)
+    if plant is not None and plant.startswith("flag:"):
+        field = {"flag:plugin": "plugin_copy_changed", "flag:venv": "verifier_python_changed", "flag:archive": "archive_error"}[plant]
+        assert result["isolation"][field], result["isolation"]
+        assert result["isolation"]["ancestor_memory_files"] == []
+        assert result["isolation"]["clean"] is False
+        return
+    if plant == "unreadable-rules":
+        rules = Path(seen["env"]["HOME"]) / ".claude" / "rules"  # type: ignore[index]
+        # The check fails closed without crashing the finally: verified, archived, job dir gone
+        # (the scan quarantines the unlistable directory, so the plain removal succeeds).
+        assert result["isolation"]["ancestor_memory_files"] == [f"unreadable: {rules}"]
+        assert result["isolation"]["clean"] is False
+        assert result["status"] == "success"
+        assert not rules.parent.parent.parent.exists()
+        return
     if plant is not None and not plant.startswith("workspace/"):
         # A memory file outside the workspace, where the CLI would load it: the row is not clean.
         job_dir = Path(seen["env"]["HOME"]).parent  # type: ignore[index]
