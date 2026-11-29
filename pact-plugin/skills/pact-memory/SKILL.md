@@ -446,10 +446,9 @@ into this checkout's id, when it can place the bucket here; any other is an
 `other` row with no command. When one repository shows under two ids,
 suggest the pin to the user, which joins them for later reads, and move the
 rows already under the earlier id with the row's printed rekey command, run
-with `--apply` only with the user's explicit approval. A row whose `rekey` is
-`null` (an `other` row, or an `earlier_id` row with a file row in one of
-this checkout's submodules) has no safe move: do not build a rekey command
-for it.
+with `--apply` only with the user's explicit approval. An `other` row, and
+an `earlier_id` row with a file row in one of this checkout's submodules,
+has `rekey` `null` and no safe move: do not build a rekey command for it.
 
 On `update`, an omitted `project_id` leaves the row's project unchanged and an explicit `null` is refused; on `save`, `null` or omission auto-detects. A valid non-empty `project_id` re-keys the row: the memory's file links are re-pointed to a `(path, new project)` file row created on demand, and its vector is re-stored under the new project. A file link whose recorded path cannot be re-tracked stays on the old project, is counted in the `update` envelope's `last_cascade_skipped`, and does not stop the rest of the re-key. The old file row, its `file_relations` included, stays with the old project and still counts in its file total. A `session_id` value changes the row's session only, moving no links or vectors. Supplied identifiers on either verb must satisfy the rule stated under `save` in Memory Structure.
 

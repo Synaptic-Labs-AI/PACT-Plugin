@@ -471,9 +471,9 @@ class TestCanonicaliserSpellings:
             "two ids, suggest the pin to the user, which joins them for later reads, "
             "and move the rows already under the earlier id with the row's printed "
             "rekey command, run with --apply only with the user's explicit approval. "
-            "A row whose rekey is null (an other row, or an earlier_id row with a file "
-            "row in one of this checkout's submodules) has no safe move: do not build "
-            "a rekey command for it."
+            "An other row, and an earlier_id row with a file row in one of this "
+            "checkout's submodules, has rekey null and no safe move: do not build a "
+            "rekey command for it."
         ) in _body(SKILL)
 
 
