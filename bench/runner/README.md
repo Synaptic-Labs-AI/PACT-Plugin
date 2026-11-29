@@ -84,8 +84,10 @@ producer with a `derivation` block. The verdict rule itself lives in
   startup with the runner's environment (measured), so an untrusted fixture can
   execute code before the task prompt is ever sent.
 - Completion is the sentinel: a regular, non-symlink file whose stripped
-  content is exactly DONE. Status is timeout-first: a run that hit its
-  session cap is recorded as `timeout` even when its hidden tests passed, and
+  content is exactly DONE. Status is timeout-first among judged runs: a run that hit
+  its session cap is recorded as `timeout` even when its hidden tests passed,
+  while a run the verifier never judged is `no_verdict` or `error` whatever its
+  cap; and
   both the session cap used and the verifier timeout are recorded in every row.
   The sentinel is re-read once after the wait loop, so a DONE written between
   the last poll and the deadline is not recorded as incomplete.
