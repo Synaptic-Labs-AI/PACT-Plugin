@@ -807,6 +807,39 @@ class TestPerSeamUnion:
         assert "o1" not in projected and "l1" in projected, projected
         assert len(projected) == memory_api.MAX_WORKING_MEMORIES, projected
 
+    def test_a_section_holding_only_another_repositorys_rows_is_replaced(self, union_env):
+        """A Working Memory section whose only entry names the same-name
+        repository's row of a session-admitted bucket is rewritten with this
+        checkout's rows: the foreign entry is gone. With this checkout's
+        session row in the bucket the projection is never empty, so the
+        rewrite replaces the section rather than the stale-section clear.
+        RED WHEN the foreign row is kept."""
+        _seed(
+            union_env,
+            [
+                ("l1", "this repository's legacy row", LEGACY, "2026-02-02T00:00:00+00:00"),
+                ("o1", "another repository's row", LEGACY, "2026-02-03T00:00:00+00:00"),
+            ],
+        )
+        with db_connection(union_env.store) as conn:
+            conn.execute("UPDATE memories SET session_id = 'elsewhere-s' WHERE id = 'o1'")
+            conn.commit()
+        memory = _memory(union_env)
+        from fixtures.claude_md_seed import seed_claude_md
+
+        target = seed_claude_md(union_env.repo)
+        target.write_text(
+            "# project\n\n## Working Memory\n\n### 2026-02-03 00:00\n"
+            "**Context**: another repository's row\n**Memory ID**: o1\n",
+            encoding="utf-8",
+        )
+        with pytest.MonkeyPatch.context() as patcher:
+            patcher.setattr(memory_api, "_ensure_ready", lambda: None)
+            projected = memory.sync(claude_md_root=union_env.repo)
+        text = target.read_text(encoding="utf-8")
+        assert projected == ["l1"], projected
+        assert "**Memory ID**: o1" not in text and "**Memory ID**: l1" in text, text
+
     def test_sync_projects_the_union(self, union_env):
         """A sync that reads only the canonical bucket writes an empty Working
         Memory while 2,000 legacy rows exist — the reported incident."""
