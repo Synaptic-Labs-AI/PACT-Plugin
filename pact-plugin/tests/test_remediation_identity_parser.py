@@ -2606,6 +2606,15 @@ class TestEveryReaderOpensWithoutAnOptionalFlag:
             '{"session_id": "s"}\n'
         )
 
+    def test_the_ledger_folder_flush(self, tmp_path, without_optional_open_flags, monkeypatch):
+        import session_end
+
+        synced = []
+        real_fsync = os.fsync
+        monkeypatch.setattr(session_end.os, "fsync", lambda fd: synced.append(fd) or real_fsync(fd))
+        session_end._fsync_directory(tmp_path)
+        assert len(synced) == 1
+
 
 class _OpenFlagReads(ast.NodeVisitor):
     """Every read of an `os.O_*` flag in one module, as (scope, at_import,
@@ -2742,6 +2751,8 @@ _RUN_WITHOUT_OPTIONAL_FLAGS = {
         TestEveryReaderOpensWithoutAnOptionalFlag.test_the_prune_ledger_reader,
     ("session_end", "_open_locked_ledger"):
         TestEveryReaderOpensWithoutAnOptionalFlag.test_the_prune_ledger_writer,
+    ("session_end", "_fsync_directory"):
+        TestEveryReaderOpensWithoutAnOptionalFlag.test_the_ledger_folder_flush,
 }
 
 # Run in a child: import the modules once with every flag, drop only those

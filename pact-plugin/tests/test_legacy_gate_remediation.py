@@ -10,6 +10,7 @@ import fcntl
 import json
 import logging
 import os
+import stat
 import threading
 import time
 from contextlib import closing
@@ -281,6 +282,37 @@ def test_ledger_compaction_keeps_a_whole_first_line_on_a_boundary(
         session_end._compact_ledger(ledger, fd, len(data))
     finally:
         os.close(fd)
+    assert ledger.read_bytes() == data[2 * line:]
+
+
+@pytest.mark.parametrize("dir_fsync_fails", [False, True])
+def test_ledger_compaction_flushes_its_folder_after_the_rename(tmp_path, monkeypatch, dir_fsync_fails):
+    """After the cut-back file is renamed over the ledger, the ledger's
+    folder is fsynced, so the rename survives a crash; a folder fsync that
+    fails leaves the trim done. RED WHEN the folder is not fsynced, or its
+    failure breaks the trim."""
+    data = _lines(4)
+    line = len(data) // 4
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_bytes(data)
+    monkeypatch.setattr(session_end, "_PRUNE_LEDGER_KEEP_BYTES", 2 * line)
+    real_fsync = os.fsync
+    synced = []
+
+    def fsync(fd):
+        is_dir = stat.S_ISDIR(os.fstat(fd).st_mode)
+        synced.append("dir" if is_dir else "file")
+        if is_dir and dir_fsync_fails:
+            raise OSError(5, "Input/output error")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(session_end.os, "fsync", fsync)
+    fd = os.open(ledger, os.O_RDWR)
+    try:
+        session_end._compact_ledger(ledger, fd, len(data))
+    finally:
+        os.close(fd)
+    assert synced == ["file", "dir"], synced
     assert ledger.read_bytes() == data[2 * line:]
 
 

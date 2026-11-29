@@ -740,6 +740,18 @@ def _compact_ledger(ledger: Path, fd: int, size: int) -> None:
         with contextlib.suppress(OSError):
             os.unlink(new_path)
         raise
+    _fsync_directory(ledger.parent)
+
+
+def _fsync_directory(directory: Path) -> None:
+    """Flush `directory`'s entries, so a rename into it survives a crash.
+    Best effort: a folder that cannot be opened or flushed is left as is."""
+    with contextlib.suppress(OSError):
+        dir_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
 
 
 # The ledger lock is taken non-blocking and retried for at most about one
