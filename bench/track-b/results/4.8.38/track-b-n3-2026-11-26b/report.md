@@ -88,12 +88,14 @@ verdicts are unchanged. The scorecard lists the change under
 - Not recorded by the raw rows: the session cap (derived above). The verifier
   cap is the re-verification's own, 300 s, recorded in every row.
 - `harness` in the scorecard names the code the re-verification ran: repository
-  HEAD 310777b8, with `bench/runner` and `bench/tasks` unmodified from it, the
-  `bench/tasks` tree 3fcbb50d, and Claude Code 2.1.332. The tasks tree differs
-  from the one the sessions ran against by one-line `sys.path` edits in eight
-  files (four fixture `conftest.py` files and four hidden tests in
-  discount-strategy-refactor and jwt-auth); re-verified under the edited hidden
-  tests, every verdict is identical.
+  HEAD 194b85b4, with `bench/runner` and `bench/tasks` unmodified from it, the
+  `bench/tasks` tree 04d45622, and Claude Code 2.1.332. Since the sessions ran,
+  ten task files changed how they put the workspace on `sys.path` (appended
+  instead of inserted first): four fixture `conftest.py` files, which the
+  retained workspaces predate, and six hidden-test files the re-verification ran
+  (two each in discount-strategy-refactor and jwt-auth, and the hidden
+  `conftest.py` of job-queue-retries and oauth-pkce-flow). Re-verified under the
+  edited hidden tests, every verdict is identical.
 - The discount-strategy-refactor and jwt-auth fixtures carry a `.gitignore` that
   was seeded into the baseline's workspaces (byte-identical in every workspace
   checked) but was kept out of git by a global ignore rule until ae11e4af; the
@@ -130,17 +132,21 @@ The measured sessions were not clean with respect to ancestor instructions. All
 | `~/projects/.claude/CLAUDE.md` | 461 |
 | this repository's `CLAUDE.md` | 25,299 |
 
-4 of 18 PACT runs received a further 640-645-character workspace
-`.claude/CLAUDE.md`; no solo run did.
+Every PACT workspace holds the 640-645-character `.claude/CLAUDE.md` that PACT
+writes at session start; Claude Code auto-loaded it in 4 of the 18 PACT runs,
+into the main session and every subagent. No solo workspace has one.
 
 The two arms were therefore not differentially clean: both carried the ~54 KB of
-ancestor memory, and the only asymmetry is one extra file of ~640 characters in
-4 of 18 PACT runs. That asymmetry is small and specific, but a smaller asymmetry
+ancestor memory, and the only asymmetry is one extra file of ~640 characters
+loaded in 4 of 18 PACT runs. That asymmetry is small and specific, but a smaller asymmetry
 is not a cleaner experiment: the time and token gap cannot be attributed to the
 PACT plugin's design and cannot be read as favouring solo either. A future
-baseline must run under the shipped runner, which sets
-`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and refuses a workspace with a memory file
-above it.
+baseline runs under the shipped runner, which refuses memory files in the
+workspace and its ancestors before the session and marks a row not clean when one
+appears in the job directory or its parents, or in the subject's config
+directory or HOME, during it. Like this baseline, it leaves
+CLAUDE.md loading on in both arms, so the runs stay comparable on this axis and
+PACT keeps reading the memory file it writes.
 
 ## Environment caveat: runs shared host /tmp
 

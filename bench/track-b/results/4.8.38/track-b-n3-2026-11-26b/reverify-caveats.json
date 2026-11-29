@@ -1,6 +1,6 @@
 [
   "n=3 per task/condition; no statistical significance claim.",
   "PACT teammate mode was in-process; all PACT task groups show TaskGet/TaskList/TaskUpdate in subagent transcripts.",
-  "All 36 runs received 28,184 + 461 + 25,299 = 53,944 characters (~54 KB) of ancestor CLAUDE.md. 4 of 18 PACT runs received a further 640-645-character workspace .claude/CLAUDE.md; no solo run did. Both arms carried the ~54 KB ancestor memory and the arms were never differentially clean, so the time/token gap cannot be attributed to the plugin and cannot be read as favouring solo either.",
+  "All 36 runs received 28,184 + 461 + 25,299 = 53,944 characters (~54 KB) of ancestor CLAUDE.md. Every PACT workspace holds the 640-645-character .claude/CLAUDE.md PACT writes at session start, and 4 of 18 PACT runs auto-loaded it; no solo workspace has one. Both arms carried the ~54 KB ancestor memory and the arms were never differentially clean, so the time/token gap cannot be attributed to the plugin and cannot be read as favouring solo either.",
   "Runs shared host /tmp: six solo runs used Python environments built in other runs of this baseline, four of them built by PACT runs, and one PACT run used another PACT run's; the comparison is cross-arm contaminated."
 ]

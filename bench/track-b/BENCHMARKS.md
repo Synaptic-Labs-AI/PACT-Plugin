@@ -23,8 +23,9 @@ The cap is not recorded in the raw rows and is derived at about 1,800 s from
 their elapsed times.
 
 The comparison is not differentially clean. All 36 runs received 53,944
-characters (~54 KB) of ancestor CLAUDE.md, and 4 of 18 PACT runs a further
-640-645-character workspace .claude/CLAUDE.md. Runs also shared host /tmp: six
+characters (~54 KB) of ancestor CLAUDE.md. Every PACT workspace holds the
+640-645-character .claude/CLAUDE.md that PACT writes, and 4 of 18 PACT runs
+auto-loaded it; no solo workspace has one. Runs also shared host /tmp: six
 solo runs used Python environments built in other runs, four of them by PACT
 runs. The time and token gap cannot be attributed to the plugin and cannot be
 read as favouring solo either. See the report.
