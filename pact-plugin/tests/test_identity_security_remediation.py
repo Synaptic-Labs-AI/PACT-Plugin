@@ -241,6 +241,9 @@ class TestRedirectedCheckouts:
         forged.mkdir()
         (forged / ".git").write_text("gitdir: ../victim/.git\n", encoding="utf-8")
         assert pi._gitfile_redirect_detail(forged) is not None
+        identity = pi.detect_id_for_root(forged, _common(victim))
+        assert identity.project_id is None
+        assert identity.source == "declined"
 
     def test_a_forged_direct_pointer_still_binds_the_victims_pin(self, tmp_path):
         """ADVERSARIAL-ONLY, pinned so it cannot widen silently: the origin is
