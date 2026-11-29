@@ -2803,9 +2803,9 @@ def _worktree_redirect_cause(
         project_identity.listed_worktree_records(None, git_dir=common_path)
         if listing is _LISTING_UNASKED else listing
     )
-    if records is None and not os.path.lexists(common_path / "HEAD"):
-        # git refuses `--git-dir` at a common dir with no HEAD of its own (a
-        # main checkout whose HEAD is gone) while it still takes the linked
+    if records is None and not project_identity._valid_head(common_path / "HEAD"):
+        # git refuses `--git-dir` at a common dir with no valid HEAD of its
+        # own (a main checkout whose HEAD is gone or garbage) while it still takes the linked
         # worktree, so the worktree is asked for the same listing.
         records = project_identity.listed_worktree_records(Path(asked_root))
     if records is None:

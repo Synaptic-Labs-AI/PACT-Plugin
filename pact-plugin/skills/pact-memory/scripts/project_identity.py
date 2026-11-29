@@ -466,15 +466,50 @@ def _git_ceiling_directories() -> set:
     return git_ceiling_directories(os.environ.get("GIT_CEILING_DIRECTORIES"))
 
 
+_HEAD_OBJECT_ID_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})(?:\s|$)")
+
+
+def _valid_head(head: Path) -> bool:
+    """Whether `head` is a HEAD git accepts (`validate_headref`): a symlink
+    whose target starts with `refs/`, or a file holding `ref:` then
+    `refs/...`, or a full object id (SHA-1 or SHA-256 hex). git walks past a
+    `.git` whose HEAD is anything else, so discovery must too. Never raises."""
+    if _head_target(head) is None:
+        return False
+    return True
+
+
+def _head_target(head: Path) -> Optional[str]:
+    """What a HEAD git accepts names: its `refs/` target or object id, else
+    None (`_valid_head`). Never raises."""
+    try:
+        if os.path.islink(head):
+            target = os.readlink(head)
+        else:
+            if not os.path.lexists(head):
+                return None
+            text = read_git_file(head)
+            if text is None:
+                return None
+            if text.startswith("ref:"):
+                target = text[4:].lstrip()
+            else:
+                match = _HEAD_OBJECT_ID_RE.match(text)
+                return match.group(0).strip() if match is not None else None
+        return target if target.startswith("refs/") else None
+    except (OSError, ValueError):
+        return None
+
+
 def _is_git_directory(path: Path) -> bool:
     """Whether git would accept `path` as a git directory (git's own
-    `is_git_directory`): a `HEAD` entry, and `objects/` and `refs/` in
+    `is_git_directory`): a valid `HEAD` (`_valid_head`), and `objects/` and `refs/` in
     it, or in the directory its `commondir` file names. A `commondir`
     that is not a regular file of at most GIT_FILE_LIMIT bytes (a FIFO, a
     huge file) refuses, read by the bounded `read_git_file` so it never
     blocks. Never raises."""
     try:
-        if not os.path.lexists(path / "HEAD"):
+        if not _valid_head(path / "HEAD"):
             return False
         common = path
         commondir = path / "commondir"
@@ -2950,10 +2985,10 @@ def _gitfile_redirect_detail(root: Path) -> Optional[str]:
 
 def _headless_common_worktree_git_dir(common_dir: Path) -> Optional[Path]:
     """A linked worktree git dir of `common_dir` that git takes, when
-    `common_dir` has no HEAD of its own and git therefore refuses it alone;
+    `common_dir` has no valid HEAD of its own (`_valid_head`) and git therefore refuses it alone;
     else None. Any such git dir reads the common dir's config. Never raises."""
     try:
-        if os.path.lexists(Path(common_dir) / "HEAD"):
+        if _valid_head(Path(common_dir) / "HEAD"):
             return None
         entries = sorted((Path(common_dir) / "worktrees").iterdir())
     except (OSError, ValueError):

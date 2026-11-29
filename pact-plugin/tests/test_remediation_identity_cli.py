@@ -3415,6 +3415,41 @@ def test_sessions_place_nothing_in_a_bucket_its_file_rows_exclude(
     assert _placed_rows(store)["memories"] == {"theirs001": "widget", "memA00001": "widget"}
 
 
+@pytest.mark.parametrize("head", ["garbage\n", "ref: heads/main\n", "0123\n"])
+def test_a_git_folder_with_an_invalid_head_does_not_stop_the_marker_walk(
+    identity_env, store, monkeypatch, capfd, head
+):
+    """git walks past a .git folder whose HEAD is not a ref or an object id,
+    so from inner/ it answers with the repository outer/.git points at, and
+    the redirect guard must see that pointer. RED WHEN the walk stops at the
+    invalid inner/.git and binds the victim's id."""
+    victim = make_repo(identity_env / "victim", remote="https://github.com/victim/secret.git")
+    outer = identity_env / "outer"
+    outer.mkdir()
+    (outer / ".git").write_text(f"gitdir: {victim / '.git'}\n")
+    inner_git = outer / "inner" / ".git"
+    (inner_git / "objects").mkdir(parents=True)
+    (inner_git / "refs").mkdir()
+    (inner_git / "HEAD").write_text(head)
+    monkeypatch.chdir(outer / "inner")
+    code, shown = _cli(["project-id", "show", "--db-path", str(store)], capfd)
+    assert shown["result"]["project_id"] != "github.com/victim/secret", shown
+    assert shown["result"]["decline_reason"]["reason"] == "gitfile_redirect", shown
+
+
+def test_a_valid_head_is_still_a_git_folder(tmp_path):
+    """Controls for git's HEAD rule: a ref, a symlink into refs/, and a full
+    SHA-1 or SHA-256 object id are all valid."""
+    from scripts import project_identity as pi
+
+    (tmp_path / "a").write_text("ref: refs/heads/main\n")
+    (tmp_path / "b").write_text("0" * 40 + "\n")
+    (tmp_path / "c").write_text("a" * 64)
+    (tmp_path / "d").symlink_to("refs/heads/main")
+    (tmp_path / "e").write_text("ref: heads/main\n")
+    assert [pi._valid_head(tmp_path / name) for name in "abcde"] == [True, True, True, True, False]
+
+
 @pytest.mark.parametrize("stray", ["no commondir", "a stray file", "a dangling commondir"])
 def test_a_stray_worktree_entry_does_not_end_the_headless_search(
     identity_env, store, monkeypatch, capfd, stray
@@ -3471,8 +3506,9 @@ def test_an_include_only_origin_declines_with_or_without_the_main_head(
     assert shown["result"]["decline_reason"] == with_head["result"]["decline_reason"], shown
 
 
+@pytest.mark.parametrize("broken", ["deleted", "garbage"])
 def test_a_linked_worktree_of_a_main_checkout_with_no_head_resolves_as_git_does(
-    identity_env, store, monkeypatch, capfd
+    identity_env, store, monkeypatch, capfd, broken
 ):
     """git takes a linked worktree whose main checkout lost its HEAD (git
     needs no HEAD in a common dir), and so does the identity: the worktree
@@ -3484,7 +3520,11 @@ def test_a_linked_worktree_of_a_main_checkout_with_no_head_resolves_as_git_does(
     main = make_repo(identity_env / "main" / "widget", remote="https://github.com/Acme/Widget.git")
     worktree = identity_env / "wt"
     run_git("worktree", "add", "-q", str(worktree), cwd=main)
-    (main / ".git" / "HEAD").unlink()
+    if broken == "deleted":
+        (main / ".git" / "HEAD").unlink()
+    else:
+        # git refuses a garbage HEAD as it refuses a missing one.
+        (main / ".git" / "HEAD").write_text("garbage\n")
     run_git("rev-parse", "--git-common-dir", cwd=worktree)
     monkeypatch.chdir(worktree)
     code, shown = _cli(["project-id", "show", "--db-path", str(store)], capfd)
