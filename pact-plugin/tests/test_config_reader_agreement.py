@@ -73,6 +73,17 @@ CASES = {
     "no_equals_junk": '[remote "origin"]\n\turl https://h/o/r\n',
     "empty_file": '',
     "include_before_with_file": '[include]\n\tpath = included\n[remote "origin"]\n\turl = https://h/o/r\n',
+    # A continuation in another key's value swallows the next line.
+    "continuation_in_other_key": '[remote "origin"]\n\tfetch = +refs/*:refs/* \\\n\turl = https://h/x/y\n',
+    "continuation_in_prior_section": '[core]\n\tfoo = bar \\\n[remote "origin"]\n\turl = https://h/o/r\n',
+    "continuation_after_origin_url": '[remote "origin"]\n\turl = https://h/o/r\n\tfetch = x \\\n\turl = https://h/o/second\n',
+    "backslash_ending_comment": '[remote "origin"]\n\turl = https://h/o/r # c \\\n',
+    "tab_in_url": '[remote "origin"]\n\turl = https://h/o/r\tx\n',
+    "cr_in_url": '[remote "origin"]\n\turl = https://h/o/r\rx\n',
+    "vtab_in_header": '[remote\v"origin"]\n\turl = https://h/o/r\n',
+    "vtab_before_key": '[remote "origin"]\n\v\turl = https://h/o/r\n',
+    "formfeed_line_elsewhere": '[core]\n\f\n[remote "origin"]\n\turl = https://h/o/r\n',
+    "unterminated_quote_elsewhere": '[core]\n\tfoo = "bar\n[remote "origin"]\n\turl = https://h/o/r\n',
 }
 
 # Files written beside the config, per case: an include that sets an origin
@@ -112,6 +123,13 @@ EXPECTED_REFUSALS = {
     "dotted_header": {DB},
     "dotted_then_quoted_header": {DB},
     "escaped_subsection_elsewhere": {DB},
+    # A line ending in an unescaped backslash anywhere refuses the file, even
+    # where git does not join it (a comment) or the url came first.
+    "backslash_ending_comment": {DB},
+    "continuation_after_origin_url": {DB},
+    # git turns a tab or a carriage return inside a url into a space.
+    "tab_in_url": {DB},
+    "cr_in_url": {DB},
 }
 
 

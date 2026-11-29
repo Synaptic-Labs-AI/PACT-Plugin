@@ -1904,8 +1904,11 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
     or key line it cannot read (a dotted header such as `[remote.origin]`,
     which git reads as that section, included), and any origin url (not only the first) that
     is empty (a comment alone included), valueless, or holds a quote or a
-    backslash before its comment; an unquoted `#` or `;` starts a comment,
-    as git reads it, and nothing after it is read. An
+    backslash before its comment, or a tab or carriage return inside it; an
+    unquoted `#` or `;` starts a comment, as git reads it, and nothing
+    after it is read. It also refuses a file git refuses
+    (`_git_config_values`), and any line, in any section, ending in an
+    unescaped backslash, which joins the next line to a value. An
     empty one is what `read_origin` declines as `empty_entry`. Never raises.
     """
     from shared.git_helpers import read_git_file
@@ -1919,10 +1922,19 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
     # git skips a UTF-8 BOM at the start of the file, as _git_config_values does.
     if text.startswith("\ufeff"):
         text = text[1:]
+    # A file git refuses has no url to agree with.
+    if _git_config_values(text, "", "") is None:
+        return None
     section: Optional[Tuple[str, Optional[str]]] = None
     urls: List[str] = []
     for raw in text.split("\n"):
-        line = raw.strip()
+        # A line ending in an unescaped backslash joins the next line to a
+        # value, which this line-by-line reader does not follow.
+        unjoined = raw[:-1] if raw.endswith("\r") else raw
+        if (len(unjoined) - len(unjoined.rstrip("\\"))) % 2:
+            return None
+        # git's blanks are space, tab and carriage return, never `\v` or `\f`.
+        line = raw.strip(" \t\r")
         if not line or line[0] in "#;":
             continue
         if line.startswith("["):
@@ -1931,7 +1943,7 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
             # be skipped while git takes a url from it.
             # git takes a key on the header's own line (`[remote "origin"] url
             # = x`), so the rest of the line is read as one.
-            header = re.match(r'\[([A-Za-z0-9-]+)(?:\s+"([^"\\]*)")?\]\s*(.*)$', line)
+            header = re.match(r'\[([A-Za-z0-9-]+)(?:[ \t\r]+"([^"\\]*)")?\][ \t\r]*(.*)$', line)
             if header is None or header.group(1).lower() in ("include", "includeif"):
                 return None
             section = (header.group(1).lower(), header.group(2))
@@ -1940,7 +1952,7 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
                 continue
         if section != ("remote", "origin"):
             continue
-        entry = re.fullmatch(r"([A-Za-z][A-Za-z0-9-]*)\s*(?:=\s*(.*))?", line)
+        entry = re.fullmatch(r"([A-Za-z][A-Za-z0-9-]*)[ \t]*(?:=[ \t\r]*(.*))?", line)
         if entry is None:
             return None
         if entry.group(1).lower() == "url":
@@ -1950,8 +1962,9 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
             value = re.split(r"[#;]", entry.group(2) or "", maxsplit=1)[0]
             if any(char in value for char in "\"\\"):
                 return None
-            value = value.strip()
-            if not value:
+            # git turns a tab or a carriage return inside a value into a space.
+            value = value.strip(" \t\r")
+            if not value or "\t" in value or "\r" in value:
                 return None
             urls.append(value)
     return urls[0] if urls else None

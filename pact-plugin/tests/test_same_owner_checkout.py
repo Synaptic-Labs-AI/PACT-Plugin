@@ -117,6 +117,28 @@ def test_a_quote_or_backslash_in_the_value_still_refuses(tmp_path, text):
     assert origin_url_in_config(config) is None
 
 
+@pytest.mark.parametrize("text", [
+    '[core]\n\tfoo = bar \\\n[remote "origin"]\n\turl = ' + URL + "\n",
+    '[remote "origin"]\n\tfetch = +refs/*:refs/* \\\n\turl = ' + URL + "\n",
+])
+def test_a_continuation_trick_config_is_not_the_same_owner(tmp_path, text):
+    """A line ending in a backslash joins the next line to its value, so git
+    sees no origin url in the line after it; a clone whose config hides its
+    url that way is not the same owner. RED WHEN the reader takes the
+    swallowed line as the clone's url."""
+    assert_outside_repository(tmp_path)
+    clone = make_repo(tmp_path / "b" / "proj", remote=URL)
+    config = clone / ".git" / "config"
+    config.write_text(text, encoding="utf-8")
+    import subprocess
+
+    git = subprocess.run(
+        ["git", "-C", str(clone), "config", "--get-all", "remote.origin.url"], capture_output=True,
+    )
+    assert git.returncode == 1, git
+    assert checkout_is_same_owner(str(clone), ID, URL) is False
+
+
 def test_a_fifo_config_is_not_read(tmp_path):
     import os
 
