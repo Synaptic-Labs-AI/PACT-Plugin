@@ -1896,7 +1896,8 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
 
     It agrees with `project_identity.read_origin`'s rule (the first value in
     the repository's own file) on the plain form a clone writes,
-    `[remote "origin"]` then `url = <value>`, and refuses wherever that rule
+    `[remote "origin"]` then `url = <value>` (a key on the header's own line,
+    `[remote "origin"] url = <value>`, is read as git reads it), and refuses wherever that rule
     declines or this reader cannot follow git: EVERY line of the file is read
     before the answer, so it refuses a file that is not a regular file of at
     most `GIT_FILE_LIMIT` bytes, an include section anywhere in it, a header
@@ -1923,11 +1924,15 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
             # No dot in the name: git reads a deprecated `[remote.origin]` as
             # remote.origin, so a dotted header refuses the file rather than
             # be skipped while git takes a url from it.
-            header = re.fullmatch(r'\[([A-Za-z0-9-]+)(?:\s+"([^"\\]*)")?\]', line)
+            # git takes a key on the header's own line (`[remote "origin"] url
+            # = x`), so the rest of the line is read as one.
+            header = re.match(r'\[([A-Za-z0-9-]+)(?:\s+"([^"\\]*)")?\]\s*(.*)$', line)
             if header is None or header.group(1).lower() in ("include", "includeif"):
                 return None
             section = (header.group(1).lower(), header.group(2))
-            continue
+            line = header.group(3)
+            if not line or line[0] in "#;":
+                continue
         if section != ("remote", "origin"):
             continue
         entry = re.fullmatch(r"([A-Za-z][A-Za-z0-9-]*)\s*(?:=\s*(.*))?", line)

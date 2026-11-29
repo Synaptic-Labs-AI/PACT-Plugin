@@ -43,6 +43,33 @@ def test_the_strict_origin_reader(tmp_path, text, expected):
     assert origin_url_in_config(config) == expected
 
 
+@pytest.mark.parametrize("text", [
+    '[remote "origin"] url = https://h/o/r\n',
+    '[remote "origin"]url=https://h/o/r\n',
+    '[remote "origin"] url = https://h/o/r\n\turl = https://h/o/second\n',
+    '[remote "origin"] fetch = +refs/*:refs/*\n\turl = https://h/o/r\n',
+    '[remote "origin"] # a note\n\turl = https://h/o/r\n',
+    '[core] bare = false\n[remote "origin"] url = https://h/o/r\n',
+])
+def test_a_key_on_the_header_line_is_read_as_git_reads_it(tmp_path, text):
+    """git takes a key on a section header's own line; the file reader gives
+    the first url git config --get-all gives. RED WHEN the reader refuses
+    the one-line form, losing the evidence."""
+    import os
+    import subprocess
+
+    config = tmp_path / "config"
+    config.write_text(text, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    git = subprocess.run(
+        ["git", "config", "--file", str(config), "--get-all", "remote.origin.url"],
+        capture_output=True, text=True, env=env,
+    )
+    assert git.returncode == 0, git.stderr
+    assert origin_url_in_config(config) == git.stdout.splitlines()[0] == "https://h/o/r"
+
+
 def test_a_fifo_config_is_not_read(tmp_path):
     import os
 
