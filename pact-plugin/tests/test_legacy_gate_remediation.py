@@ -2130,18 +2130,33 @@ def test_a_refused_project_id_or_to_value_is_never_echoed_or_stored(tmp_path):
     assert CANARY.encode() not in stored
 
 
-def test_a_canonical_shaped_id_with_a_capital_host_is_not_called_a_folder_name(canonical_session, capfd):
-    """A host's case is folded only for github.com, so GitLab.com/o/r is not
-    a canonical id; its refusal says that, not "folder-name bucket", and does
-    not print the value. RED WHEN the folder-name text is given."""
+CASE_HINT = "a host is written in lower case"
+
+
+@pytest.mark.parametrize("value, hinted", [
+    ("GitLab.com/Acme/Widget", True),
+    ("H.Example/o/r", True),
+    ("gitlab.com/o r/x", False),
+    ("h.example/o/r%3b", False),
+    ("h.example//r", False),
+])
+def test_a_canonical_shaped_id_that_is_not_canonical_is_not_called_a_folder_name(
+    canonical_session, capfd, value, hinted
+):
+    """A non-canonical value holding '/' is refused as not a canonical id,
+    not as a "folder-name bucket", without printing the value; the host-case
+    hint is given only when the host holds an upper-case letter (only a
+    github.com host is folded). RED WHEN the folder-name text is given or
+    the hint appears for a lower-case host, or is missing for an upper-case
+    one."""
     repo, store = canonical_session
     _seed(store, CANONICAL)
-    for argv in (
-        ["save", json.dumps({"context": "c", "project_id": "GitLab.com/Acme/Widget"})],
-    ):
-        code, envelope = _cli_err(argv + ["--db-path", str(store)], capfd)
-        assert code == 2, envelope
-        assert envelope["error"] == "LEGACY_BUCKET_WRITE_REFUSED", envelope
-        assert "not a canonical host/owner/repo id" in envelope["message"], envelope
-        assert "folder-name bucket" not in envelope["message"], envelope
-        assert "GitLab.com" not in envelope["message"], envelope
+    argv = ["save", json.dumps({"context": "c", "project_id": value}), "--db-path", str(store)]
+    code, envelope = _cli_err(argv, capfd)
+    assert code == 2, envelope
+    assert envelope["error"] == "LEGACY_BUCKET_WRITE_REFUSED", envelope
+    message = envelope["message"]
+    assert "not a canonical host/owner/repo id" in message, envelope
+    assert "folder-name bucket" not in message, envelope
+    assert value not in message and value.split("/", 1)[0] not in message, envelope
+    assert (CASE_HINT in message) is hinted, envelope

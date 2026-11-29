@@ -5010,10 +5010,17 @@ class PACTMemory:
         (`LegacyBucketWriteRefusedError`, exit 2).
         """
         if isinstance(target, str) and "/" in target:
+            # The case hint only where the host holds an upper-case letter.
+            host_part = target.split("/", 1)[0]
+            case_hint = (
+                " (a host is written in lower case; only a github.com host is "
+                "lower-cased for you)"
+                if any("A" <= char <= "Z" for char in host_part)
+                else ""
+            )
             raise LegacyBucketWriteRefusedError(
                 f"{what}: it holds a '/' but is not a canonical host/owner/repo "
-                "id (a host is written in lower case; only a github.com host is "
-                "lower-cased for you), and a repository session writes only "
+                f"id{case_hint}, and a repository session writes only "
                 "canonical ids. Nothing was written. Write the id as "
                 "`project-id show` reports it for that repository."
             )
