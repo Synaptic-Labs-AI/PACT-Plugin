@@ -201,10 +201,6 @@ def _own_superproject_worktree_submodule(base: Path) -> Path:
     return base / "super-wt" / "target"
 
 
-# THE OWN LAYOUTS' NAMES IN PACTMemory.__init__'s git-call table. Every
-# `control_own_` builder carries one; the git-call floor reads its layouts
-# from these, so a new own layout must state its row there.
-_own_checkout.layout = "checkout"
 def _home_linked_worktree(base: Path) -> Path:
     """HOME is a linked worktree of a repository stored elsewhere."""
     main = make_repo(base / "store" / "main", remote=OWN)
@@ -427,6 +423,10 @@ for _stray in (
     _stray.home = lambda target: target.parent
 
 
+# THE OWN LAYOUTS' NAMES IN PACTMemory.__init__'s git-call table. Every
+# `control_own_` builder carries one; the git-call floor reads its layouts
+# from these, so a new own layout must state its row there.
+_own_checkout.layout = "checkout"
 _own_linked_worktree.layout = "linked worktree"
 _own_submodule.layout = "submodule"
 _own_separate_git_dir.layout = "separate-git-dir checkout"
