@@ -2345,8 +2345,9 @@ class TestUpdateFindsTheRowBeforeItRefuses:
     ):
         row = "c" * 32
         memory, _store = self._memory(identity_env, monkeypatch, [(row, CANONICAL)])
-        with pytest.raises(ValueError, match="update to project_id 'proj'"):
+        with pytest.raises(ValueError, match="the update's project_id change was refused") as refused:
             memory.update(row, {"project_id": "proj"})
+        assert "'proj'" not in str(refused.value)
 
 
 class TestTheEvidenceCheckScansEachRootOnce:

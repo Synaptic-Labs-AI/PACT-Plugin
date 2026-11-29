@@ -77,6 +77,7 @@ def test_a_setting_is_folded_as_a_pin_is(tmp_path, value, expected):
 
 @pytest.mark.parametrize("value, reason", [
     ("github.com/Acme/Widget;tok", "path_parameter"),
+    ("h.example;tok/o/r", "path_parameter"),
     ("github.com/Acme", "not_canonical"),
     ("h.example/a b", "not_canonical"),
 ])

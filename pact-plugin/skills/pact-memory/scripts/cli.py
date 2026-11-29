@@ -1502,7 +1502,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         _error(
             "INVALID_INPUT",
             escape_for_envelope(
-                f"--to {args.to_id!r} is not a canonical id. The target must "
+                "--to is not a canonical id. The target must "
                 "be host/owner/repo (see `project-id show`). Nothing was moved."
             ),
             exit_code=2,
@@ -1682,7 +1682,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 "INVALID_INPUT",
                 escape_for_envelope(
                     f"--only-placed-here moves memories into this checkout's own "
-                    f"id only, and --to {to_id!r} is not it ({own_id!r}). Nothing "
+                    f"id only, and --to is not it ({own_id!r}). Nothing "
                     "was moved."
                 ),
                 exit_code=2,
@@ -1822,7 +1822,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         _error(
             "INVALID_INPUT",
             escape_for_envelope(
-                f"--to {to_id!r} is not this checkout's id ({own_id!r}), so "
+                f"--to is not this checkout's id ({own_id!r}), so "
                 "--apply would file these rows under another repository, and "
                 "a rekey cannot be undone. To rename this repository's bucket, "
                 "run from a checkout whose origin or pin names the new id. "

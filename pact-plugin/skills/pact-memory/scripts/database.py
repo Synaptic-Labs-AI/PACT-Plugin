@@ -2127,7 +2127,7 @@ def folded_github_id(value: Any, what: str) -> Any:
     update payload and a rekey target.
 
     Raises ValueError naming `what` and `PATH_PARAMETER_RULE` for a value
-    whose path holds a `;`, on any host. Raises ValueError naming `what` and `GITHUB_ID_RULE` for a port-less
+    holding a `/` and a `;` anywhere (host, port or path), on any host. Raises ValueError naming `what` and `GITHUB_ID_RULE` for a port-less
     github.com value no pin may hold (`github.com/Acme`,
     `github.com/o/r.git.git`): no GitHub remote gives such an id, so rows
     filed under it are rows no session reads."""
@@ -2135,7 +2135,7 @@ def folded_github_id(value: Any, what: str) -> Any:
         return value
     value = value.strip(" ")
     hostport, slash, path = value.partition("/")
-    if ";" in path:
+    if slash and ";" in value:
         raise ValueError(f"{what} {PATH_PARAMETER_RULE}")
     host, colon, port = hostport.partition(":")
     if host.lower() not in ("github.com", "www.github.com", "ssh.github.com"):
@@ -2148,14 +2148,15 @@ def folded_github_id(value: Any, what: str) -> Any:
     if pin_spelled is not None:
         return pin_spelled
     if not colon or github_default_port(host.lower(), colon, port):
-        raise ValueError(f"{what} {value!r} names no GitHub repository: {GITHUB_ID_RULE}")
+        raise ValueError(f"{what} names no GitHub repository: {GITHUB_ID_RULE}")
     return value
 
 
-# Why a pin, payload or rekey id holding a `;` in its path is refused: the
-# same rule a remote's path parameter declines under. Names no value.
+# Why a pin, payload, rekey or setting id (one holding a `/`) with a `;`
+# anywhere in it is refused: the rule a remote's path parameter declines
+# under, for the host and port too. Names no value.
 PATH_PARAMETER_RULE = (
-    "holds a ';' path parameter, which can carry a credential, so no id holds one."
+    "holds a ';', which can carry a credential, so no id holds one."
 )
 
 
@@ -2179,8 +2180,8 @@ def pin_file_value(raw: bytes) -> Tuple[Optional[str], Optional[str]]:
     `.git` is kept, as a remote on it can give one.
     `reason` is None for a usable value, else "too_long" (over
     `PIN_FILE_MAX_BYTES` bytes, or a candidate over the id length cap),
-    "not_utf8", "control_chars", "path_parameter" (a `;` in the path, which
-    can carry a credential), "not_canonical" or "empty". Never raises.
+    "not_utf8", "control_chars", "path_parameter" (a `;` anywhere in it,
+    which can carry a credential), "not_canonical" or "empty". Never raises.
     """
     if len(raw) > PIN_FILE_MAX_BYTES:
         return None, "too_long"
@@ -2212,7 +2213,7 @@ def pin_file_value(raw: bytes) -> Tuple[Optional[str], Optional[str]]:
         if not hostport.isascii():
             # Checked BEFORE lower-casing, which maps the Kelvin sign onto "k".
             return None, "not_canonical"
-        if ";" in path:
+        if ";" in candidate:
             return None, "path_parameter"
         candidate = hostport.lower() + slash + _unreserved_escapes_decoded(path)
         if not is_canonical_id(candidate):

@@ -3799,7 +3799,10 @@ def test_a_semicolon_path_parameter_declines_in_every_spelling(url):
     assert pi.unrepresentable_detail(url) == "its path holds a ';' path parameter, which can carry a credential", url
 
 
-@pytest.mark.parametrize("value", ["h.example/o/r;tok", "github.com/acme/widget;tok", "h.example/o;x/r"])
+@pytest.mark.parametrize("value", [
+    "h.example/o/r;tok", "github.com/acme/widget;tok", "h.example/o;x/r",
+    "h.example;tok/o/r", "h.example:22;tok/o/r",
+])
 def test_an_id_whose_path_holds_a_semicolon_is_refused_everywhere(value):
     """An id cannot hold what a remote cannot produce: a pin whose path holds
     a ';' is ignored with its own reason, the id grammar refuses it, and a

@@ -2073,3 +2073,58 @@ def test_a_session_with_no_confirmed_start_still_places_its_folder_elsewhere(tmp
     store = tmp_path / "store.db"
     _seed(store, NAME, session_id="far")
     assert _root_census(repo, store)["elsewhere"] == 1
+
+
+# ---------------------------------------------------------------------------
+# No refusal echoes a caller id a rule rejects, and no ';' reaches the store
+# ---------------------------------------------------------------------------
+
+CANARY = "CANARY7Q"
+
+
+def test_a_refused_project_id_or_to_value_is_never_echoed_or_stored(tmp_path):
+    """Every refusal of a payload project_id or a --to names the rule, never
+    the value, and a ';' anywhere in an id holding a '/' (host and port too)
+    is refused before it is stored. RED WHEN the canary appears in any
+    output or in the store."""
+    import subprocess
+    import sys
+
+    assert_outside_repository(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    repo = make_repo(tmp_path / NAME, remote=ORIGIN)
+    store = tmp_path / "store.db"
+    row = "d" * 32
+    with db_connection(store) as conn:
+        ensure_initialized(conn)
+        conn.execute(
+            "INSERT INTO memories (id, context, project_id, session_id, created_at, updated_at) "
+            "VALUES (?, 'ctx', ?, 'old', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+            (row, NAME),
+        )
+        conn.commit()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "GIT_"))}
+    env.update(HOME=str(home), HF_HUB_OFFLINE="1", GIT_CEILING_DIRECTORIES=str(tmp_path))
+    cli = [sys.executable, str(Path(__file__).resolve().parents[1] / "skills/pact-memory/scripts/cli.py")]
+    cases = [
+        (folder, ["save", json.dumps({"context": "c", "project_id": f"h.example;{CANARY}/o/r"})]),
+        (folder, ["save", json.dumps({"context": "c", "project_id": f"h.example:22;{CANARY}/o/r"})]),
+        (folder, ["save", json.dumps({"context": "c", "project_id": f"github.com/{CANARY}"})]),
+        (repo, ["save", json.dumps({"context": "c", "project_id": f"{CANARY}folder"})]),
+        (repo, ["update", row, json.dumps({"project_id": f"{CANARY}folder"})]),
+        (repo, ["project-id", "rekey", f"--from={NAME}", f"--to={CANARY}folder"]),
+        (repo, ["project-id", "rekey", f"--from={NAME}", f"--to=h.example/{CANARY}/r", "--only-placed-here"]),
+        (repo, ["project-id", "rekey", f"--from={NAME}", f"--to=h.example/{CANARY}/r", "--apply"]),
+        (repo, ["project-id", "rekey", f"--from={NAME}", f"--to=h.example;{CANARY}/o/r"]),
+    ]
+    for cwd, args in cases:
+        result = subprocess.run(
+            cli + args + ["--db-path", str(store)], cwd=cwd, env=env, capture_output=True, text=True,
+        )
+        assert result.returncode != 0, (args, result.stdout)
+        assert CANARY not in result.stdout + result.stderr, (args, result.stdout + result.stderr)
+    stored = b"".join(path.read_bytes() for path in tmp_path.glob("store.db*"))
+    assert CANARY.encode() not in stored

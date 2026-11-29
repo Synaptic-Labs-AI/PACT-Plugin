@@ -5586,7 +5586,7 @@ class PACTMemory:
             and not is_canonical(payload_project)
         ):
             self._refuse_legacy_write(
-                f"save into project_id {payload_project!r} was refused"
+                "save into the payload's project_id was refused"
             )
 
         # THE SAME RULE FOR session_id, SAME VERB, SAME SHAPE: a supplied
@@ -6574,14 +6574,19 @@ class PACTMemory:
                     self._legacy_scope_state
                 ):
                     raise HiddenBucketMoveRefusedError(
-                        f"update to project_id {updates['project_id']!r} was "
-                        "refused: the row is in the bucket "
+                        "the update's project_id change was refused: the row is "
+                        "in the bucket "
                         f"{stored.get('project_id')!r}, which this checkout's "
                         "reads hide (`project-id show` says why). Nothing was "
                         "written. Preview moving that bucket with "
-                        + render_rekey_command(
-                            stored.get("project_id"), updates["project_id"],
-                            db_path=self._db_path,
+                        # A target the id rules refuse is never echoed.
+                        + (
+                            render_rekey_command(
+                                stored.get("project_id"), updates["project_id"],
+                                db_path=self._db_path,
+                            )
+                            if is_canonical(updates["project_id"])
+                            else "`project-id rekey` (--from that bucket, --to a host/owner/repo id)"
                         )
                         + " and add --apply only with the user's approval."
                     )
@@ -6598,8 +6603,7 @@ class PACTMemory:
                     updates["project_id"]
                 ):
                     self._refuse_legacy_write(
-                        f"update to project_id {updates['project_id']!r} "
-                        "was refused"
+                        "the update's project_id change was refused"
                     )
                 stored_project = stored.get("project_id")
                 if (
