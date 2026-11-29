@@ -91,6 +91,8 @@ CASES = {
     "origin_header_then_other_header": '[remote "origin"] [core]\n\turl = https://h/x/y\n[remote "origin"]\n\turl = https://h/o/r\n',
     # git cuts a value at a NUL, as its C string is.
     "nul_in_url": '[remote "origin"]\n\turl = https://h/o/r\x00x\n',
+    # A backslash ending a comment does not join the next line.
+    "comment_line_backslash": '# note \\\n[remote "origin"]\n\turl = https://h/o/r\n',
     "key_before_any_header": 'url = https://h/x/y\n[remote "origin"]\n\turl = https://h/o/r\n',
 }
 
@@ -131,10 +133,6 @@ EXPECTED_REFUSALS = {
     "dotted_header": {DB},
     "dotted_then_quoted_header": {DB},
     "escaped_subsection_elsewhere": {DB},
-    # A line ending in an unescaped backslash anywhere refuses the file, even
-    # where git does not join it (a comment) or the url came first.
-    "backslash_ending_comment": {DB},
-    "continuation_after_origin_url": {DB},
     # git turns a tab or a carriage return inside a url into a space.
     "tab_in_url": {DB},
     "cr_in_url": {DB},

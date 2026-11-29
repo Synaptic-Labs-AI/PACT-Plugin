@@ -1920,13 +1920,14 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
 
     The file is parsed by `_git_config_entries`, the one parser that reads a
     config as git does (several headers on one line, a key after a header,
-    comments, quotes, escapes, continuations, a value cut at a NUL), so a url
+    comments, quotes, escapes, a backslash ending a value's line joining the
+    next line to it and one ending a comment not, a value cut at a NUL), so a url
     it gives is the one git gives. It refuses wherever git refuses the file
     and, beyond that, on every form `project_identity.read_origin`'s rule
     declines or this reader does not follow: a file that is not a regular file
     of at most `GIT_FILE_LIMIT` bytes, an include section anywhere, a dotted
     header (`[remote.origin]`, which git reads as that section) or an escaped
-    subsection anywhere, any line ending in an unescaped backslash, and any
+    subsection anywhere, and any
     origin url (not only the first) that is valueless, empty (a comment alone
     included), or holds, before its comment, a quote, a backslash, a tab or a
     carriage return. An empty one is what `read_origin` declines as
@@ -1942,12 +1943,6 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
         return None
     if text.startswith("\ufeff"):
         text = text[1:]
-    for raw_line in text.split("\n"):
-        # A backslash ending a line joins the next line to a value; refused
-        # even in a comment, the safe direction.
-        unjoined = raw_line[:-1] if raw_line.endswith("\r") else raw_line
-        if (len(unjoined) - len(unjoined.rstrip("\\"))) % 2:
-            return None
     entries = _git_config_entries(text)
     if entries is None:
         return None
