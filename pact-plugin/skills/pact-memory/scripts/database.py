@@ -3115,9 +3115,13 @@ def rekey_project(
             )
             exclusive, shared = [], []
             for old_id, old_path in old_files:
+                # THE LIVE LINKERS ONLY, as the merge copies only links whose
+                # memory exists: an orphan link is no memory that stays.
                 linkers = {
                     row[0] for row in conn.execute(
-                        "SELECT memory_id FROM memory_files WHERE file_id = ?", (old_id,)
+                        "SELECT mf.memory_id FROM memory_files mf "
+                        "JOIN memories m ON m.id = mf.memory_id WHERE mf.file_id = ?",
+                        (old_id,),
                     ).fetchall()
                 }
                 if not linkers & moved:

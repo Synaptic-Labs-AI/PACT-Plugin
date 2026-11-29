@@ -943,6 +943,33 @@ class TestRekeyCounterMeaning:
 # ---------------------------------------------------------------------------
 
 class TestSubsetMove:
+    def test_an_orphan_link_is_no_memory_that_stays_in_a_partial_move(self, rekey_env):
+        """A file row linked by the moved memory and by an orphan link (its
+        memory gone) belongs to the moved memory alone: it moves, nothing is
+        copied, and the legacy bucket keeps no file row. RED WHEN the orphan
+        counts as a staying memory, copying the row and leaving the legacy
+        bucket holding it."""
+        _seed(
+            rekey_env,
+            [("m1", LEGACY)],
+            files=[("f-old", "src/x.py", LEGACY)],
+            links=[("m1", "f-old")],
+        )
+        raw = db_sqlite3.connect(str(rekey_env.store))
+        raw.execute("PRAGMA foreign_keys = OFF")
+        raw.execute("INSERT INTO memory_files (memory_id, file_id) VALUES ('ghost', 'f-old')")
+        raw.commit()
+        raw.close()
+        with db_connection(rekey_env.store) as conn:
+            applied = rekey_project(conn, LEGACY, CANONICAL, dry_run=False, memory_ids=["m1"])
+            assert (applied["files_copied"], applied["files_in_place"]) == (0, 1), applied
+            assert conn.execute(
+                "SELECT COUNT(*) FROM files WHERE project_id = ?", (LEGACY,)
+            ).fetchone()[0] == 0
+            assert conn.execute(
+                "SELECT project_id FROM files WHERE id = 'f-old'"
+            ).fetchone()[0] == CANONICAL
+
     def test_a_shared_file_row_is_copied_for_the_moved_memory_only(self, rekey_env):
         """m1 moves, m2 stays, and both link one file row that also has a file
         relation to a row that stays. The moved memory links a copy under the
