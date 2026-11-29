@@ -795,6 +795,44 @@ class TestTheSyncHelpMatchesWhatSyncReports:
         "**Memory ID**: {memory_id}\n"
     )
 
+    def test_a_section_naming_an_earlier_ids_rows_is_emptied(
+        self, identity_env, store, monkeypatch, capfd
+    ):
+        """After an origin rename, the new id has no rows and the section's
+        every entry names a row of the earlier id, which reads do not return:
+        sync empties the section. RED WHEN the earlier id is left out of the
+        buckets the clear judges by."""
+        from datetime import datetime, timedelta, timezone
+
+        from scripts import memory_api
+
+        where = make_repo(identity_env / "proj", remote="https://github.com/o/proj.git")
+        (where / "src").mkdir()
+        (where / "src" / "a.py").write_text("x\n", encoding="utf-8")
+        monkeypatch.chdir(where)
+        later = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+        conn = sqlite3.connect(str(store))
+        conn.execute(
+            "INSERT INTO memories (id, context, project_id, session_id, created_at, updated_at) "
+            "VALUES ('oldrow001', 'row', 'github.com/o/oldname', 's', ?, ?)",
+            (later, later),
+        )
+        conn.execute(
+            "INSERT INTO files (id, path, project_id) VALUES ('f-old', ?, 'github.com/o/oldname')",
+            (str(where / "src" / "a.py"),),
+        )
+        conn.execute("INSERT INTO memory_files (memory_id, file_id) VALUES ('oldrow001', 'f-old')")
+        conn.commit()
+        conn.close()
+        memory_api._EARLIER_CANONICAL.clear()
+        (where / "CLAUDE.md").write_text(self.STALE.format(memory_id="oldrow001"), encoding="utf-8")
+        code, envelope = _cli(
+            ["sync", "--db-path", str(store), "--claude-md-root", str(where)], capfd
+        )
+        assert code == 0, envelope
+        assert envelope["result"]["sync_status"] == "wrote", envelope
+        assert "oldrow001" not in (where / "CLAUDE.md").read_text(encoding="utf-8")
+
     def test_the_clear_decision_reads_through_the_stable_read_retry(
         self, identity_env, store, monkeypatch, capfd
     ):
@@ -851,9 +889,9 @@ class TestTheSyncHelpMatchesWhatSyncReports:
             "A resolved project with no memories whose section's every entry "
             "names, by its Memory ID, a row of a bucket this read hides for this "
             "checkout (the old folder-name bucket when unproven or excluded, a "
-            "case variant or ambiguous match of it, or a submodule's suppressed "
-            "name) has the section rewritten with none, and `sync_status` is "
-            "`wrote`."
+            "case variant or ambiguous match of it, a submodule's suppressed "
+            "name, or an earlier canonical id of this repository) has the "
+            "section rewritten with none, and `sync_status` is `wrote`."
         ) in " ".join(skill.read_text(encoding="utf-8").split())
         remote = UNREPRESENTABLE if shape == "declined" else "https://github.com/o/proj.git"
         where = make_repo(identity_env / "proj", remote=remote)

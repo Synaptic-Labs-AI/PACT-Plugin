@@ -7266,7 +7266,11 @@ class PACTMemory:
                 r for r in widened if r.project_id != unverified or r.session_id in here
             ][:MAX_WORKING_MEMORIES]
         payload = [r.to_dict() for r in records]
-        hidden = hidden_legacy_buckets(self._legacy_scope_state)
+        # AN EARLIER CANONICAL ID OF THIS REPOSITORY (an origin renamed or
+        # transferred) is not read either, so its rows' entries are as stale.
+        hidden = hidden_legacy_buckets(self._legacy_scope_state) + list(
+            getattr(self, "_earlier_canonical", None) or {}
+        )
         if not payload and not hidden:
             # NOTHING HIDDEN (a fresh store, or no old bucket): the section is
             # left as it is, so a committed CLAUDE.md on a new clone keeps it.
