@@ -3876,18 +3876,24 @@ def test_a_semicolon_login_on_a_home_path_declines():
     ("ssh://git@gitlab.example:2222/o/r", True),
     ("ssh://gitlab.example:2222/o/r.git", True),
     ("git+ssh://git@gitlab.example:2222/o/r", True),
+    ("https://gitlab.example:2222/o/r", True),
+    ("http://gitlab.example:2222/o/r", True),
+    ("git://gitlab.example:2222/o/r", True),
     ("ssh://git@gitlab.example:22/o/r", False),
     ("ssh://git@gitlab.example/o/r", False),
+    ("https://gitlab.example:443/o/r", False),
+    ("http://gitlab.example:80/o/r", False),
+    ("git://gitlab.example:9418/o/r", False),
+    ("https://gitlab.example/o/r", False),
     ("git@gitlab.example:2222/o/r", False),
-    ("https://gitlab.example:8443/o/r", False),
 ])
-def test_an_ssh_origin_whose_id_keeps_a_port_is_noted(url, noted):
-    """The id keeps a port that is not ssh's default, so the https clone of
-    the same repository gets another id: show notes it and names the pin.
-    The default port folds away and an scp path's digits are a path, so
-    those get no note. RED WHEN the ported ssh origin gets no note, or a
-    port-less id gets one."""
-    assert (pi.ssh_alias_detail(url) == pi.SSH_PORT_DETAIL) is noted, url
+def test_an_origin_whose_id_keeps_a_port_is_noted(url, noted):
+    """The id keeps a port that is not its scheme's default, so a clone of
+    the same repository over another transport gets another id: show notes
+    it and names the pin. A scheme's default port folds away and an scp
+    path's digits are a path, so those get no note. RED WHEN a ported origin
+    of any scheme gets no note, or a port-less id gets one."""
+    assert (pi.ssh_alias_detail(url) == pi.PORT_SPLIT_DETAIL) is noted, url
     if noted:
         assert ":2222/" in pi.classify_remote_origin(url)[1]
 

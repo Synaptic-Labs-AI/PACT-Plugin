@@ -15,8 +15,9 @@ config) stays in the id, because git cannot tell an alias from a host name:
 that clone gets `github-work/o/r`, not the `github.com/o/r` an https clone
 of the same repository gets. A port that is not its scheme's default stays
 in the id too (only github.com's default ports fold), since two ports can be
-two servers: `ssh://git@host:2222/o/r` gives `host:2222/o/r` while the https
-clone of the same repository gives `host/o/r`. The repository override file
+two servers: `ssh://git@host:2222/o/r` gives `host:2222/o/r` and
+`https://host:8443/o/r` gives `host:8443/o/r`, while the https clone on 443
+gives `host/o/r`. The repository override file
 (`<git-common-dir>/pact-project-id`) is the remedy that makes them one id.
 
 Used by:
@@ -1660,15 +1661,15 @@ SSH_ALIAS_DETAIL = (
     "names this repository, written to <git-common-dir>/pact-project-id, gives "
     "this clone the same id as theirs; only the user writes it"
 )
-# The `identity_detail` for an ssh origin whose id keeps a port (one that is
-# not ssh's default): a clone of the same repository over https or another
-# port gets an id without it, or with another (`ssh_alias_detail`).
-SSH_PORT_DETAIL = (
-    "its origin's ssh url names a port that is not ssh's default, so the id "
-    "keeps the port, and a clone of the same repository over https or another "
-    "port gets another id. The canonical id that names this repository, "
-    "written to <git-common-dir>/pact-project-id, gives this clone the same id "
-    "as theirs; only the user writes it"
+# The `identity_detail` for an origin whose id keeps a port (one that is not
+# its scheme's default): a clone of the same repository over another
+# transport or port gets an id without it, or with another (`ssh_alias_detail`).
+PORT_SPLIT_DETAIL = (
+    "its origin's url names a port that is not its scheme's default, so the "
+    "id keeps the port, and a clone of the same repository over another "
+    "transport or port gets another id. The canonical id that names this "
+    "repository, written to <git-common-dir>/pact-project-id, gives this clone "
+    "the same id as theirs; only the user writes it"
 )
 SSH_ALIAS_GITHUB_DETAIL = (
     "its origin's host looks like an ssh host alias of github.com (a name from an "
@@ -1685,17 +1686,18 @@ def ssh_alias_detail(url: Optional[str]) -> Optional[str]:
     alias, or None: a host with no dot (not a fully qualified name), or one
     that starts with `github.com` followed by a character other than a dot
     (`git@github.com-work:o/r`), which gets the github.com example. A fully qualified host that merely contains "github" (a GitHub
-    Enterprise host such as `github.mycorp.com`) gets none. An ssh:// origin
-    whose id keeps a port (`ssh://git@host:2222/o/r` gives `host:2222/o/r`)
-    gets `SSH_PORT_DETAIL`, since the same repository over https has no port
-    in its id."""
+    Enterprise host such as `github.mycorp.com`) gets none. A url origin of
+    any scheme whose id keeps a port (`ssh://git@host:2222/o/r` gives
+    `host:2222/o/r`, `https://host:8443/o/r` gives `host:8443/o/r`) gets
+    `PORT_SPLIT_DETAIL`, since the same repository over another transport has
+    another id; a port that folds away (a scheme's default) gets none."""
     if not isinstance(url, str):
         return None
     value = _strip_one_terminator(url)
     scheme_match = _SCHEME_PREFIX_RE.match(value)
     if scheme_match is not None:
         if scheme_match.group("scheme").lower() not in _HOME_RELATIVE_SCHEMES:
-            return None
+            return _port_split_detail(value)
         host = value[scheme_match.end():].partition("/")[0].rpartition("@")[2].partition(":")[0]
     else:
         scp_match = _scp_match(value)
@@ -1713,9 +1715,14 @@ def ssh_alias_detail(url: Optional[str]) -> Optional[str]:
         return SSH_ALIAS_GITHUB_DETAIL
     if "." not in host:
         return SSH_ALIAS_DETAIL
-    identifier = normalize_remote_url(value) if scheme_match is not None else None
+    return _port_split_detail(value) if scheme_match is not None else None
+
+
+def _port_split_detail(value: str) -> Optional[str]:
+    """`PORT_SPLIT_DETAIL` when the url `value`'s id keeps a port, else None."""
+    identifier = normalize_remote_url(value)
     if identifier is not None and re.search(r":[0-9]+$", identifier.split("/", 1)[0]):
-        return SSH_PORT_DETAIL
+        return PORT_SPLIT_DETAIL
     return None
 
 
