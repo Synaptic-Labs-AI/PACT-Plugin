@@ -2920,18 +2920,29 @@ def test_only_placed_here_moves_only_this_checkouts_memories(shared_app, store, 
 
 
 def test_only_placed_here_is_refused_for_another_target(shared_app, store, capfd):
-    """Only this checkout's own id takes the partial move. RED WHEN it moves
-    rows into another repository's id."""
+    """Only this checkout's own id takes the partial move: any other
+    well-formed target is a policy refusal (REKEY_REFUSED, exit 1), as every
+    other rekey refusal is, while a --to that is not a canonical id stays bad
+    input (INVALID_INPUT, exit 2). RED WHEN it moves rows into another
+    repository's id, or the policy refusal is reported as bad input."""
     before = _snapshot(store)
     # The dry run too: an apply into another id is also refused by the
     # into-another-repository rule, so only a dry run shows this check.
-    for argv in (["--to=github.com/b/app"], ["--to=github.com/b/app", "--apply"], ["--apply"]):
+    for argv in (["--to=github.com/b/app"], ["--to=github.com/b/app", "--apply"]):
+        code, envelope = _cli(
+            ["project-id", "rekey", "--from=app", *argv, "--only-placed-here",
+             "--db-path", str(store)], capfd,
+        )
+        assert (code, envelope.get("error")) == (1, "REKEY_REFUSED"), envelope
+        assert "--only-placed-here" in envelope["message"], envelope
+    # A missing --to is a misuse of the flag, and a --to that is not an id is
+    # bad input: both stay INVALID_INPUT, exit 2.
+    for argv in (["--apply"], ["--to=not a canonical id"]):
         code, envelope = _cli(
             ["project-id", "rekey", "--from=app", *argv, "--only-placed-here",
              "--db-path", str(store)], capfd,
         )
         assert (code, envelope.get("error")) == (2, "INVALID_INPUT"), envelope
-        assert "--only-placed-here" in envelope["message"], envelope
     assert _snapshot(store) == before
 
 

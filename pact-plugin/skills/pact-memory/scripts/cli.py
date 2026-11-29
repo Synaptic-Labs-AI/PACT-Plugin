@@ -1679,13 +1679,13 @@ def _project_id_rekey(args, db_path) -> NoReturn:
     if args.only_placed_here:
         if own_id is None or to_id != own_id:
             _error(
-                "INVALID_INPUT",
+                "REKEY_REFUSED",
                 escape_for_envelope(
                     f"--only-placed-here moves memories into this checkout's own "
                     f"id only, and --to is not it ({own_id!r}). Nothing "
                     "was moved."
                 ),
-                exit_code=2,
+                exit_code=1,
             )
         placed_split = _placed_split(memory, store, from_id)
     foreign_source = None
