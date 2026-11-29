@@ -22,6 +22,7 @@ checks).
 """
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -109,13 +110,40 @@ def test_every_changelog_version_section_is_valid():
         assert code == 0, f"CHANGELOG.md v{version}: {reason}"
 
 
+# A bullet that lost its line break: "- " straight after text (not after a
+# space or another dash), opening as a bullet does here, with a capital, a
+# backtick or bold.
+_GLUED_BULLET = re.compile(r"(?<=[^\s-])- (?:[A-Z`]|\*\*)")
+
+
+@pytest.mark.parametrize("line", [
+    "text ends here.- The id",
+    "text ends here.- **The id.** It is",
+    "the rule (see above)- `cli.py` reads it",
+    "What changes for you:- **Bold** first",
+    "a word- Next bullet",
+    'the "quoted"- Next bullet',
+])
+def test_a_glued_bullet_is_caught(line):
+    assert _GLUED_BULLET.search(line), line
+
+
+@pytest.mark.parametrize("line", [
+    "- **The id.** It is",
+    "  - A nested bullet",
+    "a range - Not a bullet, a spaced dash",
+    "the --flag-- Name",
+    "well-known names",
+])
+def test_an_ordinary_line_is_not_a_glued_bullet(line):
+    assert not _GLUED_BULLET.search(line), line
+
+
 def test_no_changelog_bullet_is_glued_to_the_line_before():
     """A list item that lost its line break renders inside the previous one."""
-    import re
-
     root = _require_checkout()
     lines = (root / _CHANGELOG_REL).read_text(encoding="utf-8").splitlines()
-    glued = [n for n, line in enumerate(lines, 1) if re.search(r"[.)`]- [A-Z`]", line)]
+    glued = [n for n, line in enumerate(lines, 1) if _GLUED_BULLET.search(line)]
     assert glued == [], f"CHANGELOG.md lines with a bullet glued mid-line: {glued}"
 
 
