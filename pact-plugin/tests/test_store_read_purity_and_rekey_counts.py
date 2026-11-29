@@ -604,7 +604,7 @@ class TestTheCatchUpOnASessionThatStartsWithARead:
         # marker for the postponed sweep.
         assert "b" * 32 in [hit.id for hit in hits]
         assert store.read_bytes() == before
-        assert memory_init.get_embedding_catchup_status() is None
+        assert memory_init.get_embedding_catchup_status() == {"status": "deferred", "message": None}
         assert not (tmp_path / "marker").exists()
 
         memory_init.ensure_memory_ready()
@@ -791,7 +791,7 @@ class TestTheCatchUpOnASessionThatStartsWithARead:
         hits = memory_api.PACTMemory().search("zebra")
         assert "b" * 32 in [hit.id for hit in hits]
         assert store.read_bytes() == before
-        assert memory_init.get_embedding_catchup_status() is None
+        assert memory_init.get_embedding_catchup_status() == {"status": "deferred", "message": None}
         assert not (tmp_path / "marker").exists()
 
         memory_init.ensure_memory_ready()

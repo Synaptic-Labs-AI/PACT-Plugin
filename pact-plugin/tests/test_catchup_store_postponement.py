@@ -106,3 +106,14 @@ def test_the_integrity_check_runs_once_per_store_after_a_pass(tmp_path, monkeypa
         assert embedding_catchup._store_integrity_fault() is not None
         assert embedding_catchup._store_integrity_fault() is not None
     assert len(opened) == 4, opened
+
+
+def test_a_postponed_catch_up_is_what_a_status_reader_sees(tmp_path, monkeypatch):
+    """After a read postpones the catch-up, the status accessor reports the
+    postponement, not an older outcome. RED WHEN it still returns the last
+    sweep's result (or None) after the deferral."""
+    _postponing_reads(monkeypatch)
+    memory_init._last_catchup_result = {"status": "ok", "message": "an earlier sweep"}
+    with store_scope(tmp_path / "m.db"), read_only_scope():
+        memory_init.ensure_memory_ready()
+    assert memory_init.get_embedding_catchup_status() == {"status": "deferred", "message": None}

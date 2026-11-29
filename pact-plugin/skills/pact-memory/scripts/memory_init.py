@@ -658,6 +658,8 @@ def ensure_memory_ready() -> dict:
         if read_only_scope_active() and not _read_can_catch_up():
             _catchup_deferred.add(_store_key())
             embedding_result = {"status": "deferred", "message": None}
+            # A STATUS READER SEES THE POSTPONEMENT, not an older outcome.
+            _last_catchup_result = embedding_result
         else:
             embedding_result = maybe_embed_pending()
             # Record it for `get_embedding_catchup_status()`. Assigned here
@@ -682,7 +684,8 @@ def ensure_memory_ready() -> dict:
 def get_embedding_catchup_status() -> "dict | None":
     """This session's embedding catch-up outcome, for a status reader.
 
-    None means the catch-up has not run in this process yet. Otherwise the dict
+    None means the catch-up has not run in this process yet; `deferred` means
+    the last call postponed it (a read that could not do it). Otherwise the dict
     `maybe_embed_pending()` returned, whose `status` distinguishes a sweep that
     LOOKED and found nothing (`ok`) from one that COULD NOT LOOK (`degraded`, or
     `error` when the query raised despite both dependencies being present).
