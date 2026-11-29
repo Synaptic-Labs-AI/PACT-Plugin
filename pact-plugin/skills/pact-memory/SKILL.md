@@ -266,7 +266,8 @@ folder-name bucket, save from a folder whose project id is that name
 (`project-id show` reports it).
 
 A session whose project id is a folder name (`project-id show` reports its
-`source`, and `identity_detail` names the remedy) reads and saves its
+`source`; for a remote-helper, unusable or loopback origin, `identity_detail`
+names the remedy) reads and saves its
 same-name bucket, shared with every folder of the same name and every
 `--separate-git-dir` repository whose git dir has that name. To give such a
 project its own id, add an `origin` remote, or ask the user to write a
@@ -422,8 +423,7 @@ set, exactly one of `included`, `excluded` and `unproven` is true:
   port that is not its scheme's default, and a plain ssh path written with and
   without `~`. On a plain ssh server (not a forge), `alice@box:proj`,
   `bob@box:proj` and `box:/proj` all give `box/proj` though they can be
-  three repositories; a pin gives each its own id. When the same repository
-  shows under two ids, suggest the pin to the user.
+  three repositories; a pin gives each its own id.
   It must be a regular file: a FIFO or a symlink in that position is refused, and an
   unusable file is reported as `override_ignored` and resolution continues
   without it. The file is never read, so nothing is reported, when git gives no
@@ -443,9 +443,13 @@ Two spellings of one repository can resolve to two ids, as can an origin
 that was renamed or transferred; the bucket under the earlier id is not read.
 `project-id show` lists such a bucket as `earlier_id`, with a rekey command
 into this checkout's id, when it can place the bucket here; any other is an
-`other` row with no command. Join the two with
-`project-id rekey --from=<id> --to=<id>`, and run it with `--apply` only with
-the user's explicit approval.
+`other` row with no command. When one repository shows under two ids,
+suggest the pin to the user, which joins them for later reads, and move the
+rows already under the earlier id with the row's printed rekey command, run
+with `--apply` only with the user's explicit approval. A row whose `rekey` is
+`null` (an `other` row, or an `earlier_id` row with a file row in one of
+this checkout's submodules) has no safe move: do not build a rekey command
+for it.
 
 On `update`, an omitted `project_id` leaves the row's project unchanged and an explicit `null` is refused; on `save`, `null` or omission auto-detects. A valid non-empty `project_id` re-keys the row: the memory's file links are re-pointed to a `(path, new project)` file row created on demand, and its vector is re-stored under the new project. A file link whose recorded path cannot be re-tracked stays on the old project, is counted in the `update` envelope's `last_cascade_skipped`, and does not stop the rest of the re-key. The old file row, its `file_relations` included, stays with the old project and still counts in its file total. A `session_id` value changes the row's session only, moving no links or vectors. Supplied identifiers on either verb must satisfy the rule stated under `save` in Memory Structure.
 

@@ -467,9 +467,13 @@ class TestCanonicaliserSpellings:
             "that was renamed or transferred; the bucket under the earlier id is not "
             "read. project-id show lists such a bucket as earlier_id, with a rekey "
             "command into this checkout's id, when it can place the bucket here; any "
-            "other is an other row with no command. Join the two with project-id rekey "
-            "--from=<id> --to=<id>, and run it with --apply only with the user's "
-            "explicit approval."
+            "other is an other row with no command. When one repository shows under "
+            "two ids, suggest the pin to the user, which joins them for later reads, "
+            "and move the rows already under the earlier id with the row's printed "
+            "rekey command, run with --apply only with the user's explicit approval. "
+            "A row whose rekey is null (an other row, or an earlier_id row with a file "
+            "row in one of this checkout's submodules) has no safe move: do not build "
+            "a rekey command for it."
         ) in _body(SKILL)
 
 
@@ -762,7 +766,8 @@ class TestLegacyScopeStatesAreDocumented:
         body = _body(SKILL)
         assert (
             "A session whose project id is a folder name (project-id show reports its "
-            "source, and identity_detail names the remedy) reads and saves its "
+            "source; for a remote-helper, unusable or loopback origin, identity_detail "
+            "names the remedy) reads and saves its "
             "same-name bucket, shared with every folder of the same name and every "
             "--separate-git-dir repository whose git dir has that name."
         ) in body
