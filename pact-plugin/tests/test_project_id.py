@@ -134,6 +134,7 @@ def _isolate_walkup_to(monkeypatch, tmp_path):
 _MEMORY_API_PATH = (
     Path(__file__).parent.parent / "skills" / "pact-memory" / "scripts" / "memory_api.py"
 )
+_PROJECT_IDENTITY_PATH = _MEMORY_API_PATH.with_name("project_identity.py")
 
 
 def _walk_qualified_functions(tree):
@@ -153,6 +154,30 @@ def _walk_qualified_functions(tree):
                 yield child, prefix + [child.name]
             elif isinstance(child, ast.ClassDef):
                 stack.append((child, prefix + [child.name]))
+
+
+def _function_node(source_path, function_name):
+    """The one definition of `function_name` (bare or dotted) in the file."""
+    wanted = function_name.split(".")
+    matches = [
+        node
+        for node, qualified in _walk_qualified_functions(ast.parse(source_path.read_text(encoding="utf-8")))
+        if qualified[-len(wanted):] == wanted
+    ]
+    assert len(matches) == 1, (
+        f"{function_name!r}: expected one definition, found {len(matches)}"
+    )
+    return matches[0]
+
+
+def _calls_named(source_path, function_name, callee):
+    """Whether `function_name` calls `callee`, as a bare name or an
+    attribute (`callee(...)`, `module.callee(...)`)."""
+    return any(
+        isinstance(node, ast.Call)
+        and (getattr(node.func, "id", None) == callee or getattr(node.func, "attr", None) == callee)
+        for node in ast.walk(_function_node(source_path, function_name))
+    )
 
 
 def _extract_method_body(source_path, method_name):
@@ -375,7 +400,13 @@ class TestSourceEquivalence:
         # root each rung resolved. The resolver must not pre-read the cwd
         # repo's override, because that is what let a cwd pin retarget a
         # declared session.
-        assert "read_override(cwd_common_dir)" not in real_source
+        assert not _calls_named(
+            _MEMORY_API_PATH, "PACTMemory._detect_project_identity_with_legacy", "read_override"
+        )
+        # POSITIVE CONTROL: the override IS read, at the identity root, by
+        # `detect_id_for_root`, so a rename of `read_override` turns this red
+        # instead of leaving the absence above true of a name nothing calls.
+        assert _calls_named(_PROJECT_IDENTITY_PATH, "detect_id_for_root", "read_override")
         # Every root rung derives its id through the one root helper, which
         # is the only caller of `detect_id_for_root` in the resolver. Both
         # checks read CODE (docstring and comments dropped), so a sentence
@@ -497,12 +528,25 @@ class TestSourceEquivalence:
         _detect_project_id_with_source when the tuple-returning detector was
         split out, so the check follows it there.
         """
+        import symtable
+        import textwrap
+
         real_source = _extract_method_body(
             _MEMORY_API_PATH, "_detect_project_identity_with_legacy"
         )
         assert real_source is not None
-        assert "main_repo_root =" not in real_source
-        assert "main_repo_common_dir =" not in real_source
+        # THE COMPILER'S ANSWER, NOT A TEXT SEARCH: a binding in any form
+        # (`x = `, `x: T = `, `x += `, `x := `, a `for`/`with` target, an
+        # import, a parameter) makes the name local for the whole method.
+        table = symtable.symtable(textwrap.dedent(real_source), "<method>", "exec")
+        method = next(child for child in table.get_children() if child.get_name() == "_detect_project_identity_with_legacy")
+        for helper in ("main_repo_root", "main_repo_common_dir"):
+            # POSITIVE CONTROL: the method reads the helper, so a rename of
+            # it turns this red instead of leaving the check about nothing.
+            assert helper in method.get_identifiers(), f"{helper} is not read in the method"
+            symbol = method.lookup(helper)
+            assert symbol.is_referenced(), helper
+            assert not symbol.is_local(), f"{helper} is bound in the method"
 
     def test_detect_project_id_still_delegates_with_its_signature(self):
         """The bare-string detector must survive as a delegation.

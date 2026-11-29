@@ -95,6 +95,7 @@ class TestDeclineReasonIsDocumentedAsEmitted:
         ) in row
 
     def test_the_retired_shape_is_gone(self):
+        assert "{source, reason, override_path}" in _body(SKILL)
         assert "{reason, override}" not in _body(SKILL).lower()
 
     @pytest.mark.parametrize("token", DECLINE_TOKENS)
@@ -394,6 +395,7 @@ class TestSecretaryProjectionKey:
     def test_the_resolver_restatement_is_gone(self):
         """The rule lives in SKILL.md and the code; a copy here drifts."""
         body = _body(SECRETARY)
+        assert "The projection reads every id in the envelope's read_scope" in body
         assert "The projection is keyed by" not in body
         assert "An admitted bucket is shared with every checkout" not in body
 
@@ -425,6 +427,7 @@ class TestSecretaryProjectionKey:
             assert (census["here"] > 0) is counts
 
     def test_the_retired_folder_name_key_is_gone(self):
+        assert "The projection reads every id in the envelope's read_scope" in _body(SECRETARY)
         assert "keyed by the basename of the project root" not in _body(SECRETARY).lower()
 
 
@@ -438,6 +441,7 @@ class TestOverrideAcceptsCanonicalIdsOnly:
         ) in _body(SKILL)
 
     def test_the_retired_folder_name_pin_is_gone(self):
+        assert "only a canonical host/owner/repo id is accepted" in _body(SKILL)
         assert "legacy folder name are both accepted" not in _body(SKILL).lower()
 
     def test_the_documented_reason_is_one_the_reader_emits(self, tmp_path):
@@ -479,6 +483,7 @@ class TestCanonicaliserSpellings:
     def test_the_canonicaliser_limit_notes_are_not_in_the_skill(self):
         """Limits no agent acts on live in the release notes, not here."""
         body = _body(SKILL)
+        assert "Two spellings of one repository can resolve to two ids" in body
         for gone in ("keeps its remote's percent-encoding",
                      "On every other host the path keeps its case",
                      "on one plain ssh server share a bucket",
@@ -544,6 +549,7 @@ class TestOverridePathIsNullWhenNoPinCanRemedy:
         ) in self._clause()
 
     def test_the_retired_condition_is_gone(self):
+        assert "It is null when no identity resolves" in _body(SKILL)
         assert "null when no repository was found" not in _body(SKILL).lower()
 
     def test_the_show_row_is_bare_and_the_remedies_follow_the_table(self):
@@ -845,6 +851,7 @@ class TestLegacyScopeStatesAreDocumented:
         assert "repository_chosen_name" not in DECLINE_REASONS
 
     def test_the_retired_unverified_admission_is_gone(self):
+        assert "included_unverified means no file row places it" in _body(SKILL)
         assert "the gate includes the bucket as unverified" not in _body(SKILL).lower()
 
 
@@ -906,6 +913,7 @@ class TestRekeyRemediesNameTheirTarget:
 
     def test_no_targetless_command_form_remains(self):
         body = _body(SKILL)
+        assert "project-id rekey --from=<id> --to=<canonical>" in body
         assert "rekey --from <id>" not in body
         assert "follow the candidate it names" not in body.lower()
 
@@ -995,6 +1003,7 @@ class TestRekeyRemediesNameTheirTarget:
             assert {"target_defaulted", "legacy_verdict"} <= set(result), result
 
     def test_links_repointed_is_not_misdescribed(self):
+        assert "The envelope also carries target_defaulted and legacy_verdict" in _body(SKILL)
         assert "links_repointed counts old links examined" not in _body(SKILL)
 
 
@@ -1234,6 +1243,7 @@ class TestUserSettingIsReadFromTheUserScope:
         ) in _body(SKILL)
 
     def test_the_store_relative_location_is_gone(self):
+        assert 'config.json \u2192 "project_id" in the user memory directory' in _body(SKILL)
         assert "<memory_dir>/config.json" not in _body(SKILL)
 
     def test_only_the_user_sets_the_user_setting(self):
@@ -1696,6 +1706,7 @@ class TestNullOverridePathIsMeasured:
         assert printed == {}, f"outside store, yet a path is printed: {printed}"
 
     def test_no_unmeasured_location_route_is_claimed(self, null_cells):
+        assert "override_path is the <git-common-dir>/pact-project-id file" in self._clause()
         if not self._location_nulls(null_cells):
             assert self.OUTSIDE_PHRASE not in self._clause(), "documented but measures no null"
 

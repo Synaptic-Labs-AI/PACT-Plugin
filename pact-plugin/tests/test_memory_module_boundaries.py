@@ -44,6 +44,10 @@ def imported_modules(source: str) -> set:
     ],
 )
 def test_module_does_not_import_across_its_boundary(importer, forbidden):
+    # POSITIVE CONTROL: the forbidden module exists under that name, so a
+    # rename turns this red instead of leaving a boundary on a name nothing
+    # could import.
+    assert (_SCRIPTS / f"{forbidden}.py").is_file(), forbidden
     found = imported_modules((_SCRIPTS / importer).read_text(encoding="utf-8"))
     assert forbidden not in found, (
         f"{importer} imports {forbidden}; import the helper from its own "

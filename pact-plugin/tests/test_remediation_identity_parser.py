@@ -2988,6 +2988,9 @@ class TestEveryOriginStateIsDocumented:
 
     def test_the_state_list_names_every_state(self):
         doc = pi.OriginRead.__doc__
+        # POSITIVE CONTROL: the states are read from the code, so an emptied
+        # or renamed constant set turns this red rather than checking nothing.
+        assert pi.ORIGIN_INCLUDE_ONLY in self._states()
         missing = sorted(s for s in self._states() if f"`{s}`" not in doc)
         assert missing == [], missing
 

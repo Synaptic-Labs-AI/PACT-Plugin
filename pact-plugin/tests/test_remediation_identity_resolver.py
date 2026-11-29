@@ -2197,6 +2197,7 @@ class TestTheScopeSaysWhatDegradesAndWhatRaises:
 
     def test_the_source_describes_the_decline_record_it_builds(self):
         source = Path(memory_api.__file__).read_text(encoding="utf-8")
+        assert "{source, reason, override_path}" in source
         assert "{reason, override}" not in source
         doc = PACTMemory._read_project_scopes.__doc__
         assert "StoreFaultError" in doc and "uninitialized or unreadable store" not in doc
@@ -5441,7 +5442,7 @@ class TestARedirectRefusalNamesWhatWasObserved:
             name for name in dir(memory_api)
             if name.startswith("REDIRECT_") and name.isupper()
         }
-        assert causes == {
+        assert causes and causes == {
             f"REDIRECT_{key.upper()}" for key in memory_api._REDIRECT_CAUSE_DETAILS
         }, causes
         doc = memory_api._worktree_redirect_cause.__doc__
