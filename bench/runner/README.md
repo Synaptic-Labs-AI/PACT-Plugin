@@ -66,7 +66,9 @@ package `__init__` files) or `bench/tasks` differ from it, the pytest version of
 verifier's interpreter (`bench_pytest_version`), the committed `bench/tasks` tree,
 and the Claude Code version. Each run row carries the same record, and the
 scorecard's `harness_rows` lists each distinct one, so a resumed run-id shows a
-mix. `elapsed_seconds` runs from spawn to the end of the post-run quiet window;
+mix. `elapsed_seconds` runs from spawn until the session is closed and its
+processes swept, before verification: it includes the startup screens, up to
+15 s of quiet wait, the Ctrl-C and `/exit`, and the post-session process sweep.
 `session_seconds` runs from the prompt being sent to the end of the wait.
 
 `bench/runner/reverify.py` re-scores a retained run's workspaces under the
@@ -128,7 +130,9 @@ as follows:
   and APPENDS the workspace. `-P` keeps the cwd off `sys.path` while modules
   resolve, so a subject-authored `pytest.py` or `pytest/` package cannot shadow
   the installed pytest, and appending means the workspace cannot shadow any
-  module that is already importable.
+  module that is already importable. pytest's prepend import mode still puts the
+  runner-owned `workspace/hidden_tests` directory first, which is harmless because
+  the runner writes that directory.
 - A pass requires pytest exit 0 AND a JUnit report with at least one passed and
   no skipped, failed or errored tests, so code that forces exit 0 after a failure
   does not pass. `--collect-only`, an empty suite and skip-all runs score a

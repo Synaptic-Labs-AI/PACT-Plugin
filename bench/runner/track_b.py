@@ -2240,8 +2240,9 @@ RUN_CAVEATS = [
     "hidden tests passed; a run the verifier never judged is no_verdict or error whatever its cap",
     "n, rates and means cover measured rows only (success, timeout, hidden_fail, exited_incomplete); "
     "error and no_verdict rows are listed under unmeasured and never enter a rate",
-    "elapsed_seconds runs from spawn to the end of the post-run quiet window, so it includes the "
-    "startup screens and up to 15 s of quiet wait; session_seconds is prompt-to-end-of-wait",
+    "elapsed_seconds runs from spawn until the session is closed and its processes swept, before "
+    "verification: it includes the startup screens, up to 15 s of quiet wait, the Ctrl-C and /exit, "
+    "and the post-session process sweep; session_seconds is prompt-to-end-of-wait",
     "mean elapsed and tokens are censored by the session cap, so they are lower bounds for timed-out runs",
     "PACT token counts are summed assistant usage from the child transcript tree, not USD",
     "the verifier shuts out subject pytest config, but imported subject code can still tamper in-process",

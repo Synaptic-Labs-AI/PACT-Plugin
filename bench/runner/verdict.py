@@ -22,7 +22,9 @@ from pathlib import Path
 
 # The workspace is appended only AFTER pytest is imported. `-P` keeps the cwd off sys.path
 # while modules resolve, so a subject-authored pytest.py or pytest/ package cannot shadow the
-# installed pytest; append (not insert) so the workspace can never shadow an importable module.
+# installed pytest, and appending means the workspace cannot shadow a module that is already
+# importable. pytest's prepend import mode still puts the runner-owned workspace/hidden_tests
+# directory first while it collects, which is harmless because the runner writes that directory.
 VERIFIER_BOOTSTRAP = (
     "import sys, pytest; sys.path.append(sys.argv[1]); raise SystemExit(pytest.main(sys.argv[2:]))"
 )

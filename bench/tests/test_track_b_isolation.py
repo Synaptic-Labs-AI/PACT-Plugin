@@ -881,6 +881,53 @@ def test_run_one_redacts_run_files_when_the_scan_raises(tmp_path: Path, monkeypa
     assert TOKEN not in (run_dir / "pty.log").read_text(encoding="utf-8")
 
 
+def test_elapsed_seconds_ends_after_the_sweep_and_before_verification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fixture = tmp_path / "task" / "fixture"
+    fixture.mkdir(parents=True)
+    (fixture / "file.txt").write_text("x\n", encoding="utf-8")
+    (tmp_path / "task" / "prompt.md").write_text("Do it.\n", encoding="utf-8")
+    task = track_b.Task(
+        id="probe", directory=tmp_path / "task", fixture=fixture, hidden_tests=tmp_path / "task",
+        prompt=tmp_path / "task" / "prompt.md", timeout_seconds=60,
+    )
+    clock = _Clock()
+    child = _Child(clock)
+
+    def spawn(*args: object, **kwargs: object) -> _Child:
+        child.sentinel = Path(kwargs["env"]["HOME"]).parent / "DONE"  # type: ignore[index]
+        return child
+
+    sweeps: list[float] = []
+
+    def sweep(marker: str, roots: list[Path]) -> list[int]:
+        if not sweeps:
+            clock.now += 100  # the post-session sweep is inside elapsed_seconds
+        sweeps.append(clock.now)
+        return []
+
+    def verify(*args: object, **kwargs: object) -> dict[str, object]:
+        clock.now += 500  # verification is not
+        return {"passed": True, "verdict": "pass", "attempts": 1, "rc": 0, "counts": {}, "output_tail": ""}
+
+    module = types.ModuleType("pexpect")
+    module.spawn = spawn  # type: ignore[attr-defined]
+    module.TIMEOUT = _Timeout  # type: ignore[attr-defined]
+    module.EOF = _Eof  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pexpect", module)
+    monkeypatch.setattr(track_b, "time", clock)
+    monkeypatch.setattr(track_b, "sweep_run_processes", sweep)
+    monkeypatch.setattr(track_b, "run_hidden_tests", verify)
+    started = clock.now
+    result = track_b.run_one(task, "solo", 1, "run-1", _probe(tmp_path), tmp_path / "out", tmp_path / "temp", 60)
+    assert result["elapsed_seconds"] == round(sweeps[0] - started, 1)
+    assert result["elapsed_seconds"] - result["session_seconds"] >= 100
+    # The caveat and the README state that same span.
+    [caveat] = [item for item in track_b.RUN_CAVEATS if item.startswith("elapsed_seconds ")]
+    readme = " ".join((track_b.BENCH / "runner" / "README.md").read_text(encoding="utf-8").split())
+    for text in (caveat, readme):
+        assert "until the session is closed and its processes swept, before verification" in text
+
+
 @pytest.mark.parametrize("kind", ["directory", "symlink"])
 def test_a_preexisting_quarantine_entry_is_scanned_and_never_used_as_the_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
