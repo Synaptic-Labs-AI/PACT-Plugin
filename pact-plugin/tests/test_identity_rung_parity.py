@@ -30,8 +30,8 @@ What is derived from the code, not typed here:
   scripts and the backlog writer must execute while the routes run, or be
   one of the sites NO_IDENTITY_BOUND counts with the reason it binds no store
   key;
-- the git-call floor: the per-layout, per-rung counts PACTMemory.__init__
-  documents, with no override pin and with one, are measured on every real
+- the git-call floor: the per-layout, per-rung counts `_GIT_CALL_TABLE`
+  states, with no override pin and with one, are measured on every real
   route.
 
 A route reaches a shape when its own rung answers (the decline's `source`,
@@ -1501,7 +1501,7 @@ class TestEveryIdentityCallerIsCovered:
 
 
 # --- the documented git-call floor ----------------------------------------
-# PACTMemory.__init__'s docstring states, per layout and rung, how many git
+# `_GIT_CALL_TABLE` states, per layout and rung, how many git
 # subprocesses detection runs, how many the first legacy-scope read adds, and
 # that no call repeats. Every number is measured here on every real route;
 # the forced routes are left out because their stubs replace git answers.
@@ -2327,7 +2327,8 @@ from; none when the detection pass already listed
 that common dir). No call is repeated with the same
 argument. A git older than 2.36 rejects the worktree
 listing's `-z`, and the listing is then asked once
-more without it. These counts assume no override
+more without it; the counts leave that retry out,
+wherever it falls. These counts assume no override
 pin. With a canonical override pin, which answers
 before the
 origin is read, the counts are:
@@ -2345,8 +2346,8 @@ pin and binds only through one.
 
 
 def _documented_floor() -> tuple:
-    """({layout: {rung: (fewest, most)}}, first-read maximum) from the
-    docstring, where a rung's count is `N` or `N-M`."""
+    """({layout: {rung: (fewest, most)}}, first-read maximum) from
+    `_GIT_CALL_TABLE`, where a rung's count is `N` or `N-M`."""
     import re
 
     doc = " ".join(_GIT_CALL_TABLE.split())
@@ -2355,7 +2356,7 @@ def _documented_floor() -> tuple:
         line = re.search(
             rf"(?<=[;:] ){re.escape(layout)}: ((?:[A-Za-z_ ]+ \d+(?:-\d+)?(?:, )?)+)[;.]", doc
         )
-        assert line, f"the docstring states no git-call counts for {layout!r}"
+        assert line, f"the table states no git-call counts for {layout!r}"
         table[layout] = {
             rung.strip(): (int(low), int(high or low))
             for rung, low, high in re.findall(
@@ -2363,13 +2364,13 @@ def _documented_floor() -> tuple:
             )
         }
     rows = re.search(r"routes \(each takes about 1 ms\): (.+?)\.(?: |$)", doc)
-    assert rows, "the docstring has no git-call table"
+    assert rows, "_GIT_CALL_TABLE has no git-call table"
     stated = {row.split(": ", 1)[0] for row in rows.group(1).split("; ")}
     assert stated == set(FLOOR_LAYOUTS), (
         f"table rows {sorted(stated)} are not the own layouts {sorted(FLOOR_LAYOUTS)}"
     )
     read = re.search(r"first legacy-scope read adds up to (\d+)", doc)
-    assert read, "the docstring states no first-read count"
+    assert read, "the table states no first-read count"
     assert "No call is repeated with the same argument." in doc
     return table, int(read.group(1))
 
@@ -2501,13 +2502,49 @@ def _fresh_scope_state() -> None:
             memo.clear()
 
 
+def _old_git_retries(calls) -> int:
+    """The worktree listings asked again without `-z`. A git older than 2.36
+    refuses `worktree list -z` and the identity code asks once more without
+    it, so each such call is one the table's counts do not include."""
+    return sum(
+        1 for argv in calls
+        if "worktree" in argv and "list" in argv and "-z" not in argv
+    )
+
+
+def _refused_like_an_old_git(argv, kwargs):
+    """`worktree list -z` answered as a git older than 2.36 answers it."""
+    text = kwargs.get("text") or kwargs.get("universal_newlines")
+    stderr = "error: unknown switch `z'\n"
+    return subprocess.CompletedProcess(
+        argv, 129, "" if text else b"", stderr if text else stderr.encode()
+    )
+
+
+def _git_version() -> tuple:
+    out = subprocess.run(["git", "--version"], capture_output=True, text=True, check=True).stdout
+    return tuple(int(part) for part in re.findall(r"\d+", out)[:2])
+
+
 @pytest.fixture(scope="module")
 def git_calls(tmp_path_factory):
-    """{(layout, route): (detection calls, first-read calls, repeated calls)}
-    over EVERY shape (an own layout keyed by its table row, any other shape by
-    its name), and {layout outcome: the own layouts that reached it} over the
-    same runs."""
-    import subprocess
+    """{(layout, route): (detection calls, first-read calls, repeated calls,
+    old-git retries)} over EVERY shape (an own layout keyed by its table row,
+    any other shape by its name), and {layout outcome: the own layouts that
+    reached it} over the same runs. The two counts leave out the old-git
+    retries (`_old_git_retries`), which the fourth field counts."""
+    return _measure_git_calls(tmp_path_factory, SHAPES, refuse_z=False)
+
+
+@pytest.fixture(scope="module")
+def old_git_calls(tmp_path_factory):
+    """`git_calls` over the own layouts with every `worktree list -z`
+    refused as a git older than 2.36 refuses it."""
+    shapes = {shape: SHAPES[shape] for shape in FLOOR_LAYOUTS.values()}
+    return _measure_git_calls(tmp_path_factory, shapes, refuse_z=True)
+
+
+def _measure_git_calls(tmp_path_factory, shapes: dict, refuse_z: bool) -> tuple:
 
     real = subprocess.run
     measured = {}
@@ -2545,7 +2582,7 @@ def git_calls(tmp_path_factory):
         return None
 
     own = {shape: layout for layout, shape in FLOOR_LAYOUTS.items()}
-    for shape in SHAPES:
+    for shape in shapes:
         # EVERY SHAPE IS RUN, so a declining shape is held to no repeats too;
         # only the own layouts are counted against the table.
         layout = own.get(shape, shape)
@@ -2565,6 +2602,8 @@ def git_calls(tmp_path_factory):
             def counting(argv, *args, **kwargs):
                 if argv and Path(str(argv[0])).name == "git":
                     calls.append((tuple(map(str, argv)), str(kwargs.get("cwd") or Path.cwd())))
+                    if refuse_z and "worktree" in calls[-1][0] and "-z" in calls[-1][0]:
+                        return _refused_like_an_old_git(argv, kwargs)
                 return real(argv, *args, **kwargs)
 
             with pytest.MonkeyPatch.context() as cell_patch:
@@ -2582,12 +2621,30 @@ def git_calls(tmp_path_factory):
                 detection = len(calls)
                 memory._read_project_scopes()
             repeated = sorted(c for c, n in collections.Counter(calls).items() if n > 1)
-            measured[(layout, route)] = (detection, len(calls) - detection, repeated)
+            first = _old_git_retries(argv for argv, _cwd in calls[:detection])
+            later = _old_git_retries(argv for argv, _cwd in calls[detection:])
+            measured[(layout, route)] = (
+                detection - first, len(calls) - detection - later, repeated, first + later,
+            )
     return measured, dict(reached)
 
 
+def _detection_mismatches(measured_calls: dict, table: dict) -> dict:
+    """{(layout, rung): (measured (fewest, most), documented)} where the
+    measured detection range over a rung's routes is not the table's."""
+    measured = collections.defaultdict(list)
+    for (layout, route), counts in measured_calls.items():
+        if layout in FLOOR_LAYOUTS:
+            measured[(layout, _rung_family(route))].append(counts[0])
+    return {
+        key: ((min(values), max(values)), table[key[0]].get(key[1]))
+        for key, values in measured.items()
+        if (min(values), max(values)) != table[key[0]].get(key[1])
+    }
+
+
 class TestTheDocumentedGitCallFloor:
-    """The git-call counts PACTMemory.__init__ documents, measured on every
+    """The git-call counts `_GIT_CALL_TABLE` states, measured on every
     own layout the shared fixture builds (FLOOR_LAYOUTS, read from SHAPES)
     and every real route, with no override pin (TestTheGitCallFloorWithAPin
     measures the pinned table). The forced routes are left out because their stubs
@@ -2602,16 +2659,29 @@ class TestTheDocumentedGitCallFloor:
         measured range over that rung's real routes."""
         measured_calls, _reached = git_calls
         table, _read = _documented_floor()
-        measured = collections.defaultdict(list)
-        for (layout, route), counts in measured_calls.items():
-            if layout in FLOOR_LAYOUTS:
-                measured[(layout, _rung_family(route))].append(counts[0])
-        wrong = {
-            key: ((min(values), max(values)), table[key[0]].get(key[1]))
-            for key, values in measured.items()
-            if (min(values), max(values)) != table[key[0]].get(key[1])
-        }
+        wrong = _detection_mismatches(measured_calls, table)
         assert wrong == {}, f"(measured, documented) detection calls: {wrong}"
+
+    def test_the_counts_hold_on_a_git_without_worktree_list_z(self, old_git_calls):
+        """A git older than 2.36 refuses `worktree list -z`. With every such
+        listing refused, the counts less the retries are still the table's,
+        no call is repeated, and the refusal was reached: a retry was made."""
+        measured_calls, _reached = old_git_calls
+        table, read = _documented_floor()
+        assert sum(counts[3] for counts in measured_calls.values()) > 0, "no listing was refused"
+        wrong = _detection_mismatches(measured_calls, table)
+        assert wrong == {}, f"(measured, documented) detection calls: {wrong}"
+        assert max(counts[1] for counts in measured_calls.values()) == read
+        assert [cell for cell, counts in measured_calls.items() if counts[2]] == []
+
+    def test_only_a_git_without_worktree_list_z_retries(self, git_calls):
+        """The retry the counts leave out is made by an old git alone."""
+        measured_calls, _reached = git_calls
+        retried = {cell: counts[3] for cell, counts in measured_calls.items() if counts[3]}
+        if _git_version() >= (2, 36):
+            assert retried == {}, f"a git that accepts -z re-asked a listing: {retried}"
+        else:
+            assert retried, "a git older than 2.36 made no retry"
 
     def test_the_first_read_adds_at_most_the_documented_count(self, git_calls):
         measured_calls, _reached = git_calls
@@ -2911,7 +2981,7 @@ def _detection_calls(tmp_path_factory, build, pin: bool) -> dict:
             _fresh_scope_state()
             cell_patch.setattr(subprocess, "run", counting)
             memory = PACTMemory(session_id="s", db_path=store)
-        measured[route] = (len(calls), memory.project_id)
+        measured[route] = (len(calls) - _old_git_retries(calls), memory.project_id)
     return measured
 
 
@@ -2931,7 +3001,7 @@ def pinned_git_calls(tmp_path_factory):
 
 
 def _documented_pinned_floor() -> dict:
-    """{layout: {rung: (fewest, most)}} from the docstring's pinned table,
+    """{layout: {rung: (fewest, most)}} from `_GIT_CALL_TABLE`'s pinned table,
     after checking it states that the main table assumes no pin."""
     import re
 
@@ -2941,7 +3011,7 @@ def _documented_pinned_floor() -> dict:
         r"With a canonical override pin, which answers before the origin is "
         r"read, the counts are: (.+?)\.(?: |$)", doc,
     )
-    assert rows, "the docstring has no pinned git-call table"
+    assert rows, "_GIT_CALL_TABLE has no pinned git-call table"
     table = {}
     for row in rows.group(1).split("; "):
         layout, counts = row.split(": ", 1)
@@ -2954,7 +3024,7 @@ def _documented_pinned_floor() -> dict:
 
 class TestTheGitCallFloorWithAPin:
     """The main table assumes no override pin. A canonical pin answers before
-    the origin is read, so the docstring states a second table, measured here
+    the origin is read, so `_GIT_CALL_TABLE` states a second table, measured here
     on every own layout and real route, plus the dot-git store checkout,
     which declines without a pin and binds only through one."""
 
