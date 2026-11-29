@@ -466,19 +466,12 @@ class TestCanonicaliserSpellings:
             "Two spellings of one repository can resolve to two ids, as can an origin "
             "that was renamed or transferred; the bucket under the earlier id is not "
             "read. project-id show lists such a bucket as earlier_id, with a rekey "
-            "command into this checkout's id, only when one of its own recent "
-            "memories links a file in this checkout and every existing absolute file "
-            "row of the bucket lies in this checkout, or when it is on this id's "
-            "host, shares its owner or its repository name, and sessions recorded at "
-            "this checkout wrote some of its memories and none recorded at another "
-            "checkout wrote any (a session that also wrote into this checkout's id "
-            "does not count); a read prints one notice per process naming it. An "
-            "earlier_id row that also has a file row in "
-            "one of this checkout's submodules has no command, and its notice gives "
-            "that row count. Any other such bucket is an ordinary other row with no "
-            "command. Join the two with project-id rekey --from=<id> --to=<id>, and "
-            "run it with --apply only with the user's explicit approval."
+            "command into this checkout's id, when it can place the bucket here; any "
+            "other is an other row with no command. Join the two with project-id rekey "
+            "--from=<id> --to=<id>, and run it with --apply only with the user's "
+            "explicit approval."
         ) in _body(SKILL)
+
 
     def test_the_canonicaliser_limit_notes_are_not_in_the_skill(self):
         """Limits no agent acts on live in the release notes, not here."""
@@ -586,21 +579,6 @@ class TestOverridePathIsNullWhenNoPinCanRemedy:
 class TestLegacyScopeStatesAreDocumented:
     """The `legacy_scope` key set and its three exclusive states."""
 
-    KEY_LIST_START = "legacy_scope carries the same keys in every state:"
-    KEY_LIST_END = ". It is null when no identity resolves"
-
-    def _documented_keys(self) -> set:
-        body = _body(SKILL)
-        start = body.index(self.KEY_LIST_START) + len(self.KEY_LIST_START)
-        end = body.index(self.KEY_LIST_END, start)
-        names = body[start:end].replace(" and ", ", ").split(",")
-        return {name.strip() for name in names if name.strip()}
-
-    def test_the_documented_keys_are_the_code_key_set(self):
-        from scripts.memory_api import LEGACY_SCOPE_KEYS
-
-        assert self._documented_keys() == set(LEGACY_SCOPE_KEYS)
-
     def test_an_absent_store_reports_a_null_legacy_scope(self, tmp_path):
         """A canonical id with no store yet answers null, as the sentence
         states, and the read creates no store."""
@@ -655,21 +633,7 @@ class TestLegacyScopeStatesAreDocumented:
         ) in body
         assert "excluded: its absolute file rows place it in another repository" not in body
 
-    def test_the_documented_detail_counts_are_the_code_key_set(self):
-        from scripts.database import BUCKET_EVIDENCE_KEYS
 
-        body = _body(SKILL)
-        lead = "detail counts the bucket's file rows: "
-        start = body.index(lead) + len(lead)
-        listed = body[start:body.index(".", start)].replace(" and ", ", ")
-        assert {n.strip() for n in listed.split(",") if n.strip()} == set(BUCKET_EVIDENCE_KEYS)
-
-    def test_the_documented_unproven_reasons_are_the_code_reasons(self):
-        from scripts.memory_api import _UNPROVEN_CAUSES
-
-        body = _body(SKILL)
-        for reason in _UNPROVEN_CAUSES:
-            assert reason + " (" in body, reason
 
     def test_no_unproven_cause_says_so_before_the_template_does(self):
         """The read warning and the rekey refusal append ", so it is ..." to
@@ -744,23 +708,20 @@ class TestLegacyScopeStatesAreDocumented:
             "These spellings of one repository get different ids, and a pin naming one "
             "id joins them:"
         ) in body
-        assert (
-            "a plain ssh path written with and without ~ (alice@box:~/proj gives "
-            "box/~alice/proj, box:~/proj gives box/~/proj)"
-        ) in body
+        assert "and a plain ssh path written with and without ~." in body
         assert (
             "On a plain ssh server (not a forge), alice@box:proj, bob@box:proj and "
             "box:/proj all give box/proj though they can be three repositories; a "
             "pin gives each its own id."
         ) in body
 
+
     def test_an_alias_id_is_shared_only_by_clones_using_that_alias(self):
         assert (
             "These spellings of one repository get different ids, and a pin naming one "
-            "id joins them: an ssh host alias (git@github-work:Acme/Widget gives "
-            "github-work/Acme/Widget, an https clone github.com/acme/widget), a git "
-            "insteadOf alias (gh:acme/widget gives gh/acme/widget)"
+            "id joins them: an ssh host alias, a git insteadOf alias,"
         ) in _body(SKILL)
+
 
     def test_a_github_id_is_folded_in_one_place(self):
         body = _body(SKILL)
@@ -769,19 +730,11 @@ class TestLegacyScopeStatesAreDocumented:
             "and refused when it is not owner/repo"
         ) in _table_row(SKILL, "project_id")
         assert (
-            "A github.com pin, payload id or remote is folded alike: a port some scheme "
-            "takes as its default (443, 80, 22 or 9418) is dropped from github.com, "
-            "www.github.com and ssh.github.com, and so is an empty one in a payload id or "
-            "a remote;"
+            "A github.com pin, payload id or remote is folded alike (default ports "
+            "dropped, www.github.com and ssh.github.com with no port named github.com, "
+            "owner and repository lower-cased, one trailing .git dropped)."
         ) in body
-        assert (
-            "www.github.com and ssh.github.com with no port then name github.com"
-        ) in body
-        assert (
-            "while any other port is kept (www.github.com:8443/O/R stays as written)"
-        ) in body
-        assert "a github.com id, ported or not, has its owner and repository lower-cased" in body
-        assert "a port-less id drops one trailing .git" in body
+
 
     def test_the_rekey_dry_run_states_what_it_leaves(self):
         body = _body(SKILL)
@@ -808,47 +761,25 @@ class TestLegacyScopeStatesAreDocumented:
         gate's refusal, pins and folder-name rekey target are gone."""
         body = _body(SKILL)
         assert (
-            "A session whose project id is a folder name (a repository with no "
-            "portable origin or with a remote-helper or ftp transport origin "
-            "(<helper>::<address>, any <scheme>:// git does not transport "
-            "itself, such as s3://, hf://, rad:// or codecommit://, or ftp:// "
-            "and ftps://), an origin git cannot use (text before its :// that is "
-            "not a scheme, such as a_b://, a port git cannot connect to, such as :0 or "
-            ":abc, a host in the .invalid namespace, or an http or https url holding a "
-            "space or a tab, whose remedy is to correct the url with git remote set-url "
-            "origin <url>), a loopback origin (a host that is this machine, such as "
-            "localhost or 127.0.0.1), a non-git "
-            "project folder, the home-directory landing, or "
-            "the user-scope project_id setting) reads and saves its same-name "
-            "bucket, shared with every folder of the same name and every "
+            "A session whose project id is a folder name (project-id show reports its "
+            "source, and identity_detail names the remedy) reads and saves its "
+            "same-name bucket, shared with every folder of the same name and every "
             "--separate-git-dir repository whose git dir has that name."
         ) in body
         for gone in ("FOLDER_NAME_BUCKET_REFUSED", "local.invalid/<digest>",
                      "Clones of a local-only repository", "local-pin remedy"):
             assert gone not in body, gone
 
-    def test_foreign_rows_is_a_documented_unproven_reason(self):
-        assert (
-            "foreign_rows (some of its file rows lie in another checkout or "
-            "project folder with its name; detail.foreign_rows counts them, split "
-            "into foreign_checkout_rows and foreign_folder_rows, and a rekey needs "
-            "an explicit --to)"
-        ) in _body(SKILL)
 
-    def test_the_suppression_reason_is_documented_only_there(self):
+
+    def test_the_suppression_reason_is_not_a_decline_reason(self):
         from scripts.project_identity import DECLINE_REASONS
 
-        body = _body(SKILL)
         assert (
-            "suppressed is set for a submodule checkout, as {source: "
-            "submodule_admin_dir, reason: repository_chosen_name, "
-            "override_path: null, memory_count: N}"
-        ) in body
-        assert (
-            "The reason repository_chosen_name appears only here, never in "
-            "decline_reason"
-        ) in body
+            "or when the candidate is withheld (suppressed, for a submodule checkout)"
+        ) in _body(SKILL)
         assert "repository_chosen_name" not in DECLINE_REASONS
+
 
     def test_the_retired_unverified_admission_is_gone(self):
         assert "included_unverified means no file row places it" in _body(SKILL)
@@ -950,18 +881,6 @@ class TestRekeyRemediesNameTheirTarget:
             "unless --from-another-repository is passed."
         ) in row
 
-    def test_the_envelope_field_sentences_are_present(self):
-        row = _rekey_rules()
-        assert (
-            "When the default store does not exist yet, the command answers "
-            "store_absent: true and creates nothing; a --from bucket with no rows answers "
-            "from_bucket_empty: true. The envelope also carries "
-            "target_defaulted and legacy_verdict."
-        ) in row
-        assert (
-            "A --from equal to the target answers noop: true and moves nothing; "
-            "its memories is the number of rows the bucket holds."
-        ) in row
 
     def test_each_documented_envelope_field_is_one_the_cli_emits(self, tmp_path, monkeypatch, capfd):
         """`project-id rekey` against a store that does not exist answers
@@ -1003,8 +922,8 @@ class TestRekeyRemediesNameTheirTarget:
             assert {"target_defaulted", "legacy_verdict"} <= set(result), result
 
     def test_links_repointed_is_not_misdescribed(self):
-        assert "The envelope also carries target_defaulted and legacy_verdict" in _body(SKILL)
         assert "links_repointed counts old links examined" not in _body(SKILL)
+
 
 
 class TestRepositorySessionsNeverWriteAFolderNameBucket:

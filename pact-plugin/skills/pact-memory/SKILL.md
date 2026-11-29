@@ -265,20 +265,12 @@ with the folder-name bucket and the canonical id filled in, and add `--apply`, w
 folder-name bucket, save from a folder whose project id is that name
 (`project-id show` reports it).
 
-A session whose project id is a folder name (a repository with no portable
-origin or with a remote-helper or ftp transport origin (`<helper>::<address>`,
-any `<scheme>://` git does not transport itself, such as `s3://`, `hf://`,
-`rad://` or `codecommit://`, or `ftp://` and `ftps://`), an origin git cannot
-use (text before its `://` that is not a scheme, such as `a_b://`, a port git
-cannot connect to, such as `:0` or `:abc`, a host in the `.invalid` namespace,
-or an http or https url holding a space or a tab, whose remedy is to correct
-the url with `git remote set-url origin <url>`), a loopback origin (a host
-that is this machine, such as `localhost` or `127.0.0.1`), a non-git
-project folder, the home-directory landing, or the user-scope `project_id`
-setting) reads and saves its same-name bucket, shared with every folder of
-the same name and every `--separate-git-dir` repository whose git dir has
-that name. To give such a project its own id, add an `origin` remote, or
-ask the user to write a canonical id to `<git-common-dir>/pact-project-id`.
+A session whose project id is a folder name (`project-id show` reports its
+`source`, and `identity_detail` names the remedy) reads and saves its
+same-name bucket, shared with every folder of the same name and every
+`--separate-git-dir` repository whose git dir has that name. To give such a
+project its own id, add an `origin` remote, or ask the user to write a
+canonical id to `<git-common-dir>/pact-project-id`.
 
 A `--separate-git-dir` repository without a portable origin has one
 folder-name id, its git dir's name without a trailing `.git`, from its main
@@ -366,13 +358,10 @@ Addressing mode, not the verb name, decides scope: `list`, `search` and `search_
 `project-id rekey` rules:
 
 - An omitted `--to` is accepted only when `--from` is this checkout's own legacy candidate and the bucket is verified (a file row places it here); any other bucket needs an explicit `--to`, or the move is refused with `REKEY_REFUSED`.
-- A move into this checkout's own id from a bucket excluded here, or from a canonical id that is neither this checkout's nor an earlier id of it, is refused with `REKEY_REFUSED`, the dry run included, unless `--from-another-repository` is passed. So is a move from a bucket that differs only by case from an excluded legacy bucket, from an ambiguous folded match, from a submodule's suppressed pre-upgrade bucket, or from a legacy bucket shared with another checkout (unproven because some of its file rows or recorded sessions are in another checkout); a shared bucket gets no printed move, and a move of it with the flag takes the other checkout's rows too.
-- `--only-placed-here`, with `--to` naming this checkout's own id (any other target is refused, `REKEY_REFUSED`, exit 1; a missing `--to` is `INVALID_INPUT`, exit 2), moves only the memories of `--from` whose every file row the legacy gate counts as this checkout's (its resolved path lies under this checkout or one of its worktrees, and its file exists or a memory linked to it postdates this clone), with their vectors, and needs no `--from-another-repository` for a legacy folder-name bucket (from another repository's canonical id it needs that flag too, and then moves only those memories): a memory with no file row, or with a file row elsewhere, stays, counted in `left_no_files` and `left_files_elsewhere`, and a file row a staying memory also links is copied to the target for the moved memory (`files_copied`), with only the file relations whose other end also reaches the target (a row that moves, or another copy), the original and its relations staying with it. `project-id show` and the shared-bucket warning print this command for a legacy bucket holding another checkout's rows, when it has a memory to move.
-- A `--from` that folds to this checkout's id as a payload `project_id` does (`github.com/Acme/Widget`, `github.com:443/acme/widget`) is this checkout's own bucket and moves with no flag.
+- A move into this checkout's own id from a bucket excluded here, or from a canonical id that is neither this checkout's nor an earlier id of it, is refused with `REKEY_REFUSED`, the dry run included, unless `--from-another-repository` is passed. Other moves the CLI cannot place in this repository are refused the same way, with the cause and the remedy in the message.
+- `--only-placed-here`, with `--to` naming this checkout's own id, moves only the memories of `--from` whose every file row lies in this checkout; the others stay. `project-id show` and the shared-bucket warning print this command when it would move a memory.
 - `--candidates` lists the buckets as `show` does and takes no other option.
-- A github.com `--to` is folded as a payload `project_id` is (`--to=github.com/ACME/Widget` names `github.com/acme/widget`), and one that is not owner/repo is refused with `INVALID_INPUT`, exit 2.
 - Exit codes: 0 clean plan or applied move, 1 refused (`REKEY_REFUSED`; `PROJECT_IDENTITY_UNRESOLVED` when no canonical identity resolves; `DB_PATH_NOT_FOUND` when `--db-path` names a store that is not present, and nothing is created), 2 bad input (`INVALID_INPUT`, such as a `--to` that is not a canonical id), 3 operational failure (nothing moved). An `--apply` whose canonical `--to` is not this checkout's own id is refused (`REKEY_REFUSED`, exit 1); a dry run still plans it.
-- When the default store does not exist yet, the command answers `store_absent: true` and creates nothing; a `--from` bucket with no rows answers `from_bucket_empty: true`. The envelope also carries `target_defaulted` and `legacy_verdict`. A `--from` equal to the target answers `noop: true` and moves nothing; its `memories` is the number of rows the bucket holds.
 
 Decline remedies. For `gitfile_redirect`, the CLI prints: "Check that git can answer for this checkout (`git rev-parse --git-dir`, `git worktree list`), or run from the repository the `.git` points at. A `git init --separate-git-dir` layout of your own is a user decision: see the pact-memory skill." For such a layout: it is recovered by a pin at `<dir>/.git/pact-project-id`, in the git directory its `.git` file names, but only the user writes it, after confirming that directory is theirs. An agent never writes this pin and asks the user instead: a forged `.git` file naming another repository's git directory has the same shape, and the pin would re-pin that repository. When `override_path` is null because the checkout's `.git` points at an outside git directory, a pin in that git directory may remedy the decline; only the user writes it, as above. When the remedy names `git worktree repair`, the user runs it, not an agent. When a remedy names `safe.directory`, the user runs it, not an agent.
 
@@ -393,19 +382,12 @@ Rows read from an `included_unverified` bucket can belong to another checkout
 that shares the folder name: review them before treating them as this
 repository's.
 
-`legacy_scope` carries the same keys in every state: `candidate`,
-`memory_count`, `file_paths`, `rekey`, `included`, `verified`,
-`included_unverified`, `excluded`, `unproven`, `unproven_reason`,
-`session_evidence`, `sessions`, `ambiguous`, `canonical_count`, `detail`,
-`case_variant`, `case_variant_rekey`, `suppressed`, `suppressed_candidate` and
-`degraded`. It is `null` when no identity resolves, when the store does not
+`legacy_scope` reports this checkout's old folder-name bucket. It is `null` when no identity resolves, when the store does not
 exist yet, when the id is supplied, or when this checkout has no pre-change
 name that differs from its id. Otherwise it is an object, and its `candidate`
-is `null` when no bucket in the store matches that pre-change name (`case_variant` then
-lists a case-differing one), when the store could not be checked
-(`degraded`), or when the candidate is withheld (`suppressed`). A `save`
-whose payload names another project's id carries an object with only
-`canonical_count`, that bucket's prior row count, set. When `candidate` is
+is `null` when no bucket in the store matches that pre-change name, when the
+store could not be checked (`degraded`), or when the candidate is withheld
+(`suppressed`, for a submodule checkout). When `candidate` is
 set, exactly one of `included`, `excluded` and `unproven` is true:
 
 - `included`: the whole bucket is read. `verified` means a file row places
@@ -417,40 +399,13 @@ set, exactly one of `included`, `excluded` and `unproven` is true:
   (`included_unverified`) or an informational line (`verified`), once per
   process.
 - `excluded`: evidence places it elsewhere and nothing places it here. It is
-  not read and no rekey command is printed anywhere; `unproven_reason` is
-  `foreign_rows` or `recorded_elsewhere`.
+  not read and no rekey command is printed anywhere.
 - `unproven`: it is not read, and its `rekey` command is printed once per
   process, with the cause. That line goes to stderr; `list`, `search` and `sync` also put
   the bucket's `legacy_scope` record on stdout, beside `result`, whenever a
   bucket is left out, and an `earlier_ids` list (`id`, `rekey`) for a bucket
-  of this repository under an earlier canonical id.
-  `unproven_reason` names the cause:
-  `recorded_elsewhere` (sessions recorded at another existing folder wrote
-  some of its rows), `foreign_rows` (some of its file rows lie in another
-  checkout or project folder with its name; `detail.foreign_rows` counts
-  them, split into `foreign_checkout_rows` and `foreign_folder_rows`, and a
-  rekey needs an explicit `--to`), `subfolder_launch` (its writing sessions
-  were launched in a subfolder of this repository), `description_newer`
-  (`description` changed after its writing sessions started), `undated` (its
-  writing sessions recorded here have no confirmed start: their journal has
-  no readable first event) or `no_session`
-  (no session launched at the root of this repository or of one of its linked
-  worktrees wrote it). Its rows move only with that command and `--apply`,
+  of this repository under an earlier canonical id. Its rows move only with that command and `--apply`,
   which needs the user's explicit approval.
-
-`sessions` counts the bucket's memories by where their writing session is
-recorded: `here`, `elsewhere`, `subfolder`, `description_newer`, `undated`
-and `unattributed`; it is `null` when a file row placing it elsewhere already
-decided the bucket, or there is no candidate. `detail` counts the bucket's
-file rows: `file_rows`, `absolute_rows`, `contained_rows`, `foreign_rows`,
-`foreign_checkout_rows`, `foreign_folder_rows`, `neutral_outside`,
-`vanished`, `unresolvable`, `relative` and `roots`.
-
-`suppressed` is set for a submodule checkout, as `{source:
-submodule_admin_dir, reason: repository_chosen_name, override_path: null,
-memory_count: N}`. The reason `repository_chosen_name` appears only here, never
-in `decline_reason`. `degraded` is `no schema` or `store_unreadable` when the
-store could not be checked, else `null`.
 
 ### Choosing a Project Identity
 
@@ -460,26 +415,15 @@ store could not be checked, else `null`.
   it. Its first non-blank, non-`#` line is the id, and only a canonical
   `host/owner/repo` id is accepted: a folder-name value is reported as
   `override_ignored` with reason `not_canonical`, and resolution continues
-  without it. A pin whose id holds a `;` anywhere is reported with reason
-  `path_parameter`, and a payload id or `rekey --to` holding a `/` and a `;`
-  is refused (`INVALID_INPUT`). Write the pin as the id `project-id show` reports for the
-  remote (`github.com/owner/repo`, with no `.git`). A `github.com` pin, payload id or remote is folded alike: a port some scheme takes as its default (`443`, `80`, `22` or `9418`) is dropped from `github.com`, `www.github.com` and `ssh.github.com`, and so is an empty one in a payload id or a remote; `www.github.com` and `ssh.github.com` with no port then name `github.com` (so `ssh://git@ssh.github.com:443` names `github.com`), while any other port is kept (`www.github.com:8443/O/R` stays as written); a `github.com` id, ported or not, has its owner and repository lower-cased; and a port-less id drops one trailing `.git`.
+  without it. Write the pin as the id `project-id show` reports for the
+  remote (`github.com/owner/repo`, with no `.git`). A `github.com` pin, payload id or remote is folded alike (default ports dropped, `www.github.com` and `ssh.github.com` with no port named `github.com`, owner and repository lower-cased, one trailing `.git` dropped).
   These spellings of one repository get different ids, and a pin naming one
-  id joins them: an ssh host alias (`git@github-work:Acme/Widget` gives
-  `github-work/Acme/Widget`, an https clone `github.com/acme/widget`), a git
-  `insteadOf` alias (`gh:acme/widget` gives `gh/acme/widget`), remotes on a
-  host other than `github.com` that differ only in case, a url with a port
-  that is not its scheme's default (`ssh://git@host:2222/o/r` gives
-  `host:2222/o/r` and `https://host:8443/o/r` gives `host:8443/o/r`, an https
-  clone on 443 `host/o/r`), and a plain ssh path
-  written with and without `~` (`alice@box:~/proj` gives `box/~alice/proj`,
-  `box:~/proj` gives `box/~/proj`). On a plain ssh server (not a forge),
-  `alice@box:proj`, `bob@box:proj` and `box:/proj` all give `box/proj` though
-  they can be three repositories; a pin gives each its own id. When the same
-  repository shows under two ids that differ only by a port, suggest the pin
-  to the user. A `~` path
-  whose login an id cannot hold (` alice@box:~/proj`) declines as
-  `origin_unrepresentable`.
+  id joins them: an ssh host alias, a git `insteadOf` alias, a url with a
+  port that is not its scheme's default, and a plain ssh path written with and
+  without `~`. On a plain ssh server (not a forge), `alice@box:proj`,
+  `bob@box:proj` and `box:/proj` all give `box/proj` though they can be
+  three repositories; a pin gives each its own id. When the same repository
+  shows under two ids, suggest the pin to the user.
   It must be a regular file: a FIFO or a symlink in that position is refused, and an
   unusable file is reported as `override_ignored` and resolution continues
   without it. The file is never read, so nothing is reported, when git gives no
@@ -492,26 +436,14 @@ store could not be checked, else `null`.
   that holds the default `memory.db` named under Storage, is a USER-scoped
   setting, read there whatever store a command names. It answers ONLY when no
   declaration was present and no repository was found, so a repository pin
-  outranks it wherever one is read; when the session's checkout is the home
-  directory no pin is read, and this setting binds there when git cannot see
-  that home from the working directory. A value holding a `/` must be an id
-  a pin accepts, and is folded as a pin is; any other such value is reported
-  as `override_ignored` and not used. Only the user sets it: an agent asks
-  the user instead of writing it.
+  outranks it. Only the user sets it: an agent asks the user instead of
+  writing it.
 
-Two spellings of one repository can resolve to two ids, as can an origin that
-was renamed or transferred; the bucket under the earlier id is not read.
+Two spellings of one repository can resolve to two ids, as can an origin
+that was renamed or transferred; the bucket under the earlier id is not read.
 `project-id show` lists such a bucket as `earlier_id`, with a rekey command
-into this checkout's id, only when one of its own recent memories links a file
-in this checkout and every existing absolute file row of the bucket lies in
-this checkout, or when it is on this id's host, shares its owner or its
-repository name, and sessions recorded at this checkout wrote some of its
-memories and none recorded at another checkout wrote any (a session that also
-wrote into this checkout's id does not count); a read prints one
-notice per process naming it. An
-`earlier_id` row that also has a file row in one of this checkout's
-submodules has no command, and its notice gives that row count. Any other
-such bucket is an ordinary `other` row with no command. Join the two with
+into this checkout's id, when it can place the bucket here; any other is an
+`other` row with no command. Join the two with
 `project-id rekey --from=<id> --to=<id>`, and run it with `--apply` only with
 the user's explicit approval.
 
