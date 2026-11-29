@@ -88,8 +88,12 @@ verdicts are unchanged. The scorecard lists the change under
 - Not recorded by the raw rows: the session cap (derived above). The verifier
   cap is the re-verification's own, 300 s, recorded in every row.
 - `harness` in the scorecard names the code the re-verification ran: repository
-  HEAD ae11e4af, with `bench/runner` and `bench/tasks` unmodified from it, the
-  `bench/tasks` tree 6402a498, and Claude Code 2.1.332.
+  HEAD 310777b8, with `bench/runner` and `bench/tasks` unmodified from it, the
+  `bench/tasks` tree 3fcbb50d, and Claude Code 2.1.332. The tasks tree differs
+  from the one the sessions ran against by one-line `sys.path` edits in eight
+  files (four fixture `conftest.py` files and four hidden tests in
+  discount-strategy-refactor and jwt-auth); re-verified under the edited hidden
+  tests, every verdict is identical.
 - The discount-strategy-refactor and jwt-auth fixtures carry a `.gitignore` that
   was seeded into the baseline's workspaces (byte-identical in every workspace
   checked) but was kept out of git by a global ignore rule until ae11e4af; the

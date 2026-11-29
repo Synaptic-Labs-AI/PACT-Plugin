@@ -5,10 +5,10 @@
   "plugin_sha": "1befafb314dd8124ad9225b87d0d5b064f0a6af6",
   "plugin_tree_sha": "e668fbf505d74f4eb7b35a543cfa26e70e8b0f1b",
   "harness": {
-    "repo_head": "ae11e4af87f2734c08789f209244e463d90e1d07",
+    "repo_head": "310777b8949e16c5ff8e5f27a84be57851010a2e",
     "runner_dirty": false,
     "tasks_dirty": false,
-    "tasks_tree": "6402a4986e1185a00654dedf59b32c41967a29fb",
+    "tasks_tree": "3fcbb50d7395efc9987771be189464a739a8da14",
     "claude_version": "2.1.332 (Claude Code)"
   },
   "harness_rows": [],
@@ -506,7 +506,7 @@
   "verifier_reruns": [],
   "caveats": [
     "outcome_pass uses hidden tests (JUnit: >=1 passed and 0 skipped); completed uses the sentinel",
-    "status is timeout-first: a run that hit its session cap is a timeout even if hidden tests passed",
+    "status is timeout-first among judged runs: a run that hit its session cap is a timeout even if hidden tests passed; a run the verifier never judged is no_verdict or error whatever its cap",
     "n, rates and means cover measured rows only (success, timeout, hidden_fail, exited_incomplete); error and no_verdict rows are listed under unmeasured and never enter a rate",
     "elapsed_seconds runs from spawn to the end of the post-run quiet window, so it includes the startup screens and up to 15 s of quiet wait; session_seconds is prompt-to-end-of-wait",
     "mean elapsed and tokens are censored by the session cap, so they are lower bounds for timed-out runs",
