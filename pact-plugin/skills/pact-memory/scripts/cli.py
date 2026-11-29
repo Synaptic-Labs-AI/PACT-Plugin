@@ -1434,6 +1434,26 @@ def _own_folder_name_target(memory, from_id: str, to_id: str) -> bool:
         return False
 
 
+def _refuse_unresolved_rekey(memory, what: str) -> None:
+    """Exit with `PROJECT_IDENTITY_UNRESOLVED` (exit 1) for a rekey that needs
+    this checkout's id when none resolves. `what` names what cannot be done;
+    its `{pin}` becomes the pin remedy, offered only where one can work: an
+    override file the resolver named for this decline. Nothing was moved."""
+    override_path = (memory._decline_reason or {}).get("override_path")
+    pin = (
+        f" or write an explicit canonical id to {str(override_path)!r}"
+        if override_path
+        else ""
+    )
+    _error(
+        "PROJECT_IDENTITY_UNRESOLVED",
+        escape_for_envelope(
+            "no canonical project id resolves here, so " + what.format(pin=pin)
+            + " Nothing was moved."
+        ),
+    )
+
+
 def _project_id_rekey(args, db_path) -> NoReturn:
     """Move one ENTIRE project bucket to a canonical id, or report the plan.
 
@@ -1572,26 +1592,14 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         if not to_id or not is_canonical(to_id):
             # No canonical identity resolves, so there is no defensible target:
             # a detected BASENAME is exactly the bucket the move must leave.
-            # A PIN IS OFFERED ONLY WHERE ONE CAN WORK: an override file the
-            # resolver named for this decline. With no repository there is no
-            # override file, so the remedy is the explicit target.
-            override_path = (memory._decline_reason or {}).get("override_path")
-            pin = (
-                f" or write an explicit canonical id to {str(override_path)!r}"
-                if override_path
-                else ""
-            )
-            _error(
-                "PROJECT_IDENTITY_UNRESOLVED",
-                escape_for_envelope(
-                    "no canonical project id resolves here, so the rekey "
-                    f"target is unknown. Pass --to=host/owner/repo{pin}. A "
-                    "folder-name target is never defaulted: moving rows into a "
-                    "basename bucket is the misfile this command exists to "
-                    "prevent. The one folder-name target accepted is this "
-                    "session's own id, for its own legacy bucket, given "
-                    "explicitly with --to. Nothing was moved."
-                ),
+            _refuse_unresolved_rekey(
+                memory,
+                "the rekey target is unknown. Pass --to=host/owner/repo{pin}. A "
+                "folder-name target is never defaulted: moving rows into a "
+                "basename bucket is the misfile this command exists to "
+                "prevent. The one folder-name target accepted is this "
+                "session's own id, for its own legacy bucket, given "
+                "explicitly with --to.",
             )
     # A DEFAULTED TARGET EQUAL TO --from MOVES NOTHING. It is the no-op the
     # docstring promises, not a defaulted move of a canonical bucket, so the
@@ -1702,7 +1710,15 @@ def _project_id_rekey(args, db_path) -> NoReturn:
     own_id = memory.project_id
     placed_split = None
     if args.only_placed_here:
-        if own_id is None or to_id != own_id:
+        if own_id is None:
+            # NO ID RESOLVES, so there is no "own id" to compare --to with.
+            _refuse_unresolved_rekey(
+                memory,
+                "--only-placed-here moves memories into this checkout's own id, "
+                "which is unknown. Fix the identity (`project-id show` names the "
+                "remedy){pin}.",
+            )
+        if to_id != own_id:
             _error(
                 "REKEY_REFUSED",
                 escape_for_envelope(
@@ -1843,6 +1859,18 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 "approval that these rows belong to this repository."
                 f"{undetected_earlier}{partial} Nothing was moved."
             ),
+        )
+    if (
+        args.apply
+        and not noop
+        and is_canonical(to_id)
+        and own_id is None
+    ):
+        # NO ID RESOLVES: whether --to is this checkout's id cannot be judged.
+        _refuse_unresolved_rekey(
+            memory,
+            "--apply cannot tell whether --to is this checkout's id. Fix the "
+            "identity (`project-id show` names the remedy){pin}.",
         )
     if (
         args.apply

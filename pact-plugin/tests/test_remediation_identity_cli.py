@@ -3532,3 +3532,24 @@ def test_a_linked_worktree_of_a_main_checkout_with_no_head_resolves_as_git_does(
     assert (shown["result"]["project_id"], shown["result"]["decline_reason"]) == (
         "github.com/acme/widget", None,
     ), shown
+
+
+@pytest.mark.parametrize("flag", ["--only-placed-here", "--apply"])
+def test_a_rekey_needing_this_checkouts_id_refuses_as_unresolved_with_none(
+    identity_env, store, monkeypatch, capfd, flag
+):
+    """With no identity, a rekey that must compare --to with this checkout's
+    id (--only-placed-here, or --apply into a canonical id) refuses as
+    PROJECT_IDENTITY_UNRESOLVED, exit 1, as the docs promise, and never
+    prints None as this checkout's id. RED WHEN it refuses as REKEY_REFUSED
+    naming '(None)'."""
+    where = make_repo(identity_env / "proj", remote=UNREPRESENTABLE)
+    monkeypatch.chdir(where)
+    code, envelope = _cli(
+        ["project-id", "rekey", "--from=proj", "--to=github.com/o/r", flag,
+         "--db-path", str(store)],
+        capfd,
+    )
+    assert code == 1, envelope
+    assert envelope["error"] == "PROJECT_IDENTITY_UNRESOLVED", envelope
+    assert "None" not in envelope["message"], envelope
