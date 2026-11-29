@@ -169,6 +169,18 @@ def test_unmeasured_rows_leave_n_rates_and_means() -> None:
     assert row["verifier_timeout_seconds_missing"] == 1
 
 
+def test_a_value_a_row_did_not_record_never_enters_a_mean_as_zero() -> None:
+    rows = [
+        {"status": "success", "tokens": 30, "journal": {"handoffs": 4}},
+        {"status": "success", "tokens": None, "journal": None},
+        {"status": "hidden_fail", "tokens": 10, "journal": {"handoffs": None}},
+        {"status": "success", "tokens": 0, "journal": {"handoffs": 0}},
+    ]
+    row = track_b._summary_row("t", "pact", rows)
+    assert (row["mean_tokens"], row["tokens_missing"]) == (40 / 3, 1)
+    assert (row["handoffs_mean"], row["handoffs_missing"]) == (2, 2)
+
+
 def test_a_group_of_only_errors_has_no_rate() -> None:
     row = track_b._summary_row("t", "pact", [{"status": "error"}])
     assert row["n"] == 0 and row["outcome_pass_rate"] is None and row["mean_elapsed_seconds"] is None

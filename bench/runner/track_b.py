@@ -501,6 +501,28 @@ def parse_tokens(config_dir: Path) -> int:
     return total + sum(sum(kept.values()) for kept in responses.values())
 
 
+def collect_evidence(config_dir: Path) -> tuple[dict[str, Any], list[str]]:
+    """({journal, subagents, tokens}, errors) for one run's config tree. Each value is None when
+    it was not recorded: the tree is absent (a failed archive), its parser raised, or, for
+    tokens, no transcript file exists (an empty tree is missing usage, not zero usage). The
+    runner and the re-verification both read evidence through this one function."""
+    evidence: dict[str, Any] = {"journal": None, "subagents": None, "tokens": None}
+    if config_dir.is_symlink() or not config_dir.is_dir():
+        return evidence, [f"config tree missing: {config_dir.name}"]
+    errors: list[str] = []
+    for key, parser in (("journal", parse_journal), ("subagents", parse_subagents), ("tokens", parse_tokens)):
+        try:
+            evidence[key] = parser(config_dir)
+        except Exception as exc:
+            errors.append(f"{key}: {type(exc).__name__}: {exc}")
+    transcripts = [
+        path for path in _evidence_files(_transcript_root(config_dir)) if path.name != "session-journal.jsonl"
+    ]
+    if evidence["tokens"] is not None and not transcripts:
+        evidence["tokens"] = None
+    return evidence, errors
+
+
 def _verifier_env(run_dir: Path, marker: str | None = None) -> dict[str, str]:
     """An allowlist, not a copy: the verifier imports subject-written code, so host secrets,
     PYTEST_ADDOPTS, PYTHONPATH and GIT_DIR must not reach it. HOME and TMPDIR are scratch.
@@ -1638,7 +1660,8 @@ def run_one(
         "hidden": None,
         "journal": None,
         "subagents": None,
-        "tokens": 0,
+        # None until evidence is read: a value a run did not record stays missing, never 0.
+        "tokens": None,
         "commit": None,
         "branch": None,
         # The harness revision that produced this row, so a resumed run-id can show a mix.
@@ -1801,13 +1824,10 @@ def run_one(
         archive = archive_live(live, run_dir)
         result["live_workspace"] = str(workspace)
         result["workspace"] = archive["workspace"] or str(workspace)
-        config_dir = run_dir / "config"
-        try:
-            result["journal"] = parse_journal(config_dir)
-            result["subagents"] = parse_subagents(config_dir)
-            result["tokens"] = parse_tokens(config_dir)
-        except Exception as exc:
-            result["error"] = (result["error"] or "") + f"; evidence: {type(exc).__name__}: {exc}"
+        evidence, evidence_errors = collect_evidence(run_dir / "config")
+        result.update(evidence)
+        for note in evidence_errors:
+            result["error"] = (result["error"] or "") + f"; evidence: {note}"
         token = _provider_token(probe)
         try:
             scan = isolation_scan([run_dir, live], live, temp_root, [token] if token else [], harness_root=run_dir)
@@ -1896,7 +1916,10 @@ def _summary_row(task: str, condition: str, items: list[dict[str, Any]]) -> dict
         "elapsed_seconds_missing": n - len(elapsed),
         "mean_tokens": _mean(tokens),
         "tokens_missing": n - len(tokens),
-        "handoffs_mean": _mean([(item.get("journal") or {}).get("handoffs") or 0 for item in measured]),
+        "handoffs_mean": _mean(
+            [item["journal"]["handoffs"] for item in measured if (item.get("journal") or {}).get("handoffs") is not None]
+        ),
+        "handoffs_missing": sum(1 for item in measured if (item.get("journal") or {}).get("handoffs") is None),
         "task_tools": sorted(
             {tuple((item.get("subagents") or {}).get("task_tools") or []) for item in measured}
         ),

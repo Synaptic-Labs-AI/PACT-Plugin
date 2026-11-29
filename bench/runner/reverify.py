@@ -11,8 +11,8 @@ WHAT THIS OWNS
     workspace itself is never written: integrity git runs with GIT_OPTIONAL_LOCKS=0, the copy
     skips special files (listed per row), a copy failure becomes that row's integrity error,
     and processes the verification starts are swept by a per-row marker.
-  - Evidence recomputed from each retained run directory with the shipped parsers
-    (parse_journal, parse_subagents, parse_tokens).
+  - Evidence recomputed from each retained run directory by the runner's own reader
+    (track_b.collect_evidence): a value the run did not record stays None, never 0.
   - results.jsonl, scorecard.json and summary.json in --out, produced by track_b.build_documents
     (the same producer a live matrix uses) with a derivation block that names the original
     scorer, the integrity checks, and every row whose verdict changed.
@@ -327,12 +327,10 @@ def _session_exception(row: dict[str, Any]) -> bool:
 
 
 def _evidence(run_dir: Path) -> dict[str, Any]:
-    config_dir = run_dir / "config"
-    return {
-        "journal": track_b.parse_journal(config_dir),
-        "subagents": track_b.parse_subagents(config_dir),
-        "tokens": track_b.parse_tokens(config_dir),
-    }
+    """The runner's own evidence reader (track_b.collect_evidence): a value the retained run did
+    not record stays None, never 0. Parser errors are kept on the row under evidence_errors."""
+    evidence, errors = track_b.collect_evidence(run_dir / "config")
+    return {**evidence, "evidence_errors": errors}
 
 
 def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path) -> dict[str, Any]:

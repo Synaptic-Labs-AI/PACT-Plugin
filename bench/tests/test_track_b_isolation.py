@@ -80,6 +80,45 @@ def test_parse_tokens_separates_requests_and_counts_lines_without_an_id(tmp_path
     assert track_b.parse_tokens(tmp_path) == 11 + 11 + 11 * 2
 
 
+def _journal(config: Path, handoffs: int) -> None:
+    path = config / "journal" / "session-journal.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps({"type": "agent_handoff"}) + "\n" for _ in range(handoffs)), encoding="utf-8")
+
+
+def test_collect_evidence_leaves_unrecorded_values_missing_never_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A failed archive leaves no config tree: nothing was recorded.
+    evidence, errors = track_b.collect_evidence(tmp_path / "absent")
+    assert evidence == {"journal": None, "subagents": None, "tokens": None} and errors == ["config tree missing: absent"]
+    # A tree with a journal but no transcript file: usage is missing, not zero.
+    config = tmp_path / "config"
+    _journal(config, 1)
+    evidence, errors = track_b.collect_evidence(config)
+    assert evidence["tokens"] is None and evidence["journal"]["handoffs"] == 1 and errors == []
+    # With a transcript the count is real, a zero included.
+    _write_transcript(config, [])
+    assert track_b.collect_evidence(config)[0]["tokens"] == 0
+    # A parser that raises leaves its own value None and is recorded; the others still run.
+    def boom(_config: Path) -> dict:
+        raise ValueError("bad journal")
+
+    monkeypatch.setattr(track_b, "parse_journal", boom)
+    evidence, errors = track_b.collect_evidence(config)
+    assert evidence["journal"] is None and evidence["tokens"] == 0 and evidence["subagents"] is not None
+    assert errors == ["journal: ValueError: bad journal"]
+
+
+def test_reverify_reads_evidence_through_the_runner_rule(tmp_path: Path) -> None:
+    from runner import reverify
+
+    run_dir = tmp_path / "run"
+    _journal(run_dir / "config", 0)
+    evidence = reverify._evidence(run_dir)
+    assert evidence["tokens"] is None and evidence["journal"]["handoffs"] == 0 and evidence["evidence_errors"] == []
+    gone = reverify._evidence(tmp_path / "no-run")
+    assert gone["tokens"] is None and gone["journal"] is None and gone["evidence_errors"] == ["config tree missing: config"]
+
+
 # --- bounded evidence reads ----------------------------------------------------------
 
 
