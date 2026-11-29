@@ -526,13 +526,14 @@ def collect_evidence(config_dir: Path) -> tuple[dict[str, Any], list[str]]:
     runner and the re-verification both read evidence through this one function."""
     evidence: dict[str, Any] = {"journal": None, "subagents": None, "tokens": None}
     if config_dir.is_symlink() or not config_dir.is_dir():
-        return evidence, [f"config tree missing: {config_dir.name}"]
+        return evidence, [f"FileNotFoundError: config tree missing: {config_dir.name}"]
     errors: list[str] = []
     for key, parser in (("journal", parse_journal), ("subagents", parse_subagents), ("tokens", parse_tokens)):
         try:
             evidence[key] = parser(config_dir)
         except Exception as exc:
-            errors.append(f"{key}: {type(exc).__name__}: {exc}")
+            # Type first: _error_parts reads the exception type from the head of an evidence note.
+            errors.append(f"{type(exc).__name__}: {key}: {exc}")
     transcripts = [
         path for path in _evidence_files(_transcript_root(config_dir)) if path.name != "session-journal.jsonl"
     ]

@@ -89,7 +89,7 @@ def _journal(config: Path, handoffs: int) -> None:
 def test_collect_evidence_leaves_unrecorded_values_missing_never_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A failed archive leaves no config tree: nothing was recorded.
     evidence, errors = track_b.collect_evidence(tmp_path / "absent")
-    assert evidence == {"journal": None, "subagents": None, "tokens": None} and errors == ["config tree missing: absent"]
+    assert evidence == {"journal": None, "subagents": None, "tokens": None} and errors == ["FileNotFoundError: config tree missing: absent"]
     # A tree with a journal but no transcript file: usage is missing, not zero.
     config = tmp_path / "config"
     _journal(config, 1)
@@ -105,7 +105,7 @@ def test_collect_evidence_leaves_unrecorded_values_missing_never_zero(tmp_path: 
     monkeypatch.setattr(track_b, "parse_journal", boom)
     evidence, errors = track_b.collect_evidence(config)
     assert evidence["journal"] is None and evidence["tokens"] == 0 and evidence["subagents"] is not None
-    assert errors == ["journal: ValueError: bad journal"]
+    assert errors == ["ValueError: journal: bad journal"]
 
 
 def test_reverify_reads_evidence_through_the_runner_rule(tmp_path: Path) -> None:
@@ -116,7 +116,24 @@ def test_reverify_reads_evidence_through_the_runner_rule(tmp_path: Path) -> None
     evidence = reverify._evidence(run_dir)
     assert evidence["tokens"] is None and evidence["journal"]["handoffs"] == 0 and evidence["evidence_errors"] == []
     gone = reverify._evidence(tmp_path / "no-run")
-    assert gone["tokens"] is None and gone["journal"] is None and gone["evidence_errors"] == ["config tree missing: config"]
+    assert gone["tokens"] is None and gone["journal"] is None and gone["evidence_errors"] == ["FileNotFoundError: config tree missing: config"]
+
+
+def test_an_evidence_note_publishes_the_exception_type(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # run_one appends each note as "; evidence: <note>" (track_b.run_one); _error_parts reads the
+    # exception type from that note's head, so the note must lead with the type, not the field.
+    _, missing = track_b.collect_evidence(tmp_path / "absent")
+    config = tmp_path / "config"
+    _journal(config, 1)
+
+    def boom(_config: Path) -> dict:
+        raise ValueError("bad journal")
+
+    monkeypatch.setattr(track_b, "parse_journal", boom)
+    _, raised = track_b.collect_evidence(config)
+    for notes, expected in ((missing, "FileNotFoundError"), (raised, "ValueError")):
+        error = "".join(f"; evidence: {note}" for note in notes)
+        assert track_b._error_parts(error) == (expected, "evidence")
 
 
 # --- bounded evidence reads ----------------------------------------------------------
