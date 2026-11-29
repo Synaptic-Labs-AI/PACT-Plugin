@@ -118,3 +118,38 @@ def test_a_commondir_with_blanks_resolves_as_git_and_the_marker_walk_read_it(tmp
     assert git.stdout.rstrip("\n") == str(alt), git
     assert database._read_common_dir(str(tmp_path / "wt")) == os.path.realpath(alt)
     assert pi._is_git_directory(admin) is True
+
+
+@pytest.mark.parametrize("target", ["device", "junk_file"])
+def test_a_git_symlink_to_a_non_directory_has_no_common_dir(tmp_path, target):
+    """A checkout whose `.git` is a symlink to /dev/zero, or to a regular
+    file that is no gitfile, is one git refuses: the store's common-dir read
+    and the folder-name id built on it give no answer. A dangling link keeps
+    its target's name (test_pre_change_name_dangling). RED WHEN the link is
+    followed without checking what it names."""
+    from scripts.database import UNKNOWN_NAME, _read_common_dir, own_folder_name
+
+    checkout = tmp_path / "proj"
+    checkout.mkdir()
+    if target == "device":
+        (checkout / ".git").symlink_to("/dev/zero")
+    else:
+        (tmp_path / "junk").write_text("not a gitfile\n", encoding="utf-8")
+        (checkout / ".git").symlink_to(tmp_path / "junk")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CEILING_DIRECTORIES"] = str(tmp_path)
+    git = subprocess.run(["git", "rev-parse", "--git-dir"], cwd=checkout, capture_output=True, env=env)
+    assert git.returncode != 0, git
+    assert _read_common_dir(str(checkout)) is UNKNOWN_NAME
+    assert own_folder_name(str(checkout)) is UNKNOWN_NAME
+
+
+def test_a_git_symlink_to_a_gitfile_reads_it_as_git_does(tmp_path):
+    """The control: a `.git` symlink to a regular gitfile names its git dir."""
+    from scripts.database import _read_common_dir
+
+    _git("init", "-q", "--separate-git-dir", str(tmp_path / "store.git"), str(tmp_path / "work"))
+    checkout = tmp_path / "proj"
+    checkout.mkdir()
+    (checkout / ".git").symlink_to(tmp_path / "work" / ".git")
+    assert _read_common_dir(str(checkout)) == os.path.realpath(tmp_path / "store.git")

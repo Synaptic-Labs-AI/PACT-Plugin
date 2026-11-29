@@ -1652,10 +1652,22 @@ def _read_common_dir(directory: str) -> Any:
     except (OSError, ValueError):
         return UNKNOWN_NAME
     try:
+        if stat.S_ISLNK(info.st_mode):
+            # git `stat`s the marker: a link to a folder is that folder, a
+            # link to a regular file is a gitfile, and a link to anything else
+            # that exists (a device, a FIFO) is a checkout git refuses. A
+            # dangling link keeps its target's path: the name the old resolver
+            # gave it while the git dir existed.
+            try:
+                target_mode = os.stat(marker).st_mode
+            except FileNotFoundError:
+                return os.path.realpath(marker)
+            if stat.S_ISDIR(target_mode):
+                return os.path.realpath(marker)
+            if not stat.S_ISREG(target_mode):
+                return UNKNOWN_NAME
         if stat.S_ISDIR(info.st_mode):
             common = marker
-        elif stat.S_ISLNK(info.st_mode):
-            common = os.path.realpath(marker)
         else:
             target = _gitfile_target(marker)
             if target is None:
