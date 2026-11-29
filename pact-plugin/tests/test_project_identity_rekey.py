@@ -703,6 +703,12 @@ class TestCliSurface:
         )
         assert code == 2
         assert payload["ok"] is False
+        assert payload["error"] == "INVALID_INPUT", payload
+        assert "--to is not a canonical id" in payload["message"], payload
+        with db_connection(rekey_env.store) as conn:
+            assert conn.execute(
+                "SELECT project_id FROM memories WHERE id = 'l1'"
+            ).fetchone()[0] == LEGACY, "the refused rekey moved the row"
 
     def test_no_canonical_target_refuses_with_exit_1(self, rekey_env, capfd, monkeypatch):
         """A detected BASENAME is the bucket to leave, never a target."""
@@ -723,10 +729,15 @@ class TestCliSurface:
         )
         assert code == 1
         assert payload["ok"] is False
+        assert payload["error"] == "PROJECT_IDENTITY_UNRESOLVED", payload
+        with db_connection(rekey_env.store) as conn:
+            assert conn.execute(
+                "SELECT project_id FROM memories WHERE id = 'l1'"
+            ).fetchone()[0] == LEGACY, "the refused rekey moved the row"
 
     def test_dry_run_and_apply_are_mutually_exclusive(self, rekey_env, capfd):
         _seed(rekey_env, [("l1", LEGACY)])
-        code, _payload = _cli(
+        code, payload = _cli(
             [
                 "project-id",
                 "rekey",
@@ -740,6 +751,8 @@ class TestCliSurface:
             capfd,
         )
         assert code == 2
+        assert payload["error"] == "INVALID_INPUT", payload
+        assert "mutually exclusive" in payload["message"], payload
 
 # ---------------------------------------------------------------------------
 # The reported incident flow, end to end
