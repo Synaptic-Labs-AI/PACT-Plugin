@@ -1168,6 +1168,11 @@ def normalize_remote_url(url: object) -> Optional[str]:
         # evil.com, not the one after the '@': such a url names no id.
         if scheme not in _DECODED_PATH_SCHEMES and ("?" in authority or "#" in authority):
             return None
+        # git's daemon client takes a git:// url's WHOLE authority as the host
+        # (`git://x@github.com/o/r` looks up `x@github.com`), so a login there
+        # names no host it reaches (`_git_cannot_use`).
+        if scheme == "git" and "@" in authority:
+            return None
         login = None
         if "@" in authority:
             userinfo, authority = authority.rsplit("@", 1)
@@ -1477,8 +1482,9 @@ def _git_cannot_use(url: str) -> bool:
     whose host is in the `.invalid` namespace (`_invalid_namespace`), and an
     http or https url holding a space or a tab anywhere, which curl rejects
     before connecting (git 2.43, in the host, port, user, path, query or
-    fragment). A value holding any other control character, a trailing
-    newline included, is not one: it declines."""
+    fragment). So is a git:// url whose authority holds an '@', which git's
+    daemon client looks up whole as a host name. A value holding any other
+    control character, a trailing newline included, is not one: it declines."""
     value = url
     if _has_control_character(value):
         return False
@@ -1496,6 +1502,10 @@ def _git_cannot_use(url: str) -> bool:
     # 2.43). ssh, scp and git:// send it on as part of the path, so they keep
     # their own rule.
     if _http_holds_whitespace(value):
+        return True
+    # A git:// AUTHORITY HOLDING AN '@': git's daemon client looks the whole
+    # authority up as a host name (`x@github.com`), which no resolver answers.
+    if scheme.group("scheme").lower() == "git" and "@" in value[scheme.end():].partition("/")[0]:
         return True
     port = _url_port(scheme.group("scheme"), value[scheme.end():])
     return bool(port) and not _valid_port(port)
@@ -1532,12 +1542,13 @@ def _transport_host_port(scheme: str, rest: str) -> str:
     """The host and port part of a url's authority as git's transport for
     `scheme` reads it (`rest` is the url after its `://`). curl, for http(s),
     ends the authority at the first '/', '?' or '#'; ssh ends it at the first
-    '/'. Both drop a login up to the last '@'."""
+    '/'. Both drop a login up to the last '@'; git's daemon client (git://)
+    keeps the whole authority as its host."""
     if scheme.lower() in _DECODED_PATH_SCHEMES:
         authority = rest.partition("/")[0]
     else:
         authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
-    return authority.rpartition("@")[2]
+    return authority if scheme.lower() == "git" else authority.rpartition("@")[2]
 
 
 def _url_port(scheme: str, rest: str) -> str:

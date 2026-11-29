@@ -701,6 +701,16 @@ def test_an_http_authority_ends_where_curl_ends_it(url):
     assert "query or fragment" in pi.unrepresentable_detail(url)
 
 
+def test_a_git_daemon_url_with_a_login_reaches_no_host():
+    """git's daemon client looks the whole authority up as a host
+    (`x@github.com`), so the url is one git cannot use: no portable origin,
+    as for any other host name no resolver answers. RED WHEN it binds
+    github.com/o/r."""
+    url = "git://x@github.com/o/r"
+    assert pi.normalize_remote_url(url) is None
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None)
+
+
 @pytest.mark.parametrize("url", [
     "https://user@github.com/o/r",
     "https://user:secret@github.com/o/r.git",

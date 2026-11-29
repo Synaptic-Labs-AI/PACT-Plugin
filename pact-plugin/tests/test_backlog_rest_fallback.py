@@ -276,8 +276,10 @@ def test_r1_remote_forms_added_and_ambiguous_ones_refused():
 def test_a_url_whose_transport_reaches_another_host_gives_no_slug():
     """The backlog's slug comes from the memory id, so a url whose host, as
     git's transport reads it, is not github.com gives no slug: curl ends an
-    https authority at a '#' or '?'. RED WHEN any of them names o/r."""
-    for url in ("https://evil.com#@github.com/o/r", "https://evil.com?@github.com/o/r"):
+    https authority at a '#' or '?', and git's daemon client keeps a git://
+    login in the host. RED WHEN any of them names o/r."""
+    for url in ("https://evil.com#@github.com/o/r", "https://evil.com?@github.com/o/r",
+                "git://x@github.com/o/r"):
         assert backlog._slug_from_remote_url(url) is None, url
     assert backlog._slug_from_remote_url("https://user@github.com/o/r") == ("o", "r")
 
