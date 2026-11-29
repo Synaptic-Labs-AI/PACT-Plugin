@@ -273,6 +273,30 @@ def _preview_clause(lead: str, candidate: str, target: str, command) -> str:
     return " " + lead + " " + _printed_rekey_remedy([command])
 
 
+# Set while `project-id show` runs: an identity warning then does not tell the
+# user to run the command they are running (`project_id_show`).
+_PROJECT_ID_SHOW: contextvars.ContextVar = contextvars.ContextVar(
+    "pact_project_id_show", default=False
+)
+
+
+@contextmanager
+def project_id_show():
+    """Mark the reads inside as `project-id show`'s: the identity warnings
+    they log leave out their "run `project-id show`" remedy, which the
+    command's own output is."""
+    token = _PROJECT_ID_SHOW.set(True)
+    try:
+        yield
+    finally:
+        _PROJECT_ID_SHOW.reset(token)
+
+
+def _show_remedy(sentence: str) -> str:
+    """`sentence`, or "" while `project-id show` runs (`project_id_show`)."""
+    return "" if _PROJECT_ID_SHOW.get() else sentence
+
+
 @contextmanager
 def legacy_notices_quiet():
     """Suppress the legacy-bucket read notices for the reads inside, as
@@ -1506,10 +1530,10 @@ def _warn_declined(
         cause = f"{cause} ({detail})"
     remedy = _decline_remedy(record, cause_detail)
     logger.warning(
-        "%s, so no project id was derived.%s Run the `project-id show` verb "
-        "to inspect the detected identity.",
+        "%s, so no project id was derived.%s%s",
         cause,
         f" {remedy}" if remedy else "",
+        _show_remedy(" Run the `project-id show` verb to inspect the detected identity."),
         extra={"pact_identity_decline": True, **_IDENTITY_RECORD},
     )
 

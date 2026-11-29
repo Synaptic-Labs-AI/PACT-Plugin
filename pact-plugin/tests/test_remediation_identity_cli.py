@@ -3553,3 +3553,41 @@ def test_a_rekey_needing_this_checkouts_id_refuses_as_unresolved_with_none(
     assert code == 1, envelope
     assert envelope["error"] == "PROJECT_IDENTITY_UNRESOLVED", envelope
     assert "None" not in envelope["message"], envelope
+
+
+def test_project_id_show_does_not_tell_the_user_to_run_itself(identity_env, store, monkeypatch, capfd):
+    """The decline warning's "Run the project-id show verb" remedy is left out
+    while project-id show itself runs, and kept for any other command. RED
+    WHEN show's own output tells the user to run show."""
+    import logging
+
+    where = make_repo(identity_env / "proj", remote=UNREPRESENTABLE)
+    monkeypatch.chdir(where)
+    remedy = "Run the `project-id show` verb"
+    logging.getLogger().setLevel(logging.WARNING)
+    code, _shown = _cli(["project-id", "show", "--db-path", str(store)], capfd)
+    assert code == 0
+    from scripts import memory_api
+
+    shown_warnings = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            shown_warnings.append(record.getMessage())
+
+    handler = Keep()
+    logging.getLogger("scripts.memory_api").addHandler(handler)
+    try:
+        token = memory_api._PROJECT_ID_SHOW.set(True)
+        try:
+            memory_api.PACTMemory(db_path=store)._read_project_scopes()
+        finally:
+            memory_api._PROJECT_ID_SHOW.reset(token)
+        during_show = list(shown_warnings)
+        shown_warnings.clear()
+        memory_api.PACTMemory(db_path=store)._read_project_scopes()
+    finally:
+        logging.getLogger("scripts.memory_api").removeHandler(handler)
+    assert during_show, during_show
+    assert not any(remedy in w for w in during_show), during_show
+    assert any(remedy in w for w in shown_warnings), shown_warnings

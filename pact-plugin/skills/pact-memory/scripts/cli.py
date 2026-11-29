@@ -79,6 +79,7 @@ from scripts.memory_api import (
     detection_pass,
     hidden_legacy_buckets,
     legacy_notices_quiet,
+    project_id_show,
     rekey_preview,
     main_repo_root,
     present_store_fault,
@@ -1145,55 +1146,56 @@ def cmd_project_id(args, db_path=None) -> NoReturn:
 
     action = getattr(args, "project_id_action", None)
     if action == "show":
-        try:
-            memory = PACTMemory(db_path=db_path)
-            read_scope = memory._read_project_scopes()
-            # `repo_root` IS THE IDENTITY ROOT: the root the winning rung resolved
-            # and the one the plausibility gate compared legacy rows against. A
-            # primary field named `repo_root` that named the PROCESS's repository
-            # would be the misdirection this field exists to remove; no earlier
-            # release had the field, so nothing depends on another meaning.
-            # `process_repo_root` is the root of the process's repository, which
-            # from a linked worktree is the main checkout, not the worktree; in a
-            # declared-repo session the two fields differ.
-            identity_root = memory._project_identity_root
-            process_root = main_repo_root()
-            _success({
-                "project_id": memory._project_id_for_envelope(),
-                "id_shape": memory._project_id_shape,
-                "source": memory._project_id_source,
-                "override_ignored": memory._override_ignored,
-                # A remote-helper origin's folder-name id says what it shares
-                # and how to isolate it, as the warning does.
-                "identity_detail": (
-                    REMOTE_HELPER_DETAIL
-                    if memory._project_id_source == "remote helper"
-                    else UNUSABLE_ORIGIN_DETAIL
-                    if memory._project_id_source == "unusable origin"
-                    else LOOPBACK_ORIGIN_DETAIL
-                    if memory._project_id_source == "loopback origin"
-                    else ssh_alias_detail(_origin_url_of(memory))
-                    if memory._project_id_source == "origin remote"
-                    else None
-                ),
-                # STRUCTURED DECLINE REASON, not just the warning. A repository
-                # chose the name a basename id would have used, so the refusal
-                # names the cause and the override file that is its remedy; a
-                # caller parsing this envelope never has to read stderr.
-                "decline_reason": memory._decline_reason,
-                "repo_root": str(identity_root) if identity_root is not None else None,
-                "process_repo_root": (
-                    str(process_root) if process_root is not None else None
-                ),
-                "read_scope": list(read_scope),
-                "legacy_scope": memory._legacy_scope_state,
-                "candidates": _project_candidates(memory, db_path),
-            })
-        except db_sqlite3.DatabaseError as exc:
-            _exit_store_fault(
-                exc, Path(db_path) if db_path else resolve_db_path(),
-                "SYSTEM_ERROR",
-            )
+        with project_id_show():
+            try:
+                memory = PACTMemory(db_path=db_path)
+                read_scope = memory._read_project_scopes()
+                # `repo_root` IS THE IDENTITY ROOT: the root the winning rung resolved
+                # and the one the plausibility gate compared legacy rows against. A
+                # primary field named `repo_root` that named the PROCESS's repository
+                # would be the misdirection this field exists to remove; no earlier
+                # release had the field, so nothing depends on another meaning.
+                # `process_repo_root` is the root of the process's repository, which
+                # from a linked worktree is the main checkout, not the worktree; in a
+                # declared-repo session the two fields differ.
+                identity_root = memory._project_identity_root
+                process_root = main_repo_root()
+                _success({
+                    "project_id": memory._project_id_for_envelope(),
+                    "id_shape": memory._project_id_shape,
+                    "source": memory._project_id_source,
+                    "override_ignored": memory._override_ignored,
+                    # A remote-helper origin's folder-name id says what it shares
+                    # and how to isolate it, as the warning does.
+                    "identity_detail": (
+                        REMOTE_HELPER_DETAIL
+                        if memory._project_id_source == "remote helper"
+                        else UNUSABLE_ORIGIN_DETAIL
+                        if memory._project_id_source == "unusable origin"
+                        else LOOPBACK_ORIGIN_DETAIL
+                        if memory._project_id_source == "loopback origin"
+                        else ssh_alias_detail(_origin_url_of(memory))
+                        if memory._project_id_source == "origin remote"
+                        else None
+                    ),
+                    # STRUCTURED DECLINE REASON, not just the warning. A repository
+                    # chose the name a basename id would have used, so the refusal
+                    # names the cause and the override file that is its remedy; a
+                    # caller parsing this envelope never has to read stderr.
+                    "decline_reason": memory._decline_reason,
+                    "repo_root": str(identity_root) if identity_root is not None else None,
+                    "process_repo_root": (
+                        str(process_root) if process_root is not None else None
+                    ),
+                    "read_scope": list(read_scope),
+                    "legacy_scope": memory._legacy_scope_state,
+                    "candidates": _project_candidates(memory, db_path),
+                })
+            except db_sqlite3.DatabaseError as exc:
+                _exit_store_fault(
+                    exc, Path(db_path) if db_path else resolve_db_path(),
+                    "SYSTEM_ERROR",
+                )
     if action == "rekey":
         _project_id_rekey(args, db_path)
     _error(

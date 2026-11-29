@@ -7197,6 +7197,15 @@ class TestEveryRouteEntryConditionIsARoute:
         ("call", "<call to no function memory_api: logger.debug>"): (
             "a logger method; every project object built on the path is a named build"
         ),
+        ('call', '<call to no function memory_api: _PROJECT_ID_SHOW.get>'): (
+            "the flag that marks a read as project-id show's; it only drops a warning's run-project-id-show remedy"
+        ),
+        ('call', '<call to no function memory_api: _PROJECT_ID_SHOW.set>'): (
+            "project_id_show marks the reads inside as project-id show's"
+        ),
+        ('call', '<call to no function memory_api: _PROJECT_ID_SHOW.reset>'): (
+            "project_id_show clears the mark when show's reads end"
+        ),
         ("call", "<call to no function memory_api: logger.warning>"): (
             "a logger method; every project object built on the path is a named build"
         ),
