@@ -105,7 +105,9 @@ You are **exempted from the standard teachback** at spawn — your bootstrap tas
    scope without creating or changing the store, and it is not the inspection.
    Run it whether or not `sync` ran in this briefing. If it fails, or its
    `read_scope` is empty, do not inspect the store and report the gate state
-   `not determined`.
+   `not determined`. If its `legacy_scope` has `included_unverified` true,
+   remove that `legacy_scope`'s `candidate` from `read_scope` before the
+   count: such a bucket can hold another project's records, as step 1 says.
 
    Then, as the STORE ACCESS rule requires, in ONE command against ONE resolved
    path: check that `memory.db-wal` and `memory.db-shm` are both absent by their

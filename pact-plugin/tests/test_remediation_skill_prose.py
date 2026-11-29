@@ -1137,6 +1137,15 @@ class TestCalibrationCountReadsTheWholeScope:
         check = body.index("in ONE command against ONE resolved path")
         assert show < check
 
+    def test_an_unverified_bucket_is_left_out_of_the_count(self):
+        """RED WHEN the calibration count is taken over an included_unverified
+        bucket, which step 1 says can hold another project's records."""
+        body = _body(SECRETARY)
+        assert (
+            "If its legacy_scope has included_unverified true, remove that "
+            "legacy_scope's candidate from read_scope before the count"
+        ) in body
+
     def test_no_scope_means_not_determined(self):
         body = _body(SECRETARY)
         clause = (
