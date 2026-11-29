@@ -1021,8 +1021,8 @@ class TestRepositorySessionsNeverWriteAFolderNameBucket:
             "the user's explicit approval."
         ) in body
         assert (
-            "2 bad input (including INVALID_INPUT for an --apply whose canonical "
-            "--to is not this checkout's own id; a dry run still plans it)"
+            "An --apply whose canonical --to is not this checkout's own id is "
+            "refused (REKEY_REFUSED, exit 1); a dry run still plans it."
         ) in body
 
     def test_get_and_an_in_place_update_still_reach_a_hidden_row(self):

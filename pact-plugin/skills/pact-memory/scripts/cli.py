@@ -1820,7 +1820,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         # rename is a move into this checkout's own id (run it where the
         # origin or pin already names the new id); a dry run still plans.
         _error(
-            "INVALID_INPUT",
+            "REKEY_REFUSED",
             escape_for_envelope(
                 f"--to is not this checkout's id ({own_id!r}), so "
                 "--apply would file these rows under another repository, and "
@@ -1829,7 +1829,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 "Pass --into-another-repository only with the user's explicit "
                 "approval. Nothing was moved."
             ),
-            exit_code=2,
+            exit_code=1,
         )
 
     if not store.exists():

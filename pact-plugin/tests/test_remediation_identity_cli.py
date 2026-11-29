@@ -374,16 +374,19 @@ class TestTheRekeyRefusalContract:
         self, excluded_rig, store, capfd
     ):
         """The cwd is github.com/o/one, so --to=github.com/o/two is another
-        repository's id: --apply is refused as bad input (exit 2) and moves
-        nothing, while a dry run still plans. RED WHEN an apply into another
-        repository's canonical id runs without --into-another-repository."""
+        repository's id: a well-formed id a policy refuses, so --apply is a
+        refusal (REKEY_REFUSED, exit 1), not bad input, and moves nothing,
+        while a dry run still plans. A malformed --to stays bad input
+        (INVALID_INPUT, exit 2). RED WHEN an apply into another repository's
+        canonical id runs without --into-another-repository, or its refusal
+        is reported as bad input."""
         before = _snapshot(store)
         code, envelope = _cli(
             ["project-id", "rekey", "--from=proj", "--to=github.com/o/two",
              "--apply", "--db-path", str(store)],
             capfd,
         )
-        assert code == 2 and envelope["error"] == "INVALID_INPUT", envelope
+        assert code == 1 and envelope["error"] == "REKEY_REFUSED", envelope
         assert "not this checkout's id ('github.com/o/one')" in envelope["message"], envelope
         assert _snapshot(store) == before
         code, envelope = _cli(
@@ -392,6 +395,13 @@ class TestTheRekeyRefusalContract:
             capfd,
         )
         assert code == 0 and envelope["result"]["dry_run"] is True, envelope
+        code, envelope = _cli(
+            ["project-id", "rekey", "--from=proj", "--to=not a canonical id",
+             "--apply", "--db-path", str(store)],
+            capfd,
+        )
+        assert code == 2 and envelope["error"] == "INVALID_INPUT", envelope
+        assert _snapshot(store) == before
 
     @pytest.mark.parametrize("variant", ["Proj", "PROJ"])
     def test_a_case_variant_of_an_excluded_bucket_into_this_checkouts_id_is_refused(
