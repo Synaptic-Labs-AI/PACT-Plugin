@@ -1662,13 +1662,13 @@ def _read_common_dir(directory: str) -> Any:
                 return os.path.realpath(marker)
             if stat.S_ISDIR(target_mode):
                 # A folder is judged as a `.git` folder is: a worktree
-                # admin dir's commondir is followed, and a folder that is no
-                # git directory (no HEAD, objects/ and refs/) is refused.
+                # admin dir's commondir is followed, and a folder git does
+                # not take as a git directory is refused.
                 real = os.path.realpath(marker)
                 followed = _followed_commondir(real)
                 if followed is not None:
                     return followed
-                return real if _is_git_dir_shape(real) else UNKNOWN_NAME
+                return real if _is_git_directory(real, real) else UNKNOWN_NAME
             if not stat.S_ISREG(target_mode):
                 return UNKNOWN_NAME
         if stat.S_ISDIR(info.st_mode):
@@ -1687,13 +1687,41 @@ def _read_common_dir(directory: str) -> Any:
     return common
 
 
-def _is_git_dir_shape(path: str) -> bool:
-    """Whether `path` holds what git requires of a git directory: HEAD, and
-    objects/ and refs/ folders."""
+def _valid_headref(path: str) -> bool:
+    """Whether git takes `path` as a HEAD (`validate_headref`): a symlink
+    whose text starts `refs/`, or a regular file whose first 255 bytes, up
+    to a NUL, are `ref:` then git's blanks (space, tab, CR, LF) then
+    `refs/`, or start with 40 hex digits. Anything else, a FIFO included,
+    is refused without being opened."""
+    try:
+        info = os.lstat(path)
+        if stat.S_ISLNK(info.st_mode):
+            return os.readlink(path).startswith("refs/")
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return False
+            data = os.read(fd, 255).split(b"\0", 1)[0]
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+    if data.startswith(b"ref:") and data[4:].lstrip(b" \t\r\n").startswith(b"refs/"):
+        return True
+    return re.match(rb"[0-9a-fA-F]{40}", data) is not None
+
+
+def _is_git_directory(git_dir: str, common: str) -> bool:
+    """Whether git takes `git_dir`, whose common dir is `common`, as a git
+    directory (`is_git_directory`): a valid HEAD in `git_dir`, and
+    `objects` and `refs` in `common` that can be searched (`access`
+    X_OK). An inherited GIT_OBJECT_DIRECTORY is ignored, as elsewhere."""
     return (
-        os.path.lexists(os.path.join(path, "HEAD"))
-        and os.path.isdir(os.path.join(path, "objects"))
-        and os.path.isdir(os.path.join(path, "refs"))
+        _valid_headref(os.path.join(git_dir, "HEAD"))
+        and os.access(os.path.join(common, "objects"), os.X_OK)
+        and os.access(os.path.join(common, "refs"), os.X_OK)
     )
 
 
@@ -1701,8 +1729,8 @@ def _followed_commondir(git_dir: str) -> Any:
     """The common dir `git_dir`'s commondir names, or None with no commondir.
     Read as git reads it (`get_common_dir_noenv`): only trailing CRs and LFs
     are dropped, other blanks stay in the path. UNKNOWN_NAME when it names
-    nothing, or names an existing folder that is no git directory, which git
-    refuses. A target that is gone keeps its path: the name the old resolver
+    nothing, or names an existing folder with which git refuses `git_dir`
+    (`_is_git_directory`). A target that is gone keeps its path: the name the old resolver
     gave it while it existed."""
     from shared.git_helpers import read_git_file
 
@@ -1714,7 +1742,7 @@ def _followed_commondir(git_dir: str) -> Any:
     if not named:
         return UNKNOWN_NAME
     common = os.path.realpath(os.path.join(git_dir, named))
-    if os.path.lexists(common) and not _is_git_dir_shape(common):
+    if os.path.lexists(common) and not _is_git_directory(git_dir, common):
         return UNKNOWN_NAME
     return common
 

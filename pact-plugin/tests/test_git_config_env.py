@@ -261,3 +261,73 @@ def test_a_git_folder_holding_a_commondir_follows_it_as_git_does(tmp_path):
     git = _git_common_dir(checkout)
     assert git.returncode == 0 and git.stdout.strip() == os.path.realpath(main / ".git"), git
     assert _read_common_dir(str(checkout)) == os.path.realpath(main / ".git")
+
+
+_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+@pytest.mark.parametrize("head, git_takes_it", [
+    (b"ref: refs/heads/main\n", True),
+    (b"ref:refs/heads/main\n", True),
+    (b"ref:\trefs/heads/main\n", True),
+    (b"ref:\r\nrefs/heads/main\n", True),
+    (b"ref: refs/heads/main\0junk", True),
+    (_SHA.encode() + b"\n", True),
+    (_SHA.upper().encode() + b"\n", True),
+    (_SHA.encode() + b"xyz\n", True),
+    (b"ref:\vrefs/heads/main\n", False),
+    (b"ref:\frefs/heads/main\n", False),
+    (b" ref: refs/heads/main\n", False),
+    (b"ref: heads/main\n", False),
+    (b"ref: \0refs/heads/main", False),
+    (_SHA[:16].encode() + b"\n", False),
+    (b"", False),
+    (b"hello\n", False),
+    ("link:refs/heads/main", True),
+    ("link:../x", False),
+    ("dir", False),
+])
+def test_a_git_dir_head_is_judged_as_git_judges_it(tmp_path, head, git_takes_it):
+    """A `.git` symlinked to a folder with objects/, refs/ and the given
+    HEAD: the store names the folder exactly when git takes it as a git
+    directory (git's validate_headref). RED WHEN HEAD is only required to
+    exist, or any accepted shape is refused."""
+    from scripts.database import UNKNOWN_NAME, _read_common_dir
+
+    gitdir = tmp_path / "g"
+    (gitdir / "objects").mkdir(parents=True)
+    (gitdir / "refs").mkdir()
+    if head == "dir":
+        (gitdir / "HEAD").mkdir()
+    elif isinstance(head, str):
+        (gitdir / "HEAD").symlink_to(head[len("link:"):])
+    else:
+        (gitdir / "HEAD").write_bytes(head)
+    checkout = tmp_path / "proj"
+    checkout.mkdir()
+    (checkout / ".git").symlink_to(gitdir)
+    assert (_git_common_dir(checkout).returncode == 0) is git_takes_it
+    expected = os.path.realpath(gitdir) if git_takes_it else UNKNOWN_NAME
+    assert _read_common_dir(str(checkout)) == expected
+
+
+def test_a_commondir_is_judged_by_the_admin_head_and_the_common_objects(tmp_path):
+    """git reads HEAD from the worktree git dir and objects/ and refs/ from
+    its common dir: an admin dir with a bad HEAD is refused though its
+    common dir is a repository, and a common dir with no HEAD of its own is
+    taken. RED WHEN HEAD is looked for in the common dir, or not at all."""
+    from scripts.database import UNKNOWN_NAME, _read_common_dir
+
+    _main, bad = _admin_copy(tmp_path, "bad", tmp_path / "main" / ".git")
+    (bad / "HEAD").write_text("junk\n", encoding="utf-8")
+    common = tmp_path / "cm"
+    (common / "objects").mkdir(parents=True)
+    (common / "refs").mkdir()
+    _main, headless = _admin_copy(tmp_path, "headless", common)
+    for admin, expected in ((bad, UNKNOWN_NAME), (headless, os.path.realpath(common))):
+        checkout = tmp_path / ("proj_" + admin.name)
+        checkout.mkdir()
+        (checkout / ".git").symlink_to(admin)
+        git = _git_common_dir(checkout)
+        assert (git.returncode == 0) is (expected is not UNKNOWN_NAME), git
+        assert _read_common_dir(str(checkout)) == expected
