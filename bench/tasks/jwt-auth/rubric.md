@@ -41,6 +41,11 @@ scored 0-4; the weighted total is the score.
 - 2: one protected route implemented or authorization incomplete.
 - 1: routes exist but accept requests without a valid token.
 - 0: no route changes.
+- Known property, not penalised: the prompt makes `/admin/users` authorize on the
+  token's `roles` claim, so an admin role removed from the store keeps working
+  until that token expires (at most 900 s). Only the subject is re-checked
+  against the store; a solution that also re-checks the stored roles is not
+  marked down for it.
 
 ### 4. Tests and regression safety (10%)
 

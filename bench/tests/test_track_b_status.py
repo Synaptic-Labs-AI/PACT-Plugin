@@ -1,0 +1,309 @@
+"""Status ladder, population, verdict module and re-verification driver for Track B.
+
+Covers the measured/unmeasured split (error, no_verdict, exited_incomplete), the archived
+replacement of a retried attempt, the committed rerun shape, the shared verdict rule and the
+re-verification integrity checks.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from runner import reverify, track_b, verdict
+
+GOOD = '<testsuite><testcase name="a"/></testsuite>'
+
+
+def _counts(passed: int = 0, skipped: int = 0, failed: int = 0) -> dict[str, int]:
+    return {"passed": passed, "failed": failed, "skipped": skipped, "xfailed": 0}
+
+
+# --- verdict module ---------------------------------------------------------------------
+
+
+def test_is_pass_needs_every_clause() -> None:
+    assert verdict.is_pass(0, _counts(passed=1))
+    assert not verdict.is_pass(1, _counts(passed=1))
+    assert not verdict.is_pass(None, _counts(passed=1))
+    assert not verdict.is_pass(0, _counts(passed=0))
+    assert not verdict.is_pass(0, _counts(passed=1, skipped=1))
+    assert not verdict.is_pass(0, _counts(passed=1), verdict.REPORT_UNPARSEABLE)
+
+
+def test_read_junit_names_each_report_state(tmp_path: Path) -> None:
+    assert verdict.read_junit(tmp_path / "absent.xml") == (verdict.empty_counts(), verdict.REPORT_MISSING)
+    broken = tmp_path / "broken.xml"
+    broken.write_text("<testsuite><testcase name=", encoding="utf-8")
+    assert verdict.read_junit(broken) == (verdict.empty_counts(), verdict.REPORT_UNPARSEABLE)
+    dtd = tmp_path / "dtd.xml"
+    dtd.write_text('<!DOCTYPE t [<!ENTITY x "y">]><testsuite/>', encoding="utf-8")
+    assert verdict.read_junit(dtd) == (verdict.empty_counts(), verdict.REPORT_REFUSED)
+    good = tmp_path / "good.xml"
+    good.write_text(GOOD, encoding="utf-8")
+    assert verdict.read_junit(good) == (_counts(passed=1), verdict.REPORT_OK)
+
+
+def test_read_junit_refuses_a_link_a_fifo_and_an_oversized_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    good = tmp_path / "good.xml"
+    good.write_text(GOOD, encoding="utf-8")
+    link = tmp_path / "link.xml"
+    link.symlink_to(good)
+    assert verdict.read_junit(link) == (verdict.empty_counts(), verdict.REPORT_UNREADABLE)
+    fifo = tmp_path / "fifo.xml"
+    os.mkfifo(fifo)
+    assert verdict.read_junit(fifo) == (verdict.empty_counts(), verdict.REPORT_UNREADABLE)
+    monkeypatch.setattr(verdict, "REPORT_READ_LIMIT", len(GOOD) - 1)
+    assert verdict.read_junit(good) == (verdict.empty_counts(), verdict.REPORT_UNREADABLE)
+    monkeypatch.setattr(verdict, "REPORT_READ_LIMIT", len(GOOD))
+    assert verdict.read_junit(good) == (_counts(passed=1), verdict.REPORT_OK)
+
+
+def test_runner_and_validator_share_one_verdict_module() -> None:
+    from tasks import validate
+
+    assert track_b.verifier_command is verdict.verifier_command
+    assert validate.verdict is verdict
+    assert "track_b" not in vars(validate)
+
+
+# --- run_hidden_tests evidence ------------------------------------------------------------
+
+
+def _hidden_task(tmp_path: Path) -> track_b.Task:
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    (hidden / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+    return track_b.Task("probe", tmp_path, tmp_path, hidden, tmp_path / "prompt.md", 60)
+
+
+def _report_of(command: list[str]) -> Path:
+    return Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--junitxml=")))
+
+
+def test_every_attempt_timing_out_is_no_verdict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    def always_timeout(command: list[str], timeout: int, **kwargs: object) -> None:
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(track_b.prepare, "run_process_group", always_timeout)
+    result = track_b.run_hidden_tests(_hidden_task(tmp_path), workspace, tmp_path / "run")
+    assert result["verdict"] == "no_verdict"
+    assert result["attempts"] == 2 and result["passed"] is False
+
+
+def test_unparseable_report_keeps_the_attempt_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    def broken_report(command: list[str], timeout: int, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        _report_of(command).write_text("<testsuite><testcase", encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(track_b.prepare, "run_process_group", broken_report)
+    result = track_b.run_hidden_tests(_hidden_task(tmp_path), workspace, tmp_path / "run")
+    assert result["verdict"] == "fail" and result["passed"] is False
+    assert result["attempt_records"][0]["report_status"] == verdict.REPORT_UNPARSEABLE
+    assert result["attempt_records"][0]["rc"] == 0
+
+
+# --- status ladder ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("result", "status"),
+    [
+        ({"session_exception": True, "timed_out": True, "hidden": {"verdict": "pass", "passed": True}}, "error"),
+        ({"timed_out": True, "hidden": {"verdict": "no_verdict"}}, "timeout"),
+        ({"hidden": {"verdict": "no_verdict", "passed": False}}, "no_verdict"),
+        ({"hidden": {"verdict": "error", "passed": False}}, "error"),
+        ({"hidden": None}, "error"),
+        ({"sentinel": False, "hidden": {"verdict": "pass", "passed": True}}, "success"),
+        ({"sentinel": True, "hidden": {"verdict": "fail", "passed": False}}, "hidden_fail"),
+        ({"sentinel": False, "hidden": {"verdict": "fail", "passed": False}}, "exited_incomplete"),
+        # A record without a verdict key: no rc and no pass means nothing was judged.
+        ({"sentinel": True, "hidden": {"rc": None, "passed": False}}, "error"),
+        ({"sentinel": True, "hidden": {"rc": 1, "passed": False}}, "hidden_fail"),
+    ],
+)
+def test_classify_ladder(result: dict, status: str) -> None:
+    assert track_b.classify(result) == status
+
+
+def test_only_harness_errors_are_retryable() -> None:
+    assert track_b.RETRYABLE_STATUSES == {"error"}
+    assert "exited_incomplete" in track_b.MEASURED_STATUSES
+    assert not track_b.MEASURED_STATUSES & track_b.UNMEASURED_STATUSES
+
+
+# --- aggregation --------------------------------------------------------------------------
+
+
+def test_unmeasured_rows_leave_n_rates_and_means() -> None:
+    rows = [
+        {"status": "success", "outcome_pass": True, "elapsed_seconds": 100, "tokens": 10, "verifier_timeout_seconds": 300},
+        {"status": "exited_incomplete", "outcome_pass": False, "elapsed_seconds": 50, "tokens": 30},
+        {"status": "error", "error": "RuntimeError: boom"},
+        {"status": "no_verdict", "elapsed_seconds": 999, "tokens": 999, "verifier_timeout_seconds": 300},
+    ]
+    row = track_b._summary_row("t", "solo", rows)
+    assert (row["n"], row["rows"], row["errors"], row["no_verdict"], row["exited_incomplete"]) == (2, 4, 1, 1, 1)
+    assert row["outcome_pass_rate"] == 0.5
+    assert row["mean_elapsed_seconds"] == 75 and row["mean_tokens"] == 20
+    # A missing cap is counted, never filled with the current constant.
+    assert row["verifier_timeout_seconds"] == [300]
+    assert row["verifier_timeout_seconds_missing"] == 1
+
+
+def test_a_group_of_only_errors_has_no_rate() -> None:
+    row = track_b._summary_row("t", "pact", [{"status": "error"}])
+    assert row["n"] == 0 and row["outcome_pass_rate"] is None and row["mean_elapsed_seconds"] is None
+
+
+def test_committed_rerun_records_carry_no_paths_or_output() -> None:
+    attempts = [
+        {"attempt": 1, "rc": None, "passed": False, "timed_out": True, "elapsed_seconds": 300.0,
+         "counts": _counts(), "report_status": "missing", "output_tail": "/home/x/secret"},
+        {"attempt": 2, "rc": 0, "passed": True, "timed_out": False, "elapsed_seconds": 1.0, "counts": _counts(passed=1),
+         "report_status": "ok", "report": "/home/x/run/verifier/junit-attempt-2.xml",
+         "output_tail": "/home/x/ws/test.py:3: error\n1 passed in 0.50s"},
+    ]
+    [record] = track_b._verifier_reruns([{"task": "t", "condition": "solo", "sample": 1, "hidden": {"attempt_records": attempts}}])
+    assert record["first_rc"] == "timeout" and record["rerun"] == "1 passed in 0.50s"
+    assert "/home/" not in json.dumps(record)
+
+
+@pytest.mark.parametrize(
+    ("tail", "line"),
+    [
+        ("12 passed in 0.67s", "12 passed in 0.67s"),
+        ("x\n1 failed, 2 passed in 1.20s (0:00:01)\nE   ValueError: error here", "1 failed, 2 passed in 1.20s (0:00:01)"),
+        ("====== 3 passed in 0.10s ======", "====== 3 passed in 0.10s ======"),
+        ("no tests ran in 0.01s", "no tests ran in 0.01s"),
+        ("Traceback\nRuntimeError: an error occurred", None),
+    ],
+)
+def test_pytest_summary_line_matches_the_summary_shape(tail: str, line: str | None) -> None:
+    assert track_b._pytest_summary_line(tail) == line
+
+
+# --- retry and archive --------------------------------------------------------------------
+
+
+def test_archive_attempt_moves_never_deletes(tmp_path: Path) -> None:
+    root = tmp_path / "run-x"
+    sample = root / "t" / "solo" / "sample-1"
+    sample.mkdir(parents=True)
+    (sample / "pty.log").write_text("first\n", encoding="utf-8")
+    assert track_b._archive_attempt(sample, root) == "replaced/t/solo/sample-1/attempt-1"
+    sample.mkdir()
+    (sample / "pty.log").write_text("second\n", encoding="utf-8")
+    assert track_b._archive_attempt(sample, root) == "replaced/t/solo/sample-1/attempt-2"
+    assert (root / "replaced/t/solo/sample-1/attempt-1/pty.log").read_text(encoding="utf-8") == "first\n"
+    assert not sample.exists()
+
+
+def _args(tmp_path: Path, retry: bool) -> argparse.Namespace:
+    return argparse.Namespace(
+        tasks=None, conditions="pact", samples=1, run_id="run-x", out=str(tmp_path / "out"),
+        probe=str(tmp_path / "probe-absent"), jobs=1, timeout=1, model="m", dry_run=False,
+        retry_errors=retry, temp_root=str(tmp_path / "temp"),
+    )
+
+
+def _seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: dict) -> tuple[Path, list[int]]:
+    out = tmp_path / "out" / "run-x"
+    out.mkdir(parents=True)
+    (out / "results.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60)
+    monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [task])
+    monkeypatch.setattr(track_b, "harness_provenance", lambda *args, **kwargs: {"repo_head": "h"})
+    calls: list[int] = []
+    new = {"task": "probe", "condition": "pact", "sample": 1, "status": "success", "outcome_pass": True}
+    monkeypatch.setattr(track_b, "run_one", lambda *args, **kwargs: calls.append(1) or new)
+    return out, calls
+
+
+def test_retry_errors_does_not_rerun_an_incomplete_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    row = {"task": "probe", "condition": "pact", "sample": 1, "status": "exited_incomplete", "outcome_pass": False}
+    out, calls = _seed(tmp_path, monkeypatch, row)
+    assert track_b.run_matrix(_args(tmp_path, retry=True)) == 0
+    assert calls == []
+    assert not (out / "retried.jsonl").exists()
+
+
+def test_retry_errors_records_the_replaced_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    row = {"task": "probe", "condition": "pact", "sample": 1, "status": "error", "error": "OSError: /home/x boom"}
+    out, calls = _seed(tmp_path, monkeypatch, row)
+    assert track_b.run_matrix(_args(tmp_path, retry=True)) == 0
+    assert calls == [1]
+    [retried] = [json.loads(line) for line in (out / "retried.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert retried["error"] == row["error"] and retried["retried_at"]
+    scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert scorecard["retried_attempts"] == [
+        {"task": "probe", "condition": "pact", "sample": 1, "status": "error", "error_type": "OSError",
+         "retried_at": retried["retried_at"]}
+    ]
+    assert scorecard["harness"] == {"repo_head": "h"}
+    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert summary["retried_attempts"] == scorecard["retried_attempts"]
+    assert summary["harness"] == scorecard["harness"]
+
+
+def test_harness_provenance_names_every_field(tmp_path: Path) -> None:
+    record = track_b.harness_provenance(claude=tmp_path / "no-claude")
+    assert set(record) == {"repo_head", "runner_dirty", "tasks_dirty", "tasks_tree", "claude_version"}
+    assert record["claude_version"] is None
+    assert record["repo_head"] and record["tasks_tree"]
+
+
+# --- re-verification integrity ------------------------------------------------------------
+
+
+def _git(work: Path, *args: str) -> str:
+    return track_b._git(work, *args)
+
+
+def _retained(tmp_path: Path) -> tuple[dict, Path]:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "a.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run([*track_b.GIT, "init", "-q", "-b", "main"], cwd=workspace, env=track_b._git_env(), check=True)
+    subprocess.run([*track_b.GIT, "add", "-A"], cwd=workspace, env=track_b._git_env(), check=True)
+    subprocess.run([*track_b.GIT, "commit", "-q", "--no-gpg-sign", "-m", "s"], cwd=workspace, env=track_b._git_env(), check=True)
+    (workspace / "untracked.txt").write_text("session output\n", encoding="utf-8")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    log = run_dir / "pty.log"
+    log.write_text("log\n", encoding="utf-8")
+    later = time.time() + 5
+    os.utime(log, (later, later))
+    return {"workspace": str(workspace), "commit": _git(workspace, "rev-parse", "HEAD")}, run_dir
+
+
+def test_integrity_accepts_the_untouched_tree_and_lists_untracked(tmp_path: Path) -> None:
+    row, run_dir = _retained(tmp_path)
+    assert reverify.check_integrity(row, run_dir) == ([], ["untracked.txt"])
+
+
+def test_integrity_refuses_each_kind_of_change(tmp_path: Path) -> None:
+    row, run_dir = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    assert reverify.check_integrity({**row, "commit": "0" * 40}, run_dir)[0]
+    (workspace / "a.py").write_text("x = 2\n", encoding="utf-8")
+    later = time.time() - 60
+    os.utime(workspace / "a.py", (later, later))
+    assert any("tracked tree" in item for item in reverify.check_integrity(row, run_dir)[0])
+    subprocess.run([*track_b.GIT, "checkout", "-q", "--", "a.py"], cwd=workspace, env=track_b._git_env(), check=True)
+    (workspace / "late.txt").write_text("written after the session\n", encoding="utf-8")
+    future = time.time() + 60
+    os.utime(workspace / "late.txt", (future, future))
+    assert any("newer than pty.log" in item for item in reverify.check_integrity(row, run_dir)[0])
+    assert reverify.check_integrity({**row, "workspace": str(tmp_path / "gone")}, run_dir)[0]

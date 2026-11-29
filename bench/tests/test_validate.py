@@ -129,19 +129,20 @@ def test_pytest_runs_with_plugin_isolation_flags(tmp_path: Path, monkeypatch: py
 
 
 def test_validation_uses_the_runner_verifier_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the single source of truth: validation must call the runner's command builder, not
-    a copied argv. Fails if a local copy is reintroduced and the two can drift again."""
-    from runner import track_b
+    """Pin the single source of truth: validation must call the shared command builder
+    (runner.verdict.verifier_command, which the runner re-exports), not a copied argv."""
+    from runner import track_b, verdict
 
+    assert track_b.verifier_command is verdict.verifier_command
     calls: list[list[str]] = []
-    real = track_b.verifier_command
+    real = verdict.verifier_command
 
     def record(*args: Any, **kwargs: Any) -> list[str]:
         command = real(*args, **kwargs)
         calls.append(command)
         return command
 
-    monkeypatch.setattr(track_b, "verifier_command", record)
+    monkeypatch.setattr(verdict, "verifier_command", record)
     validate.validate_task(make_task(tmp_path), sys.executable)
     assert len(calls) == 2  # hidden before, hidden after
     for command in calls:
@@ -358,6 +359,26 @@ BROKEN = {
             "meta": {"timeout_seconds": 1},
         },
         "timed out after 1s",
+    ),
+    # The after-gold gate needs ">=1 passed AND 0 skipped". The hidden tests drive each half
+    # themselves: a fixture-root conftest no longer reaches them (--confcutdir at hidden_tests).
+    "hidden_test_skipped_after_gold": (
+        {
+            "hidden": {
+                "test_hidden.py": "import pytest\n" + HIDDEN_TEST
+                + "\n\n@pytest.mark.skip(reason='skip')\ndef test_extra():\n    pass\n"
+            },
+        },
+        "must run and pass, none skipped: 1 passed, 1 skipped",
+    ),
+    "hidden_test_xfails_after_gold": (
+        {
+            "hidden": {
+                "test_hidden.py": "import pytest\nfrom calc import value\n\n\ndef test_fix():\n"
+                "    if value() == 2:\n        pytest.xfail('x')\n    assert value() == 2\n"
+            },
+        },
+        "must run and pass, none skipped: 0 passed, 0 skipped",
     ),
     "patch_skips_seed_tests": (
         {"gold": GOLD + _add_patch("tests/conftest.py", SKIP_ALL)},

@@ -226,7 +226,7 @@ def test_make_workspace_then_seed_creates_a_git_workspace(tmp_path: Path) -> Non
     fixture = tmp_path / "fixture"
     fixture.mkdir()
     (fixture / "file.txt").write_text("x\n", encoding="utf-8")
-    workspace = track_b.make_workspace(tmp_path / "run", tmp_path / "temp-root")
+    workspace = track_b.make_workspace(tmp_path / "temp-root")
     assert workspace.is_dir()
     track_b.seed_workspace(fixture, workspace)
     assert (workspace / ".git").is_dir()
@@ -237,7 +237,7 @@ def test_make_workspace_refuses_memory_files_above_it(tmp_path: Path) -> None:
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude" / "CLAUDE.md").write_text("operator memory\n", encoding="utf-8")
     with pytest.raises(RuntimeError):
-        track_b.make_workspace(tmp_path / "run", tmp_path)
+        track_b.make_workspace(tmp_path)
 
 
 def test_build_env_disables_memory_and_sets_the_fixed_identity(tmp_path: Path) -> None:
@@ -302,7 +302,8 @@ def test_verifier_requires_a_passing_non_skipped_suite(tmp_path: Path, monkeypat
 
 
 def test_pexpect_is_not_imported_at_module_scope() -> None:
-    # The module must import in a pexpect-free interpreter so CI executes these tests.
+    # run_one imports pexpect at call time, so the tests' fake (installed in sys.modules) is
+    # the one it spawns, and the module's pure functions import where pexpect is absent.
     assert "pexpect" not in vars(track_b)
 
 
@@ -372,7 +373,13 @@ class _FakeChild:
 
 def _install_fake_pexpect(monkeypatch: pytest.MonkeyPatch, child: _FakeChild) -> None:
     module = types.ModuleType("pexpect")
-    module.spawn = lambda *args, **kwargs: child  # type: ignore[attr-defined]
+
+    def spawn(*args: object, **kwargs: object) -> _FakeChild:
+        # The sentinel lives in the job's private directory, the parent of the subject HOME.
+        child.sentinel = Path(kwargs["env"]["HOME"]).parent / "DONE"  # type: ignore[index]
+        return child
+
+    module.spawn = spawn  # type: ignore[attr-defined]
     module.TIMEOUT = _PtyTimeout  # type: ignore[attr-defined]
     module.EOF = _PtyEof  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "pexpect", module)
@@ -408,9 +415,10 @@ def _run_one_fixture(tmp_path: Path) -> tuple[track_b.Task, Path]:
 @pytest.mark.parametrize(
     ("behavior", "timeout", "hidden_passed", "expected"),
     [
-        # Status precedence: timeout > hidden outcome > sentinel > error. A dead PTY whose
-        # code still passes hidden tests is an outcome success with completed=False.
-        ("dead", 60, False, ("error", False, False)),
+        # Status precedence: timeout > hidden outcome > sentinel > exited_incomplete. A dead
+        # PTY whose code still passes hidden tests is an outcome success with completed=False;
+        # one whose code fails is a measured exited_incomplete, not a retryable harness error.
+        ("dead", 60, False, ("exited_incomplete", False, False)),
         ("dead", 60, True, ("success", False, False)),
         ("alive", 5, True, ("timeout", False, True)),
         ("sentinel", 60, True, ("success", True, False)),

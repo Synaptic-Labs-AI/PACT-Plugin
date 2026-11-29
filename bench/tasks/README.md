@@ -17,7 +17,8 @@ All six task directories are committed here. Validate them with
       fixture/            # seed repo, no .git, stdlib only
       hidden_tests/       # pytest tests, stored outside the agent workspace
       gold.patch          # git-format patch that applies to fixture/ and passes hidden tests
-      rubric.md           # blind quality rubric (required; the validator checks it exists)
+      rubric.md           # blind quality rubric (required; the validator checks it exists);
+                          # every rubric scores each criterion 0-4 and reports a 0.0-4.0 total
 
 ## task.json
 

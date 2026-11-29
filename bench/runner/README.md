@@ -18,24 +18,56 @@ both 3.12; an older interpreter fails the verifier loudly with exit 2).
 ## Usage
 
     bench/.venv/bin/python bench/runner/track_b.py \
-      --samples 3 --jobs 6 --timeout 2700 --temp-root /tmp
+      --samples 3 --jobs 2 --timeout 2700
 
 It discovers bench/tasks/*/task.json, copies each fixture into a fresh workspace
-under `--temp-root` (outside this repository), git-inits it, starts an
+in a private job directory under `--temp-root` (see Job isolation), git-inits it, starts an
 interactive Claude Code session, sends the task prompt verbatim plus an absolute
 DONE sentinel path, and runs hidden tests only after the session exits. PACT
 uses --plugin-dir and --agent PACT:pact-orchestrator; solo uses no plugin.
 
-Raw run state (run.json, pty.log, the child config tree) stays under
-bench/.runs/track-b/<run-id>/ and is gitignored. The seeded workspace does NOT
-live there: its absolute path is recorded in each run.json, and it is left under
-the temp root for post-mortem. The runner writes `scorecard.json` and
-`summary.json` into the run directory. Committed results live under
+Each job's run directory, bench/.runs/track-b/<run-id>/<task>/<condition>/sample-<n>/
+(gitignored), keeps run.json, pty.log and verifier/. The session itself runs in the
+job directory, never in the repository. After verification the runner archives
+the workspace, the child config and the PACT plugin copy into the run directory
+as workspace/, config/ and plugin/, and removes the job directory. The runner writes `scorecard.json` and
+`summary.json` into the run-id directory. Committed results live under
 bench/track-b/results/<version>/<run-id>/.
 
-`--retry-errors` re-runs jobs recorded with status "error" in an existing
-run-id; the scorecard records both the `requested` population and the
-accumulated `n_runs`, so a resumed run cannot silently mix the two.
+Each run gets one status, decided in this order:
+
+| Status | Meaning | Measured? |
+|---|---|---|
+| `error` | the harness raised during the session, or the verifier produced no verdict | no |
+| `timeout` | the session hit its cap, even if the hidden tests passed | yes |
+| `no_verdict` | every verifier attempt timed out, so the subject was never judged | no |
+| `success` | the hidden tests passed | yes |
+| `hidden_fail` | the agent wrote the sentinel and the hidden tests failed | yes |
+| `exited_incomplete` | the session ended without the sentinel and the hidden tests failed | yes |
+
+`n`, the rates and the means in the scorecard cover measured rows only. `error`
+and `no_verdict` rows are counted apart per row (`errors`, `no_verdict`) and
+listed under `unmeasured`. A value a row did not record (a cap, elapsed time or
+tokens) is counted as missing, never filled in.
+
+`--retry-errors` re-runs only `error` rows in an existing run-id; a measured
+outcome is never re-run. The replaced row is appended to `retried.jsonl` before
+`results.jsonl` is rewritten, its run directory is moved to
+`replaced/<task>/<condition>/sample-N/attempt-K` rather than deleted, and the
+scorecard lists it under `retried_attempts`.
+
+The scorecard and summary carry `harness`: the repository HEAD, whether
+`bench/runner` or `bench/tasks` differ from it, the committed `bench/tasks` tree,
+and the Claude Code version. Each run row carries the same record, and the
+scorecard's `harness_rows` lists each distinct one, so a resumed run-id shows a
+mix. `elapsed_seconds` runs from spawn to the end of the post-run quiet window;
+`session_seconds` runs from the prompt being sent to the end of the wait.
+
+`bench/runner/reverify.py` re-scores a retained run's workspaces under the
+shipped verifier, after integrity checks (recorded HEAD, no modified tracked
+file, nothing newer than `pty.log`), and writes a scorecard through the same
+producer with a `derivation` block. The verdict rule itself lives in
+`bench/runner/verdict.py`, shared with `bench/tasks/validate.py`.
 
 ## Startup and safety
 
@@ -51,7 +83,8 @@ accumulated `n_runs`, so a resumed run cannot silently mix the two.
   workspace `.claude/settings.json` with a SessionStart hook runs at child
   startup with the runner's environment (measured), so an untrusted fixture can
   execute code before the task prompt is ever sent.
-- Completion is the sentinel. Status is timeout-first: a run that hit its
+- Completion is the sentinel: a regular, non-symlink file whose stripped
+  content is exactly DONE. Status is timeout-first: a run that hit its
   session cap is recorded as `timeout` even when its hidden tests passed, and
   both the session cap used and the verifier timeout are recorded in every row.
   The sentinel is re-read once after the wait loop, so a DONE written between
@@ -105,19 +138,49 @@ is closable by environment-only isolation:
   report from inside an import is possible. Closing this needs a different OS
   user or out-of-process sandboxing, which this runner does not provide.
 
+## Job isolation
+
+- Each job runs in a private job directory, `<--temp-root>/pb-<random>/` (mode
+  0700; `--temp-root` defaults to /tmp), holding workspace/, home/, tmp/,
+  config/, DONE, bin/shell and plugin/. No path the subject is given lies inside
+  the repository, and GIT_CEILING_DIRECTORIES stops git discovery at the job
+  directory.
+- The subject's Bash and hook subprocesses run through a CLAUDE_CODE_SHELL_PREFIX
+  wrapper that drops ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY and
+  CLAUDE_CODE_OAUTH_TOKEN. The CLI process keeps them, so the provider auth
+  header is unchanged. Processes the CLI starts that are not shell commands (MCP
+  or LSP servers; Track B configures none) do not pass through the wrapper.
+- Before verification the runner kills every process that carries the job's
+  marker or runs inside the job directory, including setsid and nohup
+  descendants.
+- Each row records an `isolation` scan of pty.log, config/, workspace/ and the
+  whole job directory, read before the job directory is removed (the
+  harness-only verifier/, verifier-home/ and verifier-tmp/ trees are skipped): `other_run_refs`, `legacy_tmp_refs` (/tmp/pact-track-b-*),
+  `bench_tasks_refs`, `repo_refs`, `files`, `unread`, `redacted`,
+  `swept_pids`, `archive_error`, `verifier_python_changed` (bench/.venv
+  changed during the session) and `plugin_copy_changed` (the PACT arm's plugin
+  copy changed during the run; null for solo). `clean` is false when nothing was read or
+  anything was flagged. The token value is redacted from run files; git objects
+  in the archived workspace are not decompressed for redaction.
+- The archive renames workspace/, config/ and plugin/ into the run directory when both
+  are on one filesystem; otherwise it copies them, keeping links as links and
+  skipping FIFOs and sockets. home/ and tmp/ are not archived.
+- Limit: the subject runs as the operator's OS user, so it can still open any
+  path that user can: other jobs' pb-* directories while they run, the
+  repository if it finds it, the token file and bench/.venv. The token also
+  stays readable through /proc/<cli pid>/environ; the post-run redaction is the
+  backstop. The scan records reach that shows in transcripts, the PTY log and
+  the workspace, not reach it cannot see.
+
 ## Agent memory and git isolation
 
-- Workspaces are seeded under the temp root, never inside the repository. The
+- Workspaces are seeded in the job directory, never inside the repository. The
   runner refuses a workspace that has CLAUDE.md, CLAUDE.local.md,
   .claude/CLAUDE.md, .claude/settings*.json or a non-empty .claude/rules in it
   or any parent.
-- `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` is set in the child environment, so
-  CLAUDE.md discovery is off entirely; the CLI binary carries that symbol. An
-  ad-hoc probe on 2026-11-28 found a marker placed in an ancestor
-  `.claude/CLAUDE.md` 4 times in the child transcript without the variable and
-  0 times with it. That is how the operator's user memory reached the published
-  baseline, whose workspaces were ancestors of /home/ubuntu/.claude/CLAUDE.md;
-  the observation is one probe on one binary build, not a general measurement.
+- `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` is set in the child environment. The
+  Claude Code 2.1.332 binary carries that variable name; the runner does not
+  verify its effect, so the memory-file refusal above is the enforced guard.
 - git always runs with every GIT_* variable stripped, GIT_CONFIG_GLOBAL=/dev/null,
   GIT_CONFIG_NOSYSTEM=1, hooks off and gpg signing off, and the seed refuses a
   `--show-toplevel` that is not the workspace. The seed commit and the agent's
@@ -126,20 +189,24 @@ is closable by environment-only isolation:
 ## Metrics
 
 Token counts are summed assistant usage from the child's transcript tree
-(config/projects), never from files the subject wrote in its workspace, and
+(config/projects), counting each API response once (per message id and request
+id), never from files the subject wrote in its workspace, and
 handoffs are merged across every session journal. They are self-reported by the
 agent runtime: treat them as diagnostics, not as the primary outcome.
 
 ## Current baseline
 
 bench/track-b/results/4.8.38/track-b-n3-2026-11-26b/ records n=3:
-PACT 18/18 hidden outcomes, solo 17/18 (one solo run is a named exclusion with
-no retained second-attempt evidence; see the scorecard's
-`derivation.excluded_runs`); PACT completion 15/18 (three ~1,800 s caps, the cap
-itself derived rather than recorded), mean 1,103 s/74.1M tokens vs solo
-233 s/4.2M. See that report for the per-task table and caveats.
+PACT 18/18 hidden outcomes, solo 18/18, re-verified from the retained
+workspaces by reverify.py (one solo verdict changed from the original scorer's
+120 s verifier timeout; see the scorecard's `derivation.changed_verdicts`); PACT
+completion 15/18 (three ~1,800 s caps, the cap itself derived rather than
+recorded), mean 1,103 s/32.4M tokens vs solo 233 s/1.7M. The comparison is not
+differentially clean (ancestor CLAUDE.md in both arms, shared host /tmp). See
+that report for the per-task table and caveats.
 
-Relative to that published baseline, this runner records workspaces under the
-temp root (so `workspace` paths in run.json differ), writes `n_runs` instead of
-`jobs`, records both timeout caps in every row, emits `summary.json` with schema
-`pact-bench/track-b-result/1`, and applies the JUnit count gate above.
+Those sessions ran under an earlier runner revision. Relative to it, this
+runner runs each job in a private job directory and archives it, records both
+timeout caps, harness provenance and an isolation scan in every row, counts only
+measured rows in n, keeps replaced attempts, emits `summary.json` with schema
+`pact-bench/track-b-result/1`, and applies the shared verdict rule above.

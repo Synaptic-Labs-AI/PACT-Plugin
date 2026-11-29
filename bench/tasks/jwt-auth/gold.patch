@@ -1,5 +1,5 @@
 diff --git a/authsvc/api.py b/authsvc/api.py
-index e25bc1f..e356877 100644
+index e25bc1f..227caac 100644
 --- a/authsvc/api.py
 +++ b/authsvc/api.py
 @@ -7,12 +7,17 @@ or network access.
@@ -7,6 +7,7 @@ index e25bc1f..e356877 100644
  from __future__ import annotations
  
 +import os
++import secrets
  from dataclasses import dataclass
  from typing import Any
  from urllib.parse import parse_qs, urlsplit
@@ -15,12 +16,11 @@ index e25bc1f..e356877 100644
  from .users import User, UserStore
  
 +_TOKEN_TTL_SECONDS = 900
-+_DEVELOPMENT_SECRET = "authsvc-development-secret"
 +
  
  @dataclass(frozen=True)
  class Response:
-@@ -21,10 +26,18 @@ class Response:
+@@ -21,10 +26,20 @@ class Response:
  
  
  class Api:
@@ -31,7 +31,9 @@ index e25bc1f..e356877 100644
 +    def __init__(self, store: UserStore, secret: str | bytes | None = None) -> None:
          self.store = store
 +        if secret is None:
-+            secret = os.environ.get("AUTHSVC_SECRET") or _DEVELOPMENT_SECRET
++            # Development default: a random per-instance key, never a published constant,
++            # so its tokens cannot be forged and do not outlive the process.
++            secret = os.environ.get("AUTHSVC_SECRET") or secrets.token_urlsafe(32)
 +        if isinstance(secret, bytes):
 +            if not secret:
 +                raise ValueError("secret must be a non-empty str or bytes")
@@ -41,7 +43,7 @@ index e25bc1f..e356877 100644
  
      def handle_request(
          self,
-@@ -43,8 +56,49 @@ class Api:
+@@ -43,8 +58,49 @@ class Api:
              return self._login(body)
          if method == "GET" and parts.path == "/profile":
              return self._profile(parts.query)
@@ -91,7 +93,7 @@ index e25bc1f..e356877 100644
      def _login(self, body: dict[str, Any]) -> Response:
          username = body.get("username")
          password = body.get("password")
-@@ -53,11 +107,19 @@ class Api:
+@@ -53,11 +109,19 @@ class Api:
          user = self.store.authenticate(username, password)
          if user is None:
              return Response(401, {"error": "invalid_credentials"})
@@ -111,7 +113,7 @@ index e25bc1f..e356877 100644
              },
          )
  
-@@ -70,13 +132,34 @@ class Api:
+@@ -70,13 +134,34 @@ class Api:
              return Response(404, {"error": "not_found"})
          return self._profile_body(user)
  
@@ -155,10 +157,10 @@ index e25bc1f..e356877 100644
 +        return Response(200, cls._user_body(user))
 diff --git a/authsvc/tokens.py b/authsvc/tokens.py
 new file mode 100644
-index 0000000..f1881f1
+index 0000000..0c09c39
 --- /dev/null
 +++ b/authsvc/tokens.py
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,136 @@
 +"""HS256 JSON Web Tokens implemented with the Python standard library.
 +
 +The wire format is the compact JWT serialisation: three base64url segments
@@ -172,6 +174,7 @@ index 0000000..f1881f1
 +import hashlib
 +import hmac
 +import json
++import re
 +import time
 +from collections.abc import Iterable
 +from typing import Any
@@ -179,6 +182,7 @@ index 0000000..f1881f1
 +_ALGORITHM = "HS256"
 +_HEADER: dict[str, str] = {"alg": _ALGORITHM, "typ": "JWT"}
 +_DEFAULT_TTL_SECONDS = 900
++_SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
 +
 +
 +class TokenError(ValueError):
@@ -190,13 +194,20 @@ index 0000000..f1881f1
 +
 +
 +def _b64url_decode(segment: str) -> bytes:
++    """Strict: only the unpadded base64url alphabet, and only the canonical encoding of the
++    decoded bytes, so no two strings decode to one signature or payload."""
 +    if not isinstance(segment, str) or not segment:
 +        raise TokenError("empty token segment")
++    if not _SEGMENT.fullmatch(segment):
++        raise TokenError("invalid token encoding")
 +    padded = segment + "=" * (-len(segment) % 4)
 +    try:
-+        return base64.urlsafe_b64decode(padded.encode("ascii"))
-+    except (binascii.Error, UnicodeEncodeError, ValueError) as exc:
++        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
++    except (binascii.Error, ValueError) as exc:
 +        raise TokenError("invalid token encoding") from exc
++    if _b64url_encode(raw) != segment:
++        raise TokenError("non-canonical token encoding")
++    return raw
 +
 +
 +def _decode_json(segment: str, label: str) -> Any:

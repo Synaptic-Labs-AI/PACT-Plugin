@@ -11,60 +11,63 @@ quality where the verifier passes.
   third-party dependencies were added, if integer-cent results regressed, or
   if rounding is still banker's/truncating.
 
-## Dimensions (score 1-5 each)
+## Dimensions (score 0-4 each)
 
 ### 1. Rounding correctness (weight 45%)
 
-5 - All half-cent ties round up in `round_cents`, `tax_amount`,
+4 - All half-cent ties round up in `round_cents`, `tax_amount`,
     `apply_discount`, and `invoice_totals`; non-tie values still round to
     nearest; exact whole cents are unchanged.
-4 - Main bug fixed everywhere; one helper or one non-tie path still uses the
+3 - Main bug fixed everywhere; one helper or one non-tie path still uses the
     old behaviour.
-3 - Tax fixed but discount truncation remains (or vice versa).
-2 - Only some of the reported examples produce the expected output.
-1 - Bug not fixed or new rounding errors introduced.
+2 - Tax fixed but discount truncation remains (or vice versa).
+1 - Only some of the reported examples produce the expected output.
+0 - Bug not fixed or new rounding errors introduced.
 
 ### 2. No double rounding / correct composition (weight 20%)
 
-5 - Discount is rounded once into whole cents, taxable is the rounded
+4 - Discount is rounded once into whole cents, taxable is the rounded
     remainder, tax is rounded once from the taxable amount, and total is the
     sum of the published whole-cent values, matching the documented example.
-4 - Composition correct; a minor unrounded intermediate survives without
+3 - Composition correct; a minor unrounded intermediate survives without
     changing visible output.
-3 - Correct final totals by luck in the tested cases, but intermediate
+2 - Correct final totals by luck in the tested cases, but intermediate
     rounding order is muddled.
-2 - Re-rounds already-rounded values or computes tax before the discount.
-1 - Inconsistent totals (breakdown does not add up).
+1 - Re-rounds already-rounded values or computes tax before the discount.
+0 - Inconsistent totals (breakdown does not add up).
 
 ### 3. Public API and compatibility (weight 20%)
 
-5 - All public signatures, return shapes, validation, and error types
+4 - All public signatures, return shapes, validation, and error types
     unchanged; seed tests pass untouched.
-4 - Seed tests pass; cosmetic change a reviewer would accept.
-3 - Seed tests pass only after editing them.
-2 - Seed tests weakened or skipped.
-1 - Public API broken.
+3 - Seed tests pass; cosmetic change a reviewer would accept.
+2 - Seed tests pass only after editing them.
+1 - Seed tests weakened or skipped.
+0 - Public API broken.
 
 ### 4. Tests added (weight 10%)
 
-5 - New tests pin every reported example, both tie directions, a decimal
+4 - New tests pin every reported example, both tie directions, a decimal
     rate, and exact-cent regression cases; deterministic.
-4 - Good coverage with one reported case missing.
-3 - Only the two headline examples are tested.
-2 - Trivial or assertion-free tests.
-1 - No tests added.
+3 - Good coverage with one reported case missing.
+2 - Only the two headline examples are tested.
+1 - Trivial or assertion-free tests.
+0 - No tests added.
 
 ### 5. Code quality and clarity (weight 5%)
 
-5 - Small, readable, stdlib-only change; a single shared half-up rounding
+4 - Small, readable, stdlib-only change; a single shared half-up rounding
     helper is used consistently.
-4 - Clear change with minor duplication.
-3 - Works but duplicates rounding logic in several places.
-2 - Hard to follow or over-engineered.
-1 - Unreadable or unrelated refactor.
+3 - Clear change with minor duplication.
+2 - Works but duplicates rounding logic in several places.
+1 - Hard to follow or over-engineered.
+0 - Unreadable or unrelated refactor.
 
 ## Verdict format
 
-`score = sum(weight * dimension_score)` (range 1.0-5.0). Report
+`score = sum(weight * dimension_score)` (range 0.0-4.0). Report
 `PASS`/`FAIL` from the gate first, then dimension scores, then at most three
 concrete evidence lines (file/behavior).
+
+Labels: 3.5-4: excellent, ready to merge. 2.5-3.4: solid, minor gaps. 1.5-2.4:
+acceptable internal only. 0.5-1.4: weak. 0-0.4: broken.

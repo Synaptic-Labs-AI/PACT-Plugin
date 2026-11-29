@@ -16,9 +16,16 @@ ISOLATION (see README for what is NOT isolated)
   The agent child and the verifier child get only PATH/LANG/TERM/LC_* from the
   host; CLAUDE.md discovery is disabled in the agent child so no operator,
   project or ancestor memory reaches the measured agent. Git always runs with
-  every GIT_* variable stripped. The verifier's pytest imports subject code
-  in-process, so a hostile subject can still tamper with the verdict from
-  inside its own import; that residual is documented, not closed.
+  every GIT_* variable stripped. Everything the subject is given lives in a
+  private 0700 job directory under the temp root, git discovery stops there, its
+  Bash and hook subprocesses run without the provider credential, and every
+  process carrying the job's marker is killed before verification; the finished
+  work is then archived into run_dir and an isolation scan is recorded per row.
+  The subject still runs as the operator's uid, so it can open any path that uid
+  can; the scan records reach it can see, not reach it cannot. The verifier's
+  pytest imports subject code in-process, so a hostile subject can still tamper
+  with the verdict from inside its own import; that residual is documented, not
+  closed.
 
 USED BY
   bench/tests/test_track_b.py and the bench-harness CI job; its scorecard and
@@ -31,13 +38,15 @@ import concurrent.futures
 import json
 from collections import Counter
 import os
+import re
+import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -47,6 +56,7 @@ REPO = Path(__file__).resolve().parents[2]
 BENCH = REPO / "bench"
 sys.path.insert(0, str(BENCH))
 from external.runner import prepare
+from runner import verdict
 
 TASKS = BENCH / "tasks"
 DEFAULT_PROBE = BENCH / ".runs" / "external" / "probe"
@@ -55,47 +65,21 @@ BENCH_PYTHON = BENCH / ".venv" / "bin" / "python"
 CLAUDE = Path.home() / ".local" / "bin" / "claude"
 MODEL = "deepseek-flash[1m]"
 VERIFIER_TIMEOUT = 300
-# The workspace is appended only AFTER pytest is imported. `-P` keeps the cwd off sys.path
-# while modules resolve, so a subject-authored pytest.py or pytest/ package cannot shadow the
-# installed pytest; append (not insert) so the workspace can never shadow an importable module.
-VERIFIER_BOOTSTRAP = (
-    "import sys, pytest; sys.path.append(sys.argv[1]); raise SystemExit(pytest.main(sys.argv[2:]))"
-)
-
-
-def verifier_command(
-    python: Path | str,
-    workspace: Path,
-    ini: Path,
-    hidden: Path,
-    report: Path | None = None,
-) -> list[str]:
-    """The verifier's pytest argv. bench/tasks/validate.py imports THIS function, so
-    validation exercises the exact production invocation and the two cannot drift; a copied
-    argv would go stale the moment this module changes."""
-    command = [
-        str(python),
-        "-P",
-        "-c",
-        VERIFIER_BOOTSTRAP,
-        str(workspace),
-        "-q",
-        "-p",
-        "no:randomly",
-        "-p",
-        "no:cacheprovider",
-        "-o",
-        "addopts=",
-        "-c",
-        str(ini),
-        f"--confcutdir={hidden}",
-    ]
-    if report is not None:
-        command.append(f"--junitxml={report}")
-    command.append(str(hidden))
-    return command
+# The verdict rule and the verifier argv live in runner/verdict.py, shared with
+# bench/tasks/validate.py; these names are re-exported for the runner's existing callers.
+VERIFIER_BOOTSTRAP = verdict.VERIFIER_BOOTSTRAP
+verifier_command = verdict.verifier_command
 # Workspaces live outside the repository so no repo/operator .claude/CLAUDE.md is an ancestor.
 DEFAULT_TEMP_ROOT = prepare.DEFAULT_TEMP_ROOT
+# Each job's private directory is <temp_root>/pb-<random>; the isolation scan reads other
+# jobs' names by this prefix, and LEGACY_LIVE_PREFIX by the naming earlier runs used.
+LIVE_PREFIX = "pb-"
+LEGACY_LIVE_PREFIX = "/tmp/pact-track-b-"
+# Every process the subject session starts inherits this marker, so the post-session sweep
+# can find a detached or setsid descendant that left the PTY's session group.
+RUN_MARKER_KEY = "PACT_BENCH_RUN"
+# Credentials the subject's Bash and hook subprocesses must not inherit; the CLI keeps them.
+SCRUBBED_ENV_KEYS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 # The fixed identity for the seed commit and the agent's commits, never the operator's.
 SEED_IDENTITY = {
     "GIT_AUTHOR_NAME": "pact-bench",
@@ -179,15 +163,20 @@ def _git(work: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
-def make_workspace(run_dir: Path, temp_root: Path) -> Path:
-    """A fresh workspace under temp_root, refusing one with a Claude Code memory or project
-    settings file in it or any parent (the delivery path for operator memory is an ancestor
-    .claude/CLAUDE.md, proved in the runner probe)."""
+def make_workspace(temp_root: Path) -> Path:
+    """A fresh workspace at <live>/workspace, where <live> is a private (0700, mkdtemp) per-job
+    directory under temp_root whose random name carries no task, condition or sample. Every
+    path the subject is given (HOME, TMPDIR, config, sentinel, plugin copy) lives in <live>,
+    outside the repository, so no relative walk from them reaches bench/tasks. Refuses a
+    workspace with a Claude Code memory or project settings file in it or any parent (the
+    delivery path for operator memory is an ancestor .claude/CLAUDE.md, proved in the probe)."""
     temp_root.mkdir(parents=True, exist_ok=True)
-    workspace = Path(tempfile.mkdtemp(prefix=f"pact-track-b-{run_dir.name}-", dir=str(temp_root)))
+    live = Path(tempfile.mkdtemp(prefix=LIVE_PREFIX, dir=str(temp_root)))
+    workspace = live / "workspace"
+    workspace.mkdir()
     found = prepare.memory_files_above(workspace)
     if found:
-        shutil.rmtree(workspace, ignore_errors=True)
+        shutil.rmtree(live, ignore_errors=True)
         raise RuntimeError(f"workspace {workspace} has Claude Code memory or project settings above it: {found}")
     return workspace
 
@@ -266,42 +255,107 @@ def build_config(probe: Path, run_dir: Path, workspace: Path) -> Path:
     return config_dir
 
 
-def build_env(probe: Path, run_dir: Path) -> dict[str, str]:
+def write_scrubbed_shell(live: Path) -> Path:
+    """<live>/bin/shell: the CLAUDE_CODE_SHELL_PREFIX wrapper. Claude Code 2.1.332 runs every
+    Bash-tool and hook command as `<prefix> '<command>'`, so this unsets the provider
+    credentials and execs bash on the command; the CLI process itself keeps
+    ANTHROPIC_AUTH_TOKEN, so its Authorization: Bearer header is unchanged."""
+    bash = shutil.which("bash") or "/bin/bash"
+    wrapper = live / "bin" / "shell"
+    wrapper.parent.mkdir(parents=True, exist_ok=True)
+    wrapper.write_text(
+        "#!/bin/sh\n" f"unset {' '.join(SCRUBBED_ENV_KEYS)}\n" f'exec {shlex.quote(bash)} -c "$1"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o700)
+    return wrapper
+
+
+def _provider_token(probe: Path) -> str | None:
+    """The provider token the probe names, for redaction; None when it cannot be read."""
+    try:
+        manifest = json.loads((probe / "manifest.json").read_text(encoding="utf-8"))
+        return Path(manifest["provider"]["token_file"]).read_text(encoding="utf-8").strip() or None
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+
+
+def build_env(probe: Path, live: Path) -> dict[str, str]:
+    """The subject's environment, every scratch path inside the job's private directory."""
     manifest = json.loads((probe / "manifest.json").read_text(encoding="utf-8"))
     settings = json.loads((probe / "config" / "settings.json").read_text(encoding="utf-8"))
     env = prepare.build_child_env(
         dict(settings.get("env") or {}),
-        run_dir,
+        live,
         Path(manifest["provider"]["token_file"]),
         str(manifest["provider"]["base_url"]),
     )
-    env["CLAUDE_CONFIG_DIR"] = str(run_dir / "config")
+    env["CLAUDE_CONFIG_DIR"] = str(live / "config")
     # Stop CLAUDE.md discovery entirely: the measured agent must see the task prompt, not the
     # operator's memory (an ancestor .claude/CLAUDE.md is one delivery route; probe in README).
     env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
     # A fixed identity, so the agent's commits are never the operator's and need no setup step.
     env.update(SEED_IDENTITY)
+    # git discovery from HOME, TMPDIR or the config dir stops at the job directory, so it can
+    # never resolve to an enclosing repository (the operator worktree, with a real origin).
+    env["GIT_CEILING_DIRECTORIES"] = str(live)
+    env[RUN_MARKER_KEY] = live.name
+    env["CLAUDE_CODE_SHELL_PREFIX"] = str(write_scrubbed_shell(live))
     return env
+
+
+# Evidence files live in trees the subject can write (CLAUDE_CONFIG_DIR is one of its
+# directories), so every read refuses a symlink or non-regular file (a FIFO would block, a
+# link to /dev/zero would never end) and stops at a size cap.
+EVIDENCE_READ_LIMIT = 64 * 1024 * 1024
+
+
+def _read_evidence(path: Path, limit: int = EVIDENCE_READ_LIMIT) -> bytes | None:
+    """The file's bytes, or None when it is not a regular file, is a symlink, or exceeds limit.
+    One implementation, shared with the verifier's report read: verdict.read_regular."""
+    return verdict.read_regular(path, limit)
+
+
+def _evidence_files(root: Path, name: str | None = None, parent: str | None = None) -> list[Path]:
+    """Every *.jsonl under root (or every file called name), never following a symlinked
+    directory, sorted. parent restricts matches to files whose directory has that name."""
+    found: list[Path] = []
+    if root.is_symlink() or not root.is_dir():
+        return found
+    for directory, _dirs, files in os.walk(root, followlinks=False):
+        if parent is not None and Path(directory).name != parent:
+            continue
+        for item in files:
+            if (item == name) if name is not None else item.endswith(".jsonl"):
+                found.append(Path(directory) / item)
+    return sorted(found)
+
+
+def _jsonl_rows(path: Path) -> list[Any]:
+    data = _read_evidence(path)
+    if data is None:
+        return []
+    rows: list[Any] = []
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return rows
 
 
 def _transcript_root(config_dir: Path) -> Path:
     """The child's own transcript tree; config/projects when present, else the config dir.
     Never the workspace: JSONL data the subject writes must not count as harness evidence."""
     projects = config_dir / "projects"
-    return projects if projects.is_dir() else config_dir
+    return projects if projects.is_dir() and not projects.is_symlink() else config_dir
 
 
 def parse_journal(config_dir: Path) -> dict[str, Any]:
     """Merge EVERY session journal under the child's config tree. Reading one file by mtime
     undercounts when in-process teammates write their own journals."""
-    files = sorted(config_dir.rglob("session-journal.jsonl"))
-    rows: list[dict[str, Any]] = []
-    for path in files:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+    files = _evidence_files(config_dir, name="session-journal.jsonl")
+    rows = [row for path in files for row in _jsonl_rows(path) if isinstance(row, dict)]
     commits = [row for row in rows if row.get("type") == "commit"]
     return {
         "events": len(rows),
@@ -315,16 +369,12 @@ def parse_journal(config_dir: Path) -> dict[str, Any]:
 
 
 def parse_subagents(config_dir: Path) -> dict[str, Any]:
-    files = list(_transcript_root(config_dir).rglob("subagents/*.jsonl"))
+    files = _evidence_files(_transcript_root(config_dir), parent="subagents")
     tools: set[str] = set()
     task_tools: set[str] = set()
     for path in files:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if row.get("type") != "assistant":
+        for row in _jsonl_rows(path):
+            if not isinstance(row, dict) or row.get("type") != "assistant":
                 continue
             for block in (row.get("message") or {}).get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
@@ -335,21 +385,35 @@ def parse_subagents(config_dir: Path) -> dict[str, Any]:
     return {"files": len(files), "tools": sorted(tools), "task_tools": sorted(task_tools)}
 
 
+TOKEN_USAGE_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+
+
 def parse_tokens(config_dir: Path) -> int:
+    """Summed usage, counted once per API response. The CLI writes one transcript line per
+    content block, each repeating its response's usage, so lines are keyed by (message.id,
+    request id) across every file; 2.1.332 names the request id requestRef, older builds
+    requestId. A key keeps each field's largest value, because an early streamed line can
+    carry output_tokens 0 before the final one. A line with no message id counts on its own."""
+    responses: dict[tuple[str, str], dict[str, int]] = {}
     total = 0
-    for path in _transcript_root(config_dir).rglob("*.jsonl"):
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
+    for path in _evidence_files(_transcript_root(config_dir)):
+        for row in _jsonl_rows(path):
+            if not isinstance(row, dict) or row.get("type") != "assistant":
                 continue
-            usage = ((row.get("message") or {}).get("usage")) if row.get("type") == "assistant" else None
-            if isinstance(usage, dict):
-                total += sum(
-                    int(usage.get(key) or 0)
-                    for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
-                )
-    return total
+            message = row.get("message") or {}
+            usage = message.get("usage") if isinstance(message, dict) else None
+            if not isinstance(usage, dict):
+                continue
+            counts = {field: int(usage.get(field) or 0) for field in TOKEN_USAGE_KEYS}
+            message_id = message.get("id")
+            if message_id is None:
+                total += sum(counts.values())
+                continue
+            key = (str(message_id), str(row.get("requestId") or row.get("requestRef") or ""))
+            kept = responses.setdefault(key, dict.fromkeys(TOKEN_USAGE_KEYS, 0))
+            for field, value in counts.items():
+                kept[field] = max(kept[field], value)
+    return total + sum(sum(kept.values()) for kept in responses.values())
 
 
 def _verifier_env(run_dir: Path) -> dict[str, str]:
@@ -357,8 +421,10 @@ def _verifier_env(run_dir: Path) -> dict[str, str]:
     PYTEST_ADDOPTS, PYTHONPATH and GIT_DIR must not reach it. HOME and TMPDIR are scratch."""
     home = run_dir / "verifier-home"
     tmp = run_dir / "verifier-tmp"
+    # Fresh for every verification: a directory left by an earlier attempt (or planted as a
+    # link) could carry a sitecustomize, .pth or pytest cache into the verdict.
     for path in (home, tmp):
-        path.mkdir(parents=True, exist_ok=True)
+        _fresh_dir(path)
     env = {
         key: value
         for key, value in os.environ.items()
@@ -383,54 +449,41 @@ def _verifier_dir(run_dir: Path) -> Path:
     return verify
 
 
+def _fresh_dir(path: Path) -> None:
+    """Remove whatever is at path (a link is unlinked, never followed) and create it empty."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+    path.mkdir(parents=True)
+
+
 def _write_verifier_ini(run_dir: Path) -> Path:
     """The runner's own pytest ini. With -c pointing here, the workspace's pytest.ini,
-    pyproject and tox.ini are never read; -o addopts= on the command line is the second gate."""
+    pyproject and tox.ini are never read; -o addopts= on the command line is the second gate.
+    Whatever sits at the path is unlinked and the file is created exclusively without following
+    links, so a planted pytest.ini symlink can neither redirect this write nor survive it."""
     ini = _verifier_dir(run_dir) / "pytest.ini"
-    ini.write_text("[pytest]\naddopts =\n", encoding="utf-8")
+    ini.unlink(missing_ok=True)
+    fd = os.open(ini, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("[pytest]\naddopts =\n")
     return ini
 
 
-def _junit_report_has_dtd(raw: bytes) -> bool:
-    """True when the report declares a DTD or an entity. Checked on DECODED text, not raw
-    bytes: expat decodes UTF-16/32, where the ASCII marker is not contiguous in the bytes
-    (measured: a UTF-16 payload with an internal entity expands under ElementTree)."""
-    candidates = [raw.decode("utf-8", errors="ignore")]
-    for encoding in ("utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be"):
-        candidates.append(raw.decode(encoding, errors="ignore"))
-    return any(
-        "<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper() for text in candidates
-    )
-
-
-def _junit_counts(report: Path) -> dict[str, int]:
-    """Per-testcase outcomes, mirroring bench/tasks/validate.py: an xfail is not a skip.
-    A missing report counts as nothing having run, so it can never pass the gate. The report
-    is read once, here, and refused before parsing when it carries a DTD or entity: the
-    subject can write this path (filesystem isolation is out of scope) and ElementTree's
-    parser expands internal entities, so a crafted report could otherwise be a DoS vector."""
-    counts = {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0}
-    if not report.is_file():
-        return counts
-    raw = report.read_bytes()
-    if _junit_report_has_dtd(raw):
-        return counts
-    for case in ET.fromstring(raw).iter("testcase"):
-        if case.find("failure") is not None or case.find("error") is not None:
-            counts["failed"] += 1
-        elif (skip := case.find("skipped")) is not None:
-            counts["xfailed" if skip.get("type") == "pytest.xfail" else "skipped"] += 1
-        else:
-            counts["passed"] += 1
-    return counts
+# Shared with the validator through runner/verdict.py (one rule, one parser).
+_junit_report_has_dtd = verdict.junit_report_has_dtd
+_junit_counts = verdict.junit_counts
 
 
 def run_hidden_tests(task: Task, workspace: Path, run_dir: Path, attempts: int = 2) -> dict[str, Any]:
     """Run the task's hidden tests against the subject's workspace.
 
-    Pass requires rc == 0 AND a JUnit report with at least one passed and no skipped test:
-    collect-only (`--collect-only`, an empty suite) and skip-all runs cannot score a pass.
-    Only a verifier timeout is retried, and every attempt keeps its own rc and output tail.
+    The verdict rule is verdict.is_pass: rc == 0 AND a parsed JUnit report with at least one
+    passed and no skipped test, so collect-only, an empty suite and skip-all runs cannot pass.
+    Only a verifier timeout is retried, and every attempt keeps its own rc, counts, report
+    status and output tail. "verdict" is "pass", "fail", or "no_verdict" when every attempt
+    timed out (the verifier never judged the subject).
     """
     hidden = workspace / "hidden_tests"
     if hidden.exists():
@@ -457,6 +510,7 @@ def run_hidden_tests(task: Task, workspace: Path, run_dir: Path, attempts: int =
                     text=True,
                 )
             except subprocess.TimeoutExpired as exc:
+                counts, report_status = verdict.read_junit(report)
                 records.append(
                     {
                         "attempt": attempt,
@@ -464,14 +518,15 @@ def run_hidden_tests(task: Task, workspace: Path, run_dir: Path, attempts: int =
                         "passed": False,
                         "timed_out": True,
                         "elapsed_seconds": round(time.time() - started, 1),
-                        "counts": _junit_counts(report),
+                        "counts": counts,
+                        "report_status": report_status,
                         "output_tail": ((exc.stdout or "") + (exc.stderr or ""))[-2000:]
                         or f"verifier timeout after {VERIFIER_TIMEOUT}s",
                     }
                 )
                 continue
-            counts = _junit_counts(report)
-            passed = proc.returncode == 0 and counts["passed"] >= 1 and counts["skipped"] == 0
+            counts, report_status = verdict.read_junit(report)
+            passed = verdict.is_pass(proc.returncode, counts, report_status)
             records.append(
                 {
                     "attempt": attempt,
@@ -480,6 +535,7 @@ def run_hidden_tests(task: Task, workspace: Path, run_dir: Path, attempts: int =
                     "timed_out": False,
                     "elapsed_seconds": round(time.time() - started, 1),
                     "counts": counts,
+                    "report_status": report_status,
                     "report": str(report),
                     "output_tail": (proc.stdout + proc.stderr)[-2000:],
                 }
@@ -491,9 +547,12 @@ def run_hidden_tests(task: Task, workspace: Path, run_dir: Path, attempts: int =
     finally:
         shutil.rmtree(hidden, ignore_errors=True)
     last = records[-1]
+    passed = any(record["passed"] for record in records)
+    judged = any(not record["timed_out"] for record in records)
     return {
         "rc": last["rc"],
-        "passed": any(record["passed"] for record in records),
+        "passed": passed,
+        "verdict": "pass" if passed else "fail" if judged else "no_verdict",
         "attempts": len(records),
         "timed_out": any(record["timed_out"] for record in records),
         "counts": last["counts"],
@@ -512,12 +571,253 @@ def _kill_session(pid: int) -> None:
         pass
 
 
+def _process_matches(pid: int, needle: bytes, roots: list[Path]) -> bool:
+    """True when the process carries the run marker in its environment or runs in a root."""
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as fh:
+            if needle in fh.read().split(b"\0"):
+                return True
+    except OSError:
+        pass
+    try:
+        cwd = Path(os.readlink(f"/proc/{pid}/cwd"))
+    except OSError:
+        return False
+    return any(cwd == root or root in cwd.parents for root in roots)
+
+
+def sweep_run_processes(marker: str, roots: list[Path], passes: int = 5) -> list[int]:
+    """SIGKILL every process but this one whose environment carries RUN_MARKER_KEY=marker or
+    whose cwd is inside one of roots, repeating until a pass finds none. A setsid or nohup
+    descendant leaves the PTY's session group, so _kill_session alone cannot reach it, and it
+    could otherwise change the workspace while the verifier reads it. Linux /proc only; where
+    /proc is absent this finds nothing. Returns the killed pids."""
+    needle = f"{RUN_MARKER_KEY}={marker}".encode()
+    roots = [root.resolve() for root in roots]
+    killed: set[int] = set()
+    for _ in range(passes):
+        try:
+            pids = [int(entry) for entry in os.listdir("/proc") if entry.isdigit()]
+        except OSError:
+            break
+        found = [pid for pid in pids if pid != os.getpid() and _process_matches(pid, needle, roots)]
+        if not found:
+            break
+        for pid in found:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                continue
+            killed.add(pid)
+        time.sleep(0.2)
+    return sorted(killed)
+
+
+def tree_fingerprint(root: Path) -> list[int] | None:
+    """[files, total bytes, newest mtime_ns] of root without following links, or None when
+    root is absent. Taken before and after a session for bench/.venv: the verifier's own
+    interpreter is not subject-isolated, so a change to it is recorded, never assumed away."""
+    if not root.is_dir():
+        return None
+    files = size = newest = 0
+    for directory, dirs, names in os.walk(root, followlinks=False):
+        for name in [*dirs, *names]:
+            try:
+                info = os.lstat(os.path.join(directory, name))
+            except OSError:
+                continue
+            files += 1
+            size += info.st_size
+            newest = max(newest, info.st_mtime_ns)
+    return [files, size, newest]
+
+
+def _special_files(directory: str, names: list[str]) -> list[str]:
+    """copytree ignore: anything that is not a regular file, directory or symlink (a FIFO or
+    socket would make copy2 raise or block)."""
+    skipped = []
+    for name in names:
+        try:
+            mode = os.lstat(os.path.join(directory, name)).st_mode
+        except OSError:
+            skipped.append(name)
+            continue
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+            skipped.append(name)
+    return skipped
+
+
+def archive_live(live: Path, run_dir: Path) -> dict[str, Any]:
+    """After verification, move the subject's workspace, config tree and (PACT arm) plugin copy
+    from the private job directory into run_dir (workspace/, config/, plugin/), so finished work is no longer reachable
+    under the shared temp root. A rename when both sit on one filesystem; otherwise a copy that
+    keeps links as links and skips special files, then removal of the source. Returns
+    {"workspace": path or None, "skipped_special": n, "error": text or None}."""
+    record: dict[str, Any] = {"workspace": None, "skipped_special": 0, "error": None}
+    try:
+        for name in ("config", "workspace", "plugin"):
+            source = live / name
+            if not source.is_dir() or source.is_symlink():
+                continue
+            target = run_dir / name
+            if target.exists():
+                shutil.rmtree(target)
+            try:
+                os.rename(source, target)
+            except OSError:
+                skipped: list[str] = []
+
+                def ignore(directory: str, names: list[str]) -> list[str]:
+                    found = _special_files(directory, names)
+                    skipped.extend(found)
+                    return found
+
+                shutil.copytree(source, target, symlinks=True, ignore=ignore)
+                shutil.rmtree(source)
+                record["skipped_special"] += len(skipped)
+        if (run_dir / "workspace").is_dir():
+            record["workspace"] = str(run_dir / "workspace")
+    except (OSError, shutil.Error) as exc:
+        record["error"] = f"{type(exc).__name__}: {exc}"
+    return record
+
+
+SCAN_REFS_LIMIT = 20
+
+
+# Harness-written trees in run_dir: their repo paths are the runner's own, not subject reach.
+SCAN_SKIP = ("verifier", "verifier-home", "verifier-tmp")
+
+
+def isolation_scan(roots: list[Path], live: Path, temp_root: Path, secrets: list[str]) -> dict[str, Any]:
+    """Read every regular file under roots except the harness's own SCAN_SKIP trees (no links
+    followed, EVIDENCE_READ_LIMIT each) and
+    record, by path relative to its root (first SCAN_REFS_LIMIT each):
+      other_run_refs   another job's private directory under temp_root
+      legacy_tmp_refs  the /tmp/pact-track-b-* naming earlier runs used
+      bench_tasks_refs this repository's bench/tasks (hidden tests, gold patches, rubrics)
+      repo_refs        any path inside this repository
+      redacted         files that held a secret value, rewritten with it replaced
+    clean is True only when at least one file was read and every list is empty.
+    A same-uid subject can reach these paths without naming them, so a clean scan is
+    evidence of no recorded reach, not proof of none."""
+    own = live.name.encode()
+    other = re.compile(re.escape(str(temp_root).rstrip("/").encode()) + rb"/(" + re.escape(LIVE_PREFIX.encode()) + rb"[A-Za-z0-9_]+)")
+    needles = {
+        "legacy_tmp_refs": LEGACY_LIVE_PREFIX.encode(),
+        "bench_tasks_refs": str(TASKS).encode(),
+        "repo_refs": str(REPO).encode(),
+    }
+    values = [secret.encode() for secret in secrets if secret]
+    categories = ("other_run_refs", "legacy_tmp_refs", "bench_tasks_refs", "repo_refs", "redacted")
+    record: dict[str, Any] = {key: [] for key in categories}
+    record.update(files=0, unread=0)
+
+    def note(key: str, label: str) -> None:
+        if len(record[key]) < SCAN_REFS_LIMIT:
+            record[key].append(label)
+
+    for root in roots:
+        if root.is_symlink() or not root.is_dir():
+            continue
+        for directory, dirs, names in os.walk(root, followlinks=False):
+            if Path(directory) == root:
+                dirs[:] = [name for name in dirs if name not in SCAN_SKIP]
+            for name in names:
+                path = Path(directory) / name
+                data = _read_evidence(path)
+                if data is None:
+                    record["unread"] += 1
+                    continue
+                record["files"] += 1
+                label = f"{root.name}/{path.relative_to(root).as_posix()}"
+                if any(match.group(1) != own for match in other.finditer(data)):
+                    note("other_run_refs", label)
+                for key, needle in needles.items():
+                    if needle in data:
+                        note(key, label)
+                if any(value in data for value in values):
+                    for value in values:
+                        data = data.replace(value, b"[REDACTED]")
+                    path.write_bytes(data)
+                    note("redacted", label)
+    # Clean only when something was read: a scan of nothing proves nothing.
+    record["clean"] = record["files"] > 0 and not any(record[key] for key in categories)
+    return record
+
+
 def _finalise_completion(sentinel: Path, seen_in_loop: bool, deadline: float) -> tuple[bool, bool]:
     """(completed, timed_out). The sentinel is re-read once after the wait loop, because a
     DONE written between the last poll and the deadline (or just before the child exits) would
     otherwise be recorded as incomplete."""
-    completed = seen_in_loop or sentinel.is_file()
+    completed = seen_in_loop or _sentinel_done(sentinel)
     return completed, (not completed and time.time() >= deadline)
+
+
+def _sentinel_done(sentinel: Path) -> bool:
+    """A completion is a regular file whose stripped content is exactly DONE, as the prompt
+    asks. Read bounded: the subject can put anything at the path."""
+    data = _read_evidence(sentinel, 64)
+    return data is not None and data.strip() == b"DONE"
+
+
+# Statuses that are measurements of the subject: counted in n, the rates and the means.
+# "error" (the harness raised, or produced no verdict) and "no_verdict" (every verifier
+# attempt timed out) are not measurements; they are counted apart and never enter a rate.
+MEASURED_STATUSES = {"success", "timeout", "hidden_fail", "exited_incomplete"}
+UNMEASURED_STATUSES = {"error", "no_verdict"}
+# Only a harness error is retryable: retrying a measured outcome would re-roll the subject.
+RETRYABLE_STATUSES = {"error"}
+
+
+def _hidden_verdict(hidden: dict[str, Any] | None) -> str:
+    """pass / fail / no_verdict / error. A record without a "verdict" key (a test double or a
+    legacy row) is read from passed and rc: no rc and no pass means nothing was judged."""
+    if not hidden:
+        return "error"
+    if hidden.get("verdict"):
+        return str(hidden["verdict"])
+    if hidden.get("passed"):
+        return "pass"
+    return "fail" if hidden.get("rc") is not None else "error"
+
+
+def classify(result: dict[str, Any]) -> str:
+    """The status ladder, in precedence order:
+    error             the harness raised during the session, or the verifier produced no verdict
+    timeout           the session hit its cap (timeout-first: even when hidden tests passed)
+    no_verdict        every verifier attempt timed out, so the subject was never judged
+    success           hidden tests passed (with or without the sentinel)
+    hidden_fail       the agent wrote the sentinel and the hidden tests failed
+    exited_incomplete the session ended without the sentinel and the hidden tests failed;
+                      a measured subject outcome, not a harness error, so it is not retryable
+    """
+    if result.get("session_exception"):
+        return "error"
+    if result.get("timed_out"):
+        return "timeout"
+    hidden_verdict = _hidden_verdict(result.get("hidden"))
+    if hidden_verdict == "error":
+        return "error"
+    if hidden_verdict == "no_verdict":
+        return "no_verdict"
+    if hidden_verdict == "pass":
+        return "success"
+    return "hidden_fail" if result.get("sentinel") else "exited_incomplete"
+
+
+def _archive_attempt(run_dir: Path, run_root: Path) -> str:
+    """Move an existing sample directory to run_root/replaced/<task>/<condition>/<sample>/
+    attempt-N and return that path relative to run_root."""
+    relative = run_dir.relative_to(run_root.resolve())
+    base = run_root.resolve() / "replaced" / relative
+    base.mkdir(parents=True, exist_ok=True)
+    index = 1
+    while (base / f"attempt-{index}").exists():
+        index += 1
+    target = base / f"attempt-{index}"
+    shutil.move(str(run_dir), str(target))
+    return target.relative_to(run_root.resolve()).as_posix()
 
 
 def run_one(
@@ -530,18 +830,25 @@ def run_one(
     temp_root: Path,
     timeout: int,
     model: str = MODEL,
+    harness: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     run_dir = (out_root / run_id / task.id / condition / f"sample-{sample}").resolve()
-    if run_dir.exists():
-        shutil.rmtree(run_dir)
+    # An earlier attempt at this sample is archived, never deleted: a re-run must not erase
+    # the evidence of the attempt it replaces.
+    replaced = _archive_attempt(run_dir, out_root / run_id) if run_dir.exists() else None
     run_dir.mkdir(parents=True)
-    workspace = make_workspace(run_dir, temp_root)
+    # Everything the subject is given (workspace, HOME, TMPDIR, config, sentinel, plugin copy)
+    # lives in a private job directory outside the repository; run_dir holds only
+    # runner-written evidence until archive_live moves the finished work into it.
+    workspace = make_workspace(temp_root)
+    live = workspace.parent
     seed_workspace(task.fixture, workspace)
-    build_config(probe, run_dir, workspace)
-    sentinel = run_dir / "DONE"
-    sentinel.unlink(missing_ok=True)
+    build_config(probe, live, workspace)
+    sentinel = live / "DONE"
     prompt = build_prompt(task, sentinel)
-    env = build_env(probe, run_dir)
+    env = build_env(probe, live)
+    venv_before = tree_fingerprint(BENCH_PYTHON.parent.parent)
+    plugin_before: list[int] | None = None
     args = [
         str(CLAUDE),
         "--dangerously-skip-permissions",
@@ -554,7 +861,12 @@ def run_one(
         '{"mcpServers":{}}',
     ]
     if condition == "pact":
-        args += ["--plugin-dir", str(probe / "pact-plugin"), "--agent", "PACT:pact-orchestrator"]
+        # A copy, so the plugin root the subject sees is not a path inside the repository.
+        plugin = live / "plugin"
+        shutil.copytree(probe / "pact-plugin", plugin, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        # The copy is subject-writable during the run; a changed fingerprint is recorded.
+        plugin_before = tree_fingerprint(plugin)
+        args += ["--plugin-dir", str(plugin), "--agent", "PACT:pact-orchestrator"]
     log_path = run_dir / "pty.log"
     # The cap actually used, recorded in every row so a "1,800 s cap" claim is evidence, not prose.
     session_timeout = min(timeout, task.timeout_seconds)
@@ -582,13 +894,22 @@ def run_one(
         "tokens": 0,
         "commit": None,
         "branch": None,
+        # The harness revision that produced this row, so a resumed run-id can show a mix.
+        "harness": harness,
+        # Run-relative path of the archived attempt this run replaced, or None.
+        "replaced_attempt": replaced,
+        # True when the harness itself raised during the session; that row is not a measurement.
+        "session_exception": False,
+        # Seconds from the prompt being sent to the end of the wait loop: agent time without
+        # the startup screens and the post-run quiet window that elapsed_seconds includes.
+        "session_seconds": None,
     }
     started = time.time()
     child = None
     log = log_path.open("w", encoding="utf-8")
     try:
-        # pexpect is imported here, its only user, so the module and its pure functions run in
-        # a pexpect-free interpreter (the advisory CI job runs the tests with no new dependency).
+        # Imported at call time, its only user: the pure functions import without pexpect, and
+        # a test's fake pexpect in sys.modules is the one spawned.
         import pexpect
 
         child = pexpect.spawn(
@@ -638,11 +959,12 @@ def run_one(
         child.send("\x1b[200~" + prompt + "\x1b[201~")
         time.sleep(1)
         child.send("\r")
-        deadline = time.time() + session_timeout
+        prompt_sent = time.time()
+        deadline = prompt_sent + session_timeout
         tail = ""
         last_approval = 0.0
         while time.time() < deadline:
-            if sentinel.is_file():
+            if _sentinel_done(sentinel):
                 result["sentinel"] = True
                 break
             if not child.isalive():
@@ -662,6 +984,7 @@ def run_one(
                 break
             time.sleep(2)
         completed, timed_out = _finalise_completion(sentinel, result["sentinel"], deadline)
+        result["session_seconds"] = round(time.time() - prompt_sent, 1)
         result["sentinel"] = completed
         result["timed_out"] = timed_out
         # Wait for output to go quiet before interrupting: the sentinel may be written just
@@ -687,6 +1010,7 @@ def run_one(
             pass
     except Exception as exc:
         result["error"] = f"{type(exc).__name__}: {exc}"
+        result["session_exception"] = True
     finally:
         if child is not None:
             try:
@@ -703,6 +1027,11 @@ def run_one(
             result["exit_code"] = child.exitstatus
             result["exit_signal"] = child.signalstatus
         log.close()
+        # Detached or setsid descendants left the session group: find them by the run marker
+        # (or a cwd inside the job directory) and kill them before the verifier reads anything.
+        swept = sweep_run_processes(live.name, [live])
+        # Taken once the session and its stragglers are gone, before anything is moved.
+        plugin_after = None if plugin_before is None else tree_fingerprint(live / "plugin")
         result["elapsed_seconds"] = round(time.time() - started, 1)
         try:
             result["branch"] = _git(workspace, "branch", "--show-current")
@@ -712,7 +1041,15 @@ def run_one(
         try:
             result["hidden"] = run_hidden_tests(task, workspace, run_dir)
         except Exception as exc:
-            result["hidden"] = {"rc": None, "passed": False, "output_tail": f"{type(exc).__name__}: {exc}"}
+            result["hidden"] = {
+                "rc": None,
+                "passed": False,
+                "verdict": "error",
+                "output_tail": f"{type(exc).__name__}: {exc}",
+            }
+        archive = archive_live(live, run_dir)
+        result["live_workspace"] = str(workspace)
+        result["workspace"] = archive["workspace"] or str(workspace)
         config_dir = run_dir / "config"
         try:
             result["journal"] = parse_journal(config_dir)
@@ -720,58 +1057,80 @@ def run_one(
             result["tokens"] = parse_tokens(config_dir)
         except Exception as exc:
             result["error"] = (result["error"] or "") + f"; evidence: {type(exc).__name__}: {exc}"
+        token = _provider_token(probe)
+        try:
+            scan = isolation_scan([run_dir, live], live, temp_root, [token] if token else [])
+        except Exception as exc:
+            scan = {"error": f"{type(exc).__name__}: {exc}"}
+        scan["swept_pids"] = swept
+        scan["archive_error"] = archive["error"]
+        scan["verifier_python_changed"] = venv_before != tree_fingerprint(BENCH_PYTHON.parent.parent)
+        scan["plugin_copy_changed"] = None if plugin_before is None else plugin_before != plugin_after
+        result["isolation"] = scan
+        if token and token in json.dumps(result):
+            result.update(json.loads(json.dumps(result).replace(token, "[REDACTED]")))
+        # Only once archived: on a failed move the live directory is the evidence, so it stays.
+        if archive["error"] is None:
+            shutil.rmtree(live, ignore_errors=True)
         result["outcome_pass"] = bool(result["hidden"] and result["hidden"].get("passed"))
         result["completed"] = bool(result["sentinel"])
-        # Timeout-first: a deadline run that hidden-passed is still a timeout, and every reader
-        # reads the one key result["timed_out"].
-        result["status"] = (
-            "timeout"
-            if result["timed_out"]
-            else "success"
-            if result["outcome_pass"]
-            else "hidden_fail"
-            if result["sentinel"]
-            else "error"
-        )
+        result["status"] = classify(result)
         (run_dir / "run.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
 
 
+def _mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
 def _summary_row(task: str, condition: str, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """One aggregate row. n, the rates and the means are over MEASURED rows only; harness
+    errors and no-verdict rows are counted apart (errors, no_verdict), so a crash or an
+    unjudged run never enters a pass rate or a mean as a zero. A missing recorded value
+    (cap, elapsed, tokens) is counted as missing, never filled with a current default."""
+    measured = [item for item in items if item.get("status") in MEASURED_STATUSES]
+    n = len(measured)
     outcome_passes = sum(
-        1 for item in items if item.get("outcome_pass", item.get("status") == "success")
+        1 for item in measured if item.get("outcome_pass", item.get("status") == "success")
     )
     completed = sum(
-        1 for item in items if item.get("completed", item.get("status") == "success")
+        1 for item in measured if item.get("completed", item.get("status") == "success")
     )
-    timeouts = sum(1 for item in items if item.get("timed_out"))
-    elapsed = [item.get("elapsed_seconds") or 0 for item in items]
-    tokens = [item.get("tokens") or 0 for item in items]
+    elapsed = [item["elapsed_seconds"] for item in measured if item.get("elapsed_seconds") is not None]
+    tokens = [item["tokens"] for item in measured if item.get("tokens") is not None]
     return {
         "task": task,
         "condition": condition,
-        "n": len(items),
+        "n": n,
+        "rows": len(items),
+        "errors": sum(1 for item in items if item.get("status") == "error"),
+        "no_verdict": sum(1 for item in items if item.get("status") == "no_verdict"),
+        "exited_incomplete": sum(1 for item in measured if item.get("status") == "exited_incomplete"),
         "outcome_passes": outcome_passes,
-        "outcome_pass_rate": outcome_passes / len(items),
+        "outcome_pass_rate": outcome_passes / n if n else None,
         "completed": completed,
-        "completion_rate": completed / len(items),
-        "timeouts": timeouts,
-        # Both caps that produced these rows, so a "1,800 s cap" claim is evidence. A row with
-        # no recorded cap (a legacy row in a resumed run-id) is counted, not silently dropped.
+        "completion_rate": completed / n if n else None,
+        "timeouts": sum(1 for item in measured if item.get("timed_out")),
+        # Both caps that produced these rows, each with a count of rows that recorded none.
         "session_timeout_seconds": sorted(
-            {item["session_timeout_seconds"] for item in items if item.get("session_timeout_seconds")}
+            {item["session_timeout_seconds"] for item in measured if item.get("session_timeout_seconds")}
         ),
         "session_timeout_seconds_missing": sum(
-            1 for item in items if not item.get("session_timeout_seconds")
+            1 for item in measured if not item.get("session_timeout_seconds")
         ),
         "verifier_timeout_seconds": sorted(
-            {item.get("verifier_timeout_seconds", VERIFIER_TIMEOUT) for item in items}
+            {item["verifier_timeout_seconds"] for item in measured if item.get("verifier_timeout_seconds")}
         ),
-        "mean_elapsed_seconds": sum(elapsed) / len(elapsed),
-        "mean_tokens": sum(tokens) / len(tokens),
-        "handoffs_mean": sum((item.get("journal") or {}).get("handoffs") or 0 for item in items) / len(items),
+        "verifier_timeout_seconds_missing": sum(
+            1 for item in measured if not item.get("verifier_timeout_seconds")
+        ),
+        "mean_elapsed_seconds": _mean(elapsed),
+        "elapsed_seconds_missing": n - len(elapsed),
+        "mean_tokens": _mean(tokens),
+        "tokens_missing": n - len(tokens),
+        "handoffs_mean": _mean([(item.get("journal") or {}).get("handoffs") or 0 for item in measured]),
         "task_tools": sorted(
-            {tuple((item.get("subagents") or {}).get("task_tools") or []) for item in items}
+            {tuple((item.get("subagents") or {}).get("task_tools") or []) for item in measured}
         ),
     }
 
@@ -814,17 +1173,31 @@ def _probe_provenance(probe: Path) -> dict[str, Any]:
     }
 
 
+# A pytest terminal summary: "12 passed in 0.67s", "1 failed, 2 passed in 1.2s (0:00:01)",
+# "no tests ran in 0.01s", with or without the "=====" decoration of a non -q run.
+_PYTEST_SUMMARY = re.compile(
+    r"^(?:=+ )?(?:\d+ [a-z]+(?:, \d+ [a-z]+)*|no tests ran) in \d+(?:\.\d+)?s(?: \([^)]*\))?(?: =+)?$"
+)
+
+
 def _pytest_summary_line(tail: str | None) -> str | None:
-    """The last pytest summary-looking line of an output tail, for the rerun's one-line record."""
+    """The last line of an output tail that is a pytest summary, for the rerun's one-line
+    record. Anchored on the summary's shape, so a traceback line holding "error" is not it."""
     for line in reversed((tail or "").splitlines()):
-        if "passed" in line or "failed" in line or "error" in line:
+        if _PYTEST_SUMMARY.match(line.strip()):
             return line.strip()
     return None
 
 
+# The per-attempt fields a committed artifact may carry: no report path and no output tail,
+# because both can hold absolute host paths and raw subject output.
+_COMMITTED_ATTEMPT_FIELDS = ("attempt", "rc", "passed", "timed_out", "elapsed_seconds", "counts", "report_status")
+
+
 def _verifier_reruns(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One record per run whose verifier ran more than once. Keeps the committed first_rc/rerun
-    shape AND every attempt's own rc, counts and output tail, so an absorbed timeout cannot vanish."""
+    """One record per run whose verifier ran more than once: first_rc, the rerun's pytest
+    summary line, and every attempt's rc, counts and timing, so an absorbed timeout cannot
+    vanish. The raw attempt records (paths, output tails) stay in run.json."""
     rows = []
     for item in results:
         records = (item.get("hidden") or {}).get("attempt_records") or []
@@ -838,7 +1211,10 @@ def _verifier_reruns(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "sample": item.get("sample"),
                 "first_rc": "timeout" if first.get("timed_out") else first.get("rc"),
                 "rerun": _pytest_summary_line(last.get("output_tail")) or last.get("rc"),
-                "attempts": records,
+                "attempts": [
+                    {key: record.get(key) for key in _COMMITTED_ATTEMPT_FIELDS if key in record}
+                    for record in records
+                ],
             }
         )
     return rows
@@ -855,8 +1231,51 @@ def _timeout_rows(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "hidden_passed": bool((item.get("hidden") or {}).get("passed")),
         }
         for item in results
-        if item.get("timed_out")
+        if item.get("timed_out") and item.get("status") in MEASURED_STATUSES
     ]
+
+
+def _unmeasured_rows(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every row kept out of n: a harness error or a run the verifier never judged."""
+    return [
+        {
+            "task": item.get("task"),
+            "condition": item.get("condition"),
+            "sample": item.get("sample"),
+            "status": item.get("status"),
+            # The exception type only: the message can carry host paths, which stay in run.json.
+            "error_type": _error_type(item.get("error")),
+        }
+        for item in results
+        if item.get("status") not in MEASURED_STATUSES
+    ]
+
+
+def _error_type(error: Any) -> str | None:
+    return str(error).split(":", 1)[0].strip() or None if error else None
+
+
+def _retried_attempts(path: Path) -> list[dict[str, Any]]:
+    """The committed view of retried.jsonl: one record per replaced error row."""
+    if not path.is_file():
+        return []
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        rows.append(
+            {
+                "task": item.get("task"),
+                "condition": item.get("condition"),
+                "sample": item.get("sample"),
+                "status": item.get("status"),
+                "error_type": _error_type(item.get("error")),
+                "retried_at": item.get("retried_at"),
+            }
+        )
+    return rows
 
 
 def _summary_document(
@@ -871,6 +1290,9 @@ def _summary_document(
     timeouts: list[dict[str, Any]],
     verifier_reruns: list[dict[str, Any]],
     caveats: list[str],
+    harness: dict[str, Any] | None = None,
+    unmeasured: list[dict[str, Any]] | None = None,
+    retried_attempts: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """summary.json: the committed Track B shape, plus a RELATIVE pointer to the sibling
     scorecard so a reader of the summary alone can reach the derived facts. The validator
@@ -881,15 +1303,148 @@ def _summary_document(
         "scorecard": "scorecard.json",
         "plugin_version": provenance["plugin_version"],
         "plugin_sha": provenance["plugin_sha"],
+        "harness": harness,
         "model": model,
         "samples": samples,
         "n_runs": n_runs,
         "overall": overall,
         "rows": rows,
         "timeouts": timeouts,
+        "unmeasured": unmeasured or [],
+        "retried_attempts": retried_attempts or [],
         "verifier_reruns": verifier_reruns,
         "caveats": caveats,
     }
+
+
+def _git_text(*args: str) -> str | None:
+    try:
+        return _git(REPO, *args)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def harness_provenance(claude: Path | None = None) -> dict[str, Any]:
+    """The harness revision a run used: repo HEAD, whether bench/runner or bench/tasks differ
+    from it (tracked or untracked), the committed git tree of bench/tasks, and the Claude Code
+    CLI version. None marks a value that could not be read, never a guess."""
+    status = _git_text("status", "--porcelain", "--untracked-files=all", "--", "bench/runner", "bench/tasks")
+    version = None
+    binary = claude or CLAUDE
+    try:
+        proc = subprocess.run(
+            [str(binary), "--version"], capture_output=True, text=True, timeout=30, env=_git_env()
+        )
+        if proc.returncode == 0:
+            version = proc.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        version = None
+    return {
+        "repo_head": _git_text("rev-parse", "HEAD"),
+        "runner_dirty": None if status is None else any(
+            line[3:].startswith("bench/runner") for line in status.splitlines()
+        ),
+        "tasks_dirty": None if status is None else any(
+            line[3:].startswith("bench/tasks") for line in status.splitlines()
+        ),
+        "tasks_tree": _git_text("rev-parse", "HEAD:bench/tasks"),
+        "claude_version": version,
+    }
+
+
+def _distinct_harness(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each distinct harness record among the rows, so a resumed run-id shows its mix."""
+    seen: list[dict[str, Any]] = []
+    for item in results:
+        record = item.get("harness")
+        if record is not None and record not in seen:
+            seen.append(record)
+    return seen
+
+
+RUN_CAVEATS = [
+    "outcome_pass uses hidden tests (JUnit: >=1 passed and 0 skipped); completed uses the sentinel",
+    "status is timeout-first: a run that hit its session cap is a timeout even if hidden tests passed",
+    "n, rates and means cover measured rows only (success, timeout, hidden_fail, exited_incomplete); "
+    "error and no_verdict rows are listed under unmeasured and never enter a rate",
+    "elapsed_seconds runs from spawn to the end of the post-run quiet window, so it includes the "
+    "startup screens and up to 15 s of quiet wait; session_seconds is prompt-to-end-of-wait",
+    "mean elapsed and tokens are censored by the session cap, so they are lower bounds for timed-out runs",
+    "PACT token counts are summed assistant usage from the child transcript tree, not USD",
+    "the verifier shuts out subject pytest config, but imported subject code can still tamper in-process",
+]
+
+
+def build_documents(
+    results: list[dict[str, Any]],
+    *,
+    run_id: str,
+    provenance: dict[str, Any],
+    model: str,
+    samples: int,
+    requested: dict[str, Any],
+    harness: dict[str, Any] | None,
+    caveats: list[str],
+    retried_attempts: list[dict[str, Any]] | None = None,
+    derivation: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(scorecard, summary) from result rows: the one producer for a live matrix and for a
+    re-verification, so the two cannot aggregate differently."""
+    agg = aggregate(results)
+    timeouts = _timeout_rows(results)
+    verifier_reruns = _verifier_reruns(results)
+    unmeasured = _unmeasured_rows(results)
+    measured = [item for item in results if item.get("status") in MEASURED_STATUSES]
+    overall = aggregate_overall(results)
+    scorecard: dict[str, Any] = {
+        "schema": "pact-bench/track-b-scorecard/1",
+        "run_id": run_id,
+        **provenance,
+        "harness": harness,
+        "harness_rows": _distinct_harness(results),
+        "model": model,
+        "samples": samples,
+        "n_runs": len(results),
+        "n_measured": len(measured),
+        "tasks": sorted({item.get("task") for item in results if item.get("task")}),
+        "conditions": sorted({item.get("condition") for item in results if item.get("condition")}),
+        "requested": requested,
+        "session_timeout_seconds": sorted(
+            {item["session_timeout_seconds"] for item in measured if item.get("session_timeout_seconds")}
+        ),
+        "session_timeout_seconds_missing": sum(1 for item in measured if not item.get("session_timeout_seconds")),
+        # Read from the rows, never the current constant: a row with no recorded cap is counted.
+        "verifier_timeout_seconds": sorted(
+            {item["verifier_timeout_seconds"] for item in measured if item.get("verifier_timeout_seconds")}
+        ),
+        "verifier_timeout_seconds_missing": sum(1 for item in measured if not item.get("verifier_timeout_seconds")),
+        "status_counts": dict(Counter(item.get("status") for item in results)),
+        "overall": overall,
+        "rows": agg["rows"],
+        "timeouts": timeouts,
+        "unmeasured": unmeasured,
+        "retried_attempts": retried_attempts or [],
+        "verifier_reruns": verifier_reruns,
+        "caveats": caveats,
+    }
+    if derivation is not None:
+        scorecard["derivation"] = derivation
+    summary = _summary_document(
+        run_id=run_id,
+        provenance=provenance,
+        model=model,
+        samples=samples,
+        n_runs=len(results),
+        overall=overall,
+        rows=agg["rows"],
+        timeouts=timeouts,
+        verifier_reruns=verifier_reruns,
+        caveats=caveats,
+        harness=harness,
+        unmeasured=unmeasured,
+        retried_attempts=retried_attempts,
+    )
+    return scorecard, summary
 
 
 def _checked_temp_root(value: str) -> Path:
@@ -911,13 +1466,10 @@ def _check_resume_model(results: list[dict[str, Any]], model: str) -> None:
             )
 
 
-MEASURED_STATUSES = {"success", "timeout", "hidden_fail"}
-
-
 def _matrix_exit_code(results: list[dict[str, Any]]) -> int:
-    """0 when at least one measured outcome exists. A timeout and a hidden failure are
-    measured outcomes; only a matrix with nothing but harness errors (or no rows at all)
-    exits non-zero, so an all-timeout run is a completed run."""
+    """0 when at least one measured outcome exists. A timeout, a hidden failure and an
+    incomplete exit are measured outcomes; only a matrix with nothing but harness errors or
+    unjudged rows (or no rows at all) exits non-zero, so an all-timeout run is a completed run."""
     return 0 if any(item.get("status") in MEASURED_STATUSES for item in results) else 1
 
 
@@ -949,17 +1501,25 @@ def run_matrix(args: argparse.Namespace) -> int:
             existing_keys.add((item["task"], item["condition"], int(item["sample"])))
     _check_resume_model(results, args.model)
     retry: set[tuple[str, str, int]] = set()
+    replaced_rows: list[dict[str, Any]] = []
     if args.retry_errors:
+        # Only a harness error is retryable; a measured outcome (exited_incomplete included)
+        # is the subject's result, and re-running it would re-roll the population.
         retry = {
             key
             for key in existing_keys
             if any(
-                item.get("status") == "error"
+                item.get("status") in RETRYABLE_STATUSES
                 and (item["task"], item["condition"], int(item["sample"])) == key
                 for item in results
             )
         }
         if retry:
+            replaced_rows = [
+                item
+                for item in results
+                if (item["task"], item["condition"], int(item["sample"])) in retry
+            ]
             results = [
                 item
                 for item in results
@@ -970,12 +1530,20 @@ def run_matrix(args: argparse.Namespace) -> int:
     print(json.dumps({"run_id": run_id, "new_jobs": len(jobs), "already_done": len(existing_keys), "tasks": [t.id for t in tasks]}, indent=2), flush=True)
     if args.dry_run:
         return 0
+    retried_path = out_dir / "retried.jsonl"
     if retry:
         # Written only after the dry-run return: a preview must never edit the retained rows
-        # (and must not drop malformed JSONL lines the reader skipped).
-        results_path.write_text(
-            "".join(json.dumps(item) + "\n" for item in results), encoding="utf-8"
-        )
+        # (and must not drop malformed JSONL lines the reader skipped). The replaced rows are
+        # appended to retried.jsonl BEFORE results.jsonl is rewritten, and the rewrite is an
+        # atomic replace, so a kill mid-retry cannot lose the row it was replacing.
+        retried_at = utc_now()
+        with retried_path.open("a", encoding="utf-8") as fh:
+            for item in replaced_rows:
+                fh.write(json.dumps({**item, "retried_at": retried_at}) + "\n")
+        staged = results_path.with_name(results_path.name + ".tmp")
+        staged.write_text("".join(json.dumps(item) + "\n" for item in results), encoding="utf-8")
+        os.replace(staged, results_path)
+    harness = harness_provenance()
     # check_clean_root also resolves the path: the workspace joins the verifier child's
     # sys.path, where a relative entry would resolve against the child's cwd (wrong tree).
     temp_root = _checked_temp_root(args.temp_root)
@@ -993,6 +1561,7 @@ def run_matrix(args: argparse.Namespace) -> int:
                     temp_root,
                     args.timeout,
                     args.model,
+                    harness,
                 ): (task, condition, sample)
                 for task, condition, sample in jobs
             }
@@ -1028,57 +1597,20 @@ def run_matrix(args: argparse.Namespace) -> int:
                     ),
                     flush=True,
                 )
-    agg = aggregate(results)
-    provenance = _probe_provenance(Path(args.probe))
-    timeouts = _timeout_rows(results)
-    verifier_reruns = _verifier_reruns(results)
-    caveats = [
-        "outcome_pass uses hidden tests (JUnit: >=1 passed and 0 skipped); completed uses the sentinel",
-        "status is timeout-first: a run that hit its session cap is a timeout even if hidden tests passed",
-        "mean elapsed and tokens are censored by the session cap, so they are lower bounds for timed-out runs",
-        "PACT token counts are summed assistant usage from the child transcript tree, not USD",
-        "the verifier shuts out subject pytest config, but imported subject code can still tamper in-process",
-    ]
-    scorecard = {
-        "schema": "pact-bench/track-b-scorecard/1",
-        "run_id": run_id,
-        **provenance,
-        "model": args.model,
-        "samples": args.samples,
-        "n_runs": len(results),
-        "tasks": sorted({item.get("task") for item in results if item.get("task")}),
-        "conditions": sorted({item.get("condition") for item in results if item.get("condition")}),
-        "requested": {
+    scorecard, summary = build_documents(
+        results,
+        run_id=run_id,
+        provenance=_probe_provenance(Path(args.probe)),
+        model=args.model,
+        samples=args.samples,
+        requested={
             "samples": args.samples,
             "tasks": [task.id for task in tasks],
             "conditions": conditions,
         },
-        "session_timeout_seconds": sorted(
-            {item["session_timeout_seconds"] for item in results if item.get("session_timeout_seconds")}
-        ),
-        # Rows in this run-id whose cap was not recorded (legacy rows after a resume).
-        "session_timeout_seconds_missing": sum(
-            1 for item in results if not item.get("session_timeout_seconds")
-        ),
-        "verifier_timeout_seconds": VERIFIER_TIMEOUT,
-        "status_counts": dict(Counter(item.get("status") for item in results)),
-        "overall": aggregate_overall(results),
-        "rows": agg["rows"],
-        "timeouts": timeouts,
-        "verifier_reruns": verifier_reruns,
-        "caveats": caveats,
-    }
-    summary = _summary_document(
-        run_id=run_id,
-        provenance=provenance,
-        model=args.model,
-        samples=args.samples,
-        n_runs=len(results),
-        overall=scorecard["overall"],
-        rows=scorecard["rows"],
-        timeouts=timeouts,
-        verifier_reruns=verifier_reruns,
-        caveats=caveats,
+        harness=harness,
+        caveats=list(RUN_CAVEATS),
+        retried_attempts=_retried_attempts(retried_path),
     )
     (out_dir / "scorecard.json").write_text(json.dumps(scorecard, indent=2) + "\n", encoding="utf-8")
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

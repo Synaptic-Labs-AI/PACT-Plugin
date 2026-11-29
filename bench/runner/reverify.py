@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Re-verify retained Track B workspaces under the shipped verifier.
+
+WHAT THIS OWNS
+  - For every row of a retained raw run (<source>/results.jsonl), an integrity check of the
+    subject's retained workspace (INTEGRITY_RULE): it exists, its HEAD is the commit the row
+    recorded, no tracked file is modified, and no file outside .git is newer than the run's
+    pty.log. Untracked session output is allowed, copied, scored and listed per row.
+  - A scratch copy of each workspace that passes the check, scored by track_b.run_hidden_tests
+    (the shipped verifier: allowlisted env, runner-owned ini, verdict.is_pass). The retained
+    workspace itself is never written.
+  - Evidence recomputed from each retained run directory with the shipped parsers
+    (parse_journal, parse_subagents, parse_tokens).
+  - results.jsonl, scorecard.json and summary.json in --out, produced by track_b.build_documents
+    (the same producer a live matrix uses) with a derivation block that names the original
+    scorer, the integrity checks, and every row whose verdict changed.
+
+A row that fails integrity is status "error" (no verdict produced) and leaves n; the original
+verdict is never reused for it.
+
+USED BY
+  The committed bench/track-b/results/4.8.38/track-b-n3-2026-11-26b artifacts. Run:
+    bench/.venv/bin/python bench/runner/reverify.py \
+      --source bench/.runs/track-b/n3-2026-11-26b --run-id track-b-n3-2026-11-26b \
+      --model 'deepseek-flash[1m]' --samples 3 --derived-session-cap 1800 \
+      --caveats-file bench/track-b/results/4.8.38/track-b-n3-2026-11-26b/reverify-caveats.json \
+      --out bench/.runs/track-b/n3-2026-11-26b-reverify
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from runner import track_b  # noqa: E402
+
+ORIGINAL_SCORER = (
+    "an earlier runner revision, not in this tree: it ran `python -m pytest -q hidden_tests` from the "
+    "workspace cwd with the host environment, scored a pass on exit code 0 alone (no JUnit report, "
+    "no passed/skipped gate), capped the verifier at 120 s with no retry, and recorded no session cap"
+)
+INTEGRITY_CHECKS = [
+    "the workspace recorded in the row exists",
+    "git HEAD equals the commit the row recorded",
+    "no tracked file is modified or staged (git status --porcelain --untracked-files=no is empty)",
+    "no file outside .git, tracked or untracked, is newer than the run's pty.log",
+]
+# The integrity rule as ruled for this re-verification, recorded verbatim in the derivation.
+INTEGRITY_RULE = (
+    "integrity = HEAD equals the recorded commit AND no tracked file modified; untracked session "
+    "output is allowed because the original verifier scored the same tree"
+)
+# Untracked files are not a failure: they are copied and scored with the workspace and listed
+# per row (derivation.integrity.untracked_by_row).
+
+
+def _run_dir(source: Path, row: dict[str, Any]) -> Path:
+    return source / str(row["task"]) / str(row["condition"]) / f"sample-{int(row['sample'])}"
+
+
+def check_integrity(row: dict[str, Any], run_dir: Path) -> tuple[list[str], list[str]]:
+    """(failures, untracked). Each failure is a sentence; no failures means the workspace is
+    the code the session left behind. untracked lists the session's untracked paths."""
+    failures: list[str] = []
+    workspace = Path(str(row.get("workspace") or ""))
+    log = run_dir / "pty.log"
+    if not row.get("workspace") or not workspace.is_dir():
+        return [f"workspace missing: {row.get('workspace')}"], []
+    if not log.is_file():
+        return [f"pty.log missing: {log}"], []
+    try:
+        head = track_b._git(workspace, "rev-parse", "HEAD")
+        tracked = track_b._git(workspace, "status", "--porcelain", "--untracked-files=no")
+        untracked = track_b._git(workspace, "ls-files", "--others")
+    except Exception as exc:
+        return [f"git failed: {type(exc).__name__}: {exc}"], []
+    if head != row.get("commit"):
+        failures.append(f"HEAD {head} is not the recorded commit {row.get('commit')}")
+    if tracked:
+        failures.append(f"tracked tree not clean: {len(tracked.splitlines())} modified path(s)")
+    cutoff = log.stat().st_mtime
+    newer = [
+        path.relative_to(workspace).as_posix()
+        for path in workspace.rglob("*")
+        if ".git" not in path.relative_to(workspace).parts
+        and (path.is_file() or path.is_symlink())
+        and path.lstat().st_mtime > cutoff
+    ]
+    if newer:
+        failures.append(f"{len(newer)} file(s) newer than pty.log: {sorted(newer)[:5]}")
+    return failures, sorted(untracked.splitlines())
+
+
+def _evidence(run_dir: Path) -> dict[str, Any]:
+    config_dir = run_dir / "config"
+    return {
+        "journal": track_b.parse_journal(config_dir),
+        "subagents": track_b.parse_subagents(config_dir),
+        "tokens": track_b.parse_tokens(config_dir),
+    }
+
+
+def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path) -> dict[str, Any]:
+    run_dir = _run_dir(source, row)
+    task = track_b.load_task(tasks_root / str(row["task"]))
+    original_hidden = row.get("hidden") or {}
+    new: dict[str, Any] = {
+        key: row.get(key)
+        for key in ("task", "condition", "sample", "run_id", "workspace", "log", "commit", "branch", "sentinel", "timed_out",
+                    "elapsed_seconds", "auto_approvals", "screens_cleared", "exit_code")
+    }
+    new.update(
+        schema="pact-bench/track-b-run/1",
+        original={
+            "status": row.get("status"),
+            "hidden_rc": original_hidden.get("rc"),
+            "hidden_passed": original_hidden.get("passed"),
+        },
+        # The raw rows record no session cap; the verifier cap is the re-verification's own.
+        session_timeout_seconds=row.get("session_timeout_seconds"),
+        verifier_timeout_seconds=track_b.VERIFIER_TIMEOUT,
+        session_exception=bool(row.get("error")),
+        error=row.get("error"),
+    )
+    new.update(_evidence(run_dir))
+    failures, untracked = check_integrity(row, run_dir)
+    new["integrity"] = {"passed": not failures, "failures": failures, "untracked": untracked}
+    if failures:
+        new["hidden"] = {"rc": None, "passed": False, "verdict": "error", "output_tail": "; ".join(failures)}
+        new["error"] = "IntegrityError: " + "; ".join(failures)
+    else:
+        verify_dir = out / "verify" / str(row["task"]) / str(row["condition"]) / f"sample-{int(row['sample'])}"
+        if verify_dir.exists():
+            shutil.rmtree(verify_dir)
+        verify_dir.mkdir(parents=True)
+        scratch = Path(tempfile.mkdtemp(prefix="pact-track-b-reverify-"))
+        try:
+            copy = scratch / "workspace"
+            shutil.copytree(Path(row["workspace"]), copy, symlinks=True)
+            new["hidden"] = track_b.run_hidden_tests(task, copy, verify_dir)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+    new["outcome_pass"] = bool(new["hidden"].get("passed"))
+    new["completed"] = bool(new["sentinel"])
+    new["status"] = track_b.classify(new)
+    return new
+
+
+def _changed_verdicts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every row whose re-verified status differs from the original scorer's."""
+    changed = []
+    for row in rows:
+        if row["status"] == row["original"]["status"]:
+            continue
+        hidden = row.get("hidden") or {}
+        changed.append(
+            {
+                "task": row["task"],
+                "condition": row["condition"],
+                "sample": row["sample"],
+                "original_status": row["original"]["status"],
+                "original_hidden_rc": row["original"]["hidden_rc"],
+                "original_hidden_passed": row["original"]["hidden_passed"],
+                "reverified_status": row["status"],
+                "reverified_counts": hidden.get("counts"),
+                "integrity_passed": row["integrity"]["passed"],
+            }
+        )
+    return changed
+
+
+def _file_caveats(path: str | None) -> list[str]:
+    if not path:
+        return []
+    caveats = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(caveats, list) or not all(isinstance(item, str) for item in caveats):
+        raise SystemExit(f"{path}: expected a JSON list of strings")
+    return caveats
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Re-verify retained Track B workspaces under the shipped verifier.")
+    parser.add_argument("--source", required=True, help="retained raw run directory holding results.jsonl")
+    parser.add_argument("--out", required=True, help="output directory (gitignored run state)")
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--model", required=True, help="the model the raw rows were produced with")
+    parser.add_argument("--samples", type=int, required=True)
+    parser.add_argument("--probe", default=str(track_b.DEFAULT_PROBE), help="prepared probe whose manifest names the plugin")
+    parser.add_argument("--tasks-root", default=str(track_b.TASKS))
+    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--caveat", action="append", default=[],
+                        help="a run-specific caveat appended to the scorecard (repeatable)")
+    parser.add_argument("--caveats-file", default=None,
+                        help="a JSON list of run-specific caveats, appended before any --caveat")
+    parser.add_argument("--derived-session-cap", type=int, default=None,
+                        help="session cap derived from the raw elapsed times, when the rows record none")
+    args = parser.parse_args(argv)
+    source = Path(args.source).resolve()
+    out = Path(args.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    raw = [json.loads(line) for line in (source / "results.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        rows = list(pool.map(lambda row: reverify_row(row, source, out, Path(args.tasks_root)), raw))
+    rows.sort(key=lambda row: (row["task"], row["condition"], int(row["sample"])))
+    (out / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    harness = track_b.harness_provenance()
+    integrity_passed = sum(1 for row in rows if row["integrity"]["passed"])
+    session_recorded = any(row.get("session_timeout_seconds") for row in rows)
+    derivation = {
+        "source": f"bench/.runs/track-b/{source.name}/results.jsonl",
+        "producer": "bench/runner/reverify.py through track_b.build_documents",
+        "method": "re-verification of every retained workspace under the shipped verifier",
+        "raw_runner_revision": ORIGINAL_SCORER,
+        "fields_normalised_to_the_fixed_runner": {
+            "outcome_pass": "hidden.passed from the re-verification",
+            "completed": "sentinel, as recorded",
+            "timed_out": "as recorded",
+            "verifier_timeout_seconds": track_b.VERIFIER_TIMEOUT,
+            "tokens": "recomputed from the retained transcripts by the shipped parse_tokens",
+            "journal": "recomputed from the retained journals by the shipped parse_journal",
+        },
+        "caps": {
+            "verifier": {"recorded": True, "seconds": track_b.VERIFIER_TIMEOUT,
+                         "evidence": "the re-verification's own cap, recorded in every row"},
+            "session": (
+                {"recorded": True}
+                if session_recorded
+                else {"recorded": False, "derived_seconds": args.derived_session_cap,
+                      "evidence": "no raw row records the cap; derived from the elapsed times of the timed-out runs"}
+            ),
+        },
+        "integrity": {
+            "rule": INTEGRITY_RULE,
+            "checks": INTEGRITY_CHECKS,
+            "rows": len(rows),
+            "passed": integrity_passed,
+            # Untracked session output was copied with the workspace and scored, as originally.
+            "rows_with_untracked_files": sum(1 for row in rows if row["integrity"]["untracked"]),
+            # Workspace-relative paths only, one record per row that had untracked files.
+            "untracked_by_row": [
+                {"task": row["task"], "condition": row["condition"], "sample": row["sample"],
+                 "paths": row["integrity"]["untracked"]}
+                for row in rows
+                if row["integrity"]["untracked"]
+            ],
+        },
+        "changed_verdicts": _changed_verdicts(rows),
+    }
+    caveats = list(track_b.RUN_CAVEATS) + [
+        "outcomes are from a re-verification of the retained workspaces under the shipped verifier; "
+        "the original scorer was " + ORIGINAL_SCORER,
+        "elapsed_seconds is as recorded by the original runner; session_seconds was not recorded",
+    ] + _file_caveats(args.caveats_file) + list(args.caveat)
+    scorecard, summary = track_b.build_documents(
+        rows,
+        run_id=args.run_id,
+        provenance=track_b._probe_provenance(Path(args.probe)),
+        model=args.model,
+        samples=args.samples,
+        requested={
+            "samples": args.samples,
+            "tasks": sorted({row["task"] for row in rows}),
+            "conditions": sorted({row["condition"] for row in rows}),
+        },
+        harness=harness,
+        caveats=caveats,
+        derivation=derivation,
+    )
+    (out / "scorecard.json").write_text(json.dumps(scorecard, indent=2) + "\n", encoding="utf-8")
+    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({"rows": len(rows), "integrity_passed": integrity_passed,
+                      "status_counts": scorecard["status_counts"],
+                      "changed_verdicts": derivation["changed_verdicts"]}, indent=2))
+    return 0 if integrity_passed == len(rows) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

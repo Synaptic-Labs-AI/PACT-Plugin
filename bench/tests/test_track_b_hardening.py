@@ -34,7 +34,7 @@ def _task(hidden: Path) -> track_b.Task:
 def test_sentinel_is_reread_after_the_wait_loop(tmp_path: Path) -> None:
     sentinel = tmp_path / "DONE"
     deadline_passed = time.time() - 1
-    sentinel.write_text("", encoding="utf-8")
+    sentinel.write_text("DONE\n", encoding="utf-8")
     # The loop saw nothing, but DONE appeared between the last poll and the deadline.
     assert track_b._finalise_completion(sentinel, False, deadline_passed) == (True, False)
     # Control: with no file, a passed deadline is still a timeout; a loop sighting wins.
@@ -82,6 +82,11 @@ REPORTS = {
         '<testcase name="c"><error/></testcase><testcase name="d"><skipped type="pytest.xfail"/>'
         "</testcase><testcase name=\"e\"><skipped type=\"pytest.skip\"/></testcase></testsuite>"
     ),
+    # A report carrying a DTD or entity is refused before parsing, by both readers.
+    "dtd": (
+        '<?xml version="1.0"?><!DOCTYPE t [<!ENTITY p "x">]>'
+        '<testsuite><testcase name="a"/></testsuite>'
+    ),
 }
 
 
@@ -94,6 +99,9 @@ def test_junit_detector_matches_the_task_validator(tmp_path: Path, name: str) ->
     report = tmp_path / f"{name}.xml"
     report.write_text(REPORTS[name], encoding="utf-8")
     assert track_b._junit_counts(report) == validate._junit_counts(report)
+    if name == "dtd":
+        # Agreement alone would also hold if both readers accepted the DTD: pin the refusal.
+        assert validate._junit_counts(report) == {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0}
 
 
 def test_verifier_dir_refuses_a_planted_symlink(tmp_path: Path) -> None:
@@ -214,7 +222,8 @@ def test_resume_refuses_a_different_model() -> None:
 def test_summary_row_marks_rows_without_a_recorded_session_cap() -> None:
     rows = [
         {"task": "a", "condition": "pact", "status": "success", "session_timeout_seconds": 1800},
-        {"task": "a", "condition": "pact", "status": "error"},
+        # A measured legacy row with no cap: an error row is unmeasured and not counted here.
+        {"task": "a", "condition": "pact", "status": "hidden_fail"},
     ]
     summary = track_b._summary_row("a", "pact", rows)
     assert summary["session_timeout_seconds"] == [1800]

@@ -34,14 +34,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
 # Run directly (python bench/tasks/validate.py), bench/ is not on sys.path yet.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from external.runner import prepare  # noqa: E402
-from runner import track_b  # noqa: E402
+from runner import verdict  # noqa: E402
 
 REQUIRED_FIELDS = (
     "schema",
@@ -179,10 +178,10 @@ def validate_task(task_dir: Path, python: str) -> dict[str, Any]:
 def _hidden_pytest_cmd(
     python: str, workspace: Path, hidden: Path, ini: Path, report: Path | None = None
 ) -> list[str]:
-    """The runner's verifier command for hidden tests, taken from its single source of truth
-    (runner.track_b.verifier_command) rather than copied: a parallel argv would drift the
-    moment track_b.py changes, and validation would stop proving what production does."""
-    return track_b.verifier_command(python, workspace, ini, hidden, report)
+    """The runner's verifier command for hidden tests, taken from the shared verdict module
+    (runner.verdict.verifier_command) rather than copied: a parallel argv would drift, and
+    validation would stop proving what production does."""
+    return verdict.verifier_command(python, workspace, ini, hidden, report)
 
 
 def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python: str, timeout: int) -> None:
@@ -242,13 +241,14 @@ def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python
         after = _run(_hidden_pytest_cmd(python, work, work / HIDDEN_DIR, hidden_ini, report), work, task_id, timeout)
         if after.returncode == 0 and not report.is_file():
             raise TaskInvalid(f"{task_id}: pytest wrote no JUnit report for the hidden-after run (junitxml disabled?)")
-        after_counts = _junit_counts(report) if report.is_file() else {"passed": 0, "skipped": 0}
+        after_counts, after_report = verdict.read_junit(report)
         if after.returncode != 0:
             raise TaskInvalid(f"{task_id}: hidden tests failed after gold patch:\n{after.stdout[-4000:]}\n{after.stderr[-2000:]}")
-        if after_counts["passed"] < 1 or after_counts["skipped"]:
+        # The runner's verdict rule, not a copy of it: the messages below say which clause failed.
+        if not verdict.is_pass(after.returncode, after_counts, after_report):
             raise TaskInvalid(
                 f"{task_id}: after the gold patch hidden tests must run and pass, none skipped: "
-                f"{after_counts['passed']} passed, {after_counts['skipped']} skipped"
+                f"{after_counts['passed']} passed, {after_counts['skipped']} skipped (report {after_report})"
             )
 
         seed_after, seed_after_counts = counted("seed-after", f"--ignore={HIDDEN_DIR}")
@@ -261,16 +261,9 @@ def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python
 
 
 def _junit_counts(report: Path) -> dict[str, int]:
-    """Per-testcase outcome counts; an expected failure (xfail) is counted apart from a skip."""
-    counts = {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0}
-    for case in ET.parse(report).getroot().iter("testcase"):
-        if case.find("failure") is not None or case.find("error") is not None:
-            counts["failed"] += 1
-        elif (skip := case.find("skipped")) is not None:
-            counts["xfailed" if skip.get("type") == "pytest.xfail" else "skipped"] += 1
-        else:
-            counts["passed"] += 1
-    return counts
+    """Per-testcase outcome counts from the shared parser (an xfail is not a skip; a report
+    with a DTD or entity, or one that does not parse, counts as nothing having run)."""
+    return verdict.junit_counts(report)
 
 
 def _outside_links(directory: Path, task_dir: Path) -> list[str]:

@@ -1,0 +1,149 @@
+"""The one hidden-test verdict rule, shared by the Track B runner and the task validator.
+
+WHAT THIS OWNS
+  - verifier_command: the pytest argv that scores a subject workspace.
+  - read_junit: per-testcase JUnit counts plus the report's status (ok, missing, refused,
+    unparseable), refusing a report that declares a DTD or entity before parsing.
+  - is_pass: rc 0 AND a parsed report with at least one passed and no skipped test.
+  - read_regular: the one no-follow, non-blocking, size-capped file read, also used by the
+    runner's evidence parsers and sentinel check.
+
+USED BY
+  bench/runner/track_b.py (run_hidden_tests), bench/runner/reverify.py and
+  bench/tasks/validate.py. Standard library only, so the validator does not import the PTY
+  runner to reach the rule.
+"""
+from __future__ import annotations
+
+import os
+import stat
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+# The workspace is appended only AFTER pytest is imported. `-P` keeps the cwd off sys.path
+# while modules resolve, so a subject-authored pytest.py or pytest/ package cannot shadow the
+# installed pytest; append (not insert) so the workspace can never shadow an importable module.
+VERIFIER_BOOTSTRAP = (
+    "import sys, pytest; sys.path.append(sys.argv[1]); raise SystemExit(pytest.main(sys.argv[2:]))"
+)
+
+REPORT_OK = "ok"
+REPORT_MISSING = "missing"
+REPORT_REFUSED = "refused_dtd"
+REPORT_UNPARSEABLE = "unparseable"
+# A symlink, a FIFO or device, or a report larger than the cap: refused without reading it.
+REPORT_UNREADABLE = "unreadable"
+# The subject's imported code can replace the report, so the read is bounded.
+REPORT_READ_LIMIT = 64 * 1024 * 1024
+
+
+def verifier_command(
+    python: Path | str,
+    workspace: Path,
+    ini: Path,
+    hidden: Path,
+    report: Path | None = None,
+) -> list[str]:
+    """The verifier's pytest argv: an explicit ini, no addopts, no randomisation or cache
+    plugins, and a confcutdir at the hidden-tests directory."""
+    command = [
+        str(python),
+        "-P",
+        "-c",
+        VERIFIER_BOOTSTRAP,
+        str(workspace),
+        "-q",
+        "-p",
+        "no:randomly",
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "addopts=",
+        "-c",
+        str(ini),
+        f"--confcutdir={hidden}",
+    ]
+    if report is not None:
+        command.append(f"--junitxml={report}")
+    command.append(str(hidden))
+    return command
+
+
+def empty_counts() -> dict[str, int]:
+    return {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0}
+
+
+def junit_report_has_dtd(raw: bytes) -> bool:
+    """True when the report declares a DTD or an entity. Checked on DECODED text, not raw
+    bytes: expat decodes UTF-16/32, where the ASCII marker is not contiguous in the bytes."""
+    candidates = [raw.decode("utf-8", errors="ignore")]
+    for encoding in ("utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be"):
+        candidates.append(raw.decode(encoding, errors="ignore"))
+    return any("<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper() for text in candidates)
+
+
+def read_junit(report: Path) -> tuple[dict[str, int], str]:
+    """(counts, report_status). An xfail is not a skip. A missing, refused or unparseable
+    report yields zero counts, so it can never pass; the status says which, so a broken
+    report is recorded on its attempt instead of raising out of the verifier."""
+    counts = empty_counts()
+    if not os.path.lexists(report):
+        return counts, REPORT_MISSING
+    raw = read_regular(report, REPORT_READ_LIMIT)
+    if raw is None:
+        return counts, REPORT_UNREADABLE
+    # The subject can write this path and ElementTree expands internal entities.
+    if junit_report_has_dtd(raw):
+        return counts, REPORT_REFUSED
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return counts, REPORT_UNPARSEABLE
+    for case in root.iter("testcase"):
+        if case.find("failure") is not None or case.find("error") is not None:
+            counts["failed"] += 1
+        elif (skip := case.find("skipped")) is not None:
+            counts["xfailed" if skip.get("type") == "pytest.xfail" else "skipped"] += 1
+        else:
+            counts["passed"] += 1
+    return counts, REPORT_OK
+
+
+def read_regular(path: Path, limit: int) -> bytes | None:
+    """The bytes of a regular, non-symlink file of at most limit bytes, else None. O_NOFOLLOW
+    and O_NONBLOCK, so neither a link nor a FIFO is followed or blocks the verifier."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            data = fh.read(limit + 1)
+        return None if len(data) > limit else data
+    finally:
+        os.close(fd)
+
+
+def junit_counts(report: Path) -> dict[str, int]:
+    return read_junit(report)[0]
+
+
+def is_pass(rc: int | None, counts: dict[str, int], report_status: str = REPORT_OK) -> bool:
+    """The verdict rule: exit 0, a parsed report, at least one passed and none skipped, so
+    --collect-only, an empty suite and a skip-all run cannot pass."""
+    return rc == 0 and report_status == REPORT_OK and counts["passed"] >= 1 and counts["skipped"] == 0
+
+
+def _self_check() -> None:
+    assert is_pass(0, {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0})
+    assert not is_pass(0, {"passed": 1, "failed": 0, "skipped": 1, "xfailed": 0})
+    assert not is_pass(0, empty_counts())
+    assert not is_pass(1, {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0})
+    assert not is_pass(0, {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0}, REPORT_UNPARSEABLE)
+
+
+if __name__ == "__main__":
+    _self_check()
