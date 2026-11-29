@@ -694,6 +694,58 @@ def test_an_empty_token_file_is_a_setup_error_not_an_exit(tmp_path: Path) -> Non
         track_b.prepare.build_child_env({}, tmp_path / "scratch", tmp_path / "token", "https://example.invalid")
 
 
+def test_a_token_longer_than_the_overlap_is_judged_whole_across_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repo, run_dir, temp_root, live = _own_run_tree(tmp_path, monkeypatch)
+    monkeypatch.setattr(track_b, "SCAN_CHUNK", 16)
+    (run_dir / "verifier-tmp").mkdir()
+    out = run_dir / "verifier-tmp" / "long.txt"
+    deep = "/".join(["d"] * (track_b.SCAN_OVERLAP // 2 + 10))  # > SCAN_OVERLAP bytes
+    # Own-run, then climbing out: only the whole token shows where it lands.
+    out.write_text(f"x {run_dir}/{deep}" + "/.." * (deep.count("/") + 4) + "/README.md y\n", encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert scan["repo_refs"] == ["sample-1/verifier-tmp/long.txt"]
+    # The same long token staying inside run_dir is the run's own.
+    out.write_text(f"x {run_dir}/{deep}/f y\n", encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert scan["repo_refs"] == [] and scan["clean"] is True
+
+
+def test_an_over_cap_token_is_not_judged_and_dirties_the_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _repo, run_dir, temp_root, live = _own_run_tree(tmp_path, monkeypatch)
+    monkeypatch.setattr(track_b, "SCAN_CHUNK", 16)
+    monkeypatch.setattr(track_b, "PATH_TOKEN_CAP", 64)
+    (run_dir / "verifier-tmp").mkdir()
+    (run_dir / "verifier-tmp" / "huge.txt").write_text(f"{run_dir}/" + "a" * 200 + " tail\n", encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert scan["overlong_tokens"] == ["sample-1/verifier-tmp/huge.txt"]
+    assert scan["clean"] is False
+
+
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        ("{run}/..", "repo_refs"),
+        ("{run}/../x", "repo_refs"),
+        # The raw text still names the repository (the substring backstop), and it lands in legacy.
+        ("{run}/../../../../../../../../../../tmp/pact-track-b-x", "legacy_tmp_refs+repo_refs"),
+        ("see {run}/file.", None),
+        ("/proc/self/root{repo}/README.md", "repo_refs"),
+    ],
+    ids=["parent", "parent-sibling", "climb-to-legacy", "sentence-period", "proc-root-backstop"],
+)
+def test_path_tokens_are_normalised_before_the_trailing_period_is_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, key: str | None
+) -> None:
+    fake_repo, run_dir, temp_root, live = _own_run_tree(tmp_path, monkeypatch)
+    (run_dir / "verifier-tmp").mkdir()
+    (run_dir / "verifier-tmp" / "t.txt").write_text(text.format(run=run_dir, repo=fake_repo) + "\n", encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    flagged = {k for k in ("repo_refs", "legacy_tmp_refs", "other_run_refs", "bench_tasks_refs") if scan[k]}
+    assert flagged == (set(key.split("+")) if key else set()), scan
+
+
 QUOTED_TOKEN = 'sk-q"uo\\te-0123456789'
 
 

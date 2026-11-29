@@ -181,8 +181,13 @@ is closable by environment-only isolation:
   normalised path, compared directory by directory, and is the run's own only
   if it is the run directory or inside it, such as pytest's tmp_path links under
   verifier-tmp/; a sibling such as sample-10 or a path that climbs out with `..`
-  is flagged, and a symlink target is judged by where it resolves), `quarantined`, `redacted`, `scan_bytes` (bytes the scan read),
-  `budget_exhausted` (null, `over_scan_budget` or `over_scan_time`), `swept_pids` (`before_verify` and
+  is flagged, and a symlink target is judged by where it resolves; a path token
+  is judged whole across read chunks, normalised before a trailing period is
+  dropped, and backed up by a plain text check for the repository, bench/tasks
+  and legacy /tmp paths), `quarantined`, `redacted`, `scan_bytes` (bytes the scan read),
+  `budget_exhausted` (null, `over_scan_budget` or `over_scan_time`),
+  `overlong_tokens` (path tokens over 64 KiB, recorded unjudged; any makes the
+  row not clean), `swept_pids` (`before_verify` and
   `after_verify`), `ancestor_memory_files`, `archive_error`, `verifier_python_changed` (bench/.venv
   changed during the session) and `plugin_copy_changed` (the PACT arm's plugin
   copy changed during the run; null for solo). `clean` is false when nothing was

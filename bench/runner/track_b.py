@@ -829,7 +829,13 @@ SCAN_CHUNK = 1024 * 1024
 SCAN_OVERLAP = 4096
 # An absolute path token: a "/" and everything up to whitespace, a quote, a bracket or a
 # separator that cannot sit in the paths the scan looks for (":" and "=" split PATH-like lists).
-PATH_TOKEN = re.compile(rb"/[^\x00-\x20\"'<>`|;,:=()\[\]{}\\]*")
+PATH_TOKEN_STOPS = rb"\x00-\x20\"'<>`|;,:=()\[\]{}\\"
+PATH_TOKEN = re.compile(rb"/[^" + PATH_TOKEN_STOPS + rb"]*")
+# The rest of a token already begun in an earlier chunk.
+PATH_TOKEN_TAIL = re.compile(rb"[^" + PATH_TOKEN_STOPS + rb"]*")
+# A token is assembled across chunks up to this length; a longer one is not judged and marks the
+# row not clean (overlong_tokens). Real paths stop at PATH_MAX (4096 on Linux).
+PATH_TOKEN_CAP = 64 * 1024
 # Bounds on the scan, so a huge (or sparse) file the subject leaves cannot make it run without
 # end. Measured on n3-2026-11-26b: the largest file in any run tree was 30,236,760 bytes (a
 # huggingface blob under home/), the largest run tree 71,218,280 bytes and the largest
@@ -893,6 +899,7 @@ def isolation_scan(
       legacy_tmp_refs  the /tmp/pact-track-b-* naming earlier runs used
       bench_tasks_refs this repository's bench/tasks (hidden tests, gold patches, rubrics)
       repo_refs        any path inside this repository
+      overlong_tokens  files holding a path-like token over PATH_TOKEN_CAP, which is not judged
       redacted         files that held a secret value (raw or JSON-escaped), rewritten
       quarantined      {"path", "reason"} for each entry removed unscanned
     No entry is skipped silently; each way the scan could pass one by is handled:
@@ -915,7 +922,7 @@ def isolation_scan(
     values = _secret_forms(secrets)
     if any(len(value) >= SCAN_OVERLAP for value in values):
         raise ValueError("a secret longer than the scan overlap could span a chunk unseen")
-    categories = ("other_run_refs", "legacy_tmp_refs", "bench_tasks_refs", "repo_refs", "redacted")
+    categories = ("other_run_refs", "legacy_tmp_refs", "bench_tasks_refs", "repo_refs", "overlong_tokens", "redacted")
     record: dict[str, Any] = {key: [] for key in categories}
     record.update(files=0, links=0, quarantined=[], scan_bytes=0, budget_exhausted=None)
     deadline = time.time() + SCAN_TIME_BUDGET
@@ -950,8 +957,28 @@ def isolation_scan(
     repo_root, tasks_root = PurePosixPath(str(REPO)), PurePosixPath(str(TASKS))
     temp_base = PurePosixPath(os.path.normpath(str(temp_root)))
 
+    other_run = re.compile(re.escape(str(temp_base)) + "/(" + re.escape(LIVE_PREFIX) + r"[^/]*)")
+    backstop = {"repo_refs": str(repo_root), "bench_tasks_refs": str(tasks_root), "legacy_tmp_refs": LEGACY_LIVE_PREFIX}
+    if any(re.search(rb"[" + PATH_TOKEN_STOPS + rb"]", os.fsencode(needle)) for needle in backstop.values()):
+        # A needle the tokenizer would cut could hide in no single token: refuse to scan.
+        raise ValueError("a reference needle holds a path-token stop character")
+
+    def normalised(token: str) -> PurePosixPath:
+        """normpath first, then drop one trailing sentence period unless the last component is
+        "." or ".." (normpath has already resolved those, so "<run_dir>/.." never becomes
+        "<run_dir>/")."""
+        text = os.path.normpath("/" + token.lstrip("/"))
+        path = PurePosixPath(text)
+        if text.endswith(".") and path.name not in (".", ".."):
+            path = PurePosixPath(text[:-1])
+        return path
+
     def classify(token: str) -> set[str]:
-        path = PurePosixPath(os.path.normpath("/" + token.lstrip("/")))
+        """The references one WHOLE path token makes. Exempt only when its normalised form is
+        run_dir or under it. Otherwise judged by where it points, plus a plain substring
+        backstop on the raw text, so a token that reaches the repository some other way (a
+        /proc/self/root prefix, say) still counts."""
+        path = normalised(token)
         if own_run is not None and path.is_relative_to(own_run):
             return set()
         found: set[str] = set()
@@ -965,18 +992,43 @@ def isolation_scan(
                 found.add("other_run_refs")
         if str(path).startswith(LEGACY_LIVE_PREFIX):
             found.add("legacy_tmp_refs")
+        for key, needle in backstop.items():
+            if needle in token:
+                found.add(key)
+        if "bench_tasks_refs" in found:
+            found.add("repo_refs")
+        if any(match.group(1) != live.name for match in other_run.finditer(token)):
+            found.add("other_run_refs")
         return found
 
-    def references(data: bytes, first: bool = True, last: bool = True) -> set[str]:
-        """Classify every path token in data. A token cut by the window edge is skipped unless
-        the edge is the file's own start or end: the SCAN_OVERLAP carry shows it whole in the
-        neighbouring window."""
-        found: set[str] = set()
-        for match in PATH_TOKEN.finditer(data):
-            if (match.start() == 0 and not first) or (match.end() == len(data) and not last):
-                continue
-            found |= classify(os.fsdecode(match.group().rstrip(b".")))
-        return found
+    class Tokens:
+        """Path tokens assembled across chunks: a token reaching a chunk's end is held and
+        continued in the next chunk, so every token is judged whole, never cut by a window."""
+
+        def __init__(self) -> None:
+            self.partial = b""
+            self.skipping = False
+            self.found: set[str] = set()
+            self.overlong = False
+
+        def feed(self, chunk: bytes, end: bool) -> None:
+            if self.skipping:
+                tail = PATH_TOKEN_TAIL.match(chunk)
+                assert tail is not None
+                if tail.end() == len(chunk) and not end:
+                    return
+                self.skipping = False
+                chunk = chunk[tail.end():]
+            data = self.partial + chunk
+            self.partial = b""
+            for match in PATH_TOKEN.finditer(data):
+                if match.end() == len(data) and not end:
+                    self.partial = match.group()
+                    break
+                self.found |= classify(os.fsdecode(match.group()))
+            if len(self.partial) > PATH_TOKEN_CAP:
+                # Too long to be a path: not judged, so the row cannot be clean.
+                self.overlong, self.partial, self.skipping = True, b"", True
 
     def scan_link(path: Path, label: str, refs: bool) -> None:
         target = os.readlink(path)
@@ -1004,19 +1056,17 @@ def isolation_scan(
                 raise ScanLimit("over_scan_cap")
             if record["scan_bytes"] + size > SCAN_RUN_BUDGET:
                 raise ScanLimit("over_scan_budget")
-            # One window of lookahead, so references() knows whether a window ends the file; a
-            # window starts the file when every byte read so far is in it.
-            pending: tuple[bytes, bool] | None = None
-            total = 0
+            tokens = Tokens()
             for window, new in _windows(fd, SCAN_OVERLAP, SCAN_FILE_CAP):
-                total += new
-                if pending is not None and refs:
-                    found |= references(pending[0], pending[1], last=False)
-                pending = (window, total == len(window))
                 spend(new)
                 secret = secret or any(value in window for value in values)
-            if pending is not None and refs:
-                found |= references(pending[0], pending[1], last=True)
+                if refs:
+                    tokens.feed(window[len(window) - new:], end=False)
+            if refs:
+                tokens.feed(b"", end=True)
+                found |= tokens.found
+                if tokens.overlong:
+                    found.add("overlong_tokens")
         finally:
             os.close(fd)
         if secret:
