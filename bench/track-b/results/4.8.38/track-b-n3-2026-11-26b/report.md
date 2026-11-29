@@ -93,8 +93,8 @@ verdicts are unchanged. The scorecard lists the change under
 - Not recorded by the raw rows: the session cap (derived above). The verifier
   cap is the re-verification's own, 300 s, recorded in every row.
 - `harness` in the scorecard names the code the re-verification ran: repository
-  HEAD f68820d3, with `bench/runner` and `bench/tasks` unmodified from it, the
-  `bench/tasks` tree e71e23b8, and Claude Code 2.1.332. Since the sessions ran,
+  HEAD f88dc308, with `bench/runner` and `bench/tasks` unmodified from it, the
+  `bench/tasks` tree 7846d44d, and Claude Code 2.1.332. Since the sessions ran,
   ten task files changed how they put the workspace on `sys.path` (appended
   instead of inserted first): four fixture `conftest.py` files, which the
   retained workspaces predate, and six hidden-test files the re-verification ran
