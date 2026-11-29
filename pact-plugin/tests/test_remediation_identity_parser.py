@@ -3903,6 +3903,25 @@ def test_an_origin_whose_id_keeps_a_port_is_noted(url, noted):
         assert ":2222/" in pi.classify_remote_origin(url)[1]
 
 
+@pytest.mark.parametrize("url", [
+    "ext::foo", "codecommit::myrepo", "ext::git %G /srv/repo", "fake::a/b", "gcrypt::x",
+    "ext::sh -c cat%20/srv/token-abc123", "codecommit::github.com/o/r",
+])
+def test_a_remote_helper_origin_is_never_parsed_as_scp(url):
+    """git hands any `<name>::<address>` to git-remote-<name>, so the value
+    is a remote helper's whatever the address holds: no id (not even one an
+    scp reading of the address gives), the folder-name outcome, no ssh-alias
+    or port note, and no slug for the backlog. RED WHEN the address is read
+    as scp and its text (a command, a token) lands in an id."""
+    from shared import backlog
+
+    assert pi.normalize_remote_url(url) is None, url
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None), url
+    assert pi._is_unportable_transport(url), url
+    assert pi.ssh_alias_detail(url) is None, url
+    assert backlog._slug_from_remote_url(url) is None, url
+
+
 def test_an_at_sign_in_an_scp_path_still_declines():
     """The one character the scp escaping leaves raw: 'token:SECRET@host/o/r'
     is the CI credential shape, and its path would carry the token, so an

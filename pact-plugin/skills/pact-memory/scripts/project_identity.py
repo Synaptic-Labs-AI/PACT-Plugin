@@ -1145,6 +1145,12 @@ def normalize_remote_url(url: object) -> Optional[str]:
     if "\\" in value or value.count("@") > 1:
         return None
 
+    # A `<helper>::<address>` value is a remote helper's, which git hands to
+    # git-remote-<helper> whatever the address holds: never an id, even when
+    # the address would parse as scp (`ext::sh -c ...` holds a command).
+    if _REMOTE_HELPER_FORM_RE.match(value):
+        return None
+
     scheme_match = _SCHEME_PREFIX_RE.match(value)
     if scheme_match is not None:
         scheme = scheme_match.group("scheme").lower()
@@ -1694,6 +1700,8 @@ def ssh_alias_detail(url: Optional[str]) -> Optional[str]:
     if not isinstance(url, str):
         return None
     value = _strip_one_terminator(url)
+    if _REMOTE_HELPER_FORM_RE.match(value):
+        return None
     scheme_match = _SCHEME_PREFIX_RE.match(value)
     if scheme_match is not None:
         if scheme_match.group("scheme").lower() not in _HOME_RELATIVE_SCHEMES:

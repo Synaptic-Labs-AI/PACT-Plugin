@@ -2206,3 +2206,34 @@ def test_a_canonical_shaped_id_that_is_not_canonical_is_not_called_a_folder_name
     assert "folder-name bucket" not in message, envelope
     assert value not in message and value.split("/", 1)[0] not in message, envelope
     assert (CASE_HINT in message) is hinted, envelope
+
+
+def test_a_remote_helper_origin_shows_the_helper_detail_and_no_command(tmp_path):
+    """project-id show for an `ext::` origin whose command holds a token:
+    the folder-name id with the remote-helper source and detail, and the
+    command text in no output. RED WHEN the address is read as scp."""
+    import subprocess
+    import sys
+
+    from scripts.project_identity import REMOTE_HELPER_DETAIL
+
+    assert_outside_repository(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = make_repo(tmp_path / NAME, remote="ext::sh -c cat%20/srv/token-abc123")
+    store = tmp_path / "store.db"
+    with db_connection(store) as conn:
+        ensure_initialized(conn)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "GIT_"))}
+    env.update(HOME=str(home), HF_HUB_OFFLINE="1", GIT_CEILING_DIRECTORIES=str(tmp_path))
+    cli = [sys.executable, str(Path(__file__).resolve().parents[1] / "skills/pact-memory/scripts/cli.py")]
+    result = subprocess.run(
+        cli + ["project-id", "show", "--db-path", str(store)],
+        cwd=repo, env=env, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    shown = json.loads(result.stdout)["result"]
+    assert (shown["project_id"], shown["source"], shown["identity_detail"]) == (
+        NAME, "remote helper", REMOTE_HELPER_DETAIL,
+    ), shown
+    assert "token-abc123" not in result.stdout + result.stderr
