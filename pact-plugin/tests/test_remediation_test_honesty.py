@@ -529,9 +529,15 @@ class TestIdentityFilesCarryNoPlanningLabels:
 
     # The memory scripts and the backlog resolver this change edited.
     SCRIPTS = (
-        "skills/pact-memory/scripts/memory_api.py",
         "skills/pact-memory/scripts/cli.py",
+        "skills/pact-memory/scripts/config.py",
         "skills/pact-memory/scripts/database.py",
+        "skills/pact-memory/scripts/embedding_catchup.py",
+        "skills/pact-memory/scripts/graph.py",
+        "skills/pact-memory/scripts/memory_api.py",
+        "skills/pact-memory/scripts/memory_init.py",
+        "skills/pact-memory/scripts/search.py",
+        "skills/pact-memory/scripts/working_memory.py",
         "hooks/shared/backlog.py",
     )
     # Every file this change created.
@@ -540,20 +546,40 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/fixtures/code_readers.py",
         "tests/fixtures/identity_git.py",
         "tests/fixtures/identity_routes.py",
+        "tests/fixtures/sqlite_copy_probe.py",
         "tests/fixtures/zero_create_worker.py",
         "tests/test_admin_gitdir_fifo.py",
+        "tests/test_ascii_digit_boundaries.py",
         "tests/test_backlog_git_dir_start.py",
         "tests/test_backlog_shared_git_dir_roots.py",
+        "tests/test_bucket_evidence_reused_folder.py",
+        "tests/test_catchup_store_postponement.py",
+        "tests/test_config_reader_agreement.py",
+        "tests/test_config_reader_differential.py",
         "tests/test_core_worktree_project_root.py",
+        "tests/test_cwd_repo_home_landing.py",
+        "tests/test_dubious_ownership_decline.py",
+        "tests/test_dynamic_access_forms.py",
+        "tests/test_earlier_canonical_bucket.py",
+        "tests/test_git_ceiling_one_parser.py",
+        "tests/test_git_config_bool.py",
+        "tests/test_git_config_env.py",
+        "tests/test_hidden_bucket_on_stdout.py",
         "tests/test_identity_audit_remediation.py",
         "tests/test_identity_rung_parity.py",
         "tests/test_identity_security_remediation.py",
         "tests/test_identity_text_and_pin.py",
+        "tests/test_legacy_bucket_session_census.py",
+        "tests/test_legacy_gate_remediation.py",
+        "tests/test_legacy_ownership_matrix.py",
+        "tests/test_memory_module_boundaries.py",
+        "tests/test_pre_change_name_dangling.py",
         "tests/test_project_identity_canonical.py",
         "tests/test_project_identity_name_provenance.py",
         "tests/test_project_identity_override.py",
         "tests/test_project_identity_rekey.py",
         "tests/test_project_identity_union.py",
+        "tests/test_rekey_dry_run_untouched.py",
         "tests/test_remediation_identity_cli.py",
         "tests/test_remediation_identity_parser.py",
         "tests/test_remediation_identity_resolver.py",
@@ -564,8 +590,15 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_remediation_store_scope.py",
         "tests/test_remediation_test_honesty.py",
         "tests/test_remote_parser_agreement.py",
+        "tests/test_remote_url_edges.py",
+        "tests/test_same_owner_checkout.py",
+        "tests/test_settled_store_reads_leave_no_sidecars.py",
         "tests/test_store_read_purity_and_rekey_counts.py",
+        "tests/test_store_scope_edges.py",
+        "tests/test_store_sqlite_copy_guard.py",
         "tests/test_store_work_git_values_runtime.py",
+        "tests/test_unset_core_worktree_checkout.py",
+        "tests/test_user_setting_and_listing_reads.py",
     )
     # The name prefixes only this change's files carry: a file matching one
     # that CREATED does not list is a created file the scan would miss.
@@ -573,6 +606,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_remediation_*.py",
         "tests/test_project_identity_*.py",
         "tests/test_identity_*.py",
+        "tests/test_legacy_*.py",
         "tests/fixtures/identity_*.py",
     )
     # The LLM-loaded files this change edited, where no planning reference
@@ -623,7 +657,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
     # The Unicode control-set names are terms, not labels. (`[C]` keeps this
     # pattern's own source text from reading as a label to the scan.)
     CONTROL_SET = re.compile(
-        r"\bC0\b|\bC1(?= controls?\b)|(?<=/)[C]1\b|\bC1(?=/DEL)"
+        r"\bC0\b|\bC1(?= (?:controls?|block|characters)\b)|(?<=/)[C]1\b|\bC1(?=/DEL)"
     )
 
     @classmethod
@@ -685,6 +719,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "IPv4 and IPv6 hosts, a Utf8Decoder, an X509Store, sha256Hex, toBase64, int64",
         're.compile(r"\\bP0\\b|\\bC1\\b")',
         "the surface of the store, resurfaced 3 times",
+        "DEL plus the full C1 block, and the non-line-breaking C1 characters",
     )
 
     # ADVERSARIAL-ONLY, and so not flagged: an id whose letter is V inside a

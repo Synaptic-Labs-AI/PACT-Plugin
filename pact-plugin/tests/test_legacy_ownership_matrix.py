@@ -8,7 +8,7 @@ the defaulted `project-id rekey` and the save. A canonical scope (the
 repository has an origin, so the bucket is its legacy candidate) is judged
 by the rule. A folder-name scope (no portable origin, so the bucket is the
 session's own id) is never judged: every row also checks that it reads and
-saves its own bucket, as before this change. Then the structural arms (S1-S3).
+saves its own bucket, as before this change. Then the structural arms.
 Used by: the test suite; no production code imports it.
 """
 
@@ -549,7 +549,7 @@ def test_row_16_an_empty_bucket_reads_empty_and_saves(tmp_path, monkeypatch, cap
 
 
 # ---------------------------------------------------------------------------
-# S1-S3: structure
+# Structure
 # ---------------------------------------------------------------------------
 
 
@@ -732,9 +732,9 @@ def test_s3_decide_bucket_is_pure():
 
 
 # ===========================================================================
-# Amendment 2 (spec section 10): the rows section 10.8 adds or changes, and
-# the C1, SR1, T1 and G1 arms. Rows 13 and 17 changed above. The new rows are
-# A21..A30 here, because this module's Bugbot rows already hold 21 and 22.
+# The rows added or changed later, and the arms that go with them. Rows 13
+# and 17 changed above. The new rows are numbered 21 to 30 here, because
+# this module's Bugbot rows already hold 21 and 22.
 # ===========================================================================
 
 
@@ -758,7 +758,7 @@ def row_a21b(tmp_path, canonical):
 
 
 def row_a23(tmp_path, canonical):
-    """F1 as first measured: a marked non-git plain/victim holds the rows; the
+    """As first measured: a marked non-git plain/victim holds the rows; the
     session runs in a cwd-marker non-git other/victim."""
     victim = _marked(tmp_path / "plain" / "victim")
     root = _marked(tmp_path / "other" / "victim")
@@ -856,7 +856,7 @@ def row_a30(tmp_path, canonical):
 
 
 def row_t1_joined(tmp_path, canonical):
-    """T1's joined form: one row in another checkout and one in a marked
+    """The joined form: one row in another checkout and one in a marked
     project folder of that name."""
     root = _repo(tmp_path / "work" / B, canonical)
     folder = _marked(tmp_path / "data" / B)
@@ -878,7 +878,7 @@ AMENDED_ROWS = [
     (row_a26, NO_SESSION, FOLDER_OK),
     (row_a27, VERIFIED, FOLDER_OK),
     (row_a28, None, FOLDER_OK),
-    # A29 (a dotfiles repository not named B enclosing the root) is row 7.
+    # Row 29 (a dotfiles repository not named B enclosing the root) is row 7.
     (row_a30, VERIFIED, FOLDER_OK),
     (row_t1_joined, EXCLUDED_FOREIGN, FOLDER_OK),
 ]
@@ -906,7 +906,7 @@ def test_every_consumer_follows_the_amended_row(builder, canonical, expect, tmp_
 
 
 def test_a21_a_home_landing_id_is_ungated(tmp_path, monkeypatch, capfd):
-    """B1: cwd ~/scratch lands on $HOME (it holds .claude). The bucket is the
+    """A cwd of ~/scratch lands on $HOME (it holds .claude). The bucket is the
     home folder's name and a session recorded at ~/scratch wrote it. Read and
     two saves in a row go through: the user chose that id."""
     assert_outside_repository(tmp_path)
@@ -934,7 +934,7 @@ def _user_setting(value: str) -> None:
 
 
 def test_a22_a_user_setting_id_is_ungated(tmp_path, tmp_path_factory, monkeypatch, capfd):
-    """B2: the user setting names 'notes'; a row in that bucket was written by
+    """The user setting names 'notes'; a row in that bucket was written by
     a session recorded at work/d1, and the read runs from work/d2. d1 lies
     outside the folder the cwd walk lands on (the test root carries a
     `.claude`), so the session is elsewhere evidence a gate would act on."""

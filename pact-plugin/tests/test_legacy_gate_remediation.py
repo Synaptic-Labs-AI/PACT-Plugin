@@ -91,7 +91,7 @@ def test_first_read_on_absent_derived_store_answers_empty_with_schema(
 
 
 # ---------------------------------------------------------------------------
-# F1: a folder-name id applies the gate's exclusion arm
+# A folder-name id applies the gate's exclusion arm
 # ---------------------------------------------------------------------------
 
 
@@ -152,7 +152,7 @@ def test_folder_name_save_into_its_own_bucket_is_not_refused(basename_env):
 
 
 # ---------------------------------------------------------------------------
-# C-3: a removed linked worktree of this repository is not "elsewhere"
+# A removed linked worktree of this repository is not "elsewhere"
 # ---------------------------------------------------------------------------
 
 
@@ -237,7 +237,7 @@ def test_session_record_read_refuses_a_symlink_and_reads_a_regular_file(tmp_path
 
 
 # ---------------------------------------------------------------------------
-# BR-5 / C-2: a window that starts on a line boundary keeps its first line
+# A window that starts on a line boundary keeps its first line
 # ---------------------------------------------------------------------------
 
 
@@ -431,7 +431,7 @@ def test_an_append_that_fails_partway_leaves_no_partial_line(tmp_path, monkeypat
 
 
 # ---------------------------------------------------------------------------
-# C-8: a hot rollback journal blocks the immutable open
+# A hot rollback journal blocks the immutable open
 # ---------------------------------------------------------------------------
 
 
@@ -577,7 +577,7 @@ def test_session_evidence_does_not_admit_a_shared_bucket(
 
 # ---------------------------------------------------------------------------
 # Ownership rule: the two foreign-row rules and the census enclosing folder
-# (the matrix, S1-S3 and R1-R4 live in test_legacy_ownership_matrix.py)
+# (the matrix and its structural arms live in test_legacy_ownership_matrix.py)
 # ---------------------------------------------------------------------------
 
 def test_an_enclosing_checkout_is_not_a_rival(tmp_path, monkeypatch, scopes_clean):
@@ -721,13 +721,13 @@ def test_a_tracked_directory_named_like_the_bucket_is_not_its_own_rival(basename
 
 
 # ---------------------------------------------------------------------------
-# Cycle 5: a separate-git-dir checkout's old bucket
+# A separate-git-dir checkout's old bucket
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture
 def separate_git_dir(tmp_path, monkeypatch, scopes_clean):
-    """Cold S1: `git init --separate-git-dir=store/proj.git work/proj`, no
+    """`git init --separate-git-dir=store/proj.git work/proj`, no
     remote. The old resolver named it `store`; the new id is `proj`, the git
     dir's own name without its `.git`."""
     import subprocess
@@ -1094,7 +1094,7 @@ def test_only_the_old_bucket_moves_into_the_own_folder_name_id(separate_git_dir,
 
 
 # ---------------------------------------------------------------------------
-# Cycle 6: the scope docstring and the legacy-write refusal envelope
+# The scope docstring and the legacy-write refusal envelope
 # ---------------------------------------------------------------------------
 
 
@@ -1245,7 +1245,7 @@ def test_a_declined_session_may_save_under_a_supplied_canonical_id(declined_sess
 
 
 # ---------------------------------------------------------------------------
-# Cycle 7: a bucket read on session evidence alone needs an explicit --to
+# A bucket read on session evidence alone needs an explicit --to
 # ---------------------------------------------------------------------------
 
 
@@ -1340,7 +1340,7 @@ def test_an_applied_rekey_prints_no_advice_to_make_the_move_it_makes(canonical_s
 
 
 # ---------------------------------------------------------------------------
-# Cycle 8: a row in a checkout with another name is a cross-reference
+# A row in a checkout with another name is a cross-reference
 # ---------------------------------------------------------------------------
 
 
@@ -1394,7 +1394,7 @@ def test_an_upgraded_project_keeps_a_bucket_that_links_another_named_checkout(
 
 
 # ---------------------------------------------------------------------------
-# Cycle 9: a folder-name id's own bucket is not judged; the legacy rule stays
+# A folder-name id's own bucket is not judged; the legacy rule stays
 # for canonical sessions
 # ---------------------------------------------------------------------------
 
