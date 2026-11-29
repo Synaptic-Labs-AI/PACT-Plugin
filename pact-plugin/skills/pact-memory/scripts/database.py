@@ -2840,6 +2840,10 @@ def rekey_project(
     memory that stays is COPIED: the moved memories' links go to the target's
     row for that path (created when absent), counted in `files_copied`, and
     the original row, its file relations and the staying memory's link stay.
+    A row that moves (whole or in place) keeps its file relations to rows that
+    stay, so such an edge then joins two buckets. It is kept: every graph read
+    confirms both ends' stored project, so it surfaces from neither bucket, and
+    the link returns if the rows are later moved back together.
     Memory ids never change, so no link to a memory is lost.
 
     A FAILURE ALWAYS PROPAGATES AS ITSELF. Cleanup runs only while SQLite

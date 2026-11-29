@@ -1013,6 +1013,35 @@ class TestSubsetMove:
                     assert source in target_rows, (source, target)
             assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
+    def test_an_edge_kept_by_a_row_that_moves_whole_surfaces_from_neither_bucket(self, rekey_env):
+        """Y moves whole (only m1 links it) and keeps its edges to X, which
+        stays (only m2 links it), so Y->X and X->Y now join two buckets. The
+        edges are kept, and no graph read from either bucket returns the other
+        bucket's row through them. RED WHEN a scoped read follows such an edge
+        out of its scope, or the rekey deletes the edges."""
+        from scripts.graph import (
+            get_file_context, get_file_relations, get_graph_stats, get_related_files,
+        )
+
+        _seed(
+            rekey_env,
+            [("m1", LEGACY), ("m2", LEGACY)],
+            files=[("f-x", "src/x.py", LEGACY), ("f-y", "src/y.py", LEGACY)],
+            links=[("m1", "f-y"), ("m2", "f-x")],
+            relations=[("f-y", "f-x"), ("f-x", "f-y")],
+        )
+        with db_connection(rekey_env.store) as conn:
+            rekey_project(conn, LEGACY, CANONICAL, dry_run=False, memory_ids=["m1"])
+            assert dict(conn.execute("SELECT id, project_id FROM files").fetchall()) == {
+                "f-x": LEGACY, "f-y": CANONICAL,
+            }
+            assert conn.execute("SELECT COUNT(*) FROM file_relations").fetchone()[0] == 2
+            for path, scope in (("src/y.py", CANONICAL), ("src/x.py", LEGACY)):
+                assert get_file_relations(conn, path, scope) == [], (path, scope)
+                assert get_related_files(conn, path, scope) == [], (path, scope)
+                assert get_file_context(conn, path, scope)["direct_relations"] == [], (path, scope)
+                assert get_graph_stats(conn, scope)["file_relations"] == 0, scope
+
     def test_a_subset_move_moves_only_its_memories_vectors(self, rekey_env, monkeypatch):
         """With the vector extension loaded, only the moved memory's vector
         changes partition, with the same blob; the staying memory's vector
