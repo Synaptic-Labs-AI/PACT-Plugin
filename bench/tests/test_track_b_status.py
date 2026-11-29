@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -121,7 +122,11 @@ def test_unparseable_report_keeps_the_attempt_record(tmp_path: Path, monkeypatch
     ("result", "status"),
     [
         ({"session_exception": True, "timed_out": True, "hidden": {"verdict": "pass", "passed": True}}, "error"),
-        ({"timed_out": True, "hidden": {"verdict": "no_verdict"}}, "timeout"),
+        # An unjudged run is unmeasured even at the session cap; a judged one is timeout-first.
+        ({"timed_out": True, "hidden": {"verdict": "no_verdict"}}, "no_verdict"),
+        ({"timed_out": True, "hidden": {"verdict": "error"}}, "error"),
+        ({"timed_out": True, "hidden": {"verdict": "fail", "passed": False}}, "timeout"),
+        ({"timed_out": True, "hidden": {"verdict": "pass", "passed": True}}, "timeout"),
         ({"hidden": {"verdict": "no_verdict", "passed": False}}, "no_verdict"),
         ({"hidden": {"verdict": "error", "passed": False}}, "error"),
         ({"hidden": None}, "error"),
@@ -307,3 +312,161 @@ def test_integrity_refuses_each_kind_of_change(tmp_path: Path) -> None:
     os.utime(workspace / "late.txt", (future, future))
     assert any("newer than pty.log" in item for item in reverify.check_integrity(row, run_dir)[0])
     assert reverify.check_integrity({**row, "workspace": str(tmp_path / "gone")}, run_dir)[0]
+
+
+# --- cycle 2: unjudged timeouts, re-verification robustness, --out expansion -----------
+
+
+def test_an_unjudged_timeout_is_listed_unmeasured_with_its_cap() -> None:
+    rows = [
+        {"task": "t", "condition": "pact", "sample": 1, "timed_out": True, "hidden": {"verdict": "no_verdict"}},
+        {"task": "t", "condition": "pact", "sample": 2, "timed_out": True, "hidden": {"verdict": "fail", "passed": False}},
+    ]
+    for row in rows:
+        row["status"] = track_b.classify(row)
+    row = track_b._summary_row("t", "pact", rows)
+    assert (row["n"], row["timeouts"], row["no_verdict"]) == (1, 1, 1)
+    [unmeasured] = track_b._unmeasured_rows(rows)
+    assert unmeasured["status"] == "no_verdict" and unmeasured["timed_out"] is True
+
+
+def _reverify_fixture(tmp_path: Path) -> tuple[dict, Path, Path]:
+    row, run_dir = _retained(tmp_path)
+    source = tmp_path / "source"
+    sample = source / "t" / "solo" / "sample-1"
+    sample.parent.mkdir(parents=True)
+    run_dir.rename(sample)
+    tasks = tmp_path / "tasks"
+    hidden = tasks / "t" / "hidden_tests"
+    hidden.mkdir(parents=True)
+    (hidden / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+    (tasks / "t" / "task.json").write_text(
+        json.dumps({"id": "t", "fixture": "fixture", "hidden_tests": "hidden_tests", "prompt": "p.md",
+                    "timeout_seconds": 60}),
+        encoding="utf-8",
+    )
+    row.update(task="t", condition="solo", sample=1, sentinel=True, timed_out=False, status="success",
+               hidden={"rc": 0, "passed": True})
+    return row, source, tasks
+
+
+def test_reverify_skips_a_fifo_and_sweeps_with_a_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    row, source, tasks = _reverify_fixture(tmp_path)
+    fifo = Path(row["workspace"]) / "pipe"
+    os.mkfifo(fifo)
+    old = time.time() - 120
+    os.utime(fifo, (old, old), follow_symlinks=False)
+    seen: dict[str, object] = {}
+
+    def fake_hidden(task, workspace, run_dir, attempts=2, marker=None):
+        seen["marker"] = marker
+        seen["copied_fifo"] = os.path.lexists(workspace / "pipe")
+        return {"rc": 0, "passed": True, "verdict": "pass", "counts": _counts(passed=1), "attempt_records": []}
+
+    swept: list[str] = []
+    monkeypatch.setattr(reverify.track_b, "run_hidden_tests", fake_hidden)
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: swept.append(marker) or [])
+    new = reverify.reverify_row(row, source, tmp_path / "out", tasks)
+    assert new["integrity"]["passed"] is True
+    assert new["integrity"]["skipped_special"] == ["pipe"]
+    assert seen == {"marker": swept[0], "copied_fifo": False}
+    assert new["status"] == "success"
+
+
+def test_reverify_turns_a_copy_failure_into_that_rows_integrity_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row, source, tasks = _reverify_fixture(tmp_path)
+
+    def broken_copy(*args, **kwargs):
+        raise shutil.Error([("a", "b", "boom")])
+
+    monkeypatch.setattr(reverify, "_copy_workspace", broken_copy)
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    new = reverify.reverify_row(row, source, tmp_path / "out", tasks)
+    assert new["integrity"]["passed"] is False and "copy failed" in new["integrity"]["failures"][0]
+    assert new["status"] == "error"
+
+
+def test_integrity_git_does_not_rewrite_the_index(tmp_path: Path) -> None:
+    row, run_dir = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    index = workspace / ".git" / "index"
+    # A stat change that a refreshing git status would write back into the index.
+    later = time.time() - 30
+    os.utime(workspace / "a.py", (later, later))
+    before = index.read_bytes()
+    assert reverify.check_integrity(row, run_dir)[0] == []
+    assert index.read_bytes() == before
+
+
+def test_run_matrix_expands_out_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60)
+    monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [task])
+    monkeypatch.setattr(track_b, "harness_provenance", lambda *args, **kwargs: {})
+    roots: list[Path] = []
+
+    def fake_run_one(task, condition, sample, run_id, probe, out_root, *rest):
+        roots.append(out_root)
+        return {"task": "probe", "condition": "pact", "sample": 1, "status": "success", "outcome_pass": True}
+
+    monkeypatch.setattr(track_b, "run_one", fake_run_one)
+    args = _args(tmp_path, retry=False)
+    args.out = "~/bench-out"
+    assert track_b.run_matrix(args) == 0
+    assert roots == [tmp_path / "home" / "bench-out"]
+    assert (tmp_path / "home" / "bench-out" / "run-x" / "results.jsonl").is_file()
+
+
+# --- Bugbot BB1/BB2 -------------------------------------------------------------------
+
+
+def _pass_hidden(task, workspace, run_dir, attempts=2, marker=None):
+    return {"rc": 0, "passed": True, "verdict": "pass", "counts": _counts(passed=1), "attempt_records": []}
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        # An evidence-parse note after a measured session: the re-verified verdict stands.
+        ("; evidence: JSONDecodeError: bad journal", "success"),
+        (None, "success"),
+        # The session itself raised: it measured nothing, whatever the re-verification says.
+        ("RuntimeError: spawn failed", "error"),
+        ("RuntimeError: spawn failed; evidence: OSError: x", "error"),
+    ],
+)
+def test_reverify_keeps_a_measured_row_with_an_evidence_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: str | None, status: str
+) -> None:
+    row, source, tasks = _reverify_fixture(tmp_path)
+    row["error"] = error
+    monkeypatch.setattr(reverify.track_b, "run_hidden_tests", _pass_hidden)
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    new = reverify.reverify_row(row, source, tmp_path / "out", tasks)
+    assert new["status"] == status
+    assert new["error"] == error
+
+
+def test_integrity_walk_does_not_follow_directory_links(tmp_path: Path) -> None:
+    row, run_dir = _retained(tmp_path)
+    workspace = Path(row["workspace"])
+    outside = tmp_path / "host"
+    outside.mkdir()
+    (outside / "fresh.txt").write_text("host file written after the session\n", encoding="utf-8")
+    future = time.time() + 600
+    os.utime(outside / "fresh.txt", (future, future))
+    old = time.time() - 600
+    for name, target in (("host-link", outside), ("loop", workspace)):
+        link = workspace / name
+        link.symlink_to(target, target_is_directory=True)
+        os.utime(link, (old, old), follow_symlinks=False)
+    # Neither the host file behind the link nor a cycle through "loop" reaches the check.
+    assert reverify.check_integrity(row, run_dir)[0] == []
+    # A link is still an entry: one created after the session is reported by its own mtime.
+    late = workspace / "late-link"
+    late.symlink_to(outside, target_is_directory=True)
+    os.utime(late, (future, future), follow_symlinks=False)
+    failures = reverify.check_integrity(row, run_dir)[0]
+    assert len(failures) == 1 and "late-link" in failures[0]

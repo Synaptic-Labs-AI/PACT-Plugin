@@ -1,21 +1,25 @@
 """The pexpect surface run_one drives, against the real library.
 
 bench/tests/test_track_b.py exercises run_one through a fake pexpect module; this file
-checks that the calls it fakes behave as assumed in the real one. It needs pexpect, which
-bench/.venv carries (bench/bootstrap.sh) and the advisory CI job does not, so each test
-skips at run time, never at collection (test_bench_tasks forbids collection skips).
+checks that the calls it fakes behave as assumed in the real one, using run_one's own
+spawn options and startup screens. The real-pexpect tests need bench/.venv
+(bench/bootstrap.sh), which the bench-harness job builds; a checkout without it skips them
+at run time, never at collection (test_bench_tasks forbids collection skips).
 """
 from __future__ import annotations
 
 import io
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
+from runner import track_b
+from test_track_b import _Clock, _FakeChild, _install_fake_pexpect, _run_one_fixture
 
-# The same keyword set run_one passes to pexpect.spawn.
-SPAWN_KW = {"encoding": "utf-8", "codec_errors": "replace", "dimensions": (48, 140), "timeout": 60}
+SPAWN_KW = track_b.SPAWN_OPTIONS
+SCREENS = list(track_b.STARTUP_SCREENS)
 
 
 def _pexpect():
@@ -25,10 +29,9 @@ def _pexpect():
 def test_spawn_expect_and_eof_with_run_one_arguments(tmp_path: Path) -> None:
     pexpect = _pexpect()
     child = pexpect.spawn("/bin/echo", ["effort"], cwd=str(tmp_path),
-                          env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")}, **SPAWN_KW)
+                          env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path)}, **SPAWN_KW)
     child.logfile = io.StringIO()
-    screens = ["WARNING", "continue", "folder", "effort"]
-    assert child.expect(screens + [pexpect.TIMEOUT], timeout=15) == screens.index("effort")
+    assert child.expect(SCREENS + [pexpect.TIMEOUT], timeout=15) == SCREENS.index("effort")
     with pytest.raises(pexpect.EOF):
         child.read_nonblocking(size=65536, timeout=5)
     child.close(force=True)
@@ -42,15 +45,15 @@ def test_terminal_has_run_one_dimensions(tmp_path: Path) -> None:
     stty = shutil.which("stty")
     if stty is None:
         pytest.skip("stty not on PATH")
-    child = pexpect.spawn("/bin/sh", ["-c", f"{stty} size"], cwd=str(tmp_path), env={}, **SPAWN_KW)
+    child = pexpect.spawn("/bin/sh", ["-c", f"{stty} size"], cwd=str(tmp_path), env={"HOME": str(tmp_path)}, **SPAWN_KW)
     child.expect(pexpect.EOF, timeout=15)
-    assert child.before.split() == ["48", "140"]
+    assert child.before.split() == [str(n) for n in SPAWN_KW["dimensions"]]
     child.close(force=True)
 
 
 def test_interactive_send_and_control_d(tmp_path: Path) -> None:
     pexpect = _pexpect()
-    child = pexpect.spawn("/bin/cat", [], cwd=str(tmp_path), env={}, **SPAWN_KW)
+    child = pexpect.spawn("/bin/cat", [], cwd=str(tmp_path), env={"HOME": str(tmp_path)}, **SPAWN_KW)
     try:
         child.send("\x1b[200~paste\x1b[201~")
         child.sendline("")
@@ -67,7 +70,7 @@ def test_interactive_send_and_control_d(tmp_path: Path) -> None:
 def test_idle_child_read_times_out_and_control_c_ends_it(tmp_path: Path) -> None:
     # sleep writes nothing, so TIMEOUT here does not depend on output timing.
     pexpect = _pexpect()
-    child = pexpect.spawn("/bin/sleep", ["60"], cwd=str(tmp_path), env={}, **SPAWN_KW)
+    child = pexpect.spawn("/bin/sleep", ["60"], cwd=str(tmp_path), env={"HOME": str(tmp_path)}, **SPAWN_KW)
     try:
         with pytest.raises(pexpect.TIMEOUT):
             child.read_nonblocking(size=65536, timeout=0.5)
@@ -77,3 +80,35 @@ def test_idle_child_read_times_out_and_control_c_ends_it(tmp_path: Path) -> None
     finally:
         child.close(force=True)
     assert not child.isalive()
+
+
+def test_run_one_spawns_with_the_shared_options_and_screens(tmp_path, monkeypatch) -> None:
+    # The real-pexpect tests above use these constants, so they cover run_one only if run_one
+    # passes them unchanged. This records what run_one hands to a fake pexpect.
+    task, probe = _run_one_fixture(tmp_path)
+    clock = _Clock()
+    out_root = tmp_path / "out"
+    child = _FakeChild(out_root / "DONE", "dead", clock)
+    _install_fake_pexpect(monkeypatch, child)
+    fake = sys.modules["pexpect"]
+    spawned: list[dict] = []
+    patterns: list[list] = []
+    real_spawn, real_expect = fake.spawn, child.expect
+
+    def spawn(*args, **kwargs):
+        spawned.append(kwargs)
+        return real_spawn(*args, **kwargs)
+
+    def expect(pats, timeout=None):
+        patterns.append(list(pats))
+        return real_expect(pats, timeout)
+
+    monkeypatch.setattr(fake, "spawn", spawn)
+    child.expect = expect
+    monkeypatch.setattr(track_b, "time", clock)
+    monkeypatch.setattr(track_b, "run_hidden_tests", lambda *a, **k: {
+        "passed": False, "attempts": 1, "rc": 0, "counts": {}, "output_tail": ""})
+    track_b.run_one(task, "solo", 1, "run-1", probe, out_root, tmp_path / "temp", 60)
+    assert len(spawned) == 1
+    assert {k: spawned[0].get(k) for k in SPAWN_KW} == SPAWN_KW
+    assert patterns and patterns[0][:-1] == SCREENS

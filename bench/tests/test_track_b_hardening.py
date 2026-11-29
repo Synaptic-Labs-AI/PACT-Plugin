@@ -67,41 +67,75 @@ def test_matrix_exit_code_counts_measured_outcomes() -> None:
     assert track_b._matrix_exit_code([]) == 1
 
 
+# One report per outcome the shared parser must tell apart, with the counts it must give.
 REPORTS = {
-    "passed": '<testsuite><testcase name="a"/></testsuite>',
-    "failure": '<testsuite><testcase name="a"><failure/></testcase></testsuite>',
-    "error": '<testsuite><testcase name="a"><error/></testcase></testsuite>',
+    "passed": ('<testsuite><testcase name="a"/></testsuite>', {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0}),
+    "failure": (
+        '<testsuite><testcase name="a"><failure/></testcase></testsuite>',
+        {"passed": 0, "failed": 1, "skipped": 0, "xfailed": 0},
+    ),
+    "error": (
+        '<testsuite><testcase name="a"><error/></testcase></testsuite>',
+        {"passed": 0, "failed": 1, "skipped": 0, "xfailed": 0},
+    ),
     "failure_and_error": (
         '<testsuite><testcase name="a"><failure/></testcase>'
-        '<testcase name="b"><error/></testcase></testsuite>'
+        '<testcase name="b"><error/></testcase></testsuite>',
+        {"passed": 0, "failed": 2, "skipped": 0, "xfailed": 0},
     ),
-    "xfail": '<testsuite><testcase name="a"><skipped type="pytest.xfail"/></testcase></testsuite>',
-    "skip": '<testsuite><testcase name="a"><skipped type="pytest.skip"/></testcase></testsuite>',
+    "xfail": (
+        '<testsuite><testcase name="a"><skipped type="pytest.xfail"/></testcase></testsuite>',
+        {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 1},
+    ),
+    "skip": (
+        '<testsuite><testcase name="a"><skipped type="pytest.skip"/></testcase></testsuite>',
+        {"passed": 0, "failed": 0, "skipped": 1, "xfailed": 0},
+    ),
     "mixed": (
         '<testsuite><testcase name="a"/><testcase name="b"><failure/></testcase>'
         '<testcase name="c"><error/></testcase><testcase name="d"><skipped type="pytest.xfail"/>'
-        "</testcase><testcase name=\"e\"><skipped type=\"pytest.skip\"/></testcase></testsuite>"
+        "</testcase><testcase name=\"e\"><skipped type=\"pytest.skip\"/></testcase></testsuite>",
+        {"passed": 1, "failed": 2, "skipped": 1, "xfailed": 1},
     ),
-    # A report carrying a DTD or entity is refused before parsing, by both readers.
+    # A report carrying a DTD or entity is refused before parsing: it counts as nothing run.
     "dtd": (
         '<?xml version="1.0"?><!DOCTYPE t [<!ENTITY p "x">]>'
-        '<testsuite><testcase name="a"/></testsuite>'
+        '<testsuite><testcase name="a"/></testsuite>',
+        {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0},
     ),
 }
 
 
 @pytest.mark.parametrize("name", sorted(REPORTS))
-def test_junit_detector_matches_the_task_validator(tmp_path: Path, name: str) -> None:
-    """Pin equivalence instead of sharing: the runner must not import the validator CLI's
-    internals, but the two copies must agree on xfail-vs-skip and on failure-vs-error."""
+def test_shared_junit_parser_counts_each_outcome(tmp_path: Path, name: str) -> None:
+    """The one JUnit parser (runner/verdict.py) tells xfail from skip and counts failure and
+    error alike; a DTD report counts as nothing run."""
+    from runner import verdict
+
+    xml, expected = REPORTS[name]
+    report = tmp_path / f"{name}.xml"
+    report.write_text(xml, encoding="utf-8")
+    assert verdict.junit_counts(report) == expected
+
+
+def test_runner_and_validator_count_through_the_shared_parser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both callers use verdict.junit_counts, so they cannot disagree: the runner re-exports
+    it, and the validator's wrapper must delegate to it rather than parse on its own."""
+    from runner import verdict
     from tasks import validate
 
-    report = tmp_path / f"{name}.xml"
-    report.write_text(REPORTS[name], encoding="utf-8")
-    assert track_b._junit_counts(report) == validate._junit_counts(report)
-    if name == "dtd":
-        # Agreement alone would also hold if both readers accepted the DTD: pin the refusal.
-        assert validate._junit_counts(report) == {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0}
+    assert track_b._junit_counts is verdict.junit_counts
+    marker = {"passed": 7, "failed": 0, "skipped": 0, "xfailed": 0}
+    monkeypatch.setattr(verdict, "junit_counts", lambda report: marker)
+    assert validate._junit_counts(tmp_path / "any.xml") is marker
+
+
+def test_validator_refuses_a_dtd_report(tmp_path: Path) -> None:
+    from tasks import validate
+
+    report = tmp_path / "dtd.xml"
+    report.write_text(REPORTS["dtd"][0], encoding="utf-8")
+    assert validate._junit_counts(report) == {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0}
 
 
 def test_verifier_dir_refuses_a_planted_symlink(tmp_path: Path) -> None:

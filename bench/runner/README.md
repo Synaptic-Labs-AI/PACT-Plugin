@@ -153,12 +153,22 @@ is closable by environment-only isolation:
 - Before verification the runner kills every process that carries the job's
   marker or runs inside the job directory, including setsid and nohup
   descendants.
+- Nothing the runner copies from the probe names a path in the repository or the
+  operator's home. The subject's .claude.json keeps only its own workspace under
+  `projects`, every copied settings and state file is filtered for such paths,
+  and PATH drops entries inside the repository; entries under the operator's
+  home (such as ~/.local/bin) are kept. The sweep after verification covers the
+  job directory and the run marker only.
 - Each row records an `isolation` scan of pty.log, config/, workspace/ and the
-  whole job directory, read before the job directory is removed (the
-  harness-only verifier/, verifier-home/ and verifier-tmp/ trees are skipped):
+  whole job directory, read before the job directory is removed. verifier-home/
+  and verifier-tmp/ are scanned in full, because subject code writes there during
+  verification; verifier/ (the harness ini and JUnit report) is scanned and
+  redacted, but its paths do not count as references; a verifier/ directory the
+  subject makes anywhere else is scanned in full. Fields:
   `other_run_refs`, `legacy_tmp_refs` (/tmp/pact-track-b-*),
   `bench_tasks_refs`, `repo_refs`, `files`, `links` (links kept, not
-  followed), `quarantined`, `redacted`, `scan_bytes` (bytes the scan read),
+  followed; each target is checked for other-run, repository and bench/tasks
+  paths, and a flagged link makes the row not clean), `quarantined`, `redacted`, `scan_bytes` (bytes the scan read),
   `budget_exhausted` (null, `over_scan_budget` or `over_scan_time`), `swept_pids` (`before_verify` and
   `after_verify`), `archive_error`, `verifier_python_changed` (bench/.venv
   changed during the session) and `plugin_copy_changed` (the PACT arm's plugin
@@ -168,7 +178,9 @@ is closable by environment-only isolation:
 - The verifier also runs under the job marker, and a second sweep after
   verification kills any process it left before the archive and scan. The scan
   reads every file in overlapping chunks, whatever its size, and redacts the
-  token even across chunk boundaries. It fails closed: a file it cannot read or
+  token, raw and JSON-escaped, in files and in run.json, even across chunk
+  boundaries. A directory it cannot list is removed and quarantined. It fails
+  closed: a file it cannot read or
   redact (unreadable, a FIFO or socket, a link naming the token) is removed from
   the archive and listed in `isolation.quarantined` with its reason, and the row
   is then not clean.
@@ -224,5 +236,6 @@ that report for the per-task table and caveats.
 Those sessions ran under an earlier runner revision. Relative to it, this
 runner runs each job in a private job directory and archives it, records both
 timeout caps, harness provenance and an isolation scan in every row, counts only
-measured rows in n, keeps replaced attempts, emits `summary.json` with schema
+measured rows in n, keeps replaced attempts, drops repository entries from the
+subject's PATH, emits `summary.json` with schema
 `pact-bench/track-b-result/1`, and applies the shared verdict rule above.

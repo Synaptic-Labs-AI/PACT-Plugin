@@ -218,10 +218,39 @@ def build_prompt(task: Task, sentinel: Path) -> str:
     )
 
 
+def _host_prefixes() -> tuple[str, ...]:
+    """The operator's trees the subject must never be handed a path into: this repository
+    (worktree or not) and the operator's home (other worktrees, the main checkout, installed
+    plugins, ~/.claude)."""
+    return tuple(str(path) for path in {REPO.resolve(), Path.home().resolve()})
+
+
+def _names_host_path(text: str) -> bool:
+    return any(text == prefix or f"{prefix}/" in text for prefix in _host_prefixes())
+
+
+def _strip_host_paths(value: Any) -> Any:
+    """value with every dict entry whose key or string value names a host path dropped, and
+    every such list item dropped, recursively. Applied to whatever the runner copies from the
+    probe, so a field added by a later CLI or probe is filtered without being listed here."""
+    if isinstance(value, dict):
+        return {
+            key: _strip_host_paths(item)
+            for key, item in value.items()
+            if not _names_host_path(str(key)) and not (isinstance(item, str) and _names_host_path(item))
+        }
+    if isinstance(value, list):
+        return [_strip_host_paths(item) for item in value if not (isinstance(item, str) and _names_host_path(item))]
+    return value
+
+
 def build_config(probe: Path, run_dir: Path, workspace: Path) -> Path:
+    """The subject's settings.json and .claude.json, derived from the probe's with every host
+    path removed. The probe's .claude.json "projects" map (every directory the probe was ever
+    trusted in, worktrees and the main checkout included) is replaced by the workspace alone."""
     config_dir = run_dir / "config"
     config_dir.mkdir(parents=True, exist_ok=True)
-    source = json.loads((probe / "config" / "settings.json").read_text(encoding="utf-8"))
+    source = _strip_host_paths(json.loads((probe / "config" / "settings.json").read_text(encoding="utf-8")))
     source.setdefault("env", {})["CLAUDE_CONFIG_DIR"] = str(config_dir)
     source.setdefault("permissions", {})["additionalDirectories"] = [
         str(run_dir / "home"),
@@ -234,6 +263,8 @@ def build_config(probe: Path, run_dir: Path, workspace: Path) -> Path:
     (config_dir / "settings.json").write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
     state_path = probe / "config" / ".claude.json"
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+    state.pop("projects", None)
+    state = _strip_host_paths(state)
     state.update(
         {
             "hasCompletedOnboarding": True,
@@ -243,7 +274,8 @@ def build_config(probe: Path, run_dir: Path, workspace: Path) -> Path:
             "numStartups": 2,
         }
     )
-    state.setdefault("projects", {})[str(workspace)] = {
+    state["projects"] = {}
+    state["projects"][str(workspace)] = {
         "hasTrustDialogAccepted": True,
         "allowedTools": [],
         "mcpServers": {},
@@ -291,6 +323,15 @@ def build_env(probe: Path, live: Path) -> dict[str, str]:
         str(manifest["provider"]["base_url"]),
     )
     env["CLAUDE_CONFIG_DIR"] = str(live / "config")
+    # No repository path in the subject's environment. prepare.build_child_env already drops
+    # settings env values that are paths; PATH is inherited from the host, so entries inside the
+    # repository (a venv's bin, say) are dropped. Entries under the operator's home stay, so the
+    # subject keeps the baseline's tools (~/.local/bin, ~/.cargo/bin, plugin bin dirs); the
+    # same-uid limit already makes the home reachable, and the README says so.
+    repo = str(REPO.resolve())
+    env["PATH"] = os.pathsep.join(
+        entry for entry in env.get("PATH", "").split(os.pathsep) if entry and entry != repo and not entry.startswith(f"{repo}/")
+    )
     # Stop CLAUDE.md discovery entirely: the measured agent must see the task prompt, not the
     # operator's memory (an ancestor .claude/CLAUDE.md is one delivery route; probe in README).
     env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
@@ -691,8 +732,57 @@ def archive_live(live: Path, run_dir: Path) -> dict[str, Any]:
 SCAN_REFS_LIMIT = 20
 
 
-# Harness-written trees in run_dir: their repo paths are the runner's own, not subject reach.
-SCAN_SKIP = ("verifier", "verifier-home", "verifier-tmp")
+# The harness's own verifier/ tree (its ini and JUnit report) names repo paths by design, so it
+# is scanned for secrets only (a subject test's captured output can land in the report); every
+# other tree, verifier-home/ and verifier-tmp/ included, is subject-writable and fully scanned.
+SECRETS_ONLY = "verifier"
+
+
+def _secret_forms(secrets: list[str]) -> list[bytes]:
+    """Each secret as raw bytes and, when different, in its JSON-escaped form, since the
+    transcripts are JSON lines and a quote or backslash in the value is stored escaped."""
+    forms: list[bytes] = []
+    for secret in secrets:
+        if not secret:
+            continue
+        for form in (secret, json.dumps(secret)[1:-1]):
+            if form.encode() not in forms:
+                forms.append(form.encode())
+    return forms
+
+
+def _redact_row(result: dict[str, Any], token: str | None) -> bool:
+    """Replace the token in every string of result, in place, by redacting the serialised row
+    in both raw and JSON-escaped forms. True when anything was replaced."""
+    if not token:
+        return False
+    text = json.dumps(result)
+    redacted = text
+    for form in _secret_forms([token]):
+        redacted = redacted.replace(form.decode(), "[REDACTED]")
+    if redacted == text:
+        return False
+    result.clear()
+    result.update(json.loads(redacted))
+    return True
+
+
+def _remove_tree(path: Path) -> None:
+    """Remove path, making each directory searchable and writable first, so a mode-000
+    directory the subject left can still be deleted. os.walk is top-down, so each child is
+    opened only after the loop below has made it searchable."""
+    os.chmod(path, 0o700)
+    for directory, dirs, _names in os.walk(path, onerror=lambda exc: None):
+        for name in dirs:
+            child = os.path.join(directory, name)
+            if not os.path.islink(child):
+                try:
+                    os.chmod(child, 0o700)
+                except OSError:
+                    pass
+    shutil.rmtree(path)
+
+
 # Files are scanned in chunks carrying SCAN_OVERLAP bytes of the previous chunk, so a needle,
 # path or secret shorter than the overlap is seen whole even when it spans a chunk boundary.
 SCAN_CHUNK = 1024 * 1024
@@ -753,21 +843,31 @@ def _redact_file(path: Path, values: list[bytes], limit: int = SCAN_FILE_CAP) ->
         temp.unlink(missing_ok=True)
 
 
-def isolation_scan(roots: list[Path], live: Path, temp_root: Path, secrets: list[str]) -> dict[str, Any]:
-    """Scan every file under roots except the harness's own SCAN_SKIP trees, in overlapping
-    chunks (any size, no links followed), and record, by path relative to its root (first
-    SCAN_REFS_LIMIT each):
+def isolation_scan(
+    roots: list[Path], live: Path, temp_root: Path, secrets: list[str], harness_root: Path | None = None
+) -> dict[str, Any]:
+    """Scan every entry under roots, files in overlapping chunks (any size, no links followed),
+    and record, by path relative to its root (first SCAN_REFS_LIMIT each):
       other_run_refs   another job's private directory under temp_root
       legacy_tmp_refs  the /tmp/pact-track-b-* naming earlier runs used
       bench_tasks_refs this repository's bench/tasks (hidden tests, gold patches, rubrics)
       repo_refs        any path inside this repository
-      redacted         files that held a secret value, rewritten with it replaced
-      quarantined      {"path", "reason"} for each file removed because it could not be read
-                       or redacted (a FIFO, socket, unreadable file, or a link naming a
-                       secret), is over SCAN_FILE_CAP ("over_scan_cap", refused from fstat
-                       before any read), or came after the run's SCAN_RUN_BUDGET or
-                       SCAN_TIME_BUDGET ran out ("over_scan_budget", "over_scan_time"; also
-                       recorded as budget_exhausted): fail-closed, so no unscanned file is kept
+      redacted         files that held a secret value (raw or JSON-escaped), rewritten
+      quarantined      {"path", "reason"} for each entry removed unscanned
+    No entry is skipped silently; each way the scan could pass one by is handled:
+      a file                 read whole and checked for every reference and secret
+      a symlink (file/dir)   not followed; its target text is checked for every reference
+                             (a flagged target dirties the row) and quarantined if it names a
+                             secret
+      a FIFO, socket, device or unreadable file   quarantined ("unreadable: ...")
+      a directory os.walk cannot list             quarantined whole ("unlistable directory")
+      a file over SCAN_FILE_CAP                   quarantined unread ("over_scan_cap")
+      anything after SCAN_RUN_BUDGET / SCAN_TIME_BUDGET ran out   quarantined
+                             ("over_scan_budget" / "over_scan_time", also budget_exhausted)
+      a file the scan or redaction raised on      quarantined ("scan failed: ...")
+      harness_root/verifier/ (SECRETS_ONLY)       scanned and redacted for secrets; its
+                             references are the harness's own and are not recorded. Under any
+                             other root a verifier/ directory is scanned in full
     clean is True only when at least one file was read, every list is empty and nothing was
     quarantined. A same-uid subject can reach these paths without naming them, so a clean
     scan is evidence of no recorded reach, not proof of none."""
@@ -778,7 +878,7 @@ def isolation_scan(roots: list[Path], live: Path, temp_root: Path, secrets: list
         "bench_tasks_refs": str(TASKS).encode(),
         "repo_refs": str(REPO).encode(),
     }
-    values = [secret.encode() for secret in secrets if secret]
+    values = _secret_forms(secrets)
     if any(len(value) >= SCAN_OVERLAP for value in values):
         raise ValueError("a secret longer than the scan overlap could span a chunk unseen")
     categories = ("other_run_refs", "legacy_tmp_refs", "bench_tasks_refs", "repo_refs", "redacted")
@@ -799,19 +899,33 @@ def isolation_scan(roots: list[Path], live: Path, temp_root: Path, secrets: list
 
     def quarantine(path: Path, label: str, reason: str) -> None:
         try:
-            path.unlink()
+            if path.is_dir() and not path.is_symlink():
+                _remove_tree(path)
+            else:
+                path.unlink()
         except OSError as exc:
             reason = f"{reason}; not removed: {type(exc).__name__}"
         record["quarantined"].append({"path": label, "reason": reason})
 
-    def scan_file(path: Path, label: str) -> None:
-        if path.is_symlink():
-            # A link carries no content of its own; only its target text could hold a secret.
-            if any(value in os.fsencode(os.readlink(path)) for value in values):
-                quarantine(path, label, "link names a secret")
-            else:
-                record["links"] += 1
+    def references(data: bytes) -> set[str]:
+        found = {key for key, needle in needles.items() if needle in data}
+        if any(match.group(1) != own for match in other.finditer(data)):
+            found.add("other_run_refs")
+        return found
+
+    def scan_link(path: Path, label: str, refs: bool) -> None:
+        target = os.fsencode(os.readlink(path))
+        # Relative targets are checked as written and as resolved against the link's directory.
+        resolved = os.fsencode(os.path.normpath(os.path.join(os.path.dirname(path), os.fsdecode(target))))
+        if any(value in target for value in values):
+            quarantine(path, label, "link names a secret")
             return
+        record["links"] += 1
+        if refs:
+            for key in sorted(references(target) | references(resolved)):
+                note(key, label)
+
+    def scan_file(path: Path, label: str, refs: bool) -> None:
         try:
             fd = verdict.open_regular(path)
         except (OSError, ValueError) as exc:
@@ -828,9 +942,8 @@ def isolation_scan(roots: list[Path], live: Path, temp_root: Path, secrets: list
                 raise ScanLimit("over_scan_budget")
             for window, new in _windows(fd, SCAN_OVERLAP, SCAN_FILE_CAP):
                 spend(new)
-                if any(match.group(1) != own for match in other.finditer(window)):
-                    found.add("other_run_refs")
-                found.update(key for key, needle in needles.items() if needle in window)
+                if refs:
+                    found |= references(window)
                 secret = secret or any(value in window for value in values)
         finally:
             os.close(fd)
@@ -846,18 +959,33 @@ def isolation_scan(roots: list[Path], live: Path, temp_root: Path, secrets: list
     for root in roots:
         if root.is_symlink() or not root.is_dir():
             continue
-        for directory, dirs, names in os.walk(root, followlinks=False):
-            if Path(directory) == root:
-                dirs[:] = [name for name in dirs if name not in SCAN_SKIP]
+
+        def unlistable(exc: OSError, root: Path = root) -> None:
+            path = Path(exc.filename)
+            label = f"{root.name}/{path.relative_to(root).as_posix()}"
+            if path == root:
+                # Never delete a whole root (run_dir is the operator's side): record it unclean.
+                record["quarantined"].append({"path": label, "reason": f"unlistable root, not removed: {exc.strerror}"})
+                return
+            quarantine(path, label, f"unlistable directory: {exc.strerror}")
+
+        for directory, dirs, names in os.walk(root, followlinks=False, onerror=unlistable):
+            relative = Path(directory).relative_to(root)
+            # Only the harness's own <run_dir>/verifier tree is exempt from references; a verifier/
+            # anywhere else (the job dir, the archived workspace) is the subject's and is not.
+            refs = not (root == harness_root and relative.parts and relative.parts[0] == SECRETS_ONLY)
             links = [name for name in dirs if (Path(directory) / name).is_symlink()]
             for name in [*names, *links]:
                 path = Path(directory) / name
                 label = f"{root.name}/{path.relative_to(root).as_posix()}"
-                if record["budget_exhausted"] and not path.is_symlink():
-                    quarantine(path, label, record["budget_exhausted"])
-                    continue
                 try:
-                    scan_file(path, label)
+                    if path.is_symlink():
+                        scan_link(path, label, refs)
+                        continue
+                    if record["budget_exhausted"]:
+                        quarantine(path, label, record["budget_exhausted"])
+                        continue
+                    scan_file(path, label, refs)
                 except ScanLimit as exc:
                     reason = str(exc)
                     if reason != "over_scan_cap":
@@ -865,14 +993,13 @@ def isolation_scan(roots: list[Path], live: Path, temp_root: Path, secrets: list
                         record["budget_exhausted"] = reason
                     quarantine(path, label, reason)
                 except Exception as exc:
-                    # Fail closed: a file the scan could not finish with is not kept.
+                    # Fail closed: an entry the scan could not finish with is not kept.
                     quarantine(path, label, f"scan failed: {type(exc).__name__}: {exc}")
     # Clean only when something was read: a scan of nothing proves nothing.
     record["clean"] = (
         record["files"] > 0 and not record["quarantined"] and not any(record[key] for key in categories)
     )
     return record
-
 
 def _finalise_completion(sentinel: Path, seen_in_loop: bool, deadline: float) -> tuple[bool, bool]:
     """(completed, timed_out). The sentinel is re-read once after the wait loop, because a
@@ -913,8 +1040,9 @@ def _hidden_verdict(hidden: dict[str, Any] | None) -> str:
 def classify(result: dict[str, Any]) -> str:
     """The status ladder, in precedence order:
     error             the harness raised during the session, or the verifier produced no verdict
-    timeout           the session hit its cap (timeout-first: even when hidden tests passed)
     no_verdict        every verifier attempt timed out, so the subject was never judged
+    timeout           the session hit its cap and the verifier judged it (timeout-first among
+                      judged runs: even when hidden tests passed)
     success           hidden tests passed (with or without the sentinel)
     hidden_fail       the agent wrote the sentinel and the hidden tests failed
     exited_incomplete the session ended without the sentinel and the hidden tests failed;
@@ -922,13 +1050,15 @@ def classify(result: dict[str, Any]) -> str:
     """
     if result.get("session_exception"):
         return "error"
-    if result.get("timed_out"):
-        return "timeout"
+    # An unjudged run is never a measurement, even at the session cap: timed_out stays on the
+    # row, but a timeout status would put an unjudged run into n and the rates as a fail.
     hidden_verdict = _hidden_verdict(result.get("hidden"))
     if hidden_verdict == "error":
         return "error"
     if hidden_verdict == "no_verdict":
         return "no_verdict"
+    if result.get("timed_out"):
+        return "timeout"
     if hidden_verdict == "pass":
         return "success"
     return "hidden_fail" if result.get("sentinel") else "exited_incomplete"
@@ -946,6 +1076,12 @@ def _archive_attempt(run_dir: Path, run_root: Path) -> str:
     target = base / f"attempt-{index}"
     shutil.move(str(run_dir), str(target))
     return target.relative_to(run_root.resolve()).as_posix()
+
+
+# run_one's pexpect.spawn options and the startup screens it clears, in match order;
+# bench/tests/test_track_b_pexpect.py runs them against the real pexpect.
+SPAWN_OPTIONS = {"encoding": "utf-8", "codec_errors": "replace", "dimensions": (48, 140), "timeout": 60}
+STARTUP_SCREENS = ("WARNING", "continue", "folder", "effort")
 
 
 def run_one(
@@ -1045,13 +1181,10 @@ def run_one(
             args[1:],
             cwd=str(workspace),
             env=env,
-            encoding="utf-8",
-            codec_errors="replace",
-            dimensions=(48, 140),
-            timeout=60,
+            **SPAWN_OPTIONS,
         )
         child.logfile = log
-        screens = ["WARNING", "continue", "folder", "effort"]
+        screens = list(STARTUP_SCREENS)
         cleared: list[str] = []
         matched = False
         for _ in range(5):
@@ -1176,8 +1309,11 @@ def run_one(
                 "output_tail": f"{type(exc).__name__}: {exc}",
             }
         # Again after verification: subject code the hidden tests imported runs with the marker
-        # and may have left children, which must not touch the archive or the scan.
-        swept_after = sweep_run_processes(live.name, [live, run_dir])
+        # and may have left children, which must not touch the archive or the scan. Roots are
+        # the job directory alone: run_dir is the operator's side and is never given to the
+        # subject, and its workspace/ copy only exists after this sweep (archive_live), so no
+        # subject process can be running there yet; the marker catches children elsewhere.
+        swept_after = sweep_run_processes(live.name, [live])
         archive = archive_live(live, run_dir)
         result["live_workspace"] = str(workspace)
         result["workspace"] = archive["workspace"] or str(workspace)
@@ -1190,7 +1326,7 @@ def run_one(
             result["error"] = (result["error"] or "") + f"; evidence: {type(exc).__name__}: {exc}"
         token = _provider_token(probe)
         try:
-            scan = isolation_scan([run_dir, live], live, temp_root, [token] if token else [])
+            scan = isolation_scan([run_dir, live], live, temp_root, [token] if token else [], harness_root=run_dir)
         except Exception as exc:
             scan = {"error": f"{type(exc).__name__}: {exc}", "clean": False}
         scan["swept_pids"] = {"before_verify": swept, "after_verify": swept_after}
@@ -1198,8 +1334,7 @@ def run_one(
         scan["verifier_python_changed"] = venv_before != tree_fingerprint(BENCH_PYTHON.parent.parent)
         scan["plugin_copy_changed"] = None if plugin_before is None else plugin_before != plugin_after
         result["isolation"] = scan
-        if token and token in json.dumps(result):
-            result.update(json.loads(json.dumps(result).replace(token, "[REDACTED]")))
+        _redact_row(result, token)
         # Only once archived: on a failed move the live directory is the evidence, so it stays.
         if archive["error"] is None:
             shutil.rmtree(live, ignore_errors=True)
@@ -1374,6 +1509,8 @@ def _unmeasured_rows(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "condition": item.get("condition"),
             "sample": item.get("sample"),
             "status": item.get("status"),
+            # Recorded apart from status: an unjudged run can also have hit the session cap.
+            "timed_out": bool(item.get("timed_out")),
             # The exception type only: the message can carry host paths, which stay in run.json.
             "error_type": _error_type(item.get("error")),
         }
@@ -1495,7 +1632,8 @@ def _distinct_harness(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 RUN_CAVEATS = [
     "outcome_pass uses hidden tests (JUnit: >=1 passed and 0 skipped); completed uses the sentinel",
-    "status is timeout-first: a run that hit its session cap is a timeout even if hidden tests passed",
+    "status is timeout-first among judged runs: a run that hit its session cap is a timeout even if "
+    "hidden tests passed; a run the verifier never judged is no_verdict or error whatever its cap",
     "n, rates and means cover measured rows only (success, timeout, hidden_fail, exited_incomplete); "
     "error and no_verdict rows are listed under unmeasured and never enter a rate",
     "elapsed_seconds runs from spawn to the end of the post-run quiet window, so it includes the "
@@ -1605,13 +1743,17 @@ def _matrix_exit_code(results: list[dict[str, Any]]) -> int:
 
 
 def run_matrix(args: argparse.Namespace) -> int:
+    # Expanded once, here: every later use (results, run dirs, provenance) reads these, so a
+    # "~/x" --out cannot put results.jsonl in one tree and the run directories in another.
+    out_root = Path(args.out).expanduser()
+    probe = Path(args.probe).expanduser()
     tasks = discover_tasks(TASKS, args.tasks.split(",") if args.tasks else None)
     conditions = [part.strip() for part in args.conditions.split(",") if part.strip()]
     for condition in conditions:
         if condition not in {"pact", "solo"}:
             raise SystemExit(f"unknown condition: {condition}")
     run_id = args.run_id or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
-    out_dir = Path(args.out).expanduser() / run_id
+    out_dir = out_root / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
     jobs = [
         (task, condition, sample)
@@ -1687,8 +1829,8 @@ def run_matrix(args: argparse.Namespace) -> int:
                     condition,
                     sample,
                     run_id,
-                    Path(args.probe),
-                    Path(args.out),
+                    probe,
+                    out_root,
                     temp_root,
                     args.timeout,
                     args.model,
@@ -1731,7 +1873,7 @@ def run_matrix(args: argparse.Namespace) -> int:
     scorecard, summary = build_documents(
         results,
         run_id=run_id,
-        provenance=_probe_provenance(Path(args.probe)),
+        provenance=_probe_provenance(probe),
         model=args.model,
         samples=args.samples,
         requested={

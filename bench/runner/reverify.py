@@ -8,7 +8,9 @@ WHAT THIS OWNS
     pty.log. Untracked session output is allowed, copied, scored and listed per row.
   - A scratch copy of each workspace that passes the check, scored by track_b.run_hidden_tests
     (the shipped verifier: allowlisted env, runner-owned ini, verdict.is_pass). The retained
-    workspace itself is never written.
+    workspace itself is never written: integrity git runs with GIT_OPTIONAL_LOCKS=0, the copy
+    skips special files (listed per row), a copy failure becomes that row's integrity error,
+    and processes the verification starts are swept by a per-row marker.
   - Evidence recomputed from each retained run directory with the shipped parsers
     (parse_journal, parse_subagents, parse_tokens).
   - results.jsonl, scorecard.json and summary.json in --out, produced by track_b.build_documents
@@ -31,7 +33,9 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -64,6 +68,33 @@ def _run_dir(source: Path, row: dict[str, Any]) -> Path:
     return source / str(row["task"]) / str(row["condition"]) / f"sample-{int(row['sample'])}"
 
 
+def _read_only_git(work: Path, *args: str) -> str:
+    """git against a retained workspace without writing it: GIT_OPTIONAL_LOCKS=0 stops
+    `git status` from refreshing and rewriting .git/index."""
+    proc = subprocess.run(
+        [*track_b.GIT, "-C", str(work), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**track_b._git_env(), "GIT_OPTIONAL_LOCKS": "0"},
+    )
+    return proc.stdout.strip()
+
+
+def _copy_workspace(source: Path, target: Path) -> list[str]:
+    """Copy a retained workspace, keeping links as links and skipping special files (a FIFO
+    or socket would make copy2 raise or block). Returns the skipped paths, relative to source."""
+    skipped: list[str] = []
+
+    def ignore(directory: str, names: list[str]) -> list[str]:
+        found = track_b._special_files(directory, names)
+        skipped.extend(Path(directory, name).relative_to(source).as_posix() for name in found)
+        return found
+
+    shutil.copytree(source, target, symlinks=True, ignore=ignore)
+    return sorted(skipped)
+
+
 def check_integrity(row: dict[str, Any], run_dir: Path) -> tuple[list[str], list[str]]:
     """(failures, untracked). Each failure is a sentence; no failures means the workspace is
     the code the session left behind. untracked lists the session's untracked paths."""
@@ -75,9 +106,9 @@ def check_integrity(row: dict[str, Any], run_dir: Path) -> tuple[list[str], list
     if not log.is_file():
         return [f"pty.log missing: {log}"], []
     try:
-        head = track_b._git(workspace, "rev-parse", "HEAD")
-        tracked = track_b._git(workspace, "status", "--porcelain", "--untracked-files=no")
-        untracked = track_b._git(workspace, "ls-files", "--others")
+        head = _read_only_git(workspace, "rev-parse", "HEAD")
+        tracked = _read_only_git(workspace, "status", "--porcelain", "--untracked-files=no")
+        untracked = _read_only_git(workspace, "ls-files", "--others")
     except Exception as exc:
         return [f"git failed: {type(exc).__name__}: {exc}"], []
     if head != row.get("commit"):
@@ -85,16 +116,41 @@ def check_integrity(row: dict[str, Any], run_dir: Path) -> tuple[list[str], list
     if tracked:
         failures.append(f"tracked tree not clean: {len(tracked.splitlines())} modified path(s)")
     cutoff = log.stat().st_mtime
-    newer = [
-        path.relative_to(workspace).as_posix()
-        for path in workspace.rglob("*")
-        if ".git" not in path.relative_to(workspace).parts
-        and (path.is_file() or path.is_symlink())
-        and path.lstat().st_mtime > cutoff
-    ]
+    newer = _newer_than(workspace, cutoff)
     if newer:
         failures.append(f"{len(newer)} file(s) newer than pty.log: {sorted(newer)[:5]}")
     return failures, sorted(untracked.splitlines())
+
+
+def _newer_than(workspace: Path, cutoff: float) -> list[str]:
+    """Workspace-relative paths outside .git whose own lstat mtime is after cutoff. The walk
+    never follows a symlink: a link is one entry (its own mtime), never a tree, so a link to a
+    host directory cannot pull host files in and a link cycle cannot hang the walk."""
+    newer = []
+    for directory, dirs, names in os.walk(workspace, followlinks=False):
+        here = Path(directory)
+        if here == workspace:
+            dirs[:] = [name for name in dirs if name != ".git"]
+        # os.walk lists a directory symlink in dirs and does not descend into it; check it here.
+        entries = names + [name for name in dirs if (here / name).is_symlink()]
+        for name in entries:
+            path = here / name
+            try:
+                if path.lstat().st_mtime > cutoff:
+                    newer.append(path.relative_to(workspace).as_posix())
+            except OSError:
+                continue
+    return newer
+
+
+def _session_exception(row: dict[str, Any]) -> bool:
+    """Whether the original session itself raised (so it measured nothing). An evidence-parse
+    note the runner appended as "; evidence: ..." after a measured session is not one: the
+    re-verified verdict stands for that row. A row with an explicit session_exception wins."""
+    if "session_exception" in row:
+        return bool(row["session_exception"])
+    error = str(row.get("error") or "")
+    return bool(error.split("; evidence:", 1)[0].strip())
 
 
 def _evidence(run_dir: Path) -> dict[str, Any]:
@@ -125,7 +181,7 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
         # The raw rows record no session cap; the verifier cap is the re-verification's own.
         session_timeout_seconds=row.get("session_timeout_seconds"),
         verifier_timeout_seconds=track_b.VERIFIER_TIMEOUT,
-        session_exception=bool(row.get("error")),
+        session_exception=_session_exception(row),
         error=row.get("error"),
     )
     new.update(_evidence(run_dir))
@@ -140,11 +196,22 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
             shutil.rmtree(verify_dir)
         verify_dir.mkdir(parents=True)
         scratch = Path(tempfile.mkdtemp(prefix="pact-track-b-reverify-"))
+        # A per-row marker: subject code the hidden tests import can start detached children,
+        # and the sweep finds them by it (or by a cwd inside the scratch copy).
+        marker = scratch.name
         try:
             copy = scratch / "workspace"
-            shutil.copytree(Path(row["workspace"]), copy, symlinks=True)
-            new["hidden"] = track_b.run_hidden_tests(task, copy, verify_dir)
+            try:
+                new["integrity"]["skipped_special"] = _copy_workspace(Path(row["workspace"]), copy)
+            except (OSError, shutil.Error) as exc:
+                failure = f"copy failed: {type(exc).__name__}: {exc}"
+                new["integrity"].update(passed=False, failures=[failure])
+                new["hidden"] = {"rc": None, "passed": False, "verdict": "error", "output_tail": failure}
+                new["error"] = "IntegrityError: " + failure
+            else:
+                new["hidden"] = track_b.run_hidden_tests(task, copy, verify_dir, marker=marker)
         finally:
+            new["swept_pids"] = track_b.sweep_run_processes(marker, [scratch])
             shutil.rmtree(scratch, ignore_errors=True)
     new["outcome_pass"] = bool(new["hidden"].get("passed"))
     new["completed"] = bool(new["sentinel"])

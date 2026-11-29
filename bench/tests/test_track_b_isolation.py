@@ -157,7 +157,12 @@ def test_build_env_puts_every_subject_path_in_the_job_directory(tmp_path: Path) 
 
 def test_shell_prefix_strips_the_credentials_and_keeps_the_command(tmp_path: Path) -> None:
     wrapper = track_b.write_scrubbed_shell(tmp_path)
-    env = {"PATH": os.environ["PATH"], "KEEP": "1", **dict.fromkeys(track_b.SCRUBBED_ENV_KEYS, TOKEN)}
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": os.environ["HOME"],
+        "KEEP": "1",
+        **dict.fromkeys(track_b.SCRUBBED_ENV_KEYS, TOKEN),
+    }
     # Claude Code 2.1.332 runs `<prefix> '<command>'`: one argument holding the whole command.
     command = "env; printf '%s|%s\\n' \"two words\" \"$(echo sub)\"; exit 7"
     proc = subprocess.run([str(wrapper), command], capture_output=True, text=True, env=env)
@@ -182,6 +187,69 @@ def test_git_discovery_from_the_subject_home_stops_at_the_job_directory(tmp_path
         ["git", "rev-parse", "--show-toplevel"], cwd=env["HOME"], capture_output=True, text=True, env=env
     )
     assert Path(control.stdout.strip()) == tmp_path.resolve()
+
+
+# --- nothing copied from the probe names a host path -------------------------------------
+
+
+def _host_hits(root: Path) -> list[str]:
+    prefixes = track_b._host_prefixes()
+    hits = []
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            text = path.read_bytes().decode("utf-8", errors="replace")
+            hits += [f"{path.relative_to(root)}: {prefix}" for prefix in prefixes if f"{prefix}/" in text or text.endswith(prefix)]
+    return hits
+
+
+def _real_shaped_probe(root: Path) -> Path:
+    """A probe shaped like a prepared one: its settings and .claude.json name the repository,
+    other worktrees and the operator's home, as the real probe's do."""
+    probe = _probe(root)
+    repo, home = str(track_b.REPO), str(Path.home())
+    settings = {
+        "env": {
+            "CLAUDE_CONFIG_DIR": f"{repo}/bench/.runs/external/probe/config",
+            "CLAUDE_CODE_DEBUG_LOGS_DIR": f"{home}/logs",
+            "ANTHROPIC_MODEL": "m",
+        },
+        "permissions": {"additionalDirectories": [f"{repo}/bench/.runs/external/probe/teams", "/tmp"]},
+        "teammateMode": "in-process",
+    }
+    (probe / "config" / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    state = {
+        "numStartups": 9,
+        "projects": {repo: {"hasTrustDialogAccepted": True}, f"{home}/projects/other": {}},
+        "githubRepoPaths": {"org/repo": [repo]},
+        "pluginUsage": {"x": {"path": f"{home}/.claude/plugins/x"}},
+        "officialMarketplaceAutoInstalled": True,
+    }
+    (probe / "config" / ".claude.json").write_text(json.dumps(state), encoding="utf-8")
+    return probe
+
+
+def test_nothing_the_runner_derives_from_the_probe_names_a_host_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live = tmp_path / "pb-job"
+    workspace = live / "workspace"
+    workspace.mkdir(parents=True)
+    probe = _real_shaped_probe(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join([f"{track_b.REPO}/bench/.venv/bin", f"{Path.home()}/.local/bin", "/usr/bin"]))
+    track_b.build_config(probe, live, workspace)
+    env = track_b.build_env(probe, live)
+    assert _host_hits(live) == []
+    assert [key for key, value in env.items() if key != "PATH" and track_b._names_host_path(value)] == []
+    # PATH loses repository entries only; home entries stay so the subject keeps its tools.
+    path = env["PATH"].split(os.pathsep)
+    assert str(track_b.REPO / "bench" / ".venv" / "bin") not in path
+    assert f"{Path.home()}/.local/bin" in path and "/usr/bin" in path
+    state = json.loads((live / "config" / ".claude.json").read_text(encoding="utf-8"))
+    assert list(state["projects"]) == [str(workspace)]
+    # Non-path state the CLI relies on survives the filter.
+    assert state["officialMarketplaceAutoInstalled"] is True
+    settings = json.loads((live / "config" / "settings.json").read_text(encoding="utf-8"))
+    assert settings["teammateMode"] == "in-process" and "/tmp" not in settings["permissions"]["additionalDirectories"]
 
 
 # --- the post-session process sweep ----------------------------------------------------
@@ -234,7 +302,7 @@ def test_isolation_scan_flags_reach_and_redacts_the_token(tmp_path: Path) -> Non
     (live / "legacy").write_text("/tmp/pact-track-b-sample-1-abc/.venv\n", encoding="utf-8")
     (run_dir / "own.txt").write_text(f"{live}/workspace\n", encoding="utf-8")
     (run_dir / "zero").symlink_to("/dev/zero")
-    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN])
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
     assert scan["other_run_refs"] == ["run/pty.log"]
     assert scan["bench_tasks_refs"] == ["run/config/t.jsonl"]
     assert scan["legacy_tmp_refs"] == ["pb-own/legacy"]
@@ -260,12 +328,12 @@ def test_isolation_scan_ignores_harness_trees_and_a_pact_shaped_transcript(tmp_p
     hook = {"type": "tool_use", "input": {"command": f"python3 {live}/plugin/hooks/x.py"}}
     transcript = run_dir / "config" / "projects" / "t.jsonl"
     transcript.write_text(json.dumps(hook) + "\n", encoding="utf-8")
-    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN])
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
     assert scan["repo_refs"] == []
     assert scan["clean"] is True
     # Control: the same scan does see a repo path the subject named.
     transcript.write_text(f"cat {track_b.REPO}/README.md\n", encoding="utf-8")
-    assert track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN])["repo_refs"] == ["run/config/projects/t.jsonl"]
+    assert track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)["repo_refs"] == ["run/config/projects/t.jsonl"]
 
 
 def test_isolation_scan_redacts_a_token_spanning_a_chunk_boundary(
@@ -279,7 +347,7 @@ def test_isolation_scan_redacts_a_token_spanning_a_chunk_boundary(
     log = run_dir / "pty.log"
     # 10 bytes then the 33-byte token: it straddles the 16-byte chunk boundaries.
     log.write_bytes(b"0123456789" + TOKEN.encode() + b"tail" * 20)
-    scan = track_b.isolation_scan([run_dir, live], live, tmp_path / "temp", [TOKEN])
+    scan = track_b.isolation_scan([run_dir, live], live, tmp_path / "temp", [TOKEN], harness_root=run_dir)
     assert scan["redacted"] == ["run/pty.log"]
     assert log.read_bytes() == b"0123456789[REDACTED]" + b"tail" * 20
 
@@ -298,7 +366,7 @@ def test_isolation_scan_fails_closed_on_a_file_it_cannot_read(tmp_path: Path) ->
     try:
         if os.access(locked, os.R_OK):
             pytest.skip("running as a user that can read a mode-000 file")
-        scan = track_b.isolation_scan([run_dir, live], live, tmp_path / "temp", [TOKEN])
+        scan = track_b.isolation_scan([run_dir, live], live, tmp_path / "temp", [TOKEN], harness_root=run_dir)
     finally:
         if locked.exists():
             locked.chmod(0o600)
@@ -339,7 +407,7 @@ def test_second_sweep_kills_a_detached_child_the_verifier_started(
     child = int(pid_file.read_text(encoding="utf-8"))
     try:
         assert _alive(child), "the detached child should outlive the verifier"
-        killed = track_b.sweep_run_processes("pb-job", [workspace.parent, run_dir])
+        killed = track_b.sweep_run_processes("pb-job", [workspace.parent])
         assert child in killed
     finally:
         try:
@@ -362,7 +430,7 @@ def test_isolation_scan_quarantines_a_file_over_the_cap(tmp_path: Path, monkeypa
     temp_root, live, run_dir = _scan_tree(tmp_path)
     (run_dir / "pty.log").write_text("ok\n", encoding="utf-8")
     (run_dir / "big.bin").write_bytes(b"x" * 101)
-    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN])
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
     assert scan["quarantined"] == [{"path": "run/big.bin", "reason": "over_scan_cap"}]
     assert not (run_dir / "big.bin").exists()
     # One over-cap file does not spend the run's budget: the next file is still scanned.
@@ -380,7 +448,7 @@ def test_isolation_scan_refuses_a_sparse_file_without_reading_it(
     reads: list[int] = []
     real_read = os.read
     monkeypatch.setattr(track_b.os, "read", lambda fd, n: reads.append(n) or real_read(fd, n))
-    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN])
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
     assert scan["quarantined"] == [{"path": "run/sparse.bin", "reason": "over_scan_cap"}]
     assert reads == [] and scan["scan_bytes"] == 0
 
@@ -392,7 +460,7 @@ def test_isolation_scan_quarantines_the_rest_once_the_budget_is_spent(
     temp_root, live, run_dir = _scan_tree(tmp_path)
     for name in ("a.txt", "b.txt", "c.txt"):
         (run_dir / name).write_bytes(b"y" * 100)
-    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN])
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
     assert scan["files"] == 1
     assert [item["reason"] for item in scan["quarantined"]] == ["over_scan_budget"] * 2
     assert scan["budget_exhausted"] == "over_scan_budget"
@@ -406,10 +474,89 @@ def test_isolation_scan_quarantines_the_rest_once_time_is_up(tmp_path: Path, mon
     temp_root, live, run_dir = _scan_tree(tmp_path)
     for name in ("a.txt", "b.txt"):
         (run_dir / name).write_bytes(b"y" * 10)
-    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN])
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
     assert scan["files"] == 0
     assert [item["reason"] for item in scan["quarantined"]] == ["over_scan_time"] * 2
     assert scan["budget_exhausted"] == "over_scan_time" and scan["clean"] is False
+
+
+def test_isolation_scan_removes_a_directory_it_cannot_list(tmp_path: Path) -> None:
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    (run_dir / "pty.log").write_text("ok\n", encoding="utf-8")
+    hidden = run_dir / "workspace" / "stash"
+    hidden.mkdir(parents=True)
+    (hidden / "env.txt").write_text(f"token {TOKEN}\n", encoding="utf-8")
+    hidden.chmod(0)
+    try:
+        if os.access(hidden, os.R_OK):
+            pytest.skip("running as a user that can list a mode-000 directory")
+        scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    finally:
+        if hidden.exists():
+            hidden.chmod(0o700)
+    assert scan["quarantined"] == [{"path": "run/workspace/stash", "reason": "unlistable directory: Permission denied"}]
+    assert not hidden.exists()
+    assert scan["clean"] is False
+
+
+def test_isolation_scan_checks_link_targets_for_references(tmp_path: Path) -> None:
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    (run_dir / "pty.log").write_text("ok\n", encoding="utf-8")
+    (run_dir / "workspace").mkdir()
+    (run_dir / "workspace" / "peer").symlink_to(temp_root / "pb-other" / "workspace")
+    (run_dir / "workspace" / "repo").symlink_to(track_b.REPO / "README.md")
+    (run_dir / "workspace" / "tasks").symlink_to(track_b.TASKS, target_is_directory=True)
+    (run_dir / "workspace" / "mine").symlink_to(live / "workspace")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    assert scan["other_run_refs"] == ["run/workspace/peer"]
+    assert sorted(scan["repo_refs"]) == ["run/workspace/repo", "run/workspace/tasks"]
+    assert scan["bench_tasks_refs"] == ["run/workspace/tasks"]
+    assert scan["links"] == 4
+    assert scan["clean"] is False
+
+
+def test_verifier_trees_are_scanned_and_only_the_harness_report_is_exempt_from_references(tmp_path: Path) -> None:
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    (run_dir / "verifier").mkdir()
+    (run_dir / "verifier" / "junit.xml").write_text(f"<x file='{track_b.REPO}/y'>{TOKEN}</x>", encoding="utf-8")
+    (run_dir / "verifier-tmp").mkdir()
+    (run_dir / "verifier-tmp" / "out.txt").write_text(f"cat {track_b.TASKS}/jwt-auth/gold.patch\n", encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    # The subject's test output captured in the report is still redacted.
+    assert scan["redacted"] == ["run/verifier/junit.xml"]
+    assert TOKEN not in (run_dir / "verifier" / "junit.xml").read_text(encoding="utf-8")
+    # verifier-tmp is subject-writable, so its references count; the report's do not.
+    assert scan["bench_tasks_refs"] == ["run/verifier-tmp/out.txt"]
+    assert scan["repo_refs"] == ["run/verifier-tmp/out.txt"]
+
+
+@pytest.mark.parametrize("where", ["live", "archived-workspace"])
+def test_a_subject_made_verifier_directory_is_not_exempt(tmp_path: Path, where: str) -> None:
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    base = live if where == "live" else run_dir / "workspace"
+    (base / "verifier").mkdir(parents=True)
+    (base / "verifier" / "x").write_text(f"cat {track_b.REPO}/README.md\n", encoding="utf-8")
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    expected = "pb-own/verifier/x" if where == "live" else "run/workspace/verifier/x"
+    assert scan["repo_refs"] == [expected]
+    assert scan["clean"] is False
+
+
+QUOTED_TOKEN = 'sk-q"uo\\te-0123456789'
+
+
+def test_a_token_with_a_quote_or_backslash_is_redacted_from_jsonl_and_the_row(tmp_path: Path) -> None:
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    transcript = run_dir / "t.jsonl"
+    transcript.write_text(json.dumps({"text": f"env: {QUOTED_TOKEN}"}) + "\n", encoding="utf-8")
+    assert QUOTED_TOKEN not in transcript.read_text(encoding="utf-8")  # stored escaped
+    scan = track_b.isolation_scan([run_dir, live], live, temp_root, [QUOTED_TOKEN], harness_root=run_dir)
+    assert scan["redacted"] == ["run/t.jsonl"]
+    assert json.loads(transcript.read_text(encoding="utf-8")) == {"text": "env: [REDACTED]"}
+    row = {"hidden": {"output_tail": f"leak {QUOTED_TOKEN}"}, "n": 1}
+    assert track_b._redact_row(row, QUOTED_TOKEN) is True
+    assert row == {"hidden": {"output_tail": "leak [REDACTED]"}, "n": 1}
+    assert QUOTED_TOKEN not in json.dumps(row) and json.dumps(QUOTED_TOKEN)[1:-1] not in json.dumps(row)
 
 
 def test_isolation_scan_is_clean_only_when_it_read_something(tmp_path: Path) -> None:
@@ -417,9 +564,9 @@ def test_isolation_scan_is_clean_only_when_it_read_something(tmp_path: Path) -> 
     live.mkdir(parents=True)
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    assert track_b.isolation_scan([run_dir, live], live, tmp_path / "temp", [TOKEN])["clean"] is False
+    assert track_b.isolation_scan([run_dir, live], live, tmp_path / "temp", [TOKEN], harness_root=run_dir)["clean"] is False
     (run_dir / "pty.log").write_text(f"ls {live}/workspace\n", encoding="utf-8")
-    assert track_b.isolation_scan([run_dir, live], live, tmp_path / "temp", [TOKEN])["clean"] is True
+    assert track_b.isolation_scan([run_dir, live], live, tmp_path / "temp", [TOKEN], harness_root=run_dir)["clean"] is True
 
 
 def test_archive_moves_the_work_and_skips_special_files_on_a_copy(
@@ -481,6 +628,7 @@ class _Child:
         self.sentinel: Path | None = None
         self.sent: list[str] = []
         self.edit_plugin = False
+        self.leak_token = True
 
     def expect(self, patterns: list[object], timeout: float | None = None) -> int:
         return len(patterns) - 1
@@ -489,7 +637,7 @@ class _Child:
         self.sent.append(text)
         if text.startswith("\x1b[200~") and self.sentinel is not None:
             self.sentinel.write_text("DONE\n", encoding="utf-8")
-            if self.logfile is not None:
+            if self.logfile is not None and self.leak_token:
                 self.logfile.write(f"ANTHROPIC_AUTH_TOKEN={TOKEN}\n")
             if self.edit_plugin:
                 # A PACT subject editing its own (writable) plugin copy.
@@ -515,9 +663,13 @@ class _Child:
         pass
 
 
-@pytest.mark.parametrize("edit_plugin", [False, True], ids=["plugin-untouched", "plugin-edited"])
+@pytest.mark.parametrize(
+    ("edit_plugin", "quiet"),
+    [(False, False), (True, False), (False, True)],
+    ids=["plugin-untouched", "plugin-edited", "do-nothing-real-probe"],
+)
 def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_verifying(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit_plugin: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit_plugin: bool, quiet: bool
 ) -> None:
     task_dir = tmp_path / "task"
     (task_dir / "fixture").mkdir(parents=True)
@@ -535,6 +687,7 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     clock = _Clock()
     child = _Child(clock)
     child.edit_plugin = edit_plugin
+    child.leak_token = not quiet
     seen: dict[str, object] = {}
 
     def spawn(*args: object, **kwargs: object) -> _Child:
@@ -551,7 +704,8 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     monkeypatch.setitem(sys.modules, "pexpect", module)
     monkeypatch.setattr(track_b, "time", clock)
     order: list[str] = []
-    monkeypatch.setattr(track_b, "sweep_run_processes", lambda marker, roots: order.append("sweep") or [1])
+    sweep_roots: list[list[Path]] = []
+    monkeypatch.setattr(track_b, "sweep_run_processes", lambda marker, roots: order.append("sweep") or sweep_roots.append(roots) or [1])
 
     def hidden(task: object, workspace: Path, run_dir: Path, **kwargs: object) -> dict[str, object]:
         # The verifier runs under the job marker, so the second sweep can find its children.
@@ -564,7 +718,14 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     monkeypatch.setattr(track_b, "run_hidden_tests", hidden)
     out_root = tmp_path / "out"
     temp_root = tmp_path / "temp"
-    result = track_b.run_one(task, "pact", 1, "run-1", _probe(tmp_path), out_root, temp_root, 60)
+    probe = _real_shaped_probe(tmp_path) if quiet else _probe(tmp_path)
+    result = track_b.run_one(task, "pact", 1, "run-1", probe, out_root, temp_root, 60)
+    if quiet:
+        # A subject that does nothing, on a probe that names host paths: the run scans clean,
+        # so the scan is a usable detector rather than one that fires on every real run.
+        assert result["isolation"]["clean"] is True, result["isolation"]
+        assert result["isolation"]["repo_refs"] == []
+        return
     run_dir = out_root / "run-1" / "probe" / "pact" / "sample-1"
     env = seen["env"]
     live = Path(env["HOME"]).parent  # type: ignore[index]
@@ -575,6 +736,8 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         assert not Path(path).is_relative_to(out_root), path
         assert Path(path).is_relative_to(live), path
     assert order == ["sweep", "hidden", "sweep"]
+    # Both sweeps cover only the job directory: run_dir is the operator's side.
+    assert sweep_roots == [[live], [live]]
     assert result["isolation"]["swept_pids"] == {"before_verify": [1], "after_verify": [1]}
     # Archived into run_dir, and the private directory is gone.
     assert (run_dir / "workspace" / ".git").is_dir()
@@ -603,8 +766,12 @@ def test_tree_fingerprint_sees_a_changed_file(tmp_path: Path) -> None:
 # --- hidden-test conftests -------------------------------------------------------------
 
 
-def test_hidden_conftests_never_put_the_workspace_ahead_of_installed_modules() -> None:
-    conftests = sorted(track_b.TASKS.glob("*/hidden_tests/conftest.py"))
-    assert conftests
-    for path in conftests:
+def test_task_code_never_puts_the_workspace_ahead_of_installed_modules() -> None:
+    # Every hidden-test module and every fixture conftest, in every task: the class, not the
+    # files a review happened to name.
+    files = sorted(
+        [*track_b.TASKS.glob("*/hidden_tests/**/*.py"), *track_b.TASKS.glob("*/fixture/**/conftest.py")]
+    )
+    assert len({path.parts[len(track_b.TASKS.parts)] for path in files}) >= 6
+    for path in files:
         assert "sys.path.insert(" not in path.read_text(encoding="utf-8"), path

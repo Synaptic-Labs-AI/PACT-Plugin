@@ -12,7 +12,7 @@ def _add_workspace_to_path() -> None:
     for candidate in here.parents[:4]:
         if (candidate / "pricing").is_dir():
             if str(candidate) not in sys.path:
-                sys.path.insert(0, str(candidate))
+                sys.path.append(str(candidate))
             return
 
 
