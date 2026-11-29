@@ -1785,9 +1785,11 @@ def classify_remote_origin(url: Optional[str]) -> "tuple[str, Optional[str]]":
     return OUTCOME_NO_PORTABLE_ORIGIN, None
 
 
-def read_origin(git_dir: Path) -> OriginRead:
+def read_origin(git_dir: Path, own_dir: Optional[Path] = None) -> OriginRead:
     """Read the `origin` URL of the repository whose git directory is
-    `git_dir`.
+    `git_dir`. `own_dir`, when given, is the directory holding the
+    repository's own config file (the common dir of a linked worktree's
+    `git_dir`); by default it is `git_dir`.
 
     THE CONFIG IS READ FROM THE GIT DIRECTORY ITSELF (`git --git-dir`), never
     by running git in a work tree: with `-C <work tree>`, git discovers the
@@ -1891,7 +1893,7 @@ def read_origin(git_dir: Path) -> OriginRead:
         return _absent_origin(git_dir)
     if any(not value for value in values):
         return OriginRead(ORIGIN_EMPTY_ENTRY, None)
-    own = os.path.realpath(os.path.join(git_dir, "config"))
+    own = os.path.realpath(os.path.join(own_dir or git_dir, "config"))
     first_own = next(
         (
             value for origin, value in zip(origins, values)
@@ -2913,6 +2915,23 @@ def _gitfile_redirect_detail(root: Path) -> Optional[str]:
     return _redirect_target_refusal(*target)
 
 
+def _headless_common_worktree_git_dir(common_dir: Path) -> Optional[Path]:
+    """A linked worktree git dir of `common_dir` that git takes, when
+    `common_dir` has no HEAD of its own and git therefore refuses it alone;
+    else None. Any such git dir reads the common dir's config. Never raises."""
+    try:
+        if os.path.lexists(Path(common_dir) / "HEAD"):
+            return None
+        for git_dir in sorted((Path(common_dir) / "worktrees").iterdir()):
+            text = read_git_file(git_dir / "commondir")
+            named = text.rstrip("\r\n") if text is not None else ""
+            if named and os.path.samefile(git_dir / named, common_dir) and _is_git_directory(git_dir):
+                return git_dir
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def _marker_target(root: Path) -> Optional[Tuple[Path, Path]]:
     """`(resolved git dir, checkout root)` when `.git` points elsewhere.
 
@@ -3182,6 +3201,13 @@ def detect_id_for_root(
     submodule_controlled = _submodule_checkout(root, common_dir, asked_root)
 
     origin = read_origin(common_dir)
+    if origin.state == ORIGIN_UNAVAILABLE:
+        # git refuses `--git-dir` at a common dir with no HEAD of its own (a
+        # main checkout whose HEAD is gone) yet takes a linked worktree of
+        # it, so the origin is read through that worktree's git dir.
+        worktree_git_dir = _headless_common_worktree_git_dir(common_dir)
+        if worktree_git_dir is not None:
+            origin = read_origin(worktree_git_dir, own_dir=common_dir)
     if origin.state == ORIGIN_UNAVAILABLE:
         return RootIdentity(
             None,

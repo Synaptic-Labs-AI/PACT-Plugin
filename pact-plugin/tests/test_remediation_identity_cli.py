@@ -3345,3 +3345,26 @@ def test_sessions_place_nothing_in_a_bucket_its_file_rows_exclude(
     )
     assert code == 0 and applied["result"]["memories"] == 0, applied
     assert _placed_rows(store)["memories"] == {"theirs001": "widget", "memA00001": "widget"}
+
+
+def test_a_linked_worktree_of_a_main_checkout_with_no_head_resolves_as_git_does(
+    identity_env, store, monkeypatch, capfd
+):
+    """git takes a linked worktree whose main checkout lost its HEAD (git
+    needs no HEAD in a common dir), and so does the identity: the worktree
+    resolves to its origin's id. RED WHEN the worktree listing or the origin
+    is read only through the headless common dir (a gitfile_redirect or an
+    origin_unreadable decline)."""
+    from fixtures.identity_git import run_git
+
+    main = make_repo(identity_env / "main" / "widget", remote="https://github.com/Acme/Widget.git")
+    worktree = identity_env / "wt"
+    run_git("worktree", "add", "-q", str(worktree), cwd=main)
+    (main / ".git" / "HEAD").unlink()
+    run_git("rev-parse", "--git-common-dir", cwd=worktree)
+    monkeypatch.chdir(worktree)
+    code, shown = _cli(["project-id", "show", "--db-path", str(store)], capfd)
+    assert code == 0, shown
+    assert (shown["result"]["project_id"], shown["result"]["decline_reason"]) == (
+        "github.com/acme/widget", None,
+    ), shown
