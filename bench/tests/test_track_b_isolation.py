@@ -241,7 +241,8 @@ def test_isolation_scan_flags_reach_and_redacts_the_token(tmp_path: Path) -> Non
     assert scan["redacted"] == ["run/config/t.jsonl"]
     assert TOKEN not in (run_dir / "config" / "t.jsonl").read_text(encoding="utf-8")
     assert "[REDACTED]" in (run_dir / "config" / "t.jsonl").read_text(encoding="utf-8")
-    assert scan["unread"] == 1
+    # The /dev/zero link is not followed and names no secret, so it is kept and counted.
+    assert scan["links"] == 1 and scan["quarantined"] == []
     assert scan["clean"] is False
 
 
@@ -265,6 +266,86 @@ def test_isolation_scan_ignores_harness_trees_and_a_pact_shaped_transcript(tmp_p
     # Control: the same scan does see a repo path the subject named.
     transcript.write_text(f"cat {track_b.REPO}/README.md\n", encoding="utf-8")
     assert track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN])["repo_refs"] == ["run/config/projects/t.jsonl"]
+
+
+def test_isolation_scan_redacts_a_token_spanning_a_chunk_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(track_b, "SCAN_CHUNK", 16)
+    live = tmp_path / "temp" / "pb-own"
+    live.mkdir(parents=True)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    log = run_dir / "pty.log"
+    # 10 bytes then the 33-byte token: it straddles the 16-byte chunk boundaries.
+    log.write_bytes(b"0123456789" + TOKEN.encode() + b"tail" * 20)
+    scan = track_b.isolation_scan([run_dir, live], live, tmp_path / "temp", [TOKEN])
+    assert scan["redacted"] == ["run/pty.log"]
+    assert log.read_bytes() == b"0123456789[REDACTED]" + b"tail" * 20
+
+
+def test_isolation_scan_fails_closed_on_a_file_it_cannot_read(tmp_path: Path) -> None:
+    live = tmp_path / "temp" / "pb-own"
+    live.mkdir(parents=True)
+    run_dir = tmp_path / "run"
+    (run_dir / "workspace").mkdir(parents=True)
+    (run_dir / "pty.log").write_text("ok\n", encoding="utf-8")
+    locked = run_dir / "workspace" / "env.txt"
+    locked.write_text(f"ANTHROPIC_AUTH_TOKEN={TOKEN}\n", encoding="utf-8")
+    locked.chmod(0)
+    os.mkfifo(run_dir / "workspace" / "pipe")
+    (run_dir / "workspace" / "named").symlink_to(f"/tmp/{TOKEN}")
+    try:
+        if os.access(locked, os.R_OK):
+            pytest.skip("running as a user that can read a mode-000 file")
+        scan = track_b.isolation_scan([run_dir, live], live, tmp_path / "temp", [TOKEN])
+    finally:
+        if locked.exists():
+            locked.chmod(0o600)
+    reasons = {item["path"]: item["reason"] for item in scan["quarantined"]}
+    assert set(reasons) == {"run/workspace/env.txt", "run/workspace/pipe", "run/workspace/named"}
+    assert reasons["run/workspace/named"] == "link names a secret"
+    assert not locked.exists() and not (run_dir / "workspace" / "pipe").exists()
+    assert not (run_dir / "workspace" / "named").is_symlink()
+    assert scan["clean"] is False
+
+
+@pytest.mark.skipif(not Path("/proc/self/environ").exists(), reason="needs Linux /proc")
+def test_second_sweep_kills_a_detached_child_the_verifier_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(track_b, "BENCH_PYTHON", Path(sys.executable))
+    pid_file = tmp_path / "child.pid"
+    hidden = tmp_path / "task" / "hidden_tests"
+    hidden.mkdir(parents=True)
+    # Subject code under test starts a detached child outside the workspace, as an import might.
+    (hidden / "test_spawn.py").write_text(
+        "import subprocess, sys\n\n"
+        "def test_spawn():\n"
+        "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],\n"
+        "                             start_new_session=True, cwd='/')\n"
+        f"    open({str(pid_file)!r}, 'w').write(str(child.pid))\n",
+        encoding="utf-8",
+    )
+    task = track_b.Task(
+        id="probe", directory=hidden.parent, fixture=hidden.parent, hidden_tests=hidden,
+        prompt=hidden.parent / "prompt.md", timeout_seconds=60,
+    )
+    workspace = tmp_path / "pb-job" / "workspace"
+    workspace.mkdir(parents=True)
+    run_dir = tmp_path / "run"
+    result = track_b.run_hidden_tests(task, workspace, run_dir, marker="pb-job")
+    assert result["passed"] is True
+    child = int(pid_file.read_text(encoding="utf-8"))
+    try:
+        assert _alive(child), "the detached child should outlive the verifier"
+        killed = track_b.sweep_run_processes("pb-job", [workspace.parent, run_dir])
+        assert child in killed
+    finally:
+        try:
+            os.kill(child, 9)
+        except ProcessLookupError:
+            pass
 
 
 def test_isolation_scan_is_clean_only_when_it_read_something(tmp_path: Path) -> None:
@@ -406,9 +487,11 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     monkeypatch.setitem(sys.modules, "pexpect", module)
     monkeypatch.setattr(track_b, "time", clock)
     order: list[str] = []
-    monkeypatch.setattr(track_b, "sweep_run_processes", lambda marker, roots: order.append("sweep") or [])
+    monkeypatch.setattr(track_b, "sweep_run_processes", lambda marker, roots: order.append("sweep") or [1])
 
-    def hidden(task: object, workspace: Path, run_dir: Path) -> dict[str, object]:
+    def hidden(task: object, workspace: Path, run_dir: Path, **kwargs: object) -> dict[str, object]:
+        # The verifier runs under the job marker, so the second sweep can find its children.
+        assert kwargs["marker"] == workspace.parent.name
         order.append("hidden")
         # Verification reads the live workspace, before it is archived.
         assert (workspace / ".git").is_dir()
@@ -427,7 +510,8 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     for path in [*given, plugin]:
         assert not Path(path).is_relative_to(out_root), path
         assert Path(path).is_relative_to(live), path
-    assert order == ["sweep", "hidden"]
+    assert order == ["sweep", "hidden", "sweep"]
+    assert result["isolation"]["swept_pids"] == {"before_verify": [1], "after_verify": [1]}
     # Archived into run_dir, and the private directory is gone.
     assert (run_dir / "workspace" / ".git").is_dir()
     assert result["workspace"] == str(run_dir / "workspace")

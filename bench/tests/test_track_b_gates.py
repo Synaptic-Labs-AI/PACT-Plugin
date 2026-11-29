@@ -243,8 +243,8 @@ def test_run_one_kills_the_session_group_before_verifying(tmp_path: Path, monkey
     rig.run()
     assert ("kill", rig.child.pid) in rig.calls
     # The session group dies first, then the sweep catches what left the group, and only then
-    # do the hidden tests read the workspace.
-    assert [name for name, _ in rig.calls] == ["kill", "sweep", "hidden"]
+    # do the hidden tests read the workspace; a second sweep catches what the verifier left.
+    assert [name for name, _ in rig.calls] == ["kill", "sweep", "hidden", "sweep"]
 
 
 def test_run_one_reads_exit_status_after_the_child_is_reaped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

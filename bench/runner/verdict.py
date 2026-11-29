@@ -109,16 +109,25 @@ def read_junit(report: Path) -> tuple[dict[str, int], str]:
     return counts, REPORT_OK
 
 
+def open_regular(path: Path) -> int:
+    """A read-only fd on a regular, non-symlink file. O_NOFOLLOW and O_NONBLOCK, so neither a
+    link nor a FIFO is followed or blocks the caller; raises OSError, or ValueError for a
+    non-regular file. The one open-and-check, shared by read_regular and track_b's scan."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise ValueError("not a regular file")
+    return fd
+
+
 def read_regular(path: Path, limit: int) -> bytes | None:
-    """The bytes of a regular, non-symlink file of at most limit bytes, else None. O_NOFOLLOW
-    and O_NONBLOCK, so neither a link nor a FIFO is followed or blocks the verifier."""
+    """The bytes of a regular, non-symlink file of at most limit bytes, else None."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
+        fd = open_regular(path)
+    except (OSError, ValueError):
         return None
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+        if os.fstat(fd).st_size > limit:
             return None
         with os.fdopen(fd, "rb", closefd=False) as fh:
             data = fh.read(limit + 1)

@@ -416,9 +416,11 @@ def parse_tokens(config_dir: Path) -> int:
     return total + sum(sum(kept.values()) for kept in responses.values())
 
 
-def _verifier_env(run_dir: Path) -> dict[str, str]:
+def _verifier_env(run_dir: Path, marker: str | None = None) -> dict[str, str]:
     """An allowlist, not a copy: the verifier imports subject-written code, so host secrets,
-    PYTEST_ADDOPTS, PYTHONPATH and GIT_DIR must not reach it. HOME and TMPDIR are scratch."""
+    PYTEST_ADDOPTS, PYTHONPATH and GIT_DIR must not reach it. HOME and TMPDIR are scratch.
+    marker, when given, is the job's run marker: subject code the hidden tests import can
+    start detached children, and the post-verification sweep finds them by it."""
     home = run_dir / "verifier-home"
     tmp = run_dir / "verifier-tmp"
     # Fresh for every verification: a directory left by an earlier attempt (or planted as a
@@ -436,6 +438,8 @@ def _verifier_env(run_dir: Path) -> dict[str, str]:
         PYTHONDONTWRITEBYTECODE="1",
         PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
     )
+    if marker is not None:
+        env[RUN_MARKER_KEY] = marker
     return env
 
 
@@ -476,7 +480,9 @@ _junit_report_has_dtd = verdict.junit_report_has_dtd
 _junit_counts = verdict.junit_counts
 
 
-def run_hidden_tests(task: Task, workspace: Path, run_dir: Path, attempts: int = 2) -> dict[str, Any]:
+def run_hidden_tests(
+    task: Task, workspace: Path, run_dir: Path, attempts: int = 2, marker: str | None = None
+) -> dict[str, Any]:
     """Run the task's hidden tests against the subject's workspace.
 
     The verdict rule is verdict.is_pass: rc == 0 AND a parsed JUnit report with at least one
@@ -489,7 +495,7 @@ def run_hidden_tests(task: Task, workspace: Path, run_dir: Path, attempts: int =
     if hidden.exists():
         shutil.rmtree(hidden)
     shutil.copytree(task.hidden_tests, hidden)
-    env = _verifier_env(run_dir)
+    env = _verifier_env(run_dir, marker)
     ini = _write_verifier_ini(run_dir)
     records: list[dict[str, Any]] = []
     try:
@@ -687,20 +693,62 @@ SCAN_REFS_LIMIT = 20
 
 # Harness-written trees in run_dir: their repo paths are the runner's own, not subject reach.
 SCAN_SKIP = ("verifier", "verifier-home", "verifier-tmp")
+# Files are scanned in chunks carrying SCAN_OVERLAP bytes of the previous chunk, so a needle,
+# path or secret shorter than the overlap is seen whole even when it spans a chunk boundary.
+SCAN_CHUNK = 1024 * 1024
+SCAN_OVERLAP = 4096
+
+
+
+
+def _windows(fd: int, overlap: int) -> Any:
+    """Successive chunks of fd, each prefixed with the last overlap bytes of the one before."""
+    carry = b""
+    while chunk := os.read(fd, SCAN_CHUNK):
+        window = carry + chunk
+        yield window
+        carry = window[-overlap:] if overlap else b""
+
+
+def _redact_file(path: Path, values: list[bytes]) -> None:
+    """Rewrite path with every value replaced, streaming: each window is redacted and all but
+    its last (longest value - 1) bytes emitted, so a value spanning a boundary is still whole
+    in the next window. Written to a sibling temp file, then renamed over path."""
+    keep = max(len(value) for value in values) - 1
+    fd = verdict.open_regular(path)
+    temp = path.with_name(f".{path.name}.redact-{os.getpid()}")
+    try:
+        with open(temp, "xb") as out:
+            carry = b""
+            while chunk := os.read(fd, SCAN_CHUNK):
+                window = carry + chunk
+                for value in values:
+                    window = window.replace(value, b"[REDACTED]")
+                cut = len(window) - keep if keep else len(window)
+                out.write(window[:cut])
+                carry = window[cut:]
+            out.write(carry)
+        os.replace(temp, path)
+    finally:
+        os.close(fd)
+        temp.unlink(missing_ok=True)
 
 
 def isolation_scan(roots: list[Path], live: Path, temp_root: Path, secrets: list[str]) -> dict[str, Any]:
-    """Read every regular file under roots except the harness's own SCAN_SKIP trees (no links
-    followed, EVIDENCE_READ_LIMIT each) and
-    record, by path relative to its root (first SCAN_REFS_LIMIT each):
+    """Scan every file under roots except the harness's own SCAN_SKIP trees, in overlapping
+    chunks (any size, no links followed), and record, by path relative to its root (first
+    SCAN_REFS_LIMIT each):
       other_run_refs   another job's private directory under temp_root
       legacy_tmp_refs  the /tmp/pact-track-b-* naming earlier runs used
       bench_tasks_refs this repository's bench/tasks (hidden tests, gold patches, rubrics)
       repo_refs        any path inside this repository
       redacted         files that held a secret value, rewritten with it replaced
-    clean is True only when at least one file was read and every list is empty.
-    A same-uid subject can reach these paths without naming them, so a clean scan is
-    evidence of no recorded reach, not proof of none."""
+      quarantined      {"path", "reason"} for each file removed because it could not be read
+                       or redacted (a FIFO, socket, unreadable file, or a link naming a
+                       secret): fail-closed, so no unscanned file is kept
+    clean is True only when at least one file was read, every list is empty and nothing was
+    quarantined. A same-uid subject can reach these paths without naming them, so a clean
+    scan is evidence of no recorded reach, not proof of none."""
     own = live.name.encode()
     other = re.compile(re.escape(str(temp_root).rstrip("/").encode()) + rb"/(" + re.escape(LIVE_PREFIX.encode()) + rb"[A-Za-z0-9_]+)")
     needles = {
@@ -709,13 +757,52 @@ def isolation_scan(roots: list[Path], live: Path, temp_root: Path, secrets: list
         "repo_refs": str(REPO).encode(),
     }
     values = [secret.encode() for secret in secrets if secret]
+    if any(len(value) >= SCAN_OVERLAP for value in values):
+        raise ValueError("a secret longer than the scan overlap could span a chunk unseen")
     categories = ("other_run_refs", "legacy_tmp_refs", "bench_tasks_refs", "repo_refs", "redacted")
     record: dict[str, Any] = {key: [] for key in categories}
-    record.update(files=0, unread=0)
+    record.update(files=0, links=0, quarantined=[])
 
     def note(key: str, label: str) -> None:
         if len(record[key]) < SCAN_REFS_LIMIT:
             record[key].append(label)
+
+    def quarantine(path: Path, label: str, reason: str) -> None:
+        try:
+            path.unlink()
+        except OSError as exc:
+            reason = f"{reason}; not removed: {type(exc).__name__}"
+        record["quarantined"].append({"path": label, "reason": reason})
+
+    def scan_file(path: Path, label: str) -> None:
+        if path.is_symlink():
+            # A link carries no content of its own; only its target text could hold a secret.
+            if any(value in os.fsencode(os.readlink(path)) for value in values):
+                quarantine(path, label, "link names a secret")
+            else:
+                record["links"] += 1
+            return
+        try:
+            fd = verdict.open_regular(path)
+        except (OSError, ValueError) as exc:
+            quarantine(path, label, f"unreadable: {exc}")
+            return
+        found: set[str] = set()
+        secret = False
+        try:
+            for window in _windows(fd, SCAN_OVERLAP):
+                if any(match.group(1) != own for match in other.finditer(window)):
+                    found.add("other_run_refs")
+                found.update(key for key, needle in needles.items() if needle in window)
+                secret = secret or any(value in window for value in values)
+        finally:
+            os.close(fd)
+        record["files"] += 1
+        for key in sorted(found):
+            note(key, label)
+        if secret:
+            _redact_file(path, values)
+            note("redacted", label)
 
     for root in roots:
         if root.is_symlink() or not root.is_dir():
@@ -723,26 +810,19 @@ def isolation_scan(roots: list[Path], live: Path, temp_root: Path, secrets: list
         for directory, dirs, names in os.walk(root, followlinks=False):
             if Path(directory) == root:
                 dirs[:] = [name for name in dirs if name not in SCAN_SKIP]
-            for name in names:
+            links = [name for name in dirs if (Path(directory) / name).is_symlink()]
+            for name in [*names, *links]:
                 path = Path(directory) / name
-                data = _read_evidence(path)
-                if data is None:
-                    record["unread"] += 1
-                    continue
-                record["files"] += 1
                 label = f"{root.name}/{path.relative_to(root).as_posix()}"
-                if any(match.group(1) != own for match in other.finditer(data)):
-                    note("other_run_refs", label)
-                for key, needle in needles.items():
-                    if needle in data:
-                        note(key, label)
-                if any(value in data for value in values):
-                    for value in values:
-                        data = data.replace(value, b"[REDACTED]")
-                    path.write_bytes(data)
-                    note("redacted", label)
+                try:
+                    scan_file(path, label)
+                except Exception as exc:
+                    # Fail closed: a file the scan could not finish with is not kept.
+                    quarantine(path, label, f"scan failed: {type(exc).__name__}: {exc}")
     # Clean only when something was read: a scan of nothing proves nothing.
-    record["clean"] = record["files"] > 0 and not any(record[key] for key in categories)
+    record["clean"] = (
+        record["files"] > 0 and not record["quarantined"] and not any(record[key] for key in categories)
+    )
     return record
 
 
@@ -1039,7 +1119,7 @@ def run_one(
         except Exception:
             pass
         try:
-            result["hidden"] = run_hidden_tests(task, workspace, run_dir)
+            result["hidden"] = run_hidden_tests(task, workspace, run_dir, marker=live.name)
         except Exception as exc:
             result["hidden"] = {
                 "rc": None,
@@ -1047,6 +1127,9 @@ def run_one(
                 "verdict": "error",
                 "output_tail": f"{type(exc).__name__}: {exc}",
             }
+        # Again after verification: subject code the hidden tests imported runs with the marker
+        # and may have left children, which must not touch the archive or the scan.
+        swept_after = sweep_run_processes(live.name, [live, run_dir])
         archive = archive_live(live, run_dir)
         result["live_workspace"] = str(workspace)
         result["workspace"] = archive["workspace"] or str(workspace)
@@ -1061,8 +1144,8 @@ def run_one(
         try:
             scan = isolation_scan([run_dir, live], live, temp_root, [token] if token else [])
         except Exception as exc:
-            scan = {"error": f"{type(exc).__name__}: {exc}"}
-        scan["swept_pids"] = swept
+            scan = {"error": f"{type(exc).__name__}: {exc}", "clean": False}
+        scan["swept_pids"] = {"before_verify": swept, "after_verify": swept_after}
         scan["archive_error"] = archive["error"]
         scan["verifier_python_changed"] = venv_before != tree_fingerprint(BENCH_PYTHON.parent.parent)
         scan["plugin_copy_changed"] = None if plugin_before is None else plugin_before != plugin_after

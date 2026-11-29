@@ -155,13 +155,22 @@ is closable by environment-only isolation:
   descendants.
 - Each row records an `isolation` scan of pty.log, config/, workspace/ and the
   whole job directory, read before the job directory is removed (the
-  harness-only verifier/, verifier-home/ and verifier-tmp/ trees are skipped): `other_run_refs`, `legacy_tmp_refs` (/tmp/pact-track-b-*),
-  `bench_tasks_refs`, `repo_refs`, `files`, `unread`, `redacted`,
-  `swept_pids`, `archive_error`, `verifier_python_changed` (bench/.venv
+  harness-only verifier/, verifier-home/ and verifier-tmp/ trees are skipped):
+  `other_run_refs`, `legacy_tmp_refs` (/tmp/pact-track-b-*),
+  `bench_tasks_refs`, `repo_refs`, `files`, `links` (links kept, not
+  followed), `quarantined`, `redacted`, `swept_pids` (`before_verify` and
+  `after_verify`), `archive_error`, `verifier_python_changed` (bench/.venv
   changed during the session) and `plugin_copy_changed` (the PACT arm's plugin
-  copy changed during the run; null for solo). `clean` is false when nothing was read or
-  anything was flagged. The token value is redacted from run files; git objects
-  in the archived workspace are not decompressed for redaction.
+  copy changed during the run; null for solo). `clean` is false when nothing was
+  read or anything was flagged. Git objects in the archived workspace are not
+  decompressed for redaction.
+- The verifier also runs under the job marker, and a second sweep after
+  verification kills any process it left before the archive and scan. The scan
+  reads every file in overlapping chunks, whatever its size, and redacts the
+  token even across chunk boundaries. It fails closed: a file it cannot read or
+  redact (unreadable, a FIFO or socket, a link naming the token) is removed from
+  the archive and listed in `isolation.quarantined` with its reason, and the row
+  is then not clean.
 - The archive renames workspace/, config/ and plugin/ into the run directory when both
   are on one filesystem; otherwise it copies them, keeping links as links and
   skipping FIFOs and sockets. home/ and tmp/ are not archived.
