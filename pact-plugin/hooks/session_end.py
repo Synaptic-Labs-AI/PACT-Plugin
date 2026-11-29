@@ -584,8 +584,10 @@ def _reap_slug_dir(
                     if _journal_carries_unharvested_handoffs(
                         str(entry)
                     ) is False:
-                        # The evidence line goes BEFORE the removal, and it
-                        # never raises, so it cannot keep a folder alive.
+                        # The evidence line goes BEFORE the removal. A line
+                        # that could not be written (the lock held, the
+                        # ledger unusable) KEEPS THE FOLDER for a later
+                        # sweep, so its evidence is never lost with it.
                         # After one lock timeout the run tries each later
                         # line once without waiting, so a held lock costs
                         # ~1 s, not 1 s a folder, and a lock freed mid-sweep
@@ -594,6 +596,7 @@ def _reap_slug_dir(
                             slug_dir, entry, wait=ledger_wait
                         ):
                             ledger_wait = False
+                            continue
                         shutil.rmtree(entry, ignore_errors=True)
             except Exception:
                 # Wider than OSError, and the width is load-bearing HERE
@@ -873,9 +876,10 @@ def _append_ledger_line(slug_dir: Path, line: str, wait: bool = True) -> bool:
 def _record_pruned_session(slug_dir: Path, entry: Path, wait: bool = True) -> bool:
     """Record `entry`'s evidence in the slug's prune ledger before it is reaped.
 
-    A failure here must never keep a folder alive or raise out of the hook;
-    both halves are silent on every error. Returns `_append_ledger_line`'s
-    answer: False when the ledger could not be opened and locked.
+    Never raises out of the hook; every error is silent. Returns
+    `_append_ledger_line`'s answer: False when the ledger could not be opened
+    and locked, which keeps the folder for a later sweep. True when the line
+    was written or there is no line to write (no usable evidence).
     """
     line = _pruned_session_line(entry)
     if line is None:

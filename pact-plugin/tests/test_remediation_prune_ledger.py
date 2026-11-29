@@ -244,22 +244,23 @@ class TestNoLineWithoutATrustworthyRecord:
 
 
 class TestTheLedgerIsNeverWrittenThroughALink:
-    def test_a_symlinked_ledger_is_refused_and_the_folder_still_reaped(self, world, tmp_path):
+    def test_a_symlinked_ledger_is_refused_and_the_folder_kept(self, world, tmp_path):
         """Catches a write through a planted link. RED WHEN the writer follows
-        the symlink (the link's target gains a line), or records nothing even
-        once the link is gone."""
+        the symlink (the link's target gains a line), deletes the folder whose
+        line it could not write, or records nothing once the link is gone."""
         project, slug_dir = world
         target = tmp_path / "elsewhere.txt"
         target.write_text("", encoding="utf-8")
         (slug_dir / LEDGER).symlink_to(target)
         entry = _session(slug_dir, project)
         _reap(slug_dir)
-        assert not entry.exists()
+        assert entry.exists(), "a folder whose line was refused was deleted"
         assert target.read_text(encoding="utf-8") == ""
         (slug_dir / LEDGER).unlink()
         _with_control(slug_dir, project)
         _reap(slug_dir)
-        assert _ids(slug_dir) == [GOOD]
+        assert not entry.exists()
+        assert SID in _ids(slug_dir) and GOOD in _ids(slug_dir), _ids(slug_dir)
 
     def test_a_fifo_ledger_never_hangs_the_reaper(self, world):
         """Catches a blocking open on a planted FIFO. RED WHEN the open lacks
@@ -292,11 +293,12 @@ class TestTheLedgerIsNeverWrittenThroughALink:
                 os.close(release)
         assert not hung, "the reaper blocked on a FIFO ledger for 10 s"
         assert errors == []
-        assert not entry.exists()
+        assert entry.exists(), "a folder whose line could not be written was deleted"
         (slug_dir / LEDGER).unlink()
         _with_control(slug_dir, project)
         _reap(slug_dir)
-        assert _ids(slug_dir) == [GOOD]
+        assert not entry.exists()
+        assert SID in _ids(slug_dir) and GOOD in _ids(slug_dir), _ids(slug_dir)
 
 
 class TestTheContextFileGainsNoField:
@@ -366,12 +368,13 @@ class TestEndToEndOverTheRealSeam:
 
 
 class TestAHeldLedgerLockIsWaitedOnOnce:
-    def test_a_held_lock_costs_one_wait_and_every_folder_is_still_reaped(
+    def test_a_held_lock_costs_one_wait_and_keeps_every_folder(
         self, tmp_path, monkeypatch
     ):
-        """RED WHEN each reaped folder waits out the held lock again, so a
-        contended ledger stalls SessionEnd about a second per folder. After the
-        one wait, each later line gets one attempt without waiting."""
+        """RED WHEN each folder waits out the held lock again, so a contended
+        ledger stalls SessionEnd about a second per folder, or when a folder
+        whose line could not be written is deleted, losing its evidence. After
+        the one wait, each later line gets one attempt without waiting."""
         import fcntl
 
         slug_dir = tmp_path / "slug"
@@ -401,8 +404,12 @@ class TestAHeldLedgerLockIsWaitedOnOnce:
             os.close(holder)
         assert waits == [True, False, False, False, False], waits
         assert elapsed < 3, elapsed
-        assert not any(entry.exists() for entry in entries)
+        assert all(entry.exists() for entry in entries)
         assert _lines(slug_dir) == []
+        # The next sweep, with the lock free, records and removes them.
+        _reap(slug_dir)
+        assert not any(entry.exists() for entry in entries)
+        assert len(_lines(slug_dir)) == 5
 
     def test_control_a_free_lock_records_every_folder(self, tmp_path):
         slug_dir = tmp_path / "slug"
