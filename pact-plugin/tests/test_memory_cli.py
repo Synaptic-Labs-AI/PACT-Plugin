@@ -2962,6 +2962,15 @@ class TestSearchWindowContainment:
         process's cached service."""
         from scripts import embeddings
 
+        embeddings.reset_embedding_service()
+        if embeddings.generate_embedding("vector path probe") is None:
+            # The seed needs the model whatever the cache held: with none, it
+            # degrades for that cause alone, which this arm does not measure.
+            embeddings.reset_embedding_service()
+            pytest.skip("no embedding model available, so the seed cannot embed")
+        # A FRESH SERVICE whose load is cached as failed, as an earlier test
+        # leaves it; the probe's loaded one would not stand for that.
+        embeddings.reset_embedding_service()
         embeddings.get_embedding_service()._available = False
         try:
             self._seed(cli_db)
