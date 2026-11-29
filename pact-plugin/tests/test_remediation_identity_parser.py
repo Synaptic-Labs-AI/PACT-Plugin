@@ -2940,6 +2940,33 @@ class TestEveryOpenFlagReadInTheClaimingModulesIsPortable:
             readers ^ set(_RUN_WITHOUT_OPTIONAL_FLAGS)
         )
 
+    @pytest.mark.parametrize("reader", sorted(_RUN_WITHOUT_OPTIONAL_FLAGS))
+    def test_each_listed_test_runs_its_reader_with_the_flags_deleted(self, reader, request):
+        """The test listed for a reader takes the fixture that deletes the
+        optional flags and, run, calls that reader."""
+        import inspect
+
+        test = _RUN_WITHOUT_OPTIONAL_FLAGS[reader]
+        params = list(inspect.signature(test).parameters)[1:]
+        assert "without_optional_open_flags" in params, (test.__name__, params)
+        module, name = reader
+        path = os.path.realpath(_platform_claim_modules()[module])
+        called = []
+
+        def profile(frame, event, _arg):
+            code = frame.f_code
+            if event == "call" and code.co_name == name and os.path.realpath(code.co_filename) == path:
+                called.append(name)
+
+        kwargs = {param: request.getfixturevalue(param) for param in params}
+        previous = sys.getprofile()
+        sys.setprofile(profile)
+        try:
+            test(TestEveryReaderOpensWithoutAnOptionalFlag(), **kwargs)
+        finally:
+            sys.setprofile(previous)
+        assert called, f"{test.__name__} never ran {module}.{name}"
+
     def test_each_module_imports_without_an_optional_flag(self):
         modules = _platform_claim_modules()
         result = subprocess.run(
