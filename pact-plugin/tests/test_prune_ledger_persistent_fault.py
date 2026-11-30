@@ -167,3 +167,45 @@ def test_control_no_record_gives_no_notice(tmp_path, monkeypatch):
 
     monkeypatch.setattr(session_init, "get_claude_config_dir", lambda: tmp_path)
     assert session_init._prune_ledger_fault_notice(str(tmp_path / "proj")) is None
+
+
+def _start(monkeypatch, project):
+    """Run session_init's main for a fresh start in `project`; its
+    systemMessage."""
+    import io
+    from unittest.mock import patch
+
+    import session_init
+
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))
+    monkeypatch.chdir(project)
+    stdin = json.dumps({"session_id": OTHER, "source": "startup", "agent_type": "PACT:pact-orchestrator"})
+    with patch("sys.stdin", io.StringIO(stdin)), patch("sys.stdout", new_callable=io.StringIO) as out:
+        with pytest.raises(SystemExit) as exit_info:
+            session_init.main()
+    assert exit_info.value.code == 0
+    return json.loads(out.getvalue()).get("systemMessage", "")
+
+
+def test_a_recorded_fault_reaches_a_real_session_start(tmp_path, monkeypatch):
+    """End to end: a real sweep over a ledger that is no regular file records
+    the fault, and a fresh session start's systemMessage carries the ledger's
+    path and how to clear it. Control: the same start with no fault says
+    nothing of the ledger. RED WHEN session_init stops appending the notice."""
+    config = tmp_path / "config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    project = tmp_path / "proj"
+    project.mkdir()
+    slug_dir = config / "pact-sessions" / pact_context.project_slug(str(project))
+    entries = [_session(slug_dir, project, sid) for sid in IDS]
+    ledger = slug_dir / LEDGER
+
+    clean = _start(monkeypatch, project)
+    assert "prune ledger" not in clean, clean
+
+    ledger.mkdir()
+    _reap(slug_dir)
+    assert all(entry.exists() for entry in entries)
+    message = _start(monkeypatch, project)
+    assert str(ledger) in message, message
+    assert "not a regular file" in message and "To clear it" in message, message
