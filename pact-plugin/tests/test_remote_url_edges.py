@@ -744,3 +744,21 @@ def test_a_port_padded_past_ints_digit_limit_still_parses(url):
     expected = "example.com/o/r"  # each scheme's own default port drops
     assert pi.normalize_remote_url(url) == expected
     assert pi.classify_remote_origin(url) == (pi.OUTCOME_CANONICAL, expected)
+
+
+@pytest.mark.parametrize("url", [
+    "HTTPS://github.com/o/r",
+    "Https://github.com/o/r",
+    "SSH://git@github.com/o/r",
+    "GIT://github.com/o/r",
+])
+def test_a_scheme_is_matched_case_sensitively_as_git_does(url):
+    """git matches a scheme case-sensitively: it hands `HTTPS://` to a remote
+    helper `git-remote-HTTPS` (measured, git 2.56.1), so such an origin is a
+    remote-helper transport with no portable id, never github.com's. RED WHEN
+    the parser folds the scheme's case."""
+    from shared import backlog
+
+    assert pi.normalize_remote_url(url) is None
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None)
+    assert backlog._slug_from_remote_url(url) is None

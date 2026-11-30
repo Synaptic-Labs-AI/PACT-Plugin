@@ -1163,7 +1163,10 @@ def normalize_remote_url(url: object) -> Optional[str]:
 
     scheme_match = _SCHEME_PREFIX_RE.match(value)
     if scheme_match is not None:
-        scheme = scheme_match.group("scheme").lower()
+        # CASE-SENSITIVE, AS GIT MATCHES IT: `HTTPS://` is no https url to git,
+        # which hands it to a remote helper `git-remote-HTTPS`
+        # (`_is_unportable_transport`).
+        scheme = scheme_match.group("scheme")
         if scheme not in _ACCEPTED_SCHEMES:
             return None
         rest = value[scheme_match.end():]
@@ -1617,7 +1620,9 @@ def _is_unportable_transport(url: str) -> bool:
     if _REMOTE_HELPER_FORM_RE.match(value):
         return True
     scheme = _SCHEME_PREFIX_RE.match(value)
-    return scheme is not None and scheme.group("scheme").lower() not in (
+    # Case-sensitive, as git matches a scheme: `HTTPS://` names a remote
+    # helper `git-remote-HTTPS` (measured, git 2.56.1).
+    return scheme is not None and scheme.group("scheme") not in (
         _ACCEPTED_SCHEMES | _LOCAL_SCHEMES
     )
 
