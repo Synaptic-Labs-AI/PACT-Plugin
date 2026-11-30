@@ -3643,12 +3643,31 @@ def test_each_kept_text_pin_names_a_pin_here():
 
 
 def _listing_readers() -> dict:
-    """{module name: reader} for every module that reads the worktree
-    listing itself (has a `worktree_records`)."""
+    """{module name: reader} for every module that parses `git worktree list
+    --porcelain` itself, each called with git's arguments (`-C <dir>`).
+    test_every_module_asking_for_the_listing_is_a_listed_reader keeps this
+    complete."""
+    from shared import project_scope
+
     return {
-        module.__name__: module.worktree_records
-        for module in (project_identity, memory_api, backlog) if hasattr(module, "worktree_records")
+        "scripts.project_identity": project_identity.worktree_records,
+        "shared.project_scope": lambda args: project_scope._worktree_list_paths(Path(args[-1])),
     }
+
+
+def test_every_module_asking_for_the_listing_is_a_listed_reader():
+    """A module whose source asks git for `worktree list` parses its answer,
+    so each must be a listed reader the unknown-field arms run. RED WHEN a
+    new parser of the listing appears without being listed."""
+    plugin = Path(project_identity.__file__).resolve().parents[3]
+    asking = set()
+    for path in sorted((plugin / "hooks").rglob("*.py")) + sorted(
+        (plugin / "skills" / "pact-memory" / "scripts").glob("*.py")
+    ):
+        if '"worktree", "list"' in path.read_text(encoding="utf-8"):
+            package = "scripts" if path.parent.name == "scripts" else path.parent.name
+            asking.add(f"{package}.{path.stem}")
+    assert asking == set(_listing_readers()), asking
 
 
 class TestAnUnknownZFieldIsMatchedByItsWholeKey:
@@ -3699,7 +3718,6 @@ class TestAnUnknownZFieldIsMatchedByItsWholeKey:
     @pytest.mark.parametrize("position", ["after HEAD", "last"])
     def test_a_key_extending_a_known_one_is_skipped(self, monkeypatch, position):
         readers = _listing_readers()
-        assert readers, "control: some module reads the listing"
         extended, _known = self._keys()
         base = [b"worktree /p", b"HEAD 0123", b"branch refs/heads/m"]
         wrong = {}
@@ -3719,7 +3737,6 @@ class TestAnUnknownZFieldIsMatchedByItsWholeKey:
         would make the record's fields out of git's order and the listing
         unreadable; read as unknown, the listing is the same records."""
         readers = _listing_readers()
-        assert readers, "control: some module reads the listing"
         base = [b"worktree /p", b"HEAD 0123", b"branch refs/heads/m"]
         for name, reader in readers.items():
             expected = self._read(monkeypatch, reader, b"\0".join(base) + b"\0\0")
