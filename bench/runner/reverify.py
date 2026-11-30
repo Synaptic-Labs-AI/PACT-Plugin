@@ -635,6 +635,11 @@ def _write_reverification(
     # The CLI on this host did not run the sessions; the version the sessions ran under was
     # not recorded. Named for the verifier so it is never read as the sessions' version.
     harness["verifier_claude_version"] = harness.pop("claude_version", None)
+    # harness_provenance reads tasks_tree and tasks_dirty from the repository's bench/tasks; the
+    # hidden tests came from --tasks-root, so any other root publishes them as unknown.
+    if tasks_root.resolve() != track_b.TASKS.resolve():
+        harness["tasks_tree"] = None
+        harness["tasks_dirty"] = None
     token = track_b.provider_token(probe)
     for row in rows:
         # Each re-verified verdict was produced by this harness, so each row records it (the
@@ -652,6 +657,8 @@ def _write_reverification(
     session_recorded = bool(rows) and caps_recorded == len(rows)
     derivation = {
         "source": _source_label(source, args.source) + "/results.jsonl",
+        # Where the hidden tests were read from (repository-relative inside the repository).
+        "tasks_root": _source_label(tasks_root.resolve(), args.tasks_root),
         "producer": "bench/runner/reverify.py through track_b.build_documents",
         "method": "re-verification of every retained workspace under the shipped verifier",
         "raw_runner_revision": ORIGINAL_SCORER,

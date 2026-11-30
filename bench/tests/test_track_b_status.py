@@ -1129,7 +1129,7 @@ def test_reverify_outputs_are_private_and_redacted(tmp_path: Path, monkeypatch: 
     assert json.loads((out / "scorecard.json").read_text(encoding="utf-8"))["derivation"]["redaction"].startswith("the provider token")
     # The re-verifying host's CLI version is the verifier's, never published as the sessions'.
     harness = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))["harness"]
-    assert harness == {"verifier_claude_version": "9.9.9 (host)"}
+    assert harness == {"verifier_claude_version": "9.9.9 (host)", "tasks_tree": None, "tasks_dirty": None}
 
 
 # --- subject git config never runs, harness covers prepare.py, resume refuses ----------
@@ -2000,7 +2000,8 @@ def test_reverify_rows_carry_the_harness_and_the_source_retries(tmp_path: Path, 
         "--source", str(source), "--out", str(out), "--run-id", "r", "--model", "m", "--samples", "1",
         "--probe", str(_probe_manifest(tmp_path / "probe")), "--plugin-sha", PLUGIN_SHA, "--tasks-root", str(tmp_path / "tasks"),
     ]) == 0
-    expected = {"repo_head": "verify-head", "verifier_claude_version": "v"}
+    # --tasks-root is not the repository's bench/tasks, so its tree is published as unknown.
+    expected = {"repo_head": "verify-head", "verifier_claude_version": "v", "tasks_tree": None, "tasks_dirty": None}
     scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert scorecard["harness_rows"] == [expected]
     [row] = [json.loads(line) for line in (out / "results.jsonl").read_text(encoding="utf-8").splitlines()]

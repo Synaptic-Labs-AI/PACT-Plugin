@@ -227,6 +227,25 @@ def test_reverify_refuses_a_row_the_shipped_runner_wrote_by_name(tmp_path: Path,
     assert not (tmp_path / "out").exists()
 
 
+def test_a_tasks_root_outside_the_repository_publishes_its_tasks_tree_as_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hidden tests come from --tasks-root, so a root other than the repository's bench/tasks
+    must never be published under the repository's tasks_tree and tasks_dirty."""
+    row, source, tasks = _reverify_fixture(tmp_path)
+    (source / "results.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    monkeypatch.setattr(reverify.track_b, "run_hidden_tests", _pass_hidden)
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    repo_record = {"repo_head": "0" * 40, "tasks_tree": "1" * 40, "tasks_dirty": False, "claude_version": "x"}
+    monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: dict(repo_record))
+    out = tmp_path / "out"
+    assert reverify.main(_reverify_args(source, out, tasks, _probe_manifest(tmp_path / "probe"))) == 0
+    scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert scorecard["harness"]["tasks_tree"] is None and scorecard["harness"]["tasks_dirty"] is None
+    assert scorecard["harness"]["repo_head"] == "0" * 40
+    assert scorecard["derivation"]["tasks_root"] == str(tasks)
+
+
 def test_reverify_exit_code_needs_rows_integrity_and_a_judgement() -> None:
     good = {"integrity": {"passed": True}, "error": None}
     assert reverify.reverify_exit_code([good]) == 0
