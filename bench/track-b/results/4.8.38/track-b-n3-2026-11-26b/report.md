@@ -79,7 +79,7 @@ retained raw rows.
 One verdict changed: job-queue-retries, solo, sample 3. The original
 scorer recorded `hidden_fail` with `hidden.rc: null` because its verifier
 timed out at 120 s, so it never judged the code. Re-verified, the same commit passes
-12 tests with 0 skipped. The other 35
+17 tests with 0 skipped. The other 35
 verdicts are unchanged. The scorecard lists the change under
 `derivation.changed_verdicts`.
 
@@ -101,8 +101,8 @@ verdicts are unchanged. The scorecard lists the change under
   the re-verification's own, 300 s, recorded in every row.
 - `harness` in the scorecard names the code the re-verification ran by git
   object id, which still resolves after a squash merge: `bench/runner` tree
-  8764326c, `bench/external/runner/prepare.py` blob cf570ff5 (with its package
-  `__init__` blobs ce3f99ae and f5539129), and the `bench/tasks` tree e31be294,
+  0062f14e, `bench/external/runner/prepare.py` blob a2bbf1d5 (with its package
+  `__init__` blobs ce3f99ae and f5539129), and the `bench/tasks` tree 9e55283e,
   all unmodified in the working tree (`runner_dirty` and
   `tasks_dirty` false), and the verifier's pytest 9.2.0. Its
   `verifier_claude_version`, Claude Code 2.1.332, is the re-verifying host's; the
@@ -111,10 +111,12 @@ verdicts are unchanged. The scorecard lists the change under
   instead of inserted first): four fixture `conftest.py` files, which the
   retained workspaces predate, and six hidden-test files the re-verification ran
   (two each in discount-strategy-refactor and jwt-auth, and the hidden
-  `conftest.py` of job-queue-retries and oauth-pkce-flow). notes-api-crud's
-  hidden tests also gained two tests, so its rows now run 28 tests where the
-  sessions' suite had 26. Re-verified under the edited hidden tests, every
-  verdict is identical.
+  `conftest.py` of job-queue-retries and oauth-pkce-flow). The hidden tests of
+  every task have since gained tests for the prompt rules none checked before, so
+  each row now passes 24 (discount-strategy-refactor), 47 (invoice-rounding-bug),
+  17 (job-queue-retries), 39 (jwt-auth), 30 (notes-api-crud, whose sessions'
+  suite had 26) or 29 (oauth-pkce-flow) hidden tests. Re-verified under the
+  edited hidden tests, every verdict is identical.
 - The discount-strategy-refactor and jwt-auth fixtures carry a `.gitignore`. The
   baseline copied it onto disk in every workspace of those two tasks, but the
   operator's global git ignore rule left it out of every seed commit, so the
@@ -198,14 +200,16 @@ does and does not isolate.
 The sessions cannot be re-run by the shipped runner: these rows came from an
 earlier revision, and a live run needs a provider and PTYs. Anyone holding the
 retained run can repeat the re-verification and the aggregation, from wherever
-the run directory is copied (every input is read from `--source`):
+the run directory is copied (every input is read from `--source`), provided the
+copy keeps file modification times (`cp -a` or `rsync -a`; a plain copy makes
+workspace files newer than `pty.log` and fails integrity):
 
     bench/.venv/bin/python bench/runner/reverify.py \
       --source bench/.runs/track-b/n3-2026-11-26b --run-id track-b-n3-2026-11-26b \
       --model 'deepseek-flash[1m]' --samples 3 --derived-session-cap 1800 \
       --plugin-sha 1befafb314dd8124ad9225b87d0d5b064f0a6af6 \
       --caveats-file bench/track-b/results/4.8.38/track-b-n3-2026-11-26b/reverify-caveats.json \
-      --out bench/.runs/track-b/n3-2026-11-26b-reverify-r8
+      --out bench/.runs/track-b/n3-2026-11-26b-reverify
 
 To produce a NEW dataset with the shipped runner and its defaults:
 
