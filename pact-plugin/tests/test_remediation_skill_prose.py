@@ -924,6 +924,15 @@ class TestRekeyRemediesNameTheirTarget:
         assert (present.get("store_absent"), present.get("from_bucket_empty")) == (None, True), present
         for result in (absent, present):
             assert {"target_defaulted", "legacy_verdict"} <= set(result), result
+        # Every field the SKILL row's example envelope shows is one a present
+        # store's rekey emits.
+        row = _table_row(SKILL, _flatten(
+            "project-id rekey --from=<id> [--to=<canonical>] [--dry-run] [--apply] [--into-another-repository] "
+            "[--from-another-repository] [--only-placed-here], or project-id rekey --candidates alone"))
+        example = row[row.index('{"from":'):]
+        documented = set(re.findall(r'"([a-z_]+)":', example[:example.index("}")]))
+        assert {"from", "vectors_moved", "legacy_verdict"} <= documented, documented  # control
+        assert documented <= set(present), sorted(documented - set(present))
 
     def test_links_repointed_is_not_misdescribed(self):
         assert "links_repointed counts old links examined" not in _body(SKILL)
