@@ -4471,6 +4471,8 @@ def _function_table(graph, owner: str, node) -> bool:
 
     if not (isinstance(node, ast.Name) and len(graph.bindings.get(owner, {}).get(node.id, ())) == 1):
         return False
+    if _table_written(graph, owner, node.id):
+        return False
     table = graph.values.get(owner, {}).get(node.id)
     return isinstance(table, ast.Dict) and bool(table.values) and all(
         isinstance(value, ast.Name) and (owner, value.id) in graph.defs
@@ -4548,7 +4550,8 @@ def test_a_computed_callee_call_is_found(tmp_path, monkeypatch):
     and a getattr result called with a positional argument are found, called
     directly or through a local; a call of a name, a parameter, a method or
     a lookup in a table of the module's own functions is not, and a table
-    that also holds a class is not a function table."""
+    that also holds a class, or that a function writes into later, is not a
+    function table."""
     import sys
 
     package = tmp_path / "pkg"
@@ -4567,14 +4570,17 @@ def test_a_computed_callee_call_is_found(tmp_path, monkeypatch):
         "def dispatch(name, args):\n    handler = COMMANDS[name]\n    COMMANDS.get(name)(args)\n"
         "    return handler(args)\n\n"
         "MIXED = {'run': run, 'found': Found}\n\n"
-        "def by_mixed(name, args):\n    return MIXED[name](args)\n"
+        "def by_mixed(name, args):\n    return MIXED[name](args)\n\n"
+        "LATER = {'run': run}\n\n"
+        "def fill():\n    LATER.update(found=Found)\n\n"
+        "def by_later(name, args):\n    return LATER[name](args)\n"
     )
     monkeypatch.setattr(sys.modules[__name__], "_PROJECT_ROOTS", (tmp_path,))
     graph = _DetectionGraph()
     assert graph.load("pkg.m")
     found = _computed_callee_calls(graph)
     assert {site.split(" ", 1)[0] for site in found} == {
-        "pkg.m.py:9", "pkg.m.py:12", "pkg.m.py:21", "pkg.m.py:25", "pkg.m.py:40",
+        "pkg.m.py:9", "pkg.m.py:12", "pkg.m.py:21", "pkg.m.py:25", "pkg.m.py:40", "pkg.m.py:48",
     }, found
 
 
