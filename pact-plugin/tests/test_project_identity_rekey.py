@@ -314,6 +314,9 @@ class TestRekeyAtomicity:
         with db_connection(rekey_env.store) as conn:
             counters = rekey_project(conn, LEGACY, CANONICAL, dry_run=False)
             assert counters["memories"] == 1
+            # The move itself, not only its report: both rows are in the target.
+            assert conn.execute("SELECT project_id FROM memories WHERE id = 'm1'").fetchone()[0] == CANONICAL
+            assert conn.execute("SELECT project_id FROM files WHERE id = 'f1'").fetchone()[0] == CANONICAL
 
 
 # ---------------------------------------------------------------------------
