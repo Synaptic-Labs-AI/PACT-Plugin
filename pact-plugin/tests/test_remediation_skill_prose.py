@@ -4717,7 +4717,7 @@ def _env_from_call_sites(graph, scanned, parameter_keys: dict) -> list:
             if target not in parameter_keys:
                 continue
             site = f"{key[0]}.py:{node.lineno}"
-            shift = 1 if _binds_its_first(target, graph.defs[target]) and isinstance(node.func, ast.Attribute) else 0
+            shift = _call_shift(target, graph.defs[target], node)
             for position in sorted(parameter_keys[target]):
                 index = position - shift
                 argument = node.args[index] if 0 <= index < len(node.args) else None
@@ -5975,7 +5975,7 @@ def _writes_into_uncached(graph, module: str, function, name: str, attr, seen) -
         for key in callees:
             node = graph.defs[key]
             positional = [argument.arg for argument in node.args.posonlyargs + node.args.args]
-            offset = 1 if _binds_its_first(key, node) and isinstance(sub.func, ast.Attribute) else 0
+            offset = _call_shift(key, node, sub)
             for index, keyword in handed:
                 parameter = keyword if keyword is not None else (
                     positional[index + offset] if index + offset < len(positional) else None)
@@ -6574,6 +6574,28 @@ def _binds_its_first(key, function) -> bool:
     return "." in key[1] and not static
 
 
+def _call_shift(key, function, call) -> int:
+    """How many parameters of the def `function` (keyed `key`) `call`
+    binds before its first argument: one for a method called on an
+    attribute (`self.m(x)`, `obj.m(x)`, `C.c(x)` for a classmethod), none
+    for a static method, a plain call, or a plain method called on its own
+    class (`C.m(obj, x)`, which passes the object itself)."""
+    import ast
+
+    func = call.func
+    if not (_binds_its_first(key, function) and isinstance(func, ast.Attribute)):
+        return 0
+    owner = func.value.attr if isinstance(func.value, ast.Attribute) else (
+        func.value.id if isinstance(func.value, ast.Name) else None)
+    classmethod_ = any(
+        (isinstance(decorator, ast.Name) and decorator.id == "classmethod")
+        or (isinstance(decorator, ast.Attribute) and decorator.attr == "classmethod")
+        for decorator in function.decorator_list
+    )
+    on_its_class = owner == key[1].rsplit(".", 1)[0].rsplit(".", 1)[-1]
+    return 0 if on_its_class and not classmethod_ else 1
+
+
 def _default_of(graph, function, name: str) -> list:
     """[(module, None, default)] for the default of the parameter `name` of
     the def `function`, read at module scope; [] when it has none."""
@@ -6603,7 +6625,7 @@ def _passed(graph, function, name: str, call) -> list:
     star = arguments.vararg.arg if arguments.vararg else None
     double = arguments.kwarg.arg if arguments.kwarg else None
     named = set(positional) | {argument.arg for argument in arguments.kwonlyargs}
-    shift = 1 if method and isinstance(call.func, ast.Attribute) else 0
+    shift = _call_shift(key, function, call) if method else 0
     if name == star:
         passed = [item.value if isinstance(item, ast.Starred) else item
                   for item in call.args[max(len(positional) - shift, 0):]]
@@ -8924,7 +8946,8 @@ class TestEveryRouteEntryConditionIsARoute:
 def test_a_static_methods_first_parameter_holds_the_first_argument(tmp_path, monkeypatch):
     """A `@staticmethod` binds nothing, so its first parameter takes the first
     argument of `C.s(x)`; a method's and a classmethod's first parameter is
-    the object, and their next takes the first argument."""
+    the object, and their next takes the first argument, except a plain
+    method called on its class (`C.m(obj, v)`), which is handed the object."""
     import ast
     import sys
 
@@ -8936,8 +8959,8 @@ def test_a_static_methods_first_parameter_holds_the_first_argument(tmp_path, mon
         "    @staticmethod\n    def s(start, other=None):\n        return start\n\n"
         "    def m(self, a):\n        return a\n\n"
         "    @classmethod\n    def c(cls, a):\n        return a\n\n\n"
-        "def caller(x, y, z, w):\n"
-        "    C.s(x, other=w)\n    C().m(y)\n    C.c(z)\n"
+        "def caller(x, y, z, w, obj, v):\n"
+        "    C.s(x, other=w)\n    C().m(y)\n    C.c(z)\n    C.m(obj, v)\n"
     )
     monkeypatch.setattr(sys.modules[__name__], "_PROJECT_ROOTS", (tmp_path,))
     graph = _DetectionGraph()
@@ -8952,7 +8975,7 @@ def test_a_static_methods_first_parameter_holds_the_first_argument(tmp_path, mon
 
     assert held("C.s", "start") == ["x"]
     assert held("C.s", "other") == ["w"]
-    assert held("C.m", "a") == ["y"]
+    assert held("C.m", "a") == ["v", "y"]
     assert held("C.c", "a") == ["z"]
     assert held("C.m", "self") == [] and held("C.c", "cls") == []
 
