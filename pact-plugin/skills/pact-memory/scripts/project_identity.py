@@ -1035,7 +1035,8 @@ def _identifier(host: str, port: str, segments: list) -> str:
 
 
 def _strip_one_terminator(url: str) -> str:
-    """Drop exactly one trailing newline, as git writes it.
+    """Drop exactly one trailing line ending (`\n` or `\r\n`), as git
+    writes it.
 
     A broad `.strip()` is deliberately NOT used: it would widen the grammar
     for every future form, and a remote with a trailing space must never be

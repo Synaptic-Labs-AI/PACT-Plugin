@@ -108,9 +108,10 @@ def answered_once(
     waited, not what git answers, so the next asker, who may wait longer, runs
     git again. A failure to start git (`run()` raising) is kept only the
     second time: the next asker after the first retries once. git's own
-    refusal (a completed run with a nonzero exit) is an answer and is kept. `text`, `env` and `cwd` must be the ones `run` passes; a
-    `run` that sets no `cwd=` runs in this process's directory and passes
-    none here. Outside a pass, `run()` is called every time. Only a READ may
+    refusal (a completed run with a nonzero exit) is an answer and is kept.
+
+    `text`, `env` and `cwd` must be the ones `run` passes; a `run` that
+    sets no `cwd=` runs in this process's directory and passes none here. Outside a pass, `run()` is called every time. Only a READ may
     come through here: a command that changes the repository must run each
     time it is asked."""
     memo = PASS_GIT_RESULTS.get()
