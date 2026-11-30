@@ -20,6 +20,7 @@ eliminating startup cost for non-memory users.
 from __future__ import annotations
 
 import contextvars
+import copy
 import functools
 import json
 import logging
@@ -6196,7 +6197,9 @@ class PACTMemory:
             # The legacy candidate, its admission state and the
             # canonical bucket's PRIOR count. Present on every save, so a
             # caller never has to read an absent field as "nothing to say".
-            "legacy_scope": self._legacy_scope_state,
+            # A COPY: the state is also the pass cache's, so a caller that
+            # edits this record must not change what the next read reports.
+            "legacy_scope": copy.deepcopy(self._legacy_scope_state),
             # SILENT ON AN UNKNOWN, exactly as the warning above is: when the
             # cwd repository's identity did not resolve, there is no second id
             # to disagree with, and `None != filed_under` is not a divergence.
@@ -7592,7 +7595,7 @@ class PACTMemory:
             # ALWAYS PRESENT, null when no candidate exists. An
             # envelope consumer must be able to tell that a bucket was
             # dropped without reading a warning it may never see.
-            "legacy_scope": self._legacy_scope_state,
+            "legacy_scope": copy.deepcopy(self._legacy_scope_state),
             "memory_count": 0,
             "tracked_files_count": len(self._session_files),
             "graph_stats": {
@@ -7707,7 +7710,7 @@ class PACTMemory:
             # a warning it may not receive.
             "decline_reason": self._decline_reason,
             "project_candidates": project_candidates,
-            "legacy_scope": self._legacy_scope_state,
+            "legacy_scope": copy.deepcopy(self._legacy_scope_state),
             "memory_count": memory_count,
             "tracked_files_count": len(self._session_files),
             "graph_stats": graph_stats,

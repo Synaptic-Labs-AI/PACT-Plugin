@@ -558,6 +558,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_legacy_bucket_session_census.py",
         "tests/test_legacy_gate_remediation.py",
         "tests/test_legacy_ownership_matrix.py",
+        "tests/test_legacy_scope_envelope_copy.py",
         "tests/test_loop_safe_identity_sites.py",
         "tests/test_main_root_ignores_unrelated_loop.py",
         "tests/test_marker_folder_sites.py",
