@@ -157,7 +157,9 @@ own not-clean rule (`track_b.dirty_flags`): a row with a survivor, a process its
 sweep had to kill (`swept_pids`) or a scratch copy it could not remove keeps its
 verdict and is marked not clean (`isolation.clean` false, counted in `unclean`),
 and the rows whose verification overlapped a survivor are recorded as candidate owners
-(`surviving_processes_window_overlap`). An unflagged re-verified row is
+(`surviving_processes_window_overlap`). Every re-verified row carries that record,
+including a row whose workspace is unusable, which is not clean as in the runner
+(`hidden.workspace_unverifiable`). An unflagged re-verified row is
 `isolation.clean` null, never true, because its session was never scanned. A re-run into the same `--out` removes each row's
 earlier `verify/` tree the same way (the whole `verify/` tree is cleared before
 any row runs), and a failure there is that row's error.

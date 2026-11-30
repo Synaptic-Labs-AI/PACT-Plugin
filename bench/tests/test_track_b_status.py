@@ -654,6 +654,27 @@ def test_reverify_scores_an_unusable_workspace_as_the_runner_does(
     assert new["status"] == "hidden_fail" and not new.get("error")
     assert new["integrity"]["passed"] is None and new["integrity"]["not_checked"].startswith("the workspace is ")
     assert reverify.reverify_exit_code([new]) == 0
+    # Not clean, as the same workspace_unverifiable makes a live row (track_b.dirty_flags), and
+    # still unrecorded: its session was never scanned.
+    assert new["isolation"]["clean"] is False and new["isolation"]["session_scanned"] is False
+    aggregate = track_b._summary_row("t", "solo", [new])
+    assert (aggregate["n"], aggregate["unclean"], aggregate["isolation_unrecorded"]) == (1, 1, 1)
+
+
+def test_an_unmeasured_re_verified_row_carries_isolation_but_enters_neither_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An integrity failure is a harness error kept out of n: it gets the same record for
+    # uniformity, flagged when its phase recorded something, and is counted in neither total.
+    row, source, tasks = _reverify_fixture(tmp_path)
+    row["commit"] = "0" * 40
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    new = reverify.reverify_row(row, source, tmp_path / "out", tasks)
+    assert new["status"] == "error" and new["error"].startswith("IntegrityError")
+    assert new["isolation"]["session_scanned"] is False
+    flagged = {**new, "isolation": {"session_scanned": False, "clean": False}}
+    aggregate = track_b._summary_row("t", "solo", [new, flagged])
+    assert (aggregate["n"], aggregate["unclean"], aggregate["isolation_unrecorded"]) == (0, 0, 0)
 
 
 def test_reverify_scores_the_copy_in_the_source_it_was_given(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

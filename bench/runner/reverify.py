@@ -477,26 +477,27 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
             # _remove_tree makes read-only directories the copy kept writable first; a removal
             # that still fails is recorded on the row, never left behind silently.
             new["scratch_cleanup_error"] = track_b.cleanup_error(scratch)
-        # The runner's own not-clean rule (track_b.dirty_flags) over what this phase records: a
-        # process the sweep had to kill or that survived it, a scratch copy left behind, hidden
-        # tests replaced in the copy. The verdict stands and a flagged row is not clean (counted
-        # in unclean and unclean_outcome_passes); a uid-wide census also lists other tools'
-        # orphans, so a survivor cannot be pinned on this row's subject code. The session itself
-        # was never scanned, so an unflagged row is not "clean" but unrecorded (clean None).
-        isolation = {
+        # What this phase records: a process the sweep had to kill or that survived it, and a
+        # scratch copy left behind. A uid-wide census also lists other tools' orphans, so a
+        # survivor cannot be pinned on this row's subject code.
+        new["isolation"] = {
             "session_scanned": False,
             "swept_pids": {"after_verify": new["swept_pids"]},
             "surviving_processes": left,
             "surviving_processes_window_overlap": new["surviving_processes_window_overlap"],
             "cleanup_error": new["scratch_cleanup_error"],
         }
-        isolation["clean"] = False if track_b.dirty_flags(isolation, new["hidden"]) else None
-        new["isolation"] = isolation
     return _finish(new)
 
 
 def _finish(new: dict[str, Any]) -> dict[str, Any]:
-    """The fields every re-verified row ends with, read from its hidden result and sentinel."""
+    """The fields every re-verified row ends with. Every row, whichever branch it took, carries an
+    isolation record judged by the runner's own not-clean rule (track_b.dirty_flags) over what its
+    phase recorded and its hidden result, so an unusable workspace (hidden.workspace_unverifiable)
+    is not clean here as in a live run. The session was never scanned (session_scanned false), so
+    an unflagged row is clean None, never clean. A row that is not measured enters neither count."""
+    isolation = new.setdefault("isolation", {"session_scanned": False})
+    isolation["clean"] = False if track_b.dirty_flags(isolation, new["hidden"]) else None
     new["outcome_pass"] = bool(new["hidden"].get("passed"))
     new["completed"] = bool(new["sentinel"])
     new["status"] = track_b.classify(new)
