@@ -2,7 +2,11 @@
 Location: pact-plugin/tests/test_user_setting_and_listing_reads.py
 Summary: The user-scope `config.json` is read like the other identity inputs
 (a regular file only, never through a FIFO or a symlink, size-capped), and the
-directory-listing and prune-ledger memos notice a change within one mtime tick.
+directory-listing and prune-ledger memos notice a change that leaves the mtime
+unchanged. The listing keys on mtime, ctime, size and inode, so an entry added
+while the mtime is held still is seen through the ctime; on a filesystem whose
+ctime is as coarse as its mtime, an entry added within that one tick is a
+known limit.
 Used by: pytest; exercises project_identity.read_user_setting,
 memory_api._listing and memory_api._pruned_session_index on real files.
 """
@@ -177,7 +181,9 @@ def test_the_listing_sees_an_entry_added_within_one_mtime_tick(tmp_path, monkeyp
     before = os.stat(folder)
     assert memory_api._listing(folder) == {"a"}
     (folder / "b").mkdir()
-    # A coarse-mtime filesystem: the add lands in the same mtime tick.
+    # The add lands in the same mtime tick. Restoring the mtime moves the
+    # ctime, which is what the listing then sees; a ctime as coarse as the
+    # mtime would hide the add (the module docstring's limit).
     os.utime(folder, ns=(before.st_atime_ns, before.st_mtime_ns))
     assert os.stat(folder).st_mtime_ns == before.st_mtime_ns, "precondition"
     assert memory_api._listing(folder) == {"a", "b"}
