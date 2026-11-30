@@ -42,7 +42,36 @@ def _imports(tree):
                 yield node.module, alias.name
 
 
-def _reads_the_store(tree):
+def _imports_a_store_fixture(tree, store_fixtures):
+    for module, name in _imports(tree):
+        parts = module.split(".")
+        if parts[0] == "fixtures" and (
+            (len(parts) > 1 and parts[1] in store_fixtures) or name in store_fixtures
+        ):
+            return True
+    return False
+
+
+def _store_fixtures():
+    """The fixtures modules that reach the store, directly or through another
+    fixtures module."""
+    trees = {path.stem: ast.parse(path.read_text(encoding="utf-8")) for path in (TESTS / "fixtures").glob("*.py")}
+    found = {stem for stem, tree in trees.items() if _reads_the_store(tree, frozenset())}
+    while True:
+        more = {stem for stem, tree in trees.items() if stem not in found and _imports_a_store_fixture(tree, found)}
+        if not more:
+            return frozenset(found)
+        found |= more
+
+
+def _reads_the_store(tree, store_fixtures=None):
+    """A module reads the store when it imports the memory scripts, or a
+    fixtures module that does. A store reached only through a conftest
+    fixture argument is not seen."""
+    if store_fixtures is None:
+        store_fixtures = _store_fixtures()
+    if _imports_a_store_fixture(tree, store_fixtures):
+        return True
     for module, name in _imports(tree):
         parts = module.split(".")
         if parts[0] == "scripts" and (
@@ -60,11 +89,12 @@ def _imports_stdlib_sqlite3(tree):
 
 def _offenders():
     found = set()
+    store_fixtures = _store_fixtures()
     for path in sorted(TESTS.rglob("*.py")):
         if "__pycache__" in path.parts:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        if _reads_the_store(tree) and _imports_stdlib_sqlite3(tree):
+        if _reads_the_store(tree, store_fixtures) and _imports_stdlib_sqlite3(tree):
             found.add(path.relative_to(TESTS).as_posix())
     return found
 
@@ -107,6 +137,29 @@ def test_the_guard_sees_both_import_shapes(tmp_path):
     for source, offends in cases.items():
         tree = ast.parse(source)
         assert (_reads_the_store(tree) and _imports_stdlib_sqlite3(tree)) is offends, source
+
+
+def test_the_guard_sees_a_store_reached_through_a_fixtures_module():
+    """RED WHEN a module that imports a store-reaching fixtures module (in any
+    import shape) and the standard `sqlite3` escapes, or a fixtures module
+    that never reaches the store is counted."""
+    store_fixtures = frozenset({"store_helper"})
+    cases = {
+        "import sqlite3\nfrom fixtures.store_helper import seed\n": True,
+        "import sqlite3\nfrom fixtures import store_helper\n": True,
+        "import sqlite3\nimport fixtures.store_helper\n": True,
+        "import sqlite3\nfrom fixtures.other import seed\n": False,
+    }
+    for source, offends in cases.items():
+        tree = ast.parse(source)
+        assert (_reads_the_store(tree, store_fixtures) and _imports_stdlib_sqlite3(tree)) is offends, source
+
+
+def test_the_store_fixtures_include_a_fixture_that_reaches_the_store():
+    """Control on the real fixtures directory: identity_routes imports the
+    memory scripts, so it is a store fixture. RED WHEN the fixture scan finds
+    none."""
+    assert "identity_routes" in _store_fixtures()
 
 
 def _fake_store_driver():
