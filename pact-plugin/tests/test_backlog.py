@@ -3435,7 +3435,9 @@ def test_one_write_decides_the_root_check_once(tmp_path, monkeypatch, on_call):
 
 
 @pytest.mark.parametrize("error", [OSError, RuntimeError, ValueError])
-@pytest.mark.parametrize("raising_read", [1, 2, 3, 4])
+# The write reads the listing once, so every read after the first is one
+# never made: 2 stands for all of them.
+@pytest.mark.parametrize("raising_read", [1, 2])
 def test_one_write_reads_a_raised_listing_once(tmp_path, monkeypatch, raising_read, error):
     """A worktree listing read that raises is that pass's answer, as a git
     that failed is: one backlog write from a linked worktree reads the
@@ -3482,9 +3484,10 @@ def test_one_write_reads_a_raised_listing_once(tmp_path, monkeypatch, raising_re
         reads, causes, commands)
 
 
+# A linked worktree is listed once, so a failure set on any later call is
+# one never made: 2 stands for all of them.
 @pytest.mark.parametrize("layout, failing", [
     ("main checkout", 0), ("linked worktree", 0), ("linked worktree", 1), ("linked worktree", 2),
-    ("linked worktree", 3), ("linked worktree", 4),
 ])
 def test_a_show_that_opens_the_memory_store_asks_git_each_question_once(tmp_path, monkeypatch, layout, failing):
     """`backlog show` with a live item's memory id opens the memory store
@@ -3963,7 +3966,6 @@ def test_an_unreadable_listing_with_no_branches_flags_nothing(tmp_path, monkeypa
     RED WHEN the unreadable answer is read as an empty listing.
     """
     repo = _repo(tmp_path / "repo", branch="feat/1-thing")
-    monkeypatch.setattr(backlog, "project_root", lambda: repo)
     real = backlog._run_capture
     monkeypatch.setattr(
         backlog, "_run_capture",
@@ -4736,9 +4738,9 @@ def test_a_malformed_repo_slug_payload_yields_no_tracker(monkeypatch):
     monkeypatch.setattr(backlog, "_origin_repo_slug", lambda *_: None)
 
     def _slug(stdout):
-        monkeypatch.setattr(
-            backlog, "_run_capture",
-            lambda command: None if command[0] == "git" else stdout)
+        # With the origin rung stubbed no git command reaches `_run_capture`;
+        # it answers only `gh repo view`.
+        monkeypatch.setattr(backlog, "_run_capture", lambda command: stdout)
         return backlog._repo_slug()
 
     assert _slug('{"nameWithOwner": "owner/repo", "url": "https://github.com/owner/repo"}'
@@ -8233,7 +8235,7 @@ def test_every_layout_git_lists_reads_whole(tmp_path, monkeypatch, nul):
 
     if not nul:
         _git_rejecting_z(tmp_path, monkeypatch)
-    gone =("moved", "locked-gone", "no-dotgit") if nul else ("moved", "locked-gone")
+    gone = ("moved", "locked-gone", "no-dotgit") if nul else ("moved", "locked-gone")
     kept = {
         main: [main, *(tmp_path / name for name in ("branch", "detached", "locked", "locked-why", *gone))],
         bare: [bare, tmp_path / "bare-wt"],
