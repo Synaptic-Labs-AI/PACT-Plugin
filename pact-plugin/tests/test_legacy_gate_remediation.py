@@ -211,10 +211,19 @@ def test_an_existing_directory_outside_the_roots_is_still_elsewhere(tmp_path):
 
 
 def test_session_record_read_refuses_a_fifo_without_blocking(tmp_path):
+    import threading
+
     os.mkfifo(tmp_path / "pact-session-context.json")
-    started = time.monotonic()
-    assert pact_context.read_session_record(tmp_path) is None
-    assert time.monotonic() - started < 5
+    # Read on a daemon thread with a bounded wait, so a read that blocks on
+    # the FIFO fails here instead of hanging the run.
+    answers = []
+    worker = threading.Thread(
+        target=lambda: answers.append(pact_context.read_session_record(tmp_path)), daemon=True
+    )
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive(), "the session record FIFO was opened and blocked"
+    assert answers == [None]
 
 
 def test_session_record_read_refuses_an_oversized_file(tmp_path):
