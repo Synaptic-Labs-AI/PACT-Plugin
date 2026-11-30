@@ -3938,6 +3938,8 @@ def _traced_rows(tmp_path, monkeypatch, source):
 
 
 @pytest.mark.parametrize("source, reaches", [
+    ("class Base:\n    def get(self):\n        return read_row()\n\nclass C(Base):\n    def get(self):\n"
+     "        return super().get()\n\n    def ask(self):\n        return run(['git', '-C', self.get()])\n", True),
     ("def reads():\n    return read_row()\n\nfrom os import getcwd\n\n_TABLE = {'a': reads}\n\n"
      "def ask(k):\n    getcwd = _TABLE[k]\n    return run(['git', '-C', getcwd()])\n", True),
     ("def safe():\n    return 'x'\n\ndef reads():\n    return read_row()\n\n_TABLE = {'a': safe}\n\n"
@@ -4015,6 +4017,7 @@ def _traced_rows(tmp_path, monkeypatch, source):
      "    def search(self):\n        self.status = read_row()\n        return ask(self)\n\n"
      "def ask(memory):\n    return run(['git', '-C', memory.status])\n", True),
 ], ids=[
+    "through a super() call",
     "through a table lookup bound to a local that shadows an import",
     "through a table lookup's default",
     "through a nested function's default", "through a lambda bound to a local and called",
