@@ -7337,6 +7337,9 @@ class PACTMemory:
         if project_scope is None:
             # No read sees this checkout's folder-name bucket while its
             # identity declines; every read says so (`_declined_folder_bucket`).
+            # That disclosure is store work, but no initialization: it reads
+            # the bucket census read-only, creating nothing, and only when a
+            # pin would remedy the decline.
             self._declined_legacy = self._declined_folder_bucket()
             return []
         # THIS READ BINDS THE SESSION ID ONLY WHEN `session_only` IS ASKED
