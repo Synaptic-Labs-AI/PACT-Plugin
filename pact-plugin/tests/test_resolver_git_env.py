@@ -134,7 +134,9 @@ def test_the_session_reader_ignores_an_inherited_GIT_DIR(
     tmp_path, monkeypatch, unrelated
 ):
     repo = _repo(tmp_path / "R")
-    monkeypatch.chdir(repo)
+    # From a subdirectory: at the root git answers right even with GIT_DIR kept.
+    (repo / "sub").mkdir(exist_ok=True)
+    monkeypatch.chdir(repo / "sub")
     _inherit_git_dir(monkeypatch, unrelated)
 
     found = staleness.resolve_session_claude_md_path()
@@ -146,7 +148,8 @@ def test_the_session_reader_ignores_an_inherited_GIT_DIR(
 
 def test_main_repo_root_ignores_an_inherited_GIT_DIR(tmp_path, monkeypatch, unrelated):
     repo = _repo(tmp_path / "R")
-    monkeypatch.chdir(repo)
+    (repo / "sub").mkdir(exist_ok=True)
+    monkeypatch.chdir(repo / "sub")
     _inherit_git_dir(monkeypatch, unrelated)
 
     root = memory_api.main_repo_root()
