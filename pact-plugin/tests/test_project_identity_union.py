@@ -78,6 +78,11 @@ class _CursorSpy:
         self._record(sql)
         return self._inner.executemany(sql, seq)
 
+    def executescript(self, sql_script, *args, **kwargs):
+        # A script on a cursor is a write as on the connection (_WriteSpy).
+        self._record("INSERT -- a script, counted as a write")
+        return self._inner.executescript(sql_script, *args, **kwargs)
+
     def __getattr__(self, name):
         return getattr(self._inner, name)
 
@@ -117,8 +122,16 @@ class _WriteSpy:
     def _record(self, sql):
         if self._seen is not None:
             self._seen.append(sql)
-        words = sql.upper().split()
+        import re
+
+        # Read past leading comments and parentheses to the statement's verb.
+        body = re.sub(r"^(?:\s+|--[^\n]*\n|/\*.*?\*/|\()*", "", sql, flags=re.S)
+        words = body.upper().replace("(", " ").split()
         head = words[0] if words else ""
+        # A PRAGMA that sets a value writes the store (journal_mode = WAL).
+        if head == "PRAGMA" and "=" in body:
+            self._writes.append(sql)
+            return
         # A statement that opens with a common table expression is a write
         # when a write keyword follows it (`WITH x AS (...) INSERT ...`).
         if head in self._WRITE_HEADS or (head == "WITH" and self._WRITE_HEADS & set(words)):
@@ -155,6 +168,11 @@ class _WriteSpy:
     ("WITH x AS (SELECT 1) SELECT * FROM x", False),
     ("WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", True),
     ("  insert into t values (1)", True),
+    ("-- a note\nINSERT INTO t VALUES (1)", True),
+    ("/* why */ DELETE FROM t", True),
+    ("(SELECT 1)", False),
+    ("PRAGMA journal_mode = WAL", True),
+    ("PRAGMA journal_mode", False),
 ])
 def test_the_write_spy_reads_a_statement_by_its_verb(sql, write):
     """Control rows for `_WriteSpy`: a statement opening with a common table
