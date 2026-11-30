@@ -420,6 +420,9 @@ def check_aggregates(scorecard: dict) -> None:
         assert 0 <= row["n"] <= row["rows"]
         for key in ("outcome_passes", "completed", "timeouts"):
             assert 0 <= row[key] <= row["n"], f"{key} outside 0..n"
+        # The isolation counts sit beside the rates (S9-1): every published row carries them.
+        assert 0 <= row["unclean_outcome_passes"] <= row["unclean"], "unclean passes outside 0..unclean"
+        assert 0 <= row["unclean"] + row["isolation_unrecorded"] <= row["n"], "isolation counts exceed n"
         if row["n"] == 0:
             assert row["outcome_pass_rate"] is None and row["completion_rate"] is None
         else:
@@ -428,7 +431,8 @@ def check_aggregates(scorecard: dict) -> None:
     for overall in scorecard["overall"]:
         condition_rows = [row for row in rows if row["condition"] == overall["condition"]]
         assert condition_rows, f"overall row with no task rows: {overall['condition']}"
-        for key in ("n", "rows", "errors", "no_verdict", "exited_incomplete", "outcome_passes", "completed", "timeouts"):
+        for key in ("n", "rows", "errors", "no_verdict", "exited_incomplete", "outcome_passes", "completed", "timeouts",
+                    "unclean", "unclean_outcome_passes", "isolation_unrecorded"):
             assert overall[key] == sum(row[key] for row in condition_rows), f"overall {key} differs from its rows"
 
 
@@ -459,6 +463,23 @@ def test_aggregate_check_accepts_the_producer_and_refuses_a_drift() -> None:
     overall["outcome_pass_rate"] = overall["outcome_passes"] / overall["n"]
     with pytest.raises(AssertionError, match="differs from its rows"):
         check_aggregates(drifted)
+
+
+@pytest.mark.parametrize("change", ["missing", "passes-over-unclean", "over-n", "overall-drift"])
+def test_aggregate_check_requires_the_isolation_counts(change: str) -> None:
+    scorecard = _producer_scorecard()
+    row = scorecard["rows"][0]
+    if change == "missing":
+        del row["unclean"]
+    elif change == "passes-over-unclean":
+        row["unclean_outcome_passes"] = row["unclean"] + 1
+    elif change == "over-n":
+        row["isolation_unrecorded"] = row["n"] + 1
+    else:
+        scorecard["overall"][0]["unclean"] += 1
+        scorecard["overall"][0]["unclean_outcome_passes"] = 0
+    with pytest.raises((AssertionError, KeyError)):
+        check_aggregates(scorecard)
 
 
 def check_summary(scorecard: dict, summary: dict) -> None:
