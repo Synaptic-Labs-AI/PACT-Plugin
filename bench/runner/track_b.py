@@ -660,7 +660,7 @@ def _write_verifier_ini(run_dir: Path) -> Path:
     ini.unlink(missing_ok=True)
     fd = os.open(ini, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write("[pytest]\naddopts =\n")
+        fh.write(verdict.VERIFIER_INI)
     return ini
 
 

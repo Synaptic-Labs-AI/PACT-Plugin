@@ -2,7 +2,10 @@
 
 Covers: an interrupted matrix cancels queued jobs and records every running one; a resume
 recovers a finished run.json instead of re-running it; a skipped invalid task and an
-unrecorded harness show in the scorecard; and the re-verification refusals and bounds.
+unrecorded harness show in the scorecard; the re-verification refusals, exit code, re-runs
+into one --out and lock; read-only tree removal; bounded verifier output; redaction that keeps
+file times and log structure; the session-timeout edge; host-path matching; and the one
+verifier ini.
 """
 from __future__ import annotations
 
@@ -455,3 +458,19 @@ def test_a_path_list_naming_a_host_tree_is_stripped(monkeypatch: pytest.MonkeyPa
     for other in ("/home/op2", "/home/operator/x", "/usr/bin", "/repository"):
         assert not track_b._names_host_path(other), other
     assert track_b._strip_host_paths({"PATH": "/home/op:/usr/bin", "keep": "/usr/bin"}) == {"keep": "/usr/bin"}
+
+
+
+# --- one verifier ini --------------------------------------------------------------------------
+
+
+def test_the_verifier_ini_text_has_one_definition(tmp_path: Path) -> None:
+    from runner import verdict
+
+    bench = Path(track_b.__file__).resolve().parents[1]
+    literal = '"[pytest]\\naddopts'
+    holders = [path.relative_to(bench).as_posix() for path in (bench / "runner" / "track_b.py", bench / "runner" / "verdict.py",
+                                                                 bench / "tasks" / "validate.py")
+               if literal in path.read_text(encoding="utf-8")]
+    assert holders == ["runner/verdict.py"]
+    assert track_b._write_verifier_ini(tmp_path).read_text(encoding="utf-8") == verdict.VERIFIER_INI

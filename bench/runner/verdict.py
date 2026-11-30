@@ -1,7 +1,8 @@
 """The one hidden-test verdict rule, shared by the Track B runner and the task validator.
 
 WHAT THIS OWNS
-  - verifier_command: the pytest argv that scores a subject workspace.
+  - verifier_command: the pytest argv that scores a subject workspace, and VERIFIER_INI, the
+    text of the runner-owned ini it runs with.
   - read_junit: per-testcase JUnit counts plus the report's status (ok, missing, refused,
     unparseable), refusing a report that declares a DTD or entity before parsing.
   - is_pass: rc 0 AND a parsed report with at least one passed and no skipped, xfailed or
@@ -29,6 +30,9 @@ from pathlib import Path
 VERIFIER_BOOTSTRAP = (
     "import sys, pytest; sys.path.append(sys.argv[1]); raise SystemExit(pytest.main(sys.argv[2:]))"
 )
+
+# The runner-owned pytest ini the verifier runs with (-c), shared with bench/tasks/validate.py.
+VERIFIER_INI = "[pytest]\naddopts =\n"
 
 REPORT_OK = "ok"
 REPORT_MISSING = "missing"

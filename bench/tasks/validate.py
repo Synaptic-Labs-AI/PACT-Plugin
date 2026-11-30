@@ -202,7 +202,7 @@ def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python
     with tempfile.TemporaryDirectory(prefix="pact-task-") as tmp:
         work = Path(tmp) / "work"
         hidden_ini = Path(tmp) / "hidden-pytest.ini"
-        hidden_ini.write_text("[pytest]\naddopts =\n", encoding="utf-8")
+        hidden_ini.write_text(verdict.VERIFIER_INI, encoding="utf-8")
         shutil.copytree(fixture, work)
         _git(["init", "-q", "-b", "main"], work, task_id, timeout)
         _git(["add", "-A"], work, task_id, timeout)
