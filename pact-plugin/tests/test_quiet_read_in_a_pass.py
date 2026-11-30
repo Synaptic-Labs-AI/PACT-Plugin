@@ -77,10 +77,23 @@ def test_the_ambiguous_case_fold_warning_is_once_and_respects_quiet(caplog, monk
     assert len(warned()) == 1, caplog.text
 
 
-def test_control_a_loud_read_in_a_pass_is_still_cached(unproven):
+def test_control_a_loud_read_in_a_pass_is_still_cached(unproven, monkeypatch):
     """The cache still serves an unchanged store within a pass after a read
-    that disclosed."""
+    that disclosed: the second read decides nothing again."""
+    from scripts import database
+
+    decisions = []
+    real = database.project_bucket_counts
+
+    def counting(connection):
+        decisions.append(1)
+        return real(connection)
+
+    monkeypatch.setattr(database, "project_bucket_counts", counting)
     memory = PACTMemory(session_id="s", db_path=unproven)
     with memory_api.detection_pass():
-        memory._read_project_scopes()
-        assert memory_api._LEGACY_SCOPE_CACHE
+        first = memory._read_project_scopes()
+        decided = len(decisions)
+        assert decided and memory_api._LEGACY_SCOPE_CACHE  # control: the first read decided
+        assert memory._read_project_scopes() == first
+        assert len(decisions) == decided, "the second read decided again"
