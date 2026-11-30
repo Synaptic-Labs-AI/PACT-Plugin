@@ -5158,7 +5158,9 @@ class PACTMemory:
         # legacy name (every key part but the stat): the
         # key carries the store's stat, so every write leaves the old entry
         # behind and the dict would grow with each write in the pass.
-        if in_pass:
+        # A QUIET READ (a rekey preview) is not cached: its notices were
+        # suppressed, and a cached answer would keep a later read silent.
+        if in_pass and not _LEGACY_NOTICES_QUIET.get():
             for stale in [
                 key for key in _LEGACY_SCOPE_CACHE
                 if key != cache_key and key[:1] == (store,) and key[2:] == cache_key[2:]
