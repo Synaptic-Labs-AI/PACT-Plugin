@@ -544,7 +544,6 @@ class TestAPrintedCommandRuns:
     def test_a_dash_led_bucket_id_round_trips(
         self, identity_env, store, monkeypatch, capfd, name
     ):
-        import os
         import shlex
         import subprocess
         import sys
@@ -2541,7 +2540,7 @@ class TestEachCliCommandAsksGitEachQuestionOnce:
         import subprocess
         import sys
 
-        from fixtures.identity_git import make_separate_git_dir_repo, make_worktree, run_git
+        from fixtures.identity_git import make_worktree, run_git
 
         # `root` is the checkout a session declares and syncs; `start` is where
         # each command runs. They differ only inside a checkout's .git, where
@@ -2654,7 +2653,6 @@ def test_a_declined_origin_names_its_reason_and_the_pin(tmp_path, monkeypatch, c
     """save from a repository whose origin declines says why and keeps the
     pin remedy, without echoing the url. RED WHEN the cause is only 'no
     single project id can be read from the repository's origin'."""
-    from fixtures.identity_git import assert_outside_repository, make_repo
     from scripts.cli import main
 
     assert_outside_repository(tmp_path)
@@ -2694,7 +2692,6 @@ def test_show_notes_an_ssh_host_alias_origin(tmp_path, monkeypatch, capfd, remot
     the example; a GitHub Enterprise host such as github.mycorp.com gets no
     note. RED WHEN the note is missing, is given for a real host, or names
     github.com for a host that is not an alias of it."""
-    from fixtures.identity_git import assert_outside_repository, make_repo
     from scripts.cli import main
     from scripts.database import db_connection, ensure_initialized
     from scripts.project_identity import SSH_ALIAS_DETAIL, SSH_ALIAS_GITHUB_DETAIL

@@ -282,7 +282,6 @@ def _home_facts(shape: str, target: Path) -> None:
     The walk leaves out a `.git` directory when git, asked there, names
     another top level and a common dir other than that `.git`: git looked
     past it, so it is no marker."""
-    import subprocess
 
     def ask(where, *flags):
         return subprocess.run(
@@ -323,7 +322,6 @@ def test_a_git_dir_whose_common_dir_is_elsewhere_is_not_looked_past(tmp_path):
 
     RED WHEN the walk's judgement drops the top-level comparison, or either
     rule stops reading the git dir git names."""
-    import os
     import shutil
 
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -463,8 +461,6 @@ def _git_derived_decline(target: Path):
     `broken_git_marker`; a bare repository -> `no_working_tree`; a
     `remote.origin.url` none of whose values comes from the common dir's
     own config file -> `origin_unrepresentable`."""
-    import os
-    import subprocess
 
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
@@ -643,7 +639,6 @@ class TestEveryRungGivesAShapeTheSameAnswer:
         change alone.
 
         RED WHEN either rule changes for a shape and the other does not."""
-        import subprocess
 
         verdicts = {}
         for shape, build in SHAPES.items():
@@ -923,7 +918,6 @@ def test_the_callee_reader_refuses_two_files_of_one_stem(tmp_path):
     directories would share one entry of the imported-names map, so an
     import of `m` could not say which it means. The reader refuses the
     population instead of reading one file's names as the other's."""
-    import pytest
 
     for folder in ("a", "b"):
         (tmp_path / folder).mkdir()
@@ -1025,23 +1019,20 @@ def identity_callers(matrix, tmp_path_factory):
 
     cwd_ids = {}
     for shape, build in SHAPES.items():
-        for route, run in [("cwd_repo", _cwd_repo)]:
-            base = tmp_path_factory.mktemp("callers")
-            assert_outside_repository(base)
-            target = build(base)
-            elsewhere = base / "elsewhere"
-            elsewhere.mkdir()
-            with pytest.MonkeyPatch.context() as cell_patch:
-                _clear(cell_patch)
-                _set_home(cell_patch, shape, target)
-                previous = sys.getprofile()
-                sys.setprofile(tracer)
-                try:
-                    result = run(cell_patch, target, elsewhere)
-                finally:
-                    sys.setprofile(previous)
-            if route == "cwd_repo":
-                cwd_ids[shape] = result
+        base = tmp_path_factory.mktemp("callers")
+        assert_outside_repository(base)
+        target = build(base)
+        elsewhere = base / "elsewhere"
+        elsewhere.mkdir()
+        with pytest.MonkeyPatch.context() as cell_patch:
+            _clear(cell_patch)
+            _set_home(cell_patch, shape, target)
+            previous = sys.getprofile()
+            sys.setprofile(tracer)
+            try:
+                cwd_ids[shape] = _cwd_repo(cell_patch, target, elsewhere)
+            finally:
+                sys.setprofile(previous)
     return executed, cwd_ids
 
 
@@ -2356,7 +2347,6 @@ pin and binds only through one.
 def _documented_floor() -> tuple:
     """({layout: {rung: (fewest, most)}}, first-read maximum) from
     `_GIT_CALL_TABLE`, where a rung's count is `N` or `N-M`."""
-    import re
 
     doc = " ".join(_GIT_CALL_TABLE.split())
     table = {}
@@ -2748,7 +2738,6 @@ class TestTheDocumentedGitCallFloor:
         applied to a submodule checkout with no origin, makes the predicate return True from
         that outcome and from no other, and where the fault acts through the
         resolver, detect_id_for_root declines `submodule_checkout`."""
-        from fixtures.identity_routes import SHAPES
 
         predicates, _unresolved = _layout_predicate_forms()
         lines = {key: outcome[1] for outcome, key in _outcome_keys(predicates).items()}
@@ -2960,7 +2949,6 @@ def _own_dot_git_store(base: Path) -> Path:
 def _detection_calls(tmp_path_factory, build, pin: bool) -> dict:
     """{route: (git calls in one construction, bound id)} for one layout on
     every real route, measured as `git_calls` measures detection."""
-    import subprocess
 
     real = subprocess.run
     measured = {}
@@ -3011,7 +2999,6 @@ def pinned_git_calls(tmp_path_factory):
 def _documented_pinned_floor() -> dict:
     """{layout: {rung: (fewest, most)}} from `_GIT_CALL_TABLE`'s pinned table,
     after checking it states that the main table assumes no pin."""
-    import re
 
     doc = " ".join(_GIT_CALL_TABLE.split())
     assert "These counts assume no override pin." in doc
@@ -3187,7 +3174,6 @@ class TestTheIdentityIsAskedOfItsOwnRepository:
     def test_the_suppression_disclosure_reads_the_given_common_dir(self, tmp_path):
         """`_legacy_suppression` tests the common dir the identity came from;
         git is asked at the root only when no common dir was recorded."""
-        from fixtures.identity_routes import SHAPES
 
         victim, project = self._layout(tmp_path)
         assert memory_api._legacy_suppression(victim / "wt", project / ".git") == (None, None)
@@ -3219,7 +3205,6 @@ class TestAGitTheBareRepositoryAboveLooksPast:
         repository: git answers the bare repository's git dir for it, so it
         is looked past, and every route answers as for the same folder with
         no `.git`."""
-        import os
 
         from fixtures.identity_routes import (
             _no_dotgit_under_bare_repository,
