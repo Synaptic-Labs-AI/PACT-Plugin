@@ -163,13 +163,16 @@ def test_workspace_pytest_package_cannot_shadow_the_real_pytest(
     assert result["counts"]["failed"] == 1
 
 
-def test_timeout_is_one_key_read_by_the_aggregation() -> None:
-    # run_one writes timed_out; the aggregation must read that same key, timeout-first.
-    row = {"task": "a", "condition": "pact", "timed_out": True, "status": "timeout", "outcome_pass": True,
+@pytest.mark.parametrize(("timed_out", "status", "timeouts"), [(True, "hidden_fail", 1), (False, "timeout", 0)],
+                         ids=["timed-out-key", "status-alone"])
+def test_timeout_is_one_key_read_by_the_aggregation(timed_out: bool, status: str, timeouts: int) -> None:
+    # run_one writes timed_out; the aggregation must read that same key, not the status. The two
+    # disagree here on purpose, so a count taken from the status reds one case or the other.
+    row = {"task": "a", "condition": "pact", "timed_out": timed_out, "status": status, "outcome_pass": True,
            "completed": True, "elapsed_seconds": 1800, "tokens": 1, "session_timeout_seconds": 1800,
            "verifier_timeout_seconds": 300}
     summary = track_b._summary_row("a", "pact", [row])
-    assert summary["timeouts"] == 1
+    assert summary["timeouts"] == timeouts
     assert summary["session_timeout_seconds"] == [1800]
     assert summary["verifier_timeout_seconds"] == [300]
 
