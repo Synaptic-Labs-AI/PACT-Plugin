@@ -200,6 +200,13 @@ class TestOverrideLocation:
         module_common = common_dir(submodule)
         assert "modules" in str(module_common), module_common
         assert common_dir(submodule) != common_dir(superproject)
+        write_common_dir_override(superproject, "super.example.com/pinned/super")
+        # Positive control: the superproject's own read takes its override.
+        monkeypatch.chdir(superproject)
+        assert PACTMemory._detect_project_id_with_source() == (
+            "super.example.com/pinned/super",
+            "override file",
+        )
         monkeypatch.chdir(submodule)
         # The superproject's override is NOT visible here; the submodule's own
         # origin decides.
