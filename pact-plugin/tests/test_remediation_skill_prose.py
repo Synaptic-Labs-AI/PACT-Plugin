@@ -4061,6 +4061,16 @@ def _traced_rows(tmp_path, monkeypatch, source):
      "    def ask(self):\n        return run(['git', '-C', self.fn()])\n\ndef entry():\n    return Store(src)\n", True),
     ("def src():\n    return read_row()\n\nclass Store:\n    def __init__(self, fn):\n        self.fn = fn\n\n"
      "    def ask(self):\n        return run(['git', '-C', self.fn()])\n\ndef entry():\n    return Store(fn=src)\n", True),
+    ("class Store:\n    def load(self):\n        self.seen, self.other = read_row(), 'x'\n\n"
+     "    def ask(self):\n        return run(['git', '-C', self.seen])\n", True),
+    ("class Store:\n    def load(self):\n        self.seen, self.other = 'x', read_row()\n\n"
+     "    def ask(self):\n        return run(['git', '-C', self.seen])\n", False),
+    ("class Store:\n    def load(self, pair):\n        self.seen, self.other = pair\n\n"
+     "    def ask(self):\n        return run(['git', '-C', self.seen])\n\ndef entry(s):\n    s.load((read_row(), 1))\n", True),
+    ("class Store:\n    def load(self):\n        for self.seen in [read_row()]:\n            pass\n\n"
+     "    def ask(self):\n        return run(['git', '-C', self.seen])\n", True),
+    ("class Store:\n    def load(self):\n        with read_row() as self.seen:\n            pass\n\n"
+     "    def ask(self):\n        return run(['git', '-C', self.seen])\n", True),
 ], ids=[
     "through a super() call",
     "through a table lookup bound to a local that shadows an import",
@@ -4086,6 +4096,8 @@ def _traced_rows(tmp_path, monkeypatch, source):
     "a helper handed the object reads one field through getattr",
     "a helper handed the object reads the field holding the read",
     "through a constructor's positional argument", "through a constructor's keyword argument",
+    "through a tuple target's matching element", "a tuple target's other element",
+    "through a tuple target unpacking a parameter", "through a for target", "through a with target",
 ])
 def test_a_git_argument_is_traced_to_every_value_that_reaches_it(tmp_path, monkeypatch, source, reaches):
     """Rows for `_traced_sources`: a value that can reach an argument of a git
@@ -4097,7 +4109,8 @@ def test_a_git_argument_is_traced_to_every_value_that_reaches_it(tmp_path, monke
     on a chain of any length and through a cycle, which ends. A helper's
     parameter read as `p.attr` carries only that attribute of the object
     handed to it, so a write into another attribute of that object is not
-    followed. A constructor call binds its arguments after `self`. A read
+    followed. A constructor call binds its arguments after `self`, and a tuple,
+    `for` or `with` target binds each part. A read
     beside the question, a constant, a
     helper's own read it does not return, an argument another call passes
     (the trace enters a function through one call and reads that call's
@@ -6114,14 +6127,33 @@ def _attribute_values(graph, attr: str) -> list:
 
 
 def _stores(node) -> list:
-    """(target, value) for each plain, annotated or augmented assignment
-    `node` makes."""
+    """(target, value) for each name, attribute or item `node` binds: a plain,
+    annotated, augmented or walrus assignment, a `for` target (bound to what
+    the loop iterates) and a `with ... as` target (bound to the context
+    expression). A tuple or list target binds each of its parts: to the
+    matching element of a tuple or list value of the same length, else to
+    the whole value."""
     import ast
 
+    def unpack(target, value):
+        if isinstance(target, ast.Starred):
+            return unpack(target.value, value)
+        if not isinstance(target, (ast.Tuple, ast.List)):
+            return [(target, value)]
+        if (isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts)
+                and not any(isinstance(part, ast.Starred) for part in [*target.elts, *value.elts])):
+            return [pair for part, item in zip(target.elts, value.elts) for pair in unpack(part, item)]
+        return [pair for part in target.elts for pair in unpack(part, value)]
+
     if isinstance(node, ast.Assign):
-        return [(target, node.value) for target in node.targets]
-    if isinstance(node, (ast.AugAssign, ast.AnnAssign)) and node.value is not None:
-        return [(node.target, node.value)]
+        return [pair for target in node.targets for pair in unpack(target, node.value)]
+    if isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+        return unpack(node.target, node.value)
+    if isinstance(node, (ast.For, ast.AsyncFor)):
+        return unpack(node.target, node.iter)
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        return [pair for item in node.items if item.optional_vars is not None
+                for pair in unpack(item.optional_vars, item.context_expr)]
     return []
 
 
