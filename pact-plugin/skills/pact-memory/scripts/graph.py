@@ -462,7 +462,11 @@ def get_files_for_memory(
     row, and an unfiltered walk attaches that row's path to an otherwise
     confirmed memory. When a scope is given, each returned file's OWN stored
     project must be IN that scope — a file row keeps whatever bucket wrote
-    it, and the union is how a cross-bucket link stays visible.
+    it. The read paths (`search`, `get`, `list`) pass the memory's OWN
+    project, so a link into another bucket is never shown beside a memory
+    even inside a union read; such a link comes only from a legacy or
+    interrupted re-key, never from a save or a completed rekey. A caller that
+    passes a union sees links within that union.
 
     A NULL-project file row is NOT any project's row and never matches a
     scope (NULL is never in the union, and `IN (NULL)` never matches).
