@@ -3447,8 +3447,9 @@ def test_a_git_folder_with_an_invalid_head_does_not_stop_the_marker_walk(
 
 
 def test_a_valid_head_is_still_a_git_folder(tmp_path):
-    """Controls for git's HEAD rule: a ref, a symlink into refs/, and a full
-    SHA-1 or SHA-256 object id are all valid."""
+    """Controls for git's HEAD rule, the one database copy: a ref, a symlink
+    into refs/, and an object id are valid as git takes them. RED WHEN the
+    rule is stricter or looser than git's."""
     from scripts import project_identity as pi
 
     (tmp_path / "a").write_text("ref: refs/heads/main\n")
@@ -3456,7 +3457,16 @@ def test_a_valid_head_is_still_a_git_folder(tmp_path):
     (tmp_path / "c").write_text("a" * 64)
     (tmp_path / "d").symlink_to("refs/heads/main")
     (tmp_path / "e").write_text("ref: heads/main\n")
-    assert [pi._valid_head(tmp_path / name) for name in "abcde"] == [True, True, True, True, False]
+    # git's rule (get_oid_hex_any after validate_headref): upper-case hex, 41
+    # hex digits, and 40 followed by other text are all HEADs git takes.
+    (tmp_path / "f").write_text("A" * 40 + "\n")
+    (tmp_path / "g").write_text("a" * 41 + "\n")
+    (tmp_path / "h").write_text("a" * 40 + " trailing text\n")
+    # git's isspace is ASCII only: a no-break space before refs/ is not a blank.
+    (tmp_path / "i").write_text("ref:\u00a0refs/heads/main\n", encoding="utf-8")
+    assert [pi._valid_head(tmp_path / name) for name in "abcdefghi"] == [
+        True, True, True, True, False, True, True, True, False,
+    ]
 
 
 @pytest.mark.parametrize("stray", ["no commondir", "a stray file", "a dangling commondir"])

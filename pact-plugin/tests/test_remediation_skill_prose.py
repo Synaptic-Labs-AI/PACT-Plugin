@@ -7399,13 +7399,9 @@ class TestEveryRouteEntryConditionIsARoute:
             "unrepresentable_detail drops a remote port's leading zeros to judge it against its "
             "scheme's default, as the grammar does; a string step on the url, it asks git nothing"
         ),
-        ("call", "<call to no function project_identity: target.startswith>"): (
-            "_head_target's test of the refs/ target a HEAD symlink or ref line names, read "
-            "from the HEAD file git's discovery reads; a string test, it asks git nothing"
-        ),
-        ("call", "<call to no function project_identity: a method of what _HEAD_OBJECT_ID_RE.match returns>"): (
-            "_head_target takes the object id a detached HEAD file holds; a string match, it "
-            "asks git nothing"
+        ("call", "_valid_headref"): (
+            "database's one copy of git's HEAD rule (validate_headref), read from the HEAD file "
+            "git's discovery reads; it asks git nothing"
         ),
         ("call", "<call to no function database: hostport.isascii>"): (
             "pin_file_value's ASCII test on the host of a pin's text read_override already "

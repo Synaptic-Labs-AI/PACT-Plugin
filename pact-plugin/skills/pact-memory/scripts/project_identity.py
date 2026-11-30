@@ -466,39 +466,13 @@ def _git_ceiling_directories() -> set:
     return git_ceiling_directories(os.environ.get("GIT_CEILING_DIRECTORIES"))
 
 
-_HEAD_OBJECT_ID_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})(?:\s|$)")
-
-
 def _valid_head(head: Path) -> bool:
-    """Whether `head` is a HEAD git accepts (`validate_headref`): a symlink
-    whose target starts with `refs/`, or a file holding `ref:` then
-    `refs/...`, or a full object id (SHA-1 or SHA-256 hex). git walks past a
+    """Whether `head` is a HEAD git accepts (`validate_headref`), by
+    database's one copy of that rule (`_valid_headref`). git walks past a
     `.git` whose HEAD is anything else, so discovery must too. Never raises."""
-    if _head_target(head) is None:
-        return False
-    return True
+    from .database import _valid_headref
 
-
-def _head_target(head: Path) -> Optional[str]:
-    """What a HEAD git accepts names: its `refs/` target or object id, else
-    None (`_valid_head`). Never raises."""
-    try:
-        if os.path.islink(head):
-            target = os.readlink(head)
-        else:
-            if not os.path.lexists(head):
-                return None
-            text = read_git_file(head)
-            if text is None:
-                return None
-            if text.startswith("ref:"):
-                target = text[4:].lstrip()
-            else:
-                match = _HEAD_OBJECT_ID_RE.match(text)
-                return match.group(0).strip() if match is not None else None
-        return target if target.startswith("refs/") else None
-    except (OSError, ValueError):
-        return None
+    return _valid_headref(str(head))
 
 
 def _is_git_directory(path: Path) -> bool:
