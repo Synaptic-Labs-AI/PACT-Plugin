@@ -3873,6 +3873,7 @@ def _traced_rows(tmp_path, monkeypatch, source):
 
 @pytest.mark.parametrize("source, reaches", [
     ("def ask():\n    def inner(p=read_row()):\n        return p\n    return run(['git', '-C', inner()])\n", True),
+    ("def ask():\n    pick = lambda p: run(['git', '-C', p])\n    return pick(read_row())\n", True),
     ("def src():\n    return read_row()\n\nclass Store:\n    def __init__(self):\n        self.fn = src\n\n"
      "    def ask(self):\n        return run(['git', '-C', self.fn()])\n", True),
     ("def src():\n    return read_row()\n\nclass Store:\n    def __init__(self):\n        self.fn = src\n\n"
@@ -3944,7 +3945,7 @@ def _traced_rows(tmp_path, monkeypatch, source):
      "    def search(self):\n        self.status = read_row()\n        return ask(self)\n\n"
      "def ask(memory):\n    return run(['git', '-C', memory.status])\n", True),
 ], ids=[
-    "through a nested function's default",
+    "through a nested function's default", "through a lambda bound to a local and called",
     "through a function stored on an attribute and called there",
     "through a function stored on an attribute and called from a local",
     "through an attribute handed to a writer", "through a local bound to the attribute",
@@ -6740,8 +6741,9 @@ def _passed(graph, function, name: str, call) -> list:
 def _nested_arguments(module: str, function, name: str) -> list:
     """(module, def, value) for a parameter `name` of a function or lambda
     nested in `function` (`_arguments_for`): its default, each argument a
-    call of the nested def by its name passes, and each other argument of a
-    call the lambda is handed to."""
+    call of the nested def by its name passes, each argument of a call
+    through a local bound to the lambda, and each other argument of a call
+    the lambda is handed to."""
     import ast
 
     found, holders = [], []
@@ -6763,10 +6765,19 @@ def _nested_arguments(module: str, function, name: str) -> list:
                          if value is not None})
         if name in defaults:
             found.append((module, function, defaults[name]))
+    # The names a lambda is bound to, so a call through one is a call of it.
+    lambda_names = {
+        target.id: node.value for node in ast.walk(function) if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Lambda) for target in node.targets if isinstance(target, ast.Name)
+    }
     for call in (node for node in ast.walk(function) if isinstance(node, ast.Call)):
         passed = [*call.args, *(item.value for item in call.keywords)]
         for holder in holders:
-            if isinstance(holder, ast.Lambda) and any(item is holder for item in passed):
+            if isinstance(holder, ast.Lambda) and (
+                    isinstance(call.func, ast.Name) and lambda_names.get(call.func.id) is holder):
+                found += [(module, function, item.value if isinstance(item, ast.Starred) else item)
+                          for item in passed]
+            elif isinstance(holder, ast.Lambda) and any(item is holder for item in passed):
                 found += [(module, function, item) for item in passed if item is not holder]
             elif not isinstance(holder, ast.Lambda) and isinstance(call.func, ast.Name) and (
                     call.func.id == holder.name):
