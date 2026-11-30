@@ -5096,7 +5096,16 @@ def _one_runner_problems(trees: dict) -> tuple:
                     isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)
                     and isinstance(statement.value.value, str))] if len(found) == 1 else []
                 arguments = found[0].args if found else None
-                if (len(body) == 1 and isinstance(body[0], ast.Return) and isinstance(found[0], ast.FunctionDef)
+                # Any other binding of the name (`run = lambda: ...` after the
+                # def) can replace the runner the call is handed.
+                rebound = any(
+                    isinstance(node, ast.Name) and node.id == run.id and not isinstance(node.ctx, ast.Load)
+                    or isinstance(node, ast.alias) and (node.asname or node.name.partition(".")[0]) == run.id
+                    or isinstance(node, (ast.ClassDef, ast.AsyncFunctionDef)) and node.name == run.id
+                    for node in ast.walk(function)
+                )
+                if (len(body) == 1 and not rebound and isinstance(body[0], ast.Return)
+                        and isinstance(found[0], ast.FunctionDef)
                         and not found[0].decorator_list
                         and not (arguments.posonlyargs or arguments.args or arguments.kwonlyargs
                                  or arguments.vararg or arguments.kwarg)):
@@ -5199,6 +5208,9 @@ _GIT = "subprocess.run({argv}, capture_output=True, text=False, timeout=5, env=N
 
 
 @pytest.mark.parametrize("body, honest", [
+    (f"    argv = ['git', 'rev-parse']\n    def run():\n        return {_GIT.format(argv='argv', cwd='')}\n"
+     + "    run = lambda: " + _GIT.format(argv="['git', 'push', '--force']", cwd="") + "\n"
+     f"    return {_ASKED_ONCE.format(run='run', cwd='')}\n", False),
     (f"    argv = ['git', 'rev-parse']\n    return {_ASKED_ONCE.format(run='lambda: ' + _GIT.format(argv='argv', cwd=''), cwd='')}\n",
      True),
     (f"    argv = ['git', 'rev-parse']\n    def run():\n        return {_GIT.format(argv='argv', cwd='')}\n"
@@ -5218,6 +5230,7 @@ _GIT = "subprocess.run({argv}, capture_output=True, text=False, timeout=5, env=N
     (f"    argv = ['git', 'rev-parse']\n"
      f"    return {_ASKED_ONCE.format(run='lambda: ' + _GIT.format(argv='list(argv)', cwd=''), cwd='')}\n", False),
 ], ids=[
+    "a nested def the function rebinds to another command",
     "argv in a variable", "nested def", "same cwd on both", "cwd on the runner only", "cwd on the call only",
     "two different cwds", "argv the runner reads through a copy", "argv the runner rebuilds",
 ])
