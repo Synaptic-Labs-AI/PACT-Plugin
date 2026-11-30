@@ -587,6 +587,16 @@ def maybe_embed_pending() -> dict:
         return result
 
 
+def _postponed_work_due() -> bool:
+    """Whether a migration or a store-wide catch-up a read postponed is due
+    on this call's store: each runs on the first call outside a read scope,
+    the catch-up whether or not a migration was postponed with it."""
+    if not (_migration_deferred or _catchup_deferred) or read_only_scope_active():
+        return False
+    store = _store_key()
+    return store in _migration_deferred or store in _catchup_deferred
+
+
 def ensure_memory_ready() -> dict:
     """
     Ensure the memory system is fully initialized.
@@ -610,22 +620,18 @@ def ensure_memory_ready() -> dict:
 
     # Fast path: already initialized this session, and nothing a read
     # postponed is due on this call's store.
-    if _initialized and not (
-        _migration_deferred and not read_only_scope_active()
-        and _store_key() in _migration_deferred
-    ) and not _read_catchup_due():
+    if _initialized and not _postponed_work_due() and not _read_catchup_due():
         return {"already_initialized": True}
 
     with _init_lock:
         # Double-check after acquiring lock
         if _initialized:
             store = _store_key()
-            if store in _migration_deferred and not read_only_scope_active():
-                _migration_deferred.discard(store)
-                deferred = {
-                    "already_initialized": True,
-                    "migration": maybe_migrate_embeddings(),
-                }
+            if _postponed_work_due():
+                deferred: dict = {"already_initialized": True}
+                if store in _migration_deferred:
+                    _migration_deferred.discard(store)
+                    deferred["migration"] = maybe_migrate_embeddings()
                 if store in _catchup_deferred:
                     # After the migration, which may have rebuilt the table.
                     _catchup_deferred.discard(store)

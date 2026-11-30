@@ -117,3 +117,28 @@ def test_a_postponed_catch_up_is_what_a_status_reader_sees(tmp_path, monkeypatch
     with store_scope(tmp_path / "m.db"), read_only_scope():
         memory_init.ensure_memory_ready()
     assert memory_init.get_embedding_catchup_status() == {"status": "deferred", "message": None}
+
+
+def test_a_postponed_catch_up_runs_with_no_migration_postponed(tmp_path, monkeypatch):
+    """A read's scoped catch-up leaves the store-wide sweep due after the
+    first initialization, with no migration postponed; the next call outside
+    a read runs that sweep. RED WHEN it runs only beside a postponed
+    migration."""
+    from scripts.config import catchup_projects
+
+    ran = _postponing_reads(monkeypatch)
+    store = tmp_path / "m.db"
+    with store_scope(store):
+        memory_init.ensure_memory_ready()
+    assert ran == [("migration", store), ("catch-up", store)]
+    with store_scope(store), read_only_scope(), catchup_projects(("github.com/o/r",)):
+        memory_init.ensure_memory_ready()
+    assert store_key_deferred(store)
+    with store_scope(store):
+        memory_init.ensure_memory_ready()
+    assert ran[2:] == [("catch-up", store)], ran
+
+
+def store_key_deferred(store):
+    with store_scope(store):
+        return memory_init._store_key() in memory_init._catchup_deferred
