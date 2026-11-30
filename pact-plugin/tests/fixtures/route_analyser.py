@@ -16,7 +16,8 @@ SCRIPTS = PLUGIN_ROOT / "skills" / "pact-memory" / "scripts"
 # variable it reads, a record or setting a helper returns, the working
 # directory. Each one is read here from the code of the detection path,
 # helper modules included, and each must be driven by a route in
-# `identity_routes.ROUTES` (so the matrices above measure it) or be listed in
+# `identity_routes.ROUTES` (so the route matrices of the rung-parity and
+# skill-prose tests measure it) or be listed in
 # NOT_A_ROUTE with the reason no route needs to set it. A route added through
 # an EXISTING rung (a new variable handed to the declared rung) adds no rung
 # call site, so only this census sees it.
@@ -1838,7 +1839,10 @@ def route_inputs() -> dict:
     arguments at its call sites; `("cwd",)` and `("home",)` for the process
     and home directories; and `("call", NAME)` for every call from the two
     detection modules into another project module, NAME as spelled at the
-    call. Every occurrence of the environment is read or reported
+    call. `("cwd",)` is raised by an explicit `Path.cwd()` or `os.getcwd()`
+    only: an implicit read of the working directory (a relative path
+    resolved, git run with no `-C`) is not seen, a limit the explicit
+    readers on the detection path keep moot today. Every occurrence of the environment is read or reported
     (`_env_reads`): one the census cannot read is `("env", "<...>")` naming
     the function and the expression. Every call through one of the project's
     own names that does not resolve to a function (`_DetectionGraph.unread_call`)
@@ -2543,7 +2547,7 @@ def _traced_sources(graph, starts, unresolved=None, parents=None, barriers=froze
     binding. Reading the local instead (a scope-aware table) also follows a
     callable unpacked from a call's tuple (`is_canonical_id, _ =
     _server_identity_impl()` in project_identity) into both of the tuple's
-    functions, which adds 91 unresolvable flows to the store-work census.
+    functions, which adds flows the store-work census cannot resolve.
 
     ADVERSARIAL-ONLY, and so not followed: a write into an object through
     `setattr`, `vars()`, `__dict__`, `globals()` or `locals()`; a
