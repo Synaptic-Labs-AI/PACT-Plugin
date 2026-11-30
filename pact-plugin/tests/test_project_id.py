@@ -617,13 +617,15 @@ class TestDetectProjectId:
             result = PACTMemory._detect_project_id()
         assert result == "cool-repo"
 
-    def test_env_var_worktree_prefers_main_repo_basename(self):
-        """When CLAUDE_PROJECT_DIR is a worktree, the MAIN repo basename wins.
+    def test_env_var_answered_for_another_root_keys_to_that_root(self):
+        """When git's answers for CLAUDE_PROJECT_DIR name a repository rooted
+        elsewhere, that root's basename wins over the env path's own.
 
-        A worktree env path resolves via git to a main repo whose root differs
-        from the env path; the project_id must be the main repo's basename so
-        all sessions of the project share one key, rather than the worktree's
-        own (fragmenting) basename.
+        The mocked answers have a MAIN checkout's shape (the git dir is the
+        common dir), so no worktree listing is asked. A linked worktree's own
+        branch, which confirms the worktree in `git worktree list`, runs on
+        real repositories in test_backlog.py
+        (`test_one_roots_lookup_lists_the_worktrees_once`).
         """
         with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": "/env/var/project"}), \
              patch("subprocess.run", side_effect=_rev_parse_mock(
@@ -651,12 +653,11 @@ class TestDetectProjectId:
             result = PACTMemory._detect_project_id()
         assert result == "myrepo"
 
-    def test_env_var_worktree_subdir_prefers_main_repo_basename(self):
-        """An env path inside a worktree (a subdirectory) keys to the main basename.
-
-        A worktree subdirectory's common-dir still points at the main repo's
-        shared .git, so it resolves to the main basename like the worktree root
-        and an in-repo subdirectory do.
+    def test_env_var_in_another_folder_answered_for_a_repo_keys_to_its_root(self):
+        """An env path whose git answers name another folder's repository (a
+        main checkout's shape: the git dir is the common dir) keys to that
+        repository's basename, as an in-repo subdirectory does. A real linked
+        worktree is measured on real repositories in test_backlog.py.
         """
         with patch.dict(os.environ,
                         {"CLAUDE_PROJECT_DIR": "/home/user/wt-feature/src/mod"}), \
@@ -807,6 +808,8 @@ class TestDetectProjectId:
         # `common.parent` alone cannot
         # name the identity root for a submodule or a
         # `--separate-git-dir` repository.
+        # Four for a main checkout's answers, as mocked here; a linked
+        # worktree's answers add the worktree listing.
         assert mock_run.call_count == 4
         expected = (
             ["git", "rev-parse", "--git-common-dir"],
