@@ -59,6 +59,21 @@ def test_every_name_attrgetter_takes_is_read(tmp_path):
     assert found == {"operator.attrgetter('sep', 'ANCHOR')"}, found
 
 
+def test_a_methodcaller_name_is_read(tmp_path):
+    """`operator.methodcaller` calls a method by its name, as `attrgetter`
+    reads one, so a name it takes reaches what it names, inside `sorted` and
+    `map` too. RED WHEN the table loses its `methodcaller` row."""
+    _forms, found = _reaches(tmp_path, (
+        "import operator\n\n\n"
+        "def lookups(rows, name):\n"
+        "    unknown = sorted(rows, key=operator.methodcaller(name))\n"
+        "    named = list(map(operator.methodcaller('ANCHOR'), rows))\n"
+        "    spared = operator.methodcaller('sep')\n"
+        "    return unknown, named, spared\n"
+    ))
+    assert found == {"operator.methodcaller(name)", "operator.methodcaller('ANCHOR')"}, found
+
+
 def test_a_module_form_joins_only_when_the_files_import_its_module(tmp_path):
     """A standard module's forms are the table's rows for the modules the
     files import; the builtin and object-attribute rows always join."""

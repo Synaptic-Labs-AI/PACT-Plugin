@@ -131,6 +131,7 @@ _DYNAMIC_ACCESS_FORMS = {
     "importlib.import_module": (("import", 0),),
     "inspect.getattr_static": (("attribute", 1),),
     "operator.attrgetter": (("attribute", 0),),
+    "operator.methodcaller": (("attribute", 0),),
     "pkgutil.resolve_name": (("import", 0),),
     "sys.settrace": (("namespace", None),),
     "threading.settrace_all_threads": (("namespace", None),),
