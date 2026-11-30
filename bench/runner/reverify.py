@@ -742,6 +742,8 @@ def _write_reverification(
         # The raw rows name no plugin: the published identity is the probe manifest's, accepted
         # only because it matched the commit the caller named.
         "plugin": {"source": "probe manifest at re-verification, matched to --plugin-sha", "expected_sha": args.plugin_sha},
+        # The raw rows record no model either: the published one is the caller's --model.
+        "model": {"source": "operator-supplied --model: the raw rows record no model", "value": args.model},
         "fields_normalised_to_the_fixed_runner": {
             "outcome_pass": "hidden.passed from the re-verification",
             "completed": "sentinel, as recorded",

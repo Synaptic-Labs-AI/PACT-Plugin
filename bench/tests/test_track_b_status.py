@@ -2875,6 +2875,17 @@ def test_reverify_publishes_the_probe_plugin_only_when_it_is_the_named_commit(
     assert scorecard["derivation"]["plugin"]["expected_sha"] == PLUGIN_SHA[:7]
 
 
+def test_reverify_marks_the_model_as_operator_supplied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The raw rows record no model, so the published one is --model: the derivation says so."""
+    probe = _probe_manifest(tmp_path / "probe")
+    assert _reverify_main(tmp_path, monkeypatch, "--probe", str(probe), "--plugin-sha", PLUGIN_SHA[:7]) == 1
+    scorecard = json.loads((tmp_path / "out" / "scorecard.json").read_text(encoding="utf-8"))
+    assert scorecard["model"] == "m"
+    assert scorecard["derivation"]["model"] == {
+        "source": "operator-supplied --model: the raw rows record no model", "value": "m"
+    }
+
+
 @pytest.mark.parametrize("given", ["0" * 40, "1BEFAFB3", "1bef", "not-a-sha"])
 def test_reverify_refuses_a_probe_that_is_not_the_named_plugin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: str

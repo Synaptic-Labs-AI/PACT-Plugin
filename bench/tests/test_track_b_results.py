@@ -195,6 +195,11 @@ def check_run_shape(run: Path) -> None:
     # A row integrity could not check (an unusable workspace) is a measured fail, not a failure.
     failed = integrity["rows"] - integrity["passed"] - integrity.get("not_checked", 0)
     assert 0 <= failed <= len(scorecard["unmeasured"]), f"{run}: a row that failed integrity is counted as measured"
+    # The rows record no model: a derivation that states the model's source must state the
+    # operator as that source and match the published model (required once regenerated).
+    if "model" in derivation:
+        assert derivation["model"].get("value") == scorecard["model"], f"{run}: derivation.model differs from model"
+        assert "operator-supplied" in str(derivation["model"].get("source")), f"{run}: model source not stated"
     # Rows that predate the plugin field: the published plugin is the one the caller named.
     if not scorecard["plugin_rows"]:
         plugin = derivation.get("plugin") or {}
@@ -362,6 +367,17 @@ def _derived_run(root: Path, derivation: dict, harness: dict | None = None) -> P
 
 def test_a_complete_derivation_passes(tmp_path: Path) -> None:
     check_run_shape(_derived_run(tmp_path, _derivation()))
+
+
+def test_a_stated_derivation_model_must_be_the_operator_s_published_model(tmp_path: Path) -> None:
+    run = _derived_run(tmp_path / "base", _derivation())
+    model = _scorecard(run)["model"]
+    stated = {"source": "operator-supplied --model: the raw rows record no model", "value": model}
+    check_run_shape(_derived_run(tmp_path / "stated", _derivation(model=stated)))
+    with pytest.raises(AssertionError, match="derivation.model differs"):
+        check_run_shape(_derived_run(tmp_path / "other", _derivation(model={**stated, "value": "other-model"})))
+    with pytest.raises(AssertionError, match="model source not stated"):
+        check_run_shape(_derived_run(tmp_path / "unsourced", _derivation(model={"source": "rows", "value": model})))
 
 
 @pytest.mark.parametrize("plugin", [None, {"expected_sha": "0000000"}], ids=["unnamed", "other"])
