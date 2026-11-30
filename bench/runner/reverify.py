@@ -290,7 +290,7 @@ def check_integrity(row: dict[str, Any], run_dir: Path) -> tuple[list[str], list
         nested = _nested_git_dirs(workspace)
         if nested:
             return [f"nested repository in the work tree: {nested[:5]}"], []
-        with tempfile.TemporaryDirectory(prefix="pact-track-b-gitdir-") as scratch:
+        with tempfile.TemporaryDirectory(prefix="track-b-gitdir-") as scratch:
             git_dir = _sanitised_git_dir(workspace, Path(scratch))
             head = _read_only_git(workspace, "rev-parse", "HEAD", git_dir=git_dir)
             staged = _read_only_git_raw(workspace, "ls-files", "--stage", "-z", git_dir=git_dir).split("\0")
@@ -426,7 +426,7 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
         window = f"reverify/{row['task']}/{row['condition']}/sample-{int(row['sample'])}"
         try:
             task = track_b.load_task(tasks_root / str(row["task"]))
-            scratch = Path(tempfile.mkdtemp(prefix="pact-track-b-reverify-"))
+            scratch = Path(tempfile.mkdtemp(prefix="track-b-reverify-"))
         except (track_b.TaskDefinitionError, OSError) as exc:
             # As a verifier raise is: this row's unjudged error, never an abort of the whole run,
             # and taken before the census opens, so no window is left open.

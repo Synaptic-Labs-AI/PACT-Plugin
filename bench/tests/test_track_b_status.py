@@ -13,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -699,7 +700,7 @@ def test_a_row_whose_verification_cannot_be_set_up_is_that_rows_error(
 
         def no_scratch(*args: object, **kwargs: object) -> str:
             # Only the row's scratch copy: the integrity check's own temporary git dir still works.
-            if str(kwargs.get("prefix", "")).startswith("pact-track-b-reverify-"):
+            if str(kwargs.get("prefix", "")).startswith("track-b-reverify-"):
                 raise OSError(28, "No space left on device")
             return real_mkdtemp(*args, **kwargs)  # type: ignore[arg-type]
 
@@ -709,6 +710,27 @@ def test_a_row_whose_verification_cannot_be_set_up_is_that_rows_error(
     assert reverify.reverify_exit_code([new]) == 1
     # No census window was opened and left open for later rows to overlap.
     assert track_b._VENV_WINDOWS == {}
+
+
+def test_harness_scratch_directories_never_look_like_a_legacy_job_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The isolation scan flags any /tmp path under LEGACY_LIVE_PREFIX as another run's job
+    # directory, so a listing of /tmp taken while the harness's own scratch exists must not match.
+    prefixes: list[str] = []
+    real = tempfile.mkdtemp
+
+    def recording(*args: object, **kwargs: object) -> str:
+        prefixes.append(str(kwargs.get("prefix") or (args[1] if len(args) > 1 else "")))
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(tempfile, "mkdtemp", recording)
+    track_b._changed_paths(_bench_repo(tmp_path / "status"), "bench")
+    row, source, tasks = _reverify_fixture(tmp_path / "reverify")
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    reverify.reverify_row(row, source, tmp_path / "out", tasks)
+    assert {"track-b-status-", "track-b-gitdir-", "track-b-reverify-"} <= set(prefixes), prefixes
+    assert not [p for p in prefixes if f"/tmp/{p}".startswith(track_b.LEGACY_LIVE_PREFIX)], prefixes
 
 
 def new_window(row: dict) -> str:

@@ -3071,7 +3071,7 @@ def _changed_paths(repo: Path, *pathspec: str) -> list[str] | None:
     info/attributes and config) no option here reaches, so a gitlink in the index under
     pathspec makes the answer unknown rather than read. None when git cannot be read."""
     try:
-        with tempfile.TemporaryDirectory(prefix="pact-track-b-status-") as scratch:
+        with tempfile.TemporaryDirectory(prefix="track-b-status-") as scratch:
             git_dir = _status_git_dir(repo, Path(scratch))
             env = {**git_env(), "GIT_OPTIONAL_LOCKS": "0"}
             staged = subprocess.run(
