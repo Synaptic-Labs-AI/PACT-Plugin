@@ -1340,6 +1340,21 @@ def test_a_fallback_delete_through_a_swapped_directory_spares_the_operator_file(
     assert (operator / "env.txt").read_text(encoding="utf-8") == "operator data\n"
 
 
+def test_a_secret_the_terminal_split_is_redacted_from_pty_log(tmp_path: Path) -> None:
+    log = tmp_path / "pty.log"
+    half = len(TOKEN) // 2
+    # Wrapped at the terminal edge and recoloured mid-way: no contiguous copy for the raw scan.
+    log.write_bytes(b"key: " + TOKEN[:half].encode() + b"\x1b[31m\r\n" + TOKEN[half:].encode() + b"\x1b]0;t\x07 end\n")
+    assert TOKEN.encode() not in log.read_bytes()
+    assert track_b.redact_split_secrets(log, [TOKEN]) is True
+    text = log.read_bytes()
+    assert TOKEN[half:].encode() not in text and b"[REDACTED]" in text
+    clean = tmp_path / "clean.log"
+    clean.write_bytes(b"\x1b[31mnothing here\r\n")
+    assert track_b.redact_split_secrets(clean, [TOKEN]) is False
+    assert clean.read_bytes() == b"\x1b[31mnothing here\r\n"
+
+
 def test_a_failing_link_does_not_abort_the_fallback_redaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -1568,6 +1583,7 @@ class _Child:
         (False, True, "left-behind"),
         (False, False, "rotated-token"),
         (False, True, "no-secret"),
+        (False, True, "split-secret"),
     ],
     ids=[
         "plugin-untouched",
@@ -1590,6 +1606,7 @@ class _Child:
         "process-left-behind-dirties",
         "token-file-changed-after-setup",
         "no-secret-dirties",
+        "split-secret-dirties",
     ],
 )
 def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_verifying(
@@ -1615,7 +1632,7 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     child = _Child(clock)
     child.edit_plugin = edit_plugin
     child.leak_token = not quiet
-    child.plant = plant if plant is not None and not plant.startswith(("flag:", "unreadable", "rotated", "no-secret")) else None
+    child.plant = plant if plant is not None and not plant.startswith(("flag:", "unreadable", "rotated", "no-secret", "split-secret")) else None
     if plant == "flag:plugin":
         child.edit_plugin = True
     if plant == "flag:venv":
@@ -1669,6 +1686,8 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     if plant == "rotated-token":
         # The token file now names another secret: redaction must still use the one handed out.
         monkeypatch.setattr(track_b, "_provider_token", lambda probe: "sk-rotated-after-setup-0000")
+    if plant == "split-secret":
+        monkeypatch.setattr(track_b, "redact_split_secrets", lambda path, secrets: path.name == "pty.log")
     if plant == "no-secret":
         real_env = track_b.build_env
         monkeypatch.setattr(
@@ -1711,6 +1730,9 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         return
     if plant == "no-secret":
         assert result["isolation"]["redaction_secrets"] == 0 and result["isolation"]["clean"] is False
+        return
+    if plant == "split-secret":
+        assert result["isolation"]["split_secret_pty_log"] is True and result["isolation"]["clean"] is False
         return
     if plant in ("swept-before", "swept-after", "replaced-hidden", "made-writable", "unverifiable", "left-behind"):
         # A process left to kill or left behind, hidden tests the subject replaced, or a workspace

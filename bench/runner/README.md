@@ -272,7 +272,10 @@ is closable by environment-only isolation:
   verification kills any process it left before the archive and scan. The
   secrets redacted are the ones placed in the subject's environment at setup,
   not the token file read again after the session; their count is
-  `isolation.redaction_secrets`, and a row with none is not clean. The scan
+  `isolation.redaction_secrets`, and a row with none is not clean. pty.log is
+  also checked with terminal escape sequences and line breaks removed; a secret
+  visible only there is redacted by rewriting pty.log as that plain text
+  (`isolation.split_secret_pty_log`), and the row is not clean. The scan
   reads every file in overlapping chunks, whatever its size, and redacts the
   token, raw and JSON-escaped, in files and in run.json, even across chunk
   boundaries, and also when the reference check is off or the scan fails

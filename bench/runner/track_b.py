@@ -1166,6 +1166,32 @@ def _redact_file(path: Path, values: list[bytes], limit: int = SCAN_FILE_CAP) ->
         os.close(parent)
 
 
+# Escape sequences and line breaks a terminal stream interleaves with printed text: CSI, OSC
+# (ended by BEL or ST), two-byte escapes, CR and LF. A secret echoed across a wrap or recoloured
+# mid-way is contiguous only once these are removed.
+_TERMINAL_NOISE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|[\r\n]")
+
+
+def redact_split_secrets(path: Path, secrets: list[str]) -> bool:
+    """For a terminal stream (pty.log): when a secret appears only once escape sequences and
+    line breaks are removed, rewrite the file as that plain text with the secret redacted, and
+    return True; the raw redaction cannot see such an occurrence. False when there is none, or
+    the file is absent or past SCAN_FILE_CAP (the scan quarantines that one)."""
+    values = _secret_forms(secrets)
+    data = verdict.read_regular(path, SCAN_FILE_CAP) if values else None
+    if not data:
+        return False
+    plain = _TERMINAL_NOISE.sub(b"", data)
+    if not any(value in plain for value in values):
+        return False
+    for value in values:
+        plain = plain.replace(value, b"[REDACTED]")
+    temp = path.with_name(f".{path.name}.plain-{os.getpid()}")
+    temp.write_bytes(plain)
+    os.replace(temp, path)
+    return True
+
+
 def _after_store_opened(harness_root: Path | None, label: str) -> None:
     """A seam between opening the quarantine directory fd and the move, for tests that swap a
     component for a link at that moment; it does nothing in a run."""
@@ -2069,6 +2095,12 @@ def run_one(
             scan["redacted"], scan["redaction_failed"] = redact_tree([run_dir, live], secrets)
         # Redacting with no secret proves nothing was left behind only vacuously.
         scan["redaction_secrets"] = len(secrets)
+        # A secret the terminal split (a wrap, a colour change) is invisible to the raw redaction.
+        try:
+            split = redact_split_secrets(run_dir / "pty.log", secrets)
+        except (OSError, ValueError) as exc:
+            split = f"{type(exc).__name__}: {exc}"
+        scan["split_secret_pty_log"] = split
         scan["swept_pids"] = {"before_verify": swept, "after_verify": swept_after}
         scan["surviving_processes"] = left_behind
         scan["archive_error"] = archive["error"]
@@ -2093,6 +2125,7 @@ def run_one(
             or swept_after
             or left_behind
             or not secrets
+            or split
             or (result["hidden"] or {}).get("replaced_hidden_tests") is not None
             or (result["hidden"] or {}).get("workspace_made_writable")
             or (result["hidden"] or {}).get("workspace_unverifiable")
