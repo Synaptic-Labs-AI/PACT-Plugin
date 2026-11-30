@@ -25,7 +25,8 @@ a warning has to confront the false-positive cost on every ordinary save.
 
 Isolation: these tests construct PACTMemory directly and never call save(), so
 no store and no CLAUDE.md is reachable from here. ``main_repo_root`` is patched
-rather than invoked, and so is ``main_repo_common_dir`` (the cwd repository's
+rather than invoked (except in the worktree arm, which builds a real
+linked worktree in tmp), and so is ``main_repo_common_dir`` (the cwd repository's
 common dir, asked from the same start). The cwd's own identity check still asks
 git about the cwd (``_current_repo_identity``); the results do not depend on
 its answer, so they do not depend on where the suite is executed from.
@@ -35,6 +36,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from fixtures.identity_git import make_repo, make_worktree
 
 from scripts import memory_api
 from scripts.memory_api import PACTMemory
@@ -99,19 +101,18 @@ def test_silent_when_the_repository_matches():
     assert _warning("PACT-prompt", Path("/Users/mj/Sites/collab/PACT-prompt")) is None
 
 
-def test_silent_from_a_worktree_of_the_same_project():
-    """A worktree must not fire.
-
-    `main_repo_root` resolves via `--git-common-dir`, so a linked worktree
-    returns the MAIN repo root rather than the worktree path. Measured: from
-    `.worktrees/fix/<branch>` it returns the project root. Were it
-    `--show-toplevel` instead, this guard would fire on every worktree save
-    and be worthless. This arm patches `main_repo_root` and
-    `main_repo_common_dir`, so it pins the warning's comparison of the
-    answers it is given, not git's resolution; real-repository worktree
-    coverage of that resolution lives in the resolver and backlog tests.
-    """
-    assert _warning("PACT-prompt", Path("/Users/mj/Sites/collab/PACT-prompt")) is None
+def test_silent_from_a_worktree_of_the_same_project(tmp_path, monkeypatch):
+    """A worktree must not fire. Unlike the other arms, nothing is patched:
+    a real linked worktree asks git, and its id is the main checkout's
+    folder name by two routes (`main_repo_root` answers the main checkout,
+    and `repository_folder_name` names a linked worktree after it). RED
+    WHEN both answer the worktree's own folder; the control shows that
+    folder's id warns."""
+    main = make_repo(tmp_path / "PACT-prompt")
+    worktree = make_worktree(main, tmp_path / ".worktrees" / "fix")
+    monkeypatch.chdir(worktree)
+    assert _mem("PACT-prompt")._location_divergence_warning("PACT-prompt") is None
+    assert _warning("PACT-prompt", worktree) is not None
 
 
 def test_silent_when_not_inside_any_repository():
