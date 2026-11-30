@@ -28,9 +28,14 @@ Commands:
     setup                Initialize/verify memory system
     project-file         Print this session's project memory file path, or
                          `unavailable: <reason>` (exit 3). Writes nothing.
+    sync                 Rebuild CLAUDE.md's Working Memory from this
+                         project's newest memories.
     project-id show      Report the detected project id, how it was decided,
                          and every populated bucket; this checkout's own
                          bucket carries its rekey command.
+    project-id rekey --from=BUCKET [--to=ID] [--apply]
+                         Move every row of one bucket to an id. A dry run
+                         unless --apply is given; --candidates lists buckets.
 """
 
 from __future__ import annotations
