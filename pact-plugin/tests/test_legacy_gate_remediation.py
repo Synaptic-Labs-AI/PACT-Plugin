@@ -315,13 +315,20 @@ def test_ledger_compaction_flushes_its_folder_after_the_rename(tmp_path, monkeyp
             raise OSError(5, "Input/output error")
         return real_fsync(fd)
 
+    real_replace = os.replace
+
+    def replace(source, target, *args, **kwargs):
+        synced.append("replace")
+        return real_replace(source, target, *args, **kwargs)
+
     monkeypatch.setattr(session_end.os, "fsync", fsync)
+    monkeypatch.setattr(session_end.os, "replace", replace)
     fd = os.open(ledger, os.O_RDWR)
     try:
         session_end._compact_ledger(ledger, fd, len(data))
     finally:
         os.close(fd)
-    assert synced == ["file", "dir"], synced
+    assert synced == ["file", "replace", "dir"], synced
     assert ledger.read_bytes() == data[2 * line:]
 
 
