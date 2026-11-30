@@ -2117,6 +2117,7 @@ def run_one(
     ]
     plugin_before: str | None = None
     live: Path | None = None
+    secrets: list[str] = []
     window = f"{run_id}/{task.id}/{condition}/sample-{sample}"
     try:
         workspace = make_workspace(temp_root)
@@ -2163,6 +2164,11 @@ def run_one(
             "sentinel": False,
             "timed_out": False,
         }
+        # Redacted like any other row: an exception message can carry the token. Setup may have
+        # failed before the secrets were taken from the environment, so the probe's is the fallback.
+        token = provider_token(probe)
+        for secret in secrets or ([token] if token else []):
+            redact_row(row, secret)
         row["status"] = classify(row)
         _write_run_json(run_dir, row)
         return row

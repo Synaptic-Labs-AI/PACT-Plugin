@@ -2072,6 +2072,26 @@ def test_remove_tree_refuses_a_symlinked_top_and_touches_nothing(tmp_path: Path)
     assert track_b.cleanup_error(link) is not None  # recorded, never silently skipped
 
 
+def test_a_setup_failure_row_is_redacted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fixture = tmp_path / "task" / "fixture"
+    fixture.mkdir(parents=True)
+    (fixture / "file.txt").write_text("x\n", encoding="utf-8")
+    (tmp_path / "task" / "prompt.md").write_text("Do it.\n", encoding="utf-8")
+    task = track_b.Task(
+        id="probe", directory=tmp_path / "task", fixture=fixture, hidden_tests=tmp_path / "task",
+        prompt=tmp_path / "task" / "prompt.md", timeout_seconds=60,
+    )
+
+    def leaky_config(*args: object, **kwargs: object) -> None:
+        raise RuntimeError(f"could not write config holding {TOKEN}")
+
+    monkeypatch.setattr(track_b, "build_config", leaky_config)
+    result = track_b.run_one(task, "solo", 1, "run-1", _probe(tmp_path), tmp_path / "out", tmp_path / "temp", 60)
+    assert result["status"] == "error" and "[REDACTED]" in result["error"]
+    run_json = tmp_path / "out" / "run-1" / "probe" / "solo" / "sample-1" / "run.json"
+    assert TOKEN not in json.dumps(result) and TOKEN not in run_json.read_text(encoding="utf-8")
+
+
 def test_a_setup_cleanup_failure_is_recorded_on_the_error_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fixture = tmp_path / "task" / "fixture"
     fixture.mkdir(parents=True)
