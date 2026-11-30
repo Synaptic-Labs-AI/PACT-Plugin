@@ -31,6 +31,7 @@ def _task(root: Path, hidden_body: str, timeout_seconds: int = 60) -> track_b.Ta
         hidden_tests=root / "hidden_tests",
         prompt=root / "prompt.md",
         timeout_seconds=timeout_seconds,
+        hidden_test_count=1,
     )
 
 

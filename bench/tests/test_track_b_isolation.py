@@ -691,6 +691,7 @@ def test_second_sweep_kills_a_detached_child_the_verifier_started(
     task = track_b.Task(
         id="probe", directory=hidden.parent, fixture=hidden.parent, hidden_tests=hidden,
         prompt=hidden.parent / "prompt.md", timeout_seconds=60,
+        hidden_test_count=1,
     )
     marker = _unique_marker()
     workspace = tmp_path / marker / "workspace"
@@ -883,6 +884,7 @@ def test_a_setup_failure_removes_the_job_dir_and_leaves_an_error_row(tmp_path: P
     task = track_b.Task(
         id="probe", directory=tmp_path / "task", fixture=fixture, hidden_tests=tmp_path / "task",
         prompt=tmp_path / "task" / "prompt.md", timeout_seconds=60,
+        hidden_test_count=1,
     )
     temp_root = tmp_path / "temp"
     out_root = tmp_path / "out"
@@ -970,6 +972,7 @@ def test_an_empty_token_file_is_a_setup_error_not_an_exit(tmp_path: Path) -> Non
     task = track_b.Task(
         id="probe", directory=tmp_path / "task", fixture=fixture, hidden_tests=tmp_path / "task",
         prompt=tmp_path / "task" / "prompt.md", timeout_seconds=60,
+        hidden_test_count=1,
     )
     probe = _probe(tmp_path)
     (tmp_path / "token").write_text("\n", encoding="utf-8")  # prepare.build_child_env exits on this
@@ -1166,6 +1169,7 @@ def test_run_one_redacts_run_files_when_the_scan_raises(tmp_path: Path, monkeypa
     task = track_b.Task(
         id="probe", directory=tmp_path / "task", fixture=fixture, hidden_tests=tmp_path / "task",
         prompt=tmp_path / "task" / "prompt.md", timeout_seconds=60,
+        hidden_test_count=1,
     )
     clock = _Clock()
     child = _Child(clock)
@@ -1200,6 +1204,7 @@ def test_elapsed_seconds_ends_after_the_sweep_and_before_verification(tmp_path: 
     task = track_b.Task(
         id="probe", directory=tmp_path / "task", fixture=fixture, hidden_tests=tmp_path / "task",
         prompt=tmp_path / "task" / "prompt.md", timeout_seconds=60,
+        hidden_test_count=1,
     )
     clock = _Clock()
     child = _Child(clock)
@@ -2045,6 +2050,7 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         hidden_tests=task_dir / "hidden_tests",
         prompt=task_dir / "prompt.md",
         timeout_seconds=60,
+        hidden_test_count=1,
     )
     clock = _Clock()
     child = _Child(clock)
@@ -2333,6 +2339,7 @@ def test_a_setup_failure_row_is_redacted(tmp_path: Path, monkeypatch: pytest.Mon
     task = track_b.Task(
         id="probe", directory=tmp_path / "task", fixture=fixture, hidden_tests=tmp_path / "task",
         prompt=tmp_path / "task" / "prompt.md", timeout_seconds=60,
+        hidden_test_count=1,
     )
 
     def leaky_config(*args: object, **kwargs: object) -> None:
@@ -2353,6 +2360,7 @@ def test_a_setup_cleanup_failure_is_recorded_on_the_error_row(tmp_path: Path, mo
     task = track_b.Task(
         id="probe", directory=tmp_path / "task", fixture=fixture, hidden_tests=tmp_path / "task",
         prompt=tmp_path / "task" / "prompt.md", timeout_seconds=60,
+        hidden_test_count=1,
     )
 
     def refuse(path: Path) -> None:
@@ -2530,7 +2538,7 @@ def test_a_job_whose_setup_fails_closes_its_venv_window(tmp_path: Path, monkeypa
     (task_dir / "fixture" / "file.txt").write_text("x\n", encoding="utf-8")
     (task_dir / "hidden_tests").mkdir()
     (task_dir / "prompt.md").write_text("Do the thing.\n", encoding="utf-8")
-    task = track_b.Task("probe", task_dir, task_dir / "fixture", task_dir / "hidden_tests", task_dir / "prompt.md", 60)
+    task = track_b.Task("probe", task_dir, task_dir / "fixture", task_dir / "hidden_tests", task_dir / "prompt.md", 60, hidden_test_count=1)
     calls = {"n": 0}
     real = track_b.tree_fingerprint
 

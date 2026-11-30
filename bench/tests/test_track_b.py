@@ -21,6 +21,7 @@ def _task(hidden: Path) -> track_b.Task:
         hidden_tests=hidden,
         prompt=hidden.parent / "prompt.md",
         timeout_seconds=60,
+        hidden_test_count=1,
     )
 
 
@@ -414,6 +415,7 @@ def _run_one_fixture(tmp_path: Path) -> tuple[track_b.Task, Path]:
         hidden_tests=task_dir / "hidden_tests",
         prompt=task_dir / "prompt.md",
         timeout_seconds=60,
+        hidden_test_count=1,
     )
     return task, probe
 
@@ -466,6 +468,7 @@ def _hidden_task(tmp_path: Path) -> track_b.Task:
         hidden_tests=hidden,
         prompt=tmp_path / "prompt.md",
         timeout_seconds=60,
+        hidden_test_count=1,
     )
 
 
@@ -609,6 +612,7 @@ def _matrix_task(tmp_path: Path) -> track_b.Task:
         hidden_tests=tmp_path,
         prompt=tmp_path,
         timeout_seconds=60,
+        hidden_test_count=1,
     )
 
 

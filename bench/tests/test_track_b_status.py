@@ -95,7 +95,7 @@ def _hidden_task(tmp_path: Path) -> track_b.Task:
     hidden = tmp_path / "hidden"
     hidden.mkdir()
     (hidden / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
-    return track_b.Task("probe", tmp_path, tmp_path, hidden, tmp_path / "prompt.md", 60)
+    return track_b.Task("probe", tmp_path, tmp_path, hidden, tmp_path / "prompt.md", 60, hidden_test_count=1)
 
 
 def _report_of(command: list[str]) -> Path:
@@ -278,7 +278,7 @@ def _seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: dict) -> tuple[P
     out = tmp_path / "out" / "run-x"
     out.mkdir(parents=True)
     (out / "results.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
-    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60)
+    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60, hidden_test_count=1)
     monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [task])
     monkeypatch.setattr(track_b, "harness_provenance", lambda *args, **kwargs: {"repo_head": "h"})
     calls: list[int] = []
@@ -744,7 +744,7 @@ def test_integrity_git_does_not_rewrite_the_index(tmp_path: Path) -> None:
 
 def test_run_matrix_expands_out_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60)
+    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60, hidden_test_count=1)
     monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [task])
     monkeypatch.setattr(track_b, "harness_provenance", lambda *args, **kwargs: {})
     roots: list[Path] = []
@@ -1119,7 +1119,7 @@ def test_a_forced_exit_zero_after_a_failure_is_not_a_pass(tmp_path: Path, monkey
         "import sneaky  # noqa: F401\n\ndef test_ok():\n    pass\n\ndef test_bad():\n    assert False\n",
         encoding="utf-8",
     )
-    task = track_b.Task("probe", tmp_path, tmp_path, hidden, tmp_path / "prompt.md", 60)
+    task = track_b.Task("probe", tmp_path, tmp_path, hidden, tmp_path / "prompt.md", 60, hidden_test_count=1)
     result = track_b.run_hidden_tests(task, workspace, tmp_path / "run")
     assert result["rc"] == 0
     assert result["counts"]["passed"] == 1 and result["counts"]["failed"] == 1
@@ -1169,6 +1169,12 @@ def test_load_task_refuses_a_task_without_a_positive_hidden_test_count(tmp_path:
     assert track_b.load_task(task_dir).hidden_test_count == 3
 
 
+def test_a_task_cannot_be_built_without_its_hidden_test_count(tmp_path: Path) -> None:
+    # A default would let a production Task quietly drop the verdict's exact-count clause.
+    with pytest.raises(TypeError, match="hidden_test_count"):
+        track_b.Task("t", tmp_path, tmp_path, tmp_path, tmp_path, 60)  # type: ignore[call-arg]
+
+
 @pytest.mark.parametrize(
     ("override", "message"),
     [
@@ -1207,7 +1213,7 @@ def test_retry_errors_leaves_error_rows_outside_the_selection_alone(
     error_a = {"task": "a", "condition": "pact", "sample": 1, "status": "error", "error": "OSError: x"}
     success_b = {"task": "b", "condition": "pact", "sample": 1, "status": "success", "outcome_pass": True}
     (out / "results.jsonl").write_text(json.dumps(error_a) + "\n" + json.dumps(success_b) + "\n", encoding="utf-8")
-    tasks = {name: track_b.Task(name, tmp_path, tmp_path, tmp_path, tmp_path, 60) for name in ("a", "b")}
+    tasks = {name: track_b.Task(name, tmp_path, tmp_path, tmp_path, tmp_path, 60, hidden_test_count=1) for name in ("a", "b")}
     monkeypatch.setattr(
         track_b, "discover_tasks", lambda root, only=None: [tasks[name] for name in (only or sorted(tasks))]
     )
@@ -1987,7 +1993,7 @@ def test_run_hidden_tests_ceilings_git_at_the_directory_holding_the_workspace(
 ) -> None:
     hidden = tmp_path / "hidden"
     hidden.mkdir()
-    task = track_b.Task("t", tmp_path, tmp_path, hidden, tmp_path, 60)
+    task = track_b.Task("t", tmp_path, tmp_path, hidden, tmp_path, 60, hidden_test_count=1)
     workspace = tmp_path / "live" / "workspace"
     workspace.mkdir(parents=True)
     seen: dict[str, object] = {}
@@ -2028,7 +2034,7 @@ def test_links_leaving_names_every_link_that_resolves_outside_the_workspace(tmp_
 def test_a_workspace_link_to_an_outside_tree_is_never_graded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     hidden = tmp_path / "hidden"
     hidden.mkdir()
-    task = track_b.Task("t", tmp_path, tmp_path, hidden, tmp_path, 60)
+    task = track_b.Task("t", tmp_path, tmp_path, hidden, tmp_path, 60, hidden_test_count=1)
     workspace = tmp_path / "live" / "workspace"
     workspace.mkdir(parents=True)
     (tmp_path / "solved").mkdir()
@@ -2447,7 +2453,7 @@ def test_the_exit_code_judges_this_invocations_rows(tmp_path: Path, monkeypatch:
 
 
 def test_a_dry_run_creates_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60)
+    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60, hidden_test_count=1)
     monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [task])
     args = _args(tmp_path, retry=False)
     args.dry_run = True
@@ -2459,7 +2465,7 @@ def test_a_crashed_job_row_is_redacted(tmp_path: Path, monkeypatch: pytest.Monke
     token_file = tmp_path / "token"
     token_file.write_text("sk-crash-secret-123\n", encoding="utf-8")
     _probe_manifest(tmp_path / "probe-absent", provider={"token_file": str(token_file)})
-    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60)
+    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60, hidden_test_count=1)
     monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [task])
     monkeypatch.setattr(track_b, "harness_provenance", lambda *args, **kwargs: {"repo_head": "h"})
 
@@ -2475,7 +2481,7 @@ def test_a_crashed_job_row_is_redacted(tmp_path: Path, monkeypatch: pytest.Monke
 def test_a_repeated_condition_schedules_each_sample_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60)
+    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60, hidden_test_count=1)
     monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [task])
     args = _args(tmp_path, retry=False)
     args.dry_run = True

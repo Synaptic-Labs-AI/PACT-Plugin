@@ -123,9 +123,9 @@ class Task:
     hidden_tests: Path
     prompt: Path
     timeout_seconds: int
-    # How many tests the hidden suite holds; a pass needs a report with exactly this many. None
-    # only for a test double: load_task refuses a task.json without it.
-    hidden_test_count: int | None = None
+    # How many tests the hidden suite holds; a pass needs a report with exactly this many. No
+    # default: a Task built without it would quietly drop the exact-count clause of the verdict.
+    hidden_test_count: int
 
 
 class TaskDefinitionError(Exception):

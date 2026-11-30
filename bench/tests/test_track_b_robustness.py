@@ -57,7 +57,7 @@ def _fake_run_one(calls: list[tuple[int, str | None]], status: str = "success", 
 
 @pytest.fixture
 def one_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> track_b.Task:
-    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60)
+    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60, hidden_test_count=1)
     monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [task])
     monkeypatch.setattr(track_b, "harness_provenance", lambda *args, **kwargs: {"repo_head": "h"})
     return task
@@ -465,7 +465,7 @@ def test_verifier_output_is_not_held_in_memory(tmp_path: Path) -> None:
         "from runner import track_b\n"
         "track_b.BENCH_PYTHON = Path(sys.executable)\n"
         "root = Path(sys.argv[2])\n"
-        "task = track_b.Task('t', root / 'task', root / 'ws', root / 'task' / 'hidden_tests', root / 'p', 60)\n"
+        "task = track_b.Task('t', root / 'task', root / 'ws', root / 'task' / 'hidden_tests', root / 'p', 60, hidden_test_count=1)\n"
         "before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
         "result = track_b.run_hidden_tests(task, root / 'ws', root / 'run')\n"
         "grown = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before\n"

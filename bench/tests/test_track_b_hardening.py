@@ -27,6 +27,7 @@ def _task(hidden: Path) -> track_b.Task:
         hidden_tests=hidden,
         prompt=hidden.parent / "prompt.md",
         timeout_seconds=60,
+        hidden_test_count=1,
     )
 
 
