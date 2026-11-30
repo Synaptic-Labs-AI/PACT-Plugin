@@ -31,7 +31,7 @@ from scripts.database import (
 )
 from scripts.memory_api import PACTMemory
 
-from scripts import cli, memory_api
+from scripts import cli
 from scripts import database as db
 
 CANONICAL = "github.com/syn-labs/pact-plugin"
@@ -776,7 +776,6 @@ class TestOldFolderNameRowsReachableAfterRekey:
         )
         monkeypatch.chdir(repo)
         monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-        memory_api._LEGACY_SCOPE_CACHE.clear()
         env = SimpleNamespace(
             repo=repo, store=tmp_path / "incident.db", tmp_path=tmp_path
         )
@@ -817,7 +816,6 @@ class TestOldFolderNameRowsReachableAfterRekey:
         assert code == 0
         assert payload["result"]["memories"] == 2
 
-        memory_api._LEGACY_SCOPE_CACHE.clear()
         memory = PACTMemory(session_id="s", db_path=env.store)
         assert sorted(item.id for item in memory.list(limit=10)) == [
             "old1",
