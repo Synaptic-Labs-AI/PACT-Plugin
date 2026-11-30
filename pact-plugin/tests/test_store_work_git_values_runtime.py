@@ -8,7 +8,9 @@ It does not follow a value written into a container item, or the result of a
 callable outside the project (`copy.copy`, `getattr`, `max`, ...). This test
 backs those limits by running the memory CLI's store-work commands on values
 marked with sentinel strings, through a `git` first on PATH that logs every
-call, and failing when a sentinel reaches one.
+call with its whole environment, and failing when a sentinel reaches one. A
+variable the rig itself passed in unchanged is the rig's value, not one the
+CLI handed to git, so only the variables the CLI set or changed are judged.
 
 `ROUTES` lists what runs: every command of the memory CLI's parser, by each
 flag that changes what it reads (setup; save with `--claude-md-root`, with
@@ -115,7 +117,7 @@ RECORDED_DIR_QUESTIONS = (("rev-parse", "--show-toplevel"), ("rev-parse", "--git
 
 _GIT_WRAPPER = """#!/bin/sh
 {{ printf 'CALL\\t%s' "$(pwd -P)"; for a in "$@"; do printf '\\t%s' "$a"; done; printf '\\n'
-  env | grep -E '^(GIT_[A-Za-z0-9_]*|PATH|HOME)=' | sed 's/^/ENV\\t/'; }} >> '{log}'
+  env | sed 's/^/ENV\\t/'; }} >> '{log}'
 exec '{git}' "$@"
 """
 
@@ -146,7 +148,9 @@ def _calls(log: Path) -> list:
     prefix continues the one before it (a value holding a newline), so a
     marked value cannot hide on a line of its own."""
     calls, last = [], None
-    for line in log.read_text(encoding="utf-8").split("\n") if log.exists() else ():
+    text = log.read_text(encoding="utf-8") if log.exists() else ""
+    # Every record ends in a newline; the last one starts no further line.
+    for line in (text[:-1] if text.endswith("\n") else text).split("\n") if text else ():
         if line.startswith("CALL\t"):
             cwd, *argv = line.split("\t")[1:]
             calls.append([cwd, argv, []])
@@ -253,10 +257,16 @@ def rig(tmp_path_factory):
         done = subprocess.run(
             [sys.executable, str(CLI), *map(str, argv),
              *(() if argv[0] == "project-file" else ("--db-path", str(db)))],
-            cwd=str(repo), env={**env, "CLAUDE_CODE_SESSION_ID": session},
+            cwd=str(repo), env=(given := {**env, "CLAUDE_CODE_SESSION_ID": session}),
             input=stdin, capture_output=True, text=True, timeout=120, check=False,
         )
-        runs.append((label, done, _calls(git_log)))
+        # git's whole environment is logged; a variable the rig passed in
+        # unchanged is the rig's own value, not one the CLI handed to git.
+        inherited = {f"{key}={value}" for key, value in given.items()}
+        runs.append((label, done, [
+            (cwd, argv, [entry for entry in environ if entry not in inherited])
+            for cwd, argv, environ in _calls(git_log)
+        ]))
         return done
 
     made = run("setup", "setup")
