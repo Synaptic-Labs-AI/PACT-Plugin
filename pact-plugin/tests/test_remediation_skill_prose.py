@@ -8589,7 +8589,7 @@ class TestEveryRouteEntryConditionIsARoute:
         `PACTMemory.__init__` sets, only the cwd repository's memo, the
         last-operation statuses and the read-scope disclosure are set again
         by another method, and no memory script sets an attribute by
-        `setattr` or its kin. So the detected identity a command's store work reads is
+        `setattr` or its kin or touches an object's `__dict__`. So the detected identity a command's store work reads is
         the one `__init__` detected. An identity attribute set anywhere else
         in the memory scripts, on any object, fails here too."""
         import ast
@@ -8626,15 +8626,19 @@ class TestEveryRouteEntryConditionIsARoute:
         assert {"_project_id", "_project_identity_root", "_project_common_dir",
                 "_detection_common_dirs", "_detection_listings"} <= identity, identity  # control
         def setters(module):
-            return [ast.unparse(node) for node in ast.walk(module) if isinstance(node, ast.Call)
-                    and ast.unparse(node.func).rsplit(".", 1)[-1] in ("setattr", "__setattr__", "vars", "update")
-                    and (ast.unparse(node.func) != "update" and not ast.unparse(node.func).endswith(".update")
-                         or ast.unparse(node.func).endswith("__dict__.update"))]
+            # A call of setattr or its kin, and any use of an object's
+            # `__dict__` (`self.__dict__["_project_id"] = ...`, `.update`),
+            # which no memory script needs to read either.
+            calls = [ast.unparse(node) for node in ast.walk(module) if isinstance(node, ast.Call)
+                     and ast.unparse(node.func).rsplit(".", 1)[-1] in ("setattr", "__setattr__", "vars")]
+            return calls + [ast.unparse(node) for node in ast.walk(module)
+                            if isinstance(node, ast.Attribute) and node.attr == "__dict__"]
 
-        assert setters(ast.parse("setattr(memory, '_project_id', x)\nobject.__setattr__(m, 'a', 1)\n"
-                                 "m.__dict__.update(a=1)\nd.update(a=1)\n")) == [
-            "setattr(memory, '_project_id', x)", "object.__setattr__(m, 'a', 1)", "m.__dict__.update(a=1)",
-        ]  # control: each form is found, a plain dict update is not
+        assert sorted(setters(ast.parse("setattr(memory, '_project_id', x)\nobject.__setattr__(m, 'a', 1)\n"
+                                        "m.__dict__.update(a=1)\nself.__dict__['_project_id'] = None\n"
+                                        "d.update(a=1)\n"))) == sorted([
+            "setattr(memory, '_project_id', x)", "object.__setattr__(m, 'a', 1)", "m.__dict__", "self.__dict__",
+        ])  # control: each form is found, a plain dict update is not
         found = [f"{path.name}: {call}" for path in sorted(SCRIPTS.rglob("*.py"))
                  for call in setters(tree if path == SCRIPTS / "memory_api.py" else ast.parse(path.read_text()))]
         assert found == [], found
