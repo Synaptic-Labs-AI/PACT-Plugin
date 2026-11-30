@@ -36,6 +36,8 @@ def test_a_start_inside_git_gets_the_checkouts_root_under_core_worktree(tmp_path
     _git("init", "-q", str(main))
     _git("commit", "-q", "--allow-empty", "-m", "c", cwd=main)
     _git("config", "core.worktree", str(tree), cwd=main)
+    # A git with no template directory creates no hooks folder.
+    (main / ".git" / "hooks").mkdir(exist_ok=True)
     # Control: git names the core.worktree folder from inside the git dir.
     assert _git("rev-parse", "--show-toplevel", cwd=main / inside).strip() == str(tree.resolve())
 
