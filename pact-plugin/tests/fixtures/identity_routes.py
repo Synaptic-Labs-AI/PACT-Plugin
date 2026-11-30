@@ -640,7 +640,8 @@ def _cwd_marker_deeper(monkeypatch, target, elsewhere):
 def _user_setting_over_cwd_marker(monkeypatch, target, elsewhere):
     """FORCED: as `_cwd_marker`, with a user-scope `project_id` set. The
     setting's directory is stubbed (`get_user_memory_dir`) because the suite
-    points the real one at a shared test directory; the stub replaces no git
+    points the real one at each test's own directory
+    (conftest's `_isolate_memory_store_to_tmp`); the stub replaces no git
     answer. A repository the cwd marker finds outranks the setting, so the
     cwd rung answers on every repository it finds and the setting is read
     only where it finds none."""

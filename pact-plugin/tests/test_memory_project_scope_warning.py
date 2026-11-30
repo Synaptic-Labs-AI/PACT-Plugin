@@ -23,8 +23,9 @@ agrees there and all of them are right about location and silent about subject.
 That arm asserts the SILENCE deliberately, so anyone who later "fixes" it into
 a warning has to confront the false-positive cost on every ordinary save.
 
-Isolation: these tests construct PACTMemory directly and never call save(), so
-no store and no CLAUDE.md is reachable from here. ``main_repo_root`` is patched
+Isolation: the arms construct PACTMemory directly, and only
+`TestTheWarningIsReachedByARealSave` calls save(), into a store in tmp, so no
+real store and no CLAUDE.md is reachable from here. ``main_repo_root`` is patched
 rather than invoked (except in the worktree arm, which builds a real
 linked worktree in tmp), and so is ``main_repo_common_dir`` (the cwd repository's
 common dir, asked from the same start). The cwd's own identity check still asks
