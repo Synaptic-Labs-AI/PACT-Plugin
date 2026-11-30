@@ -135,7 +135,13 @@ class TestDivergenceWarningIsSilentInsideItsOwnRepository:
 class TestTheReadScopeCacheSeesAWalOnlyCommit:
     """The store runs in WAL mode. Another connection's commit can sit only in
     the `-wal` file, leaving the main file's mtime and size unchanged, so a
-    cache keyed on the main file alone keeps serving a stale read scope."""
+    cache keyed on the main file alone keeps serving a stale read scope. The
+    cache lives for one detection pass, so the arm reads inside one."""
+
+    @pytest.fixture(autouse=True)
+    def _one_pass(self):
+        with memory_api.detection_pass():
+            yield
 
     def test_a_wal_only_commit_from_another_connection_is_read(self, repo_env):
         """RED WHEN `_store_stat_key` drops the `-wal` leg: the second read is
