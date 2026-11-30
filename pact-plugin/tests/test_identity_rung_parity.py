@@ -1497,6 +1497,10 @@ class TestEveryIdentityCallerIsCovered:
 
     def test_the_cwd_repository_never_names_the_victim(self, identity_callers):
         _executed, cwd_ids = identity_callers
+        # Controls: the route answers a real id, and an accepted bind of the
+        # victim's repository does name it, so the check below can see one.
+        assert cwd_ids["control_own_checkout"] == "github.com/own/project", cwd_ids
+        assert any(found == VICTIM_ID for shape, found in cwd_ids.items() if shape in ACCEPTED_BINDS), cwd_ids
         named = {
             shape: found for shape, found in cwd_ids.items()
             if found == VICTIM_ID and shape not in ACCEPTED_BINDS
@@ -3183,8 +3187,16 @@ class TestTheIdentityIsAskedOfItsOwnRepository:
     def test_the_suppression_disclosure_reads_the_given_common_dir(self, tmp_path):
         """`_legacy_suppression` tests the common dir the identity came from;
         git is asked at the root only when no common dir was recorded."""
+        from fixtures.identity_routes import SHAPES
+
         victim, project = self._layout(tmp_path)
         assert memory_api._legacy_suppression(victim / "wt", project / ".git") == (None, None)
+        # The same root with a submodule's admin dir given is suppressed, so
+        # the answer above comes from the common dir given, not the root.
+        submodule = SHAPES["control_own_submodule"](tmp_path / "sub")
+        admin = Path(run_git("rev-parse", "--absolute-git-dir", cwd=submodule).strip())
+        record, name = memory_api._legacy_suppression(victim / "wt", admin)
+        assert record is not None and name == admin.parent.name, (record, name)
         asked = []
         real = memory_api.main_repo_common_dir
 
