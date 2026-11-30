@@ -153,14 +153,50 @@ def test_read_evidence_refuses_links_fifos_and_oversize_files(tmp_path: Path) ->
     assert track_b._read_evidence(fifo) is None
 
 
-def test_parsers_skip_a_planted_link_in_the_transcript_tree(tmp_path: Path) -> None:
+def test_a_planted_link_in_the_transcript_tree_makes_its_values_missing(tmp_path: Path) -> None:
+    """A link is never read (it could be /dev/zero), and the value it would have fed is
+    missing, not a total over the files that could be read."""
     _write_transcript(tmp_path, [_assistant("m1", "r1", 5)])
     (tmp_path / "projects" / "p" / "zero.jsonl").symlink_to("/dev/zero")
     (tmp_path / "journal").mkdir()
     (tmp_path / "journal" / "session-journal.jsonl").symlink_to("/dev/zero")
-    assert track_b.parse_tokens(tmp_path) == 15
-    assert track_b.parse_journal(tmp_path)["events"] == 0
-    assert track_b.parse_subagents(tmp_path)["files"] == 0
+    evidence, errors = track_b.collect_evidence(tmp_path)
+    assert evidence["tokens"] is None and evidence["journal"] is None
+    assert evidence["subagents"] == {"files": 0, "tools": [], "task_tools": []}
+    assert sorted(note.split(": ", 2)[1] for note in errors) == ["journal", "tokens"]
+    assert all(note.startswith("EvidenceUnreadable: ") for note in errors)
+
+
+@pytest.mark.parametrize("shape", ["oversize", "fifo", "bad-middle-line"])
+def test_an_unreadable_transcript_is_missing_never_an_undercount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """One readable transcript beside one the reader refuses (or cannot parse): tokens is
+    missing with a note, never the readable file's total published as measured."""
+    _write_transcript(tmp_path, [_assistant("m1", "r1", 5)], "a.jsonl")
+    other = tmp_path / "projects" / "p" / "b.jsonl"
+    if shape == "oversize":
+        _write_transcript(tmp_path, [_assistant("m2", "r2", 1_000_000)], "b.jsonl")
+        monkeypatch.setattr(track_b, "EVIDENCE_READ_LIMIT", other.stat().st_size - 1)
+    elif shape == "fifo":
+        os.mkfifo(other)
+    else:
+        other.write_text(json.dumps(_assistant("m2", "r2", 7)) + "\n{not json\n" + json.dumps(_assistant("m3", "r3", 7)) + "\n", encoding="utf-8")
+    evidence, errors = track_b.collect_evidence(tmp_path)
+    assert evidence["tokens"] is None
+    assert [note.split(": ", 2)[:2] for note in errors] == [["EvidenceUnreadable", "tokens"]]
+
+
+def test_an_interrupted_final_transcript_line_is_the_only_line_skipped(tmp_path: Path) -> None:
+    """The session group is SIGKILLed, so a last line cut mid-write (no newline after it) is
+    expected and skipped; the complete lines before it still count."""
+    path = tmp_path / "projects" / "p" / "s.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_assistant("m1", "r1", 5)) + "\n" + '{"type": "assist', encoding="utf-8")
+    assert track_b.collect_evidence(tmp_path) == (
+        {"journal": track_b.parse_journal(tmp_path), "subagents": track_b.parse_subagents(tmp_path), "tokens": 15},
+        [],
+    )
 
 
 # --- verifier scratch ------------------------------------------------------------------

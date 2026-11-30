@@ -413,10 +413,11 @@ def build_env(probe: Path, live: Path) -> dict[str, str]:
 EVIDENCE_READ_LIMIT = 64 * 1024 * 1024
 
 
-def _read_evidence(path: Path, limit: int = EVIDENCE_READ_LIMIT) -> bytes | None:
-    """The file's bytes, or None when it is not a regular file, is a symlink, or exceeds limit.
-    One implementation, shared with the verifier's report read: verdict.read_regular."""
-    return verdict.read_regular(path, limit)
+def _read_evidence(path: Path, limit: int | None = None) -> bytes | None:
+    """The file's bytes, or None when it is not a regular file, is a symlink, or exceeds limit
+    (EVIDENCE_READ_LIMIT, read at call time, when none is given). One implementation, shared
+    with the verifier's report read: verdict.read_regular."""
+    return verdict.read_regular(path, EVIDENCE_READ_LIMIT if limit is None else limit)
 
 
 def _evidence_files(root: Path, name: str | None = None, parent: str | None = None) -> list[Path]:
@@ -434,16 +435,31 @@ def _evidence_files(root: Path, name: str | None = None, parent: str | None = No
     return sorted(found)
 
 
+class EvidenceUnreadable(Exception):
+    """An evidence file the bounded reader refused, or a line in it that is not JSON. The parser
+    that hit it raises, so collect_evidence records that value as missing (None) with this
+    note, never as a total over the files it could read."""
+
+
 def _jsonl_rows(path: Path) -> list[Any]:
+    """Every JSON line of path. Raises EvidenceUnreadable for a file _read_evidence refuses (a
+    symlink, a FIFO or device, or one over EVIDENCE_READ_LIMIT) and for a line that does not
+    parse, except a final line with no newline after it: the session group is killed, so a
+    write it interrupted is expected and is the only line skipped."""
     data = _read_evidence(path)
     if data is None:
-        return []
+        raise EvidenceUnreadable(f"{path.name}: refused (a link, a special file or over {EVIDENCE_READ_LIMIT} bytes)")
+    lines = data.decode("utf-8", errors="replace").splitlines()
     rows: list[Any] = []
-    for line in data.decode("utf-8", errors="replace").splitlines():
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
         try:
             rows.append(json.loads(line))
         except json.JSONDecodeError:
-            continue
+            if number == len(lines) and not data.endswith(b"\n"):
+                continue
+            raise EvidenceUnreadable(f"{path.name}: line {number} is not JSON") from None
     return rows
 
 

@@ -48,7 +48,12 @@ Each run gets one status, decided in this order:
 `n`, the rates and the means in the scorecard cover measured rows only. `error`
 and `no_verdict` rows are counted apart per row (`errors`, `no_verdict`) and
 listed under `unmeasured`. A value a row did not record (a cap, elapsed time or
-tokens) is counted as missing, never filled in.
+tokens) is counted as missing, never filled in. That includes a value whose
+evidence file the bounded reader refused (a link, a FIFO or device, or a file
+over 64 MiB) or that holds a line that is not JSON: the value is missing with an
+`EvidenceUnreadable` note, never a total over the files that could be read. Only
+a final line cut off mid-write (no newline after it) is skipped, because the
+session group is killed.
 
 `--retry-errors` re-runs only `error` rows in an existing run-id, and only those
 inside this invocation's `--tasks`, `--conditions` and `--samples` (an error row
