@@ -2060,7 +2060,6 @@ def render_rekey_command(
 def project_candidate_rows(
     buckets: Dict[str, int],
     *,
-    store: Any,
     current_id: Optional[str],
     legacy_state: Optional[Dict[str, Any]],
     earlier: Optional[Dict[str, Optional[str]]] = None,
@@ -6705,7 +6704,7 @@ class PACTMemory:
             # The census builder's remedy, so this refusal and `project-id
             # show` never disagree about which move a bucket gets.
             command = project_candidate_rows(
-                {bucket: 1}, store=self._db_path, current_id=own_id,
+                {bucket: 1}, current_id=own_id,
                 legacy_state=self._legacy_scope_state,
             )[0]["rekey"]
             if command and "--only-placed-here" in command:
@@ -7668,7 +7667,6 @@ class PACTMemory:
             # search, so it must name the remedy rather than only the counts.
             project_candidates = project_candidate_rows(
                 project_bucket_counts(conn),
-                store=str(resolve_db_path()),
                 current_id=self._project_scope(),
                 legacy_state=self._legacy_scope_state,
                 # THE SAME CENSUS `project-id show` builds, earlier ids included.

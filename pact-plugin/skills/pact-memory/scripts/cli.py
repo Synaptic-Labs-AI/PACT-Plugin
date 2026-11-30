@@ -1107,7 +1107,6 @@ def _project_candidates(memory, db_path) -> list:
     store = Path(db_path) if db_path else resolve_db_path()
     return project_candidate_rows(
         read_project_bucket_census(str(store)),
-        store=store,
         current_id=memory._project_scope(),
         legacy_state=memory._legacy_scope_state,
         earlier=getattr(memory, "_earlier_canonical", None),
@@ -1853,7 +1852,6 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             )
         elif not is_canonical(from_id) and _bucket_rows(store, from_id) and project_candidate_rows(
             {from_id: 1},
-            store=store,
             current_id=memory._project_scope(),
             legacy_state=state,
             earlier=getattr(memory, "_earlier_canonical", None),
