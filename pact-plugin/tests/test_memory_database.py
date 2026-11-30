@@ -4915,8 +4915,10 @@ def test_init_schema_inside_a_transaction_leaves_wal_to_the_next_open(tmp_path):
     """SQLite cannot switch the journal mode inside an open transaction, so
     init_schema called mid-transaction creates the schema without the switch
     and raises nothing; the next get_connection switches the store, which
-    now has content. RED WHEN the switch is issued inside the transaction
-    and raises, or the next open leaves the store out of WAL."""
+    now has content. RED WHEN init_schema raises mid-transaction, or the
+    next open leaves the store out of WAL. Dropping the in-transaction guard
+    does not turn it red: SQLite ignores the switch there without an error,
+    so the guard is pinned by the test below."""
     from scripts.database import get_connection, sqlite3 as db_sqlite3
 
     store = tmp_path / "m.db"
