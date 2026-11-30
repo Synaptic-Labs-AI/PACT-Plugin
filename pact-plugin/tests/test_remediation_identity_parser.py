@@ -3038,7 +3038,17 @@ class TestEveryOriginStateIsDocumented:
 
 # Config section headers, each written into a repository's own config with
 # `path = inc` (the file `inc` sets an origin). `{repo}` is the checkout.
-_HEADER_FORMS = {
+# {family: [form names]}: the forms run together, in one arm per family.
+_HEADER_FAMILIES: dict = {}
+
+
+def _add_header_forms(family: str, forms: dict) -> None:
+    _HEADER_FORMS.update(forms)
+    _HEADER_FAMILIES[family] = list(forms)
+
+
+_HEADER_FORMS: dict = {}
+_add_header_forms("named", {
     "plain": "[include]\n\tpath = inc\n",
     "upper case": "[INCLUDE]\n\tpath = inc\n",
     "leading space": " [include]\n\tpath = inc\n",
@@ -3064,11 +3074,11 @@ _HEADER_FORMS = {
     "a comment": "# [include]\n",
     "a longer name": "[includes]\n\tpath = inc\n",
     "a value": "[core]\n\tx = [include]\n",
-}
+})
 # Headers chained on one line: two to four of them, `include` last, joined
 # by each ASCII character in turn, so git decides which separators it reads
 # a chain across. Braces are doubled for the `format` the arm applies.
-_HEADER_FORMS.update({
+_add_header_forms("chained headers", {
     f"{count} headers joined by {ord(separator):#04x}": (
         separator.join(["[gc]", "[x]", "[y]"][: count - 1] + ["[include]"])
         .replace("{", "{{").replace("}", "}}")
@@ -3080,7 +3090,7 @@ _HEADER_FORMS.update({
 # A run of two and of three of each ASCII character between two headers,
 # so a scan that steps over only one character before the next header is
 # tried wherever git reads on.
-_HEADER_FORMS.update({
+_add_header_forms("two and three between headers", {
     f"{length} of {ord(separator):#04x} between headers": (
         "[gc]" + separator * length + "[include]"
     ).replace("{", "{{").replace("}", "}}") + "\n\tpath = inc\n"
@@ -3090,7 +3100,7 @@ _HEADER_FORMS.update({
 # Each ASCII character between a section name and its quoted subsection,
 # whose `]` inside the quotes hides the end of the header from a naive
 # scan, then an include header.
-_HEADER_FORMS.update({
+_add_header_forms("before a quoted subsection", {
     f"{ord(separator):#04x} before a quoted subsection": (
         "[remote" + separator + '"a]b"][include]'
     ).replace("{", "{{").replace("}", "}}") + "\n\tpath = inc\n"
@@ -3099,7 +3109,7 @@ _HEADER_FORMS.update({
 # Longer runs of each ASCII character between two headers and between a
 # section name and its quoted subsection, so a scan that steps over any
 # fixed number of characters short of the run misses what git reads on.
-_HEADER_FORMS.update({
+_add_header_forms("four and a hundred", {
     f"{length} of {ord(separator):#04x} {where}": (
         form.format(run=separator * length).replace("{", "{{").replace("}", "}}") + "\n\tpath = inc\n"
     )
@@ -3114,7 +3124,7 @@ _HEADER_FORMS.update({
 # before a `]` and the closing quote, and directly before the closing quote,
 # then an include header: git takes the escaped character as it is, so an
 # escaped quote does not end the quotes and the next character is read.
-_HEADER_FORMS.update({
+_add_header_forms("escaped in a quoted subsection", {
     f"{ord(escaped):#04x} escaped {where} in a quoted subsection": (
         '[remote "a\\' + escaped + after + '][include]'
     ).replace("{", "{{").replace("}", "}}") + "\n\tpath = inc\n"
@@ -3177,6 +3187,7 @@ def header_joints(tmp_path_factory):
 _LONGEST_CHAIN = 1024
 
 
+
 class TestTheIncludeScanReadsEveryJointAndChainAsGitDoes:
     """Every sequence of one to three characters git reads between two
     headers, and every chain of two to `_LONGEST_CHAIN` headers joined
@@ -3235,12 +3246,25 @@ class TestTheIncludeScanReadsAHeaderAsGitDoes:
     file, the origin read is unavailable, so it declines whatever the scan
     says."""
 
-    @pytest.mark.parametrize("form", list(_HEADER_FORMS))
-    def test_the_scan_agrees_with_git(self, tmp_path, form, built_repo):
+    @pytest.mark.parametrize("family", list(_HEADER_FAMILIES))
+    def test_the_scan_agrees_with_git(self, tmp_path, family, built_repo):
+        """Every form of the family, each in its own copy of the repository,
+        so no form reads another's config or an answer cached for another's
+        path. One arm per family rather than per form: a form costs about
+        3 ms of git and copying, and a test of its own about ten times that
+        in setup, so the run keeps every form and drops only that setup."""
         assert_outside_repository(tmp_path)
-        repo = Path(shutil.copytree(built_repo, tmp_path / "proj", symlinks=True))
-        body = _HEADER_FORMS[form]
-        assert _scan_disagreement(repo, None if body is None else body.format(repo=repo.resolve())) is None
+        wrong = {}
+        for index, form in enumerate(_HEADER_FAMILIES[family]):
+            repo = Path(shutil.copytree(built_repo, tmp_path / str(index) / "proj", symlinks=True))
+            body = _HEADER_FORMS[form]
+            found = _scan_disagreement(repo, None if body is None else body.format(repo=repo.resolve()))
+            if found is not None:
+                wrong[form] = found
+        assert wrong == {}, wrong
+
+    def test_control_every_form_is_in_one_family(self):
+        assert sum(map(len, _HEADER_FAMILIES.values())) == len(_HEADER_FORMS) > 1000
 
     def test_a_bom_before_an_onbranch_include_declines_off_the_branch(self, tmp_path):
         """The measured case: an origin set only through an `onbranch`
