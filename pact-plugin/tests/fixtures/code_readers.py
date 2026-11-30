@@ -314,12 +314,6 @@ def dynamic_reaches(paths, forms, reaches_by_name, read_outright=lambda path, ca
     for path in paths:
         tree = ast.parse(Path(path).read_text(encoding="utf-8"))
         aliases = import_aliases(tree)
-        functions = [f for f in ast.walk(tree) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))]
-
-        def enclosing(node):
-            inner = [f for f in functions if any(n is node for n in ast.walk(f))]
-            return min(inner, key=lambda f: len(list(ast.walk(f))), default=None)
-
         def qualified(func):
             if isinstance(func, ast.Name):
                 if func.id in aliases:
@@ -338,7 +332,6 @@ def dynamic_reaches(paths, forms, reaches_by_name, read_outright=lambda path, ca
                 name = qualified(node.func)
                 if name not in forms or read_outright(path, node):
                     continue
-                function = enclosing(node)
                 for kind, index in forms[name]:
                     if kind == "namespace":
                         hit = True
