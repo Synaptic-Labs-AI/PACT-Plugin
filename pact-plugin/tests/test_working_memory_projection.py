@@ -154,8 +154,10 @@ class TestProjectionReplacesTheSection:
     def test_a_stale_comment_is_rewritten_only_when_the_section_is_written(self, tmp_path):
         """A section carrying an earlier comment wording keeps it through a
         sync with nothing to write, and gets the current comment on the next
-        sync that writes entries. RED WHEN the empty sync rewrites the
-        section, or the writing sync keeps the old comment."""
+        sync that writes entries. The empty sync returns EMPTY before it reads
+        the section, so its arm pins only that nothing is written. RED WHEN
+        the empty sync writes the file, or the writing sync keeps the old
+        comment."""
         stale = "<!-- Auto-managed by pact-memory skill. Keyed by folder name. -->"
         target = _seed(tmp_path, _SCAFFOLD.replace(wm.WORKING_MEMORY_COMMENT, stale))
         before = target.read_bytes()

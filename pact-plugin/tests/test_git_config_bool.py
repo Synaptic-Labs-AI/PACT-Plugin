@@ -106,9 +106,10 @@ def test_beyond_a_c_int_is_refused_by_every_git(value):
 
 @pytest.mark.parametrize("value", [" 1", "0x1", "1k", "2m", "1 ", "maybe", "0"])
 def test_both_walks_read_one_shared_answer(value, monkeypatch):
-    """Both marker walks read GIT_DISCOVERY_ACROSS_FILESYSTEM through the one
-    shared reader: a known value is git's answer, and a value git refuses is
-    true in both (fail closed), so the two walks never disagree."""
+    """The identity walk's reader of GIT_DISCOVERY_ACROSS_FILESYSTEM and the
+    shared one answer alike: a known value is git's answer, and a value git
+    refuses is true in both (fail closed). Which reader each marker walk
+    calls is not checked here."""
     from scripts.project_identity import _git_env_bool as identity_bool
     from shared.git_helpers import git_env_bool
 
