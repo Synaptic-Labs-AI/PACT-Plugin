@@ -4529,7 +4529,8 @@ class PACTMemory:
         in_pass = project_identity.DETECTION_ANSWERS.get() is not None
         cached = _LEGACY_SCOPE_CACHE.get(key) if in_pass else None
         if cached is not None:
-            return cached
+            self._verdict_here = (bucket, cached[1])
+            return cached[0]
         memo = getattr(self, "_read_gate_roots", None)
         self._read_gate_roots = None
         if memo is not None and memo[0] == str(repo_root):
@@ -4545,14 +4546,18 @@ class PACTMemory:
                 if own else None
             ),
         )
+        # The sessions the census counts `here` are kept with the verdict, so
+        # a caller that needs them (the placed-only move) does not count again.
+        here: set = set()
         sessions = (
             None
             if evidence["foreign_rows"]
-            else _legacy_session_census(connection, bucket, roots, common, own)
+            else _legacy_session_census(connection, bucket, roots, common, own, here_sessions=here)
         )
         verdict = decide_bucket(evidence, sessions)
+        self._verdict_here = (bucket, frozenset(here))
         if in_pass:
-            _LEGACY_SCOPE_CACHE[key] = verdict
+            _LEGACY_SCOPE_CACHE[key] = (verdict, frozenset(here))
         return verdict
 
     def _declined_folder_bucket(self) -> Optional[str]:
@@ -5168,15 +5173,11 @@ class PACTMemory:
 
                     gate_roots, gate_common = self._legacy_gate_roots(repo_root)
                     # Sessions place memories only where the census ran: a
-                    # bucket whose file rows decide it foreign skips it.
-                    here: set = set()
-                    if verdict.sessions_counted:
-                        _legacy_session_census(
-                            connection, candidate, gate_roots, gate_common,
-                            self._own_identity(gate_common), here_sessions=here,
-                        )
+                    # bucket whose file rows decide it foreign skips it. The
+                    # census the verdict ran gives them (`_bucket_verdict`).
                     placed = placed_memory_split(
-                        connection, candidate, gate_roots, gate_common, frozenset(here)
+                        connection, candidate, gate_roots, gate_common,
+                        self._verdict_here[1] if verdict.sessions_counted else frozenset(),
                     )["placed"]
                     placed_command = (
                         runnable_rekey_command(candidate, scope, db_path=store, only_placed=True)

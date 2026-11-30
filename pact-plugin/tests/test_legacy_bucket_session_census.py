@@ -544,3 +544,27 @@ def test_the_rekey_refusal_names_why_a_bucket_was_excluded(checkout, caplog, cap
     assert exit_info.value.code == 1 and envelope["error"] == "REKEY_REFUSED", envelope
     assert "written by sessions recorded at another existing folder" in envelope["message"], envelope
     assert "file rows" not in envelope["message"].split("would merge")[0], envelope
+
+
+def test_a_shared_bucket_counts_its_sessions_once_per_read(checkout, caplog, monkeypatch):
+    """The placed-only move takes the sessions the verdict's census counted
+    here, so one read runs the census once, and the move still names the
+    placed memories. RED WHEN the foreign-held path counts again."""
+    repo, store, config = checkout
+    _rows(store, [("m1", "here-1"), ("m3", "other-1")])
+    seed_session_evidence(config, repo, "here-1")
+    elsewhere = repo.parent / "delivered" / "proj"
+    elsewhere.mkdir(parents=True)
+    seed_session_evidence(config, elsewhere, "other-1")
+    calls = []
+    real = memory_api._legacy_session_census
+
+    def counting(*args, **kwargs):
+        calls.append(args[1])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(memory_api, "_legacy_session_census", counting)
+    _scopes, state, _notices = _read(store, caplog)
+    assert state["unproven_reason"] == "recorded_elsewhere", state
+    assert calls == ["proj"], calls
+    assert state["rekey"] and "--only-placed-here" in state["rekey"], state
