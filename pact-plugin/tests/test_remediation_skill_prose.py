@@ -404,7 +404,7 @@ class TestSecretaryProjectionKey:
         assert "An admitted bucket is shared with every checkout" not in body
 
     @pytest.mark.parametrize("launched_in, counts", [("", True), ("sub", False)], ids=["root", "subfolder"])
-    def test_the_legacy_bucket_is_read_only_on_evidence(self, tmp_path, launched_in, counts):
+    def test_the_legacy_bucket_is_read_only_on_evidence(self, tmp_path, monkeypatch, launched_in, counts):
         """A session that wrote into the legacy bucket counts as evidence
         when it was launched at the repository's root, and not when it was
         launched in a subfolder, as SKILL.md's included bullet states."""
@@ -415,7 +415,9 @@ class TestSecretaryProjectionKey:
 
         from scripts import memory_api
 
-        memory_api._PRUNED_SESSION_INDEX.clear()
+        # An empty index for this test alone, restored afterwards, so the
+        # census built here leaks into no later test.
+        monkeypatch.setattr(memory_api, "_PRUNED_SESSION_INDEX", {})
         repo = make_repo(tmp_path / "proj", remote="https://github.com/o/proj.git")
         (repo / "sub").mkdir()
         store = tmp_path / "store.db"
