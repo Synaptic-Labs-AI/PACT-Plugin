@@ -144,7 +144,7 @@ pact-memory now files a project's memories under the repository they belong to, 
 
 ### Tests
 
-- New modules cover the remote grammar, every resolution route against real git layouts (forged pointers, submodules, separate git dirs, home checkouts, old git versions), the read union and the plausibility gate, rekey on a copy of a real store, read purity, and the agreement between the memory and backlog remote parsers. Prose arms bind each agent-facing clause to the code that emits it, including each documented exit code to a real CLI run.
+- New modules cover the remote grammar, every resolution route against real git layouts (forged pointers, submodules, separate git dirs, home checkouts, old git versions), the read union and the plausibility gate, rekey on a copy of a real store, read purity, and the backlog's github.com slug, which it reads through the memory id's one remote parser, pinned against fixed expected values. Prose arms bind each agent-facing clause to the code that emits it, including each documented exit code to a real CLI run.
 
 ### Why
 
