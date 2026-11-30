@@ -6992,8 +6992,8 @@ def _field_values(graph, attr: str):
                 slots = set().union(*(declaring[name] for name in built))
                 found += [(owner, node, item) for index, item in enumerate(call.args)
                           if None in slots or index in slots]
-    for key in _methods_named(graph, attr):
-        found += [(key[0], graph.defs[key], item) for item in _returned_values(graph.defs[key])]
+    for method in _methods_named(graph, attr):
+        found += [(method[0], graph.defs[method], item) for item in _returned_values(graph.defs[method])]
     cache[key] = found
     return found
 
@@ -9619,6 +9619,29 @@ def test_the_recording_monkeypatch_records_each_input_it_changes():
     finally:
         patch.undo()
     assert holder.found == 1 and "PACT_TEST_RECORDED_ITEM" not in os.environ
+
+
+def test_an_attribute_s_values_are_cached_under_their_own_key(tmp_path, monkeypatch):
+    """`_field_values` caches its answer under (attribute, graph size): a
+    second ask is served the same list. RED WHEN the method loop's variable
+    takes over the cache key, so the answer is filed under a method's key
+    and every ask recomputes it."""
+    import sys
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "m.py").write_text(
+        "class Store:\n    def __init__(self):\n        self.root = 'here'\n\n"
+        "    def root_of(self):\n        return self.root\n\n"
+        "class Other:\n    def root(self):\n        return 'x'\n"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "_PROJECT_ROOTS", (tmp_path,))
+    graph = _DetectionGraph()
+    assert graph.load("pkg.m")
+    first = _field_values(graph, "root")
+    assert first, first  # control: the attribute has values, and a method of its name
+    assert _field_values(graph, "root") is first
 
 
 def test_a_held_value_proof_does_not_reuse_a_freed_node(tmp_path, monkeypatch):
