@@ -1914,6 +1914,37 @@ def test_a_row_that_cannot_be_one_path_component_is_refused_before_any_path_is_b
     assert (victim / "keep.txt").read_text(encoding="utf-8") == "keep\n"
 
 
+# Every reader of results rows refuses a row _row_key cannot place, not only reverify's.
+_UNPLACEABLE_ROWS = [
+    {"task": "t", "condition": "../../../victim", "sample": 1},
+    {"task": "../victim", "condition": "solo", "sample": 1},
+    {"task": "t", "condition": "solo", "sample": 0},
+    {"task": "t", "condition": "bogus", "sample": 1},
+    {"task": "-t x", "condition": "solo", "sample": 1},
+]
+_UNPLACEABLE_IDS = ["condition-traverses", "task-traverses", "sample-below-one", "unknown-condition", "task-not-an-id"]
+
+
+@pytest.mark.parametrize("name", ["results.jsonl", "retried.jsonl"])
+@pytest.mark.parametrize("row", _UNPLACEABLE_ROWS, ids=_UNPLACEABLE_IDS)
+def test_the_resume_reader_refuses_a_row_it_cannot_place(tmp_path: Path, row: dict, name: str) -> None:
+    path = tmp_path / name
+    path.write_text(json.dumps({**row, "status": "success"}) + "\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match=":1: results row lacks a usable task, condition or sample"):
+        track_b.read_result_rows(path, unique=name == "results.jsonl")
+
+
+@pytest.mark.parametrize("row", [row for row in _UNPLACEABLE_ROWS if "/" not in row["task"] + row["condition"]],
+                         ids=[i for i, row in zip(_UNPLACEABLE_IDS, _UNPLACEABLE_ROWS)
+                              if "/" not in row["task"] + row["condition"]])
+def test_run_json_recovery_never_recovers_a_row_it_cannot_place(tmp_path: Path, row: dict) -> None:
+    # The directory matches the row, so only the row-key check can refuse it.
+    run_json = tmp_path / row["task"] / row["condition"] / f"sample-{row['sample']}" / "run.json"
+    run_json.parent.mkdir(parents=True)
+    run_json.write_text(json.dumps({**row, "status": "success"}), encoding="utf-8")
+    assert track_b.recover_finished_rows(tmp_path, set()) == []
+
+
 def test_an_unknown_task_id_is_refused_before_anything_is_written(tmp_path: Path) -> None:
     args = _args(tmp_path, retry=False)
     args.tasks = "jwt-auth,oauth-pkce"
