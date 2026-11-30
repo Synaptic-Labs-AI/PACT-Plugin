@@ -223,6 +223,10 @@ def rig(tmp_path_factory):
     env.update(
         PATH=f"{bindir}{os.pathsep}{env['PATH']}", HOME=str(home),
         CLAUDE_CONFIG_DIR=str(config), PACT_TEST_MEMORY_DIR=str(base / "memdir"),
+        # The children's embedding markers go to this fixture's own folder: the
+        # PACT_ strip above drops the suite's redirect, and without one a
+        # session-named marker lands in the real /tmp and outlives the run.
+        PACT_TEST_MARKER_DIR=str(base / "markers"),
         CLAUDE_PROJECT_DIR=str(repo), CLAUDE_CODE_SESSION_ID=CURRENT_SESSION,
         PYTHONPATH=str(sitedir), Q76_READ_LOG=str(read_log), Q76_READ_ROOT=str(config),
     )
