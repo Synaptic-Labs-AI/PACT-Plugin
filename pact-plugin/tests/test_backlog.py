@@ -3506,10 +3506,10 @@ def test_one_write_reads_a_raised_listing_once(tmp_path, monkeypatch, raising_re
         reads, causes, commands)
 
 
-# A linked worktree is listed once, so a failure set on any later call is
-# one never made: 2 stands for all of them.
+# A linked worktree is listed once (each arm checks no command runs twice),
+# so failing its first and only listing call is the one failing case.
 @pytest.mark.parametrize("layout, failing", [
-    ("main checkout", 0), ("linked worktree", 0), ("linked worktree", 1), ("linked worktree", 2),
+    ("main checkout", 0), ("linked worktree", 0), ("linked worktree", 1),
 ])
 def test_a_show_that_opens_the_memory_store_asks_git_each_question_once(tmp_path, monkeypatch, layout, failing):
     """`backlog show` with a live item's memory id opens the memory store
