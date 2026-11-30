@@ -2180,9 +2180,12 @@ def test_reverify_refuses_a_probe_that_is_not_the_named_plugin(
     assert not (tmp_path / "out").exists()
 
 
-def test_reverify_refuses_without_a_plugin_sha_or_a_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(SystemExit):
+def test_reverify_refuses_without_a_plugin_sha_or_a_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as raised:
         _reverify_main(tmp_path, monkeypatch, "--probe", str(_probe_manifest(tmp_path / "probe")))
+    assert raised.value.code == 2 and "required: --plugin-sha" in capsys.readouterr().err
     with pytest.raises(SystemExit, match="does not match"):
         _reverify_main(tmp_path, monkeypatch, "--probe", str(tmp_path / "no-probe"), "--plugin-sha", PLUGIN_SHA)
 

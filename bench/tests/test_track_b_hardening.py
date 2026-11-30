@@ -42,16 +42,18 @@ def test_sentinel_is_reread_after_the_wait_loop(tmp_path: Path) -> None:
 
 
 def test_temp_root_refuses_repo_root_memory_and_files(tmp_path: Path) -> None:
-    with pytest.raises(SystemExit):
+    # Each arm matches its own refusal: the repository also holds project settings, so a bare
+    # SystemExit would still pass with the inside-the-repository refusal removed.
+    with pytest.raises(SystemExit, match="is inside the repository"):
         track_b._checked_temp_root(str(track_b.REPO / "bench"))
     memory_root = tmp_path / "memory-root"
     (memory_root / ".claude").mkdir(parents=True)
     (memory_root / ".claude" / "CLAUDE.md").write_text("operator memory\n", encoding="utf-8")
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match="memory files or project settings"):
         track_b._checked_temp_root(str(memory_root / "child"))
     plain_file = tmp_path / "a-file"
     plain_file.write_text("x", encoding="utf-8")
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match="is not a directory"):
         track_b._checked_temp_root(str(plain_file))
     clean = tmp_path / "clean"
     clean.mkdir()

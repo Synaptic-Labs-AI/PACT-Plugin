@@ -239,7 +239,7 @@ def test_make_workspace_then_seed_creates_a_git_workspace(tmp_path: Path) -> Non
 def test_make_workspace_refuses_memory_files_above_it(tmp_path: Path) -> None:
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude" / "CLAUDE.md").write_text("operator memory\n", encoding="utf-8")
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="memory or project settings above it"):
         track_b.make_workspace(tmp_path)
 
 

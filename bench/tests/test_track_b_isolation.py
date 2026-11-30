@@ -978,7 +978,7 @@ def test_an_empty_token_file_is_a_setup_error_not_an_exit(tmp_path: Path) -> Non
     assert result["status"] == "error" and result["error"].startswith("setup: SystemExit")
     assert list(temp_root.iterdir()) == []
     # Track A keeps its contract: the shared helper still exits.
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match="empty provider token file"):
         track_b.prepare.build_child_env({}, tmp_path / "scratch", tmp_path / "token", "https://example.invalid")
 
 

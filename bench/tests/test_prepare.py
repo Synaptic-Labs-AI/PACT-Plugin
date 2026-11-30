@@ -284,13 +284,23 @@ def test_force_replaces_previous_output(tmp_path: Path) -> None:
     assert manifest["schema"] == prepare.MANIFEST_SCHEMA
 
 
-@pytest.mark.parametrize("missing", ["--settings-source", "--token-file", "--plugin-dir", "--claude-bin"])
-def test_prepare_checks_inputs_before_writing(missing: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("missing", "message"),
+    [
+        ("--settings-source", "--settings-source is not a file"),
+        ("--token-file", "--token-file is not a file"),
+        ("--plugin-dir", "--plugin-dir is not a directory"),
+        ("--claude-bin", "claude binary not found"),
+    ],
+)
+def test_prepare_checks_inputs_before_writing(missing: str, message: str, tmp_path: Path) -> None:
     out = tmp_path / "out"
     args = _prepare_args(tmp_path, out, "--verify", "--claude-bin", str(tmp_path / "no-claude"))
     if missing != "--claude-bin":
         args[args.index(missing) + 1] = str(tmp_path / "does-not-exist")
-    with pytest.raises(SystemExit):
+    # Matched: the missing claude binary is in every case, so a bare SystemExit would pass
+    # with any other input check removed.
+    with pytest.raises(SystemExit, match=message):
         prepare.main(args)
     assert not out.exists()
 
