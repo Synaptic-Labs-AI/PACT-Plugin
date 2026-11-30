@@ -74,7 +74,6 @@ class TestNormalizationEquivalence:
             "ssh://git@host/~/srv/repo.git",
             "git+ssh://git@host/~/srv/repo",
             "ssh+git://git@host/%7E/srv/repo",
-            "ssh://git:secret@host/~/srv/repo",
             "alice@host:~git/srv/repo",
         ]
         outputs = {pi.normalize_remote_url(url) for url in urls}

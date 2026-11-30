@@ -1120,7 +1120,7 @@ def _name_the_home(segments: list, login: Optional[str]) -> Optional[list]:
     `host/~alice/srv/repo` and two logins' homes stay two ids. With no login
     in the URL the home is unknown, and `~` stays as written. None (the
     remote declines, `_home_login_unnamed`) when the login holds a character
-    a segment may not hold raw (`%`, whitespace, a BOM, `/`, `;`, non-ASCII) or
+    a segment may not hold raw (`%`, whitespace, a BOM, `/`, `;`, `:`, non-ASCII) or
     is `.` or `..`: git logs in as that login, so the login-less id would
     name another home. `~user/...` is kept as is (another user's home, and
     SourceHut's real path). A path with no `~` is not touched: on a forge
@@ -1216,7 +1216,17 @@ def normalize_remote_url(url: object) -> Optional[str]:
         login = None
         if "@" in authority:
             userinfo, authority = authority.rsplit("@", 1)
-            login = userinfo.split(":", 1)[0] or None
+            # git hands an ssh url's whole `user:pass` to ssh as the login
+            # (measured, git 2.56.1); an http(s) login ends at its `:`.
+            login = (
+                userinfo if scheme in _HOME_RELATIVE_SCHEMES else userinfo.split(":", 1)[0]
+            ) or None
+            # With a port too, ssh is handed `host:port` as its host name, so
+            # git reaches nothing (`_git_cannot_use`): no id.
+            if scheme in _HOME_RELATIVE_SCHEMES and ":" in userinfo and _url_port(
+                scheme, authority
+            ):
+                return None
             if login and scheme in _HOME_RELATIVE_SCHEMES:
                 # git decodes an ssh url's user as it does the path (measured:
                 # `ssh://al%69ce@box/~/proj` logs in as alice).
@@ -1562,7 +1572,9 @@ def _git_cannot_use(url: str) -> bool:
     http or https url holding a space or a tab anywhere, which curl rejects
     before connecting (git 2.43, in the host, port, user, path, query or
     fragment). So is a git:// url whose authority holds an '@', which git's
-    daemon client looks up whole as a host name. A value holding any other
+    daemon client looks up whole as a host name, and an ssh url whose login
+    holds a ':' and which names a port, which git hands to ssh whole as
+    `user:pass@host:port`, so ssh looks up `host:port`. A value holding any other
     control character, a trailing newline included, is not one: it declines."""
     value = url
     if _has_control_character(value):
@@ -1588,6 +1600,16 @@ def _git_cannot_use(url: str) -> bool:
     # names one GitHub does not serve and declines (`_github_endpoint_unserved`),
     # it has no portable origin.
     if scheme.group("scheme").lower() == "git" and "@" in value[scheme.end():].partition("/")[0]:
+        return True
+    # AN SSH LOGIN HOLDING A `:` (`ssh://u:p@host:2222/o/r`): git hands
+    # `u:p@host:2222` to ssh whole, with no `-p` (measured, git 2.56.1), so
+    # ssh looks up `host:2222` as the host name, which no resolver answers.
+    authority = value[scheme.end():].partition("/")[0]
+    if (
+        scheme.group("scheme").lower() in _HOME_RELATIVE_SCHEMES
+        and ":" in authority.rpartition("@")[0]
+        and _url_port(scheme.group("scheme"), value[scheme.end():])
+    ):
         return True
     port = _url_port(scheme.group("scheme"), value[scheme.end():])
     return bool(port) and not _valid_port(port)
@@ -1685,7 +1707,7 @@ def _home_login_unnamed(value: str) -> bool:
         authority, _, path = value[scheme.end():].partition("/")
         if "@" not in authority:
             return False
-        login = unquote(authority.rsplit("@", 1)[0].split(":", 1)[0], errors="surrogateescape")
+        login = unquote(authority.rsplit("@", 1)[0], errors="surrogateescape")
         sent = _ssh_path_as_git_sends_it(path)
     else:
         match = _scp_match(value)
