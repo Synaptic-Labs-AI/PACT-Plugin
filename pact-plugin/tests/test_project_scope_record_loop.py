@@ -19,35 +19,6 @@ def _git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
-def test_a_looped_declaration_inside_the_worktree_is_not_contained(tmp_path):
-    """RED WHEN the record checks resolve with os.path.realpath."""
-    assert_outside_repository(tmp_path)
-    main = tmp_path / "main"
-    main.mkdir()
-    _git("init", "-q", cwd=main)
-    _git("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "x", cwd=main)
-    worktree = main / ".worktrees" / "wt"
-    _git("worktree", "add", "-q", str(worktree), "-b", "wt", cwd=main)
-    sub = worktree / "sub"
-    sub.mkdir()
-    (sub / "loop-a").symlink_to(sub / "loop-b")
-    (sub / "loop-b").symlink_to(sub / "loop-a")
-    common = str((main / ".git").resolve())
-
-    def record(declared):
-        return {
-            "declared": os.path.realpath(declared),
-            "worktree": str(worktree.resolve()),
-            "common_dir": common,
-        }
-
-    status, root = project_scope.record_resolution(sub, record(sub))
-    assert status == project_scope.RECORD_CONTAINED, (status, root)  # control
-    looped = sub / "loop-a"
-    status, root = project_scope.record_resolution(looped, record(looped))
-    assert status != project_scope.RECORD_CONTAINED and root is None, (status, root)
-
-
 def _looped_worktree(tmp_path):
     assert_outside_repository(tmp_path)
     main = tmp_path / "main"
@@ -61,6 +32,25 @@ def _looped_worktree(tmp_path):
     (sub / "loop-a").symlink_to(sub / "loop-b")
     (sub / "loop-b").symlink_to(sub / "loop-a")
     return main, worktree, sub / "loop-a"
+
+
+def test_a_looped_declaration_inside_the_worktree_is_not_contained(tmp_path):
+    """RED WHEN the record checks resolve with os.path.realpath."""
+    main, worktree, looped = _looped_worktree(tmp_path)
+    sub = looped.parent
+    common = str((main / ".git").resolve())
+
+    def record(declared):
+        return {
+            "declared": os.path.realpath(declared),
+            "worktree": str(worktree.resolve()),
+            "common_dir": common,
+        }
+
+    status, root = project_scope.record_resolution(sub, record(sub))
+    assert status == project_scope.RECORD_CONTAINED, (status, root)  # control
+    status, root = project_scope.record_resolution(looped, record(looped))
+    assert status != project_scope.RECORD_CONTAINED and root is None, (status, root)
 
 
 def test_a_record_does_not_name_a_looped_declaration(tmp_path):
