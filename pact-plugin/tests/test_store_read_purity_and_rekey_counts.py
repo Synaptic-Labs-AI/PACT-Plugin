@@ -542,7 +542,9 @@ class TestTheCatchUpOnASessionThatStartsWithARead:
         monkeypatch.chdir(make_repo(identity_env / "proj", remote=REMOTE))
         for name, value in (("_initialized", False), ("_migration_deferred", set()),
                             ("_catchup_deferred", set()), ("_last_catchup_result", None)):
-            monkeypatch.setattr(memory_init, name, value, raising=False)
+            # raising=True: a renamed global fails here instead of leaving the
+            # real state unreset beside a new, unused attribute.
+            monkeypatch.setattr(memory_init, name, value)
         monkeypatch.setattr(
             memory_init, "_get_embedding_attempted_path", lambda: tmp_path / "marker"
         )
