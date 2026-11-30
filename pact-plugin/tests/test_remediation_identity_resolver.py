@@ -1582,7 +1582,9 @@ class TestTheSubmoduleNoticeHasSomethingToSay:
 
 
 class TestNoticesQuoteWhatTheyLog:
-    """A path or command in a legacy notice is rendered with repr.
+    """A path or command in a legacy notice cannot start a log line: a path
+    holding a control character is left out of the notice, and a command is
+    shell-quoted.
 
     Catches a directory name carrying a newline forging a second log line:
     the notice is read by operators and agents as trusted output.
@@ -1593,21 +1595,32 @@ class TestNoticesQuoteWhatTheyLog:
     def test_a_newline_in_a_path_cannot_start_a_log_line(
         self, identity_env, monkeypatch, caplog
     ):
+        """One excluded bucket (its file row lies in a rival checkout named
+        like it, with no origin, under the newline folder) and one unproven
+        bucket (a relative row), each under a folder whose name holds a
+        newline."""
         parent = identity_env / ("evil\n" + self.FORGED)
         parent.mkdir()
-        for name, path in (("exc", "/elsewhere/x.py"), ("unp", "src/relative.py")):
+        rival = make_repo(parent / "rival" / "exc")
+        (rival / "x.py").write_text("x\n")
+        states = {}
+        for name, path in (("exc", str(rival / "x.py")), ("unp", "src/relative.py")):
             _fresh_scope_state()
             repo = make_repo(parent / name, remote=f"https://github.com/o/{name}.git")
             monkeypatch.chdir(repo)
             store = parent / f"{name}.db"
             _seed(store, name, path=path)
             with caplog.at_level(logging.WARNING):
-                PACTMemory(session_id="s", db_path=store)._read_project_scopes()
+                memory = PACTMemory(session_id="s", db_path=store)
+                memory._read_project_scopes()
+            states[name] = memory._legacy_scope_state
         messages = [record.getMessage() for record in caplog.records]
         lines = [line for message in messages for line in message.splitlines()]
         assert not any(line.startswith(self.FORGED) for line in lines)
-        # Control: both notices fired, so the zero above is not silence.
-        assert any("legacy project bucket 'exc'" in m for m in messages)
+        # Control: each bucket is in the state its notice is for, and both
+        # notices fired, so the zero above is not silence.
+        assert states["exc"]["excluded"] and states["unp"]["unproven"], states
+        assert any("legacy project bucket 'exc'" in m and "NOT in this read scope" in m for m in messages)
         assert any("legacy project bucket 'unp'" in m for m in messages)
 
 
