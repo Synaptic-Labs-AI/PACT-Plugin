@@ -397,6 +397,7 @@ def test_the_origin_slug_works_on_a_git_without_path_format(tmp_path, monkeypatc
     assert backlog._origin_repo_slug(str(repo)) == ("o", "r")
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="APFS refuses a file name that is not UTF-8")
 def test_the_origin_slug_reads_a_repository_whose_path_is_not_utf8(tmp_path, hermetic_git):
     """A Linux path can hold bytes that are not UTF-8. The common dir is
     decoded as the memory id decodes it (`os.fsdecode`), not with
