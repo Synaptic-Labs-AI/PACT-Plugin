@@ -2,15 +2,19 @@
 
 bench/tests/test_track_b.py exercises run_one through a fake pexpect module; this file
 checks that the calls it fakes behave as assumed in the real one, using run_one's own
-spawn options and startup screens. The real-pexpect tests need bench/.venv
-(bench/bootstrap.sh), which the bench-harness job builds; a checkout without it skips them
-at run time, never at collection (test_bench_tasks forbids collection skips).
+spawn options and startup screens. The real-pexpect tests need pexpect, which bench/.venv
+(bench/bootstrap.sh) carries and the bench-harness job builds. Under an interpreter without
+pexpect they skip at run time, never at collection (test_bench_tasks forbids collection
+skips), and test_real_pexpect_tests_run_on_the_bench_venv then runs them on bench/.venv
+instead, so a gate on another interpreter still executes them whenever bench/.venv exists.
 """
 from __future__ import annotations
 
 import io
 import os
+import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -24,6 +28,30 @@ SCREENS = list(track_b.STARTUP_SCREENS)
 
 def _pexpect():
     return pytest.importorskip("pexpect", "4.9")
+
+
+def test_real_pexpect_tests_run_on_the_bench_venv() -> None:
+    # Fail closed: when this interpreter has no pexpect, the real-pexpect tests skip here, so
+    # this module runs again on bench/.venv, where every test must pass and none skip (this
+    # one returns at once there, because pexpect imports). Only a
+    # checkout with no bench/.venv is left with the skips (bench/runner/README.md says so).
+    try:
+        import pexpect  # noqa: F401
+    except ImportError:
+        pass
+    else:
+        return  # this interpreter ran them itself
+    if not track_b.BENCH_PYTHON.exists():
+        pytest.skip("no bench/.venv: build it with bench/bootstrap.sh to run the real-pexpect tests")
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("PYTEST_", "PYTHONPATH"))}
+    proc = subprocess.run(
+        [str(track_b.BENCH_PYTHON), "-m", "pytest", str(Path(__file__)), "-q", "-rA", "-p", "no:cacheprovider",
+         "-p", "no:randomly"],
+        cwd=track_b.REPO, env=env, capture_output=True, text=True, timeout=300,
+    )
+    out = proc.stdout + proc.stderr
+    # The bare -q summary of a run with nothing skipped, failed or errored.
+    assert proc.returncode == 0 and re.search(r"^\d+ passed in ", out, re.M), out
 
 
 def test_spawn_expect_and_eof_with_run_one_arguments(tmp_path: Path) -> None:

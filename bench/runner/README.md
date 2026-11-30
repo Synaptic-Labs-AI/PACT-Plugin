@@ -12,6 +12,14 @@ TaskCreate/TaskGet/TaskList/TaskUpdate.
 
 The runner uses pexpect from bench/.venv and the prepared scratch plugin/config.
 The module itself imports without pexpect; only a live session needs it.
+
+The tests that drive the real pexpect library (`bench/tests/test_track_b_pexpect.py`) run
+on bench/.venv. `bash bench/run_hermetic.sh` uses that interpreter when bench/.venv exists.
+A run on another interpreter without pexpect, such as the repository `.venv` used for
+`-n 4` parallel runs, skips them in place and runs the whole module again on
+bench/.venv. Any skip or failure there fails the run. Only a checkout with no bench/.venv
+leaves them skipped, so build it with `bench/bootstrap.sh` before treating a bench run
+as covering the terminal calls.
 The hidden-test verifier needs Python 3.11+ for `-P` (the bench venv and CI are
 both 3.12; an older interpreter fails the verifier loudly with exit 2).
 
