@@ -3125,6 +3125,40 @@ def test_route_inputs_reads_both_key_parameters_and_a_self_call(tmp_path, monkey
     assert envs == ["A", "B", "M"], envs
 
 
+def _env_conditions(tmp_path, monkeypatch, source):
+    """The env conditions `route_inputs` finds from `pkg.m.caller` in `source`."""
+    import sys
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "m.py").write_text(source)
+    module = sys.modules[route_analyser.__name__]
+    monkeypatch.setattr(module, "_PROJECT_ROOTS", (tmp_path,))
+    monkeypatch.setattr(module, "DETECTION_MODULES", ("pkg.m",))
+    monkeypatch.setattr(module, "DETECTION_ENTRY", ("pkg.m", "caller"))
+    monkeypatch.setattr(module, "PASS_SETUPS", ())
+
+    def no_openings(graph):
+        graph.opening_classes, graph.opening_locals = {}, {}
+        return {}
+
+    monkeypatch.setattr(module, "_pass_openings", no_openings)
+    return sorted(condition[1] for condition in route_inputs() if condition[0] == "env")
+
+
+def test_a_rebound_key_parameter_is_reported_not_read_from_the_caller(tmp_path, monkeypatch):
+    """A key parameter the reader rebinds before the read holds no caller's
+    argument there, so the read is reported, not taken as the caller's key.
+    RED WHEN the caller's argument is read through the rebinding."""
+    envs = _env_conditions(tmp_path, monkeypatch, (
+        "import os\n\n\n"
+        "def r(key):\n    key = 'PACT_OTHER'\n    return os.environ.get(key)\n\n\n"
+        "def caller():\n    return r('PACT_A')\n"
+    ))
+    assert "PACT_A" not in envs and any(env.startswith("<pkg.m.r") for env in envs), envs
+
+
 def test_route_inputs_reads_home_through_a_path_s_expanduser(tmp_path, monkeypatch):
     """`Path(x).expanduser()` reads HOME as `os.path.expanduser` does, so an
     entry that calls only it has the home condition."""

@@ -2061,7 +2061,11 @@ def route_inputs() -> dict:
                 key[1] == "<import>" or not graph._bindings(node, name=read.id)
             ):
                 add(("env", graph.constants[module][read.id]), f"{site}:{read.lineno}")
-            elif isinstance(read, ast.Name) and read.id in params(node):
+            elif isinstance(read, ast.Name) and read.id in params(node) and all(
+                kind == "param" for kind, _value in graph._bindings(node, name=read.id)
+            ):
+                # A parameter the function never rebinds holds what its
+                # callers pass; a rebound one is reported below instead.
                 parameter_keys.setdefault(key, set()).add(params(node).index(read.id))
             else:
                 add(("env", f"<{module}.{key[1]}: {shown}>"), site)
