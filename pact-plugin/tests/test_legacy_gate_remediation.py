@@ -1286,6 +1286,9 @@ def test_a_session_admitted_bucket_needs_an_explicit_target(canonical_session, t
         main(["project-id", "rekey", f"--from={NAME}", f"--to={CANONICAL}", "--apply", "--db-path", str(store)])
     assert exit_info.value.code == 0, capfd.readouterr().err
     assert json.loads(capfd.readouterr().out)["result"]["memories"] == 6
+    with db_connection(store) as conn:
+        buckets = {row[0] for row in conn.execute("SELECT project_id FROM memories")}
+    assert buckets == {CANONICAL}, buckets
 
 
 def test_a_verified_bucket_still_takes_a_defaulted_target(canonical_session, capfd):
