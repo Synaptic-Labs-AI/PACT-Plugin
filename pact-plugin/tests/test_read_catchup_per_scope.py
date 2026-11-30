@@ -86,3 +86,22 @@ def test_a_vector_extension_that_will_not_load(monkeypatch, tmp_path, has_table)
     monkeypatch.setattr(database, "get_connection", lambda: sqlite3.connect(str(store)))
     monkeypatch.setattr(database, "load_sqlite_vec", refuse)
     assert memory_init._read_can_catch_up() is has_table
+
+
+@pytest.mark.parametrize("scope, bound", [
+    (["b", None, "a", "b", ""], ("a", "b")),
+    (("a", "b"), ("a", "b")),
+    (["b", "a"], ("a", "b")),
+    ("a", ("a",)),
+])
+def test_a_scope_binds_its_normalised_ids_in_one_order(scope, bound):
+    """RED WHEN a None element or another order or a repeat reaches the
+    bound scope, which keys the read's catch-up record."""
+    with catchup_projects(scope):
+        assert catchup_projects_bound() == bound
+
+
+def test_a_bytes_scope_is_refused():
+    with pytest.raises(ValueError):
+        with catchup_projects(b"abc"):
+            pass

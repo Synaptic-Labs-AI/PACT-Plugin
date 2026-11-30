@@ -329,13 +329,13 @@ def catchup_projects(project_ids) -> Iterator[None]:
     `database.normalise_project_scopes` reads it, never its characters, and
     an empty str is an empty scope, as it reads that too. None is the empty
     scope as well, never "unbound": binding nothing would let a read embed
-    every project's memories."""
-    if project_ids is None:
-        bound: tuple = ()
-    elif isinstance(project_ids, str):
-        bound = (project_ids,) if project_ids else ()
-    else:
-        bound = tuple(project_ids)
+    every project's memories. Every other value is read by
+    `database.normalise_project_scopes` (an element that is not a non-empty
+    str is dropped), then sorted, so one scope is one key however it was
+    ordered or repeated."""
+    from .database import normalise_project_scopes
+
+    bound = () if project_ids is None else tuple(sorted(normalise_project_scopes(project_ids)))
     token = _CATCHUP_PROJECTS.set(bound)
     try:
         yield
