@@ -1072,18 +1072,20 @@ class TestCalibrationCountReadsTheWholeScope:
         ) in _body(SECRETARY)
 
     def test_the_documented_sql_and_binding_count_both_buckets(self, tmp_path):
-        """Executes the prose's SQL with the prose's own binding, warnings fatal."""
+        """Executes the prose's SQL with the prose's own binding, warnings
+        fatal, against a store with the production schema."""
         import json
-        from scripts.database import sqlite3
+        from scripts.database import db_connection, ensure_initialized, sqlite3
         import warnings
 
         store = tmp_path / "memory.db"
+        with db_connection(store) as conn:
+            ensure_initialized(conn)
+            conn.commit()
         conn = sqlite3.connect(store)
-        conn.execute(
-            "CREATE TABLE memories (id TEXT, project_id TEXT, entities TEXT)"
-        )
         conn.executemany(
-            "INSERT INTO memories VALUES (?, ?, ?)",
+            "INSERT INTO memories (id, project_id, entities, created_at, updated_at) "
+            "VALUES (?, ?, ?, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
             [
                 ("a", "github.com/o/r",
                  json.dumps([{"name": "orchestration_calibration"}])),
