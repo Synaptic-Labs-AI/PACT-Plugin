@@ -3181,13 +3181,16 @@ def rekey_project(
             ).fetchall()
         } & {old_id for old_id, _path in old_files}
         if merging:
-            existing_files = {row[0] for row in conn.execute("SELECT id FROM files").fetchall()}
+            # The rows a re-pointed relation's other end may be on, built once.
+            repointable = (
+                {row[0] for row in conn.execute("SELECT id FROM files").fetchall()} - staying
+            )
             counters["relations_repointed"] = sum(
                 1 for source_file, target_file in conn.execute(
                     "SELECT source_file, target_file FROM file_relations"
                 ).fetchall()
-                if (source_file in merging and target_file in existing_files - staying)
-                or (target_file in merging and source_file in existing_files - staying)
+                if (source_file in merging and target_file in repointable)
+                or (target_file in merging and source_file in repointable)
             )
         else:
             counters["relations_repointed"] = 0
