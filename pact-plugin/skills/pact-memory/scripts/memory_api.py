@@ -3270,11 +3270,16 @@ def main_repo_root(
             git_dir = base / git_dir
         git_dir = _resolved(git_dir)
         common_path = _resolved(common)
-        main_git = _resolved(common_path.parent / ".git")
         root = _resolved(Path(toplevel))
     except (OSError, RuntimeError, ValueError):
         return None
     if git_dir != common_path:
+        # `<common parent>/.git` matters only to a linked worktree, so only
+        # here may a loop there decline the root.
+        try:
+            main_git = _resolved(common_path.parent / ".git")
+        except (OSError, RuntimeError, ValueError):
+            return None
         # ANY LINKED WORKTREE IS VERIFIED, of a main checkout or of a
         # submodule: a forged `.git` FILE naming another repository's
         # worktree admin dir makes every git answer agree, and a genuine
