@@ -357,6 +357,7 @@ def test_an_integrity_check_the_store_moved_under_decides_nothing(tmp_path, monk
     argv = ["project-id", "rekey", "--from=proj", "--to=github.com/me/proj", "--db-path", str(store)]
     code, envelope = _cli(argv, capfd)
     assert code == 3, envelope
+    assert envelope["error"] == "REKEY_FAILED", envelope
     assert "temporary copy of the store in " in envelope["message"], envelope
     assert len(checks) == 2, checks
 
