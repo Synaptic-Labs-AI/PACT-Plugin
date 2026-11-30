@@ -30,6 +30,7 @@ from fixtures.route_analyser import (
     _flow_allowed,
     _holds,
     _import_time_code,
+    _imported_callable,
     _module_bindings,
     _one_runner_problems,
     _own_class_values,
@@ -3443,3 +3444,23 @@ def test_a_walrus_in_a_function_is_no_module_binding():
     ))
     assert "seen" in found  # control: a module-level walrus binds
     assert not {"inner", "late", "attr"} & set(found), found
+
+
+def test_a_relative_import_above_its_package_names_no_callable():
+    """`_imported_callable` reads a relative import as `load` does: one that
+    climbs past the importing module's package names nothing it can follow.
+    RED WHEN it is read against the package instead."""
+    import ast
+    from pathlib import Path
+
+    class Graph:
+        def _path(self, module):
+            return Path("/any")
+
+        def follow(self, name):
+            return ("pkg", name)
+
+    function = ast.parse("def f():\n    from .. import helper\n    from . import local\n").body[0]
+    assert _imported_callable(Graph(), "pkg.m", function, "helper") is None
+    # control: an import inside the package is followed
+    assert _imported_callable(Graph(), "pkg.m", function, "local") == [("pkg.m", function, ("pkg", "pkg.local"))]

@@ -2932,7 +2932,6 @@ def _imported_callable(graph, module: str, function, name: str):
     function."""
     import ast
 
-    package = module.rpartition(".")[0]
     for node in ast.walk(function):
         if not isinstance(node, (ast.Import, ast.ImportFrom)):
             continue
@@ -2945,7 +2944,11 @@ def _imported_callable(graph, module: str, function, name: str):
             base = node.module or ""
             if node.level:
                 parts = module.split(".")
-                stem = ".".join(parts[:len(parts) - node.level]) if len(parts) > node.level else package
+                if node.level >= len(parts):
+                    # Above the module's package: `load` lists such an
+                    # import as unresolved, and so does this read.
+                    return None
+                stem = ".".join(parts[:len(parts) - node.level])
                 base = f"{stem}.{base}".strip(".") if base else stem
             source = _script_module(base)
             if graph._path(source) is None:
