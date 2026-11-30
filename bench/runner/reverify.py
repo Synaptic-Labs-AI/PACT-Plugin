@@ -31,7 +31,7 @@ USED BY
       --model 'deepseek-flash[1m]' --samples 3 --derived-session-cap 1800 \
       --plugin-sha 1befafb314dd8124ad9225b87d0d5b064f0a6af6 \
       --caveats-file bench/track-b/results/4.8.38/track-b-n3-2026-11-26b/reverify-caveats.json \
-      --out bench/.runs/track-b/n3-2026-11-26b-reverify-r7
+      --out bench/.runs/track-b/n3-2026-11-26b-reverify-r8
 """
 from __future__ import annotations
 
