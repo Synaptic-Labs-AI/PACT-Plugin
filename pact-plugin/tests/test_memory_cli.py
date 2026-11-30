@@ -2963,11 +2963,11 @@ class TestSearchWindowContainment:
         from scripts import embeddings
 
         embeddings.reset_embedding_service()
-        if embeddings.generate_embedding("vector path probe") is None:
-            # The seed needs the model whatever the cache held: with none, it
-            # degrades for that cause alone, which this arm does not measure.
-            embeddings.reset_embedding_service()
-            pytest.skip("no embedding model available, so the seed cannot embed")
+        available = embeddings.generate_embedding("vector path probe") is not None
+        embeddings.reset_embedding_service()
+        # The marker declares the model; without it the seed degrades for that
+        # cause alone, which this arm does not measure, so it fails by name.
+        assert available, "no embedding model available, so the seed cannot embed"
         # A FRESH SERVICE whose load is cached as failed, as an earlier test
         # leaves it; the probe's loaded one would not stand for that.
         embeddings.reset_embedding_service()
@@ -2983,11 +2983,11 @@ class TestSearchWindowContainment:
         from scripts import embeddings
 
         embeddings.reset_embedding_service()
-        if embeddings.generate_embedding("vector path probe") is None:
-            # As the load-failure arm: with no model the seed degrades for that
-            # cause alone, and the ranked window this arm measures does not exist.
-            embeddings.reset_embedding_service()
-            pytest.skip("no embedding model available, so the seed cannot embed")
+        available = embeddings.generate_embedding("vector path probe") is not None
+        embeddings.reset_embedding_service()
+        # As the load-failure arm: without the model the ranked window this
+        # arm measures does not exist, so it fails by name.
+        assert available, "no embedding model available, so the seed cannot embed"
         target_id = self._seed(cli_db)
 
         at_five = self._search(cli_script_path, cli_db, "--limit", "5")
