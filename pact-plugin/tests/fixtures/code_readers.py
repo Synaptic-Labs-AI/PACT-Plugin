@@ -347,7 +347,13 @@ def _resolver_walk(value) -> set:
     system that records each module it is asked for and imports nothing. A module is asked for with each of its parents
     first, so each `.` prefix of an asked name is walked too. `getattr`
     takes a whole string as one name, and every identifier `getattr` could
-    take as an anchor is a name `pkgutil.resolve_name` already walks."""
+    take as an anchor is a name `pkgutil.resolve_name` already walks.
+
+    KNOWN LIMIT: the stand-in replaces `importlib._bootstrap._find_and_load`
+    for the whole process while it runs, so an import made on another thread
+    in that window gets a stand-in object. No lock serialises imports
+    against it (Python takes per-module locks there), so a caller with
+    threads importing at the same time can see a flaky failure."""
     import importlib
     import pkgutil
 
