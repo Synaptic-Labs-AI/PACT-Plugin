@@ -983,8 +983,10 @@ def _g1_setting(tmp_path, outside):
 
 
 def _g1_supplied(tmp_path, outside):
+    # The supplied id is not the folder's name, so "a supplied id is not
+    # refused" is told apart from "a folder-name id is not refused".
     root = make_repo(tmp_path / "work" / B)
-    return root, B, [_other_checkout(tmp_path) / "src.py"], {"project_id": B}
+    return root, B, [_other_checkout(tmp_path) / "src.py"], {"project_id": "supplied-elsewhere"}
 
 
 @pytest.mark.parametrize("source", [_g1_home, _g1_setting, _g1_supplied], ids=["home-landing", "user-setting", "supplied"])
