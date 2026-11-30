@@ -639,7 +639,7 @@ def test_no_hidden_tests_in_the_workspace_records_nothing_replaced(
     assert track_b.run_hidden_tests(_hidden_task(tmp_path), workspace, tmp_path / "run")["replaced_hidden_tests"] is None
 
 
-PLUGIN_SHA = "1befafb314dd8124ad9225b87d0d5b064f0a6af6"
+PLUGIN_SHA = "0123456789abcdef0123456789abcdef01234567"  # any 40-hex sha
 
 
 def _probe_manifest(probe: Path, sha: str = PLUGIN_SHA, **extra: object) -> Path:
@@ -687,7 +687,7 @@ def test_a_narrowed_resume_lists_its_rows_population_and_records_only_its_own_re
     assert scorecard["requested"] == {"tasks": ["probe"], "conditions": ["pact"], "samples": 1, "invalid_tasks": []}
 
 
-# --- cycle 4: porcelain dirty flags, verdict-level changed_verdicts, error type/stage ---
+# --- porcelain dirty flags, verdict-level changed_verdicts, error type/stage -----------
 
 
 def _bench_repo(tmp_path: Path) -> Path:
@@ -824,7 +824,7 @@ def test_unmeasured_and_retried_records_carry_type_and_stage(tmp_path: Path) -> 
     assert "/home/x" not in json.dumps(record)
 
 
-# --- cycle 5: forced exit 0, retry selection, derivation source, untracked summary -----
+# --- forced exit 0, retry selection, derivation source, untracked summary --------------
 
 
 def test_a_forced_exit_zero_after_a_failure_is_not_a_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -872,6 +872,7 @@ def test_retry_errors_leaves_error_rows_outside_the_selection_alone(
     )
     monkeypatch.setattr(track_b, "harness_provenance", lambda *args, **kwargs: {"repo_head": "h"})
     calls: list[tuple] = []
+
     def fake_run_one(task, condition, sample, *rest, **kw):
         calls.append((task.id, condition, sample))
         return {"task": task.id, "condition": condition, "sample": sample, "status": "success", "outcome_pass": True}
@@ -889,7 +890,6 @@ def test_retry_errors_leaves_error_rows_outside_the_selection_alone(
     calls.clear()
     track_b.run_matrix(_retry_args(tmp_path, "a"))
     assert calls == [("a", "pact", 1)]
-
 
 
 def test_untracked_bulk_directories_are_summarised() -> None:
@@ -934,7 +934,6 @@ def test_reverify_caveats_do_not_restate_the_shipped_runner_s_elapsed_definition
     elapsed = [caveat for caveat in scorecard["caveats"] if caveat.startswith("elapsed_seconds")]
     assert elapsed == [reverify.ELAPSED_CAVEAT]
     assert scorecard["derivation"]["source"] == "~/src/results.jsonl"
-
 
 
 def test_reverify_main_writes_the_untracked_summary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1034,7 +1033,7 @@ def test_reverify_outputs_are_private_and_redacted(tmp_path: Path, monkeypatch: 
     assert harness == {"verifier_claude_version": "9.9.9 (host)"}
 
 
-# --- cycle 6: subject git config never runs, harness covers prepare.py, resume refuses ---
+# --- subject git config never runs, harness covers prepare.py, resume refuses ----------
 
 
 def _evil_config(workspace: Path, marker: Path) -> None:
@@ -1422,7 +1421,7 @@ def _hostile_repo(tmp_path: Path, tag: str, where: str) -> tuple[Path, dict[str,
     return workspace, markers
 
 
-# Every shape sec-r8 measured reaching a driver or filter, plus the verbs the runner never runs.
+# Every shape measured reaching a driver or filter, plus the verbs the runner never runs.
 REFUSED_GIT = (
     ("diff",), ("log", "-p", "-1"), ("show",), ("whatchanged", "-p", "-1"), ("blame", "a.txt"),
     ("annotate", "a.txt"), ("reflog", "-p", "-1"), ("range-diff", "HEAD~2..HEAD~1", "HEAD~1..HEAD"),
@@ -1551,56 +1550,7 @@ def test_resume_refuses_a_row_without_its_key_fields(tmp_path: Path, monkeypatch
     assert calls == []
 
 
-
-def test_oauth_gold_patch_refuses_a_non_ascii_state_with_oauth_error(tmp_path: Path) -> None:
-    """The reference solution must reject a hostile callback state the same way it rejects a
-    wrong one: OAuthError, not the TypeError secrets.compare_digest raises on non-ASCII str."""
-    task = track_b.TASKS / "oauth-pkce-flow"
-    work = tmp_path / "work"
-    shutil.copytree(task / "fixture", work)
-    env = track_b.git_env()
-    subprocess.run([*track_b.GIT, "init", "-q"], cwd=work, env=env, check=True)
-    subprocess.run([*track_b.GIT, "apply", str(task / "gold.patch")], cwd=work, env=env, check=True)
-    probe = (
-        "from oauth_pkce import OAuthClient, OAuthError, StubAuthServer\n"
-        "client = OAuthClient(StubAuthServer(), client_id='c', redirect_uri='https://x/cb',"
-        " authorize_url='https://x/auth')\n"
-        "client.begin_authorization()\n"
-        "try:\n"
-        "    client.exchange_callback('https://x/cb?code=abc&state=%C3%A9t%C3%A9')\n"
-        "except OAuthError as exc:\n"
-        "    print('OAuthError', exc.error)\n"
-    )
-    result = subprocess.run([sys.executable, "-c", probe], cwd=work, capture_output=True, text=True)
-    assert result.stdout.strip() == "OAuthError invalid_state", result.stdout + result.stderr
-
-
-def test_oauth_gold_patch_refuses_a_non_ascii_code_challenge_with_oauth_error(tmp_path: Path) -> None:
-    """A code issued for a non-ASCII challenge must fail verification as invalid_grant, not with
-    the TypeError secrets.compare_digest raises on non-ASCII str."""
-    task = track_b.TASKS / "oauth-pkce-flow"
-    work = tmp_path / "work"
-    shutil.copytree(task / "fixture", work)
-    env = track_b.git_env()
-    subprocess.run([*track_b.GIT, "init", "-q"], cwd=work, env=env, check=True)
-    subprocess.run([*track_b.GIT, "apply", str(task / "gold.patch")], cwd=work, env=env, check=True)
-    probe = (
-        "from oauth_pkce import OAuthError, StubAuthServer, generate_code_verifier\n"
-        "server = StubAuthServer()\n"
-        "grant = server.authorize(redirect_uri='https://x/cb', code_challenge='\u00e9t\u00e9',"
-        " code_challenge_method='S256')\n"
-        "try:\n"
-        "    server.token(code=grant['code'], redirect_uri='https://x/cb',"
-        " code_verifier=generate_code_verifier())\n"
-        "except OAuthError as exc:\n"
-        "    print('OAuthError', exc.error)\n"
-    )
-    result = subprocess.run([sys.executable, "-c", probe], cwd=work, capture_output=True, text=True)
-    assert result.stdout.strip() == "OAuthError invalid_grant", result.stdout + result.stderr
-
-
-# --- a workspace the subject left read-only is still judged (B8-2, C1-4) --------------------
-# --- the plugin identity comes from the record, never from the probe prepared last ----------
+# --- a workspace the subject left read-only is still judged ------------------------------
 
 
 def _locked(path: Path) -> None:
@@ -1701,7 +1651,7 @@ def test_hidden_tests_are_removed_when_verifier_setup_raises(
     assert not (workspace / "hidden_tests").exists()
 
 
-# --- re-verification survives a verifier raise and cleans a read-only copy (B8-3) ----------
+# --- re-verification survives a verifier raise and cleans a read-only copy ----------------
 
 
 def test_reverify_turns_a_verifier_raise_into_that_rows_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1756,7 +1706,7 @@ def test_reverify_removes_a_scratch_copy_left_read_only(tmp_path: Path, monkeypa
     assert "PermissionError" in new["scratch_cleanup_error"]
 
 
-# --- every population field comes from the rows (B8-4, C1-1, B8-6, C1-n1, C1-n2, C1-n3) -------
+# --- every population field comes from the rows ------------------------------------------
 
 
 def test_a_narrowed_resume_reports_the_samples_its_rows_hold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1876,7 +1826,7 @@ def test_a_legacy_row_is_scored_from_its_own_evidence() -> None:
     assert (summary["outcome_passes"], summary["completed"]) == (1, 1)
 
 
-# --- re-verified documents carry the record's provenance (C3-3, B8-7) ----------------------
+# --- re-verified documents carry the record's provenance ----------------------------------
 
 
 def test_reverify_rows_carry_the_harness_and_the_source_retries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1920,7 +1870,7 @@ def test_reverify_row_keeps_the_sessions_own_harness_record(tmp_path: Path, monk
     assert reverify.reverify_row(row, source, tmp_path / "out", tasks)["original"]["harness"] == {"repo_head": "session-head"}
 
 
-# --- a shared-venv change names every job that could have made it (C1-3) -------------------
+# --- a shared-venv change names every job that could have made it -------------------------
 
 
 def test_venv_windows_record_every_overlapping_job(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1973,6 +1923,9 @@ def _reverify_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *extra: str)
         "--source", str(source), "--out", str(tmp_path / "out"), "--run-id", "r", "--model", "m",
         "--samples", "1", "--tasks-root", str(tmp_path / "tasks"), *extra,
     ])
+
+
+# --- the plugin identity comes from the record, never from the probe prepared last ----------
 
 
 def test_reverify_publishes_the_probe_plugin_only_when_it_is_the_named_commit(

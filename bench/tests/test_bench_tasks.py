@@ -2,18 +2,21 @@
 
 test_validate.py proves the validator's logic on synthetic tasks; it never runs
 the real suite. test_track_b.py pins the six task ids. Neither would notice a
-rotted gold patch or hidden test, which is what these two guards add.
+rotted gold patch or hidden test, which is what these guards add, with one
+check of the oauth-pkce-flow gold patch's own error handling.
 """
 from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from runner import track_b
 from tasks import validate
 
 BENCH = Path(__file__).resolve().parents[1]
@@ -67,3 +70,26 @@ def test_no_bench_test_is_skipped_at_collection() -> None:
         "bench/tests collection skipped tests; a skipped module is not coverage "
         f"(a missing dependency is the usual cause): {skipped}"
     )
+
+
+def test_oauth_gold_patch_refuses_a_non_ascii_state_with_oauth_error(tmp_path: Path) -> None:
+    """The reference solution must reject a hostile callback state the same way it rejects a
+    wrong one: OAuthError, not the TypeError secrets.compare_digest raises on non-ASCII str."""
+    task = track_b.TASKS / "oauth-pkce-flow"
+    work = tmp_path / "work"
+    shutil.copytree(task / "fixture", work)
+    env = track_b.git_env()
+    subprocess.run([*track_b.GIT, "init", "-q"], cwd=work, env=env, check=True)
+    subprocess.run([*track_b.GIT, "apply", str(task / "gold.patch")], cwd=work, env=env, check=True)
+    probe = (
+        "from oauth_pkce import OAuthClient, OAuthError, StubAuthServer\n"
+        "client = OAuthClient(StubAuthServer(), client_id='c', redirect_uri='https://x/cb',"
+        " authorize_url='https://x/auth')\n"
+        "client.begin_authorization()\n"
+        "try:\n"
+        "    client.exchange_callback('https://x/cb?code=abc&state=%C3%A9t%C3%A9')\n"
+        "except OAuthError as exc:\n"
+        "    print('OAuthError', exc.error)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", probe], cwd=work, capture_output=True, text=True)
+    assert result.stdout.strip() == "OAuthError invalid_state", result.stdout + result.stderr
