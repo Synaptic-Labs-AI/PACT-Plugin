@@ -1628,9 +1628,11 @@ def _journal_first_start(folder) -> str | None:
 
     A resume or a heal rewrites the context file's `started_at` but keeps
     the session folder and appends to its journal, so the journal's first
-    event dates the session's first start. None too when that first event is
-    a `session_start` a prompt recorded because SessionStart recorded none:
-    the session's real start is then unknown. Reads at most
+    event dates the session's first start when SessionStart wrote it. None
+    when the first event is anything else: a `session_start` a prompt
+    recorded because SessionStart recorded none, or any other event that
+    landed first after SessionStart's write failed; the session's real start
+    is then unknown, and a later date would read as newer than it is. Reads at most
     `_JOURNAL_FIRST_LINE_MAX_BYTES` of a regular file (a symlink or FIFO is
     refused, as for the context file).
     """
@@ -1650,13 +1652,14 @@ def _journal_first_start(folder) -> str | None:
             return None
         head = os.read(fd, _JOURNAL_FIRST_LINE_MAX_BYTES)
         first = json.loads(head.split(b"\n", 1)[0].decode("utf-8"))
-        # A FIRST `session_start` WRITTEN AT A PROMPT (`source: prompt`, from
-        # bootstrap_prompt_gate) means SessionStart recorded no start: it dates
-        # the first prompt, which can follow a heal, not the session's start.
+        # ONLY SESSIONSTART'S OWN `session_start` DATES THE SESSION. One written
+        # at a prompt (`source: prompt`, from bootstrap_prompt_gate) or any
+        # other first event means SessionStart recorded no start: it dates a
+        # later moment, which can follow a heal, not the session's start.
         if (
-            isinstance(first, dict)
-            and first.get("type") == "session_start"
-            and first.get("source") == "prompt"
+            not isinstance(first, dict)
+            or first.get("type") != "session_start"
+            or first.get("source") == "prompt"
         ):
             return None
         ts = first.get("ts") if isinstance(first, dict) else None

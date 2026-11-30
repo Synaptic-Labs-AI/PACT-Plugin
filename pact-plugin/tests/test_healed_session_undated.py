@@ -2,7 +2,7 @@
 Location: pact-plugin/tests/test_healed_session_undated.py
 Summary: A session whose SessionStart recorded no start (its journal's
 first event is the `session_start` a prompt wrote, as after a heal of a
-missing context file) has no confirmed start, so `read_session_record`
+missing context file, or any other event) has no confirmed start, so `read_session_record`
 gives it no `started_at` and it is never evidence for a legacy bucket.
 Used by: the test suite; no production code imports it.
 """
@@ -40,3 +40,16 @@ def test_a_prompt_recorded_start_dates_nothing(tmp_path):
 def test_control_a_session_start_record_still_dates_it(tmp_path, source):
     record = read_session_record(_folder(tmp_path, source))
     assert record["started_at"] == HEALED, record
+
+
+@pytest.mark.parametrize("kind", ["agent_handoff", "session_end", "teachback_submitted"])
+def test_a_first_event_sessionstart_did_not_write_dates_nothing(tmp_path, kind):
+    """Any other event can land first when SessionStart's write failed, at a
+    time later than the start. RED WHEN that event's time dates the
+    session."""
+    folder = _folder(tmp_path, "startup")
+    (folder / "session-journal.jsonl").write_text(
+        json.dumps({"v": 1, "type": kind, "ts": PROMPT}) + "\n", encoding="utf-8",
+    )
+    record = read_session_record(folder)
+    assert record is not None and "started_at" not in record, record
