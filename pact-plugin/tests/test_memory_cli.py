@@ -300,8 +300,8 @@ class TestCliArgParsing:
 
         The rows tell an agent to run `project-id show` when a project looks
         empty, so a row for a verb or flag the parser does not accept is an
-        agent-facing dead end. Each documented verb and flag is parsed with
-        the CLI's own parser, so dropping one from the parser reds here.
+        agent-facing dead end. The rekey row's flags are compared with the
+        parser's both ways, so a flag dropped from either side reds here.
         """
         skill = Path(__file__).parent.parent / "skills" / "pact-memory" / "SKILL.md"
         text = skill.read_text(encoding="utf-8")
@@ -317,9 +317,33 @@ class TestCliArgParsing:
         # anywhere in the file, where prose elsewhere would satisfy them.
         rows = [line for line in text.splitlines() if line.startswith("| `project-id rekey ")]
         assert len(rows) == 1, rows
-        # "--from=" so that --from-another-repository cannot stand in for it.
-        for flag in ("--from=", "--candidates", "--apply", "--dry-run"):
-            assert flag in rows[0], f"SKILL.md's project-id rekey row omits {flag}"
+        # Every flag the parser gives rekey, read from the parser itself, so a
+        # flag added or dropped there is checked here; --db-path and --help
+        # are every verb's and are documented once, not per row.
+        import argparse
+
+        def sub(parser, name):
+            return next(
+                action.choices[name] for action in parser._actions
+                if isinstance(action, argparse._SubParsersAction) and name in action.choices
+            )
+
+        rekey_parser = sub(sub(build_parser(), "project-id"), "rekey")
+        flags = sorted(
+            option for action in rekey_parser._actions for option in action.option_strings
+            if option.startswith("--") and option not in ("--db-path", "--help")
+        )
+        assert len(flags) >= 8, flags  # control: the parser was read
+        # A word boundary after each flag, so --from-another-repository cannot
+        # stand in for --from.
+        missing = [flag for flag in flags if not re.search(re.escape(flag) + r"(?![\w-])", rows[0])]
+        assert missing == [], f"SKILL.md's project-id rekey row omits {missing}"
+        # The other way: a flag the row documents that the parser lacks is a
+        # dead end for an agent following the row.
+        command = rows[0].split("|")[1]
+        documented = set(re.findall(r"--[a-z][a-z-]*", command))
+        unknown = sorted(documented - set(flags))
+        assert unknown == [], f"SKILL.md's rekey row names flags the parser lacks: {unknown}"
 
         parser = build_parser()
         show = parser.parse_args(["project-id", "show"])
