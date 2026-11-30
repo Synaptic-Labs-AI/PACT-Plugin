@@ -373,7 +373,7 @@ class TestFilesCollision:
 # Vectors follow the rekey, or are reported pending
 # ---------------------------------------------------------------------------
 
-def _vec_store(env, monkeypatch_query_only=False):
+def _vec_store(env):
     """A store with a REAL vec0 table (dimension 3, no embedding model needed),
     or a skip where the sqlite-vec extension is not installed. The code under
     test is the rekey's delete+insert, not schema sizing.
@@ -761,7 +761,7 @@ class TestOldFolderNameRowsReachableAfterRekey:
 
         Rows live under the OLD folder name (`PACT-prompt`) while the current
         checkout is `PACT-Plugin`, so the derived read union cannot reach
-        them. `show --candidates` must name the bucket, `rekey --apply` must
+        them. `project-id show` must name the bucket, `rekey --apply` must
         move it, and the canonical read must then return the rows with the
         scope collapsed.
 
@@ -911,6 +911,36 @@ class TestRekeyCounterMeaning:
             f"survived: {rows!r}"
         )
 
+    def test_relations_repointed_counts_only_edges_that_existed_and_survive(self, rekey_env):
+        """Merging f-old into f-new repoints its one live relation; two orphan
+        relations (their other file gone) are dropped and not counted. RED
+        WHEN relations_repointed counts the dropped orphans."""
+        _seed(
+            rekey_env,
+            [("m1", LEGACY)],
+            files=[
+                ("f-old", "src/x.py", LEGACY),
+                ("f-new", "src/x.py", CANONICAL),
+                ("f-other", "src/other.py", CANONICAL),
+            ],
+            links=[("m1", "f-old")],
+            relations=[("f-old", "f-other")],
+        )
+        raw = db_sqlite3.connect(str(rekey_env.store))
+        raw.execute("PRAGMA foreign_keys = OFF")
+        raw.execute(
+            "INSERT INTO file_relations (source_file, target_file, relationship) "
+            "VALUES ('f-old', 'f-gone', 'imports'), ('f-gone2', 'f-old', 'imports')"
+        )
+        raw.commit()
+        raw.close()
+        with db_connection(rekey_env.store) as conn:
+            plan = rekey_project(conn, LEGACY, CANONICAL, dry_run=True)
+            assert plan["relations_repointed"] == 1, plan
+            applied = rekey_project(conn, LEGACY, CANONICAL, dry_run=False)
+            assert applied["relations_repointed"] == 1, applied
+            assert conn.execute("SELECT COUNT(*) FROM file_relations").fetchone()[0] == 1
+
     def test_relations_repointed_counts_incident_edges_not_insert_rowcounts(
         self, rekey_env
     ):
@@ -952,36 +982,6 @@ class TestRekeyCounterMeaning:
 # ---------------------------------------------------------------------------
 
 class TestSubsetMove:
-    def test_relations_repointed_counts_only_edges_that_existed_and_survive(self, rekey_env):
-        """Merging f-old into f-new repoints its one live relation; two orphan
-        relations (their other file gone) are dropped and not counted. RED
-        WHEN relations_repointed counts the dropped orphans."""
-        _seed(
-            rekey_env,
-            [("m1", LEGACY)],
-            files=[
-                ("f-old", "src/x.py", LEGACY),
-                ("f-new", "src/x.py", CANONICAL),
-                ("f-other", "src/other.py", CANONICAL),
-            ],
-            links=[("m1", "f-old")],
-            relations=[("f-old", "f-other")],
-        )
-        raw = db_sqlite3.connect(str(rekey_env.store))
-        raw.execute("PRAGMA foreign_keys = OFF")
-        raw.execute(
-            "INSERT INTO file_relations (source_file, target_file, relationship) "
-            "VALUES ('f-old', 'f-gone', 'imports'), ('f-gone2', 'f-old', 'imports')"
-        )
-        raw.commit()
-        raw.close()
-        with db_connection(rekey_env.store) as conn:
-            plan = rekey_project(conn, LEGACY, CANONICAL, dry_run=True)
-            assert plan["relations_repointed"] == 1, plan
-            applied = rekey_project(conn, LEGACY, CANONICAL, dry_run=False)
-            assert applied["relations_repointed"] == 1, applied
-            assert conn.execute("SELECT COUNT(*) FROM file_relations").fetchone()[0] == 1
-
     def test_a_partial_move_does_not_count_the_edges_its_copy_creates(self, rekey_env):
         """m1 moves; f-merge (its own row) merges into the target's row of that
         path, and f-shared, also linked by the staying m2, is copied. The copy
