@@ -1328,6 +1328,12 @@ def test_a_session_admitted_bucket_needs_an_explicit_target(canonical_session, t
     _seed(store, NAME, session_id="here-session")
     for index in range(5):
         _seed(store, NAME, session_id=f"unrecorded-{index}")
+    memory = PACTMemory(session_id="s", db_path=store)
+    assert NAME in memory._read_project_scopes(), memory._legacy_scope_state
+    assert memory._legacy_scope_state["included"] and not memory._legacy_scope_state["verified"], (
+        memory._legacy_scope_state
+    )
+    memory_api._LEGACY_SCOPE_CACHE.clear()
     code, envelope = _cli_err(["project-id", "rekey", f"--from={NAME}", "--apply", "--db-path", str(store)], capfd)
     assert code == 1 and envelope["error"] == "REKEY_REFUSED", envelope
     assert "session evidence alone" in envelope["message"]
@@ -1369,8 +1375,14 @@ def test_a_defaulted_rekey_of_a_files_only_own_bucket_is_refused(canonical_sessi
     _seed(store, CANONICAL)
     with pytest.raises(SystemExit) as exit_info:
         main(["project-id", "rekey", f"--from={NAME}", "--apply", "--db-path", str(store)])
-    assert exit_info.value.code == 0, capfd.readouterr().err
-    capfd.readouterr()
+    captured = capfd.readouterr()
+    assert exit_info.value.code == 0, captured.err
+    # The no-op: nothing under the bucket, so nothing moved and the store's
+    # one row stays where it was.
+    result = json.loads(captured.out)["result"]
+    assert result["memories"] == 0, result
+    with closing(sqlite3.connect(str(store))) as conn, conn:
+        assert conn.execute("SELECT project_id FROM memories").fetchall() == [(CANONICAL,)]
     with db_connection(store) as conn:
         conn.execute("INSERT INTO files (id, path, project_id) VALUES ('fx', '/elsewhere/a.py', ?)", (NAME,))
         conn.commit()
