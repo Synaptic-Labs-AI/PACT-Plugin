@@ -245,7 +245,9 @@ def _probe_bypasses(tree):
     driver re-exported by another module, or importing one by name through
     `importlib.import_module` or `__import__`; and calling
     `<driver>.Connection(...)` anywhere, since the probe wraps `connect`
-    only; reaching a driver's `dbapi2` attribute, whose `connect` is its own
+    only; calling `<driver>.connect(...)` at import time (module or class
+    level, a default argument, a decorator), before the probe installs;
+    reaching a driver's `dbapi2` attribute, whose `connect` is its own
     binding; and a session- or package-scoped fixture, which runs before the
     module's probe is installed. A driver is a name bound to one or a
     module's `sqlite3` or `pysqlite3` attribute (`database.sqlite3`), and
@@ -317,9 +319,10 @@ def _probe_bypasses(tree):
             isinstance(node, ast.Attribute)
             and node.attr in ("connect", "Connection")
             and is_driver(node.value)
-            and not called
         ):
-            found.append(f"line {node.lineno}: {ast.unparse(node)} taken at import time")
+            # Called or taken, it runs at import, before the probe installs.
+            how = "called" if called else "taken"
+            found.append(f"line {node.lineno}: {ast.unparse(node)} {how} at import time")
         for child in ast.iter_child_nodes(node):
             import_time(child)
 
@@ -396,6 +399,8 @@ def test_the_bypass_scan_sees_each_form():
         "from scripts import database\ndef f(p):\n    return database.sqlite3.connect(p)\n": False,
         "import sqlite3\ndef f():\n    class Sub(sqlite3.Connection):\n        pass\n    return sqlite3.connect(':memory:', factory=Sub)\n": False,
         "import importlib\nNAME = 'sqlite3'\ndef f():\n    return importlib.import_module(NAME)\n": False,
+        "import sqlite3\nCONN = sqlite3.connect('x')\n": True,
+        "from scripts.database import sqlite3\nclass Rig:\n    conn = sqlite3.connect('x')\n": True,
     }
     for source, bypasses in cases.items():
         assert bool(_probe_bypasses(ast.parse(source))) is bypasses, source
