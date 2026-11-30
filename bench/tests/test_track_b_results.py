@@ -73,11 +73,7 @@ HARNESS_KEYS = (
 )
 # A re-verification's harness: the CLI on the re-verifying host did not run the sessions, so its
 # version is named for the verifier and claude_version (the sessions' CLI) is absent.
-# runner_objects is not yet required of a re-verification: the committed baseline predates it
-# until it is regenerated, and that regeneration drops this exclusion.
-REVERIFY_HARNESS_KEYS = tuple(
-    key for key in HARNESS_KEYS if key not in ("claude_version", "runner_objects")
-) + ("verifier_claude_version",)
+REVERIFY_HARNESS_KEYS = tuple(key for key in HARNESS_KEYS if key != "claude_version") + ("verifier_claude_version",)
 DERIVATION_KEYS = (
     "source",
     "producer",
@@ -153,7 +149,13 @@ def check_run_shape(run: Path) -> None:
     target = (run / pointer).resolve()
     assert target.parent == run.resolve(), f"{run}: pointer must name a sibling, got {pointer}"
     assert target.is_file(), f"{run}: summary points at a missing file: {pointer}"
+    # Plugin and harness mixes are listed in both documents, and the summary alone says
+    # whether it is a re-derivation.
+    assert "plugin_rows" in scorecard and summary.get("plugin_rows") == scorecard["plugin_rows"], f"{run}: plugin_rows"
+    assert summary.get("harness_rows") == scorecard["harness_rows"], f"{run}: harness_rows"
     derivation = scorecard.get("derivation")
+    expected = None if derivation is None else {"method": derivation.get("method"), "source": derivation.get("source")}
+    assert "derived_from" in summary and summary["derived_from"] == expected, f"{run}: derived_from"
     if derivation is None:
         # A live run states the harness that produced it; nothing else vouches for its rows.
         harness = scorecard["harness"]
@@ -182,6 +184,12 @@ def check_run_shape(run: Path) -> None:
     assert integrity["rows"] == scorecard["n_runs"], f"{run}: integrity did not cover every row"
     failed = integrity["rows"] - integrity["passed"]
     assert 0 <= failed <= len(scorecard["unmeasured"]), f"{run}: a row that failed integrity is counted as measured"
+    # Rows that predate the plugin field: the published plugin is the one the caller named.
+    if not scorecard["plugin_rows"]:
+        plugin = derivation.get("plugin") or {}
+        assert plugin.get("expected_sha") and str(scorecard["plugin_sha"]).startswith(plugin["expected_sha"]), (
+            f"{run}: a re-derivation must name the plugin it was checked against"
+        )
 
 
 def test_every_committed_run_has_the_expected_identity_and_files() -> None:
@@ -319,6 +327,7 @@ def _derivation(**overrides: object) -> dict:
         "caps": {"verifier": {"recorded": True}, "session": {"recorded": False, "derived_seconds": 1800}},
         "integrity": {"checks": ["HEAD"], "rows": 6, "passed": 6, "rows_with_untracked_files": 0},
         "changed_verdicts": [],
+        "plugin": {"source": "probe manifest", "expected_sha": PROVENANCE["plugin_sha"][:7]},
     }
     derivation.update(overrides)
     return derivation
@@ -337,6 +346,20 @@ def _derived_run(root: Path, derivation: dict, harness: dict | None = None) -> P
 
 def test_a_complete_derivation_passes(tmp_path: Path) -> None:
     check_run_shape(_derived_run(tmp_path, _derivation()))
+
+
+@pytest.mark.parametrize("plugin", [None, {"expected_sha": "0000000"}], ids=["unnamed", "other"])
+def test_a_re_derivation_must_name_the_plugin_it_checked(tmp_path: Path, plugin: dict | None) -> None:
+    with pytest.raises(AssertionError, match="must name the plugin"):
+        check_run_shape(_derived_run(tmp_path, _derivation(plugin=plugin)))
+
+
+@pytest.mark.parametrize("key", ["derived_from", "plugin_rows", "harness_rows"])
+def test_the_summary_must_carry_the_scorecard_s_provenance(tmp_path: Path, key: str) -> None:
+    scorecard, summary = _documents(_results(), derivation=_derivation(), harness=REVERIFY_HARNESS)
+    summary[key] = {"method": "other", "source": "x"} if key == "derived_from" else [{"other": 1}]
+    with pytest.raises(AssertionError, match=key):
+        check_run_shape(_synthetic_run(tmp_path, scorecard, summary))
 
 
 def test_a_re_verification_names_the_verifier_s_claude_version_not_the_sessions(tmp_path: Path) -> None:
