@@ -56,12 +56,33 @@ def _shown(text: str) -> list[tuple[str, str, str]]:
     return re.findall(r"--samples (\d+) --jobs (\d+) --timeout (\d+)", re.sub(r"\\\n\s*", " ", text))
 
 
+# A runner command in a live document that deliberately differs from the defaults says so on
+# its own line with this phrase; every other one must state the defaults.
+NON_DEFAULT_EXAMPLE = "non-default example"
+
+
+def _stale_commands(text: str, defaults: tuple[str, str, str]) -> list[str]:
+    lines = re.sub(r"\\\n\s*", " ", text).splitlines()
+    return [line.strip() for line in lines
+            if any(found != defaults for found in _shown(line)) and NON_DEFAULT_EXAMPLE not in line]
+
+
 @pytest.mark.parametrize("doc", ["runner/README.md", "../CHANGELOG.md"])
 def test_documented_default_commands_use_the_runner_defaults(monkeypatch, doc: str) -> None:
-    # The live documents state today's defaults; another example command may sit beside them.
     defaults = _runner_defaults(monkeypatch)
-    shown = _shown((BENCH / doc).read_text(encoding="utf-8"))
-    assert (str(defaults.samples), str(defaults.jobs), str(defaults.timeout)) in shown, doc
+    expected = (str(defaults.samples), str(defaults.jobs), str(defaults.timeout))
+    text = (BENCH / doc).read_text(encoding="utf-8")
+    assert expected in _shown(text), doc
+    assert _stale_commands(text, expected) == [], doc
+
+
+def test_a_stale_command_beside_the_defaults_is_refused_unless_marked() -> None:
+    defaults = ("3", "2", "2700")
+    current = "run it: track_b.py --samples 3 --jobs 2 --timeout 2700\n"
+    stale = "track_b.py --samples 5 --jobs 1 --timeout 1800\n"
+    assert _stale_commands(current + stale, defaults) == [stale.strip()]
+    assert _stale_commands(current + "track_b.py \\\n    --samples 5 --jobs 1 --timeout 1800\n", defaults) != []
+    assert _stale_commands(current + f"{stale.strip()}  ({NON_DEFAULT_EXAMPLE})\n", defaults) == []
 
 
 def test_a_committed_report_names_the_samples_its_run_recorded() -> None:
