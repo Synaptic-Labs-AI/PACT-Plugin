@@ -1149,7 +1149,7 @@ class TestAStoreThatIsNotADatabaseNamesItsRemedy:
         store = _not_a_database(home / "memory.db", "garbage")
         monkeypatch.chdir(identity_env)
         got, envelope = _cli(argv, capfd)
-        assert got != 0, envelope
+        assert got == 3, envelope
         message = envelope["message"]
         assert "is a PACT memory store" in message, message
         assert "--db-path" not in message, message
