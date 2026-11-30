@@ -2366,10 +2366,22 @@ class _DetectionGraph:
                     self.relative[module].add(bound)
         self.aliases[module] = aliases
         bound = set()
+        # A function that declares a name `global` and binds it to the
+        # environment (`global _E; _E = os.environ`) makes it an alias too.
+        assigned = {name: list(values) for name, values in self.bindings[module].items()}
+        for function in ast.walk(tree):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            declared = {name for sub in ast.walk(function) if isinstance(sub, ast.Global) for name in sub.names}
+            for sub in ast.walk(function):
+                if isinstance(sub, ast.Assign):
+                    for target in sub.targets:
+                        if isinstance(target, ast.Name) and target.id in declared:
+                            assigned.setdefault(target.id, []).append(sub.value)
         changed = True
         while changed:
             changed = False
-            for name, values in self.bindings[module].items():
+            for name, values in assigned.items():
                 if name not in bound and any(
                     value is not None and _evaluates_to_env(value, aliases, bound) for value in values
                 ):
@@ -9404,8 +9416,10 @@ class TestEveryRouteEntryConditionIsARoute:
     def test_every_environment_occurrence_is_read_or_reported(self, tmp_path, monkeypatch):
         """Control for `_env_reads`: each occurrence of the environment in
         the fixture is read as its constant key, accepted as an alias
-        binding or an identity test, or reported; a same-named local, a
-        string mentioning the anchor and a parameter key are not reports."""
+        binding or an identity test, or reported, through a module alias set
+        at module level or under `global` in another function; a same-named
+        local, a string mentioning the anchor and a parameter key are not
+        reports."""
         import ast
         import sys
 
@@ -9417,6 +9431,7 @@ class TestEveryRouteEntryConditionIsARoute:
             "import string\n"
             "from os import environ as E\n"
             "_ENV = os.environ\n\n"
+            "def setup():\n    global _G\n    _G = os.environ\n\n"
             "def f(env=None, key='K'):\n"
             "    env = os.environ if env is None else env\n"
             "    os.environ.get('A')\n"
@@ -9428,6 +9443,7 @@ class TestEveryRouteEntryConditionIsARoute:
             "    os.path.expandvars('$I/${J}')\n"
             "    env.get('SECOND')\n"
             "    _ENV.pop('L', None)\n"
+            "    _G.get('M')\n"
             "    os.environ.get(key)\n"
             "    dict(os.environ)\n"
             "    string.Template('$X').substitute(os.environ)\n"
@@ -9442,7 +9458,7 @@ class TestEveryRouteEntryConditionIsARoute:
         assert graph.load("pkg.envmod")
         yields = list(_env_reads(graph.defs[("pkg.envmod", "f")], "pkg.envmod", "f", graph))
         read = sorted(key.value for key, _shown in yields if isinstance(key, ast.Constant))
-        assert read == ["A", "B", "C", "D", "G", "H", "I", "J", "L", "SECOND"], read
+        assert read == ["A", "B", "C", "D", "G", "H", "I", "J", "L", "M", "SECOND"], read
         assert [key.id for key, _shown in yields if isinstance(key, ast.Name)] == ["key"]
         reported = sorted(shown for key, shown in yields if key is None)
         assert reported == sorted([
