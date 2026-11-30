@@ -93,7 +93,9 @@ def _git_list(config):
 
 
 def _disagrees(common, text: str) -> bool:
-    """Whether a reader gives, for this config text, an answer git does not."""
+    """Whether a reader gives, for this config text, an answer git does not.
+    Each url the origin reader returns and git agrees with is added to
+    `_URLS_READ`, so the run can show the reader answers at all."""
     common.mkdir()
     config = common / "config"
     config.write_bytes(text.encode("utf-8"))
@@ -104,6 +106,8 @@ def _disagrees(common, text: str) -> bool:
     urls = [value for name, value in listed if name == "remote.origin.url"]
     if url is not None and (not urls or url != urls[0]):
         return True
+    if url is not None:
+        _URLS_READ.append(url)
     bare_values = [value for name, value in listed if name == "core.bare"]
     answer = core_bare_answer(str(common))
     if answer is None and any(_git_versions_differ(value) for value in bare_values):
@@ -121,13 +125,23 @@ def _git_versions_differ(value) -> bool:
     return bool(value) and git_config_bool(value) is not None and git_config_bool(value, refuse_int_min=True) is None
 
 
+_URLS_READ: list = []
+# A floor under the urls the origin reader gives on the seeded files, well
+# below the 69 measured with this seed, so a reader that answers None
+# everywhere (which never disagrees) is caught.
+URL_FLOOR = 50
+
+
 def test_the_file_readers_never_give_what_git_does_not(tmp_path):
     """RED WHEN, for any generated file, the origin reader gives a url git
     does not give first, or a url from a file git refuses, or the core.bare
-    reader's answer differs from git's (None for a refused file)."""
+    reader's answer differs from git's (None for a refused file); or when
+    the origin reader returns fewer than URL_FLOOR urls in the whole run."""
+    _URLS_READ.clear()
     rng = random.Random(SEED)
     wrong = [text for index in range(FILES) if _disagrees(tmp_path / str(index), text := _generate(rng))]
     assert not wrong, [ascii(text) for text in wrong[:5]]
+    assert len(_URLS_READ) >= URL_FLOOR, len(_URLS_READ)
 
 
 # Files an earlier generator found at 10000 files under seeds 1, 99991 and
