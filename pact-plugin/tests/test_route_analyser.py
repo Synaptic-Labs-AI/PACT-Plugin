@@ -903,7 +903,7 @@ def test_a_result_passing_function_returns_its_run_result():
                   for _ in range(3)]
     # A failure to start git is retried once, then the kept one is raised again.
     assert (again is first, len(made), errors[1] is made[-1], errors[2] is made[-1],
-            errors[0] is not errors[1]) == (True, 4, True, True, True)
+            errors[0] is made[2]) == (True, 4, True, True, True)
 
 
 def test_files_that_share_a_basename_are_each_read(tmp_path):
