@@ -1345,9 +1345,17 @@ def _store_reads_whole(store):
     return whole
 
 
+def _no_files_table(exc: Exception) -> bool:
+    """Whether a store's OperationalError is its missing `files` table, the
+    one error a row count reads as zero rows; a disk I/O or lock error is
+    not, and is raised."""
+    return str(exc).startswith("no such table")
+
+
 def _bucket_file_rows(store: Path, bucket: str) -> int:
     """How many file rows are filed under `bucket`, read without writing
-    (`_stable_read_only`). 0 for a store with no files table yet."""
+    (`_stable_read_only`). 0 for a store with no files table yet; any other
+    store error is raised."""
     from scripts.database import sqlite3 as db_sqlite3
 
     def count() -> int:
@@ -1356,7 +1364,9 @@ def _bucket_file_rows(store: Path, bucket: str) -> int:
             return conn.execute(
                 "SELECT COUNT(*) FROM files WHERE project_id = ?", (bucket,)
             ).fetchone()[0]
-        except db_sqlite3.OperationalError:
+        except db_sqlite3.OperationalError as exc:
+            if not _no_files_table(exc):
+                raise
             return 0
         finally:
             conn.close()
@@ -1396,7 +1406,7 @@ def _placed_split(memory, store: Path, bucket: str) -> dict:
 def _bucket_rows_under(store: Path, bucket: str, roots: list, common=None) -> int:
     """How many of `bucket`'s file rows lie in this checkout by the legacy
     gate's own row rule (`database.bucket_rows_here`), read without writing.
-    0 for a store with no files table yet."""
+    0 for a store with no files table yet; any other store error is raised."""
     from scripts.database import bucket_rows_here
     from scripts.database import sqlite3 as db_sqlite3
 
@@ -1404,7 +1414,9 @@ def _bucket_rows_under(store: Path, bucket: str, roots: list, common=None) -> in
         conn = _read_only_connection(str(store))
         try:
             return bucket_rows_here(conn, bucket, roots, common)
-        except db_sqlite3.OperationalError:
+        except db_sqlite3.OperationalError as exc:
+            if not _no_files_table(exc):
+                raise
             return 0
         finally:
             conn.close()
