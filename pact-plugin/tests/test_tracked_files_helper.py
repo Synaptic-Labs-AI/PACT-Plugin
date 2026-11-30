@@ -482,8 +482,8 @@ _TEMPLATE_ARMS = frozenset({
     "test_prose_root_gate::test_census_reaches_each_loaded_directory",
 })
 _SKIP_REASON = "ships no 'templates'"
-# Set in the child's environment, so a child that ever collected this module
-# would not start a grandchild.
+# Set, in the nested child's environment, to the nested arm's own PID. A child
+# that ever collects this module sees that PID as its parent and skips the arm.
 _CHILD_RUN = "PACT_CENSUS_CHILD_RUN"
 # Seconds the nested run may take before it is killed.
 _CHILD_TIMEOUT = 60
@@ -516,6 +516,21 @@ def _skipped_arms(report):
     return skipped
 
 
+def _child_env():
+    """The nested child's environment: this process's, without its PYTEST_*
+    names, and marked with this process's own PID."""
+    env = env_without_pytest_vars()
+    env[_CHILD_RUN] = str(os.getpid())
+    return env
+
+
+def _child_of_this_arm():
+    """True only in a child the nested arm started: there the marker is the PID
+    of the child's parent. No value a shell exports equals the shell's own PID
+    unless the shell exports it on purpose."""
+    return os.environ.get(_CHILD_RUN) == str(os.getppid())
+
+
 def test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path):
     """No failures across the five census modules in a copy of the plugin that
     ships no templates/, and the arms that need the directory skip, each
@@ -526,16 +541,21 @@ def test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path):
     without scanning the directory. The claim is about what the modules do as
     a whole, so it is a child pytest in a real copy; a call into them with
     patched roots shows one skip and cannot show that nothing else failed.
+
+    A child that ever collects this module cannot start a grandchild. Its
+    environment carries the PID of the process that started it, and only
+    that value skips the arm. No value a shell exports skips it: a shell
+    would have to export its own PID on purpose, which is not an accident
+    this guards against.
     """
-    if os.environ.get(_CHILD_RUN):
+    if _child_of_this_arm():
         pytest.skip("this arm is already the child of its own module")
     install = tmp_path / "PACT" / "installed"
     shutil.copytree(_PLUGIN_ROOT, install, ignore=shutil.ignore_patterns(
         "__pycache__", ".pytest_cache"))
     shutil.rmtree(install / "templates")
     report = tmp_path / "child-report.xml"
-    env = env_without_pytest_vars()
-    env[_CHILD_RUN] = "1"
+    env = _child_env()
     try:
         child = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
@@ -677,3 +697,66 @@ def test_a_report_that_is_not_xml_reports_what_the_child_printed(
         "MALFORMED-MARKER\n535 passed, 18 skipped in 7.2s\n", b"<testsuites><broken>"))
     assert "not well-formed" in message
     assert "MALFORMED-MARKER" in message
+
+
+_NESTED_ARM = test_census_modules_pass_in_an_installed_layout_without_templates.__name__
+
+
+class _ChildStarted(Exception):
+    """Raised by a stand-in ``subprocess.run``: the nested arm got as far as
+    starting its child."""
+
+
+def _stop_at_the_child(monkeypatch):
+    def run(command, **kwargs):
+        raise _ChildStarted
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+def test_the_child_the_nested_arm_started_skips_it(tmp_path, monkeypatch):
+    """In a child of the nested arm the marker is the PID of the parent, the
+    PID this process sees as its own: the arm skips before it starts a child
+    of its own."""
+    monkeypatch.setenv(_CHILD_RUN, str(os.getppid()))
+    _stop_at_the_child(monkeypatch)
+    with pytest.raises(pytest.skip.Exception, match="child of its own module"):
+        test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path)
+
+
+@pytest.mark.parametrize("exported", ["1", "0", "true"])
+def test_no_shell_export_skips_the_nested_arm(tmp_path, monkeypatch, exported):
+    """A value a shell exports is not the parent's PID: the arm runs as far as
+    starting its child.
+
+    A skip escaping the arm is turned into a failure here. Left as a skip, an
+    arm that is skipped by the export it forbids reports a green run without
+    itself.
+    """
+    monkeypatch.setenv(_CHILD_RUN, exported)
+    _stop_at_the_child(monkeypatch)
+    with pytest.raises(_ChildStarted):
+        _answering(lambda: test_census_modules_pass_in_an_installed_layout_without_templates(
+            tmp_path))
+
+
+def test_a_child_that_collects_this_module_does_not_start_a_grandchild(tmp_path):
+    """The guard in a real child. This process starts a child pytest on the
+    nested arm with the environment the nested arm gives its own child, so the
+    child's parent is this process. The child collects the arm and skips it."""
+    report = tmp_path / "child-report.xml"
+    child = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
+         "-p", "no:randomly", f"--junitxml={report}",
+         f"tests/{Path(__file__).name}::{_NESTED_ARM}"],
+        cwd=_PLUGIN_ROOT, env=_child_env(), capture_output=True, text=True,
+        timeout=_CHILD_TIMEOUT)
+    output = child.stdout + child.stderr
+    assert child.returncode == 0 and report.is_file(), (
+        f"the child did not finish cleanly (rc {child.returncode}):\n{output[-3000:]}")
+    # By test name: the report's module part depends on where the child ran.
+    skipped = {
+        case.get("name"): case.find("skipped").get("message")
+        for case in ElementTree.parse(report).getroot().iter("testcase")
+        if case.find("skipped") is not None}
+    assert skipped == {_NESTED_ARM: "this arm is already the child of its own module"}, (
+        f"the child did not skip the nested arm:\n{output[-3000:]}")
