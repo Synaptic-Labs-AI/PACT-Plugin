@@ -102,7 +102,9 @@ def test_a_looped_gitdir_does_not_name_the_common_dir(tmp_path, python):
 
 def test_a_looped_first_listed_worktree_is_not_the_root(tmp_path, python):
     """`_lists_first` decides whether the listed worktrees are the root's.
-    A looped first record raises, so the caller falls back to the root alone.
+    A looped first record raises; this arm pins the raise, and the callers'
+    `except RuntimeError` fallbacks (the root alone, or no listing) are read
+    from the code, not driven here.
     RED WHEN it resolves with a bare Path.resolve: on 3.13 a looped root and
     record compare equal and the listing would be taken as the root's."""
     from shared import backlog
