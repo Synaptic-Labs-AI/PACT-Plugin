@@ -142,3 +142,35 @@ def test_a_postponed_catch_up_runs_with_no_migration_postponed(tmp_path, monkeyp
 def store_key_deferred(store):
     with store_scope(store):
         return memory_init._store_key() in memory_init._catchup_deferred
+
+
+def test_the_integrity_checks_sidecars_are_private(tmp_path, monkeypatch):
+    """The check's read-only open of a WAL store whose sidecars are gone
+    creates them, with the store file's mode (measured); they get 0600, as
+    every other WAL open makes them. RED WHEN the check leaves them as SQLite
+    made them."""
+    import os
+    import stat
+
+    from scripts.database import db_connection, ensure_initialized, sqlite3
+
+    monkeypatch.setattr(embedding_catchup, "_INTEGRITY_PASSED", set())
+    store = tmp_path / "store.db"
+    with db_connection(store) as conn:
+        ensure_initialized(conn)
+    for suffix in ("-wal", "-shm"):
+        (tmp_path / f"store.db{suffix}").unlink(missing_ok=True)
+    assert sqlite3.connect(str(store)).execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    for suffix in ("-wal", "-shm"):
+        (tmp_path / f"store.db{suffix}").unlink(missing_ok=True)
+    os.chmod(store, 0o640)
+    old = os.umask(0o022)
+    try:
+        with store_scope(store):
+            assert embedding_catchup._store_integrity_fault() is None
+    finally:
+        os.umask(old)
+    made = [p for p in tmp_path.iterdir() if p.name in ("store.db-wal", "store.db-shm")]
+    assert made, "precondition: the read-only open created a sidecar"
+    for sidecar in made:
+        assert stat.S_IMODE(sidecar.stat().st_mode) == 0o600, sidecar

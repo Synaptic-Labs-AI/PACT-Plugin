@@ -385,7 +385,7 @@ def _store_integrity_fault() -> Optional[str]:
     differently from the engine that writes it.
     """
     from .config import resolve_db_path
-    from .database import sqlite3 as store_sqlite3
+    from .database import _harden_sidecars, sqlite3 as store_sqlite3
 
     store = resolve_db_path()
     key = os.path.realpath(store)
@@ -400,6 +400,10 @@ def _store_integrity_fault() -> Optional[str]:
             rows = connection.execute("PRAGMA quick_check").fetchall()
         finally:
             connection.close()
+            # The read-only open of a WAL store can create its sidecars (SQLite
+            # gives them the store file's mode); they get 0600, as every other
+            # site that opens the store in WAL makes them.
+            _harden_sidecars(store)
     except store_sqlite3.OperationalError as exc:
         # Locked, or the file will not open: no verdict on the store's pages.
         return f"the store's integrity could not be checked ({exc}); catch-up skipped"
