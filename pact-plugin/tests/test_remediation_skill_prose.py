@@ -1771,10 +1771,10 @@ class TestNullOverridePathIsMeasured:
         from scripts.project_identity import decline_record
 
         doc = _flatten(decline_record.__doc__ or "")
-        if "external" in self._location_routes(null_cells):
-            assert self.DOC_LOCATION in doc
-        else:
-            assert self.DOC_LOCATION not in doc
+        # Keyed on the measured cells a location nulls, whichever layouts
+        # they are, not on one layout's name.
+        assert (self.DOC_LOCATION in doc) is bool(self._location_nulls(null_cells)), (
+            sorted(self._location_routes(null_cells)))
 
     def test_a_redirect_decline_can_never_carry_a_path(self):
         from scripts.project_identity import decline_record
