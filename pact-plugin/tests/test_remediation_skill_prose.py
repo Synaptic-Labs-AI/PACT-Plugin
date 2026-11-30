@@ -39,17 +39,26 @@ def _flatten(text: str) -> str:
 
 def _body_lines(path: Path) -> list:
     """The file's lines with every markdown heading line removed. A line
-    inside a code fence is kept whatever it starts with: a `#` there is a
-    shell comment, not a heading."""
+    inside a code fence (``` or ~~~) is kept whatever it starts with: a `#`
+    there is a shell comment, not a heading."""
     lines, fenced = [], False
     for line in path.read_text(encoding="utf-8").splitlines():
-        if line.lstrip().startswith("```"):
+        if line.lstrip().startswith(("```", "~~~")):
             fenced = not fenced
         elif not fenced and re.match(r"#{1,6}(\s|$)", line.lstrip()):
             continue
         lines.append(line)
     return lines
 
+
+
+def test_body_lines_keeps_a_hash_line_inside_either_fence(tmp_path):
+    """Control for `_body_lines`: a `#` line inside a ``` or ~~~ fence is
+    kept, and a heading outside one is dropped. RED WHEN a ~~~ fence is not
+    seen and its shell comment is read as a heading."""
+    page = tmp_path / "page.md"
+    page.write_text("# Title\n```\n# a\n```\n~~~\n# b\n~~~\ntext\n", encoding="utf-8")
+    assert _body_lines(page) == ["```", "# a", "```", "~~~", "# b", "~~~", "text"]
 
 def _table_row(path: Path, first_cell: str) -> str:
     """The one table row whose first cell is `first_cell`, flattened."""
