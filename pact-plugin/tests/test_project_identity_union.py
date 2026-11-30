@@ -1436,10 +1436,26 @@ class TestReviewDbGateWorktreeRoots:
 
     @staticmethod
     def _canonical_state(conn, bucket, roots):
-        """The canonical verdict's state for a bucket with no sessions."""
+        """The canonical verdict's state for a bucket with no sessions, from
+        the evidence the read path gathers (`PACTMemory._bucket_verdict`):
+        the given roots, with the session's own common dir, recorded project
+        dirs and same-owner check, as that caller passes them."""
+        import functools
+
         from scripts.database import bucket_evidence
 
-        evidence = bucket_evidence(conn, bucket, roots)
+        memory = PACTMemory(session_id="s", db_path=":memory:")
+        _roots, common = memory._legacy_gate_roots(memory._project_identity_root)
+        own = memory._own_identity(common)
+        assert own, "control: the session's own identity is read, so same_owner is passed"
+        evidence = bucket_evidence(
+            conn, bucket, roots, root_common=common,
+            recorded_dirs=memory_api._recorded_project_dirs,
+            same_owner=(
+                functools.partial(memory_api.checkout_is_same_owner, own_id=own[0], own_url=own[1])
+                if own else None
+            ),
+        )
         sessions = None if evidence["foreign_rows"] else {}
         return memory_api.decide_bucket(evidence, sessions).state, evidence
 
