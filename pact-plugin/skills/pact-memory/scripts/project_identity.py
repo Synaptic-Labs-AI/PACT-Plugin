@@ -3185,9 +3185,11 @@ def _marker_names_external_git_dir(root: Path) -> bool:
         return False
     git_dir = target[0]
     # A GIT DIR INSIDE THE CHECKOUT (`gitdir: ./.bare`) is not outside it:
-    # its override path lies in the checkout and is printed.
+    # its override path lies in the checkout and is printed. The checkout is
+    # the marker's folder (`target[1]`), not the folder asked from, which
+    # can be a subfolder of it.
     try:
-        checkout = loopfree_resolve(root)
+        checkout = loopfree_resolve(target[1])
     except (OSError, RuntimeError, ValueError):
         checkout = None
     if checkout is not None and (git_dir == checkout or checkout in git_dir.parents):

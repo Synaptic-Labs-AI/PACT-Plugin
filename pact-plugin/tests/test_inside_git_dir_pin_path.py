@@ -33,6 +33,16 @@ def test_a_git_dir_inside_the_checkout_is_not_external(tmp_path):
     assert pi._marker_names_external_git_dir(_layout(tmp_path, True)) is False
 
 
+def test_a_subfolder_of_the_checkout_sees_the_same_inside_git_dir(tmp_path):
+    """Asked from a subfolder, the marker's checkout is still the folder the
+    git dir sits in. RED WHEN containment is judged against the asked dir."""
+    assert_outside_repository(tmp_path)
+    proj = _layout(tmp_path, True)
+    sub = proj / "sub"
+    sub.mkdir()
+    assert pi._marker_names_external_git_dir(sub) is False
+
+
 def test_control_a_git_dir_outside_is_external(tmp_path):
     assert_outside_repository(tmp_path)
     assert pi._marker_names_external_git_dir(_layout(tmp_path, False)) is True
