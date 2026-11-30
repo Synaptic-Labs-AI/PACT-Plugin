@@ -3570,6 +3570,8 @@ def _run_matrix_locked(
                     # one sample with the same message is a new attempt, not the retired one.
                     "recorded_at": utc_now(),
                 }
+                # Redacted as a setup-error row is: the exception message can carry the token.
+                redact_row(result, provider_token(probe))
             result.setdefault("plugin", plugin)
             results.append(result)
             this_run.append(result)

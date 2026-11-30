@@ -2364,6 +2364,23 @@ def test_a_dry_run_creates_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert not (tmp_path / "out").exists()
 
 
+def test_a_crashed_job_row_is_redacted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    token_file = tmp_path / "token"
+    token_file.write_text("sk-crash-secret-123\n", encoding="utf-8")
+    _probe_manifest(tmp_path / "probe-absent", provider={"token_file": str(token_file)})
+    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60)
+    monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [task])
+    monkeypatch.setattr(track_b, "harness_provenance", lambda *args, **kwargs: {"repo_head": "h"})
+
+    def crash(*args: object, **kwargs: object) -> dict:
+        raise RuntimeError("upstream said: bad key sk-crash-secret-123")
+
+    monkeypatch.setattr(track_b, "run_one", crash)
+    track_b.run_matrix(_args(tmp_path, retry=False))
+    written = (tmp_path / "out" / "run-x" / "results.jsonl").read_text(encoding="utf-8")
+    assert "RuntimeError" in written and "sk-crash-secret-123" not in written
+
+
 def test_a_repeated_condition_schedules_each_sample_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
