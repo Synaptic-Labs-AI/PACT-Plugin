@@ -6708,6 +6708,11 @@ class PACTMemory:
                 {bucket: 1}, store=self._db_path, current_id=own_id,
                 legacy_state=self._legacy_scope_state,
             )[0]["rekey"]
+            if command and "--only-placed-here" in command:
+                return (
+                    f"To move only {PLACED_MEMORIES}, preview it with {command} "
+                    "and add --apply only with the user's approval."
+                )
             if command:
                 return (
                     f"Preview moving that bucket with {command} and add --apply "

@@ -2108,6 +2108,8 @@ def test_an_update_into_this_checkouts_id_gets_the_reads_own_remedy(
     message = str(refused.value)
     assert f"rekey --from=widget --to={CANONICAL} --only-placed-here" in message, message
     assert message.count("rekey --from") == 1, message
+    # The partial move is described as one, not as a move of the bucket.
+    assert "To move only " in message and "moving that bucket" not in message, message
     assert _row_project(store) == NAME
     with sqlite3.connect(str(store)) as conn:
         assert conn.execute(
@@ -2140,6 +2142,7 @@ def test_an_update_into_this_checkouts_id_prints_the_whole_bucket_move(
     assert f"rekey --from=widget --to={CANONICAL}" in message, message
     assert "--only-placed-here" not in message, message
     assert message.count("rekey --from") == 1, message
+    assert "Preview moving that bucket" in message, message
     assert _row_project(store) == NAME
 
 
