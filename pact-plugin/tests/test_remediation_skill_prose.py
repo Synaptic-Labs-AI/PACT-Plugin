@@ -39,12 +39,17 @@ def _flatten(text: str) -> str:
 
 
 def _body_lines(path: Path) -> list:
-    """The file's lines with every markdown heading line removed."""
-    return [
-        line
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if not line.lstrip().startswith("#")
-    ]
+    """The file's lines with every markdown heading line removed. A line
+    inside a code fence is kept whatever it starts with: a `#` there is a
+    shell comment, not a heading."""
+    lines, fenced = [], False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and re.match(r"#{1,6}(\s|$)", line.lstrip()):
+            continue
+        lines.append(line)
+    return lines
 
 
 def _table_row(path: Path, first_cell: str) -> str:
@@ -9510,3 +9515,13 @@ def test_a_key_parameter_with_no_call_site_is_reported(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "_pass_openings", no_openings)
     envs = sorted(condition[1] for condition in route_inputs() if condition[0] == "env")
     assert envs == ["<pkg.m.reader: a key parameter no call site passes>"], envs
+
+
+def test_the_body_drops_headings_and_keeps_fenced_comments(tmp_path):
+    """`_body_lines` removes markdown headings, so a heading cannot satisfy
+    its own clause, and keeps a `#` line inside a code fence, which is a
+    shell comment the prose may document."""
+    doc = tmp_path / "doc.md"
+    doc.write_text("# Title\nProse.\n```bash\n# a shell comment\nrun it\n```\n## Section\n#hashtag\n",
+                   encoding="utf-8")
+    assert _body_lines(doc) == ["Prose.", "```bash", "# a shell comment", "run it", "```", "#hashtag"]
