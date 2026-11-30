@@ -518,7 +518,9 @@ def _probe_build(node_class, found, reached, depth=0):
     """A `node_class` node whose every field converts, built field by field
     in the order the compiler converts them. Handing each field an int first
     makes the compiler name the field's type; each field it names as an
-    identifier goes in `found`, and each field it reached in `reached`."""
+    identifier goes in `found`, and each field it reached in `reached`.
+    KNOWN LIMIT: it reads the compiler's error wording, so a Python release
+    that rewords it fails this probe with no change in the scanned code."""
     if depth > 5:
         return None
     # Every field is passed (a call missing a required field is deprecated

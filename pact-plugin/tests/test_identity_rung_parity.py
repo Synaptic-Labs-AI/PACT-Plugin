@@ -1682,6 +1682,8 @@ def _named_layout_forms() -> collections.Counter:
 # `test_each_named_layout_reason_states_the_code_at_its_site` derives each
 # reason's text from the code at each site and requires the reason to equal
 # it; a new form, or a form that calls another function, fails the census arm.
+# KNOWN LIMIT: a refactor that moves or respells these forms with no change in
+# behaviour fails the arm too; the table is then rewritten to the new code.
 NAMED_LAYOUT_FORMS = {
     ('_git_names_toplevel', 'binds', 'a call to one_git_answer'): (1, 'assigns a call to `one_git_answer` (not a predicate) to a local in `_git_names_toplevel` (predicate)'),
     ('_admin_dir_refusal', 'uses', 'an `if` or `elif` test: a call to _git_names_toplevel'): (1, 'uses a call to `_git_names_toplevel` (predicate) in an `if` or `elif` test in `_admin_dir_refusal` (refusal)'),
@@ -3164,6 +3166,9 @@ class TestAGitPathAnswerIsNeverStripped:
         assert pi._admin_dir_refusal(admin, checkout) is None
 
 
+# These read CPython's compiler error text. KNOWN LIMIT: a Python release
+# that rewords those errors fails the scanners' probes with no change here;
+# the patterns are then updated to the new wording.
 _CONVERSION_MISSING = re.compile(r'required field "(\w+)" missing from (\w+)')
 _CONVERSION_SORT = re.compile(r"expected some sort of (\w+)")
 _CONVERSION_IDENTIFIER = "AST identifier must be of type str"

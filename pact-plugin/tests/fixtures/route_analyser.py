@@ -1,6 +1,11 @@
 """The static route census and value trace of the identity detection:
 which inputs each route reads, which git questions ask a store-work value,
-and the helpers behind them. Its arms are in test_route_analyser.py."""
+and the helpers behind them. Its arms are in test_route_analyser.py.
+
+KNOWN LIMIT: it reads the code by static rules, so a refactor its rules do
+not follow can fail its arms with no change in behaviour, and a form outside
+them is not seen; `route_inputs` and `_traced_sources` list the forms they
+cover and the ones they do not."""
 import functools
 import re
 from pathlib import Path
