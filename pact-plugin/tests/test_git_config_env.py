@@ -11,7 +11,9 @@ Used by: pytest; real git, real files, no network.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -54,13 +56,34 @@ def test_the_identity_bare_read_answers_with_git_config_set(tmp_path, git_config
     assert pi._git_dir_is_bare(tmp_path / "hub.git") is True
 
 
+def _git_version() -> tuple:
+    out = subprocess.run(["git", "--version"], capture_output=True, text=True, check=True).stdout
+    return tuple(int(part) for part in re.findall(r"\d+", out)[:2])
+
+
+@pytest.mark.skipif(
+    _git_version() < (2, 42),
+    reason="git worktree add --orphan needs git 2.42 or later; the installed git is older",
+)
 def test_the_root_check_takes_a_bare_repository_with_git_config_set(tmp_path, git_config_set):
     """A linked worktree of a bare repository is a real checkout: its common
-    dir reads bare. RED WHEN GIT_CONFIG reaches the `--local` read."""
+    dir reads bare, asked directly and through the common dir git reports
+    from the worktree. RED WHEN GIT_CONFIG reaches the `--local` read. The
+    worktree's memory root is pinned too; it holds even then, because git
+    lists the worktree and a listed one is its own root."""
     hub = tmp_path / "hub.git"
+    worktree = tmp_path / "wt"
     _git("init", "-q", "--bare", str(hub))
-    _git("--git-dir", str(hub), "worktree", "add", "-q", "--orphan", str(tmp_path / "wt"))
+    _git("--git-dir", str(hub), "worktree", "add", "-q", "--orphan", str(worktree))
+    common = subprocess.run(
+        ["git", "-C", str(worktree), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True, text=True, check=True,
+        env={k: v for k, v in os.environ.items() if k != "GIT_CONFIG"},
+    ).stdout.strip()
+    assert Path(common).resolve() == hub.resolve()
     assert project_scope._repository_is_bare(hub) is True
+    assert project_scope._repository_is_bare(Path(common)) is True
+    assert project_scope._project_memory_root_cause(worktree) == (worktree, project_scope.ROOT_CAUSE_OK)
 
 
 def test_the_submodule_worktree_read_answers_with_git_config_set(tmp_path, git_config_set):
