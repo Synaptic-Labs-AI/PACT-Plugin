@@ -11,7 +11,7 @@ from helpers import cli_envelope as _cli
 from scripts.database import db_connection, ensure_initialized
 
 
-@pytest.mark.parametrize("value", ["", "  "])
+@pytest.mark.parametrize("value", ["", "  ", "\t", " \n "])
 def test_an_empty_to_is_refused(tmp_path, capfd, value):
     """RED WHEN an empty --to is read as no --to."""
     store = tmp_path / "m.db"
