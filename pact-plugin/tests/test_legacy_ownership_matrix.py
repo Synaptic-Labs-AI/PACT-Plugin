@@ -685,20 +685,26 @@ def test_s2_the_census_runs_at_most_once_per_command(tmp_path, monkeypatch, capf
             assert len(runs) == 1, runs
 
 
-def test_s2_the_census_is_skipped_when_file_rows_decide_foreign(tmp_path, monkeypatch, capfd):
+@pytest.mark.parametrize("row, listed", [(row_3, False), (row_6, True)], ids=["row-3", "control-row-6"])
+def test_s2_the_census_is_skipped_when_file_rows_decide_foreign(tmp_path, monkeypatch, capfd, row, listed):
+    """Row 3's foreign file row decides, so the session folders are never
+    listed. Row 6 is the control: no file row decides there, so the same
+    counter sees the census list them, and the zero on row 3 is not a blind
+    counter."""
     from shared.pact_context import reconstruct_session_dir
 
     assert_outside_repository(tmp_path)
-    layout = row_3(tmp_path, True)
-    _session_at(tmp_path, layout.root, "here")
-    layout.sessions["here"] = layout.root
+    layout = row(tmp_path, True)
+    if row is row_3:
+        _session_at(tmp_path, layout.root, "here")
+        layout.sessions["here"] = layout.root
     _seed(layout)
     sessions_root = Path(reconstruct_session_dir(str(layout.root), "x")).parent.parent
     listings = []
     real = os.listdir
 
     def counting(path="."):
-        if Path(path) == sessions_root:
+        if Path(path) == sessions_root or sessions_root in Path(path).parents:
             listings.append(path)
         return real(path)
 
@@ -707,7 +713,7 @@ def test_s2_the_census_is_skipped_when_file_rows_decide_foreign(tmp_path, monkey
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     code, envelope = _cli(["list", "--db-path", str(layout.store)], capfd)
     assert code == 0, envelope
-    assert listings == [], len(listings)
+    assert bool(listings) is listed, listings
 
 
 _EVIDENCE_KEYS = {"contained": "contained_rows", "foreign": "foreign_rows"}
