@@ -45,6 +45,7 @@ asks of that directory, once each.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -252,7 +253,7 @@ def rig(tmp_path_factory):
                 stdin=json.dumps({"context": f"{MARK}-row-no-sync"}))
     assert saved.returncode == 0, saved.stderr
     second = json.loads(saved.stdout)["result"]["memory_id"]
-    with sqlite3.connect(db) as conn:
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
         (canonical,) = conn.execute("SELECT project_id FROM memories WHERE id = ?", (first,)).fetchone()
         conn.execute("INSERT INTO files (id, path, project_id) VALUES ('f1', ?, ?)", (FILE_ROW, canonical))
         conn.execute("INSERT INTO memory_files (memory_id, file_id) VALUES (?, 'f1')", (first,))
@@ -308,7 +309,7 @@ def rig(tmp_path_factory):
     # bucket out of the read scope, and the routes above have read both of
     # those records. The two rows now carry the live legacy session, so the
     # bucket is vouched for and the list prints all three.
-    with sqlite3.connect(db) as conn:
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
         conn.execute(
             "UPDATE memories SET session_id = ? WHERE id IN ('l2', 'l3')", (LEGACY_LIVE,)
         )
