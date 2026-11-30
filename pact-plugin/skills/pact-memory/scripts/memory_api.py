@@ -4068,12 +4068,13 @@ class PACTMemory:
                 asked_start = Path(start_arg)
             repo_root = main_repo_root(common=cwd_common_dir, toplevel=cwd_toplevel, start=start_arg)
             if repo_root is None:
-                # NO ROOT: a forged worktree pointer, or git gave no toplevel
-                # (a bare repository gives none). The guard tells them apart,
-                # so a redirect is reported as a redirect and only a root git
-                # gave no toplevel for as having no working tree. With a
-                # common dir and `toplevel=None` the guard always declines,
-                # so the result is never None here.
+                # NO ROOT: a forged worktree pointer, a missing toplevel (a
+                # bare repository gives none), or a git dir git did not give
+                # or that would not resolve. The guard reports a redirect as a
+                # redirect, a missing git dir by its own arm, and every other
+                # cause as having no working tree. With a common dir and
+                # `toplevel=None` the guard always declines, so the result is
+                # never None here.
                 guarded = cast("_DetectedIdentity", _root_guard(
                     asked_start, cwd_common_dir, "git root",
                     toplevel=None,
@@ -4326,7 +4327,8 @@ class PACTMemory:
         A declaration that is present but cannot be honoured declines. `source`
         is one of `supplied`, `override file`, `CLAUDE_PROJECT_DIR`,
         `session record`, `worktree identity record`, `origin remote`,
-        `git root`, `user setting`, `cwd`, `unresolved`.
+        `git root`, `remote helper`, `unusable origin`, `loopback origin`,
+        `user setting`, `cwd`, `unresolved`.
         """
         detected = PACTMemory._detect_project_identity_with_legacy()
         return detected.project_id, detected.source
@@ -5369,8 +5371,10 @@ class PACTMemory:
 
         Keys, all seven emitted on every completed filing:
         - `project_id` — what the record was filed under;
-        - `source` — which of supplied / CLAUDE_PROJECT_DIR / session record /
-          worktree identity record / git root / cwd decided it;
+        - `source` — which of supplied / override file / CLAUDE_PROJECT_DIR /
+          session record / worktree identity record / origin remote / git root /
+          remote helper / unusable origin / loopback origin / user setting / cwd
+          decided it;
         - `id_shape` — `canonical`, `basename`, or `caller` when the payload
           supplied the id;
         - `cwd_repo` — the CANONICAL PROJECT ID of the process's working
