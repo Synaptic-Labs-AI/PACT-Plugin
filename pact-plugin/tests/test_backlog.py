@@ -3376,8 +3376,10 @@ def test_one_write_decides_the_root_check_once(tmp_path, monkeypatch, on_call):
     backlog's root and its refusal) reads the same answers and gives one
     cause. The questions are every command a clean write from a linked
     worktree runs, read from that write's own log. Each one, failing on its
-    first call, is asked once and every check gives one cause, and a
-    `git worktree list` failing so refuses the write with the guard's cause.
+    first call, is asked once, every check gives one cause, and the write
+    ends with the exit code and causes `first_call` pins for it: a
+    `git worktree list` failing so refuses the write with the guard's
+    cause, and a failed common-dir question refuses it before any check.
     Each one, failing on its second call, is never asked again, so the write
     is the clean write.
 
@@ -3416,6 +3418,17 @@ def test_one_write_decides_the_root_check_once(tmp_path, monkeypatch, on_call):
         "rev-parse --git-common-dir", "rev-parse --git-dir", "rev-parse --show-toplevel", "worktree list",
     )] == [True] * 4, questions
 
+    refused = backlog._EXIT_REFUSED
+    first_call = {
+        "rev-parse --git-common-dir": (refused, set()),
+        "rev-parse --show-toplevel": (refused, {None}),
+        "rev-parse --git-dir": (refused, {memory_api.REDIRECT_NO_GIT_DIR}),
+        "worktree list": (refused, {memory_api.REDIRECT_UNLISTABLE}),
+        "--get-all remote.origin.url": (backlog._EXIT_OK, {None}),
+    }
+    if on_call == 1:
+        # Control: every pinned question is one the clean write asks.
+        assert all(any(f" {words} " in f" {args} " for _, args in questions) for words in first_call), questions
     # The clean write asks each question once and several checks read the answers.
     outcomes = {"clean write": (_repeated(clean), len(clean_causes) >= 2,
                                 clean_code, set(clean_causes))}
@@ -3427,11 +3440,13 @@ def test_one_write_decides_the_root_check_once(tmp_path, monkeypatch, on_call):
             outcomes[question] = (repeated, commands == clean, code, set(causes))
             expected[question] = ([], True, backlog._EXIT_OK, {None})
         else:
-            listing = " worktree list " in f" {question[1]} "
-            outcomes[question] = (question in commands, repeated, len(set(causes)) <= 1,
-                                  (code, set(causes)) if listing else None)
-            expected[question] = (True, [], True,
-                                  (backlog._EXIT_REFUSED, {memory_api.REDIRECT_UNLISTABLE}) if listing else None)
+            # Each question's exit code and causes, with the question failing
+            # on its first call: a common dir git will not give refuses the
+            # write before any redirect check runs (no cause at all).
+            matched = [words for words in first_call if f" {words} " in f" {question[1]} "]
+            assert len(matched) == 1, (question, matched)
+            outcomes[question] = (question in commands, repeated, len(set(causes)) <= 1, (code, set(causes)))
+            expected[question] = (True, [], True, first_call[matched[0]])
     assert outcomes == expected
 
 
