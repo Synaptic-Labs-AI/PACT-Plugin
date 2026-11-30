@@ -1,7 +1,7 @@
 """
 Audit remediation for the repository-identity change.
 
-Four arms, one per defect the closing audit found in the shipped code:
+An arm per defect the closing audit found in the shipped code, among them:
 
 - the rekey target must be CANONICAL, because moving rows into a basename
   bucket is the misfile the command exists to prevent;
