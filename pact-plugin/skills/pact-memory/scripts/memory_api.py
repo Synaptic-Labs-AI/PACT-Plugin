@@ -6459,10 +6459,13 @@ class PACTMemory:
             # identity declines; every read says so (`_declined_folder_bucket`).
             self._declined_legacy = self._declined_folder_bucket()
             return []
-        # A READ MUST NOT INITIALISE THE STORE. Checked before
+        # A READ MUST NOT INITIALISE AN EXISTING OR NAMED STORE. Checked before
         # `_ensure_ready()` and before any read-write connection, so a 0-byte
         # store answers empty instead of being grown by the WAL pragma or the
-        # schema DDL.
+        # schema DDL. An ABSENT store at the default location is created by
+        # the first memory operation, a read included (`_schema_present`;
+        # SKILL.md says so under "What you must not do" and "Initialize and
+        # Check Status").
         if not self._schema_present():
             return []
         # Ensure memory system is ready (lazy initialization).
@@ -6534,7 +6537,7 @@ class PACTMemory:
             # identity declines; every read says so (`_declined_folder_bucket`).
             self._declined_legacy = self._declined_folder_bucket()
             return []
-        # A READ MUST NOT INITIALISE THE STORE (see `search`).
+        # A READ MUST NOT INITIALISE AN EXISTING OR NAMED STORE (see `search`).
         if not self._schema_present():
             return []
         # Ensure memory system is ready (lazy initialization).
@@ -6653,7 +6656,7 @@ class PACTMemory:
                 detected value that cannot be bound). A full 32-character
                 id still resolves.
         """
-        # A READ MUST NOT INITIALISE THE STORE. A by-id lookup on an empty
+        # A READ MUST NOT INITIALISE AN EXISTING OR NAMED STORE. A by-id lookup on an empty
         # store has no row to return, so it answers None without creating one.
         if not self._schema_present():
             return None
@@ -7331,7 +7334,7 @@ class PACTMemory:
             and _unusable_identifier(self._session_id)
         ):
             return []
-        # A READ MUST NOT INITIALISE THE STORE (see `search`).
+        # A READ MUST NOT INITIALISE AN EXISTING OR NAMED STORE (see `search`).
         if not self._schema_present():
             return []
         # Ensure memory system is ready (lazy initialization).
@@ -7451,7 +7454,7 @@ class PACTMemory:
                 raise ProjectScopeDisagreementError(
                     format_project_dir_disagreement(*disagreement)
                 )
-        # A READ MUST NOT INITIALISE THE STORE: an empty store has nothing to
+        # A READ MUST NOT INITIALISE AN EXISTING OR NAMED STORE: an empty store has nothing to
         # project, and `empty` is the honest outcome.
         if not self._schema_present():
             self._last_sync_status = SyncResult.EMPTY
@@ -7607,7 +7610,7 @@ class PACTMemory:
         Returns:
             Dictionary with database stats and capabilities.
         """
-        # A READ MUST NOT INITIALISE THE STORE. Checked BEFORE
+        # A READ MUST NOT INITIALISE AN EXISTING OR NAMED STORE. Checked BEFORE
         # `_ensure_ready()`, which can CREATE the schema on first use; an
         # uninitialized store has no counts to report.
         if not self._schema_present():
