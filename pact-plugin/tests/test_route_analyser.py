@@ -3159,6 +3159,19 @@ def test_a_rebound_key_parameter_is_reported_not_read_from_the_caller(tmp_path, 
     assert "PACT_A" not in envs and any(env.startswith("<pkg.m.r") for env in envs), envs
 
 
+def test_a_key_passed_by_keyword_is_the_one_read(tmp_path, monkeypatch):
+    """A key parameter passed by name, keyword-only or not, is read from the
+    keyword, not from the positional argument at its index. RED WHEN the
+    keyword is ignored."""
+    envs = _env_conditions(tmp_path, monkeypatch, (
+        "import os\n\n\n"
+        "def reader(first, *rest, key):\n    return os.environ.get(key)\n\n\n"
+        "def named(a, b):\n    return os.environ.get(b)\n\n\n"
+        "def caller():\n    named('x', b='PACT_B')\n    return reader('x', 'PACT_WRONG', key='PACT_REAL')\n"
+    ))
+    assert envs == ["PACT_B", "PACT_REAL"], envs
+
+
 def test_route_inputs_reads_home_through_a_path_s_expanduser(tmp_path, monkeypatch):
     """`Path(x).expanduser()` reads HOME as `os.path.expanduser` does, so an
     entry that calls only it has the home condition."""

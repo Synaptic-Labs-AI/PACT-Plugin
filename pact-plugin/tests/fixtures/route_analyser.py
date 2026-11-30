@@ -2110,9 +2110,20 @@ def _env_from_call_sites(graph, scanned, parameter_keys: dict) -> list:
             site = f"{key[0]}.py:{node.lineno}"
             passed.add(target)
             shift = _call_shift(target, graph.defs[target], node)
+            declared = graph.defs[target].args
+            positional = [arg.arg for arg in declared.posonlyargs + declared.args]
+            names = positional + [arg.arg for arg in declared.kwonlyargs]
+            keywords = {keyword.arg: keyword.value for keyword in node.keywords if keyword.arg}
             for position in sorted(parameter_keys[target]):
+                # Passed by name, the keyword is the argument; a keyword-only
+                # parameter has no positional argument at all.
                 index = position - shift
-                argument = node.args[index] if 0 <= index < len(node.args) else None
+                if names[position] in keywords:
+                    argument = keywords[names[position]]
+                elif position < len(positional):
+                    argument = node.args[index] if 0 <= index < len(node.args) else None
+                else:
+                    argument = None
                 if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
                     found.append((("env", argument.value), site, target))
                 elif isinstance(argument, ast.Name) and argument.id in constants and (
