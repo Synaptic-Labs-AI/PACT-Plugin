@@ -56,7 +56,8 @@ def _resolve_calls(tree) -> list[int]:
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "resolve"
-        and not node.args
+        # `p.resolve()`, and the unbound `Path.resolve(p)`, which takes it.
+        and (not node.args or ast.unparse(node.func.value) in ("Path", "pathlib.Path"))
     ]
 
 
@@ -65,8 +66,10 @@ def _loopfree_calls(tree) -> list[int]:
         node.lineno
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "loopfree_resolve"
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id == "loopfree_resolve")
+            or (isinstance(node.func, ast.Attribute) and node.func.attr == "loopfree_resolve")
+        )
     ]
 
 
@@ -97,13 +100,15 @@ def _own_nodes(function):
 
 
 def _realpath_calls(tree) -> dict:
-    """{function: os.path.realpath calls in it}, a nested function's calls
-    counted for it alone."""
+    """{function: calls named realpath in it, however imported or aliased},
+    a nested function's calls counted for it alone."""
     found: dict = {}
     for function in ast.walk(tree):
         if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
             count = sum(
-                isinstance(node, ast.Call) and ast.unparse(node.func) == "os.path.realpath"
+                isinstance(node, ast.Call) and (
+                    node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+                ) == "realpath"
                 for node in _own_nodes(function)
             )
             if count:
@@ -160,3 +165,21 @@ def test_the_census_flags_a_resolve_outside_a_runtime_error_handler():
     )
 
     assert sorted(set(_resolve_calls(tree)) - _guarded_lines(tree)) == [6, 9]
+
+
+def test_the_census_sees_the_other_spellings_of_each_call():
+    """Control: the unbound `Path.resolve(p)`, a `loopfree_resolve` reached
+    through its module, and a realpath imported by name or through an
+    aliased module are each found. RED WHEN a matcher reads only one
+    spelling."""
+    tree = ast.parse(
+        "from pathlib import Path\nfrom os.path import realpath\nimport os.path as osp\n"
+        "from shared import git_helpers\n"
+        "def f(p):\n"
+        "    Path.resolve(p)\n"
+        "    git_helpers.loopfree_resolve(p)\n"
+        "    return realpath(p), osp.realpath(p)\n"
+    )
+    assert _resolve_calls(tree) == [6]
+    assert _loopfree_calls(tree) == [7]
+    assert _realpath_calls(tree) == {"f": 2}
