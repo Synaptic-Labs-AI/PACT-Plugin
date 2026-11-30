@@ -509,6 +509,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_admin_gitdir_fifo.py",
         "tests/test_ascii_digit_boundaries.py",
         "tests/test_backlog_git_dir_start.py",
+        "tests/test_backlog_loop_safe_census.py",
         "tests/test_backlog_shared_git_dir_roots.py",
         "tests/test_backlog_slug_from_remote.py",
         "tests/test_bucket_evidence_reused_folder.py",
