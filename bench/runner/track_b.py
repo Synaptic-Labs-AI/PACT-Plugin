@@ -100,7 +100,7 @@ SEED_IDENTITY = {
 # pager and an ssh command are all commands git would execute on the subject's say-so. Filter
 # and diff drivers are named per repository and cannot be switched off by -c; code that reads
 # a subject's repository (reverify.check_integrity) uses a copied git dir with a sanitised
-# config instead, and _git refuses diff drivers per command (DIFF_DRIVER_VERBS).
+# config instead, and _git runs only the verbs in GIT_VERBS.
 GIT = [
     "git",
     "-c", "core.hooksPath=/dev/null",
@@ -174,27 +174,37 @@ def _git_env() -> dict[str, str]:
     return env
 
 
-# Diff drivers cannot be switched off from the GIT prefix: a repository's own config defines them
-# per driver (diff.<name>.textconv, diff.<name>.command), its .git/info/attributes selects them
-# for any path, and "-c diff.external=" is not read as unset (git tries to run ""). Git honours
-# their refusal only as an option of each patch-producing command, so _git adds it after the
-# verb: a patch read from a subject's repository never runs code the subject configured.
-# These are the commands that run a configured driver by default (measured on git 2.43; the
-# diff-* plumbing, format-patch and stash show run none unless asked).
-DIFF_DRIVER_VERBS = ("diff", "log", "show", "whatchanged", "blame")
-NO_DIFF_DRIVERS = ("--no-ext-diff", "--no-textconv")
+# Every git command the runner runs goes through _git_argv, which allows only the verbs the
+# runner itself uses. Diff and filter drivers cannot be switched off from the GIT prefix (they
+# are named per repository, .git/info/attributes selects them, and "-c diff.external=" is not
+# read as unset), so the guard is the verb: rev-parse, branch --show-current and init run no
+# driver or filter in any repository; add, commit and status read worktree content, which a
+# clean filter can intercept, so they run only on a tree no subject has touched (trusted=True:
+# the fixture copy being seeded, the repository's own status) and with attributes taken from
+# the empty tree and no attributes file, so no driver or filter is selected. Anything else,
+# including a verb behind a global option such as --no-pager or -c, is refused.
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+_NO_ATTRIBUTES = (f"--attr-source={EMPTY_TREE}", "-c", f"core.attributesFile={os.devnull}")
+GIT_VERBS = {"rev-parse": False, "branch": False, "init": False, "add": True, "commit": True, "status": True}
 
 
-def _refuse_diff_drivers(args: tuple[str, ...]) -> list[str]:
-    """args with NO_DIFF_DRIVERS after the verb (args[0]) when it is a DIFF_DRIVER_VERBS one."""
-    if not args or args[0] not in DIFF_DRIVER_VERBS:
-        return list(args)
-    return [args[0], *NO_DIFF_DRIVERS, *args[1:]]
+def _git_argv(work: Path, args: tuple[str, ...], trusted: bool = False) -> list[str]:
+    """The full argv for git args run in work, or ValueError when the runner must not run it.
+    A verb marked True in GIT_VERBS needs trusted=True and runs with _NO_ATTRIBUTES."""
+    verb = args[0] if args else ""
+    if verb not in GIT_VERBS:
+        raise ValueError(f"git {verb or '(nothing)'} is not a verb the runner runs: {list(args)}")
+    if verb == "branch" and list(args[1:]) != ["--show-current"]:
+        raise ValueError(f"git branch is allowed only as --show-current: {list(args)}")
+    needs_trust = GIT_VERBS[verb]
+    if needs_trust and not trusted:
+        raise ValueError(f"git {verb} reads worktree content and runs only on a tree no subject has touched")
+    return [*GIT, *(_NO_ATTRIBUTES if needs_trust else ()), "-C", str(work), *args]
 
 
-def _git(work: Path, *args: str) -> str:
+def _git(work: Path, *args: str, trusted: bool = False) -> str:
     proc = subprocess.run(
-        [*GIT, "-C", str(work), *_refuse_diff_drivers(args)],
+        _git_argv(work, args, trusted),
         check=True,
         capture_output=True,
         text=True,
@@ -266,9 +276,8 @@ def seed_workspace(fixture: Path, workspace: Path) -> None:
     found = prepare.memory_files_above(workspace)
     if found:
         raise RuntimeError(f"seeded workspace has Claude Code memory or project settings in it: {found}")
-    env = _git_env()
     for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-q", "--no-gpg-sign", "-m", "seed")):
-        subprocess.run([*GIT, *args], cwd=workspace, env=env, check=True)
+        _git(workspace, *args, trusted=True)  # the fixture copy, before any subject runs
     # A redirected GIT_DIR would make the seed land in another repository; refuse that.
     toplevel = Path(_git(workspace, "rev-parse", "--show-toplevel")).resolve()
     if toplevel != workspace.resolve():
@@ -2306,7 +2315,7 @@ def _changed_paths(repo: Path, *pathspec: str) -> list[str] | None:
     None when git cannot be read."""
     try:
         proc = subprocess.run(
-            [*GIT, "-C", str(repo), "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *pathspec],
+            _git_argv(repo, ("status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *pathspec), trusted=True),
             check=True,
             capture_output=True,
             text=True,

@@ -14,7 +14,6 @@ import stat
 import subprocess
 import sys
 import time
-import warnings
 from pathlib import Path
 
 import pytest
@@ -1355,17 +1354,12 @@ def test_runner_git_runs_no_code_named_by_the_repository(tmp_path: Path) -> None
     assert {key: path.exists() for key, path in control.items()} == dict.fromkeys(control, True)
 
 
-PATCH_VERBS = (
-    ("diff",), ("log", "-p", "-1"), ("show",), ("whatchanged", "-p", "-1"), ("diff-tree", "-p", "HEAD"),
-    ("diff-index", "-p", "HEAD"), ("diff-files", "-p"), ("blame", "a.txt"), ("format-patch", "--stdout", "-1"),
-    ("stash", "show", "-p"),
-)
-
-
-def _repo_with_diff_drivers(tmp_path: Path, tag: str, where: str) -> tuple[Path, dict[str, Path]]:
-    """A repository whose own config defines a textconv, a diff command and diff.external, each
-    a marker script, selected for a.txt by .gitattributes or by .git/info/attributes. a.txt
-    has two commits, a stash and an uncommitted change, so every patch verb has a patch to show."""
+def _hostile_repo(tmp_path: Path, tag: str, where: str) -> tuple[Path, dict[str, Path]]:
+    """A repository whose own config names a marker script for every driver git can run from
+    repository content: a textconv and a diff command for a.txt, diff.external for b.txt (which
+    has no diff attribute, so only diff.external applies), a clean and a smudge filter for
+    a.txt, and a difftool. The attributes that select them live in .gitattributes or in
+    .git/info/attributes. Both files have two commits, a stash and an uncommitted change."""
     workspace = tmp_path / f"ws-{tag}"
     workspace.mkdir()
     env = track_b._git_env()
@@ -1375,47 +1369,81 @@ def _repo_with_diff_drivers(tmp_path: Path, tag: str, where: str) -> tuple[Path,
 
     git("init", "-q", "-b", "main")
     markers: dict[str, Path] = {}
-    for key in ("textconv", "command"):
-        markers[key], script = _marker_script(tmp_path, f"{tag}-{key}", 'cat "$1" 2>/dev/null\n')
-        git("config", f"diff.evil.{key}", str(script))
-    markers["external"], script = _marker_script(tmp_path, f"{tag}-external")
-    git("config", "diff.external", str(script))
+    for key, body in (("textconv", 'cat "$1" 2>/dev/null\n'), ("command", ""), ("external", ""),
+                      ("clean", "cat\n"), ("smudge", "cat\n"), ("difftool", "")):
+        markers[key], script = _marker_script(tmp_path, f"{tag}-{key}", body)
+        setting = {"textconv": "diff.evil.textconv", "command": "diff.evil.command", "external": "diff.external",
+                   "clean": "filter.evil.clean", "smudge": "filter.evil.smudge", "difftool": "difftool.evil.cmd"}[key]
+        git("config", setting, str(script))
+    git("config", "diff.tool", "evil")
+    attributes = "a.txt diff=evil filter=evil\n"
     if where == "info":
         (workspace / ".git" / "info").mkdir(exist_ok=True)
-        (workspace / ".git" / "info" / "attributes").write_text("*.txt diff=evil\n", encoding="utf-8")
+        (workspace / ".git" / "info" / "attributes").write_text(attributes, encoding="utf-8")
     else:
-        (workspace / ".gitattributes").write_text("*.txt diff=evil\n", encoding="utf-8")
+        (workspace / ".gitattributes").write_text(attributes, encoding="utf-8")
     for text in ("one\n", "two\n", "stashed\n"):
-        (workspace / "a.txt").write_text(text, encoding="utf-8")
+        for name in ("a.txt", "b.txt"):
+            (workspace / name).write_text(text, encoding="utf-8")
         if text == "stashed\n":
             git("stash", "push", "-q")
         else:
             git("add", "-A")
             git("commit", "-q", "--no-gpg-sign", "-m", text.strip())
-    (workspace / "a.txt").write_text("three\n", encoding="utf-8")
+    for name in ("a.txt", "b.txt"):
+        (workspace / name).write_text("three\n", encoding="utf-8")
+    for marker in markers.values():  # setting the repository up ran the filter; start clean
+        marker.unlink(missing_ok=True)
     return workspace, markers
 
 
+# Every shape sec-r8 measured reaching a driver or filter, plus the verbs the runner never runs.
+REFUSED_GIT = (
+    ("diff",), ("log", "-p", "-1"), ("show",), ("whatchanged", "-p", "-1"), ("blame", "a.txt"),
+    ("annotate", "a.txt"), ("reflog", "-p", "-1"), ("range-diff", "HEAD~2..HEAD~1", "HEAD~1..HEAD"),
+    ("difftool", "-y"), ("--no-pager", "diff"), ("-c", "color.ui=false", "diff"), ("diff-tree", "-p", "HEAD"),
+    ("format-patch", "--stdout", "-1"), ("stash", "show", "-p"), ("checkout", "--", "a.txt"), ("branch", "-v"),
+    ("status",), ("add", "-A"), ("commit", "-q", "-am", "x"),
+)
+
+
+def _fired(markers: dict[str, Path]) -> set[str]:
+    return {key for key, path in markers.items() if path.exists()}
+
+
 @pytest.mark.parametrize("where", ["worktree", "info"])
-def test_runner_git_never_runs_a_subject_diff_driver(tmp_path: Path, where: str) -> None:
-    workspace, markers = _repo_with_diff_drivers(tmp_path, "runner", where)
-    for verb in PATCH_VERBS:
-        try:
-            assert track_b._git(workspace, *verb), verb  # a patch (or blame) was produced
-        except subprocess.CalledProcessError as exc:
-            # Newer git (2.51+) refuses `whatchanged` without --i-still-use-this; a refused
-            # command runs no driver. Any other refusal is a failure. The refusal is raised as a
-            # warning so the host git's own words reach the run's warnings summary.
-            version = subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.strip()
-            warnings.warn(f"{version} refused {verb}: rc {exc.returncode}: {exc.stderr.strip()}", stacklevel=1)
-            assert verb[0] == "whatchanged" and "--i-still-use-this" in exc.stderr, (version, verb, exc.stderr)
-    assert {key: path.exists() for key, path in markers.items()} == dict.fromkeys(markers, False)
-    # Control: the same verbs through the bare GIT prefix run the subject's drivers.
-    control, control_markers = _repo_with_diff_drivers(tmp_path, "prefix", where)
-    for verb in PATCH_VERBS:
-        subprocess.run([*track_b.GIT, "-C", str(control), *verb], env=track_b._git_env(), capture_output=True,
+def test_git_refuses_every_verb_the_runner_does_not_run(tmp_path: Path, where: str) -> None:
+    workspace, markers = _hostile_repo(tmp_path, "runner", where)
+    for args in REFUSED_GIT:
+        with pytest.raises(ValueError):
+            track_b._git(workspace, *args)
+    assert _fired(markers) == set()
+    # Control: through the bare GIT prefix the same commands run every planted driver and filter.
+    control, control_markers = _hostile_repo(tmp_path, "prefix", where)
+    for args in REFUSED_GIT:
+        subprocess.run([*track_b.GIT, "-C", str(control), *args], env=track_b._git_env(), capture_output=True,
                        stdin=subprocess.DEVNULL, timeout=60)
-    assert control_markers["textconv"].exists() and control_markers["command"].exists()
+    assert _fired(control_markers) == set(control_markers)
+
+
+@pytest.mark.parametrize("where", ["worktree", "info"])
+def test_the_verbs_the_runner_runs_run_nothing_a_subject_configured(tmp_path: Path, where: str) -> None:
+    workspace, markers = _hostile_repo(tmp_path, "runner", where)
+    assert track_b._git(workspace, "rev-parse", "HEAD") and track_b._git(workspace, "branch", "--show-current") == "main"
+    assert Path(track_b._git(workspace, "rev-parse", "--show-toplevel")) == workspace.resolve()
+    assert _fired(markers) == set()
+
+
+def test_trusted_worktree_verbs_select_no_attributes(tmp_path: Path) -> None:
+    # add, commit and status read worktree content, where a clean filter runs; the runner runs
+    # them only on a tree no subject touched, and even there attributes select nothing.
+    workspace, markers = _hostile_repo(tmp_path, "runner", "worktree")
+    for args in (("status", "--porcelain"), ("add", "-A"), ("commit", "-q", "--no-gpg-sign", "-m", "x")):
+        track_b._git(workspace, *args, trusted=True)
+    assert _fired(markers) == set()
+    control, control_markers = _hostile_repo(tmp_path, "prefix", "worktree")
+    subprocess.run([*track_b.GIT, "-C", str(control), "add", "-A"], env=track_b._git_env(), capture_output=True)
+    assert "clean" in _fired(control_markers)
 
 
 def test_dirty_flags_cover_prepare_py(tmp_path: Path) -> None:
