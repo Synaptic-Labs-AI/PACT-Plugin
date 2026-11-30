@@ -2599,6 +2599,9 @@ class TestEachCliCommandAsksGitEachQuestionOnce:
         (bin_dir / "git").chmod(0o755)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "PACT_", "GIT_"))}
         env.update(
+            # The suite's own git isolation, which the GIT_ strip above drops:
+            # no /etc/gitconfig rule can change the git calls counted here.
+            GIT_CONFIG_NOSYSTEM="1",
             PATH=f"{bin_dir}{os.pathsep}{env['PATH']}", HOME=str(home),
             CLAUDE_CONFIG_DIR=str(home / ".claude"),
             PACT_TEST_MEMORY_DIR=str(identity_env / "memdir"),
