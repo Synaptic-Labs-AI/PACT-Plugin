@@ -326,8 +326,10 @@ def scopes(tree: ast.Module):
 
 def resolve_constant(node, scope_bindings: dict, seen: frozenset = frozenset()):
     """The string constant an expression holds, following name bindings
-    through aliases; a name with any binding to the target resolves to it.
-    None when it cannot be resolved statically (a parameter, a call)."""
+    through aliases. A name bound to several constants resolves to "reason"
+    when one of them is "reason" (the census's one target), else to the
+    smallest. None when it cannot be resolved statically (a parameter, a
+    call)."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.Name) and node.id not in seen and node.id in scope_bindings:

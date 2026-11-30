@@ -106,7 +106,10 @@ def test_silent_from_a_worktree_of_the_same_project():
     returns the MAIN repo root rather than the worktree path. Measured: from
     `.worktrees/fix/<branch>` it returns the project root. Were it
     `--show-toplevel` instead, this guard would fire on every worktree save
-    and be worthless. This arm is what fails if that resolution is changed.
+    and be worthless. This arm patches `main_repo_root` and
+    `main_repo_common_dir`, so it pins the warning's comparison of the
+    answers it is given, not git's resolution; real-repository worktree
+    coverage of that resolution lives in the resolver and backlog tests.
     """
     assert _warning("PACT-prompt", Path("/Users/mj/Sites/collab/PACT-prompt")) is None
 

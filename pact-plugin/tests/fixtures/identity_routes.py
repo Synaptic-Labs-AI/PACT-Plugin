@@ -558,7 +558,9 @@ def _git_root_subdirectory(monkeypatch, target, elsewhere):
 
 def _git_root_via_symlink(monkeypatch, target, elsewhere):
     link = elsewhere / "cwd-link"
-    if not link.exists():
+    if os.path.lexists(link) and os.readlink(link) != str(target):
+        link.unlink()  # a link left from another target would answer for it
+    if not os.path.lexists(link):
         link.symlink_to(target)
     monkeypatch.chdir(link / "sub")
     return _detect()
