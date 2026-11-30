@@ -804,3 +804,24 @@ def test_the_existence_check_is_on_the_retained_workspace_not_the_recorded_path(
     assert failures == [f"workspace missing: {run_dir / 'workspace'}"]
     assert "retained run directory" in reverify.INTEGRITY_CHECKS[0]
     assert "recorded in the row" not in reverify.INTEGRITY_CHECKS[0]
+
+
+
+def test_a_committed_derivation_carries_its_caveats_file_whole_and_last() -> None:
+    """The reverify command reads reverify-caveats.json and appends its entries after the
+    re-verification's own caveats (no --caveat is given), so a caveat added to that file without
+    regenerating, or dropped from the artifact, reds."""
+    derived = [run for run in _runs() if (run / "reverify-caveats.json").is_file()]
+    assert derived
+    for run in derived:
+        caveats_file = json.loads((run / "reverify-caveats.json").read_text(encoding="utf-8"))
+        for document in (_scorecard(run), _summary(run)):
+            assert document["caveats"][-len(caveats_file):] == caveats_file, run
+
+
+def test_the_baseline_states_that_its_hidden_tests_differ_from_the_sessions() -> None:
+    """The session-time bench/tasks tree was not recorded and hidden tests changed after the
+    sessions ran; the machine-readable caveats say so, not only the report prose."""
+    for run in [run for run in _runs() if "derivation" in _scorecard(run)]:
+        assert any("hidden tests the re-verification ran" in caveat and "was not recorded" in caveat
+                   for caveat in _scorecard(run)["caveats"]), run
