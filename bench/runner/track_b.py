@@ -1607,7 +1607,8 @@ def _sentinel_done(sentinel: Path) -> bool:
 # attempt timed out) are not measurements; they are counted apart and never enter a rate.
 MEASURED_STATUSES = {"success", "timeout", "hidden_fail", "exited_incomplete"}
 UNMEASURED_STATUSES = {"error", "no_verdict"}
-# Only a harness error is retryable: retrying a measured outcome would re-roll the subject.
+# Only a harness error is retryable: retrying a measured outcome would re-roll the subject, and so
+# would retrying no_verdict (its session finished; a retry re-runs the session, not the verifier).
 RETRYABLE_STATUSES = {"error"}
 
 
@@ -2392,6 +2393,8 @@ RUN_CAVEATS = [
     "hidden tests passed; a run the verifier never judged is no_verdict or error whatever its cap",
     "n, rates and means cover measured rows only (success, timeout, hidden_fail, exited_incomplete); "
     "error and no_verdict rows are listed under unmeasured and never enter a rate",
+    "--retry-errors re-runs error rows only: a no_verdict row (its session finished, every verifier "
+    "attempt timed out) is never re-run, because a retry re-runs the session and would re-roll the subject",
     "elapsed_seconds runs from spawn until the session is closed and its processes swept, before "
     "verification: it includes the startup screens, up to 15 s of quiet wait, the Ctrl-C and /exit, "
     "and the post-session process sweep; session_seconds is prompt-to-end-of-wait",

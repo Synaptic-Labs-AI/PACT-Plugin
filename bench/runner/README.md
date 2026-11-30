@@ -58,7 +58,10 @@ session group is killed.
 `--retry-errors` re-runs only `error` rows in an existing run-id, and only those
 inside this invocation's `--tasks`, `--conditions` and `--samples` (an error row
 outside the selection stays in `results.jsonl` and in `unmeasured`); a measured
-outcome is never re-run. The replaced row is appended to `retried.jsonl` before
+outcome is never re-run. A `no_verdict` row is never re-run either, though it is
+unmeasured: the session finished and only its verifier timed out, and a retry
+re-runs the whole session, which would re-roll the subject. It stays listed
+under `unmeasured`. The replaced row is appended to `retried.jsonl` before
 `results.jsonl` is rewritten, its run directory is moved to
 `replaced/<task>/<condition>/sample-N/attempt-K` rather than deleted, and the
 scorecard lists it under `retried_attempts`. A scorecard for a resumed run-id

@@ -1748,3 +1748,16 @@ def test_run_matrix_closes_the_venv_window_of_a_job_that_raised(tmp_path: Path, 
     monkeypatch.setattr(track_b, "run_one", crash)
     assert track_b.run_matrix(_args(tmp_path, retry=False)) == 1
     assert track_b._VENV_WINDOWS == {}
+
+
+def test_retry_errors_does_not_rerun_a_no_verdict_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A no_verdict row is unmeasured but its session finished: a retry would re-run the
+    session and re-roll the subject, so --retry-errors leaves it, and a caveat says so."""
+    row = {"task": "probe", "condition": "pact", "sample": 1, "status": "no_verdict", "outcome_pass": False}
+    out, calls = _seed(tmp_path, monkeypatch, row)
+    assert track_b.run_matrix(_args(tmp_path, retry=True)) == 1
+    assert calls == []
+    assert not (out / "retried.jsonl").exists()
+    scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert [item["status"] for item in scorecard["unmeasured"]] == ["no_verdict"]
+    assert any("no_verdict row" in caveat and "never re-run" in caveat for caveat in scorecard["caveats"])
