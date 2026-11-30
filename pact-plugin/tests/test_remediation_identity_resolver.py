@@ -1480,6 +1480,8 @@ class TestLegacyScopeHasOneKeySet:
         # each be a full record. Every named state was actually reached.
         assert states["no candidate"] is None
         del states["no candidate"]
+        assert states["verified"]["verified"] and states["verified"]["included"]
+        assert states["included_unverified"]["included_unverified"]
         assert states["unproven"]["unproven"]
         assert states["excluded"]["excluded"]
         assert states["case_variant"]["case_variant"] == ["CASE"]
