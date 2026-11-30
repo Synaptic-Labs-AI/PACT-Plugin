@@ -391,9 +391,10 @@ def test_a_bucket_with_no_memories_is_not_an_earlier_id(tmp_path, monkeypatch):
 
 
 def test_a_submodule_is_not_an_earlier_id_of_its_superproject(tmp_path, monkeypatch, caplog):
-    """A real submodule with its own origin: its session's dated memory on a
-    file in it is the submodule's bucket, not the superproject's under an
-    earlier id. RED WHEN the earlier-id path counts submodule rows as the
+    """A real submodule, added from a local path (so its own origin is that
+    path, and its memory is filed under the upstream's id): its dated memory
+    on a file in it is the submodule's bucket, not the superproject's under
+    an earlier id. RED WHEN the earlier-id path counts submodule rows as the
     superproject's (the submodule exemption)."""
     assert_outside_repository(tmp_path)
     upstream = make_repo(tmp_path / "libup", remote="https://github.com/acme/lib.git")
