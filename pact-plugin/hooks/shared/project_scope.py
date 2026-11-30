@@ -922,8 +922,8 @@ def _record_names_declaration(identity: Optional[dict], declared: Path) -> bool:
     if not isinstance(identity, dict):
         return False
     try:
-        return identity.get("declared") == os.path.realpath(declared)
-    except (OSError, ValueError):
+        return identity.get("declared") == str(loopfree_resolve(declared))
+    except (OSError, RuntimeError, ValueError):
         return False
 
 
@@ -980,10 +980,13 @@ def record_resolution(
     recorded_worktree = identity.get("worktree")
     if not isinstance(recorded_worktree, str) or not os.path.isabs(recorded_worktree):
         return RECORD_CORRUPT, None
+    # LOOP-SAFE: `os.path.realpath` returns a looped path without raising,
+    # and a loop inside the recorded worktree would then pass the
+    # containment test below.
     try:
-        declared_real = Path(os.path.realpath(declared))
-        worktree_real = Path(os.path.realpath(recorded_worktree))
-    except (OSError, ValueError):
+        declared_real = loopfree_resolve(declared)
+        worktree_real = loopfree_resolve(recorded_worktree)
+    except (OSError, RuntimeError, ValueError):
         return RECORD_CORRUPT, None
     if declared_real != worktree_real and worktree_real not in declared_real.parents:
         return RECORD_CORRUPT, None
