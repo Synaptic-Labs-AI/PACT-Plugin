@@ -1704,9 +1704,9 @@ def _read_common_dir(directory: str) -> Any:
 def loopfree_resolve(path: Any) -> Path:
     """`shared.git_helpers.loopfree_resolve`: resolve, raising RuntimeError on a
     symlink loop on every Python."""
-    from shared.git_helpers import loopfree_resolve as resolve
+    from shared.git_helpers import loopfree_resolve as shared_resolve
 
-    return resolve(path)
+    return shared_resolve(path)
 
 
 def _valid_headref(path: str) -> bool:

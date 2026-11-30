@@ -7471,6 +7471,10 @@ class TestEveryRouteEntryConditionIsARoute:
             "a method of a path loopfree_resolve gave back for a git dir the identity layer "
             "already read; a path step, it asks git nothing"
         ),
+        ("call", "<call to no function working_memory: loopfree_resolve(...).relative_to>"): (
+            "the containment step of a declared CLAUDE.md root against a path the caller "
+            "already resolved; a path step, it asks git nothing"
+        ),
         ("call", "loopfree_resolve"): (
             "git_helpers' one copy of a symlink-loop-aware resolve, of a path the identity "
             "layer already holds; it asks git nothing"

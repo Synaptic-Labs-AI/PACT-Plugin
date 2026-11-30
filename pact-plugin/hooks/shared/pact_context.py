@@ -34,6 +34,7 @@ from .session_state import (
 # resolve_agent_name Step 3.5 to recover a tmux teammate's friendly name.
 from .session_registry import resolve as _registry_resolve
 from .paths import get_claude_config_dir
+from .git_helpers import loopfree_resolve
 # constants is a leaf (imports only .paths), so this edge cannot cycle —
 # the REVERSE edge (constants -> pact_context) WOULD, via session_state, and
 # is exactly why the resolver below lives HERE rather than in constants.py.
@@ -251,7 +252,7 @@ def project_slug(project_dir: str) -> str:
     if not project_dir:
         return ""
     try:
-        return Path(project_dir).resolve().name
+        return loopfree_resolve(project_dir).name
     except (OSError, RuntimeError):
         return Path(project_dir).name
 

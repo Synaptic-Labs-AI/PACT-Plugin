@@ -71,6 +71,7 @@ except ImportError:
 # production entry `cli.py` puts only the skill root on sys.path, and
 # pact_session's bootstrap is what adds hooks/.
 from shared.claude_md_markers import Document, Located, State, parse, uncertainty_added
+from shared.git_helpers import loopfree_resolve
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -2064,9 +2065,9 @@ def _target_is_inside_the_declared_project_dir(resolved_target: Path) -> bool:
     if not declared:
         return False
     try:
-        Path(resolved_target).resolve().relative_to(Path(declared).resolve())
+        loopfree_resolve(resolved_target).relative_to(loopfree_resolve(declared))
     except (ValueError, OSError, RuntimeError):
-        # RuntimeError: a symlink loop, on Pythons before 3.13.
+        # RuntimeError: a symlink loop (`loopfree_resolve`).
         return False
     return True
 

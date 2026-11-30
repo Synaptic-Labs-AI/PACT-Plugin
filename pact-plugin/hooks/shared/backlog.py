@@ -66,6 +66,7 @@ from shared.backlog_store import (  # noqa: E402  # follows the sys.path bootstr
     validate,
 )
 from shared.paths import get_backlog_dir  # noqa: E402  # follows the bootstrap
+from shared.git_helpers import loopfree_resolve  # noqa: E402  # follows the bootstrap
 
 # Exit codes.
 #
@@ -520,13 +521,13 @@ def checkout_roots(recorded: Any = None) -> List[str]:
         if common is None:
             records = None
         if not isinstance(records, list) or not _lists_first(records, root, common):
-            roots = [str(Path(root).resolve())]
+            roots = [str(loopfree_resolve(root))]
         else:
             roots = [str(path) for path in memory_api.project_identity.verified_worktree_roots(root, common, records)]
             for record in records[1:]:
                 path = record[0][len("worktree "):]
                 if not os.path.lexists(path):
-                    roots.append(str(Path(path).resolve()))
+                    roots.append(str(loopfree_resolve(path)))
     except (OSError, RuntimeError, ValueError):
         roots = [str(root)]
     if common is not None and isinstance(recorded, list):
@@ -545,10 +546,10 @@ def _lists_first(records: List[List[str]], root: Any, common: Optional[Path]) ->
     was dropped) puts nothing first. Raises what `Path.resolve` raises."""
     if common is None or not records:
         return False
-    first = Path(records[0][0][len("worktree "):]).resolve()
-    common_path = Path(common).resolve()
+    first = loopfree_resolve(records[0][0][len("worktree "):])
+    common_path = loopfree_resolve(common)
     listed_main = [common_path.parent] if common_path.name == ".git" else []
-    return first in (Path(root).resolve(), common_path, *listed_main)
+    return first in (loopfree_resolve(root), common_path, *listed_main)
 
 
 def _names_common_dir(checkout: Any, common: Path) -> bool:
@@ -562,12 +563,12 @@ def _names_common_dir(checkout: Any, common: Path) -> bool:
     dot_git = Path(checkout) / ".git"
     try:
         if dot_git.is_dir() and not dot_git.is_symlink():
-            return dot_git.resolve() == Path(common).resolve()
+            return loopfree_resolve(dot_git) == loopfree_resolve(common)
         text = identity.read_git_file(dot_git)
         target = identity.gitfile_target(text) if text is not None else None
         if target is None:
             return False
-        return (Path(checkout) / target).resolve() == Path(common).resolve()
+        return loopfree_resolve(Path(checkout) / target) == loopfree_resolve(common)
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -1848,8 +1849,8 @@ def _plan_resolves(root: Path, plan: str) -> bool:
     file being probed.
     """
     try:
-        base = root.resolve()
-        target = (base / plan).resolve()
+        base = loopfree_resolve(root)
+        target = loopfree_resolve(base / plan)
     except (OSError, RuntimeError, ValueError):
         return False
     return (target == base or base in target.parents) and target.exists()

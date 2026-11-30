@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from .failure_cause import failure_cause
 from .paths import get_claude_config_dir
+from .git_helpers import loopfree_resolve
 
 # The finder is imported inside the functions that use it: shared/__init__.py
 # imports this module, so a module-level import would load it in every hook.
@@ -1958,8 +1959,8 @@ def match_project_claude_md(file_path_str: str) -> Path | None:
             if not project_dir:
                 return None
             target_path = Path(project_dir) / target_path
-        target = target_path.resolve()
-        canonical = project_md.resolve()
+        target = loopfree_resolve(target_path)
+        canonical = loopfree_resolve(project_md)
     except (OSError, RuntimeError):
         return None
 
