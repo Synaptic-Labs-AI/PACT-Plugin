@@ -279,7 +279,7 @@ def test_every_emitted_key_is_present(mem, key):
 
     The parameter list is the seven keys the emitted shape carries
     (`project_id`, `source`, `id_shape`, `cwd_repo`, `override_ignored`,
-    `legacy_scope`, `location_divergence`), matching the corrected docstring.
+    `legacy_scope`, `location_divergence`), as the save docstring lists them.
     This arm proves every listed key IS emitted, one key per case; it does NOT
     prove the dict has exactly seven keys and no others — an extra key would
     not redden it, and the arm claims no more than the subset it asserts.
