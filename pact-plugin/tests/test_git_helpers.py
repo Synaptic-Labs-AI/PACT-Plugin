@@ -403,3 +403,31 @@ def test_a_timed_out_read_is_not_the_answer_for_a_longer_wait(tmp_path, monkeypa
         kept = run_git(question, timeout=1, once_per_pass=True)
 
     assert (short, longer, kept, calls) == (None, answer, answer, [1, 30])
+
+
+@pytest.mark.parametrize("python", ["3.12", "3.13"])
+def test_loopfree_resolve_raises_on_a_symlink_loop_on_every_python(tmp_path, monkeypatch, python):
+    """Python 3.12's resolve raises RuntimeError on a symlink loop; 3.13's
+    returns the looped path (measured, 3.13.18; simulated here). The helper
+    raises RuntimeError on both, and a path that does not exist still
+    resolves. RED WHEN the loop is caught only through resolve raising."""
+    import os
+    from pathlib import Path
+
+    from shared.git_helpers import loopfree_resolve
+
+    (tmp_path / "loop-a").symlink_to(tmp_path / "loop-b")
+    (tmp_path / "loop-b").symlink_to(tmp_path / "loop-a")
+    if python == "3.13":
+        real = Path.resolve
+
+        def resolve(self, strict=False):
+            try:
+                return real(self, strict=strict)
+            except RuntimeError:
+                return Path(os.path.abspath(self))
+
+        monkeypatch.setattr(Path, "resolve", resolve)
+    with pytest.raises(RuntimeError):
+        loopfree_resolve(tmp_path / "loop-a")
+    assert loopfree_resolve(tmp_path / "absent" / "x") == (tmp_path / "absent" / "x").resolve()

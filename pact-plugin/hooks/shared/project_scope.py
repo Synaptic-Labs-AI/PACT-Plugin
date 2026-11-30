@@ -37,6 +37,7 @@ from typing import List, NamedTuple, Optional, Set, Tuple
 
 from . import state_file
 from .git_helpers import (
+    loopfree_resolve,
     CORE_BARE_ARGS,
     core_bare_answer_from,
     git_ceiling_directories,
@@ -189,7 +190,7 @@ def same_repository(env_dir: Path, base: Path) -> bool:
     if common_dir is None:
         return False
     try:
-        return common_dir.parent == Path(base).resolve()
+        return common_dir.parent == loopfree_resolve(base)
     except (OSError, RuntimeError):
         # RuntimeError: a symlink loop, on Pythons before 3.13.
         return False
@@ -389,7 +390,7 @@ def _raw_rev_parse(directory: Path, flag: str) -> tuple[Optional[Path], bool]:
     if not path.is_absolute():
         path = Path(directory) / path
     try:
-        return path.resolve(), True
+        return loopfree_resolve(path), True
     except (OSError, RuntimeError):
         # resolve() does not raise OSError for an unreadable parent, but a
         # symlink loop raises RuntimeError; both are "answer unusable".
@@ -463,7 +464,7 @@ def _checkout_of_git_dir(
     """`git_dir_checkout` from the git dir and common dir git already gave
     for `directory`, so a caller that has asked them asks nothing again."""
     try:
-        where = directory.resolve()
+        where = loopfree_resolve(directory)
     except (OSError, RuntimeError):
         return False, None
     if where != git_dir and git_dir not in where.parents:
@@ -487,7 +488,7 @@ def _checkout_of_git_dir(
     if not ran or named != git_dir:
         return True, None
     try:
-        return True, candidate.resolve()
+        return True, loopfree_resolve(candidate)
     except (OSError, RuntimeError):
         return True, None
 
@@ -516,7 +517,7 @@ def _unnamed_main_worktree_root(
         # A `.git` that cannot be examined (any failure but absence) leaves
         # the worktree unverified rather than reading as no main checkout.
         os.stat(marker)
-        if marker.resolve() == common_dir:
+        if loopfree_resolve(marker) == common_dir:
             return None
     except (FileNotFoundError, NotADirectoryError):
         pass
@@ -881,7 +882,7 @@ def _listed_worktrees_result(
             path = Path(raw)
             if not path.is_absolute():
                 path = base / path
-            listed.add(path.resolve())
+            listed.add(loopfree_resolve(path))
         except (OSError, RuntimeError):
             # A symlink loop raises RuntimeError; an unusable record is
             # skipped rather than aborting the listing.
@@ -988,7 +989,7 @@ def record_resolution(
         return RECORD_CORRUPT, None
     try:
         common_dir = Path(common_dir_str)
-        candidate = common_dir.parent.resolve()
+        candidate = loopfree_resolve(common_dir.parent)
         if not candidate.is_dir():
             return RECORD_CORRUPT, None
     except (OSError, RuntimeError):
@@ -1000,7 +1001,7 @@ def record_resolution(
     if not ran or common_again is None:
         return RECORD_CORRUPT, None
     try:
-        if common_again != common_dir.resolve():
+        if common_again != loopfree_resolve(common_dir):
             return RECORD_CORRUPT, None
     except (OSError, RuntimeError):
         return RECORD_CORRUPT, None
@@ -1088,8 +1089,8 @@ def stays_in_declared_project(
     """
     declared = Path(declared)
     try:
-        resolved = Path(resolved_root).resolve()
-        if declared.resolve() == resolved:
+        resolved = loopfree_resolve(resolved_root)
+        if loopfree_resolve(declared) == resolved:
             return True
     except (OSError, RuntimeError, ValueError):
         # ValueError: an embedded NUL in the declaration. A path that cannot
@@ -1112,7 +1113,7 @@ def stays_in_declared_project(
                 resolved
             ):
                 return False
-            if declared.resolve() in _listed_worktrees(resolved):
+            if loopfree_resolve(declared) in _listed_worktrees(resolved):
                 return True
             # THE RECORD IS TRUSTED ONLY WHEN THE RECORDED CHECKOUT CONTAINS
             # THE DECLARATION (`record_resolution`'s containment). Without
@@ -1227,7 +1228,7 @@ def get_worktree_identity_from_session_record() -> dict:
         # and it does NOT raise for a merely deleted path (non-strict), so
         # the removed-worktree case this record exists for still reads back.
         try:
-            Path(value).resolve()
+            loopfree_resolve(value)
         except (OSError, RuntimeError, ValueError):
             return {}
     return record
@@ -1486,7 +1487,7 @@ def user_global_documents() -> Tuple[Path, ...]:
             located = source()
             if located is None:
                 continue
-            forms = [located.absolute().resolve(strict=False)]
+            forms = [loopfree_resolve(located.absolute())]
             if config_derived:
                 forms.append(Path(os.path.abspath(located)))
         except (OSError, RuntimeError, KeyError, ValueError):
@@ -1548,7 +1549,7 @@ def enclosing_main_checkout(root: Path) -> Optional[Path]:
     if not ran or toplevel is None:
         return None
     try:
-        root_real = Path(root).resolve()
+        root_real = loopfree_resolve(root)
     except (OSError, RuntimeError):
         return None
     if toplevel == root_real or toplevel not in root_real.parents:

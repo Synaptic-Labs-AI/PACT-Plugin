@@ -7189,8 +7189,13 @@ class TestEveryRouteEntryConditionIsARoute:
         ("call", "<call to no function memory_api: a method of what _root_guard returns>"): (
             "a method of what _root_guard returned"
         ),
-        ("call", "<call to no function memory_api: a method of what main_repo_common_dir returns>"): (
-            "a method of main_repo_common_dir's result, which the census cannot type"
+        ("call", "<call to no function project_identity: a method of what loopfree_resolve returns>"): (
+            "a method of a path loopfree_resolve gave back for a git dir the identity layer "
+            "already read; a path step, it asks git nothing"
+        ),
+        ("call", "loopfree_resolve"): (
+            "git_helpers' one copy of a symlink-loop-aware resolve, of a path the identity "
+            "layer already holds; it asks git nothing"
         ),
         ("call", "<call to no function shared.project_scope: sessions_root.glob>"): (
             "a method of sessions_root, built from get_claude_config_dir(), which the "
@@ -7569,19 +7574,7 @@ class TestEveryRouteEntryConditionIsARoute:
         ('call', '<call to no function project_identity: back.is_absolute>'): (
             "a method of the path a worktree's gitdir file names, which the census cannot type; it checks that a listed worktree points back at its marker, for the read scope" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function project_identity: back.resolve>'): (
-            "a method of the path a worktree's gitdir file names, which the census cannot type; it checks that a listed worktree points back at its marker, for the read scope" + _AFTER_DETECTION
-        ),
-        ("call", "<call to no function project_identity: admin.is_absolute>"): (
-            "a method of the path a listed worktree's .git file names, which the census cannot type; it checks that the worktree's admin dir sits under the common dir, for the read scope" + _AFTER_DETECTION
-        ),
-        ("call", "<call to no function project_identity: admin.resolve>"): (
-            "a method of the path a listed worktree's .git file names, which the census cannot type; it checks that the worktree's admin dir sits under the common dir, for the read scope" + _AFTER_DETECTION
-        ),
         ("call", "<call to no function project_identity: resolved.is_absolute>"): (
-            "a method of the path a .git file's gitdir line names, which the census cannot type; it finds where a redirected checkout's git dir is"
-        ),
-        ("call", "<call to no function project_identity: resolved.resolve>"): (
             "a method of the path a .git file's gitdir line names, which the census cannot type; it finds where a redirected checkout's git dir is"
         ),
         ("call", "gitfile_target"): (
@@ -7708,9 +7701,6 @@ class TestEveryRouteEntryConditionIsARoute:
         ("call", "<call to no function shared.project_scope: a method of what get_claude_config_dir returns>"): (
             "a method of the config directory get_claude_config_dir returns, which the census "
             "cannot type"
-        ),
-        ("call", "<call to no function shared.project_scope: forms.append>"): (
-            "adds a path form to a local list of one located document's forms"
         ),
         ("call", "<call to no function shared.project_scope: located.absolute>"): (
             "a method of a located document path, which the census cannot type"

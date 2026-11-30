@@ -5618,13 +5618,18 @@ class TestNoRouteBindsWithoutAGitDir:
         own = pi.normalize_remote_url(OWN)
         assert {answer[0] for answer in answers.values()} == {own}, answers
 
-    def test_a_git_dir_that_will_not_resolve_is_no_root(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("python", ["3.12", "3.13"])
+    def test_a_git_dir_that_will_not_resolve_is_no_root(self, tmp_path, monkeypatch, python):
         """A `--git-dir` answer that names a symlink loop resolves to
         nothing, so the root lookup gives no root and the guard names the
-        path that would not resolve."""
+        path that would not resolve, on every Python: 3.12's resolve raises
+        on the loop, 3.13's returns it (simulated). RED WHEN the loop is
+        caught only through resolve raising."""
         from scripts import memory_api
 
         assert_outside_repository(tmp_path)
+        if python == "3.13":
+            _resolve_as_python_3_13(monkeypatch)
         checkout = make_repo(tmp_path / "proj")
         (tmp_path / "loop-a").symlink_to(tmp_path / "loop-b")
         (tmp_path / "loop-b").symlink_to(tmp_path / "loop-a")
@@ -5641,14 +5646,18 @@ class TestNoRouteBindsWithoutAGitDir:
             memory_api.REDIRECT_UNRESOLVABLE
         )
 
-    def test_a_top_level_that_will_not_resolve_is_unresolvable(self, tmp_path):
+    @pytest.mark.parametrize("python", ["3.12", "3.13"])
+    def test_a_top_level_that_will_not_resolve_is_unresolvable(self, tmp_path, monkeypatch, python):
         """The listing check compares the checkout's top level with git's
         listed worktrees; a top level that names a symlink loop resolves to
         nothing, so the check names a path that would not resolve rather than
-        answering from a comparison it could not make."""
+        answering from a comparison it could not make, on 3.12 and on 3.13's
+        non-raising resolve (simulated)."""
         from scripts import memory_api
 
         assert_outside_repository(tmp_path)
+        if python == "3.13":
+            _resolve_as_python_3_13(monkeypatch)
         main = make_repo(tmp_path / "main")
         worktree = tmp_path / "wt"
         run_git("worktree", "add", "-q", str(worktree), "-b", "wt", cwd=main)
@@ -5659,6 +5668,23 @@ class TestNoRouteBindsWithoutAGitDir:
         assert memory_api._worktree_redirect_cause(
             worktree, common, toplevel=tmp_path / "loop-a"
         ) == memory_api.REDIRECT_UNRESOLVABLE
+
+
+def _resolve_as_python_3_13(monkeypatch):
+    """Path.resolve as Python 3.13 runs it on a symlink loop: the path comes
+    back unresolved instead of raising RuntimeError (measured, 3.13.18)."""
+    import os
+    from pathlib import Path
+
+    real = Path.resolve
+
+    def resolve(self, strict=False):
+        try:
+            return real(self, strict=strict)
+        except RuntimeError:
+            return Path(os.path.abspath(self))
+
+    monkeypatch.setattr(Path, "resolve", resolve)
 
 
 class TestAnUnreadableCoreWorktreeIsNamed:

@@ -1,14 +1,16 @@
-"""Every `.resolve()` in project_scope.py is caught for a symlink loop.
+"""Every resolve in project_scope.py is loop-aware and caught for a loop.
 
 Location: pact-plugin/tests/test_project_scope_resolve_census.py
 
-`Path.resolve()` raises RuntimeError on a symlink loop before Python 3.13
-(OSError from 3.13). project_scope classifies directories for writers, so a
-raise there would crash a hook instead of answering "unknown". This census
-reads the module's syntax tree: each `.resolve()` call must sit in the body
-of a `try` that has a handler naming RuntimeError. A new call outside one
-turns this red; the loop itself is exercised on 3.13 by
-tests/test_scope_symlink_loop.py.
+`Path.resolve()` raises RuntimeError on a symlink loop on Python 3.12, and
+on 3.13 returns the looped path without raising (measured, 3.13.18).
+project_scope resolves through `git_helpers.loopfree_resolve`, which raises
+RuntimeError on a loop on every Python, and classifies directories for
+writers, so a raise there would crash a hook instead of answering
+"unknown". This census reads the module's syntax tree: no bare
+`.resolve()` call is left, and each `loopfree_resolve` call sits in the
+body of a `try` that has a handler naming RuntimeError. A new call of
+either kind outside the rule turns this red.
 """
 from __future__ import annotations
 
@@ -55,16 +57,27 @@ def _resolve_calls(tree) -> list[int]:
     ]
 
 
+def _loopfree_calls(tree) -> list[int]:
+    return [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "loopfree_resolve"
+    ]
+
+
 def test_every_resolve_call_is_caught_for_a_symlink_loop():
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-    calls = _resolve_calls(tree)
-    # Control: the census sees the calls it is about (nine at this writing,
-    # after the containment guard's home check was removed).
+    bare = _resolve_calls(tree)
+    calls = _loopfree_calls(tree)
+    # Control: the census sees the calls it is about.
     assert len(calls) >= 9, calls
+    assert bare == [], f"project_scope.py lines with a bare .resolve() (not loop-aware on 3.13): {bare}"
 
     unguarded = sorted(set(calls) - _guarded_lines(tree))
 
-    assert not unguarded, f"project_scope.py lines with an uncaught .resolve(): {unguarded}"
+    assert not unguarded, f"project_scope.py lines with an uncaught loopfree_resolve(): {unguarded}"
 
 
 def test_the_census_flags_a_resolve_outside_a_runtime_error_handler():

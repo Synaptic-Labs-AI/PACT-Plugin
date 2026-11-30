@@ -19,6 +19,7 @@ deliberately different exception postures.
 from __future__ import annotations
 
 import contextvars
+import errno
 import os
 import re
 import stat
@@ -367,3 +368,20 @@ def git_env_bool(value: Optional[str]) -> bool:
         return False
     parsed = git_config_bool(value)
     return True if parsed is None else parsed
+
+
+def loopfree_resolve(path: Any) -> Any:
+    """`Path(path).resolve()`, raising RuntimeError on a symlink loop on every
+    Python. Python 3.12 raises RuntimeError itself; 3.13 returns the looped
+    path unresolved, so the loop is found by the ELOOP its stat raises. A
+    path that merely does not exist resolves as before. Callers already
+    catch RuntimeError as "a path that will not resolve". Returns a Path."""
+    from pathlib import Path
+
+    resolved = Path(path).resolve()
+    try:
+        os.stat(resolved)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise RuntimeError(f"Symlink loop from {str(path)!r}") from exc
+    return resolved

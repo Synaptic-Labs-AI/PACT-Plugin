@@ -466,6 +466,14 @@ def _git_ceiling_directories() -> set:
     return git_ceiling_directories(os.environ.get("GIT_CEILING_DIRECTORIES"))
 
 
+def loopfree_resolve(path: Any) -> Path:
+    """`shared.git_helpers.loopfree_resolve`: resolve, raising RuntimeError on a
+    symlink loop on every Python."""
+    from shared.git_helpers import loopfree_resolve as resolve
+
+    return resolve(path)
+
+
 def _valid_head(head: Path) -> bool:
     """Whether `head` is a HEAD git accepts (`validate_headref`), by
     database's one copy of that rule (`_valid_headref`). git walks past a
@@ -528,7 +536,7 @@ def find_git_marker(start) -> Optional[Path]:
     if start is None:
         return None
     try:
-        level = Path(start).resolve()
+        level = loopfree_resolve(Path(start))
     except (OSError, RuntimeError, ValueError):
         return None
     ceilings = _git_ceiling_directories()
@@ -2416,7 +2424,7 @@ def worktree_toplevels(records) -> "Optional[set | str]":
             if not field.startswith("worktree "):
                 continue
             try:
-                toplevels.add(Path(field[len("worktree "):]).resolve())
+                toplevels.add(loopfree_resolve(Path(field[len("worktree "):])))
             except (OSError, RuntimeError):
                 continue
     return toplevels
@@ -2645,7 +2653,7 @@ def verified_worktree_roots(
     if not isinstance(records, list):
         return roots
     try:
-        admin_parent = (Path(common_dir) / "worktrees").resolve()
+        admin_parent = loopfree_resolve((Path(common_dir) / "worktrees"))
     except (OSError, RuntimeError, ValueError):
         return roots
     for record in records[1:]:  # the first record is the main worktree
@@ -2667,7 +2675,7 @@ def verified_worktree_roots(
             admin = Path(target)
             if not admin.is_absolute():
                 admin = Path(worktree) / admin
-            admin = admin.resolve()
+            admin = loopfree_resolve(admin)
             if admin.parent != admin_parent:
                 continue
             back_text = read_git_file(admin / "gitdir")
@@ -2676,9 +2684,9 @@ def verified_worktree_roots(
             back = Path(worktree_admin_gitdir(back_text))
             if not back.is_absolute():
                 back = admin / back
-            if back.resolve() != marker.resolve():
+            if loopfree_resolve(back) != loopfree_resolve(marker):
                 continue
-            roots.append(Path(worktree).resolve())
+            roots.append(loopfree_resolve(Path(worktree)))
         except (OSError, RuntimeError, ValueError):
             continue
     return list(dict.fromkeys(roots))
@@ -2700,7 +2708,7 @@ def _resolved_git_dir(asked_root: Path) -> Optional[Path]:
     if not git_dir.is_absolute():
         git_dir = asked_root / git_dir
     try:
-        return git_dir.resolve()
+        return loopfree_resolve(git_dir)
     except (OSError, RuntimeError, ValueError):
         return None
 
@@ -2744,7 +2752,7 @@ def _submodule_checkout(
     if git_dir is None:
         return True
     try:
-        common = Path(common_dir).resolve()
+        common = loopfree_resolve(Path(common_dir))
     except (OSError, RuntimeError, ValueError):
         return True
     return git_dir == common or git_dir.parent == common / "worktrees"
@@ -2880,8 +2888,8 @@ def _admin_dir_refusal(admin_dir: Path, asked_root: Path) -> Optional[str]:
     if not recorded.is_absolute():
         recorded = admin_dir / recorded
     try:
-        recorded = recorded.resolve()
-        asked = Path(asked_root).resolve()
+        recorded = loopfree_resolve(recorded)
+        asked = loopfree_resolve(Path(asked_root))
     except (OSError, RuntimeError, ValueError):
         return FOREIGN_GIT_DIR_DETAIL
     try:
@@ -3051,7 +3059,8 @@ def _marker_target(root: Path) -> Optional[Tuple[Path, Path]]:
     marker_root = marker.parent
     try:
         if marker.is_symlink() and marker.is_dir():
-            return marker.resolve(), marker_root
+            followed = loopfree_resolve(marker)
+            return followed, marker_root
         if not marker.is_file():
             # A real `.git` DIRECTORY: an ordinary checkout.
             return None
@@ -3067,7 +3076,8 @@ def _marker_target(root: Path) -> Optional[Tuple[Path, Path]]:
     if not resolved.is_absolute():
         resolved = marker_root / resolved
     try:
-        return resolved.resolve(), marker_root
+        followed = loopfree_resolve(resolved)
+        return followed, marker_root
     except (OSError, RuntimeError):
         return None
 
@@ -3110,8 +3120,8 @@ def repository_folder_name(root: Path, common_dir: Path) -> Optional[str]:
     """
     name = Path(root).name
     try:
-        common = Path(common_dir).resolve()
-        if common.parent == Path(root).resolve():
+        common = loopfree_resolve(Path(common_dir))
+        if common.parent == loopfree_resolve(Path(root)):
             return name
     except (OSError, RuntimeError, ValueError):
         return name

@@ -13,8 +13,10 @@ Used by: pytest. Exercises hooks/shared/project_scope.py
 
 The patched arms raise RuntimeError on every interpreter, so they are red on
 any Python when the `RuntimeError` catches are reverted. The real-loop arm
-reproduces the shape itself; it is red on a revert only where resolve()
-still raises on a loop (Python < 3.13), and passes vacuously on 3.13+.
+reproduces the shape itself; project_scope resolves through
+`git_helpers.loopfree_resolve`, which raises RuntimeError on a loop on every
+Python (3.13's resolve returns the looped path instead), so it is red on a
+revert everywhere.
 """
 from __future__ import annotations
 

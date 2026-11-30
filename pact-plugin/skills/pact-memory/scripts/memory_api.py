@@ -142,6 +142,14 @@ except ImportError:
 # Configure logging
 logger = logging.getLogger(__name__)
 
+
+def _resolved(path: Any) -> Path:
+    """`Path(path).resolve()`, raising RuntimeError on a symlink loop on every
+    Python (`shared.git_helpers.loopfree_resolve`, the one copy)."""
+    from shared.git_helpers import loopfree_resolve
+
+    return loopfree_resolve(path)
+
 # Fields whose changes should trigger embedding regeneration.
 # Kept as a module-level constant so tests can import and verify it.
 CONTENT_FIELDS = {
@@ -1806,7 +1814,7 @@ def _is_live_decline(detected: "_DetectedIdentity") -> bool:
 def _is_home(root: Path) -> bool:
     """Whether `root` is the user's home directory."""
     try:
-        home = Path.home().resolve()
+        home = _resolved(Path.home())
     except (OSError, RuntimeError):
         return False
     return os.path.normcase(str(root)) == os.path.normcase(str(home))
@@ -1838,7 +1846,7 @@ def _home_checkout(
     marker = find_git_marker(asked_root) if asked_root is not None else None
     if marker is not None:
         try:
-            candidates.append(marker.parent.resolve())
+            candidates.append(_resolved(marker.parent))
         except (OSError, RuntimeError):
             candidates.append(Path(os.path.abspath(marker.parent)))
     if toplevel:
@@ -2887,8 +2895,8 @@ def _worktree_redirect_cause(
             git_dir = Path(git_dir_raw)
             if not git_dir.is_absolute():
                 git_dir = Path(asked_root) / git_dir
-        git_dir = Path(git_dir).resolve()
-        common_path = Path(common_dir).resolve()
+        git_dir = _resolved(Path(git_dir))
+        common_path = _resolved(Path(common_dir))
     except (OSError, RuntimeError, ValueError):
         return REDIRECT_UNRESOLVABLE
     if git_dir == common_path:
@@ -2917,7 +2925,7 @@ def _worktree_redirect_cause(
             return None
         toplevel = Path(toplevel_raw)
     try:
-        toplevel = Path(toplevel).resolve()
+        toplevel = _resolved(Path(toplevel))
     except (OSError, RuntimeError, ValueError):
         return REDIRECT_UNRESOLVABLE
     if toplevel in project_identity.worktree_toplevels(records):
@@ -2943,9 +2951,9 @@ def _entry_listed_as_moved(git_dir: Path, records: List[List[str]]) -> bool:
             return False
         # A relative `gitdir` is relative to the entry; joining an absolute
         # one leaves it as it is.
-        recorded = (Path(git_dir) / project_identity.worktree_admin_gitdir(text)).parent.resolve()
+        recorded = _resolved((Path(git_dir) / project_identity.worktree_admin_gitdir(text)).parent)
         return any(
-            Path(record[0][len("worktree "):]).resolve() == recorded
+            _resolved(Path(record[0][len("worktree "):])) == recorded
             and any(field.startswith("prunable ") for field in record)
             for record in records
         )
@@ -3226,10 +3234,10 @@ def main_repo_root(
         if not git_dir.is_absolute():
             base = Path(start) if start is not None else Path.cwd()
             git_dir = base / git_dir
-        git_dir = git_dir.resolve()
-        common_path = common.resolve()
-        main_git = (common_path.parent / ".git").resolve()
-        root = Path(toplevel).resolve()
+        git_dir = _resolved(git_dir)
+        common_path = _resolved(common)
+        main_git = _resolved(common_path.parent / ".git")
+        root = _resolved(Path(toplevel))
     except (OSError, RuntimeError, ValueError):
         return None
     if git_dir != common_path:
@@ -3618,7 +3626,7 @@ class PACTMemory:
             or `start` if none found.
         """
         try:
-            current = start.resolve()
+            current = _resolved(start)
         except (OSError, RuntimeError):
             return start
         for parent in [current] + list(current.parents):
@@ -3722,7 +3730,7 @@ class PACTMemory:
         mapped_dir, declared_toplevel = _start_and_toplevel(declared_dir, declared_common_dir)
         declared_dir = cast(str, mapped_dir)
         try:
-            declared_root = Path(declared_dir).resolve()
+            declared_root = _resolved(Path(declared_dir))
         except (OSError, RuntimeError, ValueError):
             # ValueError: a NUL byte (or another embedded invalid value) in a
             # session record must read as "cannot resolve", not crash the

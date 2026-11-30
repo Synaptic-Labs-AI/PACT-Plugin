@@ -1617,7 +1617,7 @@ def submodule_admin_path(path: Any) -> bool:
     if path is None:
         return False
     try:
-        parts = Path(path).resolve().parts
+        parts = loopfree_resolve(Path(path)).parts
     except (OSError, RuntimeError, ValueError):
         parts = Path(path).parts
     for index, component in enumerate(parts):
@@ -1699,6 +1699,14 @@ def _read_common_dir(directory: str) -> Any:
     except (OSError, ValueError):
         return UNKNOWN_NAME
     return common
+
+
+def loopfree_resolve(path: Any) -> Path:
+    """`shared.git_helpers.loopfree_resolve`: resolve, raising RuntimeError on a
+    symlink loop on every Python."""
+    from shared.git_helpers import loopfree_resolve as resolve
+
+    return resolve(path)
 
 
 def _valid_headref(path: str) -> bool:
@@ -1997,7 +2005,7 @@ def common_dir_parent_name(common: Any) -> str:
     that want the name a suppression hides, or a decline's name, call this.
     Never raises."""
     try:
-        return Path(common).resolve().parent.name
+        return loopfree_resolve(Path(common)).parent.name
     except (OSError, RuntimeError, ValueError):
         return Path(common).parent.name
 
