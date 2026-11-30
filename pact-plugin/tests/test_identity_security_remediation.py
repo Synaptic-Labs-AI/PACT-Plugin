@@ -48,13 +48,14 @@ class TestLeadingBytesClassification:
         """A leading space makes git refuse the url, so it takes the folder
         name WITH the unusable-origin disclosure, never silently. A trailing
         space after an https url is refused by curl too, so it is disclosed
-        the same way, and one after an ssh url, which ssh sends on in the
-        path, still declines."""
+        the same way. One after an ssh url is sent on in the path (the id
+        follows the path git sends), so it names its own repository, `r `,
+        kept as `%20` and never merged with `r`."""
         assert pi.classify_remote_origin(" https://h/o/r")[0] == NO_PORTABLE_ORIGIN
         assert pi._git_cannot_use(" https://h/o/r")
         # A trailing space: curl rejects an https url, ssh sends it on.
         assert pi.classify_remote_origin("https://h/o/r ")[0] == NO_PORTABLE_ORIGIN
-        assert pi.classify_remote_origin("ssh://h/o/r ")[0] != NO_PORTABLE_ORIGIN
+        assert pi.classify_remote_origin("ssh://h/o/r ") == (CANONICAL, "h/o/r%20")
 
     def test_a_leading_space_before_a_local_path_stays_local(self):
         """The classification strip must not turn local paths into declines."""
