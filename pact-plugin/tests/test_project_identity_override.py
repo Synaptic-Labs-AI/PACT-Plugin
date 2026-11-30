@@ -446,12 +446,15 @@ class TestUnrepresentableRemoteRemedy:
         """
         repo = make_repo(
             identity_env / "checkout",
-            remote="https://github.com/o/re%po.git",
+            # Not github.com: its name rule would decline the URL before the
+            # escape is read, so the escape would not be what this arm tests.
+            remote="https://h.example/o/re%po.git",
         )
         monkeypatch.chdir(repo)
         with caplog.at_level(logging.WARNING):
             memory = _memory(identity_env)
         assert memory._project_id is None, "an unrepresentable remote did not decline"
+        assert memory._decline_reason["reason"] == "origin_unrepresentable", memory._decline_reason
         text = caplog.text
         assert "pact-project-id" in text, (
             "the decline did not name the override path"
