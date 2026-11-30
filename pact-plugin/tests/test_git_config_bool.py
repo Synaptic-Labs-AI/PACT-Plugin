@@ -87,8 +87,9 @@ def test_minus_two_to_the_31_is_accepted_as_a_newer_git_accepts_it(value):
 ])
 def test_minus_two_to_the_31_is_refused_as_git_243_refuses_it_when_asked(value, tmp_path):
     """`refuse_int_min` gives git 2.43's answer, and the core.bare file
-    reader asks for it, so it agrees with the installed git. RED WHEN the
-    flag still accepts -2^31, or the file reader does not pass it."""
+    reader asks for it, so it answers -2^31 as git 2.43 does (a newer git
+    reads it as true). RED WHEN the flag still accepts -2^31, or the file
+    reader does not pass it."""
     from scripts.database import core_bare_answer
 
     assert git_config_bool(value, refuse_int_min=True) is None
