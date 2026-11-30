@@ -50,6 +50,11 @@ def test_a_separate_git_dir_folder_keeps_the_listed_worktree_on_every_write(tmp_
     _git("init", "-q", f"--separate-git-dir={a / '.git'}", str(b))
     _commit(b)
     _git("-C", str(b), "worktree", "add", "-q", str(wt), "-b", "w")
+    listed = subprocess.run(
+        ["git", "-C", str(b), "worktree", "list", "--porcelain"],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    assert listed.startswith(f"worktree {a}\n"), listed
     store = tmp_path / "store"
     store.mkdir()
 
