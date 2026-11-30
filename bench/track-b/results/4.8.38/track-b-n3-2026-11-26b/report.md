@@ -97,9 +97,13 @@ verdicts are unchanged. The scorecard lists the change under
   The plugin identity above is the probe manifest's, published only because it
   matched the `--plugin-sha` the re-verification was given. The verifier cap is
   the re-verification's own, 300 s, recorded in every row.
-- `harness` in the scorecard names the code the re-verification ran: repository
-  HEAD 2c00a74f, with the runner's code and `bench/tasks` unmodified from it, the
-  `bench/tasks` tree 58353447 and the verifier's pytest 9.2.0. Its
+- `harness` in the scorecard names the code the re-verification ran by git
+  object id, which still resolves after a squash merge: `bench/runner` tree
+  8764326c, `bench/external/runner/prepare.py` blob cf570ff5 (with its package
+  `__init__` blobs ce3f99ae and f5539129), and the `bench/tasks` tree e31be294
+  (it differs from the tree the previous re-verification ran, 58353447, only in
+  `bench/tasks/validate.py` and its README), all unmodified in the working tree (`runner_dirty` and
+  `tasks_dirty` false), and the verifier's pytest 9.2.0. Its
   `verifier_claude_version`, Claude Code 2.1.332, is the re-verifying host's; the
   version the sessions themselves ran under was not recorded. Since the sessions
   ran, ten task files changed how they put the workspace on `sys.path` (appended
@@ -195,7 +199,7 @@ the run directory is copied (every input is read from `--source`):
       --model 'deepseek-flash[1m]' --samples 3 --derived-session-cap 1800 \
       --plugin-sha 1befafb314dd8124ad9225b87d0d5b064f0a6af6 \
       --caveats-file bench/track-b/results/4.8.38/track-b-n3-2026-11-26b/reverify-caveats.json \
-      --out bench/.runs/track-b/n3-2026-11-26b-reverify-r7
+      --out bench/.runs/track-b/n3-2026-11-26b-reverify-r8
 
 To produce a NEW dataset with the shipped runner and its defaults:
 

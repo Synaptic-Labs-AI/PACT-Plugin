@@ -4,14 +4,41 @@
   "scorecard": "scorecard.json",
   "plugin_version": "4.8.38",
   "plugin_sha": "1befafb314dd8124ad9225b87d0d5b064f0a6af6",
+  "derived_from": {
+    "method": "re-verification of every retained workspace under the shipped verifier",
+    "source": "bench/.runs/track-b/n3-2026-11-26b/results.jsonl"
+  },
   "harness": {
-    "repo_head": "2c00a74fbc0fb44866c7af2a44c7a3e31181aa01",
+    "repo_head": "b71cf3beb77df4ec5b24b96214a7b81ac8c28b81",
     "runner_dirty": false,
     "tasks_dirty": false,
-    "tasks_tree": "58353447b7897eac60f609861b39ca85ffeb833e",
+    "tasks_tree": "e31be294178f625161429193a751ea7820db6c37",
+    "runner_objects": {
+      "bench/runner": "8764326cd43dd93fff8d4073b8a9e59d9b4d26a5",
+      "bench/external/__init__.py": "f5539129edcd3a769837e7bee1f010ec0375be46",
+      "bench/external/runner/__init__.py": "ce3f99ae2d1688a02a8a9940a8691772402024ae",
+      "bench/external/runner/prepare.py": "cf570ff595e5950927f2cc7d658ca4d7b8caaef0"
+    },
     "bench_pytest_version": "9.2.0",
     "verifier_claude_version": "2.1.332 (Claude Code)"
   },
+  "harness_rows": [
+    {
+      "repo_head": "b71cf3beb77df4ec5b24b96214a7b81ac8c28b81",
+      "runner_dirty": false,
+      "tasks_dirty": false,
+      "tasks_tree": "e31be294178f625161429193a751ea7820db6c37",
+      "runner_objects": {
+        "bench/runner": "8764326cd43dd93fff8d4073b8a9e59d9b4d26a5",
+        "bench/external/__init__.py": "f5539129edcd3a769837e7bee1f010ec0375be46",
+        "bench/external/runner/__init__.py": "ce3f99ae2d1688a02a8a9940a8691772402024ae",
+        "bench/external/runner/prepare.py": "cf570ff595e5950927f2cc7d658ca4d7b8caaef0"
+      },
+      "bench_pytest_version": "9.2.0",
+      "verifier_claude_version": "2.1.332 (Claude Code)"
+    }
+  ],
+  "plugin_rows": [],
   "model": "deepseek-flash[1m]",
   "samples": 3,
   "n_runs": 36,
@@ -481,12 +508,13 @@
   "retried_attempts": [],
   "verifier_reruns": [],
   "caveats": [
-    "outcome_pass uses hidden tests (JUnit: >=1 passed and 0 skipped); completed uses the sentinel",
+    "outcome_pass uses hidden tests (pytest exit 0 and a JUnit report with >=1 passed and 0 skipped, 0 xfailed and 0 failed or errored); completed uses the sentinel",
     "status is timeout-first among judged runs: a run that hit its session cap is a timeout even if hidden tests passed; a run the verifier never judged is no_verdict or error whatever its cap",
     "n, rates and means cover measured rows only (success, timeout, hidden_fail, exited_incomplete); error and no_verdict rows are listed under unmeasured and never enter a rate",
+    "--retry-errors re-runs error rows only: a no_verdict row (its session finished, every verifier attempt timed out) is never re-run, because a retry re-runs the session and would re-roll the subject",
     "mean elapsed and tokens are censored by the session cap, so they are lower bounds for timed-out runs",
     "PACT token counts are summed assistant usage from the child transcript tree, not USD",
-    "the verifier shuts out subject pytest config, but imported subject code can still tamper in-process",
+    "the verifier shuts out subject pytest config, but imported subject code can still tamper in-process (patch pytest, or rewrite the JUnit report from an atexit hook), so the verdict is not proof against a hostile subject",
     "outcomes are from a re-verification of the retained workspaces under the shipped verifier; the original scorer was an earlier runner revision, not in this tree: it ran `python -m pytest -q hidden_tests` from the workspace cwd with the host environment, scored a pass on exit code 0 alone (no JUnit report, no passed/skipped gate), capped the verifier at 120 s with no retry, and recorded no session cap",
     "elapsed_seconds is copied unchanged from the original run rows; the runner that recorded it is not in this tree, so the span it measures is not recorded here; session_seconds was not recorded",
     "n=3 per task/condition; no statistical significance claim.",
