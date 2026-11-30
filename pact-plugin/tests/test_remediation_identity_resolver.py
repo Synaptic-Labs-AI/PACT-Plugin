@@ -1118,6 +1118,27 @@ class TestTheSessionMustPostdateTheRepository:
         scopes, state = self._state(identity_env)
         assert scopes == (CANONICAL, "proj") and state["session_evidence"] is True, state
 
+    def test_a_linked_worktree_session_older_than_the_main_description_is_refused(
+        self, identity_env, monkeypatch
+    ):
+        """The other side of the arm above: a session recorded in the worktree
+        that started before the main repository's `description` was written
+        is refused. The worktree's own git dir has no `description`, and a
+        missing one drops the ordering check, so this arm is red when the
+        worktree's git dir is read in place of the main one."""
+        _fresh_scope_state()
+        main = make_repo(identity_env / "proj", remote=REMOTE)
+        worktree = make_worktree(main, identity_env / "wt")
+        _seed(identity_env / "store.db", "proj")
+        seed_session_evidence(
+            _config_root(identity_env), worktree, "legacy-session",
+            started_at=self._iso(-self.HOUR),
+        )
+        monkeypatch.chdir(worktree)
+        scopes, state = self._state(identity_env)
+        assert scopes == (CANONICAL,) and state["unproven"], state
+        assert state["unproven_reason"] == "description_newer", state
+
     def test_a_separate_git_dir_dates_against_its_own_description(
         self, identity_env, monkeypatch
     ):
