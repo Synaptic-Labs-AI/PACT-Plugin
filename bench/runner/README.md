@@ -84,7 +84,15 @@ that names no valid task stops the run before anything is written. A resume
 refuses, by file and line, a duplicated row key and any line that is not JSON
 (a final line cut off mid-write is skipped with a note), so no row is counted
 twice or silently re-run, and the run-id is locked (`.lock`) for the whole run,
-so a second invocation on it stops. The exit code is 0 only when this
+so a second invocation on it stops. An interrupt (Ctrl-C or a signal) starts no
+queued job, waits for the running ones and records their rows before it exits.
+`run.json` is written whole (a temp file renamed over it), and a resume
+recovers a sample whose `run.json` is complete but whose row never reached
+`results.jsonl` (the runner was killed between the two writes): the row is
+appended with `recovered_from_run_json`, never re-run, so a finished attempt
+is never archived and re-rolled. A task whose `task.json` cannot be loaded is
+skipped with a note on stderr and listed in `requested.this_invocation.invalid_tasks`.
+The exit code is 0 only when this
 invocation produced a measured row (or ran nothing and the run-id holds one).
 `--dry-run` writes nothing.
 
@@ -96,7 +104,8 @@ the git object id of each of those runner paths (`runner_objects`: the `bench/ru
 tree and each file's blob, which a squash merge keeps while the branch commit in
 `repo_head` may stop resolving), and the Claude Code version. Each run row carries the same record, and the
 scorecard's `harness_rows` lists each distinct one, so a resumed run-id shows a
-mix. Each row also records the plugin under test (`plugin`); the scorecard's
+mix; a row that records no harness (a crashed job's row records the
+invocation's) is listed as `null` beside rows that do. Each row also records the plugin under test (`plugin`); the scorecard's
 plugin identity comes from the rows, and `plugin_rows` lists each distinct one (a
 mix publishes no single plugin). `elapsed_seconds` runs from spawn until the session is closed and its
 processes swept, before verification: it includes the startup screens, up to

@@ -682,7 +682,7 @@ def test_a_narrowed_resume_keeps_every_task_and_condition_in_requested(
     requested = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))["requested"]
     assert requested["tasks"] == ["earlier-task", "probe"]
     assert requested["conditions"] == ["pact", "solo"]
-    assert requested["this_invocation"] == {"tasks": ["probe"], "conditions": ["pact"], "samples": 1}
+    assert requested["this_invocation"] == {"tasks": ["probe"], "conditions": ["pact"], "samples": 1, "invalid_tasks": []}
 
 
 # --- cycle 4: porcelain dirty flags, verdict-level changed_verdicts, error type/stage ---

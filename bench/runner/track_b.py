@@ -165,6 +165,18 @@ def discover_tasks(root: Path = TASKS, only: list[str] | None = None) -> list[Ta
     return tasks
 
 
+def invalid_task_dirs(root: Path = TASKS) -> list[str]:
+    """The directory names under root whose task.json cannot be loaded: the tasks discover_tasks
+    skips. The matrix records them in the scorecard, so a skipped task is never silently absent."""
+    invalid = []
+    for path in sorted(root.glob("*/task.json")):
+        try:
+            load_task(path.parent)
+        except TaskDefinitionError:
+            invalid.append(path.parent.name)
+    return invalid
+
+
 def git_env() -> dict[str, str]:
     """The host environment minus every GIT_* key, global/system git config neutralised, and
     the fixed pact-bench identity. Deliberately not prepare._git: that raises SystemExit,
@@ -1820,8 +1832,11 @@ def run_one(
     timeout: int,
     model: str = MODEL,
     harness: dict[str, Any] | None = None,
+    plugin: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     run_dir = (out_root / run_id / task.id / condition / f"sample-{sample}").resolve()
+    # Recorded in run.json itself, so a row recovered from it on resume keeps the plugin it ran.
+    plugin_field = {} if plugin is None else {"plugin": plugin}
     # An earlier attempt at this sample is archived, never deleted: a re-run must not erase
     # the evidence of the attempt it replaces.
     replaced = _archive_attempt(run_dir, out_root / run_id) if run_dir.exists() else None
@@ -1878,6 +1893,7 @@ def run_one(
             "run_id": run_id,
             "model": model,
             "harness": harness,
+            **plugin_field,
             "replaced_attempt": replaced,
             "temp_root": str(temp_root),
             "error": f"setup: {type(exc).__name__}: {exc}",
@@ -1888,7 +1904,7 @@ def run_one(
             "timed_out": False,
         }
         row["status"] = classify(row)
-        (run_dir / "run.json").write_text(json.dumps(row, indent=2) + "\n", encoding="utf-8")
+        _write_run_json(run_dir, row)
         return row
     log_path = run_dir / "pty.log"
     # The cap actually used, recorded in every row so a "1,800 s cap" claim is evidence, not prose.
@@ -1920,6 +1936,7 @@ def run_one(
         "branch": None,
         # The harness revision that produced this row, so a resumed run-id can show a mix.
         "harness": harness,
+        **plugin_field,
         # Run-relative path of the archived attempt this run replaced, or None.
         "replaced_attempt": replaced,
         # True when the harness itself raised during the session; that row is not a measurement.
@@ -2137,8 +2154,45 @@ def run_one(
         result["outcome_pass"] = bool(result["hidden"] and result["hidden"].get("passed"))
         result["completed"] = bool(result["sentinel"])
         result["status"] = classify(result)
-        (run_dir / "run.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        _write_run_json(run_dir, result)
     return result
+
+
+def _write_run_json(run_dir: Path, row: dict[str, Any]) -> None:
+    """run.json written whole or not at all (a temp file renamed over it): a resume recovers a
+    row from a complete run.json, so a write cut off by a kill must not look like one."""
+    staged = run_dir / ".run.json.tmp"
+    staged.write_text(json.dumps(row, indent=2) + "\n", encoding="utf-8")
+    os.replace(staged, run_dir / "run.json")
+
+
+def _finished_row(path: Path) -> dict[str, Any] | None:
+    """The row in a sample directory's run.json when it is complete: a JSON object whose task,
+    condition and sample match the directory and which carries a status. Else None."""
+    try:
+        item = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    sample_dir = path.parent
+    expected = (sample_dir.parent.parent.name, sample_dir.parent.name, sample_dir.name)
+    key = _row_key(item)
+    if key is None or not isinstance(item.get("status"), str):
+        return None
+    return item if (key[0], key[1], f"sample-{key[2]}") == expected else None
+
+
+def recover_finished_rows(out_dir: Path, recorded: set[tuple[str, str, int]]) -> list[dict[str, Any]]:
+    """Rows an earlier invocation finished (a complete run.json under out_dir/<task>/<condition>/
+    sample-N) but never appended to results.jsonl, because it was interrupted or killed between
+    the two writes. A resume appends these instead of re-running the sample, which would archive
+    a finished measured attempt and re-roll it. Each is marked recovered_from_run_json."""
+    rows = []
+    # Three levels only: an archived attempt (replaced/<task>/<condition>/sample-N/attempt-K) never matches.
+    for path in sorted(out_dir.glob("*/*/sample-*/run.json")):
+        item = _finished_row(path)
+        if item is not None and _row_key(item) not in recorded:
+            rows.append({**item, "recovered_from_run_json": True})
+    return rows
 
 
 def _mean(values: list[float]) -> float | None:
@@ -2546,14 +2600,17 @@ def _rows_plugin(results: list[dict[str, Any]], fallback: dict[str, Any]) -> tup
     return dict.fromkeys(PLUGIN_KEYS), seen
 
 
-def _distinct_harness(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Each distinct harness record among the rows, so a resumed run-id shows its mix."""
-    seen: list[dict[str, Any]] = []
+def _distinct_harness(results: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
+    """Each distinct harness record among the rows, so a resumed run-id shows its mix. A row
+    that records none is listed as None beside rows that do (as _rows_plugin lists a plugin
+    mix), so a population with unrecorded rows never reads as one harness; [] when no row
+    records one."""
+    seen: list[dict[str, Any] | None] = []
     for item in results:
         record = item.get("harness")
-        if record is not None and record not in seen:
+        if record not in seen:
             seen.append(record)
-    return seen
+    return [] if seen in ([], [None]) else seen
 
 
 RUN_CAVEATS = [
@@ -2782,6 +2839,7 @@ def run_matrix(args: argparse.Namespace) -> int:
     out_root = Path(args.out).expanduser()
     probe = Path(args.probe).expanduser()
     tasks = discover_tasks(TASKS, args.tasks.split(",") if args.tasks else None)
+    invalid_tasks = invalid_task_dirs(TASKS)
     conditions = [part.strip() for part in args.conditions.split(",") if part.strip()]
     for condition in conditions:
         if condition not in {"pact", "solo"}:
@@ -2799,7 +2857,7 @@ def run_matrix(args: argparse.Namespace) -> int:
         out_dir.mkdir(parents=True, exist_ok=True)
         lock = _lock_run_id(out_dir)
     try:
-        return _run_matrix_locked(args, out_root, out_dir, run_id, probe, tasks, conditions, temp_root)
+        return _run_matrix_locked(args, out_root, out_dir, run_id, probe, tasks, conditions, temp_root, invalid_tasks)
     finally:
         if lock is not None:
             os.close(lock)
@@ -2814,6 +2872,7 @@ def _run_matrix_locked(
     tasks: list[Task],
     conditions: list[str],
     temp_root: Path,
+    invalid_tasks: list[str] | None = None,
 ) -> int:
     """run_matrix after its arguments are checked and (outside a dry run) the run-id is locked."""
     jobs = [
@@ -2828,6 +2887,11 @@ def _run_matrix_locked(
     # Read now, so a bad retried.jsonl line stops the run before anything is written, not after.
     read_result_rows(retried_path, unique=False)
     existing_keys = {key for key in (_row_key(item) for item in results) if key is not None}
+    # A sample an earlier invocation finished but never recorded is recovered from its run.json,
+    # never re-run: re-running it would archive a measured attempt and re-roll the subject.
+    recovered = recover_finished_rows(out_dir, existing_keys)
+    results += recovered
+    existing_keys |= {_row_key(item) for item in recovered}
     _check_resume_model(results, args.model)
     retry: set[tuple[str, str, int]] = set()
     replaced_rows: list[dict[str, Any]] = []
@@ -2859,14 +2923,16 @@ def _run_matrix_locked(
             ]
             existing_keys -= retry
     jobs = [job for job in jobs if (job[0].id, job[1], job[2]) not in existing_keys]
-    print(json.dumps({"run_id": run_id, "new_jobs": len(jobs), "already_done": len(existing_keys), "tasks": [t.id for t in tasks]}, indent=2), flush=True)
+    print(json.dumps({"run_id": run_id, "new_jobs": len(jobs), "already_done": len(existing_keys),
+                      "recovered": len(recovered), "tasks": [t.id for t in tasks]}, indent=2), flush=True)
     if args.dry_run:
         return 0
-    if retry:
+    if retry or recovered:
         # Written only after the dry-run return: a preview must never edit the retained rows
         # (and must not drop malformed JSONL lines the reader skipped). The replaced rows are
         # appended to retried.jsonl BEFORE results.jsonl is rewritten, and the rewrite is an
-        # atomic replace, so a kill mid-retry cannot lose the row it was replacing.
+        # atomic replace, so a kill mid-retry cannot lose the row it was replacing. Recovered
+        # rows are part of the rewrite (a recovered error row may itself be retried here).
         retried_at = utc_now()
         with retried_path.open("a", encoding="utf-8") as fh:
             for item in replaced_rows:
@@ -2880,67 +2946,94 @@ def _run_matrix_locked(
     # against a re-prepared probe, and the scorecard must not relabel these rows with it.
     plugin = probe_provenance(probe)
     with results_path.open("a", encoding="utf-8") as fh:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            futures = {
-                pool.submit(
-                    run_one,
-                    task,
-                    condition,
-                    sample,
-                    run_id,
-                    probe,
-                    out_root,
-                    temp_root,
-                    args.timeout,
-                    args.model,
-                    harness,
-                ): (task, condition, sample)
-                for task, condition, sample in jobs
-            }
-            for future in concurrent.futures.as_completed(futures):
-                task, condition, sample = futures[future]
-                try:
-                    result = future.result()
-                except Exception as exc:
-                    # A job that raised may not have closed its venv window; closing is
-                    # idempotent, and a window left open would be listed as overlapping by
-                    # every later job.
-                    _venv_window_close(f"{run_id}/{task.id}/{condition}/sample-{sample}")
-                    # A crashed job is a harness error, not a measured row: no model is
-                    # recorded here, and _check_resume_model treats it as unknown and allows
-                    # the retry (the row is replaced, not mixed into a measured population).
-                    result = {
+
+        def record(future: concurrent.futures.Future, task: Task, condition: str, sample: int) -> None:
+            """Append one finished job's row to results.jsonl the moment it is known."""
+            try:
+                result = future.result()
+            except Exception as exc:
+                # A job that raised may not have closed its venv window; closing is
+                # idempotent, and a window left open would be listed as overlapping by
+                # every later job.
+                _venv_window_close(f"{run_id}/{task.id}/{condition}/sample-{sample}")
+                # A crashed job is a harness error, not a measured row: no model is
+                # recorded here, and _check_resume_model treats it as unknown and allows
+                # the retry (the row is replaced, not mixed into a measured population).
+                result = {
+                    "task": task.id,
+                    "condition": condition,
+                    "sample": sample,
+                    "status": "error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "harness": harness,
+                }
+            result.setdefault("plugin", plugin)
+            results.append(result)
+            this_run.append(result)
+            fh.write(json.dumps(result) + "\n")
+            fh.flush()
+            print(
+                json.dumps(
+                    {
+                        "done": len(this_run),
+                        "total": len(jobs),
                         "task": task.id,
                         "condition": condition,
                         "sample": sample,
-                        "status": "error",
-                        "error": f"{type(exc).__name__}: {exc}",
+                        "status": result.get("status"),
+                        "elapsed": result.get("elapsed_seconds"),
                     }
-                result.setdefault("plugin", plugin)
-                results.append(result)
-                this_run.append(result)
-                fh.write(json.dumps(result) + "\n")
-                fh.flush()
-                print(
-                    json.dumps(
-                        {
-                            "done": len(this_run),
-                            "total": len(jobs),
-                            "task": task.id,
-                            "condition": condition,
-                            "sample": sample,
-                            "status": result.get("status"),
-                            "elapsed": result.get("elapsed_seconds"),
-                        }
-                    ),
-                    flush=True,
-                )
+                ),
+                flush=True,
+            )
+
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs)
+        futures = {
+            pool.submit(
+                run_one,
+                task,
+                condition,
+                sample,
+                run_id,
+                probe,
+                out_root,
+                temp_root,
+                args.timeout,
+                args.model,
+                harness,
+                plugin,
+            ): (task, condition, sample)
+            for task, condition, sample in jobs
+        }
+        recorded: set[concurrent.futures.Future] = set()
+        try:
+            for future in concurrent.futures.as_completed(futures):
+                # Marked first: an interrupt inside record() must not record the row twice; a row
+                # it cut off before the write stays in its run.json for the next resume.
+                recorded.add(future)
+                record(future, *futures[future])
+        except BaseException:
+            # Interrupted (Ctrl-C, a signal) or failed: no queued job starts, and every job that
+            # was already running is waited for and its row recorded before the exit, so no
+            # finished session is lost. A second interrupt during that wait leaves those rows in
+            # their run.json, which the next resume recovers.
+            cancelled = sum(1 for future in futures if future.cancel())
+            print(f"track-b: interrupted; {cancelled} queued job(s) cancelled, waiting for running jobs", file=sys.stderr, flush=True)
+            for future in concurrent.futures.as_completed([future for future in futures if not future.cancelled()]):
+                if future not in recorded:
+                    recorded.add(future)
+                    record(future, *futures[future])
+            raise
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
     scorecard, summary = build_documents(
         results,
         run_id=run_id,
         provenance=probe_provenance(probe),
         model=args.model,
-        this_invocation={"tasks": [task.id for task in tasks], "conditions": list(conditions), "samples": args.samples},
+        this_invocation={"tasks": [task.id for task in tasks], "conditions": list(conditions), "samples": args.samples,
+                         # Task directories whose task.json could not be loaded and were skipped.
+                         "invalid_tasks": sorted(invalid_tasks or [])},
         harness=harness,
         caveats=list(RUN_CAVEATS),
         retried_attempts=retried_attempts(retried_path),

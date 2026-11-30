@@ -619,6 +619,8 @@ def test_run_matrix_records_a_crashed_job_and_writes_the_scorecard(
     assert track_b.run_matrix(_matrix_args(tmp_path, retry_errors=False)) == 1
     out = tmp_path / "out" / "run-x"
     rows = [json.loads(line) for line in (out / "results.jsonl").read_text(encoding="utf-8").splitlines()]
+    # The crashed row records the invocation's harness, so harness_rows never hides it.
+    assert isinstance(rows[0].pop("harness"), dict)
     assert rows == [
         {"task": "probe", "condition": "pact", "sample": 1, "status": "error", "error": "RuntimeError: boom",
          "plugin": {"plugin_version": None, "plugin_sha": None, "plugin_tree_sha": None}}
