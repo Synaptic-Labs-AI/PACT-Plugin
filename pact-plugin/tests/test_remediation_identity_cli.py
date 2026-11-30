@@ -1984,12 +1984,20 @@ class TestSyncReportsItsReadScope:
         (repo / "CLAUDE.md").write_text("# proj\n", encoding="utf-8")
         entity = json.dumps([{"name": "orchestration_calibration"}])
         conn = sqlite3.connect(str(store))
-        for memory_id, project in (("canon001", "github.com/o/proj"), ("legacy01", "proj")):
+        # The last two rows are in the legacy bucket under a session not
+        # recorded here: the secretary's count must leave them out (two, so a
+        # count that takes them instead of the recorded one differs too).
+        for memory_id, project, session in (
+            ("canon001", "github.com/o/proj", "legacy-session"),
+            ("legacy01", "proj", "legacy-session"),
+            ("legacy02", "proj", "other-session"),
+            ("legacy03", "proj", "other-session"),
+        ):
             conn.execute(
                 "INSERT INTO memories "
                 "(id, context, project_id, session_id, entities, created_at, updated_at) "
-                "VALUES (?, 'c', ?, 'legacy-session', ?, ?, ?)",
-                (memory_id, project, entity, CREATED_AT, CREATED_AT),
+                "VALUES (?, 'c', ?, ?, ?, ?, ?)",
+                (memory_id, project, session, entity, CREATED_AT, CREATED_AT),
             )
         conn.commit()
         conn.close()
@@ -2006,14 +2014,23 @@ class TestSyncReportsItsReadScope:
         assert code == 0, show
         read_scope = show["result"]["read_scope"]
         assert read_scope == envelope["result"]["read_scope"], (read_scope, envelope)
+        # The bindings as the secretary's step 3 derives them from show: an
+        # included-unverified bucket leaves the scope and is counted only for
+        # the sessions recorded here.
+        legacy = show["result"]["legacy_scope"]
+        assert legacy["included_unverified"] is True and legacy["candidate"] == "proj", legacy
+        unverified = legacy["candidate"]
+        sessions = show["result"]["sessions_recorded_here"]
+        assert sessions == ["legacy-session"], sessions
+        scope = [bucket for bucket in read_scope if bucket != unverified]
 
         conn = sqlite3.connect(str(store))
         try:
             counted = conn.execute(
                 _secretary_calibration_sql(),
                 {
-                    "name": "orchestration_calibration", "scope": json.dumps(read_scope),
-                    "unverified": "", "sessions": "[]",
+                    "name": "orchestration_calibration", "scope": json.dumps(scope),
+                    "unverified": unverified, "sessions": json.dumps(sessions),
                 },
             ).fetchone()[0]
             single = conn.execute(
