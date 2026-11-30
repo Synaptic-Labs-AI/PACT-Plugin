@@ -878,6 +878,11 @@ def run_hidden_tests(
     the subject's outcome: verdict "fail" with workspace_unverifiable naming the error, never a
     raise that would turn a finished run into a retryable harness error. Any other failure
     still raises. Whatever this function copied into the workspace is removed on every path.
+
+    The workspace checks (a link at the root, links_leaving) are by name, and so is the grading:
+    pytest and every import it makes resolve absolute path strings, which no directory fd can
+    bind. A swap after the checks needs a process that outlived the sweeps; processes_left_behind
+    records it, so such a row is never clean and a pass shows in unclean_outcome_passes.
     """
     hidden = workspace / "hidden_tests"
     records: list[dict[str, Any]] = []

@@ -250,8 +250,15 @@ setup. It isolates the child as follows:
 - The verifier runs in its own process group (prepare.run_process_group), and
   run artifacts are created 0600 under a private umask.
 
-Residual, documented rather than claimed closed. Two limits remain, and neither
+Residual, documented rather than claimed closed. Three limits remain, and none
 is closable by environment-only isolation:
+
+- The workspace checks (a link at its root, links leaving it) are made by name,
+  and pytest and the imports it makes resolve absolute paths by name, so a swap
+  of the workspace or a directory in it after the checks is not prevented. Only
+  a process that outlived both sweeps can make that swap, and it is recorded
+  under `isolation.surviving_processes`, so the row is not clean and a pass
+  counts in `unclean_outcome_passes`.
 
 - Module shadowing is narrowed to names that are NOT importable from any earlier
   path — the task's own package and genuinely new module names. Installed
