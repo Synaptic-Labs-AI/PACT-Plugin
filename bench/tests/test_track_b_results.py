@@ -452,7 +452,11 @@ def check_aggregates(scorecard: dict) -> None:
             assert 0 <= row[key] <= row["n"], f"{key} outside 0..n"
         # The isolation counts sit beside the rates (S9-1): every published row carries them.
         assert 0 <= row["unclean_outcome_passes"] <= row["unclean"], "unclean passes outside 0..unclean"
-        assert 0 <= row["unclean"] + row["isolation_unrecorded"] <= row["n"], "isolation counts exceed n"
+        # Two independent properties of a measured row, so the sets can overlap: unclean is "a flag
+        # was recorded in some phase", isolation_unrecorded is "its session carries no scan" (a
+        # re-verified row flagged during verification is both). Each is bounded by n, not their sum.
+        assert 0 <= row["unclean"] <= row["n"], "unclean outside 0..n"
+        assert 0 <= row["isolation_unrecorded"] <= row["n"], "isolation_unrecorded outside 0..n"
         if row["n"] == 0:
             assert row["outcome_pass_rate"] is None and row["completion_rate"] is None
         else:
@@ -464,6 +468,18 @@ def check_aggregates(scorecard: dict) -> None:
         for key in ("n", "rows", "errors", "no_verdict", "exited_incomplete", "outcome_passes", "completed", "timeouts",
                     "unclean", "unclean_outcome_passes", "isolation_unrecorded"):
             assert overall[key] == sum(row[key] for row in condition_rows), f"overall {key} differs from its rows"
+
+
+def test_a_re_verified_row_flagged_during_verification_passes_the_aggregate_check() -> None:
+    # Unscanned session AND a survivor found while re-verifying: counted in both, which is right.
+    rows = _results()
+    rows[0] = {**rows[0], "isolation": {"session_scanned": False, "clean": False, "surviving_processes": [{"pid": 1}]}}
+    for row in rows[1:]:
+        row["isolation"] = {"session_scanned": False, "clean": None}
+    scorecard, _ = _documents(rows)
+    pact = next(row for row in scorecard["overall"] if row["condition"] == "pact")
+    assert (pact["n"], pact["unclean"], pact["isolation_unrecorded"]) == (3, 1, 3)
+    check_aggregates(scorecard)
 
 
 def test_aggregates_are_internally_consistent() -> None:
@@ -500,7 +516,8 @@ def test_aggregate_check_accepts_the_producer_and_refuses_a_drift() -> None:
     [
         ("missing", KeyError, "unclean"),
         ("passes-over-unclean", AssertionError, "unclean passes outside"),
-        ("over-n", AssertionError, "isolation counts exceed n"),
+        ("unrecorded-over-n", AssertionError, "isolation_unrecorded outside 0..n"),
+        ("unclean-over-n", AssertionError, "unclean outside 0..n"),
         ("overall-drift", AssertionError, "overall unclean differs"),
     ],
 )
@@ -516,10 +533,11 @@ def test_aggregate_check_requires_the_isolation_counts(change: str, error: type,
         extra = row["unclean"] + 1 - row["unclean_outcome_passes"]
         for item in (row, overall):
             item["unclean_outcome_passes"] += extra
-    elif change == "over-n":
-        extra = row["n"] + 1 - row["unclean"] - row["isolation_unrecorded"]
+    elif change in ("unrecorded-over-n", "unclean-over-n"):
+        key = "isolation_unrecorded" if change == "unrecorded-over-n" else "unclean"
+        extra = row["n"] + 1 - row[key]
         for item in (row, overall):
-            item["isolation_unrecorded"] += extra
+            item[key] += extra
     else:
         # Within every bound (one unrecorded row becomes unclean), so only the sum can see it.
         overall["unclean"] += 1
