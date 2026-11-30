@@ -1436,6 +1436,7 @@ def _bucket_rows_under(store: Path, bucket: str, roots: list, common=None) -> in
 
     return _stable_read_only(str(store), count)
 
+
 def _bucket_rows(store: Path, bucket: str) -> int:
     """How many memories `bucket` holds, read without writing; 0 for an
     absent store or bucket (`read_project_bucket_census`)."""
