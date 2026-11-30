@@ -211,7 +211,9 @@ def _read_can_catch_up() -> bool:
     at another dimension, empty or not, or one whose dimension cannot be read),
     it is postponed to the first call outside the scope. A store this cannot inspect is
     postponed too, which writes nothing. Without sqlite-vec the catch-up writes
-    nothing and reports why, so it runs.
+    nothing and reports why, so it runs; so it does when sqlite-vec is installed
+    but will not load and a vector table exists, since its query then fails the
+    same way and reports that.
     """
     try:
         import sqlite_vec  # noqa: F401  # availability probe
@@ -224,7 +226,12 @@ def _read_can_catch_up() -> bool:
     except Exception:  # noqa: BLE001
         return False
     try:
-        load_sqlite_vec(conn)
+        try:
+            load_sqlite_vec(conn)
+        except Exception:  # noqa: BLE001
+            return conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'vec_memories'"
+            ).fetchone() is not None
         exists, dim = _stored_vector_dimension(conn)
     except Exception:  # noqa: BLE001
         return False

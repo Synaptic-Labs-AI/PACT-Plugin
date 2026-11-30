@@ -61,3 +61,28 @@ def test_a_none_scope_binds_the_empty_scope():
     with catchup_projects(None):
         assert catchup_projects_bound() == ()
     assert catchup_projects_bound() is None
+
+
+@pytest.mark.parametrize("has_table", [True, False])
+def test_a_vector_extension_that_will_not_load(monkeypatch, tmp_path, has_table):
+    """sqlite-vec installed but failing to load: with a vector table the read
+    runs its catch-up, whose query reports the failure, instead of reading as
+    a postponement; with none it is postponed. RED WHEN a load failure always
+    postpones."""
+    pytest.importorskip("sqlite_vec")
+    from scripts import database
+    from scripts.database import sqlite3
+
+    store = tmp_path / "memory.db"
+    conn = sqlite3.connect(str(store))
+    if has_table:
+        conn.execute("CREATE TABLE vec_memories (memory_id TEXT)")
+    conn.commit()
+    conn.close()
+
+    def refuse(_conn):
+        raise sqlite3.OperationalError("not authorized")
+
+    monkeypatch.setattr(database, "get_connection", lambda: sqlite3.connect(str(store)))
+    monkeypatch.setattr(database, "load_sqlite_vec", refuse)
+    assert memory_init._read_can_catch_up() is has_table
