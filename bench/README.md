@@ -21,9 +21,9 @@ plugin runtime behavior.
   track-b/BENCHMARKS.md row.
 - runner/ - the Track B PTY runner, which discovers tasks/, drives the PACT and
   solo sessions and writes scorecard.json and summary.json; see runner/README.md.
-- plans/ - planned harness configurations. The runner does not read them; each
-  file documents an intended run, and the shipped defaults live in the runner's
-  command-line parser.
+- plans/ - track-b.json, which documents the Track B run and mirrors the runner's
+  defaults. The runner does not read it; the shipped defaults live in the
+  runner's command-line parser, and bench/tests/test_plans.py keeps the two equal.
 - .runs/ - gitignored scratch homes, configs, plugin copies, transcripts, and
   the retained raw Track B rows.
 - tasks/ - the six Track B task fixtures, their specs and the validator; see

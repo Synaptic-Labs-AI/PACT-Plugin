@@ -13,6 +13,9 @@ BENCH = Path(__file__).resolve().parents[1]
 
 
 def test_plan_json_files_are_valid() -> None:
+    # Only a plan a test ties to the runner may sit here: a plan nothing reads or pins drifts
+    # without anything failing.
+    assert sorted(path.name for path in (BENCH / "plans").glob("*")) == ["track-b.json"]
     for path in sorted((BENCH / "plans").glob("*.json")):
         data = json.loads(path.read_text(encoding="utf-8"))
         assert data["schema"] == "pact-bench/plan/1"
