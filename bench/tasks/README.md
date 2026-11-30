@@ -89,11 +89,13 @@ None of them changes the verdict, which is the hidden tests alone.
 - Rubrics: discount-strategy-refactor and jwt-auth weight their criteria and
   cap the score at 2 until every hidden test passes; invoice-rounding-bug and
   notes-api-crud open with a PASS/FAIL gate on the hidden and seed tests and
-  then score eight dimensions; job-queue-retries and oauth-pkce-flow review the
-  final repository only and have neither a gate nor a cap.
+  then score five weighted dimensions; job-queue-retries and oauth-pkce-flow
+  review the final repository only, take the mean of eight dimensions, and have
+  neither a gate nor a cap.
 - Hidden tests: the discount-strategy-refactor and jwt-auth suites add the
-  workspace to `sys.path` themselves; the other four rely on their
-  `conftest.py` or on the verifier running from the workspace root.
+  workspace to `sys.path` themselves. The other four need no helper: the
+  verifier runs pytest with `-P`, so the working directory is not on the import
+  path, and its bootstrap appends the workspace to `sys.path` instead.
 - Gold patches: the four tasks whose prompt asks for tests (invoice-rounding-bug,
   notes-api-crud, jwt-auth, discount-strategy-refactor) add them under
   `tests/`; job-queue-retries and oauth-pkce-flow only welcome new tests, and
@@ -104,10 +106,15 @@ None of them changes the verdict, which is the hidden tests alone.
 Run from the task directory:
 
 1. Copy fixture to a temp dir, git init, commit.
-2. Run the seed tests; they pass.
-3. Copy hidden_tests in, run pytest; at least one fails.
-4. Apply gold.patch to the fixture copy, run hidden_tests; they pass.
+2. Run the seed tests (`python -m pytest -q`); they pass.
+3. Copy hidden_tests in and run them with the verifier's own command,
+   `bench/runner/verdict.py` `verifier_command`, not a plain pytest run; at least
+   one fails. A plain run would also load the fixture's root `conftest.py` and any
+   ini file above the temp dir, which the verifier keeps out.
+4. Apply gold.patch to the fixture copy and run hidden_tests the same way; they pass.
 5. Run seed tests again; they pass.
+
+The validator below runs these steps with the verifier's command.
 
 Record the test counts and any issues in the final report.
 
@@ -129,9 +136,11 @@ allowlisted environment: only `PATH`, `LANG`, `TERM` and `LC_*` from the host, a
 fixed git identity and config (no global or system config, hooks off, also for a
 fixture that ships its own `.git`), and `HOME`/`TMPDIR` set to the task's temp
 dir, so host secrets, `GIT_*`, `PYTEST_*`, `PYTHONPATH` and the per-user git
-ignore do not reach them. pytest's ini search still walks up from the temp dir,
-so a stray ini file at or above it (for example `/tmp/pytest.ini`) applies when
-the fixture has none. `--python` runs with that environment, so an interpreter
+ignore do not reach them. The hidden-test runs use the verifier's own command (an
+explicit ini, `-o addopts=` and a `--confcutdir` at the hidden-tests directory),
+so no fixture or stray ini file changes their result. Only the seed runs keep
+pytest's ini search walking up from the temp dir, so a stray ini file at or above
+it (for example `/tmp/pytest.ini`) applies to them when the fixture has none. `--python` runs with that environment, so an interpreter
 shim that needs `HOME` may not start. The hidden tests are snapshotted
 before the gold patch is applied, and any change to them (an edit, a deletion,
 a rename in or out, non-ASCII names included) rejects the task. A gold patch

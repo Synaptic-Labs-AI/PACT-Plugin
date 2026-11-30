@@ -195,3 +195,53 @@ def test_hidden_tests_accept_a_solution_the_prompt_allows(task_id, variant, tmp_
         text=True,
     )
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-2000:]
+
+
+def _readme_prose() -> str:
+    """bench/tasks/README.md without its headings, whitespace collapsed, so a sentence wrapped
+    across lines still matches and a heading cannot satisfy a pinned phrase."""
+    text = (TASKS / "README.md").read_text(encoding="utf-8")
+    body = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    return " ".join(body.split())
+
+
+@pytest.mark.parametrize(
+    ("required", "forbidden"),
+    [
+        (
+            [
+                "notes-api-crud open with a PASS/FAIL gate on the hidden and seed tests and then score five weighted dimensions",
+                "job-queue-retries and oauth-pkce-flow review the final repository only, take the mean of eight dimensions",
+            ],
+            ["then score eight dimensions"],
+        ),
+        (
+            [
+                "the verifier runs pytest with `-P`, so the working directory is not on the import path",
+                "its bootstrap appends the workspace to `sys.path` instead",
+            ],
+            ["on the verifier running from the workspace root"],
+        ),
+        (
+            [
+                "Copy hidden_tests in and run them with the verifier's own command, `bench/runner/verdict.py` `verifier_command`, not a plain pytest run",
+                "Apply gold.patch to the fixture copy and run hidden_tests the same way",
+            ],
+            ["Copy hidden_tests in, run pytest"],
+        ),
+        (
+            ["Only the seed runs keep pytest's ini search walking up from the temp dir"],
+            ["pytest's ini search still walks up from the temp dir"],
+        ),
+    ],
+    ids=["rubric-dimensions", "hidden-test-imports", "manual-steps-use-verifier", "stray-ini-seed-only"],
+)
+def test_tasks_readme_states_how_the_tasks_and_the_verifier_work(required, forbidden) -> None:
+    """The tasks README's claims about the rubrics, the hidden tests' imports and the verifier
+    are pinned to what the code does; a reverted sentence fails its own arm."""
+    prose = _readme_prose()
+    for phrase in required:
+        assert phrase in prose, phrase
+    for phrase in forbidden:
+        assert phrase not in prose, phrase
+    assert "def verifier_command(" in (BENCH / "runner" / "verdict.py").read_text(encoding="utf-8")
