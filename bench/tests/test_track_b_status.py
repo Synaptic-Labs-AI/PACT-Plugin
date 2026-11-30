@@ -1766,6 +1766,32 @@ def test_reverify_refuses_samples_the_source_rows_do_not_hold(tmp_path: Path, mo
                        "--probe", str(_probe_manifest(tmp_path / "probe")), "--plugin-sha", PLUGIN_SHA])
 
 
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"task": "t", "condition": "../../../victim", "sample": 1},
+        {"task": "../victim", "condition": "solo", "sample": 1},
+        {"task": "t", "condition": "solo", "sample": 0},
+    ],
+    ids=["condition-traverses", "task-traverses", "sample-below-one"],
+)
+def test_a_row_that_cannot_be_one_path_component_is_refused_before_any_path_is_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: dict
+) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "results.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    victim = tmp_path / "victim" / "sample-1"
+    victim.mkdir(parents=True)
+    (victim / "keep.txt").write_text("keep\n", encoding="utf-8")
+    monkeypatch.setattr(reverify, "reverify_row", lambda *args: pytest.fail("a row reached reverify_row"))
+    with pytest.raises(SystemExit, match=":1:"):
+        reverify.main(["--source", str(source), "--out", str(tmp_path / "out" / "a" / "b"), "--run-id", "r",
+                       "--model", "m", "--samples", "1", "--probe", str(_probe_manifest(tmp_path / "probe")),
+                       "--plugin-sha", PLUGIN_SHA])
+    assert (victim / "keep.txt").read_text(encoding="utf-8") == "keep\n"
+
+
 def test_an_unknown_task_id_is_refused_before_anything_is_written(tmp_path: Path) -> None:
     args = _args(tmp_path, retry=False)
     args.tasks = "jwt-auth,oauth-pkce"

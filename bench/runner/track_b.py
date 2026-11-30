@@ -2986,17 +2986,26 @@ def _matrix_exit_code(results: list[dict[str, Any]], this_run: list[dict[str, An
     return 0 if any(item.get("status") in MEASURED_STATUSES for item in judged) else 1
 
 
+# A task id names a directory under bench/tasks, and the runner and reverify build run and
+# verify paths from a row's task, condition and sample: each must be one plain path component.
+_TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
 def _row_key(item: Any) -> tuple[str, str, int] | None:
-    """(task, condition, sample) of a results row, or None when the row lacks one of them."""
+    """(task, condition, sample) of a results row, or None when the row lacks one of them or
+    one could not be a single path component: a task that is not a plain id, a condition other
+    than pact or solo, a sample below 1. Every reader of results rows refuses such a row by
+    name before any path is built from it."""
     if not isinstance(item, dict):
         return None
     task, condition, sample = item.get("task"), item.get("condition"), item.get("sample")
-    if not isinstance(task, str) or not isinstance(condition, str):
+    if not isinstance(task, str) or not _TASK_ID.fullmatch(task) or condition not in ("pact", "solo"):
         return None
     try:
-        return task, condition, int(sample)
+        number = int(sample)
     except (TypeError, ValueError):
         return None
+    return (task, condition, number) if number >= 1 else None
 
 
 def population(results: list[dict[str, Any]]) -> dict[str, Any]:
