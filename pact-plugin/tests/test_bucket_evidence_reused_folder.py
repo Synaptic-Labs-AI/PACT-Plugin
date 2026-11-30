@@ -181,7 +181,9 @@ def test_rows_in_one_folder_resolve_that_folder_once(tmp_path, monkeypatch):
     monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: calls.append(p) or real(p, *a, **k))
     counts = _evidence(tmp_path / "m.db", repo)
     assert (counts["contained_rows"], counts["vanished"]) == (100, 100), counts
-    assert len(calls) < 10, len(calls)
+    # At least one call, so a resolver that stopped going through
+    # os.path.realpath cannot pass by counting nothing.
+    assert 0 < len(calls) < 10, len(calls)
 
 
 def test_rows_here_counts_every_contained_row_vanished_or_not(tmp_path):
