@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import stat
+import types
 from pathlib import Path
 
 import pytest
@@ -29,9 +30,18 @@ def _needs_permissions() -> None:
         pytest.skip("root ignores directory permissions")
 
 
+class _OsView(types.ModuleType):
+    """track_b's view of os with some names replaced: everything else is the real module."""
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(os, name)
+
+
 def _grow_on_first_read(monkeypatch: pytest.MonkeyPatch, path: Path, extra: bytes) -> None:
     """Append extra to path the first time the scan reads it, so the file grows past what
-    fstat reported while it is being read."""
+    fstat reported while it is being read. Only track_b's os.read is replaced (track_b.os is
+    the os module itself, so patching an attribute on it would change os.read for the whole
+    process): track_b gets a view of os whose read is this one."""
     real_read = os.read
     grown = []
 
@@ -42,7 +52,10 @@ def _grow_on_first_read(monkeypatch: pytest.MonkeyPatch, path: Path, extra: byte
                 fh.write(extra)
         return real_read(fd, n)
 
-    monkeypatch.setattr(track_b.os, "read", read)
+    view = _OsView("os")
+    view.read = read
+    monkeypatch.setattr(track_b, "os", view)
+    assert os.read is real_read  # the process's own os.read is untouched
 
 
 def test_an_unlistable_root_is_recorded_and_never_deleted(tmp_path: Path) -> None:
