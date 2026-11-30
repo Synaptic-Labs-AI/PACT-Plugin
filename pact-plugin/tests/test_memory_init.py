@@ -3904,3 +3904,13 @@ def test_catchup_projects_takes_a_str_as_one_id():
     with catchup_projects(["github.com/o/a", "proj"]):
         assert catchup_projects_bound() == ("github.com/o/a", "proj")
     assert catchup_projects_bound() is None
+
+
+def test_an_empty_str_scope_is_empty_as_the_store_reads_it():
+    """RED WHEN catchup_projects("") binds ("",) where
+    normalise_project_scopes("") gives ()."""
+    from scripts.config import catchup_projects, catchup_projects_bound
+    from scripts.database import normalise_project_scopes
+
+    with catchup_projects(""):
+        assert catchup_projects_bound() == normalise_project_scopes("") == ()
