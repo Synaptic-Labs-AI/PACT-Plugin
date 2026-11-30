@@ -1317,7 +1317,8 @@ def null_rig(tmp_path_factory):
         outside = os.path.commonpath([git_dir, root]) != root
         return outside and git_dir == common and not superproject
 
-    run(["setup"], base, None, False)
+    setup = run(["setup"], base, None, False)
+    assert setup.returncode == 0, setup.stderr
     layouts = TestNullOverridePathIsMeasured._layouts(base)
     return types.SimpleNamespace(
         base=base, home=home, run=run, layouts=layouts,
@@ -1958,8 +1959,9 @@ def override_cli_anchors(tmp_path_factory):
     mem.mkdir()
     store = mem / "memory.db"
     env0 = {"PATH": os.environ["PATH"], "HOME": str(base_root), "PACT_TEST_MEMORY_DIR": str(mem)}
-    subprocess.run([sys.executable, str(SCRIPTS / "cli.py"), "setup", "--db-path", str(store)],
-                   cwd=base_root, env=env0, capture_output=True, timeout=60)
+    setup = subprocess.run([sys.executable, str(SCRIPTS / "cli.py"), "setup", "--db-path", str(store)],
+                           cwd=base_root, env=env0, capture_output=True, text=True, timeout=60)
+    assert setup.returncode == 0, setup.stderr
     # route -> (cwd, CLAUDE_PROJECT_DIR, GIT_CEILING_DIRECTORIES), given target/elsewhere
     plain = {
         "git root": lambda t, e: (t, None, None),
