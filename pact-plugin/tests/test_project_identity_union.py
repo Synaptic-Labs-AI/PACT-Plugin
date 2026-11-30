@@ -542,7 +542,7 @@ class TestDisclosure:
         """The live store's own shape (relative file rows only), read because
         the fixture records a session that wrote it: relative rows alone
         neither place nor exclude a bucket. Catches a gate that excludes a
-        bucket it cannot judge — which would drop the 2,535-row bucket this
+        bucket it cannot judge, which would drop exactly the buckets this
         change exists to reach."""
         _seed(
             union_env,
@@ -879,7 +879,7 @@ class TestPerSeamUnion:
 
     def test_sync_projects_the_union(self, union_env):
         """A sync that reads only the canonical bucket writes an empty Working
-        Memory while 2,000 legacy rows exist — the reported incident."""
+        Memory while legacy rows exist: the reported incident."""
         _seed(
             union_env,
             [("l1", "legacy row", LEGACY, "2026-01-01T00:00:00+00:00")],
@@ -1240,6 +1240,7 @@ class TestReviewDbConfirmationCap:
         import sqlite_vec
 
         sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
         conn.execute(
             "CREATE VIRTUAL TABLE vec_memories USING vec0("
             "memory_id TEXT PRIMARY KEY, project_id TEXT PARTITION KEY, "
@@ -1805,11 +1806,8 @@ class TestZeroByteStoreStaysEmptyOnRead:
 
     @pytest.mark.parametrize("verb", VERBS)
     def test_a_zero_byte_store_is_not_initialised_by_a_read(self, verb, union_env):
-        """RED before the fix for every verb that CREATEs on first read.
-
-        The fix belongs to the read-path owner; this arm is the measurement,
-        so a residual red here is the finding, not a flaky test.
-        """
+        """RED WHEN a verb's first read of a zero-byte store creates its
+        schema."""
         store = union_env.tmp_path / f"empty-{verb}.db"
         store.write_bytes(b"")
         result = self._run(verb, store, union_env)
@@ -1858,7 +1856,10 @@ class TestZeroByteStoreStaysEmptyOnRead:
             f"the {verb} read did not bootstrap an absent derived store; the "
             "derived route is a redirect, not a refusal"
         )
-        with db_sqlite3.connect(str(store)) as conn:
+        import contextlib
+
+        # `with connect()` only commits; `closing` also closes the handle.
+        with contextlib.closing(db_sqlite3.connect(str(store))) as conn:
             tables = {
                 row[0]
                 for row in conn.execute(
