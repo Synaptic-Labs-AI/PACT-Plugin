@@ -234,17 +234,7 @@ def _function_code(source_path, function_name):
     `ast.unparse` of the function with its leading docstring removed: only
     statements the interpreter runs can satisfy an assertion on it.
     """
-    tree = ast.parse(source_path.read_text(encoding="utf-8"))
-    wanted = function_name.split(".")
-    matches = [
-        node
-        for node, qualified in _walk_qualified_functions(tree)
-        if qualified[-len(wanted):] == wanted
-    ]
-    assert len(matches) == 1, (
-        f"{function_name!r}: expected one definition, found {len(matches)}"
-    )
-    node = matches[0]
+    node = _function_node(source_path, function_name)
     body = node.body
     if (
         body
