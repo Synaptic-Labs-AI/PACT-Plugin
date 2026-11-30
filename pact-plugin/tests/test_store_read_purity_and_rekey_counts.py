@@ -541,7 +541,8 @@ class TestTheCatchUpOnASessionThatStartsWithARead:
             pytest.skip("this sqlite3 cannot load extensions")
         monkeypatch.chdir(make_repo(identity_env / "proj", remote=REMOTE))
         for name, value in (("_initialized", False), ("_migration_deferred", set()),
-                            ("_catchup_deferred", set()), ("_last_catchup_result", None)):
+                            ("_catchup_deferred", set()), ("_last_catchup_result", None),
+                            ("_read_caught_up", set())):
             # raising=True: a renamed global fails here instead of leaving the
             # real state unreset beside a new, unused attribute.
             monkeypatch.setattr(memory_init, name, value)
@@ -745,7 +746,8 @@ class TestTheCatchUpOnASessionThatStartsWithARead:
         for _process in range(2):
             # A new process: the in-process state is fresh, the /tmp markers persist.
             for name, value in (("_initialized", False), ("_migration_deferred", set()),
-                                ("_catchup_deferred", set()), ("_last_catchup_result", None)):
+                                ("_catchup_deferred", set()), ("_last_catchup_result", None),
+                                ("_read_caught_up", set())):
                 monkeypatch.setattr(memory_init, name, value)
             memory_api.PACTMemory().search("zebra")
         assert tried == ["b" * 32], tried
@@ -806,7 +808,8 @@ class TestTheCatchUpOnASessionThatStartsWithARead:
         """A vector table whose dimension can be read neither from its
         declaration nor from a stored vector counts as a migration due: a
         read postpones its catch-up and writes nothing, and the next call
-        outside the read scope migrates the table.
+        outside the read scope migrates the table (here
+        `maybe_migrate_embeddings`, called directly, stands for that call).
 
         RED WHEN an unknown dimension lets the read catch up, or the
         migration skips the table."""
