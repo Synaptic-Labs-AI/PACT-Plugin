@@ -3373,8 +3373,15 @@ def _module_bindings(tree) -> dict:
                         captured = None
                     if captured and (only is None or captured in only):
                         found.setdefault(captured, []).append(None)
-        for walrus in (sub for sub in ast.walk(node) if isinstance(sub, ast.NamedExpr)):
-            take(walrus.target)
+        # A walrus binds in the scope it runs in, so one inside a function,
+        # lambda or class body is not a module-level binding.
+        scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        stack = [] if isinstance(node, scopes) else [node]
+        while stack:
+            sub = stack.pop()
+            if isinstance(sub, ast.NamedExpr):
+                take(sub.target)
+            stack.extend(child for child in ast.iter_child_nodes(sub) if not isinstance(child, scopes))
 
     pending = list(tree.body)
     while pending:
@@ -9525,3 +9532,17 @@ def test_the_body_drops_headings_and_keeps_fenced_comments(tmp_path):
     doc.write_text("# Title\nProse.\n```bash\n# a shell comment\nrun it\n```\n## Section\n#hashtag\n",
                    encoding="utf-8")
     assert _body_lines(doc) == ["Prose.", "```bash", "# a shell comment", "run it", "```", "#hashtag"]
+
+
+def test_a_walrus_in_a_function_is_no_module_binding():
+    """`_module_bindings` records a walrus at module level, a comprehension's
+    included, and not one inside a function, lambda or class body, which
+    binds in that scope."""
+    import ast
+
+    found = _module_bindings(ast.parse(
+        "top = [(seen := 1)]\n\ndef f():\n    if (inner := 2):\n        pass\n\n"
+        "g = lambda: (late := 3)\n\nclass C:\n    if (attr := 4):\n        pass\n"
+    ))
+    assert "seen" in found  # control: a module-level walrus binds
+    assert not {"inner", "late", "attr"} & set(found), found
