@@ -4632,7 +4632,7 @@ def route_inputs() -> dict:
 
     found, parameter_keys = {}, {}
 
-    def add(condition, site, key):
+    def add(condition, site):
         found.setdefault(condition, set()).add(site)
 
     scanned = [(key, graph.defs[key]) for key in sorted(reached)] + [
@@ -4649,51 +4649,51 @@ def route_inputs() -> dict:
             for inner in ast.walk(getattr(sub, field))
         }
         for shown, line in _own_class_values(graph, module, node, callees, annotations):
-            add(("call", f"<class of its own module used as a value {module}: {shown}>"), f"{site}:{line}", key)
+            add(("call", f"<class of its own module used as a value {module}: {shown}>"), f"{site}:{line}")
         for sub in ast.walk(node):
             imported_name = graph.imported_name(sub, module) if id(sub) not in callees else None
             if imported_name is not None:
                 place = " in an annotation" if id(sub) in annotations else ""
                 add(("call", f"<name imported from a project module {module}: {imported_name}{place}>"),
-                    f"{site}:{sub.lineno}", key)
+                    f"{site}:{sub.lineno}")
             if isinstance(sub, ast.Name) and sub.id in graph.unresolved.get(module, ()):
                 add(("call", f"<unresolved relative import {module}: {sub.id}>"),
-                    f"{site}:{sub.lineno}", key)
+                    f"{site}:{sub.lineno}")
             elif isinstance(sub, ast.Call) and graph.unread_call(sub, module, node):
                 producer = graph.producer_of(sub, module, node)
                 shown = f"{module}: {_callee_text(sub.func)}" if producer is None else (
                     f"{module}: a method of what {producer} returns"
                 )
-                add(("call", f"<call to no function {shown}>"), f"{site}:{sub.lineno}", key)
+                add(("call", f"<call to no function {shown}>"), f"{site}:{sub.lineno}")
             if isinstance(sub, ast.ClassDef):
                 for role, expression in _class_statement_names(sub):
                     if graph.class_statement_name(expression, module):
                         add(("call", f"<class statement on a project name {module}: "
                                      f"{sub.name} {role} {ast.unparse(expression)}>"),
-                            f"{site}:{sub.lineno}", key)
+                            f"{site}:{sub.lineno}")
         for read, shown in _env_reads(node, module, key[1], graph):
             if isinstance(read, ast.Constant) and isinstance(read.value, str):
-                add(("env", read.value), f"{site}:{read.lineno}", key)
+                add(("env", read.value), f"{site}:{read.lineno}")
             elif isinstance(read, ast.Name) and read.id in graph.constants[module] and (
                 key[1] == "<import>" or not graph._bindings(node, name=read.id)
             ):
-                add(("env", graph.constants[module][read.id]), f"{site}:{read.lineno}", key)
+                add(("env", graph.constants[module][read.id]), f"{site}:{read.lineno}")
             elif isinstance(read, ast.Name) and read.id in params(node):
                 parameter_keys.setdefault(key, set()).add(params(node).index(read.id))
             else:
-                add(("env", f"<{module}.{key[1]}: {shown}>"), site, key)
+                add(("env", f"<{module}.{key[1]}: {shown}>"), site)
         for sub in ast.walk(node):
             if not isinstance(sub, ast.Call):
                 continue
             called = qualified_name(sub.func, names) or ""
             if called in ("pathlib.Path.cwd", "Path.cwd", "os.getcwd"):
-                add(("cwd",), f"{site}:{sub.lineno}", key)
+                add(("cwd",), f"{site}:{sub.lineno}")
             elif called in ("pathlib.Path.home", "Path.home", "os.path.expanduser"):
-                add(("home",), f"{site}:{sub.lineno}", key)
+                add(("home",), f"{site}:{sub.lineno}")
     for condition, site, target in _env_from_call_sites(graph, scanned, parameter_keys):
-        add(condition, site, target)
+        add(condition, site)
     for condition, site in _unresolved_opening_locals(graph):
-        add(condition, site, None)
+        add(condition, site)
     for condition, sites in outward.items():
         found.setdefault(condition, set()).update(sites)
     return {condition: sorted(sites) for condition, sites in found.items()}
@@ -5088,29 +5088,29 @@ def test_each_git_question_has_one_runner():
     assert sites and timeouts and forms == {"lambda", "nested def"}  # control: both runner forms were read
 
 
-_ASK = "answered_once(argv, {run}, text=False, env=None{cwd})"
+_ASKED_ONCE = "answered_once(argv, {run}, text=False, env=None{cwd})"
 _GIT = "subprocess.run({argv}, capture_output=True, text=False, timeout=5, env=None{cwd})"
 
 
 @pytest.mark.parametrize("body, honest", [
-    (f"    argv = ['git', 'rev-parse']\n    return {_ASK.format(run='lambda: ' + _GIT.format(argv='argv', cwd=''), cwd='')}\n",
+    (f"    argv = ['git', 'rev-parse']\n    return {_ASKED_ONCE.format(run='lambda: ' + _GIT.format(argv='argv', cwd=''), cwd='')}\n",
      True),
     (f"    argv = ['git', 'rev-parse']\n    def run():\n        return {_GIT.format(argv='argv', cwd='')}\n"
-     f"    return {_ASK.format(run='run', cwd='')}\n", True),
+     f"    return {_ASKED_ONCE.format(run='run', cwd='')}\n", True),
     (f"    argv = ['git', 'rev-parse']\n"
-     f"    return {_ASK.format(run='lambda: ' + _GIT.format(argv='argv', cwd=', cwd=where'), cwd=', cwd=where')}\n",
+     f"    return {_ASKED_ONCE.format(run='lambda: ' + _GIT.format(argv='argv', cwd=', cwd=where'), cwd=', cwd=where')}\n",
      True),
     (f"    argv = ['git', 'rev-parse']\n"
-     f"    return {_ASK.format(run='lambda: ' + _GIT.format(argv='argv', cwd=', cwd=where'), cwd='')}\n", False),
+     f"    return {_ASKED_ONCE.format(run='lambda: ' + _GIT.format(argv='argv', cwd=', cwd=where'), cwd='')}\n", False),
     (f"    argv = ['git', 'rev-parse']\n"
-     f"    return {_ASK.format(run='lambda: ' + _GIT.format(argv='argv', cwd=''), cwd=', cwd=where')}\n", False),
+     f"    return {_ASKED_ONCE.format(run='lambda: ' + _GIT.format(argv='argv', cwd=''), cwd=', cwd=where')}\n", False),
     (f"    argv = ['git', 'rev-parse']\n"
-     f"    return {_ASK.format(run='lambda: ' + _GIT.format(argv='argv', cwd=', cwd=where'), cwd=', cwd=other')}\n",
+     f"    return {_ASKED_ONCE.format(run='lambda: ' + _GIT.format(argv='argv', cwd=', cwd=where'), cwd=', cwd=other')}\n",
      False),
     (f"    argv = ['git', 'rev-parse']\n    copied = argv\n"
-     f"    return {_ASK.format(run='lambda: ' + _GIT.format(argv='copied', cwd=''), cwd='')}\n", False),
+     f"    return {_ASKED_ONCE.format(run='lambda: ' + _GIT.format(argv='copied', cwd=''), cwd='')}\n", False),
     (f"    argv = ['git', 'rev-parse']\n"
-     f"    return {_ASK.format(run='lambda: ' + _GIT.format(argv='list(argv)', cwd=''), cwd='')}\n", False),
+     f"    return {_ASKED_ONCE.format(run='lambda: ' + _GIT.format(argv='list(argv)', cwd=''), cwd='')}\n", False),
 ], ids=[
     "argv in a variable", "nested def", "same cwd on both", "cwd on the runner only", "cwd on the call only",
     "two different cwds", "argv the runner reads through a copy", "argv the runner rebuilds",
