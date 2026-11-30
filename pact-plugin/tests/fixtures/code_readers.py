@@ -819,7 +819,17 @@ class _CalleeReader:
         may change what it holds, or let other code change it."""
         parent = self.parent.get(id(node))
         if isinstance(parent, ast.Subscript) and parent.value is node:
-            return isinstance(parent.ctx, ast.Load)
+            if not isinstance(parent.ctx, ast.Load):
+                return False
+            # A NESTED FILL: `T[k].append(x)` or `T[k][i] = x` changes what
+            # `T` holds through the item read, as `T.append(x)` would.
+            grand = self.parent.get(id(parent))
+            if isinstance(grand, ast.Attribute) and grand.value is parent:
+                call = self.parent.get(id(grand))
+                return not (isinstance(call, ast.Call) and call.func is grand) or grand.attr == "get"
+            if isinstance(grand, ast.Subscript) and grand.value is parent:
+                return self._read_in_place(parent)
+            return True
         if isinstance(parent, ast.Attribute) and parent.attr == "get":
             call = self.parent.get(id(parent))
             return isinstance(call, ast.Call) and call.func is parent

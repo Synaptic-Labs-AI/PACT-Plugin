@@ -201,6 +201,11 @@ class TestEveryIdentityCallerIsCovered:
         ("def fill(t):\n    t['k'] = operator.methodcaller('a', n)\ntable = {}\nfill(table)\ntable['k'](x)\n", True),
         ("class H:\n    rows = []\nH.rows.append(operator.methodcaller('a', n))\nH.rows[0](x)\n", True),
         ("def a():\n    pass\nrows = []\nrows.append(a)\nrows[0](x)\n", True),
+        # a nested fill: the item read is changed, so the container is too
+        ("def f():\n    pass\nTABLE = {'k': [f]}\nTABLE['k'].append(operator.methodcaller('a', n))\nTABLE['k'][1](x)\n", True),
+        ("def f():\n    pass\nTABLE = {'k': [f]}\nTABLE['k'][0] = operator.methodcaller('a', n)\nTABLE['k'][0](x)\n", True),
+        ("def f():\n    pass\nTABLE = {'k': [f]}\nTABLE['k'].count(f)\nTABLE['k'][0](x)\n", True),
+        ("def f():\n    pass\nTABLE = {'k': [f]}\nif TABLE['k']:\n    TABLE['k'][0](x)\n", False),
         # read in place only: the literal is what it holds
         ("def a():\n    pass\nrows = [a]\nif rows and len(rows) > 0:\n    rows[0](x)\n", False),
         ("def a():\n    pass\nrows = [a]\nfor fn in rows:\n    fn(x)\n", False),
@@ -707,3 +712,4 @@ def test_the_identity_call_census_reads_nested_aliases_and_each_call(tmp_path):
         ("inner", 8), ("twice", 18), ("twice", 18),
     ], sites
     assert [entry.split(": ", 1)[0] for entry in unresolved] == ["m.py:14"], unresolved
+
