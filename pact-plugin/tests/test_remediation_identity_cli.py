@@ -7,6 +7,7 @@ origin URL, and every store is a scratch file under `tmp_path`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -2941,7 +2942,8 @@ def _seed_linked(store, bucket, memory_id, paths):
         row = conn.execute(
             "SELECT id FROM files WHERE path = ? AND project_id = ?", (path, bucket)
         ).fetchone()
-        file_id = row[0] if row else "f-" + memory_id + "-" + str(abs(hash(path)))
+        # A digest, not hash(): the same id on every run.
+        file_id = row[0] if row else "f-" + memory_id + "-" + hashlib.sha256(path.encode()).hexdigest()[:16]
         if row is None:
             conn.execute("INSERT INTO files (id, path, project_id) VALUES (?, ?, ?)", (file_id, path, bucket))
         conn.execute(
