@@ -488,6 +488,7 @@ class TestBrokenRepositoryDeclines:
             '{"project_id": "user.example.com/me/pinned"}', encoding="utf-8"
         )
         broken = _broken_repo(tmp_path / "broken")
+        _neutral_higher_rungs(monkeypatch)
         monkeypatch.setenv("PACT_TEST_MEMORY_DIR", str(memory_dir))
         monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
         monkeypatch.chdir(broken)
