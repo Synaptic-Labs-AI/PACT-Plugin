@@ -57,6 +57,26 @@ def test_a_quiet_read_in_a_pass_does_not_silence_the_next_read(unproven, caplog)
     assert _bucket_notices(caplog), caplog.text
 
 
+def test_the_ambiguous_case_fold_warning_is_once_and_respects_quiet(caplog, monkeypatch):
+    """RED WHEN the ambiguous-fold warning prints on every match, or under
+    legacy_notices_quiet."""
+    monkeypatch.setattr(memory_api, "_CASE_VARIANT_WARNED", set())
+    buckets = {"Widget": 1, "WIDGET": 1}
+
+    def warned():
+        return [r for r in caplog.records if "matches 2 stored buckets by case" in r.getMessage()]
+
+    with caplog.at_level(logging.WARNING):
+        with memory_api.legacy_notices_quiet():
+            assert memory_api._match_legacy_candidate("widget", buckets, allow_fold=True) == (
+                None, ["WIDGET", "Widget"],
+            )
+        assert not warned()
+        memory_api._match_legacy_candidate("widget", buckets, allow_fold=True)
+        memory_api._match_legacy_candidate("widget", buckets, allow_fold=True)
+    assert len(warned()) == 1, caplog.text
+
+
 def test_control_a_loud_read_in_a_pass_is_still_cached(unproven):
     """The cache still serves an unchanged store within a pass after a read
     that disclosed."""

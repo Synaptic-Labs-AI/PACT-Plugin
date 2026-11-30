@@ -2575,13 +2575,17 @@ def _match_legacy_candidate(
     if len(folded) == 1:
         return folded[0], []
     if len(folded) > 1:
-        logger.warning(
-            "legacy project basename %r matches %d stored buckets by case "
-            "(%s); none is used, because a fold cannot tell them apart.",
-            legacy,
-            len(folded),
-            ", ".join(sorted(folded)),
-        )
+        # Once per process, and never under quiet notices, as every legacy notice.
+        key = ("ambiguous_fold", legacy, tuple(sorted(folded)))
+        if not _LEGACY_NOTICES_QUIET.get() and key not in _CASE_VARIANT_WARNED:
+            _CASE_VARIANT_WARNED.add(key)
+            logger.warning(
+                "legacy project basename %r matches %d stored buckets by case "
+                "(%s); none is used, because a fold cannot tell them apart.",
+                legacy,
+                len(folded),
+                ", ".join(sorted(folded)),
+            )
         return None, sorted(folded)
     return None, []
 
