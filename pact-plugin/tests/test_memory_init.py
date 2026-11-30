@@ -3846,9 +3846,9 @@ def test_a_session_less_read_process_leaves_no_marker_behind(tmp_path, monkeypat
 
 def test_clearing_one_sessions_markers_leaves_a_lookalike_sessions(tmp_path):
     """A session whose id starts with another's id and `_read_` keeps its
-    markers when the other's are removed: only `<name>_read_` and the scope
-    digest's 16 hex digits are the other's. RED WHEN the glob `<name>_read_*`
-    takes the lookalike's markers too."""
+    markers when the other's are removed. One lookalike is built, the other's
+    id plus `_read_x`. RED WHEN the glob `<name>_read_*` takes the
+    lookalike's markers too."""
     from scripts import memory_init
 
     tmp_path = tmp_path / "markers"
