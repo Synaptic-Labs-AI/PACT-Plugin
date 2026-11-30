@@ -27,8 +27,9 @@ FLOORS = {"checkout_roots": 2, "_lists_first": 3, "_names_common_dir": 4, "_plan
 
 def _calls(tree):
     """({function: loopfree_resolve calls in its own body}, [line of each
-    .resolve() call not made on Path(__file__), and of each os.path.realpath
-    call, which returns a looped path as Path.resolve does on 3.13])."""
+    .resolve() call not made on Path(__file__), and of each call named
+    realpath, however imported, which returns a looped path as Path.resolve
+    does on 3.13])."""
     loopfree = collections.Counter()
 
     def own_nodes(function):
@@ -47,11 +48,17 @@ def _calls(tree):
                 isinstance(node, ast.Call) and getattr(node.func, "id", None) == "loopfree_resolve"
                 for node in own_nodes(function)
             )
+    def called_name(func):
+        return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+
+    # `realpath` by its called name, however it was imported or aliased
+    # (`os.path.realpath`, `osp.realpath`, a bare `realpath`).
     bare = [
         node.lineno for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (
-            (node.func.attr == "resolve" and ast.unparse(node.func.value) != "Path(__file__)")
-            or ast.unparse(node.func) in ("os.path.realpath", "path.realpath")
+        if isinstance(node, ast.Call) and (
+            (isinstance(node.func, ast.Attribute) and node.func.attr == "resolve"
+             and ast.unparse(node.func.value) != "Path(__file__)")
+            or called_name(node.func) == "realpath"
         )
     ]
     return loopfree, bare
@@ -121,3 +128,14 @@ def test_the_census_sees_a_bare_resolve():
     assert loopfree["checkout_roots"] == 1 and sorted(bare) == [5, 9], (loopfree, bare)
     # A call in a nested def counts for that def only.
     assert (loopfree["inner"], loopfree["outer"]) == (1, 0), loopfree
+
+
+def test_the_census_sees_realpath_under_any_spelling():
+    """Control: realpath imported by name or through an aliased module is
+    caught as os.path.realpath is. RED WHEN the census matches only the
+    dotted text."""
+    _loopfree, bare = _calls(ast.parse(
+        "from os.path import realpath\nimport os.path as osp\n"
+        "def checkout_roots(root):\n    return [realpath(root), osp.realpath(root)]\n"
+    ))
+    assert bare == [4, 4], bare
