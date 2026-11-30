@@ -646,11 +646,19 @@ class TestLegacyScopeStatesAreDocumented:
 
         from scripts.memory_api import _UNPROVEN_CAUSES, _unproven_cause
 
-        counts = {"contained_rows": 1, "foreign_rows": 1, "foreign_checkout_rows": 1,
-                  "elsewhere": 1, "here": 1}
-        for reason in _UNPROVEN_CAUSES:
-            clause = _unproven_cause(reason, counts, "proj")
-            assert not re.search(r"\bso\b", clause), (reason, clause)
+        base = {"contained_rows": 1, "foreign_rows": 1, "elsewhere": 1, "here": 1}
+        # Each kind of rival the foreign-rows clause names: a checkout, a
+        # marked project folder, and both.
+        variants = [{"foreign_checkout_rows": 1}, {"foreign_folder_rows": 1},
+                    {"foreign_checkout_rows": 1, "foreign_folder_rows": 1}]
+        clauses = set()
+        for variant in variants:
+            for reason in [*_UNPROVEN_CAUSES, "foreign_rows"]:
+                clause = _unproven_cause(reason, {**base, **variant}, "proj")
+                clauses.add(clause)
+                assert not re.search(r"\bso\b", clause), (reason, clause)
+        foreign = {clause for clause in clauses if "file rows lie in" in clause}
+        assert len(foreign) == 3, foreign  # control: every branch of the foreign-rows clause ran
 
     def test_unproven_is_not_read_and_names_its_command(self):
         assert (
