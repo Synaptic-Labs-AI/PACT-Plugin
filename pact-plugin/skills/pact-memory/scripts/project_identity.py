@@ -2428,7 +2428,7 @@ def question_dir(start) -> str:
 
 def listed_worktree_records(
     start, *, git_dir: Optional[Path] = None
-) -> "Optional[List[List[str]] | str]":
+) -> "Optional[List[List[str]] | ListingFault]":
     """Every record `git worktree list` reports for `start`'s repository.
 
     With `git_dir`, the listing is of THAT repository (`--git-dir`), which is
@@ -2453,7 +2453,7 @@ def listed_worktree_records(
     return detection_answer(("worktree list", target), ask)
 
 
-def worktree_toplevels(records) -> "Optional[set | str]":
+def worktree_toplevels(records) -> "Optional[set | ListingFault]":
     """The resolved path of every record; an answer that is no record list
     (`None`, `EMPTY_LISTING`, `UNREADABLE_LISTING`) is returned as it is. A
     path that will not resolve is skipped."""
@@ -2486,14 +2486,28 @@ _PORCELAIN_ORDER = (
     ("branch ", 2), ("locked", 3), ("locked ", 3), ("prunable ", 4),
 )
 
-# `worktree_records`' answers for a listing git printed that is no record
-# list (None is a listing git did not give): one holding no record or an
-# empty record, and one whose records are not git's fields in git's order.
-EMPTY_LISTING = "empty"
-UNREADABLE_LISTING = "unreadable"
+class ListingFault:
+    """`worktree_records`' answer for a listing git printed that is no
+    record list. It has no length, no items and no iteration, so a caller
+    that takes it for records raises instead of reading it as one."""
+
+    __slots__ = ("name",)
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __repr__(self) -> str:
+        return f"<{self.name} worktree listing>"
 
 
-def worktree_records(prefix: list) -> "Optional[List[List[str]] | str]":
+# None is a listing git did not give. These are listings git printed: one
+# holding no record or an empty record, and one whose records are not git's
+# fields in git's order.
+EMPTY_LISTING = ListingFault("empty")
+UNREADABLE_LISTING = ListingFault("unreadable")
+
+
+def worktree_records(prefix: list) -> "Optional[List[List[str]] | ListingFault]":
     """`git <prefix> worktree list --porcelain` as records, each the list of
     its fields; `EMPTY_LISTING` when git printed no record or an empty one;
     `UNREADABLE_LISTING` when git printed records that are not git's fields
@@ -2644,7 +2658,7 @@ def _plain_records_kept(records: List[List[str]]) -> Optional[List[List[str]]]:
     return kept
 
 
-def _ask_worktree_records(start, git_dir: Optional[Path]) -> "Optional[List[List[str]] | str]":
+def _ask_worktree_records(start, git_dir: Optional[Path]) -> "Optional[List[List[str]] | ListingFault]":
     prefix = (
         ["--git-dir", str(git_dir)] if git_dir is not None
         else ["-C", str(start)] if start is not None

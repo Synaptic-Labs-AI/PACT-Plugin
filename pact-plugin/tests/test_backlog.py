@@ -8157,7 +8157,7 @@ def test_each_worktree_listing_reads_to_its_answer(
         read = [record[0] for record in ours]
         assert read == ["worktree " + path.format(**paths) for path in readable], (name, read)
     else:
-        assert ours == readable, (name, ours)
+        assert getattr(ours, "name", ours) == readable, (name, ours)
 
 
 def test_a_worktree_whose_path_holds_a_newline_is_recorded_whole(tmp_path, monkeypatch):

@@ -7475,6 +7475,11 @@ class TestEveryRouteEntryConditionIsARoute:
             "the containment step of a declared CLAUDE.md root against a path the caller "
             "already resolved; a path step, it asks git nothing"
         ),
+        ("call", "<call to no function project_identity: f.startswith>"): (
+            "a string method on a field of a worktree listing record, which git printed; "
+            "the listing's non-record answers are their own type, so the record is not "
+            "provably a builtin value. It asks git nothing"
+        ),
         ("call", "loopfree_resolve"): (
             "git_helpers' one copy of a symlink-loop-aware resolve, of a path the identity "
             "layer already holds; it asks git nothing"
