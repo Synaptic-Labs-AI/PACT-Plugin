@@ -117,8 +117,11 @@ class _WriteSpy:
     def _record(self, sql):
         if self._seen is not None:
             self._seen.append(sql)
-        head = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ""
-        if head in self._WRITE_HEADS:
+        words = sql.upper().split()
+        head = words[0] if words else ""
+        # A statement that opens with a common table expression is a write
+        # when a write keyword follows it (`WITH x AS (...) INSERT ...`).
+        if head in self._WRITE_HEADS or (head == "WITH" and self._WRITE_HEADS & set(words)):
             self._writes.append(sql)
 
     def execute(self, sql, *args, **kwargs):
@@ -145,6 +148,21 @@ class _WriteSpy:
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("sql", "write"), [
+    ("SELECT 1", False),
+    ("WITH x AS (SELECT 1) SELECT * FROM x", False),
+    ("WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", True),
+    ("  insert into t values (1)", True),
+])
+def test_the_write_spy_reads_a_statement_by_its_verb(sql, write):
+    """Control rows for `_WriteSpy`: a statement opening with a common table
+    expression counts as a write when a write verb follows. RED WHEN a
+    `WITH ... INSERT` passes as a read."""
+    writes = []
+    _WriteSpy(None, writes)._record(sql)
+    assert bool(writes) is write, writes
 
 @pytest.fixture
 def union_env(tmp_path, monkeypatch):
