@@ -471,14 +471,17 @@ class TestDeinitEdSubmoduleAdminDir:
         attacker = _forged_checkout(tmp_path, admin)
         store = tmp_path / "store.db"
         _seed_bucket(store, VICTIM, memory_id="victim-row")
+        # Every folder name this layout could be read under, each written by
+        # a session recorded at the forged checkout, so a folder-name bucket
+        # the gate wrongly took for this checkout's would be admitted.
+        for index, name in enumerate(("attacker", "submod", "deinit-super", "modules")):
+            _seed_bucket(store, name, memory_id=f"named-{index}")
+        seed_session_evidence(tmp_path / "home" / ".claude", attacker, "s")
         _enter(monkeypatch, tmp_path, attacker)
         memory = _memory(store)
 
         assert memory.project_id == VICTIM, memory.project_id
-        assert set(memory._read_project_scopes() or ()) <= {VICTIM}, (
-            memory._read_project_scopes()
-        )
-
+        assert memory._read_project_scopes() == (VICTIM,), memory._legacy_scope_state
     def test_a_submodule_with_core_worktree_unset_binds_its_own_id(
         self, tmp_path, monkeypatch
     ):
