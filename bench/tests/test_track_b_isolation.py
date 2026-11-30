@@ -2164,12 +2164,16 @@ def test_task_code_never_puts_the_workspace_ahead_of_installed_modules() -> None
 
 
 # Every spelling that puts an entry ahead of what is already on sys.path: insert, a slice
-# assignment at the front, or a rebuilt list with something before the old one.
+# assignment at the front, or a rebuilt list with something before the old one, whether sys.path
+# is spelled in full or imported as path (from sys import path); and site.addsitedir, which can
+# run .pth files and put entries first.
+_SYS_PATH = r"(?:sys\.path|(?<![\w.])path)"
 PUTS_PATH_FIRST = re.compile(
-    r"sys\.path\.insert\s*\("
-    r"|sys\.path\s*\[\s*0?\s*:\s*0\s*\]\s*="
-    r"|sys\.path\s*=\s*\[[^\]]*\]\s*\+\s*sys\.path"
-    r"|sys\.path\s*=\s*\[[^\]]*,\s*\*\s*sys\.path"
+    _SYS_PATH + r"\.insert\s*\("
+    r"|" + _SYS_PATH + r"\s*\[\s*0?\s*:\s*0\s*\]\s*="
+    r"|" + _SYS_PATH + r"\s*=\s*\[[^\]]*\]\s*\+\s*" + _SYS_PATH
+    + r"|" + _SYS_PATH + r"\s*=\s*\[[^\]]*,\s*\*\s*" + _SYS_PATH
+    + r"|site\.addsitedir\s*\(|(?<![\w.])addsitedir\s*\("
 )
 
 
@@ -2183,6 +2187,12 @@ PUTS_PATH_FIRST = re.compile(
         ("sys.path = [str(ROOT), *sys.path]", True),
         ("sys.path.append(str(ROOT))", False),
         ("sys.path.extend([str(ROOT)])", False),
+        ("from sys import path\npath.insert(0, str(ROOT))", True),
+        ("from sys import path\npath[:0] = [str(ROOT)]", True),
+        ("site.addsitedir(str(ROOT))", True),
+        ("from site import addsitedir\naddsitedir(str(ROOT))", True),
+        ("from sys import path\npath.append(str(ROOT))", False),
+        ("os.path.insert_thing(1)", False),
     ],
 )
 def test_the_sys_path_guard_catches_every_way_to_go_first(line: str, first: bool) -> None:
