@@ -95,5 +95,13 @@ def test_no_staying_row_gains_an_edge_into_the_target(store):
     # Both of the merged row's relations had a staying row at the other end,
     # so neither was re-pointed.
     assert result["relations_repointed"] == 0, result
-    kinds = {kind for _s, _t, kind in conn.execute("SELECT * FROM file_relations").fetchall()}
-    assert kinds == {"imports", "imported_by"}, kinds  # control: the copy keeps both
+    # Control: S's copy under the target carries both of S's relations, to
+    # E's row under the target, so the edges moved with it rather than being
+    # dropped while the old bucket's pair survived.
+    copy = conn.execute("SELECT id FROM files WHERE path = '/p/s' AND project_id = ?", (DST,)).fetchone()[0]
+    target_e = conn.execute("SELECT id FROM files WHERE path = '/p/e' AND project_id = ?", (DST,)).fetchone()[0]
+    edges = set(tuple(row) for row in conn.execute(
+        "SELECT source_file, target_file, relationship FROM file_relations WHERE ? IN (source_file, target_file)",
+        (copy,),
+    ).fetchall())
+    assert edges == {(copy, target_e, "imports"), (target_e, copy, "imported_by")}, edges
