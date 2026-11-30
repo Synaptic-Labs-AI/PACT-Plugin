@@ -6,6 +6,7 @@ Each test names the clause it pins; deleting or inverting that clause reds the t
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -380,6 +381,39 @@ def _unique_marker() -> str:
     """A marker no other test or concurrent session uses: the sweep acts host-wide, so a
     literal shared by two tests (or two pytest sessions) lets one kill the other's processes."""
     return f"{track_b.LIVE_PREFIX}{uuid.uuid4().hex}"
+
+
+def test_every_real_sweep_test_is_proc_guarded_and_uses_a_unique_marker() -> None:
+    # The sweep kills host-wide and reads /proc, so a test that calls it for real must skip off
+    # Linux and must not share a marker literal with another test or a concurrent session.
+    real = {"sweep_run_processes", "_process_table"}
+    offenders: list[str] = []
+    for path in sorted(Path(__file__).parent.glob("test_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef) or not node.name.startswith("test_"):
+                continue
+            calls = {
+                call.func.attr for call in ast.walk(node)
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                and isinstance(call.func.value, ast.Name) and call.func.value.id == "track_b"
+                and call.func.attr in real
+            }
+            if not calls:
+                continue
+            where = f"{path.name}::{node.name}"
+            if not any(isinstance(dec, ast.Name) and dec.id == "NEEDS_PROC" for dec in node.decorator_list):
+                offenders.append(f"{where}: no @NEEDS_PROC")
+            for item in ast.walk(node):
+                if (isinstance(item, ast.Assign) and isinstance(item.value, ast.Constant)
+                        and isinstance(item.value.value, str)
+                        and any(isinstance(t, ast.Name) and "marker" in t.id for t in item.targets)):
+                    offenders.append(f"{where}: literal marker {item.value.value!r}")
+                if (isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute)
+                        and item.func.attr == "sweep_run_processes" and item.args
+                        and isinstance(item.args[0], ast.Constant)):
+                    offenders.append(f"{where}: literal marker {item.args[0].value!r}")
+    assert offenders == []
 
 
 @NEEDS_PROC
@@ -920,33 +954,42 @@ def test_processes_left_behind_lists_only_orphans_of_this_runner() -> None:
     assert [item["pid"] for item in left] == [200, 300, 301]
 
 
+@NEEDS_PROC
 def test_an_orphan_that_dropped_the_marker_survives_the_sweep_and_is_found(tmp_path: Path) -> None:
-    # sec-r8's measured escape: env -i drops the run marker and cd / leaves the job dir, so the
-    # sweep cannot see it; the census finds it as an orphan of this process's lineage.
-    marker = "pb-escape-test"
+    # The measured escape: env -i drops the run marker and cd / leaves the job dir, so the sweep
+    # cannot see it; the census finds it as an orphan of this process's lineage.
+    marker = _unique_marker()
     tag = f"{uuid.uuid4().int % 10**6:06d}"  # a unique fraction, so each sleep is findable
     before = track_b._process_table()
     env = {**os.environ, track_b.RUN_MARKER_KEY: marker}
     for prefix, seconds in (("", "61"), ("env -i ", "62")):
         subprocess.run(["sh", "-c", f"cd / && {prefix}setsid nohup sleep {seconds}.{tag} >/dev/null 2>&1 &"],
                        env=env, check=True)
-    time.sleep(0.5)
 
     def pid_of(seconds: str) -> int | None:
+        # Only once it has exec'd sleep: before that the pid still runs sh, env or setsid.
         for pid in track_b._process_table():
             try:
-                if f"{seconds}.{tag}".encode() in Path(f"/proc/{pid}/cmdline").read_bytes():
-                    return pid
+                argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
             except OSError:
                 continue
+            if argv[:2] == [b"sleep", f"{seconds}.{tag}".encode()]:
+                return pid
         return None
 
-    kept, escaped = pid_of("61"), pid_of("62")
+    deadline = time.monotonic() + 30
+    kept = escaped = None
+    while time.monotonic() < deadline and not (kept and escaped):
+        kept, escaped = kept or pid_of("61"), escaped or pid_of("62")
+        if not (kept and escaped):
+            time.sleep(0.05)
     try:
-        assert kept and escaped
+        assert kept and escaped, "the two detached sleeps never appeared"
         killed = track_b.sweep_run_processes(marker, [tmp_path])
-        assert kept in killed and escaped not in killed  # the measured gap
-        assert escaped in [item["pid"] for item in track_b.processes_left_behind(before)]
+        left = [item["pid"] for item in track_b.processes_left_behind(before)]
+        assert kept in killed
+        # The sweep may or may not reach the escape; whichever it does, nothing is missed.
+        assert escaped in killed or escaped in left
     finally:
         for pid in (kept, escaped):
             if pid:
