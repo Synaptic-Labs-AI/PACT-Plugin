@@ -11,22 +11,16 @@ import os
 from pathlib import Path
 
 import pytest
+from fixtures.python_resolve import resolve_as_python_3_12, resolve_as_python_3_13
 
 from shared import backlog_store
 
 
 @pytest.fixture(params=["3.12", "3.13"])
 def python(request, monkeypatch):
-    if request.param == "3.13":
-        real = Path.resolve
-
-        def resolve(self, strict=False):
-            try:
-                return real(self, strict=strict)
-            except RuntimeError:
-                return Path(os.path.abspath(self))
-
-        monkeypatch.setattr(Path, "resolve", resolve)
+    """Each Python's Path.resolve on a loop, from the shared stand-ins, on
+    whichever interpreter runs the suite."""
+    (resolve_as_python_3_12 if request.param == "3.12" else resolve_as_python_3_13)(monkeypatch)
     return request.param
 
 

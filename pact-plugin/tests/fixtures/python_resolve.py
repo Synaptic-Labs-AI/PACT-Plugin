@@ -8,7 +8,8 @@ resolved and the loop left as spelled, which is `os.path.realpath`'s
 answer. Each helper patches Path.resolve to one of these on any interpreter,
 so a test can run both cases wherever the suite runs. Used by the loop-site
 tests (test_hook_symlink_loop_sites.py, test_loop_safe_identity_sites.py,
-test_store_loop_safe_names.py, test_remediation_identity_resolver.py).
+test_store_loop_safe_names.py, test_remediation_identity_resolver.py,
+test_backlog_store_resolved_loop.py) and by test_remediation_test_honesty.py.
 Direct-import helpers, not pytest fixtures.
 """
 
