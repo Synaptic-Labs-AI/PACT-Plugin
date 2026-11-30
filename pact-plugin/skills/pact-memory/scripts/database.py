@@ -2307,11 +2307,12 @@ PATH_PARAMETER_RULE = (
 PIN_FILE_MAX_BYTES = 4096
 
 
-# A port-less github.com pin whose path ends in `.git` with at least one of
-# those characters escaped.
-_ESCAPED_GITHUB_GIT_SUFFIX_RE = re.compile(
-    r"(?is)\Agithub\.com/(?!.*\.git\Z).*(?:%2e|\.)(?:%67|g)(?:%69|i)(?:%74|t)\Z"
+# A path that ends in `.git` with at least one of those characters escaped.
+_ESCAPED_GIT_SUFFIX_RE = re.compile(
+    r"(?is)\A(?!.*\.git\Z).*(?:%2e|\.)(?:%67|g)(?:%69|i)(?:%74|t)\Z"
 )
+# An id on github.com with no port, as a pin's host fold leaves it.
+_PORTLESS_GITHUB_ID_RE = re.compile(r"github\.com/")
 
 
 def pin_file_value(raw: bytes) -> Tuple[Optional[str], Optional[str]]:
@@ -2365,7 +2366,7 @@ def pin_file_value(raw: bytes) -> Tuple[Optional[str], Optional[str]]:
             return None, "not_canonical"
         if ";" in candidate:
             return None, "path_parameter"
-        escaped_github_suffix = _ESCAPED_GITHUB_GIT_SUFFIX_RE.match(candidate)
+        escaped_git_suffix = _ESCAPED_GIT_SUFFIX_RE.match(path)
         candidate = hostport.lower() + slash + _unreserved_escapes_decoded(path)
         if not is_canonical_id(candidate):
             return None, "not_canonical"
@@ -2374,8 +2375,9 @@ def pin_file_value(raw: bytes) -> Tuple[Optional[str], Optional[str]]:
             return None, "not_canonical"
         # A `.git` SUFFIX WRITTEN WITH AN ESCAPE (`r%2Egit`) names nothing on
         # github.com, as its https or scp remote does (GitHub drops only a
-        # literal `.git`), so the pin and that remote agree.
-        if escaped_github_suffix:
+        # literal `.git`), so the pin and that remote agree. Judged after the
+        # host fold, so `www.github.com` and a default port count too.
+        if escaped_git_suffix and _PORTLESS_GITHUB_ID_RE.match(folded):
             return None, "not_canonical"
         return folded, None
     return None, "empty"
