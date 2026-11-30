@@ -396,20 +396,49 @@ def test_integrity_accepts_the_untouched_tree_and_lists_untracked(tmp_path: Path
     assert reverify.check_integrity(row, run_dir) == ([], ["untracked.txt"])
 
 
+def _spy_processes(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """Every process started through subprocess, whatever the call (run, check_output, call or
+    Popen: all construct subprocess.Popen) and however the program is named; os.system fails."""
+    calls: list[object] = []
+    real = subprocess.Popen
+
+    class SpyPopen(real):  # type: ignore[misc, valid-type]
+        def __init__(self, args: object, *rest: object, **kwargs: object) -> None:
+            calls.append(args if isinstance(args, (str, bytes)) else [str(item) for item in args])  # type: ignore[union-attr]
+            super().__init__(args, *rest, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(subprocess, "Popen", SpyPopen)
+    monkeypatch.setattr(os, "system", lambda command: pytest.fail(f"os.system ran {command!r}"))
+    return calls
+
+
+def _git_calls(calls: list[object]) -> list[object]:
+    """The calls that run git: argv[0] named git by any path, or a shell string naming git."""
+    return [
+        argv for argv in calls
+        if (isinstance(argv, (str, bytes)) and b"git" in (argv if isinstance(argv, bytes) else argv.encode()))
+        or (isinstance(argv, list) and argv and Path(argv[0]).name == "git")
+    ]
+
+
+def test_the_process_spy_sees_every_way_to_run_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _spy_processes(monkeypatch)
+    subprocess.run(["git", "--version"], capture_output=True, check=True)
+    if Path("/usr/bin/git").exists():
+        subprocess.check_output(["/usr/bin/git", "--version"])
+    subprocess.Popen([shutil.which("git") or "git", "--version"], stdout=subprocess.DEVNULL).wait()
+    subprocess.run("git --version", shell=True, capture_output=True, check=True)
+    assert len(_git_calls(calls)) == len(calls) >= 3
+    assert [argv for argv in _git_calls(calls) if argv[: len(track_b.GIT)] != track_b.GIT] == _git_calls(calls)
+
+
 def test_every_git_call_the_integrity_check_makes_uses_the_runner_prefix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     row, run_dir = _retained(tmp_path)
-    calls: list[list[str]] = []
-    real = reverify.subprocess.run
-
-    def spy(argv: list[str], *args: object, **kwargs: object) -> object:
-        calls.append(list(argv))
-        return real(argv, *args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(reverify.subprocess, "run", spy)
+    calls = _spy_processes(monkeypatch)
     assert reverify.check_integrity(row, run_dir) == ([], ["untracked.txt"])
-    git_calls = [argv for argv in calls if argv and argv[0] == "git"]
+    git_calls = _git_calls(calls)
     assert git_calls and all(argv[: len(track_b.GIT)] == track_b.GIT for argv in git_calls), git_calls
     assert any("config" in argv for argv in git_calls)  # the config reads are among them
 
