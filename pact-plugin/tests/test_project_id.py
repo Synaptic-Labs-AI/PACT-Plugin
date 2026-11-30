@@ -790,7 +790,8 @@ class TestDetectProjectId:
     # --- Subprocess call parameters ---
 
     def test_git_called_with_correct_args_and_timeout(self, clean_env_no_claude_project_dir):
-        """Should call git with capture_output, text=True, timeout=5."""
+        """Should call git with capture_output, text=False (bytes, decoded by
+        the caller), timeout=5."""
         with patch("subprocess.run", side_effect=_rev_parse_mock(
             common="/some/repo/.git\n",
             toplevel="/some/repo\n",
