@@ -749,8 +749,9 @@ FOLDER_KIND[row_17] = "folder"
 
 def row_a21b(tmp_path, canonical):
     """A gated non-git cwd-marker folder B; the bucket's session was
-    recorded at its own subfolder B/sub, which is a subfolder launch
-    (neutral), never elsewhere."""
+    recorded at its own subfolder B/sub, a subfolder launch, never
+    elsewhere. No canonical id exists here, so only the folder-name read and
+    save are checked."""
     root = _marked(tmp_path / "x" / B)
     (root / "sub").mkdir()
     _session_at(tmp_path, root / "sub", "subs")
@@ -759,7 +760,8 @@ def row_a21b(tmp_path, canonical):
 
 def row_a23(tmp_path, canonical):
     """As first measured: a marked non-git plain/victim holds the rows; the
-    session runs in a cwd-marker non-git other/victim."""
+    session runs in a cwd-marker non-git other/victim. No canonical id
+    exists here, so only the folder-name read and save are checked."""
     victim = _marked(tmp_path / "plain" / "victim")
     root = _marked(tmp_path / "other" / "victim")
     return Layout(root, tmp_path / "store.db", files=[_touch(victim / "x.py")], bucket="victim")
@@ -768,7 +770,8 @@ def row_a23(tmp_path, canonical):
 def row_a23b(tmp_path, canonical):
     """c3/data/nv has no marker, but a session record names it; the bucket's
     own memory was written by an unrecorded session, so only the record
-    marks the folder. A gated no-origin repository nv runs."""
+    marks the folder. A gated no-origin repository nv runs, which has no
+    canonical id, so only the folder-name read and save are checked."""
     holder = tmp_path / "c3" / "data" / "nv"
     files = [_touch(holder / "x.py")]
     _session_at(tmp_path, holder, "other")
@@ -780,7 +783,8 @@ def row_a23b(tmp_path, canonical):
 def row_a23c(tmp_path, canonical):
     """An enclosing linked worktree whose `.git` file cannot be read (a FIFO)
     encloses a no-origin repository named like the bucket: its pre-change
-    name is unknown, so the carve-out fails closed."""
+    name is unknown. The root has no canonical id, so only the folder-name
+    read and save are checked."""
     main = make_repo(tmp_path / "m" / "main")
     worktree = make_worktree(main, tmp_path / "wt" / "feat")
     files = [_touch(worktree / "src.py")]
@@ -837,8 +841,10 @@ def row_a27(tmp_path, canonical):
 
 
 def row_a28(tmp_path, canonical):
-    """N-S4 by session: no file rows; the bucket's session was recorded at
-    proj-feat, a folder enclosing the nested repo whose pre-change name is proj."""
+    """By session: no file rows; the bucket's session was recorded at
+    proj-feat, a folder enclosing the nested repo whose pre-change name is
+    proj. The nested repo has no origin and so no canonical id: only the
+    folder-name read and save are checked."""
     _main, feature = _ns4(tmp_path)
     _session_at(tmp_path, feature, "feat")
     root = make_repo(feature / "vendor" / "proj")
@@ -864,7 +870,7 @@ def row_t1_joined(tmp_path, canonical):
                   files=[_other_checkout(tmp_path) / "src.py", _touch(folder / "x.py")])
 
 
-FOLDER_KIND.update({row_a23: "folder", row_a23b: "folder", row_t1_joined: "joined"})
+FOLDER_KIND.update({row_t1_joined: "joined"})
 
 EXCLUDED_FOREIGN = (False, "excluded", "foreign_rows", "refused")
 AMENDED_ROWS = [
