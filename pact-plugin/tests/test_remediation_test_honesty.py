@@ -874,6 +874,7 @@ class TestSourceTextPinsAreFound:
         """An unlisted pin and a listed function that pins nothing are both
         reported; a listed data table is only checked to exist."""
         import importlib
+        import sys
 
         from fixtures.code_readers import kept_pin_mismatch
 
@@ -883,6 +884,9 @@ class TestSourceTextPinsAreFound:
             encoding="utf-8",
         )
         monkeypatch.syspath_prepend(str(tmp_path))
+        # Recorded as absent, so teardown drops the module the import adds.
+        monkeypatch.setitem(sys.modules, "pinned_module", None)
+        del sys.modules["pinned_module"]
         module = importlib.import_module("pinned_module")
         assert kept_pin_mismatch(module, {"TABLE": "a judgement"}) == {"unlisted": ["pins"], "stale": []}
         assert kept_pin_mismatch(module, {"pins": "r", "honest": "r"}) == {"unlisted": [], "stale": ["honest"]}
