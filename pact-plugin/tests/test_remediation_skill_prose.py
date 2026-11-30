@@ -3874,6 +3874,8 @@ def _traced_rows(tmp_path, monkeypatch, source):
 @pytest.mark.parametrize("source, reaches", [
     ("def fill(lst):\n    lst.append(read_row())\n\n"
      "def ask(obj):\n    fill(obj.items)\n    return run(['git', '-C', obj.items[0]])\n", True),
+    ("def ask(obj):\n    alias = obj.items\n    alias.append(read_row())\n    return run(['git', '-C', obj.items[0]])\n",
+     True),
     ("def ask(a, b):\n    return run(['git', '-C', b])\n\n"
      "def entry(xs):\n    return ask(*xs, read_row())\n", True),
     # A node whose proof failed is not proved when it is met again.
@@ -3937,7 +3939,7 @@ def _traced_rows(tmp_path, monkeypatch, source):
      "    def search(self):\n        self.status = read_row()\n        return ask(self)\n\n"
      "def ask(memory):\n    return run(['git', '-C', memory.status])\n", True),
 ], ids=[
-    "through an attribute handed to a writer",
+    "through an attribute handed to a writer", "through a local bound to the attribute",
     "through a positional argument after a starred one",
     "a value whose proof failed met again", "control: the same call on another object",
     "through a caller's local", "through the callee's own local", "through a self attribute",
@@ -5938,8 +5940,9 @@ def _writes_into_uncached(graph, module: str, function, name: str, attr, seen) -
     """(module, def, value) for each value `function` writes into the
     object its local `name` holds, or into a local bound to that same
     object (`alias = name`); with `attr`, only into that attribute of it,
-    and the attribute handed to a function (`fill(name.attr)`) is the
-    whole of that function's parameter.
+    a local bound to that attribute (`alias = name.attr`) included, and
+    the attribute handed to a function (`fill(name.attr)`) is the whole
+    of that function's parameter.
     A write is an item or attribute assignment, or a writer method
     (`_CONTAINER_WRITERS`), on a chain that starts from the object
     (`_base`); and, when the object is passed to a project function, each
@@ -5980,6 +5983,11 @@ def _writes_into_uncached(graph, module: str, function, name: str, attr, seen) -
         return (attr is not None and isinstance(node, ast.Attribute) and node.attr == attr
                 and isinstance(node.value, ast.Name) and node.value.id in names)
 
+    for sub in ast.walk(function):
+        for target, value in _stores(sub):
+            if isinstance(target, ast.Name) and the_attribute(value):
+                # `alias = obj.attr`: a write into the alias writes into the attribute.
+                found += _writes_into_uncached(graph, module, function, target.id, None, seen)
     for sub in ast.walk(function):
         for target, value in _stores(sub):
             if isinstance(target, ast.Attribute) and attr is not None and target.attr == attr and held(target.value):
