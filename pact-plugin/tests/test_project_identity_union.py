@@ -97,7 +97,7 @@ class _WriteSpy:
     exemption is what hid first-use DDL from this clause for its whole life,
     and it would hide the next read-path DDL too. The absent-derived-store
     bootstrap is a separate, separately asserted exception
-    (`test_the_derived_route_still_creates_the_store`), so a read here never
+    (`test_memory_cli.py::test_the_derived_route_still_creates_the_store`), so a read here never
     needs to emit schema DDL.
 
     ALTER is deliberately NOT recorded: `_migrate_ct_fields` issues three
@@ -630,7 +630,7 @@ class TestReadsNeverWrite:
         THE STORE EXISTS HERE (the fixture seeds it), so the scoped rule is
         zero INSERT/UPDATE/DELETE/CREATE/DROP — no `IF NOT EXISTS` exemption.
         The absent-store bootstrap is a different case, asserted by
-        `test_the_derived_route_still_creates_the_store`."""
+        `test_memory_cli.py::test_the_derived_route_still_creates_the_store`."""
         _seed(
             union_env,
             [("c1", "canonical", CANONICAL, "2026-01-01T00:00:00+00:00")],
@@ -1265,7 +1265,11 @@ class TestReviewDbConfirmationCap:
             search_mod, "generate_embedding", lambda query: [0.1, 0.2, 0.3]
         )
         limit = 5
-        conn = self._store(union_env, stale=200, valid=10)
+        from scripts.search import CONFIRMATION_FETCH_CAP
+
+        # One stale row for each the confirmation fetch takes, so a valid row
+        # is found only past the cap.
+        conn = self._store(union_env, stale=CONFIRMATION_FETCH_CAP, valid=10)
         try:
             valid_in_store = conn.execute(
                 "SELECT COUNT(*) FROM memories WHERE project_id = ?",
@@ -1801,7 +1805,7 @@ class TestZeroByteStoreStaysEmptyOnRead:
 
         The worker passes an explicit `db_path`, so this is the caller-named
         shape only: the DERIVED route bootstraps by ruling and is pinned by
-        `test_the_derived_route_still_creates_the_store`. `_resolve_id_or_full`
+        `test_memory_cli.py::test_the_derived_route_still_creates_the_store`. `_resolve_id_or_full`
         goes through `get()`, its production surface, so the arm measures the
         read path's own guard rather than a worker-opened connection.
         """
