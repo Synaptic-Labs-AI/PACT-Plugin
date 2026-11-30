@@ -1027,6 +1027,17 @@ class TestSubsetMove:
             applied = rekey_project(conn, LEGACY, CANONICAL, dry_run=False, memory_ids=["m1"])
             assert applied["files_copied"] == 1, applied
             assert applied["relations_repointed"] == 0, applied
+            # The edges themselves: the staying row's edge is gone, and the one
+            # edge left runs from the copy, in the target bucket, to the row
+            # f-merge merged into.
+            edges = conn.execute(
+                "SELECT r.source_file, r.target_file, s.project_id FROM file_relations r "
+                "JOIN files s ON s.id = r.source_file"
+            ).fetchall()
+            assert [(target, project) for _source, target, project in edges] == [
+                ("f-target", CANONICAL)
+            ], edges
+            assert all(source != "f-shared" for source, _target, _project in edges), edges
 
     def test_an_orphan_link_is_no_memory_that_stays_in_a_partial_move(self, rekey_env):
         """A file row linked by the moved memory and by an orphan link (its
