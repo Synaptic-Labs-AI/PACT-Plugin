@@ -420,9 +420,9 @@ def test_an_append_that_fails_partway_leaves_no_partial_line(tmp_path, monkeypat
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(session_end.os, "write", short_then_full)
-    # The lock was taken, so a failed write still answers True: a later
-    # append need not skip the wait.
-    assert session_end._append_ledger_line(tmp_path, '{"session_id": "b"}\n') is True
+    # The line was not written, so the append answers False and the reaper
+    # keeps that folder for a later sweep.
+    assert session_end._append_ledger_line(tmp_path, '{"session_id": "b"}\n') is False
     monkeypatch.setattr(session_end.os, "write", real_write)
     assert len(calls) == 2
     assert ledger.read_bytes() == b'{"session_id": "a"}\n'

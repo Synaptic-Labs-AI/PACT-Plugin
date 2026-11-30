@@ -825,8 +825,9 @@ def _write_all(fd: int, data: bytes) -> None:
 
 def _append_ledger_line(slug_dir: Path, line: str, wait: bool = True) -> bool:
     """Append `line` to the slug's prune ledger. Never raises. False when the
-    ledger could not be opened and locked (another holder kept the lock past
-    the bounded wait, or the ledger is not a regular file), so a caller can
+    line was not written: the ledger could not be opened and locked (another
+    holder kept the lock past the bounded wait, or the ledger is not a
+    regular file), or the write itself failed. A caller keeps the folder, and can
     try its remaining appends with `wait=False` (one lock attempt, no wait)
     rather than wait again for each.
 
@@ -834,10 +835,11 @@ def _append_ledger_line(slug_dir: Path, line: str, wait: bool = True) -> bool:
     refuses a symlink planted after the lstat, and O_NONBLOCK keeps a planted
     FIFO from hanging the hook on open. The append and any compaction run
     under an exclusive lock, so concurrent session ends do not interleave.
-    A write that fails partway is cut back, so no partial line remains.
-    Any other failure answers whether the lock was taken before it.
+    A write that fails partway is cut back, so no partial line remains, and
+    answers False, as any failure before the line was written does; a
+    failure after it (the compaction) answers True.
     """
-    locked = False
+    written = False
     try:
         ledger = slug_dir / PRUNE_LEDGER_NAME
         try:
@@ -853,7 +855,6 @@ def _append_ledger_line(slug_dir: Path, line: str, wait: bool = True) -> bool:
             return False
         if fd is None:
             return False
-        locked = True
         try:
             before = os.fstat(fd).st_size
             try:
@@ -863,13 +864,17 @@ def _append_ledger_line(slug_dir: Path, line: str, wait: bool = True) -> bool:
                 # append joins onto; cut back to the last whole line.
                 os.ftruncate(fd, before)
                 raise
+            written = True
             size = os.fstat(fd).st_size
             if size > _PRUNE_LEDGER_COMPACT_BYTES:
                 _compact_ledger(ledger, fd, size)
         finally:
             os.close(fd)
     except Exception:
-        return locked
+        # A LINE THAT WAS NOT WRITTEN (ENOSPC, EIO) answers False, so the
+        # caller keeps the folder; a later step failing (the compaction)
+        # after the line was written answers True.
+        return written
     return True
 
 
@@ -877,9 +882,10 @@ def _record_pruned_session(slug_dir: Path, entry: Path, wait: bool = True) -> bo
     """Record `entry`'s evidence in the slug's prune ledger before it is reaped.
 
     Never raises out of the hook; every error is silent. Returns
-    `_append_ledger_line`'s answer: False when the ledger could not be opened
-    and locked, which keeps the folder for a later sweep. True when the line
-    was written or there is no line to write (no usable evidence).
+    `_append_ledger_line`'s answer: False when the line was not written (the
+    ledger could not be opened and locked, or the write failed), which keeps
+    the folder for a later sweep. True when the line was written or there is
+    no line to write (no usable evidence).
     """
     line = _pruned_session_line(entry)
     if line is None:

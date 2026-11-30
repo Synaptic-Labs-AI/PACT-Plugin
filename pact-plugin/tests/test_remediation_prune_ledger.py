@@ -459,3 +459,29 @@ class TestAHeldLedgerLockIsWaitedOnOnce:
         assert waits == [True, False, False, False, False], waits
         assert elapsed < 3, elapsed
         assert len(_ids(slug_dir)) == 4 and set(_ids(slug_dir)) < set(ids), _ids(slug_dir)
+
+
+def test_a_failed_write_keeps_the_folder_and_writes_no_line(tmp_path, monkeypatch):
+    """A write that fails after the lock is taken (ENOSPC, EIO) leaves no line,
+    so the folder is kept for a later sweep, which records and removes it.
+    RED WHEN the write failure answers True and the folder is deleted with
+    its evidence lost."""
+    import errno
+
+    slug_dir = tmp_path / "slug"
+    project = tmp_path / "proj"
+    project.mkdir()
+    entry = _session(slug_dir, project)
+    real = session_end._write_all
+
+    def full_disk(fd, data):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(session_end, "_write_all", full_disk)
+    _reap(slug_dir)
+    assert entry.exists(), "a folder whose line could not be written was deleted"
+    assert _lines(slug_dir) == []
+    monkeypatch.setattr(session_end, "_write_all", real)
+    _reap(slug_dir)
+    assert not entry.exists()
+    assert len(_lines(slug_dir)) == 1
