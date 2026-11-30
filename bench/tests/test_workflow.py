@@ -148,7 +148,8 @@ def test_workflow_steps_are_pinned_and_bracketed() -> None:
     assert steps[1]["with"] == {"python-version": "3.12"}
     assert steps[-1].get("if") == "always()"
     assert all("if" not in s for s in steps[:-1])
-    assert _workflow()["jobs"]["hermetic"]["timeout-minutes"] == 10
+    # The bench suite on bench/.venv takes about 3 minutes plus the venv build: 20 leaves room.
+    assert _workflow()["jobs"]["hermetic"]["timeout-minutes"] == 20
 
 
 def test_workflow_uses_no_secrets_or_model_calls() -> None:
