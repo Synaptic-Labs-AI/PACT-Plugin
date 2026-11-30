@@ -46,6 +46,19 @@ def test_each_kind_of_form_is_found_and_a_known_name_is_spared(tmp_path):
     }, found
 
 
+def test_every_name_attrgetter_takes_is_read(tmp_path):
+    """`operator.attrgetter` takes several names; one past the first that
+    names the anchor is a reach. RED WHEN only the first argument is read."""
+    _forms, found = _reaches(tmp_path, (
+        "import operator\n\n\n"
+        "def lookups():\n"
+        "    later = operator.attrgetter('sep', 'ANCHOR')\n"
+        "    spared = operator.attrgetter('sep', 'pathsep')\n"
+        "    return later, spared\n"
+    ))
+    assert found == {"operator.attrgetter('sep', 'ANCHOR')"}, found
+
+
 def test_a_module_form_joins_only_when_the_files_import_its_module(tmp_path):
     """A standard module's forms are the table's rows for the modules the
     files import; the builtin and object-attribute rows always join."""

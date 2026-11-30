@@ -137,6 +137,10 @@ _DYNAMIC_ACCESS_FORMS = {
 }
 
 
+# The forms whose every positional argument from the row's index on is a name.
+_EVERY_ARGUMENT_FROM = frozenset({"operator.attrgetter"})
+
+
 def _scope_standard_modules(paths) -> list:
     """Every standard-library module the files at `paths` import."""
     names = set()
@@ -318,9 +322,13 @@ def dynamic_reaches(paths, forms, reaches_by_name, read_outright=lambda path, ca
                     if kind == "namespace":
                         hit = True
                     else:
-                        arguments = node.args[index:index + 1]
-                        values = name_values(arguments[0], tree) if arguments else None
-                        hit = values is None or any(reaches_by_name(kind, value) for value in values)
+                        # `attrgetter("a", "b")` takes every name from its position on.
+                        arguments = node.args[index:] if name in _EVERY_ARGUMENT_FROM else node.args[index:index + 1]
+                        found_values = [name_values(argument, tree) for argument in arguments]
+                        hit = not arguments or any(
+                            values is None or any(reaches_by_name(kind, value) for value in values)
+                            for values in found_values
+                        )
                     if hit:
                         found.append((Path(path).name, node.lineno, ast.unparse(node)))
                         break
