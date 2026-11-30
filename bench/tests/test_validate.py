@@ -604,7 +604,6 @@ def test_validator_requires_a_hidden_test_count(tmp_path: Path) -> None:
         validate.validate_task(make_task(tmp_path, drop=("hidden_test_count",)), sys.executable)
 
 
-
 def test_validator_fails_a_seed_run_whose_report_cannot_be_read(tmp_path: Path) -> None:
     """A seed report the shared parser refuses yields zero counts; comparing the after-patch
     counts against zero would accept any patch, so the task fails instead."""

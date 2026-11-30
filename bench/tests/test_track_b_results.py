@@ -887,7 +887,6 @@ def test_the_existence_check_is_on_the_retained_workspace_not_the_recorded_path(
     assert "recorded in the row" not in reverify.INTEGRITY_CHECKS[0]
 
 
-
 def test_a_committed_derivation_carries_its_caveats_file_whole_and_last() -> None:
     """The reverify command reads reverify-caveats.json and appends its entries after the
     re-verification's own caveats (no --caveat is given), so a caveat added to that file without
@@ -906,7 +905,6 @@ def test_the_baseline_states_that_its_hidden_tests_differ_from_the_sessions() ->
     for run in [run for run in _runs() if "derivation" in _scorecard(run)]:
         assert any("hidden tests the re-verification ran" in caveat and "was not recorded" in caveat
                    for caveat in _scorecard(run)["caveats"]), run
-
 
 
 def test_reverify_uses_only_the_track_b_names_track_b_declares_for_it() -> None:

@@ -436,7 +436,6 @@ def test_verify_provider_missing_binary_is_a_clear_failure(tmp_path: Path) -> No
     assert "error" in json.loads((out / "provider-check.json").read_text(encoding="utf-8"))
 
 
-
 def _dead(pid: int, wait: float = 5.0) -> bool:
     """True once pid is gone or a zombie (reaped by nobody yet but no longer running)."""
     if not Path("/proc/self/stat").exists():
@@ -766,7 +765,6 @@ def test_out_that_is_a_file_is_refused(tmp_path: Path) -> None:
     assert out.read_text(encoding="utf-8") == "not a dir"
 
 
-
 def test_verify_failure_messages_hold_no_child_strings(tmp_path: Path) -> None:
     out = _out(tmp_path)
     leaky = _json_claude(tmp_path / "claude", {"is_error": False, "modelUsage": {"LEAK-usage-key": {}}})
@@ -830,7 +828,6 @@ def test_clean_root_refuses_project_settings_in_parents(tmp_path: Path, name: st
     (tmp_path / name).write_text("{}", encoding="utf-8")
     with pytest.raises(SystemExit, match="memory files or project settings"):
         prepare.check_clean_root(tmp_path / "a")
-
 
 
 def test_leftovers_in_the_group_die_after_a_normal_exit(tmp_path: Path) -> None:
@@ -983,7 +980,6 @@ def test_live_env_outside_the_allowlist_or_with_url_credentials_is_dropped(tmp_p
         assert value not in blob
 
 
-
 @pytest.mark.parametrize(
     ("value", "kept"),
     [
@@ -997,7 +993,6 @@ def test_live_env_outside_the_allowlist_or_with_url_credentials_is_dropped(tmp_p
 )
 def test_url_userinfo_values_are_not_kept(value: str, kept: bool) -> None:
     assert prepare.keeps_live_env("ANTHROPIC_CUSTOM_URL", value) is kept
-
 
 
 PREFIXED_SECRETS = {
@@ -1107,7 +1102,6 @@ def test_positive_int_refuses_non_positive(text: str) -> None:
         prepare.positive_int(text)
 
 
-
 # The env names in today's live DeepSeek settings (names only): none may be dropped.
 LIVE_SETTINGS_NAMES = (
     "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
@@ -1178,7 +1172,6 @@ def test_live_teammate_mode_is_preserved(tmp_path: Path) -> None:
     source.write_text(json.dumps({"env": {}, "teammateMode": "tmux"}), encoding="utf-8")
     settings, _env = prepare.build_scratch_settings(source, tmp_path / "config", tmp_path, "m")
     assert settings["teammateMode"] == "tmux"
-
 
 
 # One case per alternative of each name filter, each hitting only that alternative.

@@ -72,6 +72,17 @@ def test_no_bench_test_is_skipped_at_collection() -> None:
     )
 
 
+def test_no_bench_test_file_has_three_blank_lines_in_a_row() -> None:
+    # The CI bench lint leg selects only F401 and F821, so nothing else stops the drift.
+    offenders = [
+        f"{path.name}:{text[:match.start()].count(chr(10)) + 2}"
+        for path in sorted(Path(__file__).parent.glob("*.py"))
+        for text in [path.read_text(encoding="utf-8")]
+        for match in re.finditer(r"\n[ \t]*\n[ \t]*\n[ \t]*\n", text)
+    ]
+    assert offenders == []
+
+
 def test_oauth_gold_patch_refuses_a_non_ascii_state_with_oauth_error(tmp_path: Path) -> None:
     """The reference solution must reject a hostile callback state the same way it rejects a
     wrong one: OAuthError, not the TypeError secrets.compare_digest raises on non-ASCII str."""

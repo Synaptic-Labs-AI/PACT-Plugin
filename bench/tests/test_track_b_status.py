@@ -2995,7 +2995,6 @@ def test_other_entry_points_use_only_public_runner_names(consumer: str) -> None:
     assert private == [], f"{consumer} reaches into private runner names: {private}"
 
 
-
 def test_git_reads_info_attributes_once_per_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[Path] = []
     planted = tmp_path / ".git" / "info" / "attributes"

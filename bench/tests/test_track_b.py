@@ -674,7 +674,6 @@ def test_run_matrix_retry_errors_reruns_and_replaces_the_error_row(
     assert rows == [new]
 
 
-
 @pytest.mark.parametrize("evidence_note", [False, True])
 def test_a_verifier_raise_publishes_its_own_error_type(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, evidence_note: bool
@@ -700,7 +699,6 @@ def test_a_verifier_raise_publishes_its_own_error_type(
     assert result["status"] == "error"
     [unmeasured] = track_b._unmeasured_rows([result])
     assert (unmeasured["error_type"], unmeasured["error_stage"]) == ("VerifierError", None)
-
 
 
 def test_evidence_is_not_read_from_a_partly_archived_config_tree(

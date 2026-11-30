@@ -443,7 +443,6 @@ def test_archive_live_removes_a_read_only_tree_on_the_copy_path(tmp_path: Path, 
     assert (run_dir / "workspace" / "locked" / "f").is_file() and not (run_dir / "workspace" / "old").exists()
 
 
-
 # --- bounded verifier output --------------------------------------------------------------
 
 
@@ -490,7 +489,6 @@ def test_output_tail_reads_the_end_of_the_file_and_any_captured_text(tmp_path: P
     assert track_b._output_tail(path).endswith("THE END")
     assert len(track_b._output_tail(path)) == track_b.OUTPUT_TAIL_CHARS
     assert track_b._output_tail(tmp_path / "absent", "captured", None) == "captured"
-
 
 
 # --- redaction keeps the session's file times and the terminal log's structure ------------
@@ -551,7 +549,6 @@ def test_split_secret_redaction_keeps_the_log_times_and_every_other_byte(tmp_pat
     assert log.stat().st_mtime == 2_000_000
 
 
-
 # --- the session-timeout edge ---------------------------------------------------------------
 
 from test_track_b_gates import _Rig  # noqa: E402
@@ -583,7 +580,6 @@ def test_a_child_that_exits_just_before_the_deadline_is_not_a_timeout(
     assert result["timed_out"] is False and result["sentinel"] is False
 
 
-
 # --- host-path stripping ---------------------------------------------------------------------
 
 
@@ -594,7 +590,6 @@ def test_a_path_list_naming_a_host_tree_is_stripped(monkeypatch: pytest.MonkeyPa
     for other in ("/home/op2", "/home/operator/x", "/usr/bin", "/repository"):
         assert not track_b._names_host_path(other), other
     assert track_b._strip_host_paths({"PATH": "/home/op:/usr/bin", "keep": "/usr/bin"}) == {"keep": "/usr/bin"}
-
 
 
 # --- one verifier ini --------------------------------------------------------------------------
@@ -669,7 +664,6 @@ def test_the_verifier_ini_text_has_one_definition(tmp_path: Path) -> None:
     ]
     assert holders == [("runner/verdict.py", verdict.VERIFIER_INI)]
     assert track_b._write_verifier_ini(tmp_path).read_text(encoding="utf-8") == verdict.VERIFIER_INI
-
 
 
 def _retried(out: Path) -> list[dict]:
@@ -775,7 +769,6 @@ def test_a_row_is_never_appended_onto_a_line_cut_off_mid_write(
     assert track_b.run_matrix(_matrix(tmp_path, samples=2)) == 0
 
 
-
 @pytest.mark.parametrize(
     ("flag", "value", "message"),
     [
@@ -829,7 +822,6 @@ def test_reverify_checks_every_argument_before_out_exists(
     assert not out.exists() and ran == []
 
 
-
 @pytest.mark.parametrize(("capped", "recorded"), [(0, False), (1, False), (2, True)])
 def test_reverify_says_the_session_cap_is_recorded_only_when_every_row_records_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capped: int, recorded: bool
@@ -853,7 +845,6 @@ def test_reverify_says_the_session_cap_is_recorded_only_when_every_row_records_i
         assert session["evidence"].startswith("no raw row" if capped == 0 else f"{capped} of 2 raw rows")
 
 
-
 def test_reverify_leaves_no_verify_tree_from_an_earlier_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """--out reused: the earlier run's verify/ trees, for a row that now fails integrity and for
     a row the source no longer holds, are gone before this run writes its own."""
@@ -871,7 +862,6 @@ def test_reverify_leaves_no_verify_tree_from_an_earlier_run(tmp_path: Path, monk
     assert not stale.exists() and not gone_row.exists()
     scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert scorecard["derivation"]["verify_redaction"] == {"redacted": 0, "failed": []}
-
 
 
 def test_reverify_exits_1_when_a_verify_file_could_not_be_redacted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
