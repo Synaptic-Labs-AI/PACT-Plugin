@@ -2320,43 +2320,119 @@ def test_task_code_never_puts_the_workspace_ahead_of_installed_modules() -> None
     )
     assert len({path.parts[len(track_b.TASKS.parts)] for path in files}) >= 6
     for path in files:
-        assert not PUTS_PATH_FIRST.search(path.read_text(encoding="utf-8")), path
+        assert not puts_path_first(path.read_text(encoding="utf-8")), path
 
 
-# Every spelling that puts an entry ahead of what is already on sys.path: insert, a slice
-# assignment at the front, or a rebuilt list with something before the old one, whether sys.path
-# is spelled in full or imported as path (from sys import path); and site.addsitedir, which can
-# run .pth files and put entries first.
-_SYS_PATH = r"(?:sys\.path|(?<![\w.])path)"
-PUTS_PATH_FIRST = re.compile(
-    _SYS_PATH + r"\.insert\s*\("
-    r"|" + _SYS_PATH + r"\s*\[\s*0?\s*:\s*0\s*\]\s*="
-    r"|" + _SYS_PATH + r"\s*=\s*\[[^\]]*\]\s*\+\s*" + _SYS_PATH
-    + r"|" + _SYS_PATH + r"\s*=\s*\[[^\]]*,\s*\*\s*" + _SYS_PATH
-    + r"|site\.addsitedir\s*\(|(?<![\w.])addsitedir\s*\("
-)
+def puts_path_first(source: str) -> bool:
+    """True when source puts an entry ahead of what is already on sys.path: insert (anywhere
+    but the end), a slice assignment at the front, replacing entry 0, a rebuilt list with
+    something before the old one (as sys.path or sys.path[:]), or site.addsitedir, which can
+    run .pth files that put entries first. sys.path is followed through "import sys as s" and
+    "from sys import path as p", parsed, so a local variable that happens to be named path is
+    not sys.path."""
+    tree = ast.parse(source)
+    sys_names, path_names, addsitedir_names, site_names = set(), set(), set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "sys":
+                    sys_names.add(alias.asname or "sys")
+                elif alias.name == "site":
+                    site_names.add(alias.asname or "site")
+        elif isinstance(node, ast.ImportFrom) and node.module in ("sys", "site"):
+            for alias in node.names:
+                if node.module == "sys" and alias.name == "path":
+                    path_names.add(alias.asname or "path")
+                elif node.module == "site" and alias.name == "addsitedir":
+                    addsitedir_names.add(alias.asname or "addsitedir")
+
+    def is_path(node: ast.AST) -> bool:
+        if isinstance(node, ast.Name):
+            return node.id in path_names
+        return (isinstance(node, ast.Attribute) and node.attr == "path"
+                and isinstance(node.value, ast.Name) and node.value.id in sys_names)
+
+    def holds_path(node: ast.AST) -> bool:
+        # sys.path itself, a copy of it (list(sys.path), sys.path[:]), or *sys.path.
+        if is_path(node):
+            return True
+        if isinstance(node, ast.Starred):
+            return holds_path(node.value)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("list", "tuple"):
+            return len(node.args) == 1 and holds_path(node.args[0])
+        if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
+            return is_path(node.value)
+        return False
+
+    def is_zero(node: ast.AST | None) -> bool:
+        return node is None or (isinstance(node, ast.Constant) and node.value == 0)
+
+    def ahead(value: ast.AST) -> bool:
+        # A rebuilt list with something before the old entries.
+        if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
+            return (holds_path(value.right) and not holds_path(value.left)) or ahead(value.left) or ahead(value.right)
+        if isinstance(value, (ast.List, ast.Tuple)):
+            return any(holds_path(item) for item in value.elts[1:]) and not holds_path(value.elts[0])
+        return False
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Attribute) and func.attr == "insert" and is_path(func.value):
+                at_end = (node.args and isinstance(node.args[0], ast.Call) and isinstance(node.args[0].func, ast.Name)
+                          and node.args[0].func.id == "len" and node.args[0].args and is_path(node.args[0].args[0]))
+                if not at_end:
+                    return True
+            if isinstance(func, ast.Name) and func.id in addsitedir_names:
+                return True
+            if (isinstance(func, ast.Attribute) and func.attr == "addsitedir"
+                    and isinstance(func.value, ast.Name) and func.value.id in site_names):
+                return True
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Subscript) and is_path(target.value):
+                    index = target.slice
+                    if isinstance(index, ast.Slice):
+                        if is_zero(index.lower) and isinstance(index.upper, ast.Constant) and index.upper.value == 0:
+                            return True  # sys.path[:0] = ...
+                        if index.lower is None and index.upper is None and ahead(node.value):
+                            return True  # sys.path[:] = [x] + sys.path
+                    elif isinstance(index, ast.Constant) and index.value == 0:
+                        return True  # sys.path[0] = x replaces the first entry
+                elif is_path(target) and ahead(node.value):
+                    return True
+    return False
 
 
 @pytest.mark.parametrize(
     ("line", "first"),
     [
-        ("sys.path.insert(0, str(ROOT))", True),
-        ("sys.path[0:0] = [str(ROOT)]", True),
-        ("sys.path[:0] = [str(ROOT)]", True),
-        ("sys.path = [str(ROOT)] + sys.path", True),
-        ("sys.path = [str(ROOT), *sys.path]", True),
-        ("sys.path.append(str(ROOT))", False),
-        ("sys.path.extend([str(ROOT)])", False),
+        ("import sys\nsys.path.insert(0, str(ROOT))", True),
+        ("import sys\nsys.path[0:0] = [str(ROOT)]", True),
+        ("import sys\nsys.path[:0] = [str(ROOT)]", True),
+        ("import sys\nsys.path = [str(ROOT)] + sys.path", True),
+        ("import sys\nsys.path = [str(ROOT), *sys.path]", True),
+        ("import sys\nsys.path[:] = [str(ROOT)] + sys.path", True),
+        ("import sys\nsys.path[:] = [str(ROOT), *sys.path]", True),
+        ("import sys\nsys.path = [str(ROOT)] + list(sys.path)", True),
+        ("import sys\nsys.path = [p[0]] + sys.path", True),
+        ("import sys\nsys.path[0] = str(ROOT)", True),
+        ("import sys as s\ns.path.insert(0, x)", True),
         ("from sys import path\npath.insert(0, str(ROOT))", True),
-        ("from sys import path\npath[:0] = [str(ROOT)]", True),
-        ("site.addsitedir(str(ROOT))", True),
+        ("from sys import path as p\np[:0] = [str(ROOT)]", True),
+        ("import site\nsite.addsitedir(str(ROOT))", True),
         ("from site import addsitedir\naddsitedir(str(ROOT))", True),
+        ("import sys\nsys.path.append(str(ROOT))", False),
+        ("import sys\nsys.path.extend([str(ROOT)])", False),
+        ("import sys\nsys.path = sys.path + [str(ROOT)]", False),
+        ("import sys\nsys.path.insert(len(sys.path), str(ROOT))", False),
         ("from sys import path\npath.append(str(ROOT))", False),
-        ("os.path.insert_thing(1)", False),
+        ("import os\nos.path.insert_thing(1)", False),
+        ("path = [ROOT] + path", False),  # a local list, not sys.path
     ],
 )
 def test_the_sys_path_guard_catches_every_way_to_go_first(line: str, first: bool) -> None:
-    assert bool(PUTS_PATH_FIRST.search(line)) is first
+    assert puts_path_first(line) is first
 
 
 def test_a_job_whose_setup_fails_closes_its_venv_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
