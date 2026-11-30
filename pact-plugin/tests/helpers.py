@@ -863,12 +863,18 @@ def root_or_input(directory):
 
 def cli_envelope(argv, capfd):
     """Run the memory CLI in process; return (exit code, parsed JSON
-    envelope), read from stdout on success and stderr on failure."""
+    envelope), read from stdout on success and from stderr's last line on
+    failure."""
     import pytest
     from scripts.cli import main
 
     with pytest.raises(SystemExit) as exit_info:
         main(argv)
     captured = capfd.readouterr()
-    stream = captured.out if exit_info.value.code == 0 else captured.err
-    return exit_info.value.code, json.loads(stream)
+    if exit_info.value.code == 0:
+        return 0, json.loads(captured.out)
+    # The envelope is stderr's last line; a warning logged before it is not
+    # part of it.
+    lines = [line for line in captured.err.splitlines() if line.strip()]
+    assert lines, "the CLI failed with nothing on stderr"
+    return exit_info.value.code, json.loads(lines[-1])
