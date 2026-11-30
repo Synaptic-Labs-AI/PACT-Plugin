@@ -532,6 +532,26 @@ def _probe_build(node_class, found, reached, depth=0):
     return node
 
 
+def _grammar_classes() -> dict:
+    """{name: class} for every concrete node class the compiler defines. An
+    abstract base (`expr`, `stmt`) has compiler subclasses; a concrete
+    class's subclasses that only `ast` keeps (3.12's deprecated `Num` and
+    `Str` under `Constant`) do not make it one."""
+    classes = _compiler_classes()
+    return {
+        name: node_class for name, node_class in classes.items()
+        if not any(classes.get(sub.__name__) is sub for sub in node_class.__subclasses__())
+    }
+
+
+def test_the_grammar_walk_keeps_a_class_with_deprecated_subclasses():
+    """Control for `_grammar_classes`: `Constant` is walked whatever `ast`
+    keeps under it, and an abstract base is not."""
+    walked = _grammar_classes()
+    assert "Constant" in walked and "Name" in walked, sorted(walked)
+    assert "expr" not in walked and "stmt" not in walked, sorted(walked)
+
+
 def _grammar_identifier_fields() -> tuple:
     """(identifier fields, fields the compiler was never made to convert):
     every (node class, field) of Python's grammar that holds an identifier,
@@ -539,9 +559,7 @@ def _grammar_identifier_fields() -> tuple:
     the grammar gains is a form the arms below must cover; a field the probe
     cannot reach is listed, never assumed not to be an identifier."""
     found, reached, every = set(), set(), set()
-    for name, node_class in _compiler_classes().items():
-        if node_class.__subclasses__():
-            continue
+    for name, node_class in _grammar_classes().items():
         every |= {(name, field) for field in node_class._fields}
         if node_class._fields and _grammar_type(node_class) in _PROBE_PLACES:
             _probe_build(node_class, found, reached)
