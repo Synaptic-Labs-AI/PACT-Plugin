@@ -7389,6 +7389,14 @@ class PACTMemory:
 
     @_with_store_scope
     def sync(self, claude_md_root: Optional[Path] = None) -> List[str]:
+        """Rebuild CLAUDE.md's Working Memory section from the store
+        (`_sync`), in ONE detection pass: its reads (`list`, the
+        session census) take each git answer and read scope once, as a CLI
+        command's do, for a library caller too."""
+        with detection_pass():
+            return self._sync(claude_md_root)
+
+    def _sync(self, claude_md_root: Optional[Path] = None) -> List[str]:
         """Rebuild CLAUDE.md's Working Memory section from the store.
 
         Stateless: the newest MAX_WORKING_MEMORIES records of this project
