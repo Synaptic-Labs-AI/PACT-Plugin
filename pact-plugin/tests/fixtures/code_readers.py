@@ -1086,7 +1086,12 @@ class _CalleeReader:
         self._active.add(token)
         try:
             if isinstance(container, ast.Dict):
-                parts = [*(k for k in container.keys if k is not None), *container.values]
+                # `{**other}`: the spread mapping's own elements are this one's.
+                if any(self.element_may_be(value, scope)
+                       for key, value in zip(container.keys, container.values) if key is None):
+                    return True
+                parts = [part for key, value in zip(container.keys, container.values) if key is not None
+                         for part in (key, value)]
             elif isinstance(container, (ast.List, ast.Tuple, ast.Set)):
                 parts = container.elts
             elif isinstance(container, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
@@ -1200,9 +1205,10 @@ class _CalleeReader:
             ):
                 held = self.held(func.value.id, scope)
                 if held and all(kind == "value" and isinstance(value, ast.Dict) for kind, value in held):
-                    return any(self.may_be(v, self.scope.get(id(v))) for _k, d in held for v in d.values) or any(
-                        self.may_be(a, scope) for a in node.args[1:]
-                    )
+                    return any(
+                        self.element_may_be(v, self.scope.get(id(v))) if k is None else self.may_be(v, self.scope.get(id(v)))
+                        for _kind, d in held for k, v in zip(d.keys, d.values)
+                    ) or any(self.may_be(a, scope) for a in node.args[1:])
             return True
         if isinstance(node, ast.Name):
             return any(self.source_may_be(source) for source in self.held(node.id, scope))

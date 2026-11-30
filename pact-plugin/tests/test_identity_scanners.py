@@ -53,7 +53,22 @@ from test_identity_rung_parity import (
 )
 
 
-class TestEveryIdentityCallerIsCovered:
+
+@pytest.mark.parametrize("source, flagged", [
+    ("def make():\n    return print\n\nINNER = {'a': make()}\nTABLE = {**INNER}\n\ndef f():\n    TABLE['a']()\n",
+     True),
+    ("def make():\n    return print\n\nINNER = {'a': make()}\nTABLE = {**INNER}\n\ndef f():\n    TABLE.get('a')()\n",
+     True),
+    ("def plain():\n    return 1\n\nTABLE = {**{'a': plain}}\n\ndef f():\n    TABLE['a']()\n", False),
+], ids=["an item of a spread mapping", "a get of a spread mapping", "control: a spread of functions"])
+def test_a_spread_mapping_s_elements_are_read(tmp_path, source, flagged):
+    """`{**other}` holds `other`'s elements, so a call result stored in
+    `other` and called through the spreading table is a call-result callee,
+    by subscript or by `.get`. RED WHEN the spread mapping is read as an
+    element itself rather than for its elements."""
+    path = tmp_path / "m.py"
+    path.write_text(source, encoding="utf-8")
+    assert bool(call_result_callees([path])) is flagged
     def test_the_callee_reader_reads_every_binding_in_the_identity_scope(self):
         """The ban above is only as wide as its reader: every name the
         compiled identity-scope modules bind is read by some binding form."""
