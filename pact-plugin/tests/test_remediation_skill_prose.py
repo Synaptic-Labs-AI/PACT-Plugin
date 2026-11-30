@@ -994,7 +994,8 @@ class TestRepositorySessionsNeverWriteAFolderNameBucket:
     def test_the_exit_code_table_lists_the_legacy_write_refusal(self):
         body = _body(SKILL)
         table = body[body.index("| Code | Meaning |"):body.index("| 3 | Operational fault")]
-        row2 = next(line for line in table.split("|") if line.strip().startswith("Bad input"))
+        row2 = next((line for line in table.split("|") if line.strip().startswith("Bad input")), None)
+        assert row2 is not None, f"the exit-code table has no Bad input row: {table!r}"
         assert "LEGACY_BUCKET_WRITE_REFUSED" in row2
 
     def test_the_remedy_is_the_one_the_refusal_prints(self, tmp_path, monkeypatch):
