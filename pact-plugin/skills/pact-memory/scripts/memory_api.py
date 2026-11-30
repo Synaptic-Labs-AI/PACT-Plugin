@@ -2734,8 +2734,11 @@ def _with_store_scope(method):
 # Set only by `detection_pass` (a fresh dict per pass: one backlog command,
 # one memory CLI command, or one `PACTMemory` construction outside any pass),
 # and handed by a construction to its FIRST legacy read, which asks the same
-# question about the same directory. Nothing survives the pass. A
-# ContextVar, so concurrent passes never share one.
+# question about the same directory. Only that hand-off outlives the pass:
+# the instance keeps the answers until its first legacy read takes them, so
+# a construction and that read ask git each question once even when the read
+# runs after the construction's pass ended; every later read asks git or the
+# pass then open. A ContextVar, so concurrent passes never share one.
 _DETECTION_COMMON_DIRS: "contextvars.ContextVar[Optional[Dict[str, Optional[Path]]]]" = (
     contextvars.ContextVar("_DETECTION_COMMON_DIRS", default=None)
 )
