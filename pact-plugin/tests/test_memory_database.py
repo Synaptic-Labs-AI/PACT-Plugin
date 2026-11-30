@@ -4232,22 +4232,22 @@ class TestTheStatusEnvelopeCarriesTheDbPathRaw:
         assert memory.db_path == tmp_path / "store\u202eX.db", (
             "the programmatic accessor must return the RAW path"
         )
-        # ROUND TRIP: the reported path opens the same store. The read must
-        # NOT have initialised it (the scoped zero-CREATE rule), so the file
-        # opens with NO tables — that emptiness is what proves both halves:
-        # the raw path reaches this store, and the read left it uninitialised.
+        # The read left the store absent (the scoped zero-CREATE rule): an
+        # empty schema after the open below could not show it, because the
+        # open creates the file itself.
+        reported = Path(status["db_path"])
+        assert not reported.exists(), "a read created the store it reported"
+        # ROUND TRIP: the reported raw path opens, and the store it opens is
+        # at exactly that path.
         from scripts.database import get_connection
 
-        conn = get_connection(Path(status["db_path"]))
+        conn = get_connection(reported)
         try:
-            assert conn.execute(
-                "SELECT name FROM sqlite_master"
-            ).fetchall() == [], (
-                "a read initialised the store it reported; on an absent "
-                "caller path the zeroed envelope must leave no schema"
-            )
+            conn.execute("CREATE TABLE probe (x)")
+            conn.commit()
         finally:
             conn.close()
+        assert (tmp_path / "store\u202eX.db").is_file()
 
     def test_the_zeroed_arm_reports_the_path_raw(self, tmp_path, monkeypatch):
         memory = self._memory(tmp_path, monkeypatch, detected="proj\udcff")
