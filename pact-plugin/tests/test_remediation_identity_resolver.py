@@ -4708,6 +4708,7 @@ _DETAIL = "part of a rung detail: the rung and the path it read"
 _DESCRIBED_PRINTED_CLAUSES = {
     # Why an origin declined as unrepresentable (unrepresentable_detail): no change to a `.git`.
     "GitHub serves no repository at its path": _OBSERVED,
+    "GitHub serves nothing on that transport and port (https and http on github.com or www.github.com at their default port, ssh on port 22, or ssh.github.com on 443)": _OBSERVED,
     "a github.com id is exactly owner/repo of GitHub names, with no home-relative or /.git path and no repository name ending in .git": _OBSERVED,
     "its host is an IPv6 literal that names no portable server (an IPv4-mapped address or a zone index)": _OBSERVED,
     "its host is not a valid host name": _OBSERVED,

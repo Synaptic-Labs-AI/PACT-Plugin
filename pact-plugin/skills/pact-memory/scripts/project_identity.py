@@ -1258,7 +1258,9 @@ def normalize_remote_url(url: object) -> Optional[str]:
         )
         if sent_path is None:
             return None
-        github_unserved = _github_does_not_serve(sent_path)
+        github_unserved = _github_does_not_serve(sent_path) or _github_endpoint_unserved(
+            scheme, host, port
+        )
         path = _strip_path_suffixes(sent_path)
         segments = _split_path(path)
         if not segments:
@@ -1384,6 +1386,36 @@ def is_github_owner(name: object) -> bool:
     from .database import is_github_owner as rule
 
     return rule(name)
+
+
+_GITHUB_HOSTS = frozenset({"github.com", "www.github.com", _GITHUB_SSH_443_HOST})
+
+
+def _scheme_default_port(scheme: str):
+    """The port `scheme`'s remote drops as its default, or None."""
+    from .database import SCHEME_DEFAULT_PORTS
+
+    return SCHEME_DEFAULT_PORTS.get(scheme)
+
+
+def _github_endpoint_unserved(scheme: str, host: str, port: str) -> bool:
+    """Whether a GitHub host is named on a transport and port GitHub serves
+    nothing on, so the remote reaches no repository and must not take
+    github.com's id (as a `.git.git` path does not). `port` is '' for the
+    scheme's own default. Measured: https and http are served by github.com
+    and www.github.com on their default port only (https to ssh.github.com,
+    and to github.com:22 or :9418, fail); ssh by all three hosts on 22 and by
+    ssh.github.com on 443 too (ssh to github.com:443 is closed); git:// by
+    none (the connection times out)."""
+    if host not in _GITHUB_HOSTS:
+        return False
+    if scheme in ("http", "https"):
+        return host == _GITHUB_SSH_443_HOST or bool(port)
+    if scheme == "git":
+        return True
+    if host == _GITHUB_SSH_443_HOST:
+        return port not in ("", "443")
+    return bool(port) and port != "22"
 
 
 def _github_does_not_serve(path: str) -> bool:
@@ -1714,6 +1746,18 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
         return None
     if not _valid_host(host):
         return "its host is not a valid host name"
+    detail_scheme = scheme_match.group("scheme").lower() if scheme_match is not None else None
+    detail_port = port.lstrip("0") or ("0" if port else "")
+    if detail_port == str(_scheme_default_port(detail_scheme)):
+        detail_port = ""  # the scheme's own default, as the grammar drops it
+    if host in _GITHUB_HOSTS and detail_scheme is not None and _github_endpoint_unserved(
+        detail_scheme, host, detail_port
+    ):
+        return (
+            "GitHub serves nothing on that transport and port (https and http "
+            "on github.com or www.github.com at their default port, ssh on port "
+            "22, or ssh.github.com on 443)"
+        )
     if host in ("github.com", "www.github.com", _GITHUB_SSH_443_HOST):
         return (
             "GitHub serves no repository at its path: a github.com id is exactly "

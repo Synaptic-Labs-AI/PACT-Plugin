@@ -253,16 +253,26 @@ def test_githubs_ssh_over_443_host_is_github(url):
     "https://ssh.github.com/Acme/Widget",
     "http://ssh.github.com/acme/widget",
     "http://ssh.github.com:443/Acme/Widget",
+    "https://github.com:22/Acme/Widget",
+    "https://github.com:9418/Acme/Widget",
+    "http://github.com:443/Acme/Widget",
+    "ssh://git@github.com:443/Acme/Widget",
+    "ssh://git@www.github.com:443/Acme/Widget",
+    "git://github.com/Acme/Widget",
+    "git://github.com:9418/Acme/Widget",
 ])
-def test_the_ssh_443_host_is_github_on_every_scheme(url):
-    """An id holds no scheme, so ssh.github.com is github.com on every scheme,
-    as a pin naming it is: the remote and a pin copied from it agree, and the
-    backlog's remote parser, which reads the id, gives the github.com slug.
-    RED WHEN the fold is for ssh only again."""
+def test_a_github_endpoint_that_serves_nothing_declines(url):
+    """GitHub serves https and http on github.com and www.github.com at their
+    default port, ssh on 22 on all three hosts and on 443 on ssh.github.com,
+    and git:// nowhere (measured). A remote naming another transport and port
+    reaches nothing, so it declines, as a .git.git path does, and gives no
+    backlog slug. RED WHEN it folds onto github.com's id."""
     from shared import backlog
 
-    assert pi.normalize_remote_url(url) == "github.com/acme/widget"
-    assert backlog._slug_from_remote_url(url) == ("acme", "widget")
+    assert pi.normalize_remote_url(url) is None
+    assert pi.classify_remote_origin(url)[0] == pi.OUTCOME_DECLINE
+    assert "serves nothing on that transport and port" in pi.unrepresentable_detail(url)
+    assert backlog._slug_from_remote_url(url) is None
 
 
 @pytest.mark.parametrize("url", ["https://www.github.com/Acme/Widget.git", "http://www.github.com/acme/widget"])
@@ -370,7 +380,6 @@ def test_control_the_served_ports_keep_the_github_slug(url):
     "https://github.com:8443/O/N",
     "ssh://git@github.com:2222/O/N",
     "https://www.github.com:8443/O/N",
-    "git://github.com:9419/O/N",
 ])
 def test_a_ported_github_remote_is_no_github_slug(url):
     """The id keeps a non-default port as its own server; the backlog reads
@@ -385,8 +394,8 @@ def test_a_ported_github_remote_is_no_github_slug(url):
     "https://github.com:443/O/N",
     "ssh://git@github.com:22/O/N",
     "http://github.com:80/O/N",
-    "git://github.com:9418/O/N",
     "https://www.github.com:443/O/N",
+    "ssh://git@ssh.github.com:443/O/N",
 ])
 def test_control_a_default_port_keeps_the_github_slug(url):
     from shared import backlog
@@ -715,13 +724,12 @@ def test_a_git_daemon_url_with_a_login_reaches_no_host():
     "https://user@github.com/o/r",
     "https://user:secret@github.com/o/r.git",
     "http://github.com/o/r",
-    "git://github.com/o/r",
     "ssh://git@github.com/o/r",
     "git@github.com:o/r.git",
 ])
 def test_a_real_remote_keeps_its_id(url):
-    """Controls: a login before the host, http, a plain git:// url and the
-    ssh spellings still give github.com/o/r."""
+    """Controls: a login before the host, http and the ssh spellings still
+    give github.com/o/r."""
     assert pi.normalize_remote_url(url) == "github.com/o/r"
 
 

@@ -424,7 +424,7 @@ set, exactly one of `included`, `excluded` and `unproven` is true:
   `host/owner/repo` id is accepted: a folder-name value is reported as
   `override_ignored` with reason `not_canonical`, and resolution continues
   without it. Write the pin as the id `project-id show` reports for the
-  remote (`github.com/owner/repo`, with no `.git`). A `github.com` pin, payload id or remote is folded alike (default ports dropped, `www.github.com` and `ssh.github.com` with no port named `github.com`, owner and repository lower-cased, one trailing `.git` dropped).
+  remote (`github.com/owner/repo`, with no `.git`). A `github.com` pin, payload id or remote is folded alike (default ports dropped, `www.github.com` and `ssh.github.com` with no port named `github.com`, owner and repository lower-cased, one trailing `.git` dropped). A remote on an endpoint GitHub does not serve (`https://ssh.github.com/...`, `ssh://git@github.com:443/...`, `git://github.com/...`) declines instead.
   These spellings of one repository get different ids, and a pin naming one
   id joins them: an ssh host alias, a git `insteadOf` alias, a url with a
   port that is not its scheme's default, and a plain ssh path written with and

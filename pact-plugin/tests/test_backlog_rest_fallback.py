@@ -235,7 +235,6 @@ def test_slug_from_remote_url_accepts_github_forms_and_refuses_the_rest():
         "ssh://git@github.com/o/r.git",
         "ssh://git@github.com:22/o/r",
         "git@github.com:o/r.git",
-        "git://github.com/o/r",
         "me@github.com:o/r",  # B-F14: any non-empty scp user
     ]
     for url in accepted:
@@ -245,6 +244,8 @@ def test_slug_from_remote_url_accepts_github_forms_and_refuses_the_rest():
         None, "", "not a url", '{"message": "x"}',
         "https://gitlab.com/o/r", "https://github.example.com/o/r",
         "http://127.0.0.1:8080/git/o/r", "ftp://github.com/o/r",
+        # GitHub serves nothing over git:// (measured), so the id declines it.
+        "git://github.com/o/r",
         "https://github.com/o", "https://github.com/o/r/extra",
         "https://github.com/o/..", "https://github.com/./r",
         'https://github.com/o/r"x', "https://github.com/o/r x",

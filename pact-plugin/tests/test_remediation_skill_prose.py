@@ -7335,6 +7335,10 @@ class TestEveryRouteEntryConditionIsARoute:
             "database's one copy of the github.com payload fold, applied to a project_id value "
             "a caller passed; pure, it asks git nothing"
         ),
+        ("call", "<call to no function project_identity: port.lstrip>"): (
+            "unrepresentable_detail drops a remote port's leading zeros to judge it against its "
+            "scheme's default, as the grammar does; a string step on the url, it asks git nothing"
+        ),
         ("call", "<call to no function project_identity: target.startswith>"): (
             "_head_target's test of the refs/ target a HEAD symlink or ref line names, read "
             "from the HEAD file git's discovery reads; a string test, it asks git nothing"

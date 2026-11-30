@@ -60,7 +60,8 @@ CORPUS = [
     ("ssh://git@ssh.github.com:443/o/r.git", ("o", "r")),
     ("git+ssh://git@github.com/o/r", ("o", "r")),
     ("ssh+git://git@github.com/o/r.git", ("o", "r")),
-    ("git://github.com/o/r", ("o", "r")),
+    # GitHub serves nothing over git:// (measured: the connection times out).
+    ("git://github.com/o/r", None),
     ("git@github.com:o/r.git", ("o", "r")),
     ("me@github.com:o/r", ("o", "r")),
     ("github.com:o/r", ("o", "r")),
@@ -103,7 +104,8 @@ CORPUS = [
     ("https://github.com:8443/o/r", None),
     ("ssh://git@github.com:022/o/r", ("o", "r")),
     ("https://github.com:00443/o/r", ("o", "r")),
-    ("https://ssh.github.com/o/r", ("o", "r")),
+    # ssh.github.com serves ssh only (measured: https fails its handshake).
+    ("https://ssh.github.com/o/r", None),
     ("ssh://git@ssh.github.com:2222/o/r", None),
     ("https://www.github.com:8443/o/r", None),
     ("  https://github.com/o/r\n", None),

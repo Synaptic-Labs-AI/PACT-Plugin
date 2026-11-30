@@ -301,7 +301,12 @@ def test_a_pin_takes_githubs_spelling_rules(pin, expected):
     from scripts.database import pin_file_value
 
     assert pin_file_value((pin + "\n").encode()) == (expected, None)
-    if expected.startswith("github.com/"):
+    hostport = pin.split("/", 1)[0].lower()
+    host, _, port = hostport.partition(":")
+    port = "" if port == "443" else port
+    if expected.startswith("github.com/") and not pi._github_endpoint_unserved("https", host, port):
+        # The https remote naming the same host and port, where GitHub serves
+        # one, gets the pin's id.
         assert pi.normalize_remote_url("https://" + pin) == expected
 
 
@@ -499,9 +504,8 @@ def test_a_pasted_dot_git_pin_is_the_checkouts_id_with_no_detail(tmp_path, monke
     ("https://github.com:8443/O/N", "github.com:8443/O/N"),
     ("https://github.com:8443/O", "github.com:8443/O"),
     ("https://www.github.com:8443/O/N", "www.github.com:8443/O/N"),
-    ("http://ssh.github.com:443/O/N", "ssh.github.com:443/O/N"),
-    ("https://ssh.github.com/O/N", "ssh.github.com/O/N"),
     ("https://github.com:443/O/N", "github.com:443/O/N"),
+    ("ssh://git@ssh.github.com:443/O/N", "ssh.github.com:443/O/N"),
     ("ssh://git@ssh.github.com:2222/O/N", "ssh.github.com:2222/O/N"),
 ])
 def test_a_ported_pin_copied_from_its_url_names_the_remotes_id(url, pin):
@@ -515,15 +519,17 @@ def test_a_ported_pin_copied_from_its_url_names_the_remotes_id(url, pin):
     ("https://github.com:9418/O/N", "github.com:9418/O/N"),
     ("ssh://git@www.github.com:443/O/N", "www.github.com:443/O/N"),
 ])
-def test_a_remote_on_another_schemes_default_port_drops_it_as_its_pin_does(url, pin):
-    """GitHub serves none of these endpoints, and an id holds no scheme, so a
-    github.com or www.github.com remote on any scheme's default port drops it
-    by the pin's one rule: the remote and the pin copied from it name
-    github.com/o/n. RED WHEN the remote keeps the port."""
+def test_a_remote_on_an_endpoint_github_does_not_serve_declines_while_its_pin_folds(url, pin):
+    """GitHub serves none of these endpoints (measured), so the remote reaches
+    nothing and declines rather than take github.com's id. A pin names an id,
+    not a transport, so the pin copied from it still drops a port some scheme
+    takes as its default and names github.com/o/n. RED WHEN the remote folds
+    onto github.com's id."""
     from scripts import project_identity as pi
+    from scripts.database import pin_file_value
 
-    assert pi.normalize_remote_url(url) == "github.com/o/n"
-    _pin_copied_from_url_names_its_remotes_id(url, pin)
+    assert pi.normalize_remote_url(url) is None
+    assert pin_file_value((pin + "\n").encode()) == ("github.com/o/n", None)
 
 
 def _pin_copied_from_url_names_its_remotes_id(url, pin):
