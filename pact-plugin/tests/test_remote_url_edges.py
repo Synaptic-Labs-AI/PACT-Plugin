@@ -200,6 +200,7 @@ def test_an_ipv4_mapped_id_is_not_canonical(value):
     """Neither spelling, including the compressed one `ipaddress` prints."""
     assert not pi.is_canonical(value)
 
+
 @pytest.mark.parametrize(
     "url, expected",
     [

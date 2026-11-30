@@ -474,7 +474,6 @@ class TestTheReadScopeCacheServesTheSecondRead:
         assert locked == [False, True], locked
 
 
-
 class TestCommentCopiesEqualTheShippedConstants:
     """`fixtures/pin_growth/size_rows.py` keeps the managed comments as LITERAL
     data, so the pin-growth fixture does not import production code. This arm

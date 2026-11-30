@@ -482,6 +482,7 @@ class TestDeinitEdSubmoduleAdminDir:
 
         assert memory.project_id == VICTIM, memory.project_id
         assert memory._read_project_scopes() == (VICTIM,), memory._legacy_scope_state
+
     def test_a_submodule_with_core_worktree_unset_binds_its_own_id(
         self, tmp_path, monkeypatch
     ):
@@ -534,6 +535,7 @@ class TestDeinitEdSubmoduleAdminDir:
             "a genuine live submodule stopped resolving its own id: "
             f"{memory.project_id!r}"
         )
+
 
 class TestCaseProbeRefusesAPlantedSymlink:
     """`filesystem_case_insensitive` answers from the directory entry: a
