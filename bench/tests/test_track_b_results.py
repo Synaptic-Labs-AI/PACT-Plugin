@@ -841,8 +841,26 @@ LEAK_PATTERNS = (
     re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
     re.compile(r"gh[opsu]_[A-Za-z0-9]{20,}"),
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/-]{8,}"),
-    re.compile(r"(?<![\w.])/(?:home|Users)/[^/\s\"']+"),
+    # A host path: a home directory, root's, or a temp or per-user scratch directory with a
+    # component below it (a bare "/tmp" in prose names no host path).
+    re.compile(r"(?<![\w.])/(?:home|Users|root|tmp|var/tmp|private/var|private/tmp|var/folders)/[^/\s\"']+"),
 )
+
+
+@pytest.mark.parametrize(
+    "leak",
+    [
+        "/home/alice/x", "/Users/alice/x", "/root/.claude/x", "/tmp/claude-1000/scratch/x",
+        "/var/tmp/run/x", "/private/var/folders/ab/T/x", "/private/tmp/x", "/var/folders/ab/T/x",
+    ],
+)
+def test_the_leak_scan_finds_each_host_path_shape(leak: str) -> None:
+    assert any(pattern.search(f"ran in {leak} today") for pattern in LEAK_PATTERNS)
+
+
+def test_the_leak_scan_passes_prose_that_names_no_host_path() -> None:
+    prose = "Runs shared host /tmp: six solo runs listed or searched /tmp. See bench/tmp/x and a.b/tmp/x."
+    assert not any(pattern.search(prose) for pattern in LEAK_PATTERNS)
 
 
 def test_track_b_artifacts_carry_no_token_or_host_path() -> None:
