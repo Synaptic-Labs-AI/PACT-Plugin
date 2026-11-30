@@ -190,7 +190,11 @@ def test_the_sync_writers_write_the_worktree_copy(sep_worktree, monkeypatch):
 
     assert wrote.reason == wm.SyncResult.WROTE, wrote.reason
     assert retrieved.reason == wm.SyncResult.WROTE, retrieved.reason
-    assert wt_md.read_text(encoding="utf-8") != original
+    written = wt_md.read_text(encoding="utf-8")
+    assert written != original
+    # Each writer's own text: the Working Memory entry and the retrieved one.
+    assert "**Context**: external entry" in written, written
+    assert written.count("external entry") >= 2, written
 
 
 def test_the_archive_resolves_the_worktree_copy(sep_worktree, monkeypatch):
