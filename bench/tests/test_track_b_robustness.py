@@ -221,6 +221,12 @@ def test_reverify_exit_code_needs_rows_integrity_and_a_judgement() -> None:
     assert reverify.reverify_exit_code([good, {**good, "error": "VerifierError: RuntimeError: x"}]) == 1
     # The original session's own error is that row's record, not a failure of this re-verification.
     assert reverify.reverify_exit_code([{**good, "error": "RuntimeError: spawn failed"}]) == 0
+    # A row the verifier never judged (every attempt timed out), a scratch copy left behind and a
+    # verify/ file that could not be redacted each make the run a failure.
+    assert reverify.reverify_exit_code([good, {**good, "status": "no_verdict"}]) == 1
+    assert reverify.reverify_exit_code([good, {**good, "scratch_cleanup_error": "left behind: /x"}]) == 1
+    assert reverify.reverify_exit_code([good], [{"path": "verify/x", "error": "OSError"}]) == 1
+    assert reverify.reverify_exit_code([good], []) == 0
 
 
 def test_reverify_exits_1_when_every_verifier_raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -678,3 +684,16 @@ def test_reverify_leaves_no_verify_tree_from_an_earlier_run(tmp_path: Path, monk
     assert not stale.exists() and not gone_row.exists()
     scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert scorecard["derivation"]["verify_redaction"] == {"redacted": 0, "failed": []}
+
+
+
+def test_reverify_exits_1_when_a_verify_file_could_not_be_redacted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    row, source, tasks = _reverify_fixture(tmp_path)
+    (source / "results.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    monkeypatch.setattr(reverify.track_b, "run_hidden_tests", _pass_hidden)
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {})
+    args = _reverify_args(source, tmp_path / "out", tasks, _probe_manifest(tmp_path / "probe"))
+    assert reverify.main(args) == 0
+    monkeypatch.setattr(reverify.track_b, "redact_tree", lambda roots, secrets: ([], [{"path": "verify/x", "error": "OSError"}]))
+    assert reverify.main(args) == 1

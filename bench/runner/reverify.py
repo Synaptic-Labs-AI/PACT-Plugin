@@ -703,14 +703,19 @@ def _write_reverification(
     print(json.dumps({"rows": len(rows), "integrity_passed": integrity_passed,
                       "status_counts": scorecard["status_counts"],
                       "changed_verdicts": derivation["changed_verdicts"]}, indent=2))
-    return reverify_exit_code(rows)
+    return reverify_exit_code(rows, verify_failed)
 
 
-def reverify_exit_code(rows: list[dict[str, Any]]) -> int:
-    """0 only when there were rows, every one passed integrity, and the re-verification itself
-    judged every one (no VerifierError row): a run that judged nothing is not a success."""
-    judged = all(not str(row.get("error") or "").startswith("VerifierError") for row in rows)
-    return 0 if rows and judged and all(row["integrity"]["passed"] for row in rows) else 1
+def reverify_exit_code(rows: list[dict[str, Any]], verify_redaction_failed: list[Any] | None = None) -> int:
+    """0 only when there were rows, every one passed integrity, the re-verification itself judged
+    every one (no VerifierError row, and no no_verdict row whose every verifier attempt timed
+    out), every scratch copy was removed, and every verify/ file was redacted: a run that judged
+    or cleaned up less than all of it is not a success."""
+    judged = all(
+        not str(row.get("error") or "").startswith("VerifierError") and row.get("status") != "no_verdict" for row in rows
+    )
+    cleaned = all(not row.get("scratch_cleanup_error") for row in rows) and not verify_redaction_failed
+    return 0 if rows and judged and cleaned and all(row["integrity"]["passed"] for row in rows) else 1
 
 
 if __name__ == "__main__":
