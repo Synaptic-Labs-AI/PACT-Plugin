@@ -282,6 +282,8 @@ def test_the_file_reader_never_answers_where_read_origin_declines(tmp_path, arra
     found = origin_url_in_config(config)
     if found is not None:
         assert origin.value == found, (arrange, origin, found)
+    if origin.value is None:
+        assert found is None, (arrange, origin, found)
     if arrange in ("one", "two"):
         assert found == URL
     else:
@@ -311,7 +313,9 @@ def test_a_pin_takes_githubs_spelling_rules(pin, expected):
     """A github.com or port-less www.github.com pin is folded as its remote
     would be (a ported github.com path is lower-cased too); a ported www or
     another host is kept as written. The resolver and the sibling check share
-    this rule."""
+    this rule. The https remote is checked against the pin only on the rows
+    whose host and port GitHub serves; the other rows pin the pin's rule
+    alone."""
     from scripts import project_identity as pi
     from scripts.database import pin_file_value
 
