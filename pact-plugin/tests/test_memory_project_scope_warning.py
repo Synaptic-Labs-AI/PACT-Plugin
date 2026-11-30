@@ -26,8 +26,9 @@ a warning has to confront the false-positive cost on every ordinary save.
 Isolation: these tests construct PACTMemory directly and never call save(), so
 no store and no CLAUDE.md is reachable from here. ``main_repo_root`` is patched
 rather than invoked, and so is ``main_repo_common_dir`` (the cwd repository's
-common dir, asked from the same start), so no git subprocess runs and the result
-does not depend on where the suite is executed from.
+common dir, asked from the same start). The cwd's own identity check still asks
+git about the cwd (``_current_repo_identity``); the results do not depend on
+its answer, so they do not depend on where the suite is executed from.
 """
 import logging
 from pathlib import Path
