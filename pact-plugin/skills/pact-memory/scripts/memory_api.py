@@ -2158,8 +2158,10 @@ def _store_stat_key(store: str):
 
 
 def _invalidate_legacy_scope_cache() -> None:
-    """Drop every cached read scope after an in-process write."""
+    """Drop every cached read scope and earlier-id answer after an
+    in-process write."""
     _LEGACY_SCOPE_CACHE.clear()
+    _EARLIER_CANONICAL.clear()
 
 
 # Set while a read that found the store changing under an immutable open is
