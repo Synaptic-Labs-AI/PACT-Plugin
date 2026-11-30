@@ -3561,8 +3561,9 @@ def _table_callees(graph, module: str, function, call):
     every binding of that local (`_DetectionGraph._bindings`) is a project
     function (`run = _reader`) or looks one up in a module-level dict
     display of project functions (`handler = _COMMANDS.get(args.command)`,
-    or `_COMMANDS[...]`), each value of which resolves (`refers_to`), and
-    every module-level binding of the table is that display. None when the
+    or `_COMMANDS[...]`), each value of which resolves (`refers_to`), with
+    a `.get` default that resolves too, and every module-level binding of
+    the table is that display. None when the
     call is not of a local; [] when it is of a local the census cannot
     resolve this way, which `route_inputs` reports."""
     import ast
@@ -3581,14 +3582,22 @@ def _table_callees(graph, module: str, function, call):
                 graph.refers_to(expression, module) is not None):
             targets.append(expression)  # `run = _reader`: the function itself
             continue
-        lookup = expression.func.value if (
-            kind == "value" and isinstance(expression, ast.Call) and isinstance(expression.func, ast.Attribute)
-            and expression.func.attr == "get"
-        ) else expression.value if kind == "value" and isinstance(expression, ast.Subscript) else None
+        getter = (kind == "value" and isinstance(expression, ast.Call) and isinstance(expression.func, ast.Attribute)
+                  and expression.func.attr == "get")
+        lookup = expression.func.value if getter else (
+            expression.value if kind == "value" and isinstance(expression, ast.Subscript) else None)
         values = graph.bindings[module].get(lookup.id, []) if isinstance(lookup, ast.Name) else []
         if not values or not all(isinstance(value, ast.Dict) for value in values) or any(
                 value is not values[0] for value in values):
             return []
+        if getter:
+            # `.get(key, default)`: the default is a callee too.
+            default = [*expression.args[1:2], *(item.value for item in expression.keywords if item.arg == "default")]
+            for value in default:
+                if not (isinstance(value, ast.Constant) and value.value is None):
+                    if graph.refers_to(value, module) is None:
+                        return []
+                    targets.append(value)
         for value in values[0].values:
             if value is None or graph.refers_to(value, module) is None:
                 return []
@@ -3898,6 +3907,8 @@ def _traced_rows(tmp_path, monkeypatch, source):
 
 
 @pytest.mark.parametrize("source, reaches", [
+    ("def safe():\n    return 'x'\n\ndef reads():\n    return read_row()\n\n_TABLE = {'a': safe}\n\n"
+     "def ask(k):\n    handler = _TABLE.get(k, reads)\n    return run(['git', '-C', handler()])\n", True),
     ("def ask():\n    def inner(p=read_row()):\n        return p\n    return run(['git', '-C', inner()])\n", True),
     ("def ask():\n    pick = lambda p: run(['git', '-C', p])\n    return pick(read_row())\n", True),
     ("def src():\n    return read_row()\n\nclass Store:\n    def __init__(self):\n        self.fn = src\n\n"
@@ -3971,6 +3982,7 @@ def _traced_rows(tmp_path, monkeypatch, source):
      "    def search(self):\n        self.status = read_row()\n        return ask(self)\n\n"
      "def ask(memory):\n    return run(['git', '-C', memory.status])\n", True),
 ], ids=[
+    "through a table lookup's default",
     "through a nested function's default", "through a lambda bound to a local and called",
     "through a function stored on an attribute and called there",
     "through a function stored on an attribute and called from a local",
