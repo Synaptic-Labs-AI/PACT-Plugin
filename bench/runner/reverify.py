@@ -591,6 +591,13 @@ def _write_reverification(
     file_caveats: list[str],
 ) -> int:
     """_reverify after its arguments and the source rows are checked and --out is locked."""
+    # Every per-row verify/ tree is this run's: one an earlier re-verification left (for a row
+    # that now fails integrity, or that the source no longer holds) would sit beside these rows
+    # and be counted in verify_redaction.
+    try:
+        track_b.fresh_dir(out / "verify")
+    except OSError as exc:
+        raise SystemExit(f"{out / 'verify'}: cannot clear an earlier re-verification's trees: {exc}") from None
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         rows = list(pool.map(lambda row: reverify_row(row, source, out, tasks_root), raw))
     rows.sort(key=lambda row: (row["task"], row["condition"], int(row["sample"])))

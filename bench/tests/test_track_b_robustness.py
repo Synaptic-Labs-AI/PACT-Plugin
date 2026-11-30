@@ -658,3 +658,23 @@ def test_reverify_says_the_session_cap_is_recorded_only_when_every_row_records_i
     if not recorded:
         assert session["derived_seconds"] == 1800
         assert session["evidence"].startswith("no raw row" if capped == 0 else f"{capped} of 2 raw rows")
+
+
+
+def test_reverify_leaves_no_verify_tree_from_an_earlier_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """--out reused: the earlier run's verify/ trees, for a row that now fails integrity and for
+    a row the source no longer holds, are gone before this run writes its own."""
+    row, source, tasks = _reverify_fixture(tmp_path)
+    (source / "results.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    out = tmp_path / "out"
+    stale = out / "verify" / "t" / "solo" / "sample-1" / "verifier" / "junit-attempt-1.xml"
+    gone_row = out / "verify" / "t" / "solo" / "sample-9" / "old.txt"
+    for path in (stale, gone_row):
+        path.parent.mkdir(parents=True)
+        path.write_text("an earlier verdict", encoding="utf-8")
+    monkeypatch.setattr(reverify, "check_integrity", lambda row, run_dir: (["HEAD moved"], []))
+    monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {})
+    reverify.main(_reverify_args(source, out, tasks, _probe_manifest(tmp_path / "probe")))
+    assert not stale.exists() and not gone_row.exists()
+    scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert scorecard["derivation"]["verify_redaction"] == {"redacted": 0, "failed": []}
