@@ -73,6 +73,25 @@ All six task directories are committed here. Validate them with
   branch; do not push, open a PR, or merge.
 - Do not reveal hidden tests or the gold patch.
 
+## Where the six tasks differ
+
+The tasks were written at different times and keep a few format differences.
+None of them changes the verdict, which is the hidden tests alone.
+
+- Fixtures: only discount-strategy-refactor and jwt-auth ship a `.gitignore`.
+- Rubrics: discount-strategy-refactor and jwt-auth weight their criteria and
+  cap the score at 2 until every hidden test passes; invoice-rounding-bug and
+  notes-api-crud open with a PASS/FAIL gate on the hidden and seed tests and
+  then score eight dimensions; job-queue-retries and oauth-pkce-flow review the
+  final repository only and have neither a gate nor a cap.
+- Hidden tests: the discount-strategy-refactor and jwt-auth suites add the
+  workspace to `sys.path` themselves; the other four rely on their
+  `conftest.py` or on the verifier running from the workspace root.
+- Gold patches: the four tasks whose prompt asks for tests (invoice-rounding-bug,
+  notes-api-crud, jwt-auth, discount-strategy-refactor) add them under
+  `tests/`; job-queue-retries and oauth-pkce-flow only welcome new tests, and
+  their gold patches add none.
+
 ## Author validation
 
 Run from the task directory:

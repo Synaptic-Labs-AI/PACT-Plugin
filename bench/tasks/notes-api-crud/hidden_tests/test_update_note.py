@@ -1,7 +1,5 @@
 """Black-box checks for the update_note contract described in prompt.md."""
 
-import time
-
 import pytest
 
 import notes_api
@@ -143,15 +141,19 @@ def test_update_may_keep_the_notes_own_title():
 
 
 def test_update_refreshes_updated_at():
-    # "updated_at is refreshed": a later update stamps a later updated_at, in the returned
-    # note and in the stored one. The pause keeps the two stamps from sharing a microsecond.
+    # "`updated_at` is refreshed": an update stamps a new updated_at, in the returned note and
+    # in the stored one. No sleep and no ordering: updates repeat until the clock has moved, and
+    # a stamp that is never refreshed never differs from the creation stamp.
     created = create_note("Timestamped", "body")
-    time.sleep(0.01)
 
-    updated = notes_api.update_note(created["id"], body="new body")
+    for attempt in range(10_000):
+        updated = notes_api.update_note(created["id"], body=f"body {attempt}")
+        if updated["updated_at"] != created["updated_at"]:
+            break
 
-    assert updated["updated_at"] > created["updated_at"]
+    assert updated["updated_at"] != created["updated_at"]
     assert get_note(created["id"])["updated_at"] == updated["updated_at"]
+    assert updated["created_at"] == created["created_at"]
 
 
 def test_a_conflicting_title_leaves_a_valid_body_unwritten():

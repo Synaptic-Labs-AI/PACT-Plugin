@@ -116,3 +116,52 @@ def test_a_gold_patch_adds_the_tests_its_prompt_asks_for() -> None:
     )
     assert not missing, f"gold patches that add no test file although their prompt asks for tests: {missing}"
 
+
+def _rename_retry_fields(work: Path) -> None:
+    # Keep the schedule and the retry limit under names the prompt never gives them.
+    jobs, runner = work / "jobqueue" / "jobs.py", work / "jobqueue" / "runner.py"
+    jobs_src, runner_src = jobs.read_text(encoding="utf-8"), runner.read_text(encoding="utf-8")
+    assert "next_run_at" in jobs_src and "job.max_retries" in runner_src
+    jobs.write_text(jobs_src.replace("next_run_at", "due_at").replace("max_retries", "retry_limit"), encoding="utf-8")
+    runner.write_text(
+        runner_src.replace("next_run_at", "due_at")
+        .replace("job.max_retries", "job.retry_limit")
+        .replace("max_retries=max_retries,", "retry_limit=max_retries,"),
+        encoding="utf-8",
+    )
+
+
+def _clock_steps_backwards(work: Path) -> None:
+    # Every timestamp is earlier than the one before: a wall clock stepped back.
+    service = work / "notes_api" / "service.py"
+    source = service.read_text(encoding="utf-8")
+    old = 'return datetime.now(timezone.utc).isoformat(timespec="microseconds")'
+    assert source.count(old) == 1
+    service.write_text(
+        source.replace(old, 'return f"2026-01-01T00:00:00.{999999 - next(_id_counter):06d}+00:00"'),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    ("task_id", "variant"),
+    [("job-queue-retries", _rename_retry_fields), ("notes-api-crud", _clock_steps_backwards)],
+)
+def test_hidden_tests_accept_a_solution_the_prompt_allows(task_id, variant, tmp_path: Path) -> None:
+    """A hidden test may read only what its prompt names and must not depend on the wall clock:
+    the gold solution, reshaped in a way the prompt allows, still passes every hidden test."""
+    task = TASKS / task_id
+    work = tmp_path / "work"
+    shutil.copytree(task / "fixture", work)
+    env = track_b.git_env()
+    subprocess.run([*track_b.GIT, "init", "-q"], cwd=work, env=env, check=True)
+    subprocess.run([*track_b.GIT, "apply", str(task / "gold.patch")], cwd=work, env=env, check=True)
+    variant(work)
+    shutil.copytree(task / "hidden_tests", work / "hidden_tests")
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:randomly", "-p", "no:cacheprovider", "hidden_tests"],
+        cwd=work,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-2000:]
