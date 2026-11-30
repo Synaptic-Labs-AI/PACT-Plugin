@@ -107,7 +107,6 @@ class TestTheOriginIsTheUrlGitFetches:
         """git names the file it read by the spelling of the git dir it was
         given; a spelling of the same file through a symlink is still the
         repository's own config."""
-        import subprocess
 
         assert_outside_repository(tmp_path)
         repo = make_repo(tmp_path / "repo")
@@ -122,7 +121,6 @@ class TestTheOriginIsTheUrlGitFetches:
         assert pi.read_origin(link) == pi.OriginRead(pi.ORIGIN_PRESENT, "git@own.example:o/own.git")
 
     def test_an_answer_without_an_origin_for_each_value_is_unavailable(self, tmp_path, monkeypatch):
-        import subprocess
 
         assert_outside_repository(tmp_path)
 
@@ -732,7 +730,6 @@ class TestOneDeclineRecord:
         `{path, reason}` pair, must go through `decline_record`, so its shape
         and its reason set cannot drift. The sites are found in every form the
         code can build such a dict (`reason_dict_sites`), not only a literal."""
-        import ast
         import inspect
 
         tree = ast.parse(inspect.getsource(pi))
@@ -752,7 +749,6 @@ class TestOneDeclineRecord:
         """Live control for `unread_reason_keys`: each fixture line carries
         `unread` (a `reason` key the dict scan cannot classify) or `read` (a
         form the dict scan or a plain read accounts for)."""
-        import ast
         import textwrap
 
         source = textwrap.dedent("""
@@ -807,7 +803,6 @@ class TestOneDeclineRecord:
         """Live control for the scan above. Each line in the fixture carries
         the verdict it must reach: `decline` (a reason dict without a path),
         `pair` (a reason dict that also sets `path`) or `none`."""
-        import ast
         import textwrap
 
         source = textwrap.dedent("""
@@ -934,7 +929,6 @@ class TestGitDiscoveryHonoursACeilingAsGitDoes:
         it (git drops only trailing CRs and LFs). RED WHEN the whole value is
         stripped, which accepts a leading space or a trailing tab or space
         that git keeps in the path."""
-        import subprocess
 
         from shared.project_scope import git_env_without_location
 
@@ -958,7 +952,6 @@ class TestGitDiscoveryHonoursACeilingAsGitDoes:
         folder, and git run with the location-free environment refuses it
         too. RED WHEN GIT_OBJECT_DIRECTORY survives into that environment, so
         git accepts a folder the walk passed."""
-        import subprocess
 
         from shared.project_scope import git_env_without_location
 
@@ -1164,7 +1157,6 @@ class TestCeilingEntriesAreParsedAsGitParsesThem:
 
     @staticmethod
     def _git_finds_repo(start: Path) -> bool:
-        import subprocess
 
         from shared.project_scope import git_env_without_location
 
@@ -1427,7 +1419,6 @@ class TestAnEmptyOriginUrlValueAgainstRealGit:
 
     @staticmethod
     def _fetch_target(repo: Path, tmp_path: Path):
-        import subprocess
 
         log = tmp_path / "ssh.log"
         fake_ssh = tmp_path / "fake-ssh"
@@ -1458,7 +1449,6 @@ class TestAnEmptyOriginUrlValueAgainstRealGit:
 
     @staticmethod
     def _git_version() -> tuple:
-        import subprocess
 
         words = subprocess.run(
             ["git", "--version"], capture_output=True, text=True, timeout=30
@@ -1525,7 +1515,6 @@ class TestHomeRelativeSpellingsFollowGitsParse:
 
     @staticmethod
     def _sent_paths(tmp_path):
-        import subprocess
 
         log = tmp_path / "ssh.log"
         fake_ssh = tmp_path / "fake-ssh"
@@ -1593,7 +1582,6 @@ class TestPercentEscapesFollowGitsParse:
     )
 
     def test_spellings_git_sends_to_one_directory_share_one_id(self, tmp_path):
-        import subprocess
 
         assert_outside_repository(tmp_path)
         log = tmp_path / "ssh.log"
@@ -1968,7 +1956,6 @@ class TestTheOwnFileOriginBinds:
 
     def test_the_first_of_two_own_urls_binds_past_an_include(self, tmp_path, monkeypatch):
         """Pairs as git answers them: included, own, own."""
-        import subprocess
 
         assert_outside_repository(tmp_path)
         repo = make_repo(tmp_path / "repo")
@@ -2224,7 +2211,6 @@ def _in_child(code: str, *args: str) -> str:
     """What `code` prints, run in a child python with the plugin importable
     and `args` as `sys.argv[1:]`. A read that blocks fails the test when the
     child is killed after 20 s, instead of hanging the run."""
-    import sys
 
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(_IMPORT_ROOTS))
     try:
@@ -2297,7 +2283,6 @@ class TestAGitFileThatIsNotARegularFileNamesNothing:
         """A writer waiting on the FIFO is released only when a reader opens
         it, so a writer still waiting after the read shows it was not opened.
         Control: the same reader reads a regular file whole."""
-        import sys
 
         (tmp_path / "regular").write_text("gitdir: /x\n")
         assert pi.read_git_file(tmp_path / "regular") == "gitdir: /x\n"
@@ -2521,12 +2506,10 @@ class TestAnIncludeOnlyOriginDeclinesOnEveryBranch:
 
     @staticmethod
     def _read(repo: Path):
-        from scripts import project_identity as pi
 
         return pi.read_origin((repo / ".git").resolve())
 
     def test_an_include_for_other_settings_and_no_origin_declines(self, tmp_path):
-        from scripts import project_identity as pi
 
         assert_outside_repository(tmp_path)
         repo = make_repo(tmp_path / "proj")
@@ -2536,14 +2519,12 @@ class TestAnIncludeOnlyOriginDeclinesOnEveryBranch:
         assert self._read(repo).state == pi.ORIGIN_INCLUDE_ONLY
 
     def test_control_no_include_and_no_origin_is_absent(self, tmp_path):
-        from scripts import project_identity as pi
 
         assert_outside_repository(tmp_path)
         assert self._read(make_repo(tmp_path / "proj")).state == pi.ORIGIN_ABSENT
 
     def test_control_a_repository_with_no_config_file_is_absent(self, tmp_path):
         """No config file holds no include, so no origin there is absent."""
-        from scripts import project_identity as pi
 
         assert_outside_repository(tmp_path)
         repo = make_repo(tmp_path / "proj")
@@ -2553,7 +2534,6 @@ class TestAnIncludeOnlyOriginDeclinesOnEveryBranch:
     def test_a_config_too_large_to_check_declines(self, tmp_path):
         """A config file larger than the bounded reader takes cannot be
         checked for includes, so no origin there is not taken as absent."""
-        from scripts import project_identity as pi
 
         assert_outside_repository(tmp_path)
         repo = make_repo(tmp_path / "proj")
@@ -3656,7 +3636,6 @@ def test_git_drops_an_unquoted_trailing_space_and_ends_a_value_at_its_line_break
     """A normal config is unaffected: git's parser drops an unquoted trailing
     space, and a line break ends an unquoted value, so only a quoted value
     can carry either (measured, git 2.43)."""
-    import subprocess
 
     repo = tmp_path / "r"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)

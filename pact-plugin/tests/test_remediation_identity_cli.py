@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import re
-from scripts.database import sqlite3
 from pathlib import Path
 
 import pytest
@@ -21,6 +20,7 @@ from fixtures.identity_git import (
     write_common_dir_override,
 )
 from helpers import create_test_schema
+from scripts.database import sqlite3
 
 UNREPRESENTABLE = "https://host.example/own%ZZr/repo"
 

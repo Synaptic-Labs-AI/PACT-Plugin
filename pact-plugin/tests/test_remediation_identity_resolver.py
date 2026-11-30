@@ -721,7 +721,6 @@ class TestAHomeRepositoryIsAHomeLanding:
         assert detected.project_id == "github.com/o/proj"
 
 
-
 def _populated_store(path: Path) -> Path:
     """Rows in a named bucket and in the NULL bucket, one file linked to each."""
     from scripts.database import db_connection, ensure_initialized
@@ -1651,7 +1650,6 @@ class TestOneDetectionAsksGitEachQuestionOnce:
     @staticmethod
     def _spy(monkeypatch):
         import os
-        import subprocess
 
         calls = []
         real = subprocess.run
@@ -2318,9 +2316,7 @@ class TestUpdateFindsTheRowBeforeItRefuses:
         """A call that moves a folder-name row to this repository's own id
         takes it out of the folder-name bucket, so the same call may change
         its session_id. RED WHEN the session_id refusal ignores the move."""
-        from scripts.database import db_connection, get_memory
-
-        from scripts.database import sqlite3
+        from scripts.database import db_connection, get_memory, sqlite3
 
         row = "e" * 32
         memory, store = self._memory(identity_env, monkeypatch, [(row, "proj")])
@@ -2518,8 +2514,6 @@ class TestOneConstructionAsksGitEachQuestionOnce:
 
     @pytest.mark.parametrize("route", ["declared", "cwd"])
     def test_no_git_command_repeats(self, identity_env, monkeypatch, route):
-        import collections
-        import subprocess
 
         _fresh_scope_state()
         repo = make_repo(identity_env / "proj", remote=REMOTE)
@@ -2551,8 +2545,6 @@ class TestOneConstructionAsksGitEachQuestionOnce:
         the main checkout's worktrees to check the pointer, and the first
         legacy read's gate takes that listing instead of running the same
         `worktree list` again. A later read of the same instance lists afresh."""
-        import collections
-        import subprocess
 
         _fresh_scope_state()
         main = make_repo(identity_env / "proj", remote=REMOTE)
@@ -2636,8 +2628,6 @@ class TestOneConstructionAsksGitEachQuestionOnce:
         every answer it held, though that read takes the answers it reuses.
         A linked worktree declared by CLAUDE_PROJECT_DIR, so the pass holds
         a common dir and a worktree listing."""
-        import collections
-        import subprocess
 
         _fresh_scope_state()
         main = make_repo(identity_env / "proj", remote=REMOTE)
@@ -2714,7 +2704,6 @@ class TestOneConstructionAsksGitEachQuestionOnce:
         root and common dir the folder resolves to are the submodule's.
 
         Real repos, real git."""
-        import subprocess
 
         _fresh_scope_state()
         victim = make_repo(identity_env / "victimlib", remote="https://github.com/victim/secret-lib")
@@ -2843,6 +2832,7 @@ class TestTheGateProseMatchesTheCode:
         assert "pact-project-id" not in remedy
         assert "write" not in remedy.lower()
         assert "user decision: see the pact-memory skill" in remedy
+
 
 class TestNoPrintedPinPathInAnotherRepository:
     """No warning, refusal or decline record prints an override path that
@@ -3366,7 +3356,6 @@ class TestTheWorktreeCheckRefusesWithoutAListing:
         """When git cannot list the worktrees at all, a linked-worktree
         pointer declines on every route, forged or real, and the detail says
         the listing could not be had rather than that a redirect was found."""
-        from scripts import memory_api
 
         unlistable = memory_api._REDIRECT_CAUSE_DETAILS[memory_api.REDIRECT_UNLISTABLE]
         assert_outside_repository(tmp_path)
@@ -3385,7 +3374,6 @@ class TestTheWorktreeCheckRefusesWithoutAListing:
         whole: the listing is unreadable and the worktree declines on every
         route, saying git listed the worktrees but a path could not be read
         whole."""
-        from scripts import memory_api
 
         unreadable = memory_api._REDIRECT_CAUSE_DETAILS[memory_api.REDIRECT_UNREADABLE_LISTING]
         assert_outside_repository(tmp_path)
@@ -3427,7 +3415,6 @@ class TestTheOwnOriginBindsWhateverAnIncludeBeforeItSays:
                 answers[route] = run(cell, target, elsewhere).project_id
         wrong = {route: answer for route, answer in answers.items() if answer != own}
         assert wrong == {}, f"an include before the own origin moved the id: {wrong}"
-
 
 
 class TestAnOldGitsEchoedOptionIsNoAnswer:
@@ -3479,7 +3466,6 @@ class TestAnOldGitsEchoedOptionIsNoAnswer:
         ],
     )
     def test_each_reader_takes_an_echo_as_no_answer(self, tmp_path, monkeypatch, option, ask):
-        from scripts import memory_api
 
         assert_outside_repository(tmp_path)
         repo = make_repo(tmp_path / "repo", remote=REMOTE)
@@ -3574,7 +3560,6 @@ def _holds(value, answer, depth=4) -> bool:
     it with no argument, or, for an object that is none of those (a
     slice), of what the interpreter records it refers to."""
     import gc
-    import itertools
 
     if value is answer:
         return True
@@ -5335,7 +5320,6 @@ class TestARelocatedWorktreeIsMovedOnlyWhereGitSaysSo:
     mark."""
 
     def test_every_record_field_is_set_up_or_named(self):
-        from scripts import memory_api
 
         fields = {key for key, _place in memory_api.project_identity._PORCELAIN_ORDER}
         assert fields == set(_RECORD_FIELD_SETUP) | _RECORD_FIELDS_NOT_SET_UP, fields
@@ -5357,7 +5341,6 @@ class TestARelocatedWorktreeIsMovedOnlyWhereGitSaysSo:
     @pytest.mark.parametrize("field", sorted(_RECORD_FIELD_SETUP))
     def test_moved_exactly_when_git_marks_it_prunable(self, tmp_path, monkeypatch, field, how, mode):
         from fixtures.identity_routes import SHAPES, _with_sub
-        from scripts import memory_api
 
         assert_outside_repository(tmp_path)
         build, marked = _relocated_worktree(field, how)
@@ -5416,7 +5399,6 @@ class TestARedirectRefusalNamesWhatWasObserved:
     @staticmethod
     def _details() -> list:
         """Every refusal detail a `gitfile_redirect` can carry."""
-        from scripts import memory_api
         from scripts import project_identity as pi
 
         return [
@@ -5427,7 +5409,6 @@ class TestARedirectRefusalNamesWhatWasObserved:
     @pytest.mark.parametrize("shape,fake,key", CASES)
     def test_each_refusal_names_its_own_cause(self, tmp_path, monkeypatch, shape, fake, key):
         from fixtures.identity_routes import SHAPES, _with_sub
-        from scripts import memory_api
 
         assert_outside_repository(tmp_path)
         if shape not in SHAPES:
@@ -5465,7 +5446,6 @@ class TestARedirectRefusalNamesWhatWasObserved:
             assert sum(phrase in detail for detail in details) == 1, (key, phrase)
 
     def test_the_cause_docstring_names_every_redirect_cause(self):
-        from scripts import memory_api
 
         causes = {
             name for name in dir(memory_api)
@@ -5496,7 +5476,6 @@ class TestARedirectRefusalNamesWhatWasObserved:
         assert wrong == {}, wrong
 
     def test_the_cause_sentence_claims_no_other_repository(self):
-        from scripts import memory_api
 
         cause = memory_api._DECLINE_CAUSES["gitfile_redirect"]
         assert "another repository" not in cause, cause
@@ -5567,7 +5546,6 @@ class TestARedirectRefusalNamesWhatWasObserved:
         not an agent; the one naming a separate git dir calls it the user's
         decision; and no sentence advises any change to a `.git` file or
         directory."""
-        from scripts import memory_api
 
         base = _sentences(memory_api._REDIRECT_REMEDY)
         moved = _sentences(memory_api._REDIRECT_MOVED_REMEDY)
@@ -5596,7 +5574,6 @@ class TestNoRouteBindsWithoutAGitDir:
 
     @pytest.mark.parametrize("shape", ["forged_worktree_admin", "control_own_checkout"])
     def test_every_route_declines_when_git_gives_no_git_dir(self, tmp_path, shape):
-        from scripts import memory_api
 
         no_git_dir = memory_api._REDIRECT_CAUSE_DETAILS[memory_api.REDIRECT_NO_GIT_DIR]
         assert_outside_repository(tmp_path)
@@ -5624,7 +5601,6 @@ class TestNoRouteBindsWithoutAGitDir:
         path that would not resolve, on every Python: 3.12's resolve raises
         on the loop, 3.13's returns it (simulated). RED WHEN the loop is
         caught only through resolve raising."""
-        from scripts import memory_api
 
         assert_outside_repository(tmp_path)
         if python == "3.13":
@@ -5652,7 +5628,6 @@ class TestNoRouteBindsWithoutAGitDir:
         nothing, so the check names a path that would not resolve rather than
         answering from a comparison it could not make, on 3.12 and on 3.13's
         non-raising resolve (simulated)."""
-        from scripts import memory_api
 
         assert_outside_repository(tmp_path)
         if python == "3.13":

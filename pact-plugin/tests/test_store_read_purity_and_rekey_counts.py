@@ -331,7 +331,6 @@ class TestExtensionLoadingIsTurnedBackOff:
         rekey_project(conn, "proj", CANONICAL, dry_run=False)
         assert not _extension_loading_enabled(conn)
 
-
     @pytest.mark.parametrize(
         "path", ["drop-vector", "partition-check", "store-embedding"]
     )
@@ -372,7 +371,6 @@ class TestExtensionLoadingIsTurnedBackOff:
             api(db_path=None)._store_embedding(
                 conn, "m1", {"id": "m1", "context": "x", "project_id": "proj"})
         assert not _extension_loading_enabled(conn)
-
 
     def test_the_embedding_migration_leaves_loading_disabled(
         self, tmp_path, monkeypatch
@@ -799,7 +797,6 @@ class TestTheCatchUpOnASessionThatStartsWithARead:
         assert self._vectors(store) == [
             ("a" * 32, embeddings.EMBEDDING_DIM), ("b" * 32, embeddings.EMBEDDING_DIM)
         ]
-
 
     def test_an_unreadable_dimension_postpones_the_read_and_is_migrated(
         self, monkeypatch, tmp_path, identity_env

@@ -574,7 +574,6 @@ def test_session_evidence_does_not_admit_a_shared_bucket(
     assert memory._legacy_scope_state["sessions"] is None
 
 
-
 # ---------------------------------------------------------------------------
 # Ownership rule: the two foreign-row rules and the census enclosing folder
 # (the matrix and its structural arms live in test_legacy_ownership_matrix.py)
@@ -631,8 +630,6 @@ def test_a_session_folder_enclosing_the_root_is_neutral(tmp_path):
             conn, NAME, [str(root.resolve())], (root / ".git").resolve()
         )
     assert counts["elsewhere"] == 0 and counts["unattributed"] == 1, counts
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -791,7 +788,6 @@ def test_another_folder_name_target_is_still_refused(separate_git_dir, capfd):
     with pytest.raises(SystemExit) as exit_info:
         main(["project-id", "rekey", "--from=store", "--to=other", "--apply", "--db-path", str(db)])
     assert exit_info.value.code == 2, capfd.readouterr()
-
 
 
 @pytest.mark.parametrize("origin", [None, "codecommit::us-east-1://myrepo", "   "])
@@ -1090,9 +1086,6 @@ def test_only_the_old_bucket_moves_into_the_own_folder_name_id(separate_git_dir,
     assert exit_info.value.code == 2, capfd.readouterr()
 
 
-
-
-
 # ---------------------------------------------------------------------------
 # The scope docstring and the legacy-write refusal envelope
 # ---------------------------------------------------------------------------
@@ -1243,7 +1236,6 @@ def test_a_declined_session_may_save_under_a_supplied_canonical_id(declined_sess
         assert conn.execute("SELECT project_id FROM memories").fetchall() == [(CANONICAL,)]
 
 
-
 # ---------------------------------------------------------------------------
 # A bucket read on session evidence alone needs an explicit --to
 # ---------------------------------------------------------------------------
@@ -1280,7 +1272,6 @@ def test_a_verified_bucket_still_takes_a_defaulted_target(canonical_session, cap
     with pytest.raises(SystemExit) as exit_info:
         main(["project-id", "rekey", f"--from={NAME}", "--db-path", str(store)])
     assert exit_info.value.code == 0, capfd.readouterr().err
-
 
 
 def test_a_defaulted_rekey_of_a_files_only_own_bucket_is_refused(canonical_session, capfd):
@@ -1390,7 +1381,6 @@ def test_an_upgraded_project_keeps_a_bucket_that_links_another_named_checkout(
     state = memory._legacy_scope_state
     assert state["verified"] is True, state
     assert state["detail"]["foreign_rows"] == 0 and state["detail"]["neutral_outside"] == 1
-
 
 
 # ---------------------------------------------------------------------------

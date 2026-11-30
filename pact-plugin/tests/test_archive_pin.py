@@ -49,12 +49,12 @@ import ast
 import json
 import os
 import re
-from scripts.database import sqlite3  # noqa: E402
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from scripts.database import sqlite3
 
 from helpers import make_claude_md_with_pins, make_pin_entry  # noqa: E402
 
