@@ -3677,9 +3677,14 @@ def test_a_bare_repository_refuses_and_its_linked_worktree_writes(tmp_path):
         decline = run.stderr.find("so no project id was derived")
         refusal = run.stderr.find("refused: ")
         outcomes[start.name] = (run.returncode, paths, decline, refusal, decline < refusal)
+        if start == hub:
+            refused_text = run.stderr[refusal:] if refusal >= 0 else ""
 
     assert (outcomes["hub.git"][0], outcomes["hub.git"][1], outcomes["hub.git"][2] >= 0,
             outcomes["hub.git"][4]) == (backlog._EXIT_REFUSED, [], True, True), outcomes
+    # The refusal names the root check's cause and the remedy the docstring says works.
+    assert "git gives no working tree for the repository" in refused_text, refused_text
+    assert "Run from a checkout with a working tree" in refused_text, refused_text
     assert outcomes["hubwt"] == (0, [str(worktree.resolve())], -1, -1, False), outcomes
 
 
