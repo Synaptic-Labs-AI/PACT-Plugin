@@ -538,6 +538,7 @@ def _reap_slug_dir(
         return
 
     ledger_wait = True
+    faults: list = []
     try:
         for entry in slug_dir.iterdir():
             # Skip symlinks (live or dangling) — is_symlink uses lstat
@@ -593,7 +594,7 @@ def _reap_slug_dir(
                         # ~1 s, not 1 s a folder, and a lock freed mid-sweep
                         # still records the rest.
                         if not _record_pruned_session(
-                            slug_dir, entry, wait=ledger_wait
+                            slug_dir, entry, wait=ledger_wait, faults=faults
                         ):
                             ledger_wait = False
                             continue
@@ -611,6 +612,22 @@ def _reap_slug_dir(
                 continue
     except OSError:
         pass
+    _warn_ledger_fault(slug_dir, faults)
+
+
+def _warn_ledger_fault(slug_dir: Path, faults: list) -> None:
+    """Say ONCE PER SWEEP of a slug that its prune ledger cannot be written
+    for a reason that will not clear on its own, since every old folder is
+    kept until it can be. A held lock is never reported. Never raises."""
+    if not faults:
+        return
+    with contextlib.suppress(Exception):
+        print(
+            "Hook warning (session_end prune ledger): "
+            f"{str(slug_dir / PRUNE_LEDGER_NAME)!r} cannot be written ({faults[0]}); "
+            "session folders past their age are kept until it can be.",
+            file=sys.stderr,
+        )
 
 
 def _aware_iso_timestamp(value: object) -> bool:
@@ -823,13 +840,26 @@ def _write_all(fd: int, data: bytes) -> None:
         data = data[os.write(fd, data):]
 
 
-def _append_ledger_line(slug_dir: Path, line: str, wait: bool = True) -> bool:
+def _ledger_cause(exc: BaseException) -> str:
+    """The cause a ledger fault is reported with: the OS's words for an
+    errno, else the exception's type."""
+    errno_value = getattr(exc, "errno", None)
+    return os.strerror(errno_value) if errno_value else type(exc).__name__
+
+
+def _append_ledger_line(
+    slug_dir: Path, line: str, wait: bool = True, faults: list | None = None,
+) -> bool:
     """Append `line` to the slug's prune ledger. Never raises. False when the
     line was not written: the ledger could not be opened and locked (another
     holder kept the lock past the bounded wait, or the ledger is not a
     regular file), or the write itself failed. A caller keeps the folder, and can
     try its remaining appends with `wait=False` (one lock attempt, no wait)
     rather than wait again for each.
+
+    `faults`, when given, gets the cause of a failure that a later sweep
+    would meet again (a ledger that is not a regular file, an open or write
+    the OS refuses); a held lock adds nothing, since it clears on its own.
 
     Refuses a ledger that is a symlink or not a regular file. O_NOFOLLOW
     refuses a symlink planted after the lstat, and O_NONBLOCK keeps a planted
@@ -844,16 +874,20 @@ def _append_ledger_line(slug_dir: Path, line: str, wait: bool = True) -> bool:
         ledger = slug_dir / PRUNE_LEDGER_NAME
         try:
             if not stat.S_ISREG(os.lstat(ledger).st_mode):
+                _note_fault(faults, "it is not a regular file")
                 return False
         except FileNotFoundError:
             pass
         try:
             fd = _open_locked_ledger(ledger, wait)
-        except OSError:
+        except OSError as exc:
             # A symlink planted after the lstat (O_NOFOLLOW refuses it), or
-            # any other failed open: the ledger was not opened.
+            # any other failed open (a read-only ledger or file system, a
+            # slug folder that cannot be written): the ledger was not opened.
+            _note_fault(faults, _ledger_cause(exc))
             return False
         if fd is None:
+            # A held lock, which clears on its own: nothing to report.
             return False
         try:
             before = os.fstat(fd).st_size
@@ -870,19 +904,30 @@ def _append_ledger_line(slug_dir: Path, line: str, wait: bool = True) -> bool:
                 _compact_ledger(ledger, fd, size)
         finally:
             os.close(fd)
-    except Exception:
+    except Exception as exc:
         # A LINE THAT WAS NOT WRITTEN (ENOSPC, EIO) answers False, so the
         # caller keeps the folder; a later step failing (the compaction)
         # after the line was written answers True.
+        if not written:
+            _note_fault(faults, _ledger_cause(exc))
         return written
     return True
 
 
-def _record_pruned_session(slug_dir: Path, entry: Path, wait: bool = True) -> bool:
+def _note_fault(faults: list | None, cause: str) -> None:
+    """Add `cause` to `faults` when the caller collects them."""
+    if faults is not None:
+        faults.append(cause)
+
+
+def _record_pruned_session(
+    slug_dir: Path, entry: Path, wait: bool = True, faults: list | None = None,
+) -> bool:
     """Record `entry`'s evidence in the slug's prune ledger before it is reaped.
 
-    Never raises out of the hook; every error is silent. Returns
-    `_append_ledger_line`'s answer: False when the line was not written (the
+    Never raises out of the hook. A failure a later sweep would meet again
+    is added to `faults` for the sweep's one warning (`_warn_ledger_fault`);
+    every other error is silent. Returns `_append_ledger_line`'s answer: False when the line was not written (the
     ledger could not be opened and locked, or the write failed), which keeps
     the folder for a later sweep. True when the line was written or there is
     no line to write (no usable evidence).
@@ -890,7 +935,7 @@ def _record_pruned_session(slug_dir: Path, entry: Path, wait: bool = True) -> bo
     line = _pruned_session_line(entry)
     if line is None:
         return True
-    return _append_ledger_line(slug_dir, line, wait)
+    return _append_ledger_line(slug_dir, line, wait, faults)
 
 
 def _dir_max_child_mtime(entry: Path, glob: str = "*.json") -> float | None:
