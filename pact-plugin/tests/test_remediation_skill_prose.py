@@ -2781,19 +2781,30 @@ class _DetectionGraph:
         string."""
         import ast
 
-        if annotation is None:
+        def stdlib(node) -> bool:
+            # A string is read as the annotation it spells, at any depth
+            # (`Optional['PACTMemory']` names a project class); a dotted name
+            # is judged whole, so `re` in `re.Match` is not a name of its own.
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                try:
+                    return stdlib(ast.parse(node.value, mode="eval").body)
+                except SyntaxError:
+                    return False
+            if isinstance(node, ast.Constant):
+                return node.value is None
+            if isinstance(node, ast.Name):
+                return node.id in self._STDLIB_TYPES
+            if isinstance(node, ast.Attribute):
+                return ast.unparse(node) in self._STDLIB_TYPES
+            if isinstance(node, ast.Subscript):
+                return stdlib(node.value) and stdlib(node.slice)
+            if isinstance(node, (ast.Tuple, ast.List)):
+                return all(stdlib(item) for item in node.elts)
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+                return stdlib(node.left) and stdlib(node.right)
             return False
-        if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
-            try:
-                annotation = ast.parse(annotation.value, mode="eval").body
-            except SyntaxError:
-                return False
-        for node in ast.walk(annotation):
-            if isinstance(node, ast.Name) and node.id not in self._STDLIB_TYPES:
-                return False
-            if isinstance(node, ast.Attribute) and ast.unparse(node) not in self._STDLIB_TYPES:
-                return False
-        return True
+
+        return annotation is not None and stdlib(annotation)
 
     # PROJECT FUNCTIONS WHOSE RESULT IS THEIR CALLABLE ARGUMENT'S RESULT: the
     # (module, def), the argument's position and its keyword. A call of one
@@ -9250,3 +9261,18 @@ def test_a_class_var_takes_no_field_slot(tmp_path, monkeypatch, annotation):
     held = _field_values(graph, "root")
     assert held is not None
     assert "v" in {getattr(value, "id", None) for _module, _scope, value in held}, held
+
+
+@pytest.mark.parametrize("annotation, stdlib", [
+    ("str", True), ("Optional[Path]", True), ("re.Match", True), ("re.Match[str]", True),
+    ("'re.Match'", True), ("Optional['str']", True), ("str | None", True), ("Dict[str, List[int]]", True),
+    ("Optional['PACTMemory']", False), ("'Optional[PACTMemory]'", False), ("PACTMemory", False),
+    ("os.PathLike", False), ("Optional[Callable]", False),
+])
+def test_a_standard_library_annotation_is_read_at_every_depth(annotation, stdlib):
+    """`_stdlib_annotation` judges a dotted name whole and reads a string
+    annotation at any depth, so `re.Match` is standard library and
+    `Optional['PACTMemory']` is not."""
+    import ast
+
+    assert _DetectionGraph()._stdlib_annotation(ast.parse(annotation, mode="eval").body) is stdlib
