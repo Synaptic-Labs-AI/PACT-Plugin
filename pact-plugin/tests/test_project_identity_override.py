@@ -252,8 +252,10 @@ class TestOverrideLocation:
         """A `--separate-git-dir` repository keeps its own canonical id: the
         common dir is outside the work tree, so `common_dir.parent` names
         the external directory's parent, not the checkout root."""
+        # The git dir under another parent than the checkout's, so the id
+        # cannot come out right from whichever parent the code took.
         repo = make_separate_git_dir_repo(
-            identity_env / "checkout", identity_env / "external.git"
+            identity_env / "checkout", identity_env / "gitdirs" / "external.git"
         )
         import subprocess
 
@@ -275,7 +277,7 @@ class TestOverrideLocation:
         # checkout folder, because folder-name rows were filed under
         # common_dir.parent's name.
         memory = _memory(identity_env)
-        assert memory._legacy_project_basename == identity_env.name, (
+        assert memory._legacy_project_basename == "gitdirs", (
             "the legacy candidate followed the checkout folder instead of "
             "the external git dir's parent"
         )
@@ -646,5 +648,6 @@ class TestUserinfoNeverLogged:
         with caplog.at_level(logging.DEBUG):
             memory = _memory(identity_env)
         assert memory._project_id == CANONICAL
+        assert caplog.records, "control: the detection logged nothing to search"
         assert "SECRET-TOKEN" not in caplog.text
         assert "SECRET-TOKEN" not in (memory._project_id or "")
