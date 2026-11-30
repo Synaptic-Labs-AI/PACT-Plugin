@@ -1313,6 +1313,7 @@ class TestStatusNeverWritesIntoACorruptStore:
         self._first_call_outside_the_read(store)
         assert catchup == [], "the catch-up embedded into a store that failed its check"
 
+    @pytest.mark.requires_embedding_backend
     def test_a_healthy_vector_store_still_embeds_through_the_real_catch_up(
         self, identity_env, monkeypatch, capfd
     ):
@@ -1332,8 +1333,11 @@ class TestStatusNeverWritesIntoACorruptStore:
         from scripts import database, embedding_catchup, embeddings, memory_init
 
         assert database.SQLITE_EXTENSIONS_ENABLED, "no extension loading: nothing to prove"
-        if embeddings.generate_embedding("vector path probe") is None:
-            pytest.skip("no embedding model available, so the catch-up cannot embed")
+        # The marker declares the model; a missing one fails here by name
+        # rather than skipping, so an embedding regression cannot read as a skip.
+        assert embeddings.generate_embedding("vector path probe") is not None, (
+            "no embedding model available, so the catch-up cannot embed"
+        )
         monkeypatch.setattr(
             memory_init, "_get_embedding_attempted_path",
             lambda: identity_env / "catchup-attempted",
