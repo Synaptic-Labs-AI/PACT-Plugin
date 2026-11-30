@@ -93,3 +93,26 @@ def test_oauth_gold_patch_refuses_a_non_ascii_state_with_oauth_error(tmp_path: P
     )
     result = subprocess.run([sys.executable, "-c", probe], cwd=work, capture_output=True, text=True)
     assert result.stdout.strip() == "OAuthError invalid_state", result.stdout + result.stderr
+
+
+# A prompt that tells the agent to add tests ("Add pytest tests under `tests/`", "add tests for
+# the new behavior"); "Adding new tests is welcome" is an invitation, not a requirement.
+ASKS_FOR_TESTS = re.compile(r"\badd (?:pytest )?tests\b", re.IGNORECASE)
+GOLD_ADDS_TEST = re.compile(r"^\+\+\+ b/tests/test_[^/\s]+\.py$", re.MULTILINE)
+
+
+def test_a_gold_patch_adds_the_tests_its_prompt_asks_for() -> None:
+    """The reference solution is the top-score calibration point, so it must do what its prompt
+    requires, including the tests: a rubric marks a solution with no new tests down."""
+    asking = {
+        task.name
+        for task in TASKS.iterdir()
+        if (task / "prompt.md").is_file()
+        and ASKS_FOR_TESTS.search(" ".join((task / "prompt.md").read_text(encoding="utf-8").split()))
+    }
+    assert asking == {"notes-api-crud", "invoice-rounding-bug", "jwt-auth", "discount-strategy-refactor"}
+    missing = sorted(
+        name for name in asking if not GOLD_ADDS_TEST.search((TASKS / name / "gold.patch").read_text(encoding="utf-8"))
+    )
+    assert not missing, f"gold patches that add no test file although their prompt asks for tests: {missing}"
+

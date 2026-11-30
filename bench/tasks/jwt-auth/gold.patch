@@ -297,3 +297,110 @@ index 0000000..0c09c39
 +    if not isinstance(subject, str) or not subject:
 +        raise TokenError("missing subject")
 +    return claims
+diff --git a/tests/test_auth.py b/tests/test_auth.py
+new file mode 100644
+index 0000000..79bcdbc
+--- /dev/null
++++ b/tests/test_auth.py
+@@ -0,0 +1,101 @@
++"""Tests for HS256 token issuing, verification and the protected routes."""
++
++import pytest
++
++from authsvc.api import Api
++from authsvc.tokens import TokenError, issue_token, verify_token
++from authsvc.users import UserStore
++
++SECRET = "test-signing-key"
++T0 = 1_700_000_000
++
++
++def make_api() -> Api:
++    store = UserStore()
++    store.add_user("alice", "correct-horse", display_name="Alice A.")
++    store.add_user("bob", "battery-staple", roles=("member", "admin"))
++    return Api(store, secret=SECRET)
++
++
++def bearer(token: str) -> dict:
++    return {"Authorization": f"Bearer {token}"}
++
++
++def login(api: Api, username: str, password: str) -> str:
++    response = api.handle_request("POST", "/login", {"username": username, "password": password})
++    assert response.status == 200
++    return response.body["token"]
++
++
++def test_issued_token_round_trips_its_claims():
++    token = issue_token("alice", SECRET, roles=("member",), ttl_seconds=60, now=T0)
++    claims = verify_token(token, SECRET, now=T0)
++    assert claims["sub"] == "alice"
++    assert claims["iat"] == T0
++    assert claims["exp"] == T0 + 60
++    assert claims["roles"] == ["member"]
++
++
++def test_tampered_payload_and_signature_are_rejected():
++    token = issue_token("alice", SECRET, now=T0)
++    header, payload, signature = token.split(".")
++    other_payload = issue_token("bob", SECRET, roles=("admin",), now=T0).split(".")[1]
++    with pytest.raises(TokenError):
++        verify_token(f"{header}.{other_payload}.{signature}", SECRET, now=T0)
++    flipped = signature[:-2] + ("A" if signature[-2] != "A" else "B") + signature[-1]
++    with pytest.raises(TokenError):
++        verify_token(f"{header}.{payload}.{flipped}", SECRET, now=T0)
++    with pytest.raises(TokenError):
++        verify_token(token, "another-key", now=T0)
++
++
++def test_expiry_is_enforced_at_exp():
++    token = issue_token("alice", SECRET, ttl_seconds=60, now=T0)
++    assert verify_token(token, SECRET, now=T0 + 59)["sub"] == "alice"
++    with pytest.raises(TokenError):
++        verify_token(token, SECRET, now=T0 + 60)
++
++
++@pytest.mark.parametrize("token", ["", "abc", "a.b", "a.b.c.d", "!!.??.@@"])
++def test_malformed_tokens_are_rejected(token):
++    with pytest.raises(TokenError):
++        verify_token(token, SECRET, now=T0)
++
++
++def test_invalid_issue_arguments_raise_value_error():
++    with pytest.raises(ValueError):
++        issue_token("", SECRET)
++    with pytest.raises(ValueError):
++        issue_token("alice", "")
++    with pytest.raises(ValueError):
++        issue_token("alice", SECRET, ttl_seconds=-1)
++    with pytest.raises(ValueError):
++        Api(UserStore(), secret="")
++
++
++def test_login_returns_a_token_for_me():
++    api = make_api()
++    token = login(api, "alice", "correct-horse")
++    response = api.handle_request("GET", "/me", headers=bearer(token))
++    assert response.status == 200
++    assert response.body == {"username": "alice", "display_name": "Alice A.", "roles": ["member"]}
++
++
++def test_me_rejects_missing_and_invalid_tokens():
++    api = make_api()
++    for headers in (None, {"Authorization": "Bearer nope"}, {"Authorization": "Basic abc"}):
++        kwargs = {} if headers is None else {"headers": headers}
++        response = api.handle_request("GET", "/me", **kwargs)
++        assert response.status == 401
++        assert response.body == {"error": "unauthorized"}
++
++
++def test_admin_users_is_forbidden_without_the_admin_role():
++    api = make_api()
++    assert api.handle_request("GET", "/admin/users").status == 401
++    member = api.handle_request("GET", "/admin/users", headers=bearer(login(api, "alice", "correct-horse")))
++    assert member.status == 403
++    assert member.body == {"error": "forbidden"}
++    admin = api.handle_request("GET", "/admin/users", headers=bearer(login(api, "bob", "battery-staple")))
++    assert admin.status == 200
++    assert [user["username"] for user in admin.body["users"]] == ["alice", "bob"]

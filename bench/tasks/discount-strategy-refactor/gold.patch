@@ -267,3 +267,87 @@ index 0000000..dc656a6
 +        if order.total_units < self.min_units:
 +            return 0
 +        return percent_off_cents(order.subtotal_cents, self.percent)
+diff --git a/tests/test_strategies.py b/tests/test_strategies.py
+new file mode 100644
+index 0000000..ddf8399
+--- /dev/null
++++ b/tests/test_strategies.py
+@@ -0,0 +1,78 @@
++"""Tests for the discount strategies, the bulk-order rule and the policy."""
++
++import pytest
++
++from pricing import (
++    BulkOrder,
++    DiscountDetails,
++    DiscountPolicy,
++    DiscountStrategy,
++    NoDiscount,
++    PercentDiscount,
++    TierDiscount,
++    discount_details,
++)
++from pricing.models import CartItem, Order
++
++
++def make_order(*, tier="standard", coupon=None, items=((2000, 2),)) -> Order:
++    return Order(
++        items=tuple(
++            CartItem(f"sku-{index}", unit_price_cents=price, quantity=quantity)
++            for index, (price, quantity) in enumerate(items)
++        ),
++        customer_tier=tier,
++        coupon=coupon,
++    )
++
++
++def test_bulk_rule_applies_from_the_threshold():
++    assert BulkOrder().amount_cents(make_order(items=((1000, 9),))) == 0
++    assert BulkOrder().amount_cents(make_order(items=((1000, 10),))) == 1500
++    assert BulkOrder(min_units=5, percent=20).amount_cents(make_order(items=((500, 5),))) == 500
++
++
++def test_bulk_rule_counts_units_across_items():
++    order = make_order(items=((600, 3), (700, 3), (500, 4)))
++    assert BulkOrder().amount_cents(order) == 5900 * 15 // 100
++
++
++@pytest.mark.parametrize("kwargs", [{"min_units": 0}, {"min_units": 2.5}, {"percent": 101}, {"percent": -1}])
++def test_bulk_rule_rejects_invalid_parameters(kwargs):
++    with pytest.raises(ValueError):
++        BulkOrder(**kwargs)
++
++
++def test_bulk_discount_wins_in_the_default_policy():
++    details = discount_details(make_order(tier="gold", items=((1000, 12),)))
++    assert details == DiscountDetails("bulk", 1800)
++
++
++def test_custom_strategy_plugs_into_the_policy():
++    class FlatFee(DiscountStrategy):
++        name = "flat-fee"
++
++        def amount_cents(self, order):
++            return 500
++
++    policy = DiscountPolicy([FlatFee(), TierDiscount()])
++    assert policy.discount_details(make_order()) == DiscountDetails("flat-fee", 500)
++    assert policy.discount_details(make_order(tier="gold", items=((4000, 2),))) == DiscountDetails("tier", 800)
++
++
++def test_policy_clamps_and_reports_none_when_nothing_applies():
++    class Huge(DiscountStrategy):
++        name = "huge"
++
++        def amount_cents(self, order):
++            return order.subtotal_cents * 2
++
++    assert DiscountPolicy([Huge()]).discount_details(make_order()).amount_cents == 4000
++    assert DiscountPolicy([TierDiscount()]).discount_details(make_order()) == DiscountDetails("none", 0)
++
++
++def test_policy_rejects_non_strategies_and_keeps_order():
++    with pytest.raises(TypeError):
++        DiscountPolicy([object()])
++    strategies = (NoDiscount(), PercentDiscount("flash", 25))
++    assert DiscountPolicy(strategies).strategies == strategies
