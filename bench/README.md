@@ -140,7 +140,10 @@ block. The tree and object ids are what identifies the code after a squash merge
 which discards the branch commit `repo_head` names.
 `scorecard.json` and `summary.json` share `run_id`, `overall`, `rows`,
 `timeouts` and `verifier_reruns`; the run id is the directory name and the
-parent directory is the plugin version.
+parent directory is the plugin version. The summary's `derived_from` is null for a
+live run and names a re-derivation's `method` and `source`, so the summary alone
+says which kind it is; it also repeats the scorecard's `harness_rows` and
+`plugin_rows`.
 
 `bench/tests/test_track_b_results.py` checks those invariants, checks that each
 aggregate row is consistent with its own counts, that the report and

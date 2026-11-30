@@ -1948,3 +1948,16 @@ def test_run_matrix_records_the_plugin_on_each_row_it_writes(tmp_path: Path, mon
     # The earlier invocation ran another plugin: the resumed scorecard claims neither.
     scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert scorecard["plugin_sha"] is None and len(scorecard["plugin_rows"]) == 2
+
+
+def test_a_summary_alone_tells_a_re_derivation_from_a_live_run() -> None:
+    rows = [{**row, "harness": {"repo_head": "h"}} for row in _plugin_rows(_plugin("1"))]
+    _, live = _documents_for(rows, _plugin("1"))
+    assert live["derived_from"] is None
+    derivation = {"method": "re-verification", "source": "bench/.runs/x/results.jsonl", "caps": {}}
+    scorecard, derived = track_b.build_documents(rows, run_id="r", provenance=_plugin("1"), model="m",
+                                                 this_invocation={"samples": 1}, harness=None, caveats=[],
+                                                 derivation=derivation)
+    assert derived["derived_from"] == {"method": "re-verification", "source": "bench/.runs/x/results.jsonl"}
+    assert derived["harness_rows"] == scorecard["harness_rows"] == [{"repo_head": "h"}]
+    assert derived["plugin_rows"] == scorecard["plugin_rows"] == [_plugin("1")]

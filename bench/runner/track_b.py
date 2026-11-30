@@ -2258,17 +2258,27 @@ def _summary_document(
     harness: dict[str, Any] | None = None,
     unmeasured: list[dict[str, Any]] | None = None,
     retried_attempts: list[dict[str, Any]] | None = None,
+    harness_rows: list[dict[str, Any]] | None = None,
+    plugin_rows: list[Any] | None = None,
+    derivation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """summary.json: the committed Track B shape, plus a RELATIVE pointer to the sibling
     scorecard so a reader of the summary alone can reach the derived facts. The validator
-    resolves that pointer; it is never an absolute or gitignored path."""
+    resolves that pointer; it is never an absolute or gitignored path. derived_from is None for
+    a live run and names the method and source of a re-derivation, so the summary alone tells
+    the two apart; harness_rows and plugin_rows show a resumed run-id's mix as the scorecard does."""
     return {
         "schema": "pact-bench/track-b-result/1",
         "run_id": run_id,
         "scorecard": "scorecard.json",
         "plugin_version": provenance["plugin_version"],
         "plugin_sha": provenance["plugin_sha"],
+        "derived_from": None if derivation is None else {
+            "method": derivation.get("method"), "source": derivation.get("source")
+        },
         "harness": harness,
+        "harness_rows": harness_rows or [],
+        "plugin_rows": plugin_rows or [],
         "model": model,
         "samples": samples,
         "n_runs": n_runs,
@@ -2509,6 +2519,9 @@ def build_documents(
         harness=harness,
         unmeasured=unmeasured,
         retried_attempts=retried_attempts,
+        harness_rows=scorecard["harness_rows"],
+        plugin_rows=plugin_rows,
+        derivation=derivation,
     )
     return scorecard, summary
 
