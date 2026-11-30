@@ -1656,6 +1656,52 @@ def test_trusted_worktree_verbs_select_no_attributes(tmp_path: Path, where: str)
     assert "clean" in _fired(control_markers)
 
 
+def test_every_runner_git_read_is_bounded_when_config_includes_a_fifo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # git reads [include] paths from a repository's config; one at a FIFO blocks until a writer
+    # opens it, and once the sweeps have run nothing ever will. Every runner read times out
+    # instead, and the trusted-verb check fails closed rather than reading as "no file".
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, env=track_b.git_env(), check=True)
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    with (repo / ".git" / "config").open("a", encoding="utf-8") as fh:
+        fh.write(f"[include]\n\tpath = {fifo}\n")
+    monkeypatch.setattr(track_b, "GIT_TIMEOUT", 2)
+    started = time.monotonic()
+    for args in (("rev-parse", "HEAD"), ("branch", "--show-current")):
+        with pytest.raises(subprocess.TimeoutExpired):
+            track_b._git(repo, *args)
+    with pytest.raises(subprocess.TimeoutExpired):
+        track_b._info_attributes(repo)  # never None: None would let a trusted verb run
+    with pytest.raises(subprocess.TimeoutExpired):
+        track_b._git(repo, "status", "--porcelain", trusted=True)
+    assert track_b._changed_paths(repo, "bench") is None
+    assert track_b._git_text("rev-parse", "HEAD", repo=repo) is None
+    assert time.monotonic() - started < 60
+
+
+def test_reverify_bounds_every_git_call_it_makes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "a.txt").write_text("x\n", encoding="utf-8")
+    for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-q", "--no-gpg-sign", "-m", "x")):
+        subprocess.run(["git", *args], cwd=workspace, env=track_b.git_env(), check=True, capture_output=True)
+    timeouts: list[object] = []
+    real_run = subprocess.run
+
+    def spy(*args: object, **kwargs: object) -> object:
+        timeouts.append(kwargs.get("timeout"))
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(reverify.subprocess, "run", spy)
+    git_dir = reverify._sanitised_git_dir(workspace, tmp_path)
+    reverify._read_only_git(workspace, "rev-parse", "HEAD", git_dir=git_dir)
+    assert len(timeouts) >= 3 and set(timeouts) == {track_b.GIT_TIMEOUT}, timeouts
+
+
 def test_seeding_refuses_a_fixture_that_ships_info_attributes(tmp_path: Path) -> None:
     fixture = tmp_path / "fixture"
     fixture.mkdir()

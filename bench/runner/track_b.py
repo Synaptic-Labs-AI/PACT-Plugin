@@ -136,7 +136,7 @@ class TaskDefinitionError(Exception):
 # re-verification, so change both together. bench/tests/test_track_b_results.py checks reverify
 # uses nothing outside this list.
 REVERIFY_API = (
-    "BENCH_PYTHON", "DEFAULT_PROBE", "GIT", "REPO", "RUN_CAVEATS", "TASKS", "VERIFIER_TIMEOUT",
+    "BENCH_PYTHON", "DEFAULT_PROBE", "GIT", "GIT_TIMEOUT", "REPO", "RUN_CAVEATS", "TASKS", "VERIFIER_TIMEOUT",
     "build_documents", "classify", "cleanup_error", "collect_evidence", "fresh_dir", "git_env",
     "harness_provenance", "load_task", "lock_dir", "population", "probe_provenance", "provider_token",
     "read_result_rows", "redact_row", "redact_tree", "retried_attempts", "run_hidden_tests",
@@ -226,6 +226,11 @@ _NO_ATTRIBUTES = (f"--attr-source={EMPTY_TREE}", "-c", f"core.attributesFile={os
 GIT_VERBS = {"rev-parse": False, "branch": False, "init": False, "add": True, "commit": True, "status": True}
 
 
+# Every git call the runner makes is bounded: git reads a repository's config, including an
+# [include] path the subject can point at a FIFO, and that read blocks until a writer opens it.
+GIT_TIMEOUT = 60
+
+
 def _git_argv(work: Path, args: tuple[str, ...], trusted: bool = False) -> list[str]:
     """The full argv for git args run in work, or ValueError when the runner must not run it.
     A verb marked True in GIT_VERBS needs trusted=True and runs with _NO_ATTRIBUTES."""
@@ -237,7 +242,8 @@ def _git_argv(work: Path, args: tuple[str, ...], trusted: bool = False) -> list[
     needs_trust = GIT_VERBS[verb]
     if needs_trust and not trusted:
         raise ValueError(f"git {verb} reads worktree content and runs only on a tree no subject has touched")
-    if needs_trust and (attributes := _info_attributes(work)) is not None:
+    attributes = _info_attributes(work) if needs_trust else None
+    if attributes is not None:
         raise ValueError(f"git {verb} refused: {attributes} exists, and no option stops it selecting a filter")
     return [*GIT, *(_NO_ATTRIBUTES if needs_trust else ()), "-C", str(work), *args]
 
@@ -248,10 +254,10 @@ def _info_attributes(work: Path) -> Path | None:
     try:
         proc = subprocess.run(
             [*GIT, "-C", str(work), "rev-parse", "--path-format=absolute", "--git-path", "info/attributes"],
-            capture_output=True, text=True, env=git_env(),
+            capture_output=True, text=True, env=git_env(), timeout=GIT_TIMEOUT,
         )
     except OSError:
-        return None
+        return None  # a timeout propagates: an unread check must never read as "no file"
     if proc.returncode != 0 or not proc.stdout.strip():
         return None
     path = Path(proc.stdout.strip())
@@ -265,6 +271,7 @@ def _git(work: Path, *args: str, trusted: bool = False) -> str:
         capture_output=True,
         text=True,
         env=git_env(),
+        timeout=GIT_TIMEOUT,
     )
     return proc.stdout.strip()
 
@@ -2383,9 +2390,14 @@ def run_one(
         plugin_after = None if plugin_before is None else tree_fingerprint(live / "plugin")
         memory_after = memory_outside_workspace(live)
         result["elapsed_seconds"] = round(time.time() - started, 1)
+        git_timed_out = False
         try:
             result["branch"] = _git(workspace, "branch", "--show-current")
             result["commit"] = _git(workspace, "rev-parse", "HEAD")
+        except subprocess.TimeoutExpired:
+            # Unknown, not guessed: the row still verifies, and the stalled read dirties it.
+            result["branch"] = result["commit"] = None
+            git_timed_out = True
         except Exception:
             pass
         try:
@@ -2439,6 +2451,7 @@ def run_one(
         scan["split_secret_pty_log"] = split
         scan["swept_pids"] = {"before_verify": swept, "after_verify": swept_after}
         scan["surviving_processes"] = left_behind
+        scan["git_read_timed_out"] = git_timed_out
         scan["archive_error"] = archive["error"]
         scan["workspace_archived"] = archive["workspace"] is not None
         scan["verifier_python_changed"] = venv_before != tree_fingerprint(BENCH_PYTHON.parent.parent)
@@ -2461,6 +2474,7 @@ def run_one(
             or swept
             or swept_after
             or left_behind
+            or git_timed_out
             # The workspace was not archived (it was gone, a link or not a directory): nothing of
             # the work is retained, so nothing vouches for the row.
             or archive["workspace"] is None
@@ -2860,7 +2874,7 @@ def _summary_document(
 def _git_text(*args: str, repo: Path | None = None) -> str | None:
     try:
         return _git(repo or REPO, *args)
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return None
 
 
@@ -2876,8 +2890,9 @@ def _changed_paths(repo: Path, *pathspec: str) -> list[str] | None:
             capture_output=True,
             text=True,
             env=git_env(),
+            timeout=GIT_TIMEOUT,
         )
-    except (OSError, ValueError, subprocess.CalledProcessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         # ValueError: _git_argv refused the status (info/attributes exists), so unknown.
         return None
     paths: list[str] = []

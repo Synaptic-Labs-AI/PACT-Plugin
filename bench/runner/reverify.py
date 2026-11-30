@@ -128,6 +128,7 @@ def _read_only_git_raw(work: Path, *args: str, git_dir: Path) -> str:
         check=True,
         capture_output=True,
         text=True,
+        timeout=track_b.GIT_TIMEOUT,
         env={
             **track_b.git_env(),
             "GIT_OPTIONAL_LOCKS": "0",
@@ -228,6 +229,7 @@ def _sanitised_git_dir(workspace: Path, scratch: Path) -> Path:
             capture_output=True,
             text=True,
             env=track_b.git_env(),
+            timeout=track_b.GIT_TIMEOUT,
         )
         if listed.returncode not in (0, 1):
             raise UnsafeRepository(f".git/config could not be read: {listed.stderr.strip()[:200]}")
@@ -249,7 +251,7 @@ def _sanitised_git_dir(workspace: Path, scratch: Path) -> Path:
     for key, value in kept.items():
         subprocess.run(
             [*track_b.GIT, "config", "--file", str(config), key, value],
-            check=True, capture_output=True, text=True, env=track_b.git_env(),
+            check=True, capture_output=True, text=True, env=track_b.git_env(), timeout=track_b.GIT_TIMEOUT,
         )
     return target
 

@@ -323,8 +323,9 @@ is closable by environment-only isolation:
   read or anything was recorded against the row: a flagged reference or link, a
   quarantined file, a memory file outside the workspace, an archive error, a
   changed bench interpreter, a changed plugin copy, a process either sweep had to
-  kill, a hidden-tests path the subject had replaced, or a workspace the runner
-  had to make writable or could not place the hidden tests in. Git objects in the archived workspace are not
+  kill, a hidden-tests path the subject had replaced, a workspace the runner
+  had to make writable or could not place the hidden tests in, or a git read of
+  the workspace that timed out. Git objects in the archived workspace are not
   decompressed for redaction.
 - The verifier also runs under the job marker, and a second sweep after
   verification kills any process it left before the archive and scan. The
@@ -406,6 +407,11 @@ is closable by environment-only isolation:
   `core.pager` and `core.sshCommand` neutralised, and the seed refuses a
   `--show-toplevel` that is not the workspace. The seed commit and the agent's
   commits both use the fixed `pact-bench` identity, never the operator's.
+- Every git command the runner and reverify run is bounded at 60 s: git reads a
+  config's `[include]` paths, and one pointed at a FIFO would otherwise block for
+  good. A timed-out read of the workspace's branch and commit records both as
+  null; the row still verifies, and `isolation.git_read_timed_out` makes it not
+  clean.
 
 ## Metrics
 

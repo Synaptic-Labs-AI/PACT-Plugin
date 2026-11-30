@@ -1964,6 +1964,7 @@ class _Child:
         (False, True, "no-secret"),
         (False, True, "split-secret"),
         (False, True, "no-workspace"),
+        (False, True, "git-timeout"),
     ],
     ids=[
         "plugin-untouched",
@@ -1988,6 +1989,7 @@ class _Child:
         "no-secret-dirties",
         "split-secret-dirties",
         "unarchived-workspace-dirties",
+        "git-read-timeout-dirties",
     ],
 )
 def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_verifying(
@@ -2013,7 +2015,7 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     child = _Child(clock)
     child.edit_plugin = edit_plugin
     child.leak_token = not quiet
-    child.plant = plant if plant is not None and not plant.startswith(("flag:", "unreadable", "rotated", "no-secret", "split-secret", "no-workspace")) else None
+    child.plant = plant if plant is not None and not plant.startswith(("flag:", "unreadable", "rotated", "no-secret", "split-secret", "no-workspace", "git-timeout")) else None
     if plant == "flag:plugin":
         child.edit_plugin = True
     if plant == "flag:venv":
@@ -2074,6 +2076,17 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         monkeypatch.setattr(
             track_b, "archive_live", lambda live, run_dir: {**real_archive(live, run_dir), "workspace": None},
         )
+    if plant == "git-timeout":
+        # The workspace's git read stalls (an [include] path at a FIFO): branch and commit are
+        # unknown, the row still verifies, and the stalled read dirties it.
+        real_git = track_b._git
+
+        def stalled(work: Path, *args: str, **kwargs: object) -> str:
+            if args[:1] == ("branch",):
+                raise subprocess.TimeoutExpired(["git", *args], track_b.GIT_TIMEOUT)
+            return real_git(work, *args, **kwargs)
+
+        monkeypatch.setattr(track_b, "_git", stalled)
     if plant == "no-secret":
         real_env = track_b.build_env
         monkeypatch.setattr(
@@ -2122,6 +2135,10 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         return
     if plant == "no-workspace":
         assert result["isolation"]["workspace_archived"] is False and result["isolation"]["clean"] is False
+        return
+    if plant == "git-timeout":
+        assert result["branch"] is None and result["commit"] is None and "hidden" in order
+        assert result["isolation"]["git_read_timed_out"] is True and result["isolation"]["clean"] is False
         return
     if plant in ("swept-before", "swept-after", "replaced-hidden", "made-writable", "unverifiable", "left-behind"):
         # A process left to kill or left behind, hidden tests the subject replaced, or a workspace
