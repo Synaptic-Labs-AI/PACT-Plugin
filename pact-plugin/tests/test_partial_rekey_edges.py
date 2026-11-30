@@ -1,0 +1,66 @@
+"""
+Location: pact-plugin/tests/test_partial_rekey_edges.py
+Summary: A partial rekey (`memory_ids`) leaves no file relation between a
+row that stays in the old bucket and a row of the target bucket: a merged
+target row takes no edge from or to a staying row, and the staying row's
+relation reaches the target only through its copy.
+Used by: the test suite; no production code imports it.
+"""
+
+import pytest
+
+from scripts import database as d
+
+SRC, DST = "legacy", "github.com/o/r"
+
+
+def _file(conn, path, project):
+    file_id = d.generate_id()
+    conn.execute(
+        "INSERT INTO files (id, path, project_id, last_modified) VALUES (?, ?, ?, 'x')",
+        (file_id, path, project),
+    )
+    return file_id
+
+
+@pytest.fixture
+def store(tmp_path):
+    """A (moving) and B (staying) both link S; only A links E; the target
+    already holds a row for E's path; S relates to E both ways."""
+    conn = d.get_connection(tmp_path / "m.db")
+    d.ensure_initialized(conn)
+    a = d.create_memory(conn, {"context": "A", "project_id": SRC})
+    b = d.create_memory(conn, {"context": "B", "project_id": SRC})
+    s, e = _file(conn, "/p/s", SRC), _file(conn, "/p/e", SRC)
+    _file(conn, "/p/e", DST)
+    for memory_id, file_id in ((a, s), (b, s), (a, e)):
+        conn.execute(
+            "INSERT INTO memory_files (memory_id, file_id, relationship) VALUES (?, ?, 'r')",
+            (memory_id, file_id),
+        )
+    conn.execute("INSERT INTO file_relations VALUES (?, ?, 'imports')", (s, e))
+    conn.execute("INSERT INTO file_relations VALUES (?, ?, 'imported_by')", (e, s))
+    conn.commit()
+    yield conn, a
+    conn.close()
+
+
+def _crossing(conn):
+    bucket = dict(conn.execute("SELECT id, project_id FROM files").fetchall())
+    return [
+        (source, target, kind)
+        for source, target, kind in conn.execute("SELECT * FROM file_relations").fetchall()
+        if bucket.get(source) != bucket.get(target)
+    ]
+
+
+def test_no_staying_row_gains_an_edge_into_the_target(store):
+    """RED WHEN a merged target row takes a staying row's relation."""
+    conn, a = store
+    result = d.rekey_project(conn, SRC, DST, dry_run=False, memory_ids=[a])
+    assert _crossing(conn) == []
+    # Both of the merged row's relations had a staying row at the other end,
+    # so neither was re-pointed.
+    assert result["relations_repointed"] == 0, result
+    kinds = {kind for _s, _t, kind in conn.execute("SELECT * FROM file_relations").fetchall()}
+    assert kinds == {"imports", "imported_by"}, kinds  # control: the copy keeps both

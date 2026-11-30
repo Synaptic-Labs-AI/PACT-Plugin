@@ -983,9 +983,10 @@ class TestSubsetMove:
     def test_a_partial_move_does_not_count_the_edges_its_copy_creates(self, rekey_env):
         """m1 moves; f-merge (its own row) merges into the target's row of that
         path, and f-shared, also linked by the staying m2, is copied. The copy
-        adds an edge copy -> f-merge that did not exist before the move, so
-        relations_repointed counts only the original f-shared -> f-merge. RED
-        WHEN the copy's new edge is counted."""
+        adds an edge copy -> f-merge that did not exist before the move, and
+        the original f-shared -> f-merge has a staying row at one end, so it
+        is dropped rather than re-pointed: relations_repointed is 0. RED WHEN
+        the copy's new edge, or the dropped staying edge, is counted."""
         _seed(
             rekey_env,
             [("m1", LEGACY), ("m2", LEGACY)],
@@ -1000,7 +1001,7 @@ class TestSubsetMove:
         with db_connection(rekey_env.store) as conn:
             applied = rekey_project(conn, LEGACY, CANONICAL, dry_run=False, memory_ids=["m1"])
             assert applied["files_copied"] == 1, applied
-            assert applied["relations_repointed"] == 1, applied
+            assert applied["relations_repointed"] == 0, applied
 
     def test_an_orphan_link_is_no_memory_that_stays_in_a_partial_move(self, rekey_env):
         """A file row linked by the moved memory and by an orphan link (its

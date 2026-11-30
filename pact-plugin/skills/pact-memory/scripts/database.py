@@ -2962,8 +2962,10 @@ def rekey_project(
     both ids. A path present only under `from` is updated in place, and its
     links follow the file id unchanged. A CONFLICTING path keeps the target
     row: its memory links and its file relations are re-pointed and the old
-    row is then deleted. `relations_repointed` counts each relation with at
-    least one end on such a row ONCE, taken before the move, so an edge whose
+    row is then deleted (in a partial move, a relation whose other end is a
+    `from` row that stays is dropped instead, so no staying row gains an edge
+    into the target bucket). `relations_repointed` counts each re-pointed
+    relation with at least one end on such a row ONCE, taken before the move, so an edge whose
     two ends both merge is one edge and so is a SELF-relation. A re-pointed
     edge that already exists under the target is dropped as an exact
     duplicate: the key `(source_file, target_file, relationship)` includes the
@@ -3158,6 +3160,18 @@ def rekey_project(
         # counted an edge twice when both of its ends merged; an orphan
         # relation is dropped with its row, and an edge a copy creates
         # (`_copy_shared_file_rows`) did not exist before the move.
+        # A PARTIAL MOVE'S STAYING ROWS (`from` rows no moved memory takes
+        # whole) keep no edge into or out of a merged target row: their
+        # relations reach the target through a copy (`_copy_shared_file_rows`)
+        # or not at all, so no row outside the target bucket gains an edge to
+        # one inside it.
+        staying: set = set()
+        if memory_ids is not None:
+            staying = {
+                row[0] for row in conn.execute(
+                    "SELECT id FROM files WHERE project_id = ?", (from_id,)
+                ).fetchall()
+            } - {old_id for old_id, _path in old_files}
         merging = {
             row[0] for row in conn.execute(
                 "SELECT o.id FROM files o JOIN files t "
@@ -3171,8 +3185,8 @@ def rekey_project(
                 1 for source_file, target_file in conn.execute(
                     "SELECT source_file, target_file FROM file_relations"
                 ).fetchall()
-                if (source_file in merging and target_file in existing_files)
-                or (target_file in merging and source_file in existing_files)
+                if (source_file in merging and target_file in existing_files - staying)
+                or (target_file in merging and source_file in existing_files - staying)
             )
         else:
             counters["relations_repointed"] = 0
@@ -3233,23 +3247,35 @@ def rekey_project(
             # `target -> old`, and the incoming scan then sees that new row
             # and inserts `target -> target`.
             # AN ORPHAN RELATION (its other end gone) is not copied either.
-            conn.execute(
+            conn.executemany(
                 "INSERT OR IGNORE INTO file_relations "
-                "(source_file, target_file, relationship) "
-                "SELECT ?, target_file, relationship FROM file_relations "
-                "WHERE source_file = ? AND target_file IN (SELECT id FROM files)",
-                (target_id, old_id),
+                "(source_file, target_file, relationship) VALUES (?, ?, ?)",
+                [
+                    (target_id, target_file, relationship)
+                    for target_file, relationship in conn.execute(
+                        "SELECT target_file, relationship FROM file_relations "
+                        "WHERE source_file = ? AND target_file IN (SELECT id FROM files)",
+                        (old_id,),
+                    ).fetchall()
+                    if target_file not in staying
+                ],
             )
             conn.execute(
                 "DELETE FROM file_relations WHERE source_file = ?", (old_id,)
             )
 
-            conn.execute(
+            conn.executemany(
                 "INSERT OR IGNORE INTO file_relations "
-                "(source_file, target_file, relationship) "
-                "SELECT source_file, ?, relationship FROM file_relations "
-                "WHERE target_file = ? AND source_file IN (SELECT id FROM files)",
-                (target_id, old_id),
+                "(source_file, target_file, relationship) VALUES (?, ?, ?)",
+                [
+                    (source_file, target_id, relationship)
+                    for source_file, relationship in conn.execute(
+                        "SELECT source_file, relationship FROM file_relations "
+                        "WHERE target_file = ? AND source_file IN (SELECT id FROM files)",
+                        (old_id,),
+                    ).fetchall()
+                    if source_file not in staying
+                ],
             )
             conn.execute(
                 "DELETE FROM file_relations WHERE target_file = ?", (old_id,)
