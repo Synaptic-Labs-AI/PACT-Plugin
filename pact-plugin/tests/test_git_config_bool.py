@@ -99,6 +99,20 @@ def test_minus_two_to_the_31_is_refused_as_git_243_refuses_it_when_asked(value, 
     assert core_bare_answer(str(common)) is None
 
 
+@pytest.mark.parametrize("value, expected", [
+    ("0b1", True), ("0B1", True), ("0b0", False), ("-0b1", True), ("+0b11", True),
+    (" 0b1", True), ("0b1k", True), ("-0b10000000000000000000000000000000", True),
+    ("0b10000000000000000000000000000000", None), ("0b2", None), ("0b", None),
+])
+def test_a_binary_integer_is_read_as_git_on_glibc_reads_it(value, expected):
+    """git built on glibc 2.38 or later reads `0b` as binary (strtoimax),
+    and the parser accepts what any supported git accepts. RED WHEN `0b1`
+    is refused. Where the installed git reads it too, git agrees."""
+    assert git_config_bool(value) is expected
+    if _git_answer("0b1") is True:
+        assert _git_answer(value) is expected
+
+
 @pytest.mark.parametrize("value", ["-2147483649", "-2097153k", "-3g", "2147483648", "2g"])
 def test_beyond_a_c_int_is_refused_by_every_git(value):
     assert git_config_bool(value) is None

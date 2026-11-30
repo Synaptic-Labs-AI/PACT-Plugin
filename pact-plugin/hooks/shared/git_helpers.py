@@ -248,11 +248,12 @@ def gitfile_target(text: str) -> Optional[str]:
 _GIT_BOOL_TRUE = frozenset({"true", "yes", "on"})
 _GIT_BOOL_FALSE = frozenset({"", "false", "no", "off"})
 # git's integer form (`git_parse_signed`): C whitespace, an optional sign,
-# then a number `strtoimax(..., 0)` reads in full (0x-hex, 0-octal or
-# decimal), then at most one k/m/g unit. Nothing may follow.
+# then a number `strtoimax(..., 0)` reads in full (0x-hex, 0b-binary as a
+# glibc from 2.38 reads it, 0-octal or decimal), then at most one k/m/g unit.
+# Nothing may follow.
 _GIT_BOOL_INT = re.compile(
     r"[ \t\n\v\f\r]*(?P<sign>[-+]?)"
-    r"(?:0[xX](?P<hex>[0-9a-fA-F]+)|(?P<oct>0[0-7]*)|(?P<dec>[1-9][0-9]*))"
+    r"(?:0[xX](?P<hex>[0-9a-fA-F]+)|0[bB](?P<bin>[01]+)|(?P<oct>0[0-7]*)|(?P<dec>[1-9][0-9]*))"
     r"(?P<unit>[kKmMgG]?)"
 )
 _GIT_BOOL_UNITS = {"": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30}
@@ -266,7 +267,8 @@ def git_config_bool(value: str, refuse_int_min: bool = False) -> Optional[bool]:
     The words true/yes/on and false/no/off and the empty string, compared
     ASCII case-insensitively, with no whitespace around them. Otherwise an
     integer, true when nonzero: leading whitespace and a sign are allowed,
-    `0x` reads hex and a leading `0` reads octal, one k/m/g unit multiplies,
+    `0x` reads hex, `0b` binary (as git built on glibc 2.38 or later reads
+    it) and a leading `0` octal, one k/m/g unit multiplies,
     trailing text of any kind is refused, and a value whose signed value
     times its unit lies outside a C int (-2^31 through 2^31-1) is refused.
     Git versions differ at exactly -2^31 (git 2.43 refuses it, a newer git
@@ -283,6 +285,8 @@ def git_config_bool(value: str, refuse_int_min: bool = False) -> Optional[bool]:
         return None
     if match["hex"] is not None:
         number = int(match["hex"], 16)
+    elif match["bin"] is not None:
+        number = int(match["bin"], 2)
     elif match["oct"] is not None:
         number = int(match["oct"], 8)
     elif len(match["dec"]) > len(str(_GIT_INT_MAX)):
