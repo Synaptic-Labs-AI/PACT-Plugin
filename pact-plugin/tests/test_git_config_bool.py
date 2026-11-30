@@ -44,7 +44,9 @@ def _git_answer(value: str):
     result = subprocess.run(
         ["git", "-c", f"pact.probe={value}", "config", "--type=bool", "pact.probe"],
         capture_output=True, text=True, timeout=30,
-        env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1"},
+        # git's messages in English whatever the host locale, so the refusal
+        # below is read, not the translation.
+        env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C", "LANGUAGE": "C"},
     )
     answer = result.stdout.strip()
     if result.returncode == 0 and answer in ("true", "false"):
