@@ -4823,7 +4823,9 @@ class PACTMemory:
             except Exception:
                 # A listing failure must narrow the gate to the
                 # identity root alone, never fail the read.
-                gate_roots = [str(Path(repo_root).resolve())]
+                # realpath, which never raises: a looped root is kept as
+                # far as it resolves.
+                gate_roots = [os.path.realpath(str(repo_root))]
         return list(dict.fromkeys(gate_roots)), gate_common
 
     def _read_project_scopes(self, conn: Any = None) -> tuple:

@@ -2683,7 +2683,7 @@ def verified_worktree_roots(
     `listing`, the records (`worktree_records`) the detection pass got for
     this same `common_dir`, is used instead of asking git again.
     """
-    roots = [Path(repo_root).resolve()]
+    roots = [loopfree_resolve(repo_root)]
     if common_dir is None:
         return roots
     try:
