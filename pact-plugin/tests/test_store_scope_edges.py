@@ -141,6 +141,34 @@ def test_a_full_id_get_does_not_judge_the_read_scope(tmp_path, monkeypatch):
     assert judged
 
 
+def test_a_repeated_read_drops_the_earlier_id_answer_the_moved_read_cached(tmp_path):
+    """A read the store moved under is repeated with locking; the earlier-id
+    answer cached for that store is dropped first, as the scope and verdict
+    caches are, so the repeat cannot serve the discarded attempt's answer.
+    Another store's entry stays. RED WHEN the retry keeps the entry."""
+    store = tmp_path / "moving.db"
+    store.write_bytes(b"x")
+    mine = ("earlier", str(store), "stamp", "/root", "scope")
+    other = ("earlier", str(tmp_path / "other.db"), "stamp", "/root", "scope")
+    seen = []
+
+    def read():
+        seen.append(mine in memory_api._EARLIER_CANONICAL)
+        if len(seen) == 1:
+            store.write_bytes(b"xy")
+        return len(seen)
+
+    memory_api._EARLIER_CANONICAL[mine] = {"old/id": None}
+    memory_api._EARLIER_CANONICAL[other] = {"old/id": None}
+    try:
+        assert memory_api._stable_read_only(str(store), read) == 2
+        assert seen == [True, False]
+        assert other in memory_api._EARLIER_CANONICAL
+    finally:
+        memory_api._EARLIER_CANONICAL.pop(mine, None)
+        memory_api._EARLIER_CANONICAL.pop(other, None)
+
+
 @pytest.mark.parametrize(
     "row, expected",
     [("/srv/project/a.py", True), ("/a.py", True)],

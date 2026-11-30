@@ -2309,13 +2309,15 @@ def _stable_read_only(store: str, read: Callable[[], Any]) -> Any:
             return answer
         for registry, kept in zip(_notice_registries(), registries):
             registry.intersection_update(kept)
-        # THE REPEAT RE-DECIDES: a verdict cached from the moved read is
-        # dropped, so the locked repeat counts the bucket again.
+        # THE REPEAT RE-DECIDES: a verdict or earlier-id answer cached from
+        # the moved read is dropped, so the locked repeat counts again.
         for key in [
             key for key in _LEGACY_SCOPE_CACHE
             if key[:2] == ("verdict", store) or key[:1] == (store,)
         ]:
             _LEGACY_SCOPE_CACHE.pop(key, None)
+        for key in [key for key in _EARLIER_CANONICAL if key[:2] == ("earlier", store)]:
+            del _EARLIER_CANONICAL[key]
         locked = _LOCKED_READS_ONLY.set(True)
         try:
             return read()
