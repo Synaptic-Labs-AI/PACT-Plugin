@@ -563,7 +563,6 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_marker_folder_sites.py",
         "tests/test_memory_module_boundaries.py",
         "tests/test_no_test_nested_in_a_function.py",
-        "tests/test_notice_dedup_and_write_invalidation.py",
         "tests/test_old_git_listing_main_entry.py",
         "tests/test_partial_rekey_edges.py",
         "tests/test_pin_escaped_git_suffix.py",
@@ -609,6 +608,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_sync_one_detection_pass.py",
         "tests/test_unset_core_worktree_checkout.py",
         "tests/test_user_setting_and_listing_reads.py",
+        "tests/test_write_invalidates_earlier_id_answers.py",
     )
     # The LLM-loaded files this change edited, where no planning reference
     # may stand anywhere in the file.
