@@ -1383,6 +1383,9 @@ class TestAPointerAtASeparateGitDirWorktreeAdminDirIsRefused:
             with pytest.raises(memory_api.ProjectIdentityUnresolvedError) as refused:
                 memory.save({"context": "from the forged checkout"}, sync_to_claude=False)
         envelope = repr((memory._decline_reason, memory._override_ignored))
+        warnings = [record.getMessage() for record in caplog.records if record.name == memory_api.logger.name]
+        # control: the decline warning was captured, so its absence check reads it
+        assert warnings, [record.getMessage() for record in caplog.records]
         texts = [record.getMessage() for record in caplog.records]
         texts += [str(refused.value), envelope]
         for text in texts:
