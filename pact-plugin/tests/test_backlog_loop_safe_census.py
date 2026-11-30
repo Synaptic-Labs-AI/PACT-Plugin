@@ -24,19 +24,33 @@ FLOORS = {"checkout_roots": 2, "_lists_first": 3, "_names_common_dir": 4, "_plan
 
 
 def _calls(tree):
-    """({function: loopfree_resolve calls}, [line of each .resolve() call
-    not made on Path(__file__)])."""
+    """({function: loopfree_resolve calls in its own body}, [line of each
+    .resolve() call not made on Path(__file__), and of each os.path.realpath
+    call, which returns a looped path as Path.resolve does on 3.13])."""
     loopfree = collections.Counter()
+
+    def own_nodes(function):
+        # The function's own body, not a def or lambda nested in it, so a
+        # call there counts once, for the function it sits in.
+        stack = list(ast.iter_child_nodes(function))
+        while stack:
+            node = stack.pop()
+            yield node
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                stack.extend(ast.iter_child_nodes(node))
+
     for function in ast.walk(tree):
         if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
             loopfree[function.name] += sum(
                 isinstance(node, ast.Call) and getattr(node.func, "id", None) == "loopfree_resolve"
-                for node in ast.walk(function)
+                for node in own_nodes(function)
             )
     bare = [
         node.lineno for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "resolve"
-        and ast.unparse(node.func.value) != "Path(__file__)"
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (
+            (node.func.attr == "resolve" and ast.unparse(node.func.value) != "Path(__file__)")
+            or ast.unparse(node.func) in ("os.path.realpath", "path.realpath")
+        )
     ]
     return loopfree, bare
 
@@ -50,11 +64,15 @@ def test_every_backlog_resolve_is_loop_safe():
 
 
 def test_the_census_sees_a_bare_resolve():
-    """Control: a revert of one site is caught both ways, and the module's
-    own location is not a site."""
+    """Control: a revert of one site is caught both ways, an os.path.realpath
+    is caught too, a nested def's call is counted once, and the module's own
+    location is not a site."""
     loopfree, bare = _calls(ast.parse(
-        "from pathlib import Path\n"
+        "import os\nfrom pathlib import Path\n"
         "HERE = Path(__file__).resolve()\n"
         "def checkout_roots(root):\n    return [str(Path(root).resolve()), loopfree_resolve(root)]\n"
+        "def outer(p):\n    def inner(q):\n        return loopfree_resolve(q)\n    return os.path.realpath(p)\n"
     ))
-    assert loopfree["checkout_roots"] == 1 and bare == [4], (loopfree, bare)
+    assert loopfree["checkout_roots"] == 1 and sorted(bare) == [5, 9], (loopfree, bare)
+    # A call in a nested def counts for that def only.
+    assert (loopfree["inner"], loopfree["outer"]) == (1, 0), loopfree
