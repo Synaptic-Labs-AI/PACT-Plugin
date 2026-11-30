@@ -3,9 +3,10 @@
 Location: pact-plugin/tests/fixtures/identity_routes.py
 
 Used by tests/test_identity_rung_parity.py (every route that reaches a shape
-must answer alike) and by the skill-prose override matrix (the routes the
-skill names as never reading the override file). Neither test imports the
-other; both import this module.
+must answer alike), the skill-prose override matrix (the routes the skill
+names as never reading the override file), and the identity resolver,
+parser and security tests, the label scan and the SQLite copy guard, which
+import it directly or read it.
 
 SHAPES maps a name to `builder(base) -> target`. Every target has a `sub/`
 directory. A `home_` shape carries `home`, and its cells run with HOME set to
