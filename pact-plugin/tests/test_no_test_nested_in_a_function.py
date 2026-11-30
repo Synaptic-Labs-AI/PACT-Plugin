@@ -154,3 +154,20 @@ def test_the_scan_sees_a_test_defined_twice():
         "class TestTwo:\n    def test_b(self):\n        pass\n"
     )
     assert _shadowed_tests(ast.parse(source)) == [(1, "test_a"), (8, "TestOne.test_b")]
+
+
+def test_the_guard_runs_every_scan():
+    """Control for `_unreached_tests`, the composite the guard runs: one
+    source holding each shape gives all three, each with its row. RED WHEN
+    a scan is dropped from the composite, or its rows are filed under
+    another shape."""
+    source = (
+        "def test_above():\n    def test_orphan(self):\n        pass\n\n"
+        "class _Rig:\n    def test_lost(self):\n        pass\n\n"
+        "def test_a():\n    pass\n\ndef test_a():\n    pass\n"
+    )
+    assert _unreached_tests(ast.parse(source)) == {
+        "nested in a function": [(2, "test_orphan")],
+        "in a helper class": [(6, "_Rig.test_lost")],
+        "defined again in its scope": [(9, "test_a")],
+    }
