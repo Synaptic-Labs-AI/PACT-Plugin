@@ -464,7 +464,7 @@ def _raise_in_check(monkeypatch: pytest.MonkeyPatch):
     real = validate._check_in_temp
 
     def check(task_id: str, *args: Any) -> None:
-        if task_id == "bad-id":
+        if task_id == "a_bad":
             raise LookupError("unexpected")
         real(task_id, *args)
 
@@ -476,10 +476,11 @@ BAD_INPUTS = {
     "non_utf8_task_json": ({}, _raw(b'{"id": "\xff"}'), "a_bad", "UnicodeDecodeError"),
     "unparseable_task_json": ({}, _raw(b"{"), "a_bad", "JSONDecodeError"),
     "task_json_not_an_object": ({}, _raw(b"7"), "a_bad", "TypeError"),
-    "non_string_path_field": ({"meta": {"id": "bad-id", "fixture": 5}}, None, "bad-id", "must be a path string"),
+    "non_string_path_field": ({"meta": {"fixture": 5}}, None, "a_bad", "must be a path string"),
     "deeply_nested_task_json": ({}, _raw(b"[" * 200000 + b"]" * 200000), "a_bad", "RecursionError"),
-    "id_with_a_slash": ({"meta": {"id": "bad/id"}, "gold": ""}, None, "bad/id", "did not apply"),
-    "unexpected_exception": ({"meta": {"id": "bad-id"}}, "check", "bad-id", "LookupError: unexpected"),
+    "id_with_a_slash": ({"meta": {"id": "bad/id"}, "gold": ""}, None, "bad/id", "plain path component"),
+    "id_is_not_the_directory": ({"meta": {"id": "bad-id"}}, None, "bad-id", "name of its directory"),
+    "unexpected_exception": ({}, "check", "a_bad", "LookupError: unexpected"),
 }
 
 

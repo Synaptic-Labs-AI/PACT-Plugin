@@ -520,6 +520,7 @@ def _write_task_meta(root: Path, name: str, **overrides: object) -> Path:
     task_dir = root / name
     task_dir.mkdir()
     meta: dict[str, object] = {
+        "schema": "pact-bench/task/1",
         "id": name,
         "fixture": "fixture",
         "hidden_tests": "hidden_tests",

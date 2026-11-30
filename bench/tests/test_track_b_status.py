@@ -606,8 +606,8 @@ def _reverify_fixture(tmp_path: Path) -> tuple[dict, Path, Path]:
     hidden.mkdir(parents=True)
     (hidden / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
     (tasks / "t" / "task.json").write_text(
-        json.dumps({"id": "t", "fixture": "fixture", "hidden_tests": "hidden_tests", "prompt": "p.md",
-                    "timeout_seconds": 60, "hidden_test_count": 1}),
+        json.dumps({"schema": "pact-bench/task/1", "id": "t", "fixture": "fixture", "hidden_tests": "hidden_tests",
+                    "prompt": "p.md", "timeout_seconds": 60, "hidden_test_count": 1}),
         encoding="utf-8",
     )
     row.update(task="t", condition="solo", sample=1, sentinel=True, timed_out=False, status="success",
@@ -1155,15 +1155,42 @@ def test_a_run_that_stops_early_with_exit_zero_is_not_a_pass(tmp_path: Path, mon
 
 @pytest.mark.parametrize("count", [None, 0, -1, True, "3"])
 def test_load_task_refuses_a_task_without_a_positive_hidden_test_count(tmp_path: Path, count: object) -> None:
-    meta = {"id": "t", "fixture": "f", "hidden_tests": "h", "prompt": "p", "timeout_seconds": 60}
+    task_dir = tmp_path / "t"
+    task_dir.mkdir()
+    meta = {"schema": "pact-bench/task/1", "id": "t", "fixture": "f", "hidden_tests": "h", "prompt": "p",
+            "timeout_seconds": 60}
     if count is not None:
         meta["hidden_test_count"] = count
-    (tmp_path / "task.json").write_text(json.dumps(meta), encoding="utf-8")
+    (task_dir / "task.json").write_text(json.dumps(meta), encoding="utf-8")
     with pytest.raises(track_b.TaskDefinitionError):
-        track_b.load_task(tmp_path)
+        track_b.load_task(task_dir)
     meta["hidden_test_count"] = 3
-    (tmp_path / "task.json").write_text(json.dumps(meta), encoding="utf-8")
-    assert track_b.load_task(tmp_path).hidden_test_count == 3
+    (task_dir / "task.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert track_b.load_task(task_dir).hidden_test_count == 3
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"id": "../x"}, "plain path component"),
+        ({"id": "t2"}, "name of its directory"),
+        ({"timeout_seconds": True}, "timeout_seconds"),
+        ({"timeout_seconds": "1800"}, "timeout_seconds"),
+        ({"timeout_seconds": 2.9}, "timeout_seconds"),
+        ({"schema": "other"}, "schema"),
+    ],
+    ids=["path-id", "id-is-not-the-directory", "bool-timeout", "string-timeout", "float-timeout", "schema"],
+)
+def test_the_runner_refuses_every_task_definition_the_validator_refuses(
+    tmp_path: Path, override: dict, message: str
+) -> None:
+    task_dir = tmp_path / "t"
+    task_dir.mkdir()
+    meta = {"schema": "pact-bench/task/1", "id": "t", "fixture": "f", "hidden_tests": "h", "prompt": "p",
+            "timeout_seconds": 60, "hidden_test_count": 1, **override}
+    (task_dir / "task.json").write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(track_b.TaskDefinitionError, match=message):
+        track_b.load_task(task_dir)
 
 
 def _retry_args(tmp_path: Path, tasks: str) -> argparse.Namespace:

@@ -65,7 +65,7 @@ REPO = Path(__file__).resolve().parents[2]
 BENCH = REPO / "bench"
 sys.path.insert(0, str(BENCH))
 from external.runner import prepare
-from runner import verdict
+from runner import taskdef, verdict
 
 TASKS = BENCH / "tasks"
 DEFAULT_PROBE = BENCH / ".runs" / "external" / "probe"
@@ -153,17 +153,16 @@ def utc_now() -> str:
 def load_task(directory: Path) -> Task:
     try:
         meta = json.loads((directory / "task.json").read_text(encoding="utf-8"))
-        count = meta["hidden_test_count"]
-        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
-            raise ValueError(f"hidden_test_count must be a positive integer, got {count!r}")
+        # The validator's rule, not a copy of it: schema, id (== the directory name), caps.
+        taskdef.check_task_meta(meta, directory.name)
         return Task(
             id=str(meta["id"]),
             directory=directory,
             fixture=directory / str(meta["fixture"]),
             hidden_tests=directory / str(meta["hidden_tests"]),
             prompt=directory / str(meta["prompt"]),
-            timeout_seconds=int(meta["timeout_seconds"]),
-            hidden_test_count=count,
+            timeout_seconds=meta["timeout_seconds"],
+            hidden_test_count=meta["hidden_test_count"],
         )
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise TaskDefinitionError(f"{directory.name}: {type(exc).__name__}: {exc}") from exc
@@ -3350,7 +3349,7 @@ def _matrix_exit_code(results: list[dict[str, Any]], this_run: list[dict[str, An
 
 # A task id names a directory under bench/tasks, and the runner and reverify build run and
 # verify paths from a row's task, condition and sample: each must be one plain path component.
-_TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_TASK_ID = taskdef.TASK_ID
 
 
 def _row_key(item: Any) -> tuple[str, str, int] | None:

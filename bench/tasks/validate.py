@@ -41,7 +41,7 @@ from typing import Any
 # Run directly (python bench/tasks/validate.py), bench/ is not on sys.path yet.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from external.runner import prepare  # noqa: E402
-from runner import verdict  # noqa: E402
+from runner import taskdef, verdict  # noqa: E402
 
 REQUIRED_FIELDS = (
     "schema",
@@ -135,14 +135,13 @@ def _load_meta(task_dir: Path) -> dict[str, Any]:
     missing = [field for field in REQUIRED_FIELDS if field not in meta]
     if missing:
         raise TaskInvalid(f"{task_dir.name}: missing task.json fields: {missing}")
-    if meta.get("schema") != "pact-bench/task/1":
-        raise TaskInvalid(f"{task_dir.name}: unsupported schema {meta.get('schema')!r}")
-    timeout = meta["timeout_seconds"]
-    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
-        raise TaskInvalid(f"{task_dir.name}: timeout_seconds must be a positive integer, got {timeout!r}")
-    count = meta["hidden_test_count"]
-    if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
-        raise TaskInvalid(f"{task_dir.name}: hidden_test_count must be a positive integer, got {count!r}")
+    # The runner's rule (track_b.load_task applies the same one): schema, id equal to the
+    # directory name, positive integer timeout and hidden-test count.
+    try:
+        taskdef.check_task_meta(meta, task_dir.name)
+    except ValueError as exc:
+        # Named by task.json's id, as every later failure of this task is.
+        raise TaskInvalid(f"{meta.get('id', task_dir.name)}: {exc}") from None
     return meta
 
 
