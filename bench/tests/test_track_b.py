@@ -525,6 +525,7 @@ def _write_task_meta(root: Path, name: str, **overrides: object) -> Path:
         "hidden_tests": "hidden_tests",
         "prompt": "prompt.md",
         "timeout_seconds": 60,
+        "hidden_test_count": 1,
     }
     meta.update(overrides)
     (task_dir / "task.json").write_text(json.dumps(meta), encoding="utf-8")

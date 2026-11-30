@@ -214,11 +214,12 @@ setup. It isolates the child as follows:
   runner-owned `workspace/hidden_tests` directory first, which is harmless because
   the runner writes that directory.
 - A pass requires pytest exit 0 AND a JUnit report with at least one passed and
-  no skipped, xfailed, failed or errored tests, so code that forces exit 0 after
-  a failure does not pass, and neither does subject code that calls
-  `pytest.xfail()` on an unfinished path. `--collect-only`, an empty suite and
-  skip-all runs score a fail. Code that rewrites the report itself is the
-  in-process residual below.
+  no skipped, xfailed, failed or errored tests, AND exactly as many tests as the
+  task's `hidden_test_count`, so code that forces exit 0 after a failure does
+  not pass, and neither does subject code that calls `pytest.xfail()` on an
+  unfinished path or stops the run early (`pytest.exit(returncode=0)`).
+  `--collect-only`, an empty suite and skip-all runs score a fail. Code that
+  rewrites the report itself is the in-process residual below.
 - The verifier runs in its own process group (prepare.run_process_group), and
   run artifacts are created 0600 under a private umask.
 

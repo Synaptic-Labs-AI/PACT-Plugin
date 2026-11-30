@@ -153,7 +153,8 @@ def test_a_skipped_invalid_task_is_recorded_in_the_scorecard(tmp_path: Path, mon
     tasks = tmp_path / "tasks"
     (tasks / "good").mkdir(parents=True)
     (tasks / "good" / "task.json").write_text(json.dumps(
-        {"id": "good", "fixture": "f", "hidden_tests": "h", "prompt": "p", "timeout_seconds": 60}))
+        {"id": "good", "fixture": "f", "hidden_tests": "h", "prompt": "p", "timeout_seconds": 60,
+         "hidden_test_count": 1}))
     (tasks / "bad").mkdir()
     (tasks / "bad" / "task.json").write_text("{not json")
     monkeypatch.setattr(track_b, "TASKS", tasks)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -58,6 +59,8 @@ def make_task(
     _write(task / "gold.patch", gold)
     _write(task / "prompt.md", "Make value return 2.\n")
     _write(task / "rubric.md", "Score 0-5.\n")
+    # Every module-level test function in the hidden files: the count a gold run reports.
+    hidden_count = sum(len(re.findall(r"^def test_", text, re.M)) for text in (hidden or {"t": HIDDEN_TEST}).values())
     data: dict[str, Any] = {
         "schema": "pact-bench/task/1",
         "id": name,
@@ -72,6 +75,7 @@ def make_task(
         "hidden_tests": "hidden_tests",
         "gold_patch": "gold.patch",
         "rubric": "rubric.md",
+        "hidden_test_count": hidden_count or 1,
     }
     data.update(meta or {})
     for key in drop:
@@ -578,3 +582,17 @@ def test_main_has_no_all_flag(tmp_path: Path) -> None:
     with pytest.raises(SystemExit) as exc:
         validate.main(["--all", "--root", str(tmp_path)])
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("count", [0, 2, True, "1", None])
+def test_validator_requires_the_exact_hidden_test_count(tmp_path: Path, count: object) -> None:
+    # One hidden test runs after the gold patch: any other recorded count, or a count that is not
+    # a positive integer, fails the task, so a stale count can never ship.
+    task = make_task(tmp_path, meta={"hidden_test_count": count})
+    with pytest.raises(validate.TaskInvalid, match="hidden_test_count"):
+        validate.validate_task(task, sys.executable)
+
+
+def test_validator_requires_a_hidden_test_count(tmp_path: Path) -> None:
+    with pytest.raises(validate.TaskInvalid, match="hidden_test_count"):
+        validate.validate_task(make_task(tmp_path, drop=("hidden_test_count",)), sys.executable)

@@ -36,12 +36,15 @@ All six task directories are committed here. Validate them with
   "fixture": "fixture",
   "hidden_tests": "hidden_tests",
   "gold_patch": "gold.patch",
-  "rubric": "rubric.md"
+  "rubric": "rubric.md",
+  "hidden_test_count": 30
 }
 
 `hidden_test_count` is the number of test cases pytest reports for hidden_tests/
 against the gold-patched fixture (each parametrized case counts once), so a run
-that stops early cannot pass. Update it in the same change as the hidden tests.
+that stops early cannot pass. A run passes only with exactly that many tests in
+its JUnit report, and the validator fails a task whose gold run differs. Update
+it in the same change as the hidden tests.
 
 ## Fixture rules
 
@@ -68,8 +71,8 @@ that stops early cannot pass. Update it in the same change as the hidden tests.
 - A git-format patch relative to fixture/.
 - Apply with: git apply --directory=fixture gold.patch (or from a copy of fixture).
 - It must not modify hidden_tests/ in any way (edit, delete, rename in or out).
-- It must make hidden tests pass under the runner's verdict rule (at least one passed, and no
-  skipped, xfailed, failed or errored tests) and keep seed tests passing (no fewer passed, no more skipped).
+- It must make hidden tests pass under the runner's verdict rule (at least one passed, no
+  skipped, xfailed, failed or errored tests, and exactly `hidden_test_count` tests) and keep seed tests passing (no fewer passed, no more skipped).
 
 ## Prompt
 

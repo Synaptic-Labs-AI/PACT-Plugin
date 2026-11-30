@@ -6,7 +6,8 @@ WHAT THIS OWNS
   - read_junit: per-testcase JUnit counts plus the report's status (ok, missing, refused,
     unparseable), refusing a report that declares a DTD or entity before parsing.
   - is_pass: rc 0 AND a parsed report with at least one passed and no skipped, xfailed or
-    failed test.
+    failed test AND, when the task's hidden-test count is given, exactly that many tests in
+    the report.
   - read_regular: the one no-follow, non-blocking, size-capped file read, also used by the
     runner's evidence parsers and sentinel check.
 
@@ -80,6 +81,11 @@ def empty_counts() -> dict[str, int]:
     return {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0}
 
 
+def tests_run(counts: dict[str, int]) -> int:
+    """Every testcase the report holds, whatever its outcome."""
+    return sum(counts.get(key, 0) for key in empty_counts())
+
+
 def junit_report_has_dtd(raw: bytes) -> bool:
     """True when the report declares a DTD or an entity. Checked on DECODED text, not raw
     bytes: expat decodes UTF-16/32, where the ASCII marker is not contiguous in the bytes."""
@@ -148,12 +154,17 @@ def junit_counts(report: Path) -> dict[str, int]:
     return read_junit(report)[0]
 
 
-def is_pass(rc: int | None, counts: dict[str, int], report_status: str = REPORT_OK) -> bool:
+def is_pass(
+    rc: int | None, counts: dict[str, int], report_status: str = REPORT_OK, expected_tests: int | None = None
+) -> bool:
     """The verdict rule: exit 0, a parsed report, at least one passed, and none skipped, xfailed
     or failed, so --collect-only, an empty suite, a skip-all run and subject code that calls
     pytest.xfail() on an unfinished path cannot pass. The failed count ("failed" holds both
     failures and errors) is checked as well as the exit code, so forcing exit 0 (atexit
-    os._exit(0)) after the report recorded a failure is not a pass.
+    os._exit(0)) after the report recorded a failure is not a pass. With expected_tests (the
+    task's hidden_test_count) the report must hold exactly that many tests, so a run that stops
+    early with exit 0 (pytest.exit(returncode=0) from subject code, say) is not a pass either.
+    Pass expected_tests for every hidden-test verdict; None is only for a report with no task.
 
     Residual, not closed here: the report is written by a pytest that imported subject code in
     process, so that code can rewrite the report itself (from the same atexit hook) or patch
@@ -166,6 +177,7 @@ def is_pass(rc: int | None, counts: dict[str, int], report_status: str = REPORT_
         and counts["skipped"] == 0
         and counts["xfailed"] == 0
         and counts["failed"] == 0
+        and (expected_tests is None or tests_run(counts) == expected_tests)
     )
 
 
@@ -177,6 +189,8 @@ def _self_check() -> None:
     assert not is_pass(1, {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0})
     assert not is_pass(0, {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0}, REPORT_UNPARSEABLE)
     assert not is_pass(0, {"passed": 1, "failed": 1, "skipped": 0, "xfailed": 0})
+    assert is_pass(0, {"passed": 2, "failed": 0, "skipped": 0, "xfailed": 0}, expected_tests=2)
+    assert not is_pass(0, {"passed": 2, "failed": 0, "skipped": 0, "xfailed": 0}, expected_tests=3)
 
 
 if __name__ == "__main__":

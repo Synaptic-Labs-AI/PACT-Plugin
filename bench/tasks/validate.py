@@ -8,8 +8,8 @@ A task is valid only when:
   - every task.json path, and every symlink inside the fixture and hidden_tests,
     resolves inside the task directory;
   - the gold patch leaves hidden_tests/ alone, applies, changes the tree, makes
-    at least one hidden test pass with none skipped, xfailed or failed (the runner's
-    verdict rule), and
+    at least one hidden test pass with none skipped, xfailed or failed, and exactly
+    task.json's hidden_test_count tests in the report (the runner's verdict rule), and
     keeps seed tests green with no fewer passing and no more skipped than before
     (counted from pytest's JUnit report, which must be written). A patch that
     rewrites that report from a conftest can still fool it; the check targets
@@ -57,6 +57,7 @@ REQUIRED_FIELDS = (
     "hidden_tests",
     "gold_patch",
     "rubric",
+    "hidden_test_count",
 )
 HIDDEN_DIR = "hidden_tests"
 GIT_ENV = {
@@ -139,6 +140,9 @@ def _load_meta(task_dir: Path) -> dict[str, Any]:
     timeout = meta["timeout_seconds"]
     if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
         raise TaskInvalid(f"{task_dir.name}: timeout_seconds must be a positive integer, got {timeout!r}")
+    count = meta["hidden_test_count"]
+    if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+        raise TaskInvalid(f"{task_dir.name}: hidden_test_count must be a positive integer, got {count!r}")
     return meta
 
 
@@ -162,7 +166,9 @@ def validate_task(task_dir: Path, python: str) -> dict[str, Any]:
     for label in ("fixture", "hidden_tests"):
         if paths[label].is_dir() and (links := _outside_links(paths[label], task_dir)):
             raise TaskInvalid(f"{task_id}: {label} has symlinks resolving outside the task directory: {links}")
-    _check_in_temp(task_id, paths["fixture"], paths["hidden_tests"], paths["gold_patch"], python, timeout)
+    _check_in_temp(
+        task_id, paths["fixture"], paths["hidden_tests"], paths["gold_patch"], python, timeout, meta["hidden_test_count"]
+    )
     return {
         "id": meta["id"],
         "path": str(task_dir),
@@ -185,7 +191,9 @@ def _hidden_pytest_cmd(
     return verdict.verifier_command(python, workspace, ini, hidden, report)
 
 
-def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python: str, timeout: int) -> None:
+def _check_in_temp(
+    task_id: str, fixture: Path, hidden: Path, gold: Path, python: str, timeout: int, expected_tests: int
+) -> None:
     pytest_cmd = [python, "-m", "pytest", "-q", "-p", "no:randomly", "-p", "no:cacheprovider"]
 
     def pytest(*extra: str) -> subprocess.CompletedProcess[str]:
@@ -246,11 +254,12 @@ def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python
         if after.returncode != 0:
             raise TaskInvalid(f"{task_id}: hidden tests failed after gold patch:\n{after.stdout[-4000:]}\n{after.stderr[-2000:]}")
         # The runner's verdict rule, not a copy of it: the messages below say which clause failed.
-        if not verdict.is_pass(after.returncode, after_counts, after_report):
+        if not verdict.is_pass(after.returncode, after_counts, after_report, expected_tests):
             raise TaskInvalid(
                 f"{task_id}: after the gold patch hidden tests must run and pass, none skipped or xfailed: "
                 f"{after_counts['passed']} passed, {after_counts['skipped']} skipped, "
-                f"{after_counts['xfailed']} xfailed, {after_counts['failed']} failed (report {after_report})"
+                f"{after_counts['xfailed']} xfailed, {after_counts['failed']} failed (report {after_report}); "
+                f"{verdict.tests_run(after_counts)} tests ran, task.json hidden_test_count is {expected_tests}"
             )
 
         seed_after, seed_after_counts = counted("seed-after", f"--ignore={HIDDEN_DIR}")

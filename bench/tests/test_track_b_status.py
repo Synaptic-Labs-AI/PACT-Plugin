@@ -39,6 +39,10 @@ def test_is_pass_needs_every_clause() -> None:
     assert not verdict.is_pass(0, _counts(passed=1), verdict.REPORT_UNPARSEABLE)
     assert not verdict.is_pass(0, _counts(passed=1, failed=1))
     assert not verdict.is_pass(0, {**_counts(passed=1), "xfailed": 1})
+    # The expected count: exactly that many tests in the report, whatever their outcome.
+    assert verdict.is_pass(0, _counts(passed=2), expected_tests=2)
+    assert not verdict.is_pass(0, _counts(passed=2), expected_tests=3)
+    assert not verdict.is_pass(0, _counts(passed=2), expected_tests=1)
 
 
 def test_read_junit_names_each_report_state(tmp_path: Path) -> None:
@@ -500,7 +504,7 @@ def _reverify_fixture(tmp_path: Path) -> tuple[dict, Path, Path]:
     (hidden / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
     (tasks / "t" / "task.json").write_text(
         json.dumps({"id": "t", "fixture": "fixture", "hidden_tests": "hidden_tests", "prompt": "p.md",
-                    "timeout_seconds": 60}),
+                    "timeout_seconds": 60, "hidden_test_count": 1}),
         encoding="utf-8",
     )
     row.update(task="t", condition="solo", sample=1, sentinel=True, timed_out=False, status="success",
@@ -905,6 +909,46 @@ def test_a_forced_exit_zero_after_a_failure_is_not_a_pass(tmp_path: Path, monkey
     assert result["rc"] == 0
     assert result["counts"]["passed"] == 1 and result["counts"]["failed"] == 1
     assert result["passed"] is False and result["verdict"] == "fail"
+
+
+def test_a_run_that_stops_early_with_exit_zero_is_not_a_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Subject code calls pytest.exit(returncode=0) from inside a hidden test: pytest stops, its
+    report holds only the tests that ran (the stopping one reads as passed) and it exits 0. The
+    task's hidden_test_count makes that a fail; the same run without a count would pass."""
+    monkeypatch.setattr(track_b, "BENCH_PYTHON", Path(sys.executable))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "stopper.py").write_text(
+        "import pytest\n\ndef done():\n    pytest.exit('finished', returncode=0)\n", encoding="utf-8"
+    )
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    (hidden / "test_three.py").write_text(
+        "import stopper\n\ndef test_1():\n    pass\n\ndef test_2():\n    stopper.done()\n\n"
+        "def test_3():\n    assert False\n",
+        encoding="utf-8",
+    )
+    task = track_b.Task("probe", tmp_path, tmp_path, hidden, tmp_path / "prompt.md", 60, hidden_test_count=3)
+    result = track_b.run_hidden_tests(task, workspace, tmp_path / "run")
+    assert result["rc"] == 0
+    assert result["counts"] == _counts(passed=2)
+    assert result["expected_tests"] == 3
+    assert result["passed"] is False and result["verdict"] == "fail"
+    # Control: the same report passes the rule without the count, so the count is what decides.
+    assert verdict.is_pass(0, result["counts"])
+
+
+@pytest.mark.parametrize("count", [None, 0, -1, True, "3"])
+def test_load_task_refuses_a_task_without_a_positive_hidden_test_count(tmp_path: Path, count: object) -> None:
+    meta = {"id": "t", "fixture": "f", "hidden_tests": "h", "prompt": "p", "timeout_seconds": 60}
+    if count is not None:
+        meta["hidden_test_count"] = count
+    (tmp_path / "task.json").write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(track_b.TaskDefinitionError):
+        track_b.load_task(tmp_path)
+    meta["hidden_test_count"] = 3
+    (tmp_path / "task.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert track_b.load_task(tmp_path).hidden_test_count == 3
 
 
 def _retry_args(tmp_path: Path, tasks: str) -> argparse.Namespace:

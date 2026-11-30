@@ -123,6 +123,9 @@ class Task:
     hidden_tests: Path
     prompt: Path
     timeout_seconds: int
+    # How many tests the hidden suite holds; a pass needs a report with exactly this many. None
+    # only for a test double: load_task refuses a task.json without it.
+    hidden_test_count: int | None = None
 
 
 class TaskDefinitionError(Exception):
@@ -148,6 +151,9 @@ def utc_now() -> str:
 def load_task(directory: Path) -> Task:
     try:
         meta = json.loads((directory / "task.json").read_text(encoding="utf-8"))
+        count = meta["hidden_test_count"]
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            raise ValueError(f"hidden_test_count must be a positive integer, got {count!r}")
         return Task(
             id=str(meta["id"]),
             directory=directory,
@@ -155,6 +161,7 @@ def load_task(directory: Path) -> Task:
             hidden_tests=directory / str(meta["hidden_tests"]),
             prompt=directory / str(meta["prompt"]),
             timeout_seconds=int(meta["timeout_seconds"]),
+            hidden_test_count=count,
         )
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise TaskDefinitionError(f"{directory.name}: {type(exc).__name__}: {exc}") from exc
@@ -765,8 +772,8 @@ def run_hidden_tests(
     """Run the task's hidden tests against the subject's workspace.
 
     The verdict rule is verdict.is_pass: rc == 0 AND a parsed JUnit report with at least one
-    passed and no skipped, xfailed or failed test, so collect-only, an empty suite and skip-all
-    runs cannot pass. Only a verifier timeout is retried, and every attempt keeps its own rc,
+    passed and no skipped, xfailed or failed test, and exactly task.hidden_test_count tests, so
+    collect-only, an empty suite, skip-all runs and a run that stops early cannot pass. Only a verifier timeout is retried, and every attempt keeps its own rc,
     counts, report status and output tail. "verdict" is "pass", "fail", or "no_verdict" when
     every attempt timed out (the verifier never judged the subject).
 
@@ -866,7 +873,7 @@ def run_hidden_tests(
                 )
                 continue
             counts, report_status = verdict.read_junit(report)
-            passed = verdict.is_pass(proc.returncode, counts, report_status)
+            passed = verdict.is_pass(proc.returncode, counts, report_status, task.hidden_test_count)
             records.append(
                 {
                     "attempt": attempt,
@@ -893,6 +900,7 @@ def run_hidden_tests(
         "rc": last["rc"],
         "passed": passed,
         "verdict": "pass" if passed else "fail" if judged else "no_verdict",
+        "expected_tests": task.hidden_test_count,
         "replaced_hidden_tests": replaced_hidden_tests,
         "workspace_made_writable": workspace_made_writable,
         "attempts": len(records),
@@ -2899,7 +2907,8 @@ def _distinct_harness(results: list[dict[str, Any]]) -> list[dict[str, Any] | No
 
 RUN_CAVEATS = [
     "outcome_pass uses hidden tests (pytest exit 0 and a JUnit report with >=1 passed and 0 skipped, "
-    "0 xfailed and 0 failed or errored); completed uses the sentinel",
+    "0 xfailed and 0 failed or errored, holding exactly the task's hidden_test_count tests); completed "
+    "uses the sentinel",
     "status is timeout-first among judged runs: a run that hit its session cap is a timeout even if "
     "hidden tests passed; a run the verifier never judged is no_verdict or error whatever its cap",
     "n, rates and means cover measured rows only (success, timeout, hidden_fail, exited_incomplete); "

@@ -504,6 +504,12 @@ def test_summary_check_refuses_each_disagreeing_key(key: str) -> None:
         check_summary(scorecard, summary)
 
 
+def _hidden_test_count(task: str) -> int | None:
+    """The committed task's hidden_test_count, or None for a task this tree does not hold."""
+    path = track_b.TASKS / task / "task.json"
+    return json.loads(path.read_text(encoding="utf-8"))["hidden_test_count"] if path.is_file() else None
+
+
 def check_changed_verdicts(scorecard: dict) -> None:
     """A changed verdict is a row whose published status OR hidden-test verdict differs from
     the original scorer's (a timed-out row keeps status timeout whichever way its tests went).
@@ -529,7 +535,9 @@ def check_changed_verdicts(scorecard: dict) -> None:
         if item["reverified_hidden_passed"]:
             # The runner's verdict rule, not a copy; the record keeps the counts only, and the
             # re-verification already judged its exit code and report.
-            assert verdict.is_pass(0, item["reverified_counts"]), f"{key}: success without a passing report"
+            assert verdict.is_pass(0, item["reverified_counts"], expected_tests=_hidden_test_count(item["task"])), (
+                f"{key}: success without a passing report of the task's hidden_test_count tests"
+            )
             passes[key] += 1
         else:
             non_passes[key] += 1
