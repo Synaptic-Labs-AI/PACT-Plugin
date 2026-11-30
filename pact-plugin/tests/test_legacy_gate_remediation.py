@@ -1906,6 +1906,9 @@ def test_a_memory_saved_in_the_clones_second_dates_its_file_row(tmp_path):
     assert recorded_after(ctime, datetime.fromtimestamp(ctime - 0.001, timezone.utc)) is False
 
 
+_FD_DIR = Path("/proc/self/fd")
+
+
 def _store_capture(store, error):
     """What a failed read of `store` saw: the files beside it with their
     sizes, the database and WAL headers, this process's open handles on
@@ -1937,14 +1940,17 @@ def _store_capture(store, error):
         magic, version, page_size, checkpoint, salt1, salt2 = struct.unpack(">IIIIII", wal.read_bytes()[:24])
         lines.append(f"wal header: magic={magic:#x} page_size={page_size} checkpoint={checkpoint} salts={salt1:#x},{salt2:#x}")
     handles = []
-    for fd in Path("/proc/self/fd").iterdir():
+    # Linux lists a process's handles there; where it does not exist (macOS),
+    # the capture says so and goes on, so the evidence below still prints.
+    for fd in _FD_DIR.iterdir() if _FD_DIR.is_dir() else ():
         try:
             target = os.readlink(fd)
         except OSError:
             continue
         if target.startswith(str(store)):
             handles.append(f"fd {fd.name} -> {Path(target).name}")
-    lines.append("open handles: " + (", ".join(handles) or "none"))
+    lines.append("open handles: " + (
+        (", ".join(handles) or "none") if _FD_DIR.is_dir() else f"unavailable here (no {_FD_DIR})"))
     for label, uri in (("integrity", store.as_uri() + "?mode=ro"), ("immutable read", store.as_uri() + "?mode=ro&immutable=1")):
         try:
             with closing(sqlite3.connect(uri, uri=True)) as conn:
@@ -1959,9 +1965,17 @@ def _store_capture(store, error):
     return "\n".join(lines)
 
 
-def test_the_store_capture_reports_a_damaged_store(tmp_path):
+@pytest.mark.parametrize("fd_dir", ["linux", "absent"])
+def test_the_store_capture_reports_a_damaged_store(tmp_path, monkeypatch, fd_dir):
     """The on-failure capture runs to completion on a store that is not a
-    database, so a CI failure prints its evidence instead of a second error."""
+    database, so a CI failure prints its evidence instead of a second error,
+    also where the process's handle list does not exist (macOS)."""
+    if fd_dir == "absent":
+        import sys
+
+        monkeypatch.setattr(sys.modules[__name__], "_FD_DIR", tmp_path / "no-proc")
+    elif not _FD_DIR.is_dir():
+        pytest.skip("no /proc/self/fd on this platform")
     store = tmp_path / "store.db"
     store.write_bytes(b"SQLite format 3\x00" + b"\xff" * 4080)
     try:
