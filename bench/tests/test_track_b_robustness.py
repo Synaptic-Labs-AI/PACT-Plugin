@@ -22,6 +22,13 @@ import pytest
 from runner import track_b
 
 
+@pytest.fixture(autouse=True)
+def _no_host_survivors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real survivor census lists every orphan of this uid, other test workers' included;
+    rows here are judged on their own evidence, and the census has its own tests."""
+    monkeypatch.setattr(track_b, "processes_left_behind", lambda before, *args, **kwargs: [])
+
+
 def _matrix(tmp_path: Path, samples: int = 3, retry: bool = False) -> argparse.Namespace:
     return argparse.Namespace(
         tasks=None, conditions="pact", samples=samples, run_id="run-x", out=str(tmp_path / "out"),

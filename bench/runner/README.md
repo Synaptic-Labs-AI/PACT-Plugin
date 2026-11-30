@@ -143,7 +143,12 @@ or `scp` without `-p` resets them, and rows then fail the "newer than
 raise on one row is that row's harness error, never an abort of the whole
 re-verification, and each row's scratch copy is removed even when it holds
 read-only directories (a removal that still fails is recorded as
-`scratch_cleanup_error`). A re-run into the same `--out` removes each row's
+`scratch_cleanup_error`). After each row's verification it lists, as the runner
+does, every process of its uid started since that verification began and
+orphaned to pid 1 or an ancestor (`surviving_processes`); a row with any fails
+integrity and its verdict is discarded, and the rows whose verification
+overlapped it are recorded as candidate owners
+(`surviving_processes_window_overlap`). A re-run into the same `--out` removes each row's
 earlier `verify/` tree the same way (the whole `verify/` tree is cleared before
 any row runs), and a failure there is that row's error.
 It refuses a `--source` with no `results.jsonl`, an `--out` that is, holds or
@@ -280,7 +285,9 @@ is closable by environment-only isolation:
   of its uid started since the session began that was orphaned to pid 1 or to an
   ancestor of the runner, records it under `isolation.surviving_processes`
   without killing it, and the row is not clean. A process started meanwhile by
-  something else under the same ancestor is listed too. A process handed to an
+  something else under the same ancestor is listed too; under `--jobs` > 1 that
+  includes another job's orphan, so the other jobs whose windows overlapped are
+  recorded as candidate owners (`isolation.surviving_processes_window_overlap`). A process handed to an
   already running server (`systemd-run --user`, an existing tmux server) is not
   orphaned and is not found, and neither is work handed to a scheduler
   (`crontab`, `at`, a systemd --user timer), which runs later as the operator

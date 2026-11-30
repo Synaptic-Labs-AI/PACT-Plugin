@@ -142,6 +142,7 @@ REVERIFY_API = (
     "read_result_rows", "redact_row", "redact_tree", "retried_attempts", "run_hidden_tests",
     "special_files", "sweep_run_processes", "tree_fingerprint", "write_result_file",
     "unusable_workspace", "unusable_workspace_result",
+    "census_open", "census_close",
 )
 
 
@@ -2136,6 +2137,21 @@ def _venv_window_close(label: str) -> list[str]:
         return sorted(_VENV_WINDOWS.pop(label, set()) - {label})
 
 
+def census_open(label: str) -> dict[int, tuple[int, str, int, str]]:
+    """Open label's job window and take the process table: the start of a survivor census for
+    work (a re-verified row) that, like run_one, a sweep by marker and cwd may not fully end."""
+    _venv_window_open(label)
+    return _process_table()
+
+
+def census_close(label: str, before: dict[int, tuple[int, str, int, str]]) -> tuple[list[dict[str, Any]], list[str]]:
+    """(processes_left_behind since before, and when there are any the other jobs whose windows
+    overlapped label's: under concurrency a survivor cannot be pinned on one job)."""
+    overlap = _venv_window_close(label)
+    left = processes_left_behind(before)
+    return left, overlap if left else []
+
+
 def run_one(
     task: Task,
     condition: str,
@@ -2466,7 +2482,11 @@ def run_one(
         scan["archive_error"] = archive["error"]
         scan["workspace_archived"] = archive["workspace"] is not None
         scan["verifier_python_changed"] = venv_before != tree_fingerprint(BENCH_PYTHON.parent.parent)
-        scan["verifier_python_window_overlap"] = _venv_window_close(window)
+        overlap = _venv_window_close(window)
+        scan["verifier_python_window_overlap"] = overlap
+        # Under --jobs > 1 another job's orphan is adopted inside this window too, so a survivor
+        # is not pinned on this job: the overlapping jobs are recorded as the candidates.
+        scan["surviving_processes_window_overlap"] = overlap if left_behind else []
         scan["plugin_copy_changed"] = None if plugin_before is None else plugin_before != plugin_after
         scan["ancestor_memory_files"] = memory_after
         # Any flag dirties the row: a clean row means nothing at all was recorded against it.

@@ -20,6 +20,13 @@ import pytest
 
 from runner import reverify, track_b, verdict
 
+
+@pytest.fixture(autouse=True)
+def _no_host_survivors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real survivor census lists every orphan of this uid, other test workers' included;
+    rows here are judged on their own evidence, and the census has its own tests."""
+    monkeypatch.setattr(track_b, "processes_left_behind", lambda before, *args, **kwargs: [])
+
 GOOD = '<testsuite><testcase name="a"/></testsuite>'
 
 
@@ -629,6 +636,33 @@ def test_reverify_skips_a_fifo_and_sweeps_with_a_marker(tmp_path: Path, monkeypa
     assert new["integrity"]["skipped_special"] == ["pipe"]
     assert seen == {"marker": swept[0], "copied_fifo": False}
     assert new["status"] == "success"
+
+
+def test_reverify_fails_the_integrity_of_a_row_whose_verification_left_a_survivor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row, source, tasks = _reverify_fixture(tmp_path)
+    passed = {"rc": 0, "passed": True, "verdict": "pass", "counts": _counts(passed=1), "attempt_records": []}
+    monkeypatch.setattr(reverify.track_b, "run_hidden_tests", lambda *args, **kwargs: dict(passed))
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    monkeypatch.setattr(track_b, "_VENV_WINDOWS", {"sibling-row": set()})
+    survivor = [{"pid": 4343, "comm": "sh"}]
+    monkeypatch.setattr(track_b, "processes_left_behind", lambda before, *args, **kwargs: list(survivor))
+    new = reverify.reverify_row(row, source, tmp_path / "out", tasks)
+    assert new["surviving_processes"] == survivor
+    assert new["surviving_processes_window_overlap"] == ["sibling-row"]
+    assert new["integrity"]["passed"] is False and "outlived" in new["integrity"]["failures"][-1]
+    assert new["hidden"]["passed"] is False and new["hidden"]["discarded"]["passed"] is True
+    assert new["status"] == "error" and track_b._VENV_WINDOWS == {"sibling-row": {new_window(row)}}
+    # Control: with no survivor the same row passes, and records none.
+    monkeypatch.setattr(track_b, "processes_left_behind", lambda before, *args, **kwargs: [])
+    clean = reverify.reverify_row(row, source, tmp_path / "out", tasks)
+    assert clean["integrity"]["passed"] is True and clean["surviving_processes"] == []
+    assert clean["surviving_processes_window_overlap"] == []
+
+
+def new_window(row: dict) -> str:
+    return f"reverify/{row['task']}/{row['condition']}/sample-{int(row['sample'])}"
 
 
 def test_reverify_turns_a_copy_failure_into_that_rows_integrity_error(

@@ -2165,6 +2165,8 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
             assert result["hidden"]["replaced_hidden_tests"] == "directory"
         elif plant == "left-behind":
             assert result["isolation"]["surviving_processes"] == [{"pid": 4343, "comm": "sleep"}]
+            # Another job's window was open: it is a candidate owner, recorded beside the survivor.
+            assert result["isolation"]["surviving_processes_window_overlap"] == ["other-job"]
         elif plant in ("swept-before", "swept-after"):
             key = "before_verify" if plant == "swept-before" else "after_verify"
             assert result["isolation"]["swept_pids"][key] == [4242]

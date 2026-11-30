@@ -11,8 +11,9 @@ WHAT THIS OWNS
     workspace itself is never written: integrity git runs with GIT_OPTIONAL_LOCKS=0, the copy
     skips special files (listed per row), a copy failure becomes that row's integrity error,
     a verifier raise becomes that row's harness error (never an abort of the run), processes
-    the verification starts are swept by a per-row marker, and the scratch copy is removed
-    even when it holds read-only directories (a failure is the row's scratch_cleanup_error).
+    the verification starts are swept by a per-row marker, any that escaped the sweep fail the
+    row's integrity (surviving_processes), and the scratch copy is removed even when it holds
+    read-only directories (a failure is the row's scratch_cleanup_error).
   - Evidence recomputed from each retained run directory by the runner's own reader
     (track_b.collect_evidence): a value the run did not record stays None, never 0.
   - results.jsonl, scorecard.json and summary.json in --out, produced by track_b.build_documents
@@ -419,6 +420,11 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
         new["error"] = "IntegrityError: " + "; ".join(failures)
     else:
         verify_dir = out / "verify" / str(row["task"]) / str(row["condition"]) / f"sample-{int(row['sample'])}"
+        # As run_one does: a process that drops the marker and leaves the scratch copy escapes the
+        # sweep, so the uid's orphans started since now are listed after it. Under --jobs > 1 a
+        # sibling row's orphan lands here too, so the rows whose windows overlapped are recorded.
+        window = f"reverify/{row['task']}/{row['condition']}/sample-{int(row['sample'])}"
+        before = track_b.census_open(window)
         scratch = Path(tempfile.mkdtemp(prefix="pact-track-b-reverify-"))
         # A per-row marker: subject code the hidden tests import can start detached children,
         # and the sweep finds them by it (or by a cwd inside the scratch copy).
@@ -446,9 +452,18 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
                     new["error"] = f"VerifierError: {failure}"
         finally:
             new["swept_pids"] = track_b.sweep_run_processes(marker, [scratch])
+            left, new["surviving_processes_window_overlap"] = track_b.census_close(window, before)
+            new["surviving_processes"] = left
             # _remove_tree makes read-only directories the copy kept writable first; a removal
             # that still fails is recorded on the row, never left behind silently.
             new["scratch_cleanup_error"] = track_b.cleanup_error(scratch)
+        if left:
+            # The survivor may have rewritten this or a concurrent row's copy: no verdict stands.
+            failure = f"processes outlived the verification: {left[:5]}"
+            new["integrity"].update(passed=False, failures=[*new["integrity"]["failures"], failure])
+            new["hidden"] = {"rc": None, "passed": False, "verdict": "error", "output_tail": failure,
+                             "discarded": new["hidden"]}
+            new["error"] = "IntegrityError: " + failure
     new["outcome_pass"] = bool(new["hidden"].get("passed"))
     new["completed"] = bool(new["sentinel"])
     new["status"] = track_b.classify(new)
