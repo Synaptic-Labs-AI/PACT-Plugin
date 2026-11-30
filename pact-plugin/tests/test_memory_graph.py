@@ -752,3 +752,28 @@ def test_a_module_fixture_runs_under_the_copy_probe(_copy_probe_seen_by_a_module
     fixture opens is probed too. RED WHEN the probe is installed per test
     only (tests/conftest.py `_sqlite_copy_probe_for_module`)."""
     assert _copy_probe_seen_by_a_module_fixture is not None
+
+
+def test_related_files_name_each_path_once_under_a_union_scope(tmp_path):
+    """One path can carry a file row per bucket (a partial rekey copies a
+    shared row); under a scope holding both buckets the related files name
+    that path once. RED WHEN each row's path is returned."""
+    from scripts.database import db_connection, ensure_initialized
+    from scripts.graph import get_related_files
+
+    with db_connection(tmp_path / "m.db") as conn:
+        ensure_initialized(conn)
+        _related_rows(conn)
+        assert get_related_files(conn, "a.py", ["old", "new"]) == ["b.py"]
+
+
+def _related_rows(conn):
+    conn.executemany(
+        "INSERT INTO files (id, path, project_id) VALUES (?, ?, ?)",
+        [("a1", "a.py", "old"), ("a2", "a.py", "new"), ("b1", "b.py", "old"), ("b2", "b.py", "new")],
+    )
+    conn.executemany(
+        "INSERT INTO file_relations (source_file, target_file, relationship) VALUES (?, ?, 'imports')",
+        [("a1", "b1"), ("a2", "b2")],
+    )
+    conn.commit()

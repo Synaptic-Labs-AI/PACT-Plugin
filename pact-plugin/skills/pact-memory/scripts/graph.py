@@ -734,7 +734,7 @@ def get_related_files(
         max_depth: Maximum traversal depth (default 2).
 
     Returns:
-        List of related file paths, SORTED. The traversal walks sets, so
+        List of related file paths, SORTED and DISTINCT. The traversal walks sets, so
         returning them in visit order made the list change with the process
         hash seed and a caller that truncates kept a different subset per run.
         A file's depth carries no ranking here, so paths are sorted.
@@ -792,7 +792,9 @@ def get_related_files(
         if not current_level:
             break
 
-    return sorted(related_paths)
+    # A PATH IS NAMED ONCE: under a union scope one path can carry a file row
+    # per bucket (a partial rekey copies a shared row), and each is a node.
+    return sorted(set(related_paths))
 
 
 def get_related_files_via_memories(
