@@ -1360,6 +1360,11 @@ def _reads_source_text(node, python_paths) -> bool:
     name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
     if name in _SOURCE_TEXT_CALLS:
         return True
+    if name == "read" and isinstance(func, ast.Attribute) and isinstance(func.value, ast.Call) and (
+            getattr(func.value.func, "id", None) == "open" and func.value.args
+            and _names_a_python_file(func.value.args[0], python_paths)):
+        # `open(<a .py path>).read()`
+        return True
     return name == "read_text" and isinstance(func, ast.Attribute) and _names_a_python_file(func.value, python_paths)
 
 
@@ -1397,10 +1402,16 @@ def _text_names(function, python_paths) -> set:
     return names
 
 
-def _text_lookups(function, python_paths) -> list:
+# A compiled pattern's methods that look a pattern up in the text they are given.
+_PATTERN_LOOKUPS = frozenset({"search", "match", "fullmatch", "findall", "finditer", "sub", "subn", "split"})
+
+
+def _text_lookups(function, python_paths, module_text=frozenset()) -> list:
     """The lines where `function` looks something up in source text: `x in
-    text`, a str lookup method on text, or an `re` call over text."""
-    names = _text_names(function, python_paths)
+    text`, a str lookup method on text, an `re` call over text, or a
+    compiled pattern's lookup method given text. `module_text` names the
+    module-level names bound to source text."""
+    names = _text_names(function, python_paths) | set(module_text)
 
     def text(node):
         return _carries_source_text(node, names, python_paths)
@@ -1418,6 +1429,9 @@ def _text_lookups(function, python_paths) -> list:
                 found.append(node.lineno)
             elif isinstance(receiver, ast.Name) and receiver.id == "re" and len(node.args) > 1 and text(node.args[1]):
                 found.append(node.lineno)
+            elif name in _PATTERN_LOOKUPS and node.args and text(node.args[0]) and not (
+                    isinstance(receiver, ast.Name) and receiver.id == "re"):
+                found.append(node.lineno)
     return sorted(set(found))
 
 
@@ -1425,7 +1439,9 @@ def source_text_pins(source: str) -> dict:
     """{qualified function name: [line, ...]} for each function or method in
     `source` that looks something up in text read from Python source or a
     docstring (`__doc__`, `inspect.getsource`, `ast.get_docstring`,
-    `read_text()` of a `.py` file). Text read from any other file (a
+    `read_text()` or `open(...).read()` of a `.py` file), directly or
+    through a module-level name bound to such text, including through a
+    compiled pattern's lookup method. Text read from any other file (a
     Markdown skill, a JSON fixture) and code read as a tree (`ast.parse`)
     are not source text. A nested def is reported under its outermost
     function."""
@@ -1436,6 +1452,12 @@ def source_text_pins(source: str) -> dict:
         for target in node.targets if isinstance(target, ast.Name)
         if _names_a_python_file(node.value, set())
     }
+    module_text = {
+        target.id
+        for node in tree.body if isinstance(node, ast.Assign)
+        for target in node.targets if isinstance(target, ast.Name)
+        if _carries_source_text(node.value, set(), python_paths)
+    }
     pins = {}
 
     def visit(body, prefix):
@@ -1443,7 +1465,7 @@ def source_text_pins(source: str) -> dict:
             if isinstance(node, ast.ClassDef):
                 visit(node.body, f"{prefix}{node.name}.")
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                lines = _text_lookups(node, python_paths)
+                lines = _text_lookups(node, python_paths, module_text)
                 if lines:
                     pins[prefix + node.name] = lines
 

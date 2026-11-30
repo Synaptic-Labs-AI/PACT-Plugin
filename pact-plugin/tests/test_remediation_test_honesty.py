@@ -809,6 +809,9 @@ class TestSourceTextPinsAreFound:
         "a regex": 'def t():\n    assert re.search("x", f.__doc__)\n',
         "a value looked up": 'def t():\n    for k in ROWS:\n        assert k in f.__doc__\n',
         "a method": 'class T:\n    def t(self):\n        assert "x" in f.__doc__\n',
+        "an open() read of a .py file": 'def t():\n    assert "x" in open("m.py").read()\n',
+        "a module-level name bound to the text": 'TEXT = (ROOT / "m.py").read_text()\n\ndef t():\n    assert "x" in TEXT\n',
+        "a compiled pattern's lookup": 'PAT = re.compile("x")\n\ndef t():\n    assert PAT.search((ROOT / "m.py").read_text())\n',
     }
     NOT_PINS = {
         "a Markdown file": 'def t():\n    assert "x" in (ROOT / "SKILL.md").read_text()\n',
@@ -818,6 +821,8 @@ class TestSourceTextPinsAreFound:
         ),
         "a returned value": 'def t():\n    assert "x" in run()\n',
         "a docstring compared whole with a computed value": 'def t():\n    assert f.__doc__ == build()\n',
+        "an open() read of another file": 'def t():\n    assert "x" in open("SKILL.md").read()\n',
+        "a compiled pattern given other text": 'PAT = re.compile("x")\n\ndef t():\n    assert PAT.search(run())\n',
     }
 
     @pytest.mark.parametrize("form", sorted(PINS))
