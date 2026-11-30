@@ -126,7 +126,7 @@ def test_every_allowlisted_module_still_needs_its_entry():
     assert not stale, stale
 
 
-def test_the_guard_sees_both_import_shapes(tmp_path):
+def test_the_guard_sees_both_import_shapes():
     """Control: both import shapes, at module and function scope, are caught,
     and the store's own module is not."""
     cases = {
