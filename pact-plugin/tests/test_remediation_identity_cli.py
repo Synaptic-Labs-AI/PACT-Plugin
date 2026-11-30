@@ -1209,7 +1209,8 @@ def _page_corrupt_store(path: Path, journal: str = "wal") -> Path:
 
 
 class TestStatusNeverWritesIntoACorruptStore:
-    """`status` on a page-corrupt store names the remedy and writes nothing.
+    """`status` on a page-corrupt store names the remedy and writes nothing; a
+    later call outside the read may rewrite header fields only.
 
     Catches the embedding catch-up inserting vectors into a store whose
     pending query still answers although its pages are corrupt, and the bare
@@ -1291,12 +1292,15 @@ class TestStatusNeverWritesIntoACorruptStore:
     def test_a_rollback_journal_store_keeps_every_page_and_says_so(
         self, identity_env, monkeypatch, capfd, catchup
     ):
-        """Opening a rollback-journal store switches it to WAL in the header,
-        so the remedy may only claim what holds: no memory was written."""
+        """`status` leaves a rollback-journal store's bytes as they were. The
+        first call outside the read then opens it for writing, which switches
+        it to WAL in the header, so the remedy may only claim what holds: no
+        memory was written. RED WHEN status itself changes a byte."""
         store = _page_corrupt_store(identity_env / "store.db", journal="delete")
         before = store.read_bytes()
         monkeypatch.chdir(make_repo(identity_env / "proj", remote="https://github.com/o/proj.git"))
         code, rendered = self._status(store, capfd)
+        assert store.read_bytes() == before, "status changed the store's bytes"
         self._first_call_outside_the_read(store)
         after = store.read_bytes()
         assert catchup == []
