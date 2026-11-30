@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+import argparse
 import json
+import re
 from pathlib import Path
+
+import pytest
+
+from runner import track_b
 
 BENCH = Path(__file__).resolve().parents[1]
 
@@ -22,3 +28,31 @@ def test_track_b_plan_lists_the_real_tasks() -> None:
         for path in (BENCH / "tasks").glob("*/task.json")
     }
     assert set(plan["tasks"]) == real
+
+
+def _runner_defaults(monkeypatch) -> argparse.Namespace:
+    seen: list[argparse.Namespace] = []
+    monkeypatch.setattr(track_b, "run_matrix", lambda args: seen.append(args) or 0)
+    assert track_b.main([]) == 0
+    return seen[0]
+
+
+def test_track_b_plan_values_are_the_runner_defaults(monkeypatch) -> None:
+    # The plan says it mirrors the shipped defaults; a changed default must not leave it stale.
+    defaults = _runner_defaults(monkeypatch)
+    plan = json.loads((BENCH / "plans" / "track-b.json").read_text(encoding="utf-8"))
+    assert (plan["samples"], plan["jobs"], plan["timeout_seconds"]) == (defaults.samples, defaults.jobs, defaults.timeout)
+    assert plan["conditions"] == defaults.conditions.split(",")
+    flags = f"--samples {defaults.samples} --jobs {defaults.jobs} --timeout {defaults.timeout}"
+    assert flags in plan["note"]
+
+
+@pytest.mark.parametrize(
+    "doc", ["runner/README.md", "track-b/results/4.8.38/track-b-n3-2026-11-26b/report.md", "../CHANGELOG.md"]
+)
+def test_documented_default_commands_use_the_runner_defaults(monkeypatch, doc: str) -> None:
+    defaults = _runner_defaults(monkeypatch)
+    text = (BENCH / doc).read_text(encoding="utf-8")
+    shown = re.findall(r"--samples (\d+) --jobs (\d+) --timeout (\d+)", re.sub(r"\\\n\s*", " ", text))
+    assert shown, f"{doc}: no default runner command found"
+    assert set(shown) == {(str(defaults.samples), str(defaults.jobs), str(defaults.timeout))}, doc
