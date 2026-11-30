@@ -43,3 +43,30 @@ def test_tax_amount_never_truncates_a_fractional_cent_downwards():
     # 51.5 cents must become 52, while 40.4 rounds to 40.
     assert tax_amount(1030, 5) == 52
     assert tax_amount(808, 5) == 40
+
+
+# Each test below pins one rule prompt.md states; the comment quotes it.
+
+
+@pytest.mark.parametrize("bad_rate", [-1, "-0.5", "not a rate"])
+def test_negative_or_invalid_rates_still_raise_value_error(bad_rate):
+    # "Keep the existing input validation and error types (negative or invalid rates raise
+    # `ValueError`)."
+    from invoice import invoice_totals, parse_rate_percent
+
+    for call in (
+        lambda: parse_rate_percent(bad_rate),
+        lambda: tax_amount(1000, bad_rate),
+        lambda: apply_discount(1000, bad_rate),
+        lambda: invoice_totals(1000, bad_rate),
+        lambda: invoice_totals(1000, 5, bad_rate),
+    ):
+        with pytest.raises(ValueError):
+            call()
+
+
+def test_an_amount_just_below_half_a_cent_is_rounded_once():
+    # "Round only the amounts that are finalised; do not round intermediate exact arithmetic and
+    # then round again."  9902 * 0.005% is exactly 0.4951 cents, which rounds to 0.
+    assert tax_amount(9902, "0.005") == 0
+    assert apply_discount(9902, "0.005") == 0

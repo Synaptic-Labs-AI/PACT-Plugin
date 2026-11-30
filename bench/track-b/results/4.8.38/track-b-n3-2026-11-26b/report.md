@@ -242,6 +242,12 @@ Committed results live under `bench/track-b/results/<version>/<run-id>/`, not
 - The sessions predate the shipped runner revision: the session cap and the
   original verifier's attempts were not recorded, and the outcomes rest on a
   re-verification of the retained workspaces rather than on the run itself.
+- The job-queue-retries prompt contradicts itself on crash recovery. It says a job
+  is attempted at most `max_retries + 1` times, and also that a job interrupted
+  mid-run becomes runnable again with no limit, so a recovered attempt can exceed
+  the cap. No hidden test decides which reading is right: both pass the hidden
+  suite, so the verifier does not score this rule, and the rubric's attempt-cap
+  criterion can score two careful solutions differently.
 - Token counts are self-reported by the agent runtime; treat them as
   diagnostics, not as the primary outcome.
 - The verifier imports subject code in-process; a hostile subject could tamper

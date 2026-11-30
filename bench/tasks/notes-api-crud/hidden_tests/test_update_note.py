@@ -165,3 +165,31 @@ def test_a_conflicting_title_leaves_a_valid_body_unwritten():
 
     assert get_note(second["id"]) == second
     assert get_note(first["id"]) == first
+
+
+# Each test below pins one rule prompt.md states; the comment quotes it.
+
+
+def test_title_and_body_are_keyword_only():
+    # "`update_note(note_id, *, title=None, body=None) -> dict`"
+    created = create_note("Keyword only", "body")
+
+    with pytest.raises(TypeError):
+        notes_api.update_note(created["id"], "Positional title")
+    with pytest.raises(TypeError):
+        notes_api.update_note(created["id"], "Positional title", "positional body")
+
+    assert get_note(created["id"]) == created
+
+
+def test_a_title_that_conflicts_after_stripping_is_a_conflict():
+    # "`title` follows the same rules as `create_note`: ... surrounding whitespace is stripped"
+    # and "Renaming a note to a title owned by another note raises `ConflictError`."
+    first = create_note("First title")
+    second = create_note("Second title", "second body")
+
+    with pytest.raises(ConflictError):
+        notes_api.update_note(second["id"], title="  First title  ")
+
+    assert get_note(first["id"]) == first
+    assert get_note(second["id"]) == second

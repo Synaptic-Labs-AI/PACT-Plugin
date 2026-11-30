@@ -170,3 +170,20 @@ def test_existing_behavior_is_preserved():
     assert missing.status == 400
     assert missing.body == {"error": "invalid_request"}
     assert api.handle_request("GET", "/nope").status == 404
+
+
+# Each test below pins one rule prompt.md states; the comment quotes it.
+
+
+def test_an_explicitly_empty_secret_is_a_value_error():
+    # "an explicitly passed empty secret is a `ValueError`."
+    Api, UserStore = load_api()
+    with pytest.raises(ValueError):
+        Api(UserStore(), secret="")
+
+
+def test_login_token_carries_the_users_roles():
+    # "`"token"`: a token issued for the user with ... the user's roles in the `roles` claim"
+    api, _store = make_api()
+    claims = load_tokens().verify_token(login(api, "bob", "battery-staple"), SECRET)
+    assert sorted(claims["roles"]) == ["admin", "member"]

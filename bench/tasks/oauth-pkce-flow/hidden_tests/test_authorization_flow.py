@@ -220,3 +220,178 @@ def test_callback_cannot_be_replayed_after_success():
     with pytest.raises(OAuthError) as excinfo:
         client.exchange_callback(callback)
     assert excinfo.value.error == "invalid_state"
+
+
+# Each test below pins one rule prompt.md states; the comment quotes it.
+
+
+def _pkce_authorization(server, client_id=None):
+    verifier = generate_code_verifier()
+    authorization = server.authorize(
+        client_id=client_id,
+        redirect_uri=REDIRECT_URI,
+        code_challenge=code_challenge_s256(verifier),
+        code_challenge_method="S256",
+    )
+    return authorization, verifier
+
+
+def test_authorize_returns_code_state_and_redirect_uri():
+    # "A valid request returns a dict with `code`, `state`, and `redirect_uri`."
+    server = StubAuthServer()
+    verifier = generate_code_verifier()
+    authorization = server.authorize(
+        redirect_uri=REDIRECT_URI,
+        state="some-state-value",
+        code_challenge=code_challenge_s256(verifier),
+        code_challenge_method="S256",
+    )
+    assert isinstance(authorization["code"], str) and authorization["code"]
+    assert authorization["state"] == "some-state-value"
+    assert authorization["redirect_uri"] == REDIRECT_URI
+
+
+def test_authorize_rejects_a_missing_challenge_even_with_s256():
+    # "must reject a request that has no `code_challenge` ... with OAuthError("invalid_request")"
+    server = StubAuthServer()
+    with pytest.raises(OAuthError) as excinfo:
+        server.authorize(redirect_uri=REDIRECT_URI, code_challenge_method="S256")
+    assert excinfo.value.error == "invalid_request"
+
+
+def test_authorize_requires_the_method_to_be_exactly_s256():
+    # "whose `code_challenge_method` is not exactly "S256""
+    server = StubAuthServer()
+    verifier = generate_code_verifier()
+    for method in ("s256", "S256 ", None):
+        with pytest.raises(OAuthError) as excinfo:
+            server.authorize(
+                redirect_uri=REDIRECT_URI,
+                code_challenge=code_challenge_s256(verifier),
+                code_challenge_method=method,
+            )
+        assert excinfo.value.error == "invalid_request"
+
+
+def test_token_rejects_an_unsupported_grant_type():
+    # "`unsupported_grant_type` when `grant_type` is not "authorization_code""
+    server = StubAuthServer()
+    authorization, verifier = _pkce_authorization(server)
+    with pytest.raises(OAuthError) as excinfo:
+        server.token(
+            code=authorization["code"],
+            redirect_uri=REDIRECT_URI,
+            code_verifier=verifier,
+            grant_type="password",
+        )
+    assert excinfo.value.error == "unsupported_grant_type"
+
+
+def test_client_id_mismatch_is_rejected():
+    # "`invalid_grant` when the client id ... does not match the authorization request"
+    server = StubAuthServer()
+    authorization, verifier = _pkce_authorization(server, client_id=CLIENT_ID)
+    with pytest.raises(OAuthError) as excinfo:
+        server.token(
+            code=authorization["code"],
+            client_id="another-app",
+            redirect_uri=REDIRECT_URI,
+            code_verifier=verifier,
+        )
+    assert excinfo.value.error == "invalid_grant"
+
+
+def test_redirect_uri_mismatch_is_rejected():
+    # "`invalid_grant` when the ... redirect URI does not match the authorization request"
+    server = StubAuthServer()
+    authorization, verifier = _pkce_authorization(server)
+    with pytest.raises(OAuthError) as excinfo:
+        server.token(
+            code=authorization["code"],
+            redirect_uri="https://evil.example/callback",
+            code_verifier=verifier,
+        )
+    assert excinfo.value.error == "invalid_grant"
+
+
+def test_malformed_verifier_is_invalid_grant():
+    # "`invalid_grant` when ... the verifier is missing, malformed, or does not hash to the
+    # stored challenge"
+    server = StubAuthServer()
+    for malformed in ("too-short", "A" * 60 + "!", "A" * 129):
+        authorization, _verifier = _pkce_authorization(server)
+        with pytest.raises(OAuthError) as excinfo:
+            server.token(
+                code=authorization["code"],
+                redirect_uri=REDIRECT_URI,
+                code_verifier=malformed,
+            )
+        assert excinfo.value.error == "invalid_grant"
+
+
+def test_a_missing_verifier_attempt_consumes_the_code():
+    # "the first redemption attempt consumes it even when that attempt fails"
+    server = StubAuthServer()
+    authorization, verifier = _pkce_authorization(server)
+    with pytest.raises(OAuthError):
+        server.token(code=authorization["code"], redirect_uri=REDIRECT_URI)
+    with pytest.raises(OAuthError) as excinfo:
+        server.token(code=authorization["code"], redirect_uri=REDIRECT_URI, code_verifier=verifier)
+    assert excinfo.value.error == "invalid_grant"
+
+
+def test_a_code_exactly_ttl_seconds_old_is_still_redeemable():
+    # "older than `ttl_seconds` according to `clock` (that is, `clock() - issued_at > ttl_seconds`)"
+    clock = FakeClock()
+    server = StubAuthServer(ttl_seconds=10, clock=clock)
+    authorization, verifier = _pkce_authorization(server)
+    clock.advance(10)
+    token = server.token(
+        code=authorization["code"],
+        redirect_uri=REDIRECT_URI,
+        code_verifier=verifier,
+    )
+    assert token["token_type"] == "Bearer"
+
+
+def test_callback_error_parameter_raises_that_error_code():
+    # "If the callback carries an OAuth `error` parameter, raise `OAuthError` using that error code."
+    server = StubAuthServer()
+    client = _client(server)
+    request = _begin(client)
+    callback = f"{REDIRECT_URI}?{urlencode({'error': 'access_denied', 'state': request.state})}"
+    with pytest.raises(OAuthError) as excinfo:
+        client.exchange_callback(callback)
+    assert excinfo.value.error == "access_denied"
+
+
+def test_a_new_request_is_the_one_the_callback_completes():
+    # "Starting a request replaces any earlier pending request."
+    server = StubAuthServer()
+    client = _client(server)
+    _begin(client)
+    latest = _begin(client)
+    authorization = _authorize(server, latest)
+    token = client.exchange_callback(_callback(authorization["code"], latest.state))
+    assert token["token_type"] == "Bearer"
+
+
+def test_a_replaced_request_no_longer_matches():
+    # "Starting a request replaces any earlier pending request."
+    server = StubAuthServer()
+    client = _client(server)
+    earlier = _begin(client)
+    _begin(client)
+    authorization = _authorize(server, earlier)
+    with pytest.raises(OAuthError) as excinfo:
+        client.exchange_callback(_callback(authorization["code"], earlier.state))
+    assert excinfo.value.error == "invalid_state"
+
+
+def test_package_root_exports_authorization_request():
+    # "The existing public names must stay importable from the package root: ...
+    # `AuthorizationRequest` ..."
+    from oauth_pkce import AuthorizationRequest
+
+    request = _client(StubAuthServer()).begin_authorization()
+    assert isinstance(request, AuthorizationRequest)

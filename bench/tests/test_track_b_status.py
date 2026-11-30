@@ -1555,6 +1555,30 @@ def test_oauth_gold_patch_refuses_a_non_ascii_state_with_oauth_error(tmp_path: P
     assert result.stdout.strip() == "OAuthError invalid_state", result.stdout + result.stderr
 
 
+def test_oauth_gold_patch_refuses_a_non_ascii_code_challenge_with_oauth_error(tmp_path: Path) -> None:
+    """A code issued for a non-ASCII challenge must fail verification as invalid_grant, not with
+    the TypeError secrets.compare_digest raises on non-ASCII str."""
+    task = track_b.TASKS / "oauth-pkce-flow"
+    work = tmp_path / "work"
+    shutil.copytree(task / "fixture", work)
+    env = track_b.git_env()
+    subprocess.run([*track_b.GIT, "init", "-q"], cwd=work, env=env, check=True)
+    subprocess.run([*track_b.GIT, "apply", str(task / "gold.patch")], cwd=work, env=env, check=True)
+    probe = (
+        "from oauth_pkce import OAuthError, StubAuthServer, generate_code_verifier\n"
+        "server = StubAuthServer()\n"
+        "grant = server.authorize(redirect_uri='https://x/cb', code_challenge='\u00e9t\u00e9',"
+        " code_challenge_method='S256')\n"
+        "try:\n"
+        "    server.token(code=grant['code'], redirect_uri='https://x/cb',"
+        " code_verifier=generate_code_verifier())\n"
+        "except OAuthError as exc:\n"
+        "    print('OAuthError', exc.error)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", probe], cwd=work, capture_output=True, text=True)
+    assert result.stdout.strip() == "OAuthError invalid_grant", result.stdout + result.stderr
+
+
 # --- a workspace the subject left read-only is still judged (B8-2, C1-4) --------------------
 # --- the plugin identity comes from the record, never from the probe prepared last ----------
 

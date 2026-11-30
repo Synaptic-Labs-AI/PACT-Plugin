@@ -165,7 +165,7 @@ index 51e6910..42df2e6 100644
 +            computed = code_challenge_s256(code_verifier)
 +        except ValueError as exc:
 +            raise OAuthError("invalid_grant", "code_verifier is malformed") from exc
-+        if not secrets.compare_digest(computed, challenge):
++        if not secrets.compare_digest(computed.encode(), challenge.encode()):
 +            raise OAuthError("invalid_grant", "PKCE verification failed")
          return {
              "access_token": secrets.token_urlsafe(32),

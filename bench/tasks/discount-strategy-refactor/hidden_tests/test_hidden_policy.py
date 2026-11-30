@@ -125,3 +125,44 @@ def test_bulk_boundary_in_default_policy():
     details = discount_details(ten)
     assert details.amount_cents == 1500
     assert details.strategy_name == "bulk"
+
+
+# Each test below pins one rule prompt.md states; the comment quotes it.
+
+
+def test_discount_details_is_a_frozen_dataclass():
+    # "`DiscountDetails`: frozen dataclass with `strategy_name: str` and `amount_cents: int`."
+    import dataclasses
+
+    import pytest
+
+    from pricing.policy import DiscountDetails
+
+    details = DiscountDetails("tier", 200)
+    assert dataclasses.is_dataclass(details)
+    assert (details.strategy_name, details.amount_cents) == ("tier", 200)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        details.amount_cents = 0
+
+
+def test_policy_keeps_strategies_in_order_as_a_tuple():
+    # "takes an iterable of strategies and keeps them, in order, as a tuple on `.strategies`."
+    from pricing.policy import DiscountPolicy
+    from pricing.strategies import CouponDiscount, NoDiscount, TierDiscount
+
+    given = [NoDiscount(), CouponDiscount(), TierDiscount()]
+    policy = DiscountPolicy(strategy for strategy in given)
+    assert isinstance(policy.strategies, tuple)
+    assert list(policy.strategies) == given
+
+
+def test_no_positive_offer_is_none_whatever_is_configured():
+    # "If nothing offers more than zero, the result is `DiscountDetails("none", 0)` regardless of
+    # which strategies are configured."
+    from pricing.policy import DiscountDetails, DiscountPolicy
+    from pricing.strategies import CouponDiscount, TierDiscount
+
+    order = make_order(tier="standard", coupon=None)
+    assert DiscountPolicy([TierDiscount(), CouponDiscount()]).discount_details(order) == DiscountDetails(
+        "none", 0
+    )

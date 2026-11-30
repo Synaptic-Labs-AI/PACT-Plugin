@@ -168,3 +168,97 @@ def test_interrupted_running_job_is_recovered(tmp_path):
     assert recovered.state == "completed"
     assert recovered.attempts == 2
     assert recovered.result == "done"
+
+
+# Each test below pins one rule prompt.md states; the comment quotes it.
+
+
+def test_invalid_max_retries_is_a_value_error():
+    # "`max_retries` ... must be a non-negative integer; raise `ValueError` for anything else."
+    queue = JobQueue()
+    queue.register("noop", lambda payload: None)
+    for bad in (-1, 1.5, "3", None):
+        with pytest.raises(ValueError):
+            queue.enqueue("noop", {}, max_retries=bad)
+    assert queue.jobs() == []
+
+
+def test_negative_base_delay_is_a_value_error():
+    # "`base_delay` ... must be non-negative; raise `ValueError` for a negative value."
+    queue = JobQueue()
+    queue.register("noop", lambda payload: None)
+    for bad in (-1, -0.5):
+        with pytest.raises(ValueError):
+            queue.enqueue("noop", {}, base_delay=bad)
+    assert queue.jobs() == []
+
+
+def test_snapshot_round_trips_the_retry_policy(tmp_path):
+    # "The snapshot must round-trip the retry bookkeeping: `attempts`, `max_retries`,
+    # `base_delay`, `next_run_at`, ..."
+    clock = FakeClock(0.0)
+    store = tmp_path / "queue.json"
+
+    def fails(payload):
+        raise RuntimeError("transient")
+
+    queue = JobQueue(store_path=store, clock=clock)
+    queue.register("task", fails)
+    job_id = queue.enqueue("task", {}, max_retries=2, base_delay=4.0)
+    queue.run_next()
+
+    clock.now = 4.0
+    reloaded = JobQueue(store_path=store, clock=clock)
+    reloaded.register("task", fails)
+    second = reloaded.run_next()
+    assert second.attempts == 2
+    assert second.state == "pending"
+    assert second.next_run_at == pytest.approx(12.0)
+
+    clock.now = 12.0
+    again = JobQueue(store_path=store, clock=clock)
+    again.register("task", fails)
+    third = again.run_next()
+    assert third.attempts == 3
+    assert third.state == "failed"
+    assert again.get(job_id).max_retries == 2
+
+
+def test_snapshot_round_trips_last_error_and_result(tmp_path):
+    # "The snapshot must round-trip the retry bookkeeping: ... `last_error`, and `result`."
+    clock = FakeClock(0.0)
+    store = tmp_path / "queue.json"
+    queue = JobQueue(store_path=store, clock=clock)
+
+    def fails(payload):
+        raise RuntimeError("disk is full")
+
+    queue.register("bad", fails)
+    queue.register("good", lambda payload: {"answer": 42})
+    failing = queue.enqueue("bad", {}, max_retries=1, base_delay=100.0)
+    done = queue.enqueue("good", {})
+    queue.drain()
+
+    reloaded = JobQueue(store_path=store, clock=clock)
+    assert "disk is full" in reloaded.get(failing).last_error
+    assert reloaded.get(done).result == {"answer": 42}
+
+
+def test_recovered_job_is_runnable_from_the_load_time(tmp_path):
+    # "It becomes `"pending"` again, keeps its `attempts` count, and is immediately runnable
+    # (`next_run_at = clock()`)"
+    clock = FakeClock(0.0)
+    store = tmp_path / "queue.json"
+    queue = JobQueue(store_path=store, clock=clock)
+
+    def crash(payload):
+        raise Crash()
+
+    queue.register("fragile", crash)
+    job_id = queue.enqueue("fragile", {}, max_retries=2, base_delay=5.0)
+    with pytest.raises(Crash):
+        queue.run_next()
+
+    clock.now = 50.0
+    reloaded = JobQueue(store_path=store, clock=clock)
+    assert reloaded.get(job_id).next_run_at == pytest.approx(50.0)

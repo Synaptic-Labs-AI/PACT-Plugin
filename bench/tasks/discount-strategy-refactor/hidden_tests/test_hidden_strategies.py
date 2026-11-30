@@ -204,3 +204,25 @@ def test_policy_clamps_strategy_amounts():
     negative = DiscountPolicy([Negative(), NoDiscount()]).discount_details(order)
     assert negative.amount_cents == 0
     assert negative.strategy_name == "none"
+
+
+# Each test below pins one rule prompt.md states; the comment quotes it.
+
+
+def test_bulk_order_parameters_must_be_integers():
+    # "`min_units` must be a positive integer and `percent` an integer from 0 to 100, otherwise
+    # raise `ValueError`."
+    from pricing.strategies import BulkOrder
+
+    with pytest.raises(ValueError):
+        BulkOrder(min_units=2.5)
+    with pytest.raises(ValueError):
+        BulkOrder(percent=12.5)
+
+
+def test_percent_discount_name_must_be_a_string():
+    # "`name` a non-empty string, otherwise raise `ValueError`."
+    from pricing.strategies import PercentDiscount
+
+    with pytest.raises(ValueError):
+        PercentDiscount(7, 10)
