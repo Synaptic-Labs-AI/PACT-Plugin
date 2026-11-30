@@ -4384,6 +4384,26 @@ _LIMIT_ROWS = {
 }
 
 
+_NOT_COVERED_ROWS = {
+    "self.fn = make()": "def src():\n    return read_row()\n\ndef make():\n    return src\n\nclass Store:\n"
+                        "    def __init__(self):\n        self.fn = make()\n\n"
+                        "    def ask(self):\n        return run(['git', '-C', self.fn()])\n",
+}
+
+
+def test_the_trace_names_what_it_does_not_cover(tmp_path, monkeypatch):
+    """Pin for `_traced_sources`' NOT COVERED paragraph, by behaviour: it
+    names each form in `_NOT_COVERED_ROWS` (its anchor appears there), and
+    each is still not followed. If the trace comes to follow one, or the
+    paragraph drops it, this fails, so the list stays exact."""
+    named = _paragraph(" ".join(_traced_sources.__doc__.split()), "NOT COVERED")
+    assert [anchor for anchor in _NOT_COVERED_ROWS if anchor not in named] == [], named
+    for index, source in enumerate(_NOT_COVERED_ROWS.values()):
+        (tmp_path / str(index)).mkdir()
+        sources, _unresolved = _traced_rows(tmp_path / str(index), monkeypatch, source)
+        assert "read_row" not in sources, (source, sources)
+
+
 def test_the_trace_names_its_limits(tmp_path, monkeypatch):
     """Pin for `_traced_sources`' LIMITS, by behaviour: the paragraph names
     each form in `_LIMIT_ROWS` (its anchor appears there), and each still
@@ -5590,7 +5610,11 @@ def _traced_sources(graph, starts, unresolved=None, parents=None, barriers=froze
     value whose calls it cannot see (`_calls_of`).
 
     NOT COVERED: a parameter of a function no loaded code calls or uses as
-    a value holds only what code outside the loaded modules passes.
+    a value holds only what code outside the loaded modules passes; and a
+    callable an attribute holds as a call's result (`self.fn = make()`, then
+    `self.fn()`) is not followed to what that call returns, since the values
+    the attribute listing gives a name include what a method of that name
+    returns, which is data, not a callee.
 
     ADVERSARIAL-ONLY, and so not followed: a write into an object through
     `setattr`, `vars()`, `__dict__`, `globals()` or `locals()`; a
@@ -7237,6 +7261,10 @@ _KEPT_TEXT_PINS = {
     "test_the_trace_lists_its_adversarial_only_forms_and_does_not_follow_them": (
         "`_traced_sources`' ADVERSARIAL-ONLY paragraphs are read for each listed form's anchor only, "
         "tying each named form to the row that shows the trace does not follow it"
+    ),
+    "test_the_trace_names_what_it_does_not_cover": (
+        "`_traced_sources`' NOT COVERED paragraph is read for each form's anchor only, tied to the row that "
+        "shows the trace does not follow it"
     ),
     "test_the_trace_names_its_limits": (
         "`_traced_sources`' LIMITS paragraph is read for each form's anchor only, tied to the row that "
