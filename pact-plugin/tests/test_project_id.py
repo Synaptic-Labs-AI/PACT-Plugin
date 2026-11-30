@@ -434,7 +434,10 @@ class TestSourceEquivalence:
         pos_env = real_source.index('os.environ.get("CLAUDE_PROJECT_DIR")')
         pos_record = real_source.index("get_project_dir_from_session_record()")
         pos_git = real_source.index("repo_root = main_repo_root(common=cwd_common_dir")
-        pos_cwd = real_source.index("_find_project_root(")
+        # Strategy 3's own walk, from the cwd: the first `_find_project_root(`
+        # in the method is the broken-marker branch's, which sits before the
+        # git rung, so it would make this order hold wherever Strategy 3 sits.
+        pos_cwd = real_source.index("_find_project_root(cwd_start")
 
 
         assert pos_env < pos_record, (
