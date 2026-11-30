@@ -7745,6 +7745,36 @@ def _derived_reasons_for(fingerprint: tuple) -> dict:
     return {condition: reason for condition, reason in reasons.items() if reason is not None}
 
 
+def _renamed_local_rows(stale, conditions) -> dict:
+    """{stale row: current condition} for a stale `<call to no function M:
+    NAME.method>` row whose module and method a current condition shares
+    with another receiver name: most likely the local was renamed."""
+    import re
+
+    shape = re.compile(r"<call to no function (\S+): (\w+)\.(\w+)>$")
+    current = {}
+    for condition in conditions:
+        found = shape.match(condition[1]) if len(condition) == 2 and condition[0] == "call" else None
+        if found:
+            current.setdefault((found[1], found[3]), []).append(condition)
+    renamed = {}
+    for row in stale:
+        found = shape.match(row[1]) if len(row) == 2 and row[0] == "call" else None
+        if found and current.get((found[1], found[3])):
+            renamed[row] = current[(found[1], found[3])]
+    return renamed
+
+
+def test_a_renamed_local_s_row_is_named_with_its_new_spelling():
+    """Control for `_renamed_local_rows`: a row whose local was renamed is
+    paired with the condition of the new name, and a row whose method is
+    gone is not paired."""
+    stale = {("call", "<call to no function m: trimmed.startswith>"), ("call", "<call to no function m: gone.split>")}
+    conditions = {("call", "<call to no function m: decoded.startswith>"): [], ("env", "HOME"): []}
+    assert _renamed_local_rows(stale, conditions) == {
+        ("call", "<call to no function m: trimmed.startswith>"): [("call", "<call to no function m: decoded.startswith>")],
+    }
+
 class TestEveryRouteEntryConditionIsARoute:
     """Every input that selects a resolver route is a route the matrices
     measure.
@@ -8993,7 +9023,11 @@ class TestEveryRouteEntryConditionIsARoute:
     def test_no_exclusion_is_stale_or_driven(self, route_driven_conditions):
         conditions = route_entry_conditions()
         stale = set(self.NOT_A_ROUTE) - set(conditions)
-        assert stale == set(), f"an exclusion names an input the resolver no longer reads: {stale}"
+        assert stale == set(), (
+            f"an exclusion names an input the resolver no longer reads: {stale}. A row for a method on a "
+            f"local is keyed on the local's spelling, so a pure rename of that local reads as stale here; "
+            f"rename the row to match: {_renamed_local_rows(stale, conditions)}"
+        )
         driven = set(self.NOT_A_ROUTE) & set(route_driven_conditions)
         assert driven == set(), f"an exclusion names an input a route drives: {driven}"
 
