@@ -314,11 +314,9 @@ class TestTheReadScopeCacheServesTheSecondRead:
         assert memory._read_project_scopes() == (CANONICAL,)
         main_before = store.stat()
         self._commit_and_close(store, repo)
-        # PRECONDITION, not the subject: the commit moved the main stamp.
+        # Set, not observed: a commit inside one clock tick can leave the main
+        # stamp where it was, so the move the subject needs is forced here.
         os.utime(store, ns=(store.stat().st_atime_ns, main_before.st_mtime_ns + 1_000_000))
-        assert (store.stat().st_mtime_ns, store.stat().st_size) != (
-            main_before.st_mtime_ns, main_before.st_size,
-        )
         seen = len(decisions)
         assert memory._read_project_scopes() == (CANONICAL, LEGACY), (
             "the read after the writer's commit and close was served from the cache"
