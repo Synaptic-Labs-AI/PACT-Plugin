@@ -713,3 +713,22 @@ def test_the_identity_call_census_reads_nested_aliases_and_each_call(tmp_path):
     ], sites
     assert [entry.split(": ", 1)[0] for entry in unresolved] == ["m.py:14"], unresolved
 
+
+def test_the_code_readers_not_covered_forms_are_named_and_missed(tmp_path):
+    """Each form `code_readers.NOT_COVERED` lists is named in its module
+    docstring and still missed by its reader. RED WHEN a reader starts to
+    follow one (remove it from the list and the docstring), or a listed form
+    loses its sentence."""
+    from fixtures import code_readers
+    from fixtures.code_readers import NOT_COVERED, call_result_callees, source_text_pins
+
+    doc = " ".join(code_readers.__doc__.split())
+    for phrase in ("(await g())(x)", "(a + b)(x)", "with open(<a .py file>) as fh"):
+        assert phrase in doc, phrase
+    for form, outer in (("an awaited callee", "(await g())(x)"), ("a binary operation's result called", "(a + b)(x)")):
+        assert outer in NOT_COVERED[form], form  # the sample is the form named
+        path = tmp_path / "scope.py"
+        path.write_text(NOT_COVERED[form], encoding="utf-8")
+        calls = [call for _file, _line, call in call_result_callees([path])]
+        assert outer not in calls, (form, calls)
+    assert source_text_pins(NOT_COVERED["a with-open handle's text"]) == {}

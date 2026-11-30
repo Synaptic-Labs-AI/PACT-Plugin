@@ -15,6 +15,14 @@ test_remediation_identity_parser.py, test_remediation_skill_prose.py,
 test_remediation_test_honesty.py, test_route_analyser.py,
 test_dynamic_access_forms.py and fixtures/route_analyser.py. These are
 direct-import helpers, not pytest fixtures.
+
+NOT COVERED, each pinned by `NOT_COVERED` below and
+test_identity_scanners.py, which checks that each form is still missed: a
+call whose callee is an awaited value (`(await g())(x)`) or the result of a
+binary operation (`(a + b)(x)`) is not read as a call result
+(`call_result_callees`); and `source_text_pins` does not see text read
+through a handle a `with open(<a .py file>) as fh` binds. A good-faith edit
+to the scanned code writes none of them today.
 """
 
 from __future__ import annotations
@@ -41,6 +49,14 @@ def _own_returns(function) -> list:
             found.append(node)
         stack.extend(ast.iter_child_nodes(node))
     return found
+
+
+# The forms the readers do not follow, each with a source that shows it.
+NOT_COVERED = {
+    "an awaited callee": "async def f():\n    (await g())(x)\n",
+    "a binary operation's result called": "def f(a, b):\n    (a + b)(x)\n",
+    "a with-open handle's text": "def f():\n    with open(__file__) as fh:\n        assert 'x' in fh.read()\n",
+}
 
 
 def chooser_elements(tree, node) -> tuple:
