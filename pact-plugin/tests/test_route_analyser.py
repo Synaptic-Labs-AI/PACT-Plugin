@@ -2575,7 +2575,8 @@ class TestEveryRouteEntryConditionIsARoute:
         assert handing and all(name.startswith("PACTMemory.") and name != "PACTMemory.__init__"
                                for name in handing), handing
         # Control: the git commands are found, and the read scope's question
-        # traces back to its call in `_read_project_scopes`.
+        # traces back to its call in `PACTMemory._legacy_gate_roots`, which
+        # `_read_project_scopes` calls.
         assert len(questions) >= 10, len(questions)
         common = [(module, key, call) for module, key, call in questions
                   if key == ("memory_api", "main_repo_common_dir") and ast.unparse(call.func) == "subprocess.run"]
