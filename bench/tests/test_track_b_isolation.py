@@ -26,6 +26,25 @@ from fifo_watchdog import fifo_watchdog
 from runner import track_b
 
 TOKEN = "sk-test-provider-token-0123456789"
+_REAL_PROCESSES_LEFT_BEHIND = track_b.processes_left_behind
+
+
+@pytest.fixture
+def real_census() -> None:
+    """Request this in a test that exercises the real survivor census itself."""
+
+
+@pytest.fixture(autouse=True)
+def _no_host_survivors(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real survivor census lists every orphan of this uid, other test workers' included;
+    rows here are judged on their own evidence. Only a test that requests real_census reads it."""
+    if "real_census" not in request.fixturenames:
+        monkeypatch.setattr(track_b, "processes_left_behind", lambda before, *args, **kwargs: [])
+
+
+def test_rows_here_never_take_the_host_census() -> None:
+    assert track_b.processes_left_behind is not _REAL_PROCESSES_LEFT_BEHIND
+    assert track_b.processes_left_behind({}, {}) == []
 
 
 def _probe(root: Path) -> Path:
@@ -1122,7 +1141,7 @@ def test_redact_tree_redacts_when_the_scan_itself_fails(tmp_path: Path) -> None:
     assert TOKEN not in (run_dir / "pty.log").read_text(encoding="utf-8")
 
 
-def test_processes_left_behind_lists_only_orphans_of_this_runner() -> None:
+def test_processes_left_behind_lists_only_orphans_of_this_runner(real_census: None) -> None:
     me, other = os.getuid(), os.getuid() + 1
     before = {1: (0, "1", 0, "init"), 50: (1, "50", me, "bash"), 100: (50, "100", me, "runner"),
               200: (1, "200", me, "daemon"), 210: (1, "210", me, "old-orphan")}
@@ -1141,7 +1160,7 @@ def test_processes_left_behind_lists_only_orphans_of_this_runner() -> None:
 
 
 @NEEDS_PROC
-def test_an_orphan_that_dropped_the_marker_survives_the_sweep_and_is_found(tmp_path: Path) -> None:
+def test_an_orphan_that_dropped_the_marker_survives_the_sweep_and_is_found(tmp_path: Path, real_census: None) -> None:
     # The measured escape: env -i drops the run marker and cd / leaves the job dir, so the sweep
     # cannot see it; the census finds it as an orphan of this process's lineage.
     marker = _unique_marker()
