@@ -1850,6 +1850,29 @@ class TestRekeyInputAndStoreEdges:
         assert envelope["result"]["store_absent"] is True
         assert list(memory_dir.iterdir()) == []
 
+    def test_an_applied_no_op_against_an_absent_store_reports_a_dry_run(
+        self, identity_env, monkeypatch, capfd
+    ):
+        """--apply with --from equal to --to moves nothing, so against an
+        absent store it reports a no-op dry run, creates nothing, and an
+        applied real move there still reports dry_run false. RED WHEN the
+        no-op reports dry_run false, or the store comes into being."""
+        memory_dir = identity_env / "user-memory"
+        memory_dir.mkdir()
+        monkeypatch.setenv("PACT_TEST_MEMORY_DIR", str(memory_dir))
+        repo = make_repo(identity_env / "proj", remote="https://github.com/o/proj.git")
+        monkeypatch.chdir(repo)
+        code, envelope = _cli(
+            ["project-id", "rekey", "--from=github.com/o/proj", "--to=github.com/o/proj", "--apply"], capfd
+        )
+        assert code == 0, envelope
+        result = envelope["result"]
+        assert (result["store_absent"], result["dry_run"], result.get("noop")) == (True, True, True), result
+        code, envelope = _cli(["project-id", "rekey", "--from=proj", "--to=github.com/o/proj", "--apply"], capfd)
+        assert code == 0, envelope
+        assert (envelope["result"]["dry_run"], envelope["result"].get("noop")) == (False, None), envelope
+        assert list(memory_dir.iterdir()) == []
+
     def test_an_applied_move_drops_the_cached_scope(
         self, identity_env, store, monkeypatch, capfd
     ):
