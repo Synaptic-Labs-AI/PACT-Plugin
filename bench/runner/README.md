@@ -405,7 +405,11 @@ is closable by environment-only isolation:
 - git always runs with every GIT_* variable stripped, GIT_CONFIG_GLOBAL=/dev/null,
   GIT_CONFIG_NOSYSTEM=1, hooks off, gpg signing off and `core.fsmonitor`,
   `core.pager` and `core.sshCommand` neutralised, and the seed refuses a
-  `--show-toplevel` that is not the workspace. The seed commit and the agent's
+  `--show-toplevel` that is not the workspace. The harness's dirty flags read the
+  repository's status through a git directory the runner builds for that read
+  (HEAD, a copy of the index and info/exclude, the objects through an alternates
+  entry), so no info/attributes file selects a filter, and a submodule under the
+  runner or task paths makes them unknown (null) rather than recursed into. The seed commit and the agent's
   commits both use the fixed `pact-bench` identity, never the operator's.
 - Every git command the runner and reverify run is bounded at 60 s: git reads a
   config's `[include]` paths, and one pointed at a FIFO would otherwise block for

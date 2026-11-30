@@ -219,11 +219,14 @@ def git_env() -> dict[str, str]:
 # the fixture copy being seeded, the repository's own status) and with attributes taken from
 # the empty tree and no attributes file. Neither option reaches $GIT_DIR/info/attributes, which
 # git always reads and which can still select a filter its config defines, so a trusted verb
-# is refused while that file exists. Anything else, including a verb behind a global option such
-# as --no-pager or -c, is refused.
+# is refused while that file exists, unless it runs against a git_dir the runner built
+# (_status_git_dir), which holds no attributes file to check. Anything else, including a verb
+# behind a global option such as --no-pager or -c, is refused.
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 _NO_ATTRIBUTES = (f"--attr-source={EMPTY_TREE}", "-c", f"core.attributesFile={os.devnull}")
-GIT_VERBS = {"rev-parse": False, "branch": False, "init": False, "add": True, "commit": True, "status": True}
+GIT_VERBS = {
+    "rev-parse": False, "branch": False, "init": False, "add": True, "commit": True, "status": True, "ls-files": True,
+}
 
 
 # Every git call the runner makes is bounded: git reads a repository's config, including an
@@ -231,9 +234,10 @@ GIT_VERBS = {"rev-parse": False, "branch": False, "init": False, "add": True, "c
 GIT_TIMEOUT = 60
 
 
-def _git_argv(work: Path, args: tuple[str, ...], trusted: bool = False) -> list[str]:
+def _git_argv(work: Path, args: tuple[str, ...], trusted: bool = False, git_dir: Path | None = None) -> list[str]:
     """The full argv for git args run in work, or ValueError when the runner must not run it.
-    A verb marked True in GIT_VERBS needs trusted=True and runs with _NO_ATTRIBUTES."""
+    A verb marked True in GIT_VERBS needs trusted=True and runs with _NO_ATTRIBUTES. With
+    git_dir (one _status_git_dir built), work is only the work tree."""
     verb = args[0] if args else ""
     if verb not in GIT_VERBS:
         raise ValueError(f"git {verb or '(nothing)'} is not a verb the runner runs: {list(args)}")
@@ -242,10 +246,11 @@ def _git_argv(work: Path, args: tuple[str, ...], trusted: bool = False) -> list[
     needs_trust = GIT_VERBS[verb]
     if needs_trust and not trusted:
         raise ValueError(f"git {verb} reads worktree content and runs only on a tree no subject has touched")
-    attributes = _info_attributes(work) if needs_trust else None
+    attributes = _info_attributes(work) if needs_trust and git_dir is None else None
     if attributes is not None:
         raise ValueError(f"git {verb} refused: {attributes} exists, and no option stops it selecting a filter")
-    return [*GIT, *(_NO_ATTRIBUTES if needs_trust else ()), "-C", str(work), *args]
+    location = () if git_dir is None else ("--git-dir", str(git_dir), "--work-tree", str(work))
+    return [*GIT, *(_NO_ATTRIBUTES if needs_trust else ()), *location, "-C", str(work), *args]
 
 
 def _info_attributes(work: Path) -> Path | None:
@@ -2878,22 +2883,69 @@ def _git_text(*args: str, repo: Path | None = None) -> str | None:
         return None
 
 
+def _copy_regular(source: Path, target: Path) -> None:
+    """Copy a regular, non-symlink file without following a link or blocking on a FIFO."""
+    fd = verdict.open_regular(source)
+    with os.fdopen(fd, "rb") as src, target.open("xb") as dst:
+        shutil.copyfileobj(src, dst)
+        times = os.fstat(src.fileno())
+    # The index keeps its own mtime: git re-reads an entry whose file is not older than the index
+    # (a racily clean entry), and a copy stamped now would hide an edit made in the same second.
+    os.utime(target, ns=(times.st_atime_ns, times.st_mtime_ns))
+
+
+def _status_git_dir(repo: Path, scratch: Path) -> Path:
+    """A git dir under scratch for reading repo's status that holds nothing a driver can be
+    selected from: HEAD as the commit repo resolves now, a copy of its index (and any split-index
+    shared file) and of info/exclude, its objects through an alternates entry, and a config of
+    the object format alone. info/attributes, config and modules/ stay behind, so nothing written
+    to the live git dir after the copy (an attributes file and the filter it names) is consulted."""
+    git_dir, common, head, object_format = _git(
+        repo, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "HEAD", "--show-object-format"
+    ).splitlines()
+    target = scratch / "git"
+    for directory in ("objects/info", "refs", "info"):
+        (target / directory).mkdir(parents=True)
+    (target / "HEAD").write_text(head + "\n", encoding="utf-8")
+    (target / "objects" / "info" / "alternates").write_text(str(Path(common) / "objects") + "\n", encoding="utf-8")
+    version = "0" if object_format == "sha1" else f"1\n[extensions]\n\tobjectformat = {object_format}"
+    (target / "config").write_text(f"[core]\n\trepositoryformatversion = {version}\n", encoding="utf-8")
+    copies = [(Path(git_dir) / "index", "index"), (Path(common) / "info" / "exclude", "info/exclude")]
+    copies += [(path, path.name) for path in Path(git_dir).glob("sharedindex.*")]
+    for source, name in copies:
+        if os.path.lexists(source):
+            _copy_regular(source, target / name)
+    return target
+
+
 def _changed_paths(repo: Path, *pathspec: str) -> list[str] | None:
     """Every tracked-modified, staged or untracked path under pathspec, from
     `git status --porcelain -z`, never stripped: porcelain lines start with a status column
     that may be a space (" M path"), and stripping the output eats it from the first line.
-    None when git cannot be read."""
+    Read through _status_git_dir. A status recurses into a submodule, whose own git dir (its
+    info/attributes and config) no option here reaches, so a gitlink in the index under
+    pathspec makes the answer unknown rather than read. None when git cannot be read."""
     try:
-        proc = subprocess.run(
-            _git_argv(repo, ("status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *pathspec), trusted=True),
-            check=True,
-            capture_output=True,
-            text=True,
-            env=git_env(),
-            timeout=GIT_TIMEOUT,
-        )
+        with tempfile.TemporaryDirectory(prefix="pact-track-b-status-") as scratch:
+            git_dir = _status_git_dir(repo, Path(scratch))
+            env = {**git_env(), "GIT_OPTIONAL_LOCKS": "0"}
+            staged = subprocess.run(
+                _git_argv(repo, ("ls-files", "--stage", "-z", "--", *pathspec), trusted=True, git_dir=git_dir),
+                check=True, capture_output=True, text=True, env=env, timeout=GIT_TIMEOUT,
+            ).stdout
+            if any(entry.startswith("160000 ") for entry in staged.split("\0")):
+                return None
+            proc = subprocess.run(
+                _git_argv(
+                    repo,
+                    ("status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *pathspec),
+                    trusted=True,
+                    git_dir=git_dir,
+                ),
+                check=True, capture_output=True, text=True, env=env, timeout=GIT_TIMEOUT,
+            )
     except (OSError, ValueError, subprocess.SubprocessError):
-        # ValueError: _git_argv refused the status (info/attributes exists), so unknown.
+        # ValueError: a file to copy was not regular, or rev-parse output was not the shape read.
         return None
     paths: list[str] = []
     entries = proc.stdout.split("\0")

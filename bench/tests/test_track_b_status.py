@@ -817,6 +817,23 @@ def _flags(repo: Path) -> tuple[bool | None, bool | None]:
     return record["runner_dirty"], record["tasks_dirty"]
 
 
+def test_dirty_flags_see_a_same_second_edit_read_in_a_later_second(tmp_path: Path) -> None:
+    # The commit, a first read and a same-size edit all fall in one second; the next read comes
+    # a second later. The runner's status copy keeps the index's own mtime, so git still treats
+    # the entry as racily clean and re-reads the file instead of trusting matching stat data.
+    for attempt in range(5):
+        repo = _bench_repo(tmp_path / f"try-{attempt}")
+        second = int((repo / ".git" / "index").stat().st_mtime)
+        _flags(repo)
+        (repo / "bench/runner/x.py").write_text("v2\n", encoding="utf-8")
+        if int(time.time()) == second:
+            break
+    else:
+        pytest.skip("could not edit within the index's second")
+    time.sleep(max(0.0, second + 1.1 - time.time()))
+    assert _flags(repo) == (True, False)
+
+
 def test_dirty_flags_see_an_unstaged_edit_on_the_first_porcelain_line(tmp_path: Path) -> None:
     repo = _bench_repo(tmp_path)
     assert _flags(repo) == (False, False)
@@ -1650,7 +1667,10 @@ def test_trusted_worktree_verbs_select_no_attributes(tmp_path: Path, where: str)
             track_b._git(workspace, *args, trusted=True)
     assert _fired(markers) == set()
     if where == "info":
-        assert track_b._changed_paths(workspace) is None  # the dirty flags read as unknown
+        # The dirty flags read the status through the runner's own git dir, which holds no
+        # attributes file: known, and still no filter runs.
+        assert sorted(track_b._changed_paths(workspace)) == ["a.txt", "b.txt"]
+        assert _fired(markers) == set()
     control, control_markers = _hostile_repo(tmp_path, "prefix", where)
     subprocess.run([*track_b.GIT, "-C", str(control), "add", "-A"], env=track_b.git_env(), capture_output=True)
     assert "clean" in _fired(control_markers)
@@ -1700,6 +1720,76 @@ def test_reverify_bounds_every_git_call_it_makes(tmp_path: Path, monkeypatch: py
     git_dir = reverify._sanitised_git_dir(workspace, tmp_path)
     reverify._read_only_git(workspace, "rev-parse", "HEAD", git_dir=git_dir)
     assert len(timeouts) >= 3 and set(timeouts) == {track_b.GIT_TIMEOUT}, timeouts
+
+
+def _superproject_with_hostile_submodule(tmp_path: Path) -> tuple[Path, Path]:
+    """(superproject, marker): a submodule at bench/tasks/m whose own git dir (under the
+    superproject's .git/modules) selects a clean filter in info/attributes and defines it in its
+    config, with a modified file, so a status that recurses into it runs the filter."""
+    env = track_b.git_env()
+
+    def git(cwd: Path, *args: str) -> None:
+        subprocess.run(["git", "-c", "protocol.file.allow=always", *args], cwd=cwd, env=env, check=True,
+                       capture_output=True)
+
+    source = tmp_path / "sub-source"
+    source.mkdir()
+    git(source, "init", "-q", "-b", "main")
+    (source / "f.txt").write_text("x\n", encoding="utf-8")
+    git(source, "add", "-A")
+    git(source, "commit", "-q", "--no-gpg-sign", "-m", "s")
+    sup = tmp_path / "sup"
+    (sup / "bench").mkdir(parents=True)
+    git(sup, "init", "-q", "-b", "main")
+    (sup / "bench" / "a.txt").write_text("a\n", encoding="utf-8")
+    git(sup, "add", "-A")
+    git(sup, "commit", "-q", "--no-gpg-sign", "-m", "i")
+    git(sup, "submodule", "add", "-q", str(source), "bench/tasks/m")
+    git(sup, "commit", "-q", "--no-gpg-sign", "-m", "sm")
+    module = sup / ".git" / "modules" / "bench" / "tasks" / "m"
+    marker, script = _marker_script(tmp_path, "sub-clean", "cat\n")
+    (module / "info").mkdir(exist_ok=True)
+    (module / "info" / "attributes").write_text("* filter=evil\n", encoding="utf-8")
+    git(module, "config", "--file", str(module / "config"), "filter.evil.clean", str(script))
+    (sup / "bench" / "tasks" / "m" / "f.txt").write_text("y\n", encoding="utf-8")
+    return sup, marker
+
+
+def test_dirty_flags_never_recurse_into_a_submodule(tmp_path: Path) -> None:
+    # A submodule's own info/attributes and config are out of reach of --attr-source and
+    # core.attributesFile; a status that recurses runs its filter. The runner's status ignores
+    # submodules, and a gitlink under the pathspec makes the flags unknown rather than read.
+    sup, marker = _superproject_with_hostile_submodule(tmp_path)
+    assert track_b._changed_paths(sup, "bench") is None
+    assert not marker.exists()
+    assert track_b._changed_paths(sup, "bench/a.txt") == []  # no gitlink under this pathspec
+    assert not marker.exists()
+    # Control: the same repository's planted filter is live under a plain status.
+    subprocess.run([*track_b.GIT, "-C", str(sup), "status", "--porcelain"], env=track_b.git_env(), capture_output=True,
+                   timeout=60)
+    assert marker.exists()
+
+
+def test_dirty_flags_read_nothing_written_to_the_git_dir_after_the_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Check-then-use: an attributes file and its filter planted in the live git dir after the
+    # runner built its own git dir are never consulted, because the status reads only the copy.
+    workspace, markers = _hostile_repo(tmp_path, "late", "worktree")
+    (workspace / ".gitattributes").unlink()
+    real = track_b._status_git_dir
+
+    def plant_after(repo: Path, scratch: Path) -> Path:
+        built = real(repo, scratch)
+        (repo / ".git" / "info").mkdir(exist_ok=True)
+        (repo / ".git" / "info" / "attributes").write_text("a.txt filter=evil\n", encoding="utf-8")
+        return built
+
+    monkeypatch.setattr(track_b, "_status_git_dir", plant_after)
+    assert "a.txt" in track_b._changed_paths(workspace)
+    assert _fired(markers) == set()
+    subprocess.run([*track_b.GIT, "-C", str(workspace), "add", "-A"], env=track_b.git_env(), capture_output=True)
+    assert "clean" in _fired(markers)  # control: the planted filter is live
 
 
 def test_seeding_refuses_a_fixture_that_ships_info_attributes(tmp_path: Path) -> None:
