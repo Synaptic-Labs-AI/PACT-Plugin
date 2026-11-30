@@ -2237,7 +2237,8 @@ def worktree_admin_gitdir(text: str) -> str:
 def git_dir_answer(start) -> Optional[str]:
     """`git [-C start] rev-parse --git-dir` (`one_git_answer`), or None;
     answered once per resolved start inside a detection pass, except a
-    timeout, which is not kept."""
+    timeout or a failure to start git, which this memo does not keep
+    (`answered_once` has its own rule for them)."""
     memo = DETECTION_GIT_DIRS.get()
     key = None
     if memo is not None:
@@ -2271,7 +2272,11 @@ def git_dir_answer(start) -> Optional[str]:
         # NOT KEPT, as `answered_once` keeps no timeout: it measures how long
         # this asker waited, so a later asker in the pass asks git again.
         return None
-    except (FileNotFoundError, OSError, ValueError):
+    except OSError:
+        # A FAILURE TO START GIT is not kept here either: `answered_once`
+        # decides when one counts as git's answer (the second in a pass).
+        return None
+    except ValueError:
         answer = None
     else:
         answer = one_git_answer(result)

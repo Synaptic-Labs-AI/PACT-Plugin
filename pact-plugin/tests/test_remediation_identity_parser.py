@@ -4024,3 +4024,28 @@ def test_a_timed_out_git_dir_answer_is_not_kept_for_the_pass(tmp_path, monkeypat
     finally:
         pi.DETECTION_GIT_DIRS.reset(token)
     assert len(calls) == 2, calls
+
+
+def test_a_failure_to_start_git_is_not_kept_by_the_git_dir_memo(tmp_path, monkeypatch):
+    """git_dir_answer leaves a failure to start git (OSError) to answered_once's
+    rule instead of keeping None for the pass: the next asker runs git again.
+    RED WHEN the memo keeps the first failure."""
+    calls = []
+    real_run = subprocess.run
+
+    def run(command, *args, **kwargs):
+        calls.append(command)
+        if len(calls) == 1:
+            raise OSError(11, "Resource temporarily unavailable")
+        return real_run(command, *args, **kwargs)
+
+    repo = tmp_path / "r"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.setattr(pi.subprocess, "run", run)
+    token = pi.DETECTION_GIT_DIRS.set({})
+    try:
+        assert pi.git_dir_answer(str(repo)) is None
+        assert pi.git_dir_answer(str(repo)) is not None
+    finally:
+        pi.DETECTION_GIT_DIRS.reset(token)
+    assert len(calls) == 2, calls
