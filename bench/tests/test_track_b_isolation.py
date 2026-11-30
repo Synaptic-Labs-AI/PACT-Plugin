@@ -426,37 +426,137 @@ def _unique_marker() -> str:
     return f"{track_b.LIVE_PREFIX}{uuid.uuid4().hex}"
 
 
+# What a sweep guard must see. A test reaches the real host-wide sweep or /proc census by
+# calling one of these on track_b, through any alias of track_b or of the function itself, or
+# through a module-level helper that does. run_one and reverify are not listed: they sweep with
+# a fresh mkdtemp marker of their own and their own job directory, and find nothing without
+# /proc. processes_left_behind reads /proc only when it is not given an "after" table.
+_REAL_PROC_CALLS = {"sweep_run_processes", "_process_table", "processes_left_behind"}
+
+
+def _sweep_offenders(source: str, filename: str) -> list[str]:
+    """Each test in source that reaches a real sweep or census without @NEEDS_PROC, or calls
+    the sweep with a marker that is not fresh from _unique_marker() in that test."""
+    tree = ast.parse(source)
+    module_names = {"track_b"}  # names bound to the track_b module
+    function_names: dict[str, str] = {}  # local alias -> real function name
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module in ("runner", "runner.track_b"):
+            for alias in node.names:
+                if node.module == "runner" and alias.name == "track_b":
+                    module_names.add(alias.asname or alias.name)
+                elif node.module == "runner.track_b" and alias.name in _REAL_PROC_CALLS:
+                    function_names[alias.asname or alias.name] = alias.name
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "runner.track_b" and alias.asname:
+                    module_names.add(alias.asname)
+
+    def real_name(call: ast.Call) -> str | None:
+        func = call.func
+        if isinstance(func, ast.Name):
+            return function_names.get(func.id)
+        if isinstance(func, ast.Attribute) and func.attr in _REAL_PROC_CALLS:
+            value = func.value
+            if isinstance(value, ast.Name) and value.id in module_names:
+                return func.attr
+            if isinstance(value, ast.Attribute) and value.attr == "track_b":  # reverify.track_b
+                return func.attr
+        return None
+
+    def reads_proc(call: ast.Call) -> bool:
+        name = real_name(call)
+        if name == "processes_left_behind":
+            return len(call.args) < 2 and not any(keyword.arg == "after" for keyword in call.keywords)
+        return name is not None
+
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    helpers: set[str] = set()
+    changed = True
+    while changed:  # a module-level helper that reaches the real calls, directly or via another
+        changed = False
+        for name, node in functions.items():
+            if name in helpers or name.startswith("test_"):
+                continue
+            for call in (item for item in ast.walk(node) if isinstance(item, ast.Call)):
+                if reads_proc(call) or (isinstance(call.func, ast.Name) and call.func.id in helpers):
+                    helpers.add(name)
+                    changed = True
+                    break
+
+    offenders: list[str] = []
+    for name, node in functions.items():
+        if not name.startswith("test_"):
+            continue
+        calls = [item for item in ast.walk(node) if isinstance(item, ast.Call)]
+        if not any(reads_proc(call) or (isinstance(call.func, ast.Name) and call.func.id in helpers) for call in calls):
+            continue
+        where = f"{filename}::{name}"
+        if not any(isinstance(dec, ast.Name) and dec.id == "NEEDS_PROC" for dec in node.decorator_list):
+            offenders.append(f"{where}: no @NEEDS_PROC")
+        fresh = {
+            target.id
+            for item in ast.walk(node) if isinstance(item, ast.Assign)
+            for value in ([*item.value.elts] if isinstance(item.value, ast.Tuple) else [item.value])
+            if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "_unique_marker"
+            for target in (item.targets[0].elts if isinstance(item.targets[0], ast.Tuple) else item.targets)
+            if isinstance(target, ast.Name)
+        }
+        for call in calls:
+            if real_name(call) != "sweep_run_processes":
+                continue
+            marker = call.args[0] if call.args else next(
+                (keyword.value for keyword in call.keywords if keyword.arg == "marker"), None)
+            is_fresh = (isinstance(marker, ast.Name) and marker.id in fresh) or (
+                isinstance(marker, ast.Call) and isinstance(marker.func, ast.Name) and marker.func.id == "_unique_marker")
+            if not is_fresh:
+                offenders.append(f"{where}: marker {ast.unparse(marker) if marker else None} is not fresh from _unique_marker()")
+        # A test-local helper that sweeps hides its marker from this check: refuse it.
+        if any(isinstance(call.func, ast.Name) and call.func.id in helpers for call in calls):
+            offenders.append(f"{where}: sweeps through a helper; call the sweep in the test itself")
+    return offenders
+
+
 def test_every_real_sweep_test_is_proc_guarded_and_uses_a_unique_marker() -> None:
     # The sweep kills host-wide and reads /proc, so a test that calls it for real must skip off
-    # Linux and must not share a marker literal with another test or a concurrent session.
-    real = {"sweep_run_processes", "_process_table"}
-    offenders: list[str] = []
-    for path in sorted(Path(__file__).parent.glob("test_*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.FunctionDef) or not node.name.startswith("test_"):
-                continue
-            calls = {
-                call.func.attr for call in ast.walk(node)
-                if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-                and isinstance(call.func.value, ast.Name) and call.func.value.id == "track_b"
-                and call.func.attr in real
-            }
-            if not calls:
-                continue
-            where = f"{path.name}::{node.name}"
-            if not any(isinstance(dec, ast.Name) and dec.id == "NEEDS_PROC" for dec in node.decorator_list):
-                offenders.append(f"{where}: no @NEEDS_PROC")
-            for item in ast.walk(node):
-                if (isinstance(item, ast.Assign) and isinstance(item.value, ast.Constant)
-                        and isinstance(item.value.value, str)
-                        and any(isinstance(t, ast.Name) and "marker" in t.id for t in item.targets)):
-                    offenders.append(f"{where}: literal marker {item.value.value!r}")
-                if (isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute)
-                        and item.func.attr == "sweep_run_processes" and item.args
-                        and isinstance(item.args[0], ast.Constant)):
-                    offenders.append(f"{where}: literal marker {item.args[0].value!r}")
+    # Linux and must not share a marker with another test or a concurrent session.
+    offenders = [
+        offender
+        for path in sorted(Path(__file__).parent.glob("test_*.py"))
+        for offender in _sweep_offenders(path.read_text(encoding="utf-8"), path.name)
+    ]
     assert offenders == []
+
+
+_GOOD_SWEEP = """
+@NEEDS_PROC
+def test_ok(tmp_path):
+    marker, other = _unique_marker(), _unique_marker()
+    track_b.sweep_run_processes(marker, [tmp_path])
+    track_b.processes_left_behind(before, after, runner=1)
+"""
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def test_x(tmp_path):\n    track_b.sweep_run_processes(_unique_marker(), [tmp_path])\n",
+        "@NEEDS_PROC\ndef test_x(tmp_path):\n    track_b.sweep_run_processes('pb-fixed', [tmp_path])\n",
+        "@NEEDS_PROC\ndef test_x(tmp_path):\n    track_b.sweep_run_processes(marker=f'pb-{1}', roots=[tmp_path])\n",
+        "@NEEDS_PROC\ndef test_x(tmp_path):\n    m = 'pb-x'\n    track_b.sweep_run_processes(m, [tmp_path])\n",
+        "from runner.track_b import sweep_run_processes as sweep\n@NEEDS_PROC\ndef test_x(tmp_path):\n"
+        "    sweep('pb-x', [tmp_path])\n",
+        "from runner import track_b as tb\ndef test_x():\n    tb._process_table()\n",
+        "def _helper(root):\n    return track_b.sweep_run_processes(_unique_marker(), [root])\n"
+        "def test_x(tmp_path):\n    _helper(tmp_path)\n",
+        "def test_x():\n    reverify.track_b.processes_left_behind({})\n",
+    ],
+    ids=["no-needs-proc", "literal", "fstring-keyword", "literal-via-name", "function-alias", "module-alias",
+         "through-a-helper", "census-reads-proc"],
+)
+def test_the_sweep_guard_sees_every_way_to_reach_the_real_sweep(source: str) -> None:
+    assert _sweep_offenders(_GOOD_SWEEP, "good.py") == []
+    assert _sweep_offenders(source, "bad.py") != []
 
 
 @NEEDS_PROC
