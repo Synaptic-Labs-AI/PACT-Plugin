@@ -3556,14 +3556,40 @@ def _pass_with_statements(tree, setups) -> list:
     return found
 
 
+def _table_written(graph, module: str, name: str) -> bool:
+    """Whether code of `module`, at import or in any of its functions, writes
+    into its module-level table `name` after the display that binds it: an
+    item assignment or deletion, an augmented assignment, or a writer method
+    (`_CONTAINER_WRITERS`, `update` and `setdefault` among them)."""
+    import ast
+
+    scopes = [graph.import_time.get(module)] + [node for (owner, _qualified), node in graph.defs.items()
+                                                if owner == module]
+    for scope in scopes:
+        for node in ast.walk(scope) if scope is not None else ():
+            if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)):
+                targets = node.targets if isinstance(node, (ast.Assign, ast.Delete)) else [node.target]
+                for target in targets:
+                    if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and (
+                            target.value.id == name):
+                        return True
+                    if isinstance(node, ast.AugAssign) and isinstance(target, ast.Name) and target.id == name:
+                        return True
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (
+                    node.func.attr in _CONTAINER_WRITERS or node.func.attr in ("update", "setdefault")) and (
+                    isinstance(node.func.value, ast.Name) and node.func.value.id == name):
+                return True
+    return False
+
+
 def _table_callees(graph, module: str, function, call):
     """The project functions a call of a LOCAL of `function` can reach, when
     every binding of that local (`_DetectionGraph._bindings`) is a project
     function (`run = _reader`) or looks one up in a module-level dict
     display of project functions (`handler = _COMMANDS.get(args.command)`,
     or `_COMMANDS[...]`), each value of which resolves (`refers_to`), with
-    a `.get` default that resolves too, and every module-level binding of
-    the table is that display. None when the
+    a `.get` default that resolves too, every module-level binding of the
+    table is that display, and no code writes into it (`_table_written`). None when the
     call is not of a local; [] when it is of a local the census cannot
     resolve this way, which `route_inputs` reports."""
     import ast
@@ -3588,7 +3614,7 @@ def _table_callees(graph, module: str, function, call):
             expression.value if kind == "value" and isinstance(expression, ast.Subscript) else None)
         values = graph.bindings[module].get(lookup.id, []) if isinstance(lookup, ast.Name) else []
         if not values or not all(isinstance(value, ast.Dict) for value in values) or any(
-                value is not values[0] for value in values):
+                value is not values[0] for value in values) or _table_written(graph, module, lookup.id):
             return []
         if getter:
             # `.get(key, default)`: the default is a callee too.
@@ -9362,3 +9388,22 @@ def test_a_rebound_parameter_is_proved_only_by_every_binding(tmp_path, monkeypat
     assert proved("kept") is True  # control: the annotation proves it
     assert proved("rebound_to_text") is True  # control: a rebinding that stays text
     assert proved("rebound") is False
+
+
+@pytest.mark.parametrize("write", [
+    "def register():\n    _TABLE['b'] = reads\n",
+    "def register():\n    _TABLE.update(b=reads)\n",
+    "def register():\n    _TABLE.setdefault('b', reads)\n",
+    "def register():\n    _TABLE |= {'b': reads}\n",
+    "_TABLE['b'] = reads\n",
+])
+def test_a_table_written_after_its_display_is_listed_unresolved(tmp_path, monkeypatch, write):
+    """A table of functions that code writes into after its display can hold
+    a function the display does not name, so a call through a lookup in it
+    is listed unresolved rather than read as the display's functions."""
+    source = (
+        "def safe():\n    return 'x'\n\ndef reads():\n    return read_row()\n\n_TABLE = {'a': safe}\n\n"
+        + write + "\ndef ask(k):\n    handler = _TABLE[k]\n    return run(['git', '-C', handler()])\n"
+    )
+    sources, unresolved = _traced_rows(tmp_path, monkeypatch, source)
+    assert unresolved, (sources, unresolved)
