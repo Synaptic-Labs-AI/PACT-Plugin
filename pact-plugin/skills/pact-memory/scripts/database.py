@@ -1793,8 +1793,9 @@ def core_bare_answer(common: Any) -> Optional[bool]:
     the file cannot be read, git refuses it as fatal, or any of its values
     is one git refuses as a boolean (git checks every value, not only the
     last). -2^31 answers None on purpose: git 2.43 refuses it and git 2.56
-    reads it as true, so no one answer matches every git, and the caller
-    (`own_folder_name`) reads None by keeping both candidate names. The file
+    reads it as true, so no one answer matches every git. On None its caller
+    `own_folder_name` takes the git dir's name, and the rival check
+    (`_foreign_kind`) adds that name to the folder's, keeping both. The file
     is read as git's config parser reads it (`_git_config_values`): one file
     only (no includes), the last value wins, a leading UTF-8 BOM is skipped.
     Never raises."""
