@@ -2811,20 +2811,21 @@ class TestTheGateProseMatchesTheCode:
         assert "bucket and it is not excluded. Run --apply" not in source
         assert "neither excluded nor unproven" not in source
         assert "only when that bucket is " in source and '"verified (a file row places it here)."' in source
-        assert "own legacy candidate when it is verified (a file row\n    places it here)" in cli._project_id_rekey.__doc__
+        assert "own legacy candidate when it is verified (a file row places it here)" in " ".join(
+            cli._project_id_rekey.__doc__.split())
         assert "every populated bucket with its rekey command." not in source
 
     def test_the_memory_api_docstrings(self):
-        init = PACTMemory.__init__.__doc__
-        assert "the user-scope setting (only\n                        with no declaration" in init
+        init = " ".join(PACTMemory.__init__.__doc__.split())
+        assert "the user-scope setting (only with no declaration" in init
         assert "git repo root, or current working" not in init
         # The git-call counts live beside their measurement
         # (test_identity_rung_parity.py's `_GIT_CALL_TABLE`), not in prose.
         assert "Measured git subprocesses" not in init
-        scopes = PACTMemory._read_project_scopes.__doc__
-        assert "An excluded or\n        unproven bucket is not read." in scopes
+        scopes = " ".join(PACTMemory._read_project_scopes.__doc__.split())
+        assert "An excluded or unproven bucket is not read." in scopes
         assert "the plausibility gate does not exclude it." not in scopes
-        assert "the inclusion is disclosed\n    as unverified" not in MEMORY_API.read_text(encoding="utf-8")
+        assert "the inclusion is disclosed as unverified" not in " ".join(MEMORY_API.read_text(encoding="utf-8").split())
 
     def test_the_redirect_remedy_names_no_pin(self):
         """A forged `.git` pointer looks exactly like a user's own
