@@ -79,6 +79,30 @@ def test_reverify_reads_provenance_first_and_every_row_from_one_copy(tmp_path: P
     assert events == ["provenance", "v1\n", "v1\n"]
 
 
+def test_reverify_refuses_a_tasks_edit_between_the_provenance_read_and_the_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "tasks" / "t").mkdir(parents=True)
+    hidden = tmp_path / "tasks" / "t" / "test_hidden.py"
+    hidden.write_text("v1\n", encoding="utf-8")
+    sha = "1befafb314dd8124ad9225b87d0d5b064f0a6af6"
+    (tmp_path / "probe").mkdir()
+    (tmp_path / "probe" / "manifest.json").write_text(json.dumps({"plugin": {"sha": sha}}), encoding="utf-8")
+    row = {"task": "t", "condition": "solo", "sample": 1, "status": "success"}
+    (tmp_path / "src" / "results.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    monkeypatch.setattr(track_b, "harness_provenance", lambda *args, **kwargs: hidden.write_text("edited\n") and {})
+    rows: list[dict] = []
+    monkeypatch.setattr(reverify, "reverify_row", lambda row, *args: rows.append(row) or row)
+    with pytest.raises(SystemExit, match="bench tasks changed while the provenance was read and the tasks copied: t"):
+        reverify.main([
+            "--source", str(tmp_path / "src"), "--out", str(tmp_path / "out"), "--run-id", "r", "--model", "m",
+            "--samples", "1", "--probe", str(tmp_path / "probe"), "--tasks-root", str(tmp_path / "tasks"),
+            "--plugin-sha", sha, "--jobs", "1",
+        ])
+    assert rows == [] and not (tmp_path / "out" / "results.jsonl").exists()
+
+
 def _job(tmp_path: Path) -> Path:
     live = tmp_path / "temp" / "pb-own"
     (live / "workspace").mkdir(parents=True)

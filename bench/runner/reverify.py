@@ -696,8 +696,14 @@ def _write_reverification(
     venv_before = track_b.tree_fingerprint(venv)
     # Provenance is read now, and every row reads its task from a copy taken beside it, so an edit
     # to --tasks-root during the re-verification never reaches a row that names this tree.
+    # Hashed before the read and checked after the copy: an edit inside that window refuses the
+    # re-verification before anything is published.
+    names = sorted({str(row["task"]) for row in raw if (tasks_root / str(row["task"])).is_dir()})
+    dest = out / track_b.TASKS_SNAPSHOT
+    before = {name: track_b.task_tree_digest(tasks_root / name, dest) for name in names}
     harness = track_b.harness_provenance()
-    snapshot = snapshot_tasks_root(tasks_root, [str(row["task"]) for row in raw], out / track_b.TASKS_SNAPSHOT)
+    snapshot = snapshot_tasks_root(tasks_root, [str(row["task"]) for row in raw], dest)
+    track_b.refuse_changed_snapshot(before, {name: tasks_root / name for name in names}, {name: snapshot / name for name in names}, dest)
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         rows = list(pool.map(lambda row: reverify_row(row, source, out, snapshot), raw))
     verifier_python_changed = venv_before != track_b.tree_fingerprint(venv)

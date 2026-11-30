@@ -140,6 +140,7 @@ class TaskDefinitionError(Exception):
 # uses nothing outside this list.
 REVERIFY_API = (
     "BENCH_PYTHON", "DEFAULT_PROBE", "GIT", "GIT_TIMEOUT", "REPO", "RUN_CAVEATS", "TASKS", "TASKS_SNAPSHOT",
+    "refuse_changed_snapshot", "task_tree_digest",
     "VERIFIER_TIMEOUT",
     "build_documents", "classify", "cleanup_error", "collect_evidence", "fresh_dir", "git_env",
     "harness_provenance", "load_task", "lock_dir", "population", "probe_provenance", "provider_token",
@@ -3210,6 +3211,55 @@ def snapshot_tasks(tasks: list[Task], dest: Path) -> list[Task]:
     return copies
 
 
+def task_tree_digest(root: Path, skip: Path | None = None) -> str:
+    """A sha256 over root as snapshot_tasks copies it: links followed as content, __pycache__,
+    *.pyc and skip left out, each directory's relative path, and each file's relative path, mode
+    and bytes, walked in sorted order. A file is opened non-blocking, so a FIFO is hashed as
+    special rather than waited on. The source before and after a copy and the copy itself hash
+    equal only when the copy holds what the source held throughout."""
+    digest = hashlib.sha256()
+    for directory, dirs, names in os.walk(root, followlinks=True):
+        dirs[:] = sorted(name for name in dirs if name != "__pycache__" and Path(directory, name) != skip)
+        for name in dirs:
+            digest.update(b"d\0" + os.fsencode(os.path.relpath(os.path.join(directory, name), root)) + b"\0")
+        for name in sorted(
+            name for name in names if name != "__pycache__" and not name.endswith(".pyc") and Path(directory, name) != skip
+        ):
+            full = os.path.join(directory, name)
+            digest.update(b"f\0" + os.fsencode(os.path.relpath(full, root)) + b"\0")
+            try:
+                fd = os.open(full, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError as exc:
+                digest.update(f"unreadable {exc.errno}\0".encode())
+                continue
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    digest.update(f"special {stat.S_IFMT(info.st_mode)}\0".encode())
+                    continue
+                digest.update(f"{stat.S_IMODE(info.st_mode)}\0".encode())
+                while block := os.read(fd, SCAN_CHUNK):
+                    digest.update(block)
+            finally:
+                os.close(fd)
+    return digest.hexdigest()
+
+
+def refuse_changed_snapshot(before: dict[str, str], sources: dict[str, Path], copies: dict[str, Path], skip: Path) -> None:
+    """SystemExit naming every task whose source changed between before (hashed ahead of the
+    provenance read) and now, or whose copy differs from it: the recorded provenance and the
+    copy the jobs would run from could then describe different trees."""
+    changed = [
+        name for name, digest in sorted(before.items())
+        if task_tree_digest(sources[name], skip) != digest or task_tree_digest(copies[name]) != digest
+    ]
+    if changed:
+        raise SystemExit(
+            f"bench tasks changed while the provenance was read and the tasks copied: {', '.join(changed)}; "
+            "nothing was run from the copy, start again once the tree is still"
+        )
+
+
 def harness_provenance(claude: Path | None = None, repo: Path | None = None) -> dict[str, Any]:
     """The harness revision a run used: repo HEAD, whether the runner's paths (RUNNER_PATHS)
     or bench/tasks differ from it (tracked or untracked), the committed git tree of bench/tasks,
@@ -3639,10 +3689,17 @@ def _run_matrix_locked(
             retried_at = utc_now()
             _replace_jsonl(retried_path, retired_rows + [{**item, "retried_at": retried_at} for item in replaced_rows])
         _replace_jsonl(results_path, results)
-    harness = harness_provenance()
     # Every job seeds and verifies from one copy of the tasks taken now, beside the provenance
     # read: an edit to bench/tasks during the matrix never reaches a row that names this tree.
-    copies = {task.id: task for task in snapshot_tasks(tasks, out_dir / TASKS_SNAPSHOT)}
+    # Hashed before the read and checked after the copy, so an edit inside that window refuses
+    # the run instead of publishing provenance for a tree the copy does not hold.
+    snapshot = out_dir / TASKS_SNAPSHOT
+    before = {task.id: task_tree_digest(task.directory, snapshot) for task in tasks}
+    harness = harness_provenance()
+    copies = {task.id: task for task in snapshot_tasks(tasks, snapshot)}
+    refuse_changed_snapshot(
+        before, {task.id: task.directory for task in tasks}, {name: task.directory for name, task in copies.items()}, snapshot
+    )
     jobs = [(copies[task.id], condition, sample) for task, condition, sample in jobs]
     this_run: list[dict[str, Any]] = []
     # The plugin under test, recorded on every row this invocation writes: a later resume may run

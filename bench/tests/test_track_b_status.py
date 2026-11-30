@@ -319,6 +319,59 @@ def test_every_job_runs_from_the_tasks_as_they_were_when_provenance_was_read(
     assert seen == [("fixture v1\n", "hidden v1\n", "prompt v1\n")] * 2
 
 
+@pytest.mark.parametrize("edit", ["kept", "reverted"])
+def test_a_tasks_edit_between_the_provenance_read_and_the_copy_refuses_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit: str
+) -> None:
+    # kept: the edit lands during the provenance read and stays. reverted: it lands there and is
+    # undone after the copy, so only comparing the copy itself shows the copy took the edit.
+    source = tmp_path / "tasks" / "probe"
+    for relative in ("fixture/a.py", "hidden_tests/test_a.py", "prompt.md"):
+        (source / relative).parent.mkdir(parents=True, exist_ok=True)
+        (source / relative).write_text("v1\n", encoding="utf-8")
+    hidden = source / "hidden_tests/test_a.py"
+    task = track_b.Task("probe", source, source / "fixture", source / "hidden_tests", source / "prompt.md", 60, hidden_test_count=1)
+    monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [task])
+
+    def provenance(*args: object, **kwargs: object) -> dict:
+        hidden.write_text("edited\n", encoding="utf-8")
+        return {"repo_head": "h"}
+
+    monkeypatch.setattr(track_b, "harness_provenance", provenance)
+    real_snapshot = track_b.snapshot_tasks
+
+    def snapshot(*args: object, **kwargs: object) -> list:
+        copies = real_snapshot(*args, **kwargs)
+        if edit == "reverted":
+            hidden.write_text("v1\n", encoding="utf-8")
+        return copies
+
+    monkeypatch.setattr(track_b, "snapshot_tasks", snapshot)
+    ran: list[int] = []
+    monkeypatch.setattr(track_b, "run_one", lambda *args, **kwargs: ran.append(1) or {})
+    with pytest.raises(SystemExit, match="bench tasks changed while the provenance was read and the tasks copied: probe"):
+        track_b.run_matrix(_args(tmp_path, retry=False))
+    assert ran == []
+
+
+def test_an_untouched_tasks_tree_passes_the_snapshot_check(tmp_path: Path) -> None:
+    # The over-refusal control: the copy hashes as its source does, byte caches and the
+    # snapshot directory itself left out, and a link inside the task copied as its content.
+    source = tmp_path / "t"
+    (source / "pkg" / "__pycache__").mkdir(parents=True)
+    (source / "pkg" / "__pycache__" / "m.cpython-312.pyc").write_bytes(b"\0")
+    (source / "pkg" / "m.py").write_text("x = 1\n", encoding="utf-8")
+    (source / "pkg" / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    (source / "pkg" / "run.sh").chmod(0o755)
+    (source / "empty").mkdir()
+    (source / "alias.py").symlink_to(source / "pkg" / "m.py")
+    task = track_b.Task("t", source, source / "pkg", source / "pkg", source / "pkg" / "m.py", 60, hidden_test_count=1)
+    dest = source / track_b.TASKS_SNAPSHOT  # inside the source, as a test double's directory is
+    before = {"t": track_b.task_tree_digest(source, dest)}
+    copies = track_b.snapshot_tasks([task], dest)
+    track_b.refuse_changed_snapshot(before, {"t": source}, {"t": copies[0].directory}, dest)
+
+
 def test_a_task_path_outside_its_directory_is_not_snapshotted(tmp_path: Path) -> None:
     (tmp_path / "t").mkdir()
     (tmp_path / "elsewhere").mkdir()

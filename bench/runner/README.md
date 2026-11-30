@@ -121,7 +121,9 @@ tree and each file's blob, which a squash merge keeps while the branch commit in
 `repo_head` may stop resolving), and the Claude Code version. The record is read once per invocation, and every
 job then runs from a copy of the tasks taken at that moment (`.tasks-snapshot`
 in the run-id directory, or in `--out` for reverify), so an edit to `bench/tasks`
-during the run never reaches a row that names the recorded tree. Each run row carries the same record, and the
+during the run never reaches a row that names the recorded tree. Each task is
+hashed before the record is read and again, with its copy, after the copy; an
+edit inside that window refuses the run (or the re-verification) by name. Each run row carries the same record, and the
 scorecard's `harness_rows` lists each distinct one, so a resumed run-id shows a
 mix; a row that records no harness (a crashed job's row records the
 invocation's) is listed as `null` beside rows that do. Each row also records the plugin under test (`plugin`); the scorecard's
