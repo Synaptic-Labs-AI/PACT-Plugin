@@ -232,7 +232,9 @@ def get_db_path() -> Path:
     # A single call that returns the path and the origin together would remove
     # this one, at the cost of moving the `DB_FILENAME` composition out of
     # `resolve_db_path`, which a test pins as the ONE composing site.
-    if store_path_origin() in DERIVED_STORE_ORIGINS:
+    # A READ CREATES NOTHING, its directory included: inside a read scope an
+    # absent store is refused (`get_connection`), so no tree is built for it.
+    if store_path_origin() in DERIVED_STORE_ORIGINS and not read_only_scope_active():
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     return path
 
