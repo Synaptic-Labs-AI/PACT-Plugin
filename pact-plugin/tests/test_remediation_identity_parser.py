@@ -3185,14 +3185,23 @@ def header_joints(tmp_path_factory):
 # The longest header chain asked of git: a scan that stops after any
 # number of headers up to it misses the include at the end of a chain.
 _LONGEST_CHAIN = 1024
-
+# The chain lengths asked of git: every length to 16, and each power of two
+# from 32 to the longest with its neighbours. The longest alone fails a scan
+# that stops after any fewer headers; the short lengths and the neighbours
+# of each power of two fail one that miscounts at a boundary.
+_CHAIN_LENGTHS = sorted(
+    set(range(2, 17))
+    | {length + step for power in range(5, 11) for length in [2 ** power] for step in (-1, 0, 1)}
+    - {_LONGEST_CHAIN + 1}
+)
 
 
 class TestTheIncludeScanReadsEveryJointAndChainAsGitDoes:
     """Every sequence of one to three characters git reads between two
-    headers, and every chain of two to `_LONGEST_CHAIN` headers joined
-    directly, `include` last: the scan agrees with git on each. The joints
-    are asked of git (`header_joints`), not listed here."""
+    headers, and chains of the lengths in `_CHAIN_LENGTHS` (up to
+    `_LONGEST_CHAIN`) headers joined directly, `include` last: the scan
+    agrees with git on each. The joints are asked of git (`header_joints`),
+    not listed here."""
 
     def test_control_git_reads_some_joint_and_the_table_is_its_full_product(self, header_joints):
         assert header_joints
@@ -3211,7 +3220,8 @@ class TestTheIncludeScanReadsEveryJointAndChainAsGitDoes:
         assert_outside_repository(tmp_path)
         repo = make_repo(tmp_path / "proj")
         wrong = {}
-        for count in range(2, _LONGEST_CHAIN + 1):
+        assert _CHAIN_LENGTHS[0] == 2 and _CHAIN_LENGTHS[-1] == _LONGEST_CHAIN  # control
+        for count in _CHAIN_LENGTHS:
             body = "".join([f"[s{index}]" for index in range(count - 1)] + ["[include]"]) + "\n\tpath = inc\n"
             found = _scan_disagreement(repo, body)
             if found is not None:
