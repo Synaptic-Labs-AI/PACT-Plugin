@@ -1400,6 +1400,47 @@ def test_a_secret_the_terminal_split_is_redacted_from_pty_log(tmp_path: Path) ->
     assert clean.read_bytes() == b"\x1b[31mnothing here\r\n"
 
 
+def test_the_split_secret_rewrite_goes_through_the_directory_fd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = tmp_path / "run"
+    run.mkdir()
+    half = len(TOKEN) // 2
+    (run / "pty.log").write_bytes(TOKEN[:half].encode() + b"\r\n" + TOKEN[half:].encode())
+    operator = tmp_path / "operator"
+    operator.mkdir()
+    real = track_b.verdict.open_regular
+
+    def open_then_swap(path: Path, *args: object, **kwargs: object) -> int:
+        fd = real(path, *args, **kwargs)  # type: ignore[arg-type]
+        if not (tmp_path / "run-moved").exists():
+            run.rename(tmp_path / "run-moved")
+            run.symlink_to(operator, target_is_directory=True)
+        return fd
+
+    monkeypatch.setattr(track_b.verdict, "open_regular", open_then_swap)
+    assert track_b.redact_split_secrets(run / "pty.log", [TOKEN]) is True
+    assert list(operator.iterdir()) == []
+    moved = (tmp_path / "run-moved" / "pty.log").read_bytes()
+    assert TOKEN[:half].encode() not in moved and TOKEN[half:].encode() not in moved and b"*" * half in moved
+
+
+def test_a_split_secret_rewrite_that_fails_leaves_no_secret_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = tmp_path / "run"
+    run.mkdir()
+    half = len(TOKEN) // 2
+    log = run / "pty.log"
+    log.write_bytes(TOKEN[:half].encode() + b"\r\n" + TOKEN[half:].encode())
+
+    def cannot_replace(*args: object, **kwargs: object) -> None:
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(track_b.os, "replace", cannot_replace)
+    with pytest.raises(OSError):
+        track_b.redact_split_secrets(log, [TOKEN])
+    assert list(run.iterdir()) == []  # neither pty.log with the split secret nor the temp file
+
+
 def test_a_failing_link_does_not_abort_the_fallback_redaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run_dir = tmp_path / "run"
     run_dir.mkdir()

@@ -1244,57 +1244,75 @@ def redact_split_secrets(path: Path, secrets: list[str]) -> bool:
     original bytes, and return True; the raw redaction cannot see such an occurrence. Only the
     secret's own bytes change: line breaks, escape sequences and the file's times are kept.
     False when there is none, or the file is absent or past SCAN_FILE_CAP (the scan
-    quarantines that one)."""
+    quarantines that one). As _redact_file does, the directory is opened once, refusing a link,
+    and the read, a new temp file (O_EXCL|O_NOFOLLOW, an unguessable name), its times and the
+    rename go through that fd. If the rewrite fails, the file is deleted rather than left
+    holding the split secret, and the error is raised for the caller to record."""
     values = _secret_forms(secrets)
-    data = verdict.read_regular(path, SCAN_FILE_CAP) if values else None
-    if not data:
+    if not values:
         return False
-    # The plain text as segments (plain start, original start); a plain offset maps back to the
-    # original through the segment holding it.
-    starts: list[int] = []
-    origins: list[int] = []
-    pieces: list[bytes] = []
-    plain_length = position = 0
-    for match in [*_TERMINAL_NOISE.finditer(data), None]:
-        end = len(data) if match is None else match.start()
-        if end > position:
-            starts.append(plain_length)
-            origins.append(position)
-            pieces.append(data[position:end])
-            plain_length += end - position
-        if match is not None:
-            position = match.end()
-    plain = b"".join(pieces)
-    hits = [
-        (found, len(value))
-        for value in values
-        for found in _occurrences(plain, value)
-    ]
-    if not hits:
-        return False
-    masked = bytearray(data)
-    for found, length in hits:
-        for offset in range(found, found + length):
-            segment = bisect.bisect_right(starts, offset) - 1
-            masked[origins[segment] + offset - starts[segment]] = ord("*")
-    original = os.stat(path, follow_symlinks=False)
     parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        temp = f".{path.name}.plain-{os.getpid()}"
-        out_fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
         try:
+            fd = verdict.open_regular(Path(path.name), dir_fd=parent)
+        except FileNotFoundError:
+            return False
+        try:
+            original = os.fstat(fd)
+            if original.st_size > SCAN_FILE_CAP:
+                return False
+            with os.fdopen(os.dup(fd), "rb") as fh:
+                data = fh.read(SCAN_FILE_CAP + 1)
+        finally:
+            os.close(fd)
+        if not data:
+            return False
+        # The plain text as segments (plain start, original start); a plain offset maps back to
+        # the original through the segment holding it.
+        starts: list[int] = []
+        origins: list[int] = []
+        pieces: list[bytes] = []
+        plain_length = position = 0
+        for match in [*_TERMINAL_NOISE.finditer(data), None]:
+            end = len(data) if match is None else match.start()
+            if end > position:
+                starts.append(plain_length)
+                origins.append(position)
+                pieces.append(data[position:end])
+                plain_length += end - position
+            if match is not None:
+                position = match.end()
+        plain = b"".join(pieces)
+        hits = [
+            (found, len(value))
+            for value in values
+            for found in _occurrences(plain, value)
+        ]
+        if not hits:
+            return False
+        masked = bytearray(data)
+        for found, length in hits:
+            for offset in range(found, found + length):
+                segment = bisect.bisect_right(starts, offset) - 1
+                masked[origins[segment] + offset - starts[segment]] = ord("*")
+        temp = f".{path.name}.plain-{os.urandom(8).hex()}"
+        try:
+            out_fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
             with os.fdopen(out_fd, "wb") as out:
                 out.write(masked)
             os.utime(temp, ns=(original.st_atime_ns, original.st_mtime_ns), dir_fd=parent, follow_symlinks=False)
             os.replace(temp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
-        finally:
-            try:
-                os.unlink(temp, dir_fd=parent)
-            except FileNotFoundError:
-                pass
+        except OSError:
+            # Never leave the split secret behind: the stream is evidence, not a result.
+            for name in (temp, path.name):
+                try:
+                    os.unlink(name, dir_fd=parent)
+                except OSError:
+                    pass
+            raise
+        return True
     finally:
         os.close(parent)
-    return True
 
 
 def _occurrences(data: bytes, value: bytes) -> list[int]:

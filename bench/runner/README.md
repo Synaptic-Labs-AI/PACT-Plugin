@@ -312,7 +312,9 @@ is closable by environment-only isolation:
   they sit in pty.log, line breaks and escape sequences kept
   (`isolation.split_secret_pty_log`), and the row is not clean. Every
   redaction and in-place mask keeps the file's modification time, so a later
-  re-verification's "newer than `pty.log`" check still reads the session's times. The scan
+  re-verification's "newer than `pty.log`" check still reads the session's times. The pty.log rewrite goes
+  through the directory's file descriptor, refusing links, and a rewrite that
+  fails deletes pty.log rather than leave the split secret in it. The scan
   reads every file in overlapping chunks, whatever its size, and redacts the
   token, raw and JSON-escaped, in files and in run.json, even across chunk
   boundaries, and also when the reference check is off or the scan fails
