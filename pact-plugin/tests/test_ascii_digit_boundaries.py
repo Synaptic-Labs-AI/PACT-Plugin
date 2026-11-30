@@ -86,6 +86,14 @@ class TestThePullRequestNumber:
         ):
             assert session_end.check_unpaused_pr(tasks=tasks, project_slug="p") is None
 
+    def test_control_a_handoff_link_with_an_ascii_number_reaches_the_pr_check(self):
+        tasks = [{"metadata": {"handoff": {"x": "https://github.com/o/r/pull/42"}}}]
+        with patch("session_end.read_events", return_value=[]), patch(
+            "session_end.check_pr_state", return_value=None,
+        ) as checked:
+            session_end.check_unpaused_pr(tasks=tasks, project_slug="p")
+        assert checked.called, "an ASCII PR number never reached the PR check"
+
 
 class TestTheBacklogRef:
     @pytest.mark.parametrize("digit", NON_ASCII_DIGITS)
