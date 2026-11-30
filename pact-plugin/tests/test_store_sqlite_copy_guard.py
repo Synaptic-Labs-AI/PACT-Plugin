@@ -52,10 +52,11 @@ def _imports_a_store_fixture(tree, store_fixtures):
     return False
 
 
-def _store_fixtures():
-    """The fixtures modules that reach the store, directly or through another
-    fixtures module."""
-    trees = {path.stem: ast.parse(path.read_text(encoding="utf-8")) for path in (TESTS / "fixtures").glob("*.py")}
+def _store_fixtures(directory=None):
+    """The fixtures modules (of `directory`, the suite's fixtures by default)
+    that reach the store, directly or through another fixtures module."""
+    directory = TESTS / "fixtures" if directory is None else directory
+    trees = {path.stem: ast.parse(path.read_text(encoding="utf-8")) for path in directory.glob("*.py")}
     found = {stem for stem, tree in trees.items() if _reads_the_store(tree, frozenset())}
     while True:
         more = {stem for stem, tree in trees.items() if stem not in found and _imports_a_store_fixture(tree, found)}
@@ -153,6 +154,18 @@ def test_the_guard_sees_a_store_reached_through_a_fixtures_module():
     for source, offends in cases.items():
         tree = ast.parse(source)
         assert (_reads_the_store(tree, store_fixtures) and _imports_stdlib_sqlite3(tree)) is offends, source
+
+
+def test_a_store_fixture_is_found_through_a_chain_of_fixtures(tmp_path):
+    """The transitive pass: a fixtures module that imports one that imports
+    the memory scripts reaches the store too, at any depth, and one that
+    imports neither does not. RED WHEN the pass stops after the direct
+    readers."""
+    (tmp_path / "direct.py").write_text("from scripts.database import db_connection\n")
+    (tmp_path / "once.py").write_text("from fixtures.direct import helper\n")
+    (tmp_path / "twice.py").write_text("from fixtures import once\n")
+    (tmp_path / "plain.py").write_text("import json\n")
+    assert _store_fixtures(tmp_path) == {"direct", "once", "twice"}
 
 
 def test_the_store_fixtures_include_a_fixture_that_reaches_the_store():
