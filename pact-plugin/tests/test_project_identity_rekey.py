@@ -374,12 +374,11 @@ class TestFilesCollision:
 # ---------------------------------------------------------------------------
 
 def _vec_store(env, monkeypatch_query_only=False):
-    """A store with a REAL vec0 table (dimension 3, no embedding model needed).
-
-    `_init_vector_table` is neutralised so `ensure_initialized` cannot size the
-    table from the embedding service and drop this fixture's table. The code
-    under test is the rekey's delete+insert, not schema sizing.
+    """A store with a REAL vec0 table (dimension 3, no embedding model needed),
+    or a skip where the sqlite-vec extension is not installed. The code under
+    test is the rekey's delete+insert, not schema sizing.
     """
+    pytest.importorskip("sqlite_vec", reason="the sqlite-vec extension is not installed here")
     conn = db_sqlite3.connect(str(env.store))
     conn.row_factory = db_sqlite3.Row
     from helpers import create_test_schema
@@ -413,12 +412,11 @@ def _vec_store(env, monkeypatch_query_only=False):
 
 class TestVectorMove:
     def test_the_embedding_blob_moves_to_the_target_partition(
-        self, rekey_env, monkeypatch
+        self, rekey_env
     ):
         """Catches a rekey that drops vectors (semantic search silently loses
         the memory) or re-embeds them (wasted work and possible drift)."""
         conn, blob = _vec_store(rekey_env)
-        monkeypatch.setattr(db, "_init_vector_table", lambda connection: True)
         try:
             counters = rekey_project(conn, LEGACY, CANONICAL, dry_run=False)
             row = conn.execute(
@@ -431,14 +429,13 @@ class TestVectorMove:
             conn.close()
 
     def test_a_dry_run_counts_the_vector_move_and_rolls_it_back(
-        self, rekey_env, monkeypatch
+        self, rekey_env
     ):
         """A dry run moves the vector inside its savepoint, so it reports the
         apply's `vectors_moved`, then rolls the move back. Catches a dry run
         that leaves the vector under the target partition, and one that skips
         the vector work and under-reports what an apply would move."""
         conn, blob = _vec_store(rekey_env)
-        monkeypatch.setattr(db, "_init_vector_table", lambda connection: True)
         try:
             counters = rekey_project(conn, LEGACY, CANONICAL, dry_run=True)
             row = conn.execute(
@@ -452,7 +449,7 @@ class TestVectorMove:
             conn.close()
 
     def test_a_memory_without_a_vector_row_is_skipped_not_pending(
-        self, rekey_env, monkeypatch
+        self, rekey_env
     ):
         """A MISSING vector is a skip, never a pending repair.
 
@@ -471,7 +468,6 @@ class TestVectorMove:
             (LEGACY,),
         )
         conn.commit()
-        monkeypatch.setattr(db, "_init_vector_table", lambda connection: True)
         try:
             counters = rekey_project(conn, LEGACY, CANONICAL, dry_run=False)
             assert counters["memories"] == 2
@@ -488,7 +484,6 @@ class TestVectorMove:
         """Catches a silent claim that vectors followed when the extension
         could not be loaded; catch-up repairs pending rows."""
         conn, _ = _vec_store(rekey_env)
-        monkeypatch.setattr(db, "_init_vector_table", lambda connection: True)
         monkeypatch.setattr(db, "SQLITE_EXTENSIONS_ENABLED", False)
         try:
             counters = rekey_project(conn, LEGACY, CANONICAL, dry_run=False)
@@ -1201,14 +1196,12 @@ class TestSubsetMove:
             assert (counters["memories"], counters["from_bucket_empty"]) == (1, False), counters
             assert conn.execute("SELECT project_id FROM memories WHERE id = 'm-late'").fetchone()[0] == CANONICAL
 
-    def test_a_subset_move_moves_only_its_memories_vectors(self, rekey_env, monkeypatch):
+    def test_a_subset_move_moves_only_its_memories_vectors(self, rekey_env):
         """With the vector extension loaded, only the moved memory's vector
         changes partition, with the same blob; the staying memory's vector
         stays. RED WHEN the subset move moves every vector of the bucket, or
         none."""
-        pytest.importorskip("sqlite_vec", reason="the sqlite-vec extension is not installed here")
         conn, blob = _vec_store(rekey_env)
-        monkeypatch.setattr(db, "_init_vector_table", lambda connection: True)
         try:
             conn.execute(
                 "INSERT INTO memories (id, context, project_id, session_id, created_at, updated_at) "
