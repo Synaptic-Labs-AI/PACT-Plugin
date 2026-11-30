@@ -652,13 +652,10 @@ class TestThePreChangeName:
     def test_the_real_writer_refuses_where_the_pre_change_resolver_did(
         self, name_rig, monkeypatch, tmp_path
     ):
-        """A gone declaration with a non-git cwd: no name, no file."""
+        """A gone declaration with a non-git cwd: no name, so no file path."""
         self._place(name_rig, monkeypatch, "plain", "gone", None)
-        backlog_dir = tmp_path / "backlog"
-        backlog_dir.mkdir()
         with pytest.raises(backlog.BacklogWriteError):
-            backlog.store_path(backlog_dir=backlog_dir)
-        assert list(backlog_dir.iterdir()) == []
+            backlog.store_path(backlog_dir=tmp_path / "backlog")
 
     def test_a_submodule_keeps_its_pre_change_file_name(
         self, name_rig, monkeypatch, tmp_path

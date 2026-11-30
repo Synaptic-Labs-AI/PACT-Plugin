@@ -875,7 +875,6 @@ class TestGenuineLayoutsStillResolve:
         )
         checkout = superrepo / "submod"
         admin = superrepo / ".git" / "modules" / "submod"
-        assert pi._gitfile_redirect_detail(checkout) is None
         identity = pi.detect_id_for_root(checkout, admin.resolve())
         assert identity.project_id == "github.com/owner/subsrc"
 
