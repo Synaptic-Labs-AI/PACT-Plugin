@@ -6191,7 +6191,12 @@ def _holds_by_form(graph, module: str, function, value, level: int, deep, seen) 
             graph, function, value.value.id) else None
         if package is not None and not package[1]:
             # `project_module.name`
-            return bool(graph.load(package[0])) and again(package[0], None, ast.Name(id=value.attr, ctx=ast.Load()))
+            # One node per module and name, kept on the graph: `_holds` keys
+            # what it proved by node identity, so a node freed after its proof
+            # would hand its address to the next one built.
+            names = graph.__dict__.setdefault("_module_names", {})
+            node = names.setdefault((package[0], value.attr), ast.Name(id=value.attr, ctx=ast.Load()))
+            return bool(graph.load(package[0])) and again(package[0], None, node)
         held = _field_values(graph, value.attr)
         return held is not None and all(again(where, scope, item) for where, scope, item in held)
     if isinstance(value, ast.Call):
@@ -8979,3 +8984,34 @@ def test_route_inputs_reads_both_key_parameters_and_a_self_call(tmp_path, monkey
     monkeypatch.setattr(module, "_pass_openings", no_openings)
     envs = sorted(condition[1] for condition in route_inputs() if condition[0] == "env")
     assert envs == ["A", "B", "M"], envs
+
+
+def test_a_held_value_proof_does_not_reuse_a_freed_node(tmp_path, monkeypatch):
+    """`_holds` remembers what it has proved by node identity. The name
+    node it builds for `module.NAME` must stay alive for the proof, or the
+    next one built can take its address and read as already proved: here
+    `m2.GOOD + m2.BAD` would hold because `m2.GOOD` does."""
+    import ast
+    import sys
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "m2.py").write_text(
+        "class Box:\n    pass\n\n\ndef make():\n    return Box()\n\n\nGOOD = 'x'\nBAD = make()\n"
+    )
+    (package / "m.py").write_text(
+        "from pkg import m2\n\n\ndef good():\n    return m2.GOOD\n\n\n"
+        "def bad():\n    return m2.BAD\n\n\ndef both():\n    return m2.GOOD + m2.BAD\n"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "_PROJECT_ROOTS", (tmp_path,))
+    graph = _DetectionGraph()
+    assert graph.load("pkg.m") and graph.load("pkg.m2")
+
+    def holds(name):
+        function = graph.defs[("pkg.m", name)]
+        returned = next(node.value for node in ast.walk(function) if isinstance(node, ast.Return))
+        return _holds(graph, "pkg.m", function, returned, 0, True, set())
+
+    assert (holds("good"), holds("bad")) == (True, False)  # control
+    assert all(holds("both") is False for _ in range(50))
