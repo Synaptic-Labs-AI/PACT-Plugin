@@ -31,6 +31,44 @@ from scripts.memory_api import PACTMemory, _DetectedIdentity
 
 _LEGACY = "Legacy-Bucket"
 _TARGET = "host/owner/repo"
+_SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "skills" / "pact-memory" / "scripts"
+
+
+def _hand_rolled_rekey_commands(directory: Path) -> list:
+    """(file, line) of each rekey command a module in `directory` builds
+    outside `render_rekey_command`: a string piece holding `project-id
+    rekey` followed by a flag, or a list or tuple holding the word "rekey".
+    Docstrings are skipped."""
+    import ast
+    import re
+
+    command = re.compile(r"project-id rekey\s+-")
+    # Prose that shows the command's shape with a placeholder for the id
+    # (`--from=FOLDER_NAME`, `--from=<id>`) names no bucket, so it is not
+    # a command built by hand.
+    placeholder = re.compile(r"--from=(?:[A-Z][A-Z_]+\b|<)")
+    found = []
+    for path in sorted(directory.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        skip = set()
+        for node in ast.walk(tree):
+            body = getattr(node, "body", None)
+            if isinstance(body, list) and body and isinstance(body[0], ast.Expr) \
+                    and isinstance(body[0].value, ast.Constant):
+                skip.add(id(body[0].value))
+            if isinstance(node, ast.FunctionDef) and node.name == "render_rekey_command":
+                skip.update(id(sub) for sub in ast.walk(node))
+        for node in ast.walk(tree):
+            if id(node) in skip:
+                continue
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                    and command.search(node.value) and not placeholder.search(node.value):
+                found.append((path.name, node.lineno))
+            elif isinstance(node, (ast.List, ast.Tuple)) and any(
+                isinstance(item, ast.Constant) and item.value == "rekey" for item in node.elts
+            ):
+                found.append((path.name, node.lineno))
+    return found
 
 
 def _assert_rekey_argv(argv, from_id, store) -> None:
@@ -279,13 +317,40 @@ class TestSuppliedIdentityDoesNotWiden:
 
 
 class TestEveryRenderSurfaceUsesTheHelper:
-    """STRUCTURAL PIN: a sentinel in, the sentinel out, on EVERY surface.
+    """STRUCTURAL PIN: a sentinel in, the sentinel out, on five runtime
+    surfaces; a source census for every other one.
 
     A hostile-id round-trip per surface cannot catch a future bypass: four
     spellings of a correct string all pass. Replacing the helper with a
     sentinel can, because a surface that hand-rolls the join renders the real
-    command and the assertion reddens.
+    command and the assertion reddens. The surfaces not driven here (the
+    refusal's partial move, the list envelope's earlier ids) are covered by
+    `test_no_memory_script_builds_a_rekey_command_by_hand`.
     """
+
+    def test_no_memory_script_builds_a_rekey_command_by_hand(self):
+        """RED WHEN a memory script outside `render_rekey_command` writes a
+        rekey command itself: a string holding `project-id rekey` followed by
+        a flag, or an argv list holding "rekey". Docstrings, and prose that
+        shows the shape with a placeholder id, are not commands."""
+        assert _hand_rolled_rekey_commands(_SCRIPTS_DIR) == []
+
+    @pytest.mark.parametrize("source, rolled", [
+        ("def f(b):\n    return f'python3 cli.py project-id rekey --from={b}'\n", True),
+        ("def f(b):\n    return ['python3', 'cli.py', 'project-id', 'rekey', '--from', b]\n", True),
+        ("def render_rekey_command(b):\n    return ['project-id', 'rekey', b]\n", False),
+        ("def f():\n    return {'rekey': None}\n", False),
+        ("def f():\n    '''Run project-id rekey --from=X.'''\n", False),
+        ("def f():\n    return 'no command: `project-id rekey` refuses it'\n", False),
+        ("def f():\n    return 'preview `project-id rekey --from=FOLDER_NAME --to=x`'\n", False),
+        ("def f(b):\n    return 'project-id rekey --from=' + b\n", True),
+    ])
+    def test_the_census_sees_a_hand_rolled_command(self, tmp_path, source, rolled):
+        """Control rows for the census: a command built in an f-string or an
+        argv list is found; the helper itself, a dict key, a docstring and
+        prose naming the verb are not."""
+        (tmp_path / "m.py").write_text(source, encoding="utf-8")
+        assert bool(_hand_rolled_rekey_commands(tmp_path)) is rolled
 
     def test_a_sentinel_reaches_every_render_surface(
         self, tmp_path, monkeypatch, caplog, capfd
