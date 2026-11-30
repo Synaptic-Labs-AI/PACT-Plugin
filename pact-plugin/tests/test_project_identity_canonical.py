@@ -465,6 +465,7 @@ class TestCanonicalGrammar:
             "host:65536/owner/repo",
             "host:022/owner/repo",
             "host/owner/répo",
+            "h.-a/owner/repo",
             None,
             7,
         ],

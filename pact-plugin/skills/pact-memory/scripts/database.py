@@ -1210,7 +1210,7 @@ CANONICAL_ID_MAX_LENGTH = 255
 # A host is a DNS name, or an IPv6 literal in brackets in its one compressed
 # spelling (`is_canonical_id` checks the spelling).
 CANONICAL_ID_RE = re.compile(
-    r"(?:[a-z0-9](?:(?:[a-z0-9_-]|\.(?!\.))*[a-z0-9])?|\[(?P<ipv6>[0-9a-f:.]+)\])"
+    r"(?:[a-z0-9](?:(?:[a-z0-9_-]|\.(?![.-]))*[a-z0-9])?|\[(?P<ipv6>[0-9a-f:.]+)\])"
     r"(?::(?P<port>[1-9][0-9]{0,4}))?"
     r"(?:/(?:[A-Za-z0-9._~!$&'()*+,=-]|%[0-9A-F]{2})+)+"
 )
