@@ -1383,9 +1383,14 @@ def routed_matrix(null_rig):
                     if not (declared is not None and unaddressable):
                         errors[(cause, layout, route)] = repr(exc)
                     continue
+                # Ask git where the route was pointed: its cwd, unless the
+                # route left for `elsewhere` to declare the target, where git
+                # finds nothing and would excuse any bind.
+                here = os.getcwd()
+                pointed = str(target) if os.path.commonpath([here, str(elsewhere)]) == str(elsewhere) else here
                 looked = subprocess.run(
-                    ["git", "rev-parse", "--git-dir"], cwd=os.getcwd(), env=dict(os.environ),
-                    capture_output=True, text=True, timeout=30,
+                    ["git", "rev-parse", "--git-dir"], cwd=pointed if os.path.isdir(pointed) else here,
+                    env=dict(os.environ), capture_output=True, text=True, timeout=30,
                 )
             _, rung = routes._answer(detected)
             if rung not in sources:
