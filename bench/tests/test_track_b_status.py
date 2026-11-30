@@ -1054,6 +1054,41 @@ def test_changed_paths_lists_both_sides_of_a_rename(tmp_path: Path) -> None:
     ]
 
 
+def test_provenance_object_ids_ignore_a_replace_ref(tmp_path: Path) -> None:
+    # A refs/replace entry swaps the HEAD commit for one with a forged tree. The dirty flags read
+    # status through the runner's own git dir, which has no replace refs, so the published object
+    # ids must name the tree that status compared against, not the replacement's.
+    repo = _bench_repo(tmp_path)
+    env = track_b.git_env()
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            [*track_b.GIT, "--no-replace-objects", *args], cwd=repo, env=env, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    real_tree = git("rev-parse", "HEAD:bench/tasks")
+    real_runner = git("rev-parse", "HEAD:bench/runner")
+    real = git("rev-parse", "HEAD")
+    git("checkout", "-q", "--orphan", "forged")
+    (repo / "bench/tasks/t/task.json").write_text("forged\n", encoding="utf-8")
+    (repo / "bench/runner/x.py").write_text("forged\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "--no-gpg-sign", "-m", "forged")
+    forged = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-f", "main")
+    git("replace", real, forged)
+    # Control: plain git now resolves HEAD's tree through the replacement.
+    plain = subprocess.run(
+        ["git", "rev-parse", "HEAD:bench/tasks"], cwd=repo, check=True, capture_output=True, text=True,
+        env={key: value for key, value in env.items() if key != "GIT_NO_REPLACE_OBJECTS"},
+    ).stdout.strip()
+    assert plain != real_tree
+    record = track_b.harness_provenance(claude=repo / "no-claude", repo=repo)
+    assert (record["tasks_dirty"], record["runner_dirty"]) == (False, False)
+    assert record["tasks_tree"] == real_tree
+    assert record["runner_objects"]["bench/runner"] == real_runner
+
+
 def test_changed_paths_is_none_outside_a_repository(tmp_path: Path) -> None:
     plain = tmp_path / "plain"
     plain.mkdir()

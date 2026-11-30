@@ -204,11 +204,13 @@ def invalid_task_dirs(root: Path = TASKS) -> list[str]:
 
 
 def git_env() -> dict[str, str]:
-    """The host environment minus every GIT_* key, global/system git config neutralised, and
-    the fixed pact-bench identity. Deliberately not prepare._git: that raises SystemExit,
+    """The host environment minus every GIT_* key, global/system git config and replace refs
+    neutralised, and the fixed pact-bench identity. Deliberately not prepare._git: that raises SystemExit,
     which would escape run_one's and run_matrix's `except Exception` handlers."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    env.update(SEED_IDENTITY, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    # GIT_NO_REPLACE_OBJECTS: a refs/replace entry in a repository must not change which tree an
+    # object id names (tasks_tree, runner_objects), since the dirty flags' status never reads one.
+    env.update(SEED_IDENTITY, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1")
     return env
 
 
