@@ -390,6 +390,15 @@ def _provider_token(probe: Path) -> str | None:
         return None
 
 
+def _path_outside_repo(path: str) -> str:
+    """PATH without its entries inside the repository: every child that runs subject code (the
+    session and the verifier) gets this one rule, so neither resolves the repo's tools first."""
+    repo = str(REPO.resolve())
+    return os.pathsep.join(
+        entry for entry in path.split(os.pathsep) if entry and entry != repo and not entry.startswith(f"{repo}/")
+    )
+
+
 def build_env(probe: Path, live: Path) -> dict[str, str]:
     """The subject's environment, every scratch path inside the job's private directory."""
     manifest = json.loads((probe / "manifest.json").read_text(encoding="utf-8"))
@@ -406,10 +415,7 @@ def build_env(probe: Path, live: Path) -> dict[str, str]:
     # repository (a venv's bin, say) are dropped. Entries under the operator's home stay, so the
     # subject keeps the baseline's tools (~/.local/bin, ~/.cargo/bin, plugin bin dirs); the
     # same-uid limit already makes the home reachable, and the README says so.
-    repo = str(REPO.resolve())
-    env["PATH"] = os.pathsep.join(
-        entry for entry in env.get("PATH", "").split(os.pathsep) if entry and entry != repo and not entry.startswith(f"{repo}/")
-    )
+    env["PATH"] = _path_outside_repo(env.get("PATH", ""))
     # CLAUDE.md loading stays on in both arms (PACT's teammates and post-compaction context read
     # the workspace CLAUDE.md). Operator memory is kept out by the pre-session refusals in
     # make_workspace and seed_workspace and caught after the session by memory_outside_workspace.
@@ -600,6 +606,8 @@ def _verifier_env(run_dir: Path, marker: str | None = None) -> dict[str, str]:
         # GIT_WORK_TREE never reach this env (it is an allowlist).
         GIT_CEILING_DIRECTORIES=str(run_dir),
     )
+    if "PATH" in env:
+        env["PATH"] = _path_outside_repo(env["PATH"])
     if marker is not None:
         env[RUN_MARKER_KEY] = marker
     return env

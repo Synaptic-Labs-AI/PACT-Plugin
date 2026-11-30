@@ -325,6 +325,14 @@ def _real_shaped_probe(root: Path) -> Path:
     return probe
 
 
+def test_the_verifier_path_drops_repository_entries_as_the_session_path_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", os.pathsep.join([f"{track_b.REPO}/.venv/bin", f"{Path.home()}/.local/bin", "/usr/bin"]))
+    path = track_b._verifier_env(tmp_path / "run")["PATH"].split(os.pathsep)
+    assert path == [f"{Path.home()}/.local/bin", "/usr/bin"]
+
+
 def test_nothing_the_runner_derives_from_the_probe_names_a_host_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
