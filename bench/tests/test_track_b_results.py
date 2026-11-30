@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from runner import track_b
+from runner import track_b, verdict
 
 ROOT = Path(__file__).resolve().parents[2]
 TRACK_B = ROOT / "bench" / "track-b"
@@ -499,10 +499,9 @@ def check_changed_verdicts(scorecard: dict) -> None:
         if item["reverified_status"] not in track_b.MEASURED_STATUSES:
             continue
         if item["reverified_hidden_passed"]:
-            counts = item["reverified_counts"]
-            assert counts["passed"] >= 1 and counts["skipped"] == 0 and counts["failed"] == 0, (
-                f"{key}: success without a passing report"
-            )
+            # The runner's verdict rule, not a copy; the record keeps the counts only, and the
+            # re-verification already judged its exit code and report.
+            assert verdict.is_pass(0, item["reverified_counts"]), f"{key}: success without a passing report"
             passes[key] += 1
         else:
             non_passes[key] += 1
@@ -556,6 +555,7 @@ def test_a_valid_changed_verdict_passes() -> None:
         (_changed(reverified_counts={"passed": 1, "failed": 0, "skipped": 1, "xfailed": 0}), "without a passing report"),
         (_changed(reverified_counts={"passed": 0, "failed": 0, "skipped": 0, "xfailed": 1}), "without a passing report"),
         (_changed(reverified_counts={"passed": 1, "failed": 1, "skipped": 0, "xfailed": 0}), "without a passing report"),
+        (_changed(reverified_counts={"passed": 1, "failed": 0, "skipped": 0, "xfailed": 1}), "without a passing report"),
         (_changed(reverified_status="timeout", original_status="timeout", original_hidden_passed=True,
                   reverified_hidden_passed=True), "did not change"),
         ({key: value for key, value in _changed().items() if key != "original_status"}, "missing fields"),
@@ -563,7 +563,7 @@ def test_a_valid_changed_verdict_passes() -> None:
         (_changed(condition="nobody"), "names no aggregate row"),
     ],
     ids=["unchanged", "integrity-failed", "success-with-skip", "success-with-no-pass", "success-with-a-failure",
-         "timeout-verdict-unchanged", "missing-field", "missing-reverified-verdict", "unknown-row"],
+         "success-with-an-xfail", "timeout-verdict-unchanged", "missing-field", "missing-reverified-verdict", "unknown-row"],
 )
 def test_a_bad_changed_verdict_is_refused(item: dict, message: str) -> None:
     with pytest.raises(AssertionError, match=message):
