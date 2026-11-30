@@ -163,7 +163,10 @@ def test_a_read_verb_judges_the_buckets_once(renamed, monkeypatch):
     with patch("scripts.memory_api._ensure_ready"):
         memory.list(limit=5)
     assert len(calls) == 1, calls
-    # A verb that does not take its prepared scope leaves none behind.
+    # A verb that does not take a prepared scope leaves none behind: one
+    # left over from an earlier read (planted here, since `get` by full id
+    # prepares none) is cleared when the verb's store call ends.
+    memory._ready_read_scope = ("left", "over")
     with patch("scripts.memory_api._ensure_ready"):
         memory.get("0" * 32)
     assert getattr(memory, "_ready_read_scope", None) is None
