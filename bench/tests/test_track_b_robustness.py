@@ -351,3 +351,62 @@ def test_output_tail_reads_the_end_of_the_file_and_any_captured_text(tmp_path: P
     assert track_b._output_tail(path).endswith("THE END")
     assert len(track_b._output_tail(path)) == track_b.OUTPUT_TAIL_CHARS
     assert track_b._output_tail(tmp_path / "absent", "captured", None) == "captured"
+
+
+
+# --- redaction keeps the session's file times and the terminal log's structure ------------
+
+import subprocess  # noqa: E402
+import time as _time  # noqa: E402
+
+SECRET = "sk-test-SECRET-1234567890"
+
+
+def _retained_with_secret(tmp_path: Path) -> tuple[dict, Path]:
+    run_dir = tmp_path / "run"
+    workspace = run_dir / "workspace"
+    workspace.mkdir(parents=True)
+    (workspace / "a.py").write_text("x = 1\n", encoding="utf-8")
+    env = track_b.git_env()
+    for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "--no-gpg-sign", "-m", "s"]):
+        subprocess.run([*track_b.GIT, *args], cwd=workspace, env=env, check=True)
+    (workspace / "notes.txt").write_text("token was " + SECRET + "\n", encoding="utf-8")  # session output
+    old = _time.time() - 120
+    for path in (workspace / "notes.txt", workspace / "a.py"):
+        os.utime(path, (old, old))
+    (run_dir / "pty.log").write_text("log\n", encoding="utf-8")
+    os.utime(run_dir / "pty.log", (old + 10, old + 10))
+    head = subprocess.run([*track_b.GIT, "rev-parse", "HEAD"], cwd=workspace, env=env, capture_output=True, text=True)
+    return {"commit": head.stdout.strip()}, run_dir
+
+
+def test_scan_redaction_keeps_file_times_so_a_later_integrity_check_still_passes(tmp_path: Path) -> None:
+    row, run_dir = _retained_with_secret(tmp_path)
+    assert reverify.check_integrity(row, run_dir)[0] == []
+    before = (run_dir / "workspace" / "notes.txt").stat().st_mtime_ns
+    live = tmp_path / "live"
+    live.mkdir()
+    scan = track_b.isolation_scan([run_dir], live, tmp_path, [SECRET], harness_root=run_dir)
+    assert scan["redacted"] == ["run/workspace/notes.txt"]
+    assert SECRET not in (run_dir / "workspace" / "notes.txt").read_text(encoding="utf-8")
+    assert (run_dir / "workspace" / "notes.txt").stat().st_mtime_ns == before
+    assert reverify.check_integrity(row, run_dir)[0] == []
+
+
+def test_masking_in_place_keeps_file_times(tmp_path: Path) -> None:
+    path = tmp_path / "f.txt"
+    path.write_text("a " + SECRET + " b", encoding="utf-8")
+    os.utime(path, (1_000_000, 1_000_000))
+    assert track_b._mask_secrets(path, [SECRET.encode()]) == 1
+    assert SECRET not in path.read_text(encoding="utf-8") and path.stat().st_mtime == 1_000_000
+
+
+def test_split_secret_redaction_keeps_the_log_times_and_every_other_byte(tmp_path: Path) -> None:
+    log = tmp_path / "pty.log"
+    raw = b"line one\r\nkey: " + SECRET[:8].encode() + b"\x1b[0m\r\n" + SECRET[8:].encode() + b"\r\nlast\n"
+    log.write_bytes(raw)
+    os.utime(log, (2_000_000, 2_000_000))
+    assert track_b.redact_split_secrets(log, [SECRET]) is True
+    text = log.read_bytes()
+    assert text == raw.replace(SECRET[:8].encode(), b"*" * 8).replace(SECRET[8:].encode(), b"*" * (len(SECRET) - 8))
+    assert log.stat().st_mtime == 2_000_000

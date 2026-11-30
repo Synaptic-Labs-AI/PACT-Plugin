@@ -1348,7 +1348,9 @@ def test_a_secret_the_terminal_split_is_redacted_from_pty_log(tmp_path: Path) ->
     assert TOKEN.encode() not in log.read_bytes()
     assert track_b.redact_split_secrets(log, [TOKEN]) is True
     text = log.read_bytes()
-    assert TOKEN[half:].encode() not in text and b"[REDACTED]" in text
+    # Only the secret's own bytes are masked: the wrap and the escape sequences stay.
+    assert TOKEN[half:].encode() not in text and TOKEN[:half].encode() not in text
+    assert text == b"key: " + b"*" * half + b"\x1b[31m\r\n" + b"*" * (len(TOKEN) - half) + b"\x1b]0;t\x07 end\n"
     clean = tmp_path / "clean.log"
     clean.write_bytes(b"\x1b[31mnothing here\r\n")
     assert track_b.redact_split_secrets(clean, [TOKEN]) is False

@@ -303,8 +303,11 @@ is closable by environment-only isolation:
   not the token file read again after the session; their count is
   `isolation.redaction_secrets`, and a row with none is not clean. pty.log is
   also checked with terminal escape sequences and line breaks removed; a secret
-  visible only there is redacted by rewriting pty.log as that plain text
-  (`isolation.split_secret_pty_log`), and the row is not clean. The scan
+  visible only there is redacted by overwriting its characters with `*` where
+  they sit in pty.log, line breaks and escape sequences kept
+  (`isolation.split_secret_pty_log`), and the row is not clean. Every
+  redaction and in-place mask keeps the file's modification time, so a later
+  re-verification's "newer than `pty.log`" check still reads the session's times. The scan
   reads every file in overlapping chunks, whatever its size, and redacts the
   token, raw and JSON-escaped, in files and in run.json, even across chunk
   boundaries, and also when the reference check is off or the scan fails

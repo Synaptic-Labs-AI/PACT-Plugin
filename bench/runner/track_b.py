@@ -35,6 +35,7 @@ USED BY
 from __future__ import annotations
 
 import argparse
+import bisect
 import concurrent.futures
 import errno
 import fcntl
@@ -1196,6 +1197,10 @@ def _redact_file(path: Path, values: list[bytes], limit: int = SCAN_FILE_CAP) ->
                     out.write(window[:cut])
                     carry = window[cut:]
                 out.write(carry)
+            # The redacted copy keeps the original's times: a later integrity check reads the
+            # session's file times, and the harness's rewrite is not the subject's write.
+            original = os.fstat(fd)
+            os.utime(temp, ns=(original.st_atime_ns, original.st_mtime_ns), dir_fd=parent, follow_symlinks=False)
             os.replace(temp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
         finally:
             os.close(fd)
@@ -1215,22 +1220,70 @@ _TERMINAL_NOISE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x0
 
 def redact_split_secrets(path: Path, secrets: list[str]) -> bool:
     """For a terminal stream (pty.log): when a secret appears only once escape sequences and
-    line breaks are removed, rewrite the file as that plain text with the secret redacted, and
-    return True; the raw redaction cannot see such an occurrence. False when there is none, or
-    the file is absent or past SCAN_FILE_CAP (the scan quarantines that one)."""
+    line breaks are removed, overwrite each of its characters with "*" where it sits in the
+    original bytes, and return True; the raw redaction cannot see such an occurrence. Only the
+    secret's own bytes change: line breaks, escape sequences and the file's times are kept.
+    False when there is none, or the file is absent or past SCAN_FILE_CAP (the scan
+    quarantines that one)."""
     values = _secret_forms(secrets)
     data = verdict.read_regular(path, SCAN_FILE_CAP) if values else None
     if not data:
         return False
-    plain = _TERMINAL_NOISE.sub(b"", data)
-    if not any(value in plain for value in values):
+    # The plain text as segments (plain start, original start); a plain offset maps back to the
+    # original through the segment holding it.
+    starts: list[int] = []
+    origins: list[int] = []
+    pieces: list[bytes] = []
+    plain_length = position = 0
+    for match in [*_TERMINAL_NOISE.finditer(data), None]:
+        end = len(data) if match is None else match.start()
+        if end > position:
+            starts.append(plain_length)
+            origins.append(position)
+            pieces.append(data[position:end])
+            plain_length += end - position
+        if match is not None:
+            position = match.end()
+    plain = b"".join(pieces)
+    hits = [
+        (found, len(value))
+        for value in values
+        for found in _occurrences(plain, value)
+    ]
+    if not hits:
         return False
-    for value in values:
-        plain = plain.replace(value, b"[REDACTED]")
-    temp = path.with_name(f".{path.name}.plain-{os.getpid()}")
-    temp.write_bytes(plain)
-    os.replace(temp, path)
+    masked = bytearray(data)
+    for found, length in hits:
+        for offset in range(found, found + length):
+            segment = bisect.bisect_right(starts, offset) - 1
+            masked[origins[segment] + offset - starts[segment]] = ord("*")
+    original = os.stat(path, follow_symlinks=False)
+    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        temp = f".{path.name}.plain-{os.getpid()}"
+        out_fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        try:
+            with os.fdopen(out_fd, "wb") as out:
+                out.write(masked)
+            os.utime(temp, ns=(original.st_atime_ns, original.st_mtime_ns), dir_fd=parent, follow_symlinks=False)
+            os.replace(temp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+        finally:
+            try:
+                os.unlink(temp, dir_fd=parent)
+            except FileNotFoundError:
+                pass
+    finally:
+        os.close(parent)
     return True
+
+
+def _occurrences(data: bytes, value: bytes) -> list[int]:
+    """Every start offset of value in data, overlapping ones included."""
+    found, start = [], data.find(value)
+    while start != -1:
+        found.append(start)
+        start = data.find(value, start + 1)
+    return found
 
 
 def _after_store_opened(harness_root: Path | None, label: str) -> None:
@@ -1279,6 +1332,9 @@ def _mask_secrets(path: Path, values: list[bytes]) -> int:
                 offset += len(chunk)
                 carry = window[-keep:] if keep else b""
             position = max(end, position + 1)
+        if masked:
+            # Masked in place, times kept: the harness's rewrite is not the subject's write.
+            os.utime(fd, ns=(info.st_atime_ns, info.st_mtime_ns))
         return masked
     finally:
         os.close(fd)
