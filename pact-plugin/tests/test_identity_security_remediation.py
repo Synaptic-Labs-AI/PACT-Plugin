@@ -192,22 +192,32 @@ class TestOverrideContract:
         assert read.reason == "not_regular"
 
     def test_the_reason_token_is_documented(self):
-        """Catches a reason token that no consumer can anticipate: every
-        reason read_override itself returns is named in OverrideRead's
-        docstring, not_regular among them, so a docstring that keeps a token
+        """Catches a reason token that no consumer can anticipate: the
+        reasons read_override returns, its own and those the pin's text rule
+        (`database.pin_file_value`) hands it, are exactly the tokens
+        OverrideRead's docstring quotes, so a docstring that keeps a token
         the reader no longer returns, or one the reader adds, fails."""
         import ast
         import inspect
+        import re
+
+        from scripts import database
 
         tree = ast.parse(inspect.getsource(pi.read_override).lstrip())
-        returned = {
+        own = {
             node.args[2].value for node in ast.walk(tree)
             if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "OverrideRead"
             and len(node.args) == 3 and isinstance(node.args[2], ast.Constant) and isinstance(node.args[2].value, str)
         }
-        assert "not_regular" in returned, returned  # control: the reader returns the token
-        doc = pi.OverrideRead.__doc__ or ""
-        assert [token for token in sorted(returned) if token not in doc] == [], returned
+        rule = ast.parse(inspect.getsource(database.pin_file_value))
+        handed = {
+            node.value.elts[1].value for node in ast.walk(rule)
+            if isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple) and len(node.value.elts) == 2
+            and isinstance(node.value.elts[1], ast.Constant) and isinstance(node.value.elts[1].value, str)
+        }
+        assert "not_regular" in own and "not_canonical" in handed, (own, handed)  # control: both are read
+        documented = set(re.findall(r'"([a-z0-9_]+)"', pi.OverrideRead.__doc__ or ""))
+        assert own | handed == documented, (own | handed) ^ documented
 
 
 # ---------------------------------------------------------------------------
