@@ -325,8 +325,11 @@ _CATCHUP_PROJECTS: ContextVar[Optional[tuple]] = ContextVar(
 def catchup_projects(project_ids) -> Iterator[None]:
     """Limit the embedding catch-up inside this block to `project_ids`, the
     read scope of the read that runs it, so a read embeds no other project's
-    memories. An empty scope embeds nothing."""
-    token = _CATCHUP_PROJECTS.set(tuple(project_ids))
+    memories. An empty scope embeds nothing. A str is ONE id, as
+    `database.normalise_project_scopes` reads it, never its characters."""
+    token = _CATCHUP_PROJECTS.set(
+        (project_ids,) if isinstance(project_ids, str) else tuple(project_ids)
+    )
     try:
         yield
     finally:

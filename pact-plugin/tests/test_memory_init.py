@@ -3891,3 +3891,16 @@ def test_clearing_the_marker_lets_reads_try_again(tmp_path, monkeypatch):
     with config.catchup_projects(("github.com/o/a",)):
         memory_init.maybe_embed_pending()
     assert len(ran) == 4, ran
+
+
+def test_catchup_projects_takes_a_str_as_one_id():
+    """A single id passed as a str bounds the catch-up to that id, as
+    normalise_project_scopes reads a str; a sequence keeps its ids. RED WHEN
+    the str is split into its characters."""
+    from scripts.config import catchup_projects, catchup_projects_bound
+
+    with catchup_projects("github.com/o/a"):
+        assert catchup_projects_bound() == ("github.com/o/a",)
+    with catchup_projects(["github.com/o/a", "proj"]):
+        assert catchup_projects_bound() == ("github.com/o/a", "proj")
+    assert catchup_projects_bound() is None
