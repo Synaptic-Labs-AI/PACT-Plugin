@@ -597,7 +597,7 @@ class TestDisclosure:
         from scripts import project_identity as pi
 
         monkeypatch.setattr(
-            pi, "filesystem_case_insensitive", lambda *_a, **_k: True, raising=False
+            pi, "filesystem_case_insensitive", lambda *_a, **_k: True
         )
         _seed(
             union_env,
@@ -1676,8 +1676,8 @@ class TestReviewDbGateWorktreeRoots:
             f"miss: {only_main_against_worktree_row}"
         )
         assert checkout_set[0] == "verified", (
-            "a row written from the linked worktree did not verify against "
-            f"the checkout set: {checkout_set}"
+            "a row under the second root (a plain folder standing in for a "
+            f"worktree) did not verify against the checkout set: {checkout_set}"
         )
         assert (single_path["contained_rows"], single_path["roots"]) == (1, 1), (
             "a single Path root is no longer accepted as a one-element set"
