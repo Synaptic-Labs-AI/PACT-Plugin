@@ -296,7 +296,14 @@ def _host_hits(root: Path) -> list[str]:
     for path in sorted(root.rglob("*")):
         if path.is_file() and not path.is_symlink():
             text = path.read_bytes().decode("utf-8", errors="replace")
-            hits += [f"{path.relative_to(root)}: {prefix}" for prefix in prefixes if f"{prefix}/" in text or text.endswith(prefix)]
+            # A prefix counts wherever it ends a path: before "/", at the end, or before a quote,
+            # comma or any other character a path component cannot continue with, so an
+            # exact-path JSON value ("<repo>") is a hit too.
+            hits += [
+                f"{path.relative_to(root)}: {prefix}"
+                for prefix in prefixes
+                if re.search(re.escape(prefix) + r"(?![A-Za-z0-9._-])", text)
+            ]
     return hits
 
 
