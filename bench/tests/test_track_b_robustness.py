@@ -10,18 +10,23 @@ verifier ini.
 from __future__ import annotations
 
 import argparse
+import ast
 import concurrent.futures
 import json
 import os
 import re
 import stat
+import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
 from fifo_watchdog import fifo_watchdog
+from test_track_b_gates import _Rig
+from test_track_b_status import PLUGIN_SHA, _pass_hidden, _probe_manifest, _reverify_fixture, _unlock_all
 
-from runner import track_b
+from runner import reverify, track_b
 
 
 @pytest.fixture(autouse=True)
@@ -237,9 +242,6 @@ def test_a_crashed_job_row_records_the_harness(tmp_path: Path, monkeypatch: pyte
 
 # --- re-verification: refusals, exit code, re-runs into the same --out, lock ---------------
 
-from runner import reverify  # noqa: E402
-from test_track_b_status import PLUGIN_SHA, _pass_hidden, _probe_manifest, _reverify_fixture, _unlock_all  # noqa: E402
-
 
 def _reverify_args(source: Path, out: Path, tasks: Path, probe: Path, samples: int = 1) -> list[str]:
     return ["--source", str(source), "--out", str(out), "--run-id", "r", "--model", "m", "--samples", str(samples),
@@ -447,8 +449,6 @@ def test_archive_live_removes_a_read_only_tree_on_the_copy_path(tmp_path: Path, 
 
 
 def test_verifier_output_is_not_held_in_memory(tmp_path: Path) -> None:
-    import sys
-
     workspace = tmp_path / "ws"
     workspace.mkdir()
     # 150 MiB of subject output in a failing test, which pytest prints back in its report.
@@ -493,8 +493,6 @@ def test_output_tail_reads_the_end_of_the_file_and_any_captured_text(tmp_path: P
 
 # --- redaction keeps the session's file times and the terminal log's structure ------------
 
-import subprocess  # noqa: E402
-import time as _time  # noqa: E402
 
 SECRET = "sk-test-SECRET-1234567890"
 
@@ -508,7 +506,7 @@ def _retained_with_secret(tmp_path: Path) -> tuple[dict, Path]:
     for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "--no-gpg-sign", "-m", "s"]):
         subprocess.run([*track_b.GIT, *args], cwd=workspace, env=env, check=True)
     (workspace / "notes.txt").write_text("token was " + SECRET + "\n", encoding="utf-8")  # session output
-    old = _time.time() - 120
+    old = time.time() - 120
     for path in (workspace / "notes.txt", workspace / "a.py"):
         os.utime(path, (old, old))
     (run_dir / "pty.log").write_text("log\n", encoding="utf-8")
@@ -551,11 +549,9 @@ def test_split_secret_redaction_keeps_the_log_times_and_every_other_byte(tmp_pat
 
 # --- the session-timeout edge ---------------------------------------------------------------
 
-from test_track_b_gates import _Rig  # noqa: E402
-
 
 def test_finalise_completion_needs_the_session_alive_for_a_timeout(tmp_path: Path) -> None:
-    past = _time.time() - 1
+    past = time.time() - 1
     assert track_b._finalise_completion(tmp_path / "absent", False, past, alive_at_end=True) == (False, True)
     assert track_b._finalise_completion(tmp_path / "absent", False, past, alive_at_end=False) == (False, False)
 
@@ -603,8 +599,6 @@ def _spelled_strings(source: str) -> list[str]:
     concatenation (one constant), the literal parts of an f-string, and a "+" chain with at
     least one literal piece, folded into one text. A piece nested in a larger one is not
     listed again on its own."""
-    import ast
-
     def fold(node: ast.AST) -> str | None:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return node.value
