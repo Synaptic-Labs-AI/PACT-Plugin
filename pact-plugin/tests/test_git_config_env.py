@@ -124,6 +124,10 @@ def test_a_commondir_with_blanks_resolves_as_git_and_the_marker_walk_read_it(tmp
     assert git.stdout.rstrip("\n") == str(alt), git
     assert database._read_common_dir(str(tmp_path / "wt")) == os.path.realpath(alt)
     assert pi._is_git_directory(admin) is True
+    # The git-directory check takes the common dir with its space, and the
+    # same path without it is no git directory.
+    assert pi._is_git_directory(alt) is True
+    assert pi._is_git_directory(tmp_path / "alt") is False
 
 
 @pytest.mark.parametrize("target", ["device", "junk_file"])
