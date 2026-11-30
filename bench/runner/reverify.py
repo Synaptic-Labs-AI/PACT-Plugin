@@ -566,7 +566,7 @@ def _summarise_untracked(paths: list[str]) -> dict[str, Any]:
     }
 
 
-OUTSIDE_REPO = "<outside the repository>"
+OUTSIDE_REPO = "external"
 
 
 def _source_label(source: Path, given: str) -> str:

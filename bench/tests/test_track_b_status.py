@@ -1428,7 +1428,7 @@ def test_derivation_source_names_no_host_path(tmp_path: Path) -> None:
     # artifact stays one the committed-results check accepts (no /home or /Users path).
     outside = Path("/home/someone/runs/elsewhere")
     for given in ("~/runs/elsewhere/", str(outside)):
-        assert reverify._source_label(outside, given) == "<outside the repository>/elsewhere"
+        assert reverify._source_label(outside, given) == "external/elsewhere"
 
 
 def test_reverify_caveats_do_not_restate_the_shipped_runner_s_elapsed_definition(
@@ -1448,7 +1448,7 @@ def test_reverify_caveats_do_not_restate_the_shipped_runner_s_elapsed_definition
     scorecard = json.loads((home / "out" / "scorecard.json").read_text(encoding="utf-8"))
     elapsed = [caveat for caveat in scorecard["caveats"] if caveat.startswith("elapsed_seconds")]
     assert elapsed == [reverify.ELAPSED_CAVEAT]
-    assert scorecard["derivation"]["source"] == "<outside the repository>/src/results.jsonl"
+    assert scorecard["derivation"]["source"] == "external/src/results.jsonl"
 
 
 def test_reverify_main_writes_the_untracked_summary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
