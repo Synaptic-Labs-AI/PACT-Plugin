@@ -4531,9 +4531,23 @@ def test_the_passes_are_entered_only_as_with_items_the_census_reads():
     files = [*sorted(SCRIPTS.glob("*.py")), *sorted((PLUGIN_ROOT / "hooks").rglob("*.py"))]
     entries, problems = _pass_entry_problems(_parse_files(files, PLUGIN_ROOT))
     assert problems == []
-    assert {entry.rpartition(":")[0] for entry in entries} >= {
-        "skills/pact-memory/scripts/cli.py", "skills/pact-memory/scripts/memory_api.py", "hooks/shared/backlog.py",
-    }, entries
+    import ast
+
+    def enclosing(entry):
+        path, _, line = entry.rpartition(":")
+        tree = ast.parse((PLUGIN_ROOT / path).read_text(encoding="utf-8"))
+        holders = [node.name for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                   and node.lineno <= int(line) <= node.end_lineno]
+        return path, holders[-1] if holders else None
+
+    # Named by the function each entry sits in, not only its file: memory_api
+    # holds two (the store construction's and detection_pass's own).
+    assert {enclosing(entry) for entry in entries} >= {
+        ("skills/pact-memory/scripts/cli.py", "main"),
+        ("skills/pact-memory/scripts/memory_api.py", "__init__"),
+        ("skills/pact-memory/scripts/memory_api.py", "detection_pass"),
+        ("hooks/shared/backlog.py", "main"),
+    }, sorted(enclosing(entry) for entry in entries)
 
 
 @pytest.mark.parametrize("source, honest", [
