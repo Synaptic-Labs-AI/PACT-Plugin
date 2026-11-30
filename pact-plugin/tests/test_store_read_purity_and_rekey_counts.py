@@ -802,7 +802,9 @@ class TestTheCatchUpOnASessionThatStartsWithARead:
         self, monkeypatch, tmp_path, identity_env
     ):
         """A vector table whose dimension can be read neither from its
-        declaration nor from a stored vector counts as a migration due.
+        declaration nor from a stored vector counts as a migration due: a
+        read postpones its catch-up and writes nothing, and the next call
+        outside the read scope migrates the table.
 
         RED WHEN an unknown dimension lets the read catch up, or the
         migration skips the table."""
@@ -819,6 +821,13 @@ class TestTheCatchUpOnASessionThatStartsWithARead:
         conn.close()
 
         assert memory_init._read_can_catch_up() is False
+        # A read postpones its catch-up and leaves the store as it was.
+        from scripts import memory_api
+
+        before = store.read_bytes()
+        memory_api.PACTMemory().search("anything")
+        assert store.read_bytes() == before
+        assert memory_init.get_embedding_catchup_status() == {"status": "deferred", "message": None}
         migrated = memory_init.maybe_migrate_embeddings()
         assert migrated["message"].startswith("Migrated "), migrated
         conn = get_connection(store)
