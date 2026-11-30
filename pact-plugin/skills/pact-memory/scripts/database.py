@@ -1790,10 +1790,12 @@ def core_bare_answer(common: Any) -> Optional[bool]:
     true, an empty `bare =` false), False when the key is unset, None when
     the file cannot be read, git refuses it as fatal, or any of its values
     is one git refuses as a boolean (git checks every value, not only the
-    last), -2^31 included: git 2.43 refuses it, and a newer git that accepts
-    it makes `_git_dir_is_bare` answer where this answers None. The file is read as git's config parser reads it
-    (`_git_config_values`): one file only (no includes), the last value
-    wins, a leading UTF-8 BOM is skipped. Never raises."""
+    last). -2^31 answers None on purpose: git 2.43 refuses it and git 2.56
+    reads it as true, so no one answer matches every git, and the caller
+    (`own_folder_name`) reads None by keeping both candidate names. The file
+    is read as git's config parser reads it (`_git_config_values`): one file
+    only (no includes), the last value wins, a leading UTF-8 BOM is skipped.
+    Never raises."""
     from shared.git_helpers import git_config_bool, read_git_file
 
     # `read_git_file`: a regular file only, opened non-blocking, so a FIFO
