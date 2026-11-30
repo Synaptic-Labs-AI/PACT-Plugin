@@ -313,8 +313,13 @@ class TestCliArgParsing:
             assert f"project-id {subcommand}" in text, (
                 f"SKILL.md does not document `project-id {subcommand}`"
             )
-        for flag in ("--from", "--candidates", "--apply", "--dry-run"):
-            assert flag in text, f"SKILL.md's project-id rows omit {flag}"
+        # The flags are read from the rekey row of the command table, not
+        # anywhere in the file, where prose elsewhere would satisfy them.
+        rows = [line for line in text.splitlines() if line.startswith("| `project-id rekey ")]
+        assert len(rows) == 1, rows
+        # "--from=" so that --from-another-repository cannot stand in for it.
+        for flag in ("--from=", "--candidates", "--apply", "--dry-run"):
+            assert flag in rows[0], f"SKILL.md's project-id rekey row omits {flag}"
 
         parser = build_parser()
         show = parser.parse_args(["project-id", "show"])
