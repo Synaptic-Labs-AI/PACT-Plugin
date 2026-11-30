@@ -485,6 +485,8 @@ _SKIP_REASON = "ships no 'templates'"
 # Set in the child's environment, so a child that ever collected this module
 # would not start a grandchild.
 _CHILD_RUN = "PACT_CENSUS_CHILD_RUN"
+# Seconds the nested run may take before it is killed.
+_CHILD_TIMEOUT = 60
 _SUMMARY_LINE = re.compile(
     r"^(?:(\d+) failed, )?(?:(\d+) skipped, )?(\d+) passed"
     r"(?:, (\d+) skipped)?(?:, (\d+) warnings?)? in [\d.]+s$", re.M)
@@ -538,9 +540,14 @@ def test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path):
         child = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
              "-p", "no:randomly", f"--junitxml={report}", *_CENSUS_MODULES],
-            cwd=install, env=env, capture_output=True, text=True, timeout=60)
+            cwd=install, env=env, capture_output=True, text=True,
+            timeout=_CHILD_TIMEOUT)
     except subprocess.TimeoutExpired as exc:
-        raise AssertionError("the nested run did not finish in 60 s") from exc
+        # What the killed child printed is bytes here, although the pipes were text.
+        captured = (exc.stdout or b"") + (exc.stderr or b"")
+        raise AssertionError(
+            f"the nested run did not finish in {exc.timeout:g} s; what the child "
+            f"printed:\n{captured.decode('utf-8', 'replace')[-3000:]}") from exc
     output = child.stdout + child.stderr
     reported = output[-3000:]
 
@@ -555,7 +562,14 @@ def test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path):
     assert passed >= 500, f"the nested run passed only {passed}:\n{reported}"
 
     # The report is the child's own output, written in this arm's directory.
-    skipped = _skipped_arms(ElementTree.parse(report).getroot())
+    assert report.is_file(), f"the nested run wrote no report:\n{reported}"
+    try:
+        testsuites = ElementTree.parse(report).getroot()
+    except ElementTree.ParseError as exc:
+        raise AssertionError(
+            f"the nested run wrote a report that is not well-formed XML: {exc}\n"
+            f"{reported}") from exc
+    skipped = _skipped_arms(testsuites)
     templates_arms = {arm for arm in skipped if arm.split("::")[0] in {
         "test_planning_artifact_scrub", "test_agent_memory_leaf_construction",
         "test_prose_root_gate"}}
@@ -597,3 +611,69 @@ def test_an_output_without_exactly_one_summary_line_is_refused(output):
     """No outcome is read from a child that printed no summary line, or two."""
     with pytest.raises(AssertionError, match="expected one pytest summary line"):
         _outcomes(output)
+
+
+def test_a_timed_out_nested_run_reports_what_the_child_printed(tmp_path, monkeypatch):
+    """The child is killed at the timeout. What it printed reaches the parent
+    as bytes, although the pipes were text, and the failure carries it decoded.
+
+    A module the child's Python imports at startup writes one line and then
+    sleeps, so the real child never reaches its tests.
+    """
+    module = sys.modules[__name__]
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_bytes(
+        b"import sys, time\n"
+        b"sys.stdout.buffer.write(b'caf\\xc3\\xa9 TIMEOUT-MARKER\\n')\n"
+        b"sys.stdout.buffer.flush()\n"
+        b"time.sleep(60)\n")
+    real_env = env_without_pytest_vars
+    monkeypatch.setattr(module, "env_without_pytest_vars",
+                        lambda: dict(real_env(), PYTHONPATH=str(site)))
+    monkeypatch.setattr(module, "_CHILD_TIMEOUT", 3)
+
+    with pytest.raises(AssertionError, match="did not finish in 3 s") as exc_info:
+        test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path)
+
+    message = str(exc_info.value)
+    assert "caf\xe9 TIMEOUT-MARKER" in message
+
+
+def _passed_child(output, report=None):
+    """A stand-in ``subprocess.run``: the child passed and printed ``output``,
+    and its report file holds ``report`` when that is given."""
+    def run(command, **kwargs):
+        if report is not None:
+            path = next(argument.split("=", 1)[1] for argument in command
+                        if argument.startswith("--junitxml="))
+            Path(path).write_bytes(report)
+        return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
+    return run
+
+
+def _nested_failure(monkeypatch, tmp_path, fake_run):
+    """The message of the failure the nested arm raises when ``subprocess.run``
+    is ``fake_run``. The nested arm passing is itself the failure."""
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(AssertionError) as exc_info:
+        test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path)
+    return str(exc_info.value)
+
+
+def test_a_nested_run_that_wrote_no_report_reports_what_the_child_printed(
+        tmp_path, monkeypatch):
+    """The child passed but left no report: its own output says what it did."""
+    message = _nested_failure(monkeypatch, tmp_path, _passed_child(
+        "NO-REPORT-MARKER\n535 passed, 18 skipped in 7.2s\n"))
+    assert "NO-REPORT-MARKER" in message
+
+
+def test_a_report_that_is_not_xml_reports_what_the_child_printed(
+        tmp_path, monkeypatch):
+    """The report does not parse: the failure names the parse error and
+    carries the child's output."""
+    message = _nested_failure(monkeypatch, tmp_path, _passed_child(
+        "MALFORMED-MARKER\n535 passed, 18 skipped in 7.2s\n", b"<testsuites><broken>"))
+    assert "not well-formed" in message
+    assert "MALFORMED-MARKER" in message
