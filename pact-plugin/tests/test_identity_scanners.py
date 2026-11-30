@@ -200,11 +200,11 @@ class TestEveryIdentityCallerIsCovered:
         ("table = {}\ndef register():\n    table['k'] = operator.methodcaller('a', n)\ntable['k'](x)\n", True),
         ("def fill(t):\n    t['k'] = operator.methodcaller('a', n)\ntable = {}\nfill(table)\ntable['k'](x)\n", True),
         ("class H:\n    rows = []\nH.rows.append(operator.methodcaller('a', n))\nH.rows[0](x)\n", True),
+        ("def a():\n    pass\nrows = []\nrows.append(a)\nrows[0](x)\n", True),
         # read in place only: the literal is what it holds
         ("def a():\n    pass\nrows = [a]\nif rows and len(rows) > 0:\n    rows[0](x)\n", False),
         ("def a():\n    pass\nrows = [a]\nfor fn in rows:\n    fn(x)\n", False),
         ("def a():\n    pass\ntable = {'k': a}\nif 'k' in table:\n    table.get('k')(x)\n", False),
-        ("def a():\n    pass\nrows = []\nrows.append(a)\nrows[0](x)\n", True),
     ])
     def test_a_callee_is_followed_to_where_it_comes_from(self, tmp_path, source, held):
         path = tmp_path / "scope.py"
