@@ -21,6 +21,9 @@ def test_reverify_expands_tasks_root_for_the_rows_it_scores(tmp_path: Path, monk
     home = tmp_path / "home"
     (home / "src").mkdir(parents=True)
     (home / "tasks").mkdir()
+    sha = "1befafb314dd8124ad9225b87d0d5b064f0a6af6"
+    (home / "probe").mkdir()
+    (home / "probe" / "manifest.json").write_text(json.dumps({"plugin": {"sha": sha}}), encoding="utf-8")
     row = {"task": "t", "condition": "solo", "sample": 1, "status": "success"}
     (home / "src" / "results.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
@@ -34,7 +37,7 @@ def test_reverify_expands_tasks_root_for_the_rows_it_scores(tmp_path: Path, monk
     with pytest.raises(_Stop):
         reverify.main([
             "--source", "~/src", "--out", "~/out", "--run-id", "r", "--model", "m", "--samples", "1",
-            "--probe", "~/probe", "--tasks-root", "~/tasks",
+            "--probe", "~/probe", "--tasks-root", "~/tasks", "--plugin-sha", sha,
         ])
     assert seen == [home / "tasks"]
 

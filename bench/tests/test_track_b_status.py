@@ -640,12 +640,24 @@ def test_no_hidden_tests_in_the_workspace_records_nothing_replaced(
     assert track_b.run_hidden_tests(_hidden_task(tmp_path), workspace, tmp_path / "run")["replaced_hidden_tests"] is None
 
 
+PLUGIN_SHA = "1befafb314dd8124ad9225b87d0d5b064f0a6af6"
+
+
+def _probe_manifest(probe: Path, sha: str = PLUGIN_SHA, **extra: object) -> Path:
+    """A prepared probe whose manifest names the plugin the sessions ran."""
+    probe.mkdir(parents=True, exist_ok=True)
+    manifest = {"plugin": {"version": "4.8.38", "sha": sha, "tree_sha": "e" * 40}, **extra}
+    (probe / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return probe
+
+
 def test_reverify_expands_every_path_argument(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = tmp_path / "home"
     (home / "src").mkdir(parents=True)
     (home / "src" / "results.jsonl").write_text("", encoding="utf-8")
     (home / "caveats.json").write_text(json.dumps(["a caveat"]), encoding="utf-8")
     (home / "tasks").mkdir()
+    _probe_manifest(home / "probe")
     monkeypatch.setenv("HOME", str(home))
     seen: dict[str, object] = {}
     real = reverify.track_b._probe_provenance
@@ -654,6 +666,7 @@ def test_reverify_expands_every_path_argument(tmp_path: Path, monkeypatch: pytes
     assert reverify.main([
         "--source", "~/src", "--out", "~/out", "--run-id", "r", "--model", "m", "--samples", "1",
         "--probe", "~/probe", "--tasks-root", "~/tasks", "--caveats-file", "~/caveats.json",
+        "--plugin-sha", PLUGIN_SHA[:8],
     ]) == 0
     assert seen["probe"] == home / "probe"
     scorecard = json.loads((home / "out" / "scorecard.json").read_text(encoding="utf-8"))
@@ -909,11 +922,12 @@ def test_reverify_caveats_do_not_restate_the_shipped_runner_s_elapsed_definition
     (home / "src").mkdir(parents=True)
     (home / "src" / "results.jsonl").write_text("", encoding="utf-8")
     (home / "tasks").mkdir()
+    _probe_manifest(home / "probe")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {})
     assert reverify.main([
         "--source", "~/src", "--out", "~/out", "--run-id", "r", "--model", "m", "--samples", "1",
-        "--probe", "~/probe", "--tasks-root", "~/tasks",
+        "--probe", "~/probe", "--tasks-root", "~/tasks", "--plugin-sha", PLUGIN_SHA,
     ]) == 0
     scorecard = json.loads((home / "out" / "scorecard.json").read_text(encoding="utf-8"))
     elapsed = [caveat for caveat in scorecard["caveats"] if caveat.startswith("elapsed_seconds")]
@@ -942,7 +956,8 @@ def test_reverify_main_writes_the_untracked_summary(tmp_path: Path, monkeypatch:
     out = tmp_path / "out"
     assert reverify.main([
         "--source", str(source), "--out", str(out), "--run-id", "r", "--model", "m", "--samples", "1",
-        "--probe", str(tmp_path / "probe"), "--tasks-root", str(tmp_path / "tasks"),
+        "--probe", str(_probe_manifest(tmp_path / "probe")), "--tasks-root", str(tmp_path / "tasks"),
+        "--plugin-sha", PLUGIN_SHA,
     ]) == 0
     scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert scorecard["derivation"]["integrity"]["untracked_by_row"] == [
@@ -956,7 +971,7 @@ def test_reverify_outputs_are_private_and_redacted(tmp_path: Path, monkeypatch: 
     probe = tmp_path / "probe"
     probe.mkdir()
     (tmp_path / "token").write_text(token + "\n", encoding="utf-8")
-    (probe / "manifest.json").write_text(json.dumps({"provider": {"token_file": str(tmp_path / "token")}}), encoding="utf-8")
+    _probe_manifest(probe, provider={"token_file": str(tmp_path / "token")})
     source = tmp_path / "src"
     source.mkdir()
     (source / "results.jsonl").write_text(json.dumps({"task": "t", "condition": "pact", "sample": 1}) + "\n", encoding="utf-8")
@@ -979,6 +994,7 @@ def test_reverify_outputs_are_private_and_redacted(tmp_path: Path, monkeypatch: 
         assert reverify.main([
             "--source", str(source), "--out", str(out), "--run-id", "r", "--model", "m", "--samples", "1",
             "--probe", str(probe), "--tasks-root", str(tmp_path / "tasks"), "--caveats-file", str(caveats),
+            "--plugin-sha", PLUGIN_SHA,
         ]) == 0
         assert os.umask(0o022) == 0o022  # the caller's umask is restored
     finally:
@@ -1481,6 +1497,7 @@ def test_oauth_gold_patch_refuses_a_non_ascii_state_with_oauth_error(tmp_path: P
 
 
 # --- a workspace the subject left read-only is still judged (B8-2, C1-4) --------------------
+# --- the plugin identity comes from the record, never from the probe prepared last ----------
 
 
 def _locked(path: Path) -> None:
@@ -1670,7 +1687,8 @@ def test_reverify_refuses_samples_the_source_rows_do_not_hold(tmp_path: Path, mo
     (source / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     monkeypatch.setattr(reverify, "reverify_row", lambda *args: pytest.fail("ran before the --samples check"))
     with pytest.raises(SystemExit, match="--samples 2 does not match the source rows, which hold samples 1-3"):
-        reverify.main(["--source", str(source), "--out", str(tmp_path / "out"), "--run-id", "r", "--model", "m", "--samples", "2"])
+        reverify.main(["--source", str(source), "--out", str(tmp_path / "out"), "--run-id", "r", "--model", "m", "--samples", "2",
+                       "--probe", str(_probe_manifest(tmp_path / "probe")), "--plugin-sha", PLUGIN_SHA])
 
 
 def test_an_unknown_task_id_is_refused_before_anything_is_written(tmp_path: Path) -> None:
@@ -1781,7 +1799,7 @@ def test_reverify_rows_carry_the_harness_and_the_source_retries(tmp_path: Path, 
     out = tmp_path / "out"
     assert reverify.main([
         "--source", str(source), "--out", str(out), "--run-id", "r", "--model", "m", "--samples", "1",
-        "--probe", str(tmp_path / "probe"), "--tasks-root", str(tmp_path / "tasks"),
+        "--probe", str(_probe_manifest(tmp_path / "probe")), "--plugin-sha", PLUGIN_SHA, "--tasks-root", str(tmp_path / "tasks"),
     ]) == 0
     expected = {"repo_head": "verify-head", "verifier_claude_version": "v"}
     scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
@@ -1842,3 +1860,91 @@ def test_retry_errors_does_not_rerun_a_no_verdict_row(tmp_path: Path, monkeypatc
     scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert [item["status"] for item in scorecard["unmeasured"]] == ["no_verdict"]
     assert any("no_verdict row" in caveat and "never re-run" in caveat for caveat in scorecard["caveats"])
+
+
+def _reverify_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *extra: str) -> int:
+    source = tmp_path / "src"
+    source.mkdir(exist_ok=True)
+    (source / "results.jsonl").write_text("", encoding="utf-8")
+    monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {})
+    return reverify.main([
+        "--source", str(source), "--out", str(tmp_path / "out"), "--run-id", "r", "--model", "m",
+        "--samples", "1", "--tasks-root", str(tmp_path / "tasks"), *extra,
+    ])
+
+
+def test_reverify_publishes_the_probe_plugin_only_when_it_is_the_named_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probe = _probe_manifest(tmp_path / "probe")
+    assert _reverify_main(tmp_path, monkeypatch, "--probe", str(probe), "--plugin-sha", PLUGIN_SHA[:7]) == 0
+    scorecard = json.loads((tmp_path / "out" / "scorecard.json").read_text(encoding="utf-8"))
+    assert (scorecard["plugin_version"], scorecard["plugin_sha"]) == ("4.8.38", PLUGIN_SHA)
+    assert scorecard["derivation"]["plugin"]["expected_sha"] == PLUGIN_SHA[:7]
+
+
+@pytest.mark.parametrize("given", ["0" * 40, "1BEFAFB3", "1bef", "not-a-sha"])
+def test_reverify_refuses_a_probe_that_is_not_the_named_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: str
+) -> None:
+    probe = _probe_manifest(tmp_path / "probe")
+    with pytest.raises(SystemExit, match="--plugin-sha"):
+        _reverify_main(tmp_path, monkeypatch, "--probe", str(probe), "--plugin-sha", given)
+    assert not (tmp_path / "out").exists()
+
+
+def test_reverify_refuses_without_a_plugin_sha_or_a_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(SystemExit):
+        _reverify_main(tmp_path, monkeypatch, "--probe", str(_probe_manifest(tmp_path / "probe")))
+    with pytest.raises(SystemExit, match="does not match"):
+        _reverify_main(tmp_path, monkeypatch, "--probe", str(tmp_path / "no-probe"), "--plugin-sha", PLUGIN_SHA)
+
+
+def _plugin(sha: str) -> dict[str, str]:
+    return {"plugin_version": "4.8." + sha[0], "plugin_sha": sha * 40, "plugin_tree_sha": "t" * 40}
+
+
+def _plugin_rows(*plugins: object) -> list[dict]:
+    rows = []
+    for sample, plugin in enumerate(plugins, 1):
+        row = {"task": "t", "condition": "pact", "sample": sample, "status": "success", "outcome_pass": True}
+        if plugin is not None:
+            row["plugin"] = plugin
+        rows.append(row)
+    return rows
+
+
+def _documents_for(rows: list[dict], provenance: dict) -> tuple[dict, dict]:
+    return track_b.build_documents(rows, run_id="r", provenance=provenance, model="m",
+                                   this_invocation={"samples": 1}, harness=None, caveats=[])
+
+
+def test_the_scorecard_names_the_plugin_its_rows_recorded_not_the_current_probe() -> None:
+    scorecard, summary = _documents_for(_plugin_rows(_plugin("1"), _plugin("1")), _plugin("2"))
+    assert scorecard["plugin_sha"] == summary["plugin_sha"] == "1" * 40
+    assert scorecard["plugin_rows"] == [_plugin("1")]
+
+
+@pytest.mark.parametrize("plugins", [(_plugin("1"), _plugin("2")), (None, _plugin("1"))], ids=["two", "unrecorded"])
+def test_a_run_whose_rows_name_more_than_one_plugin_publishes_none(plugins: tuple) -> None:
+    scorecard, summary = _documents_for(_plugin_rows(*plugins), _plugin("2"))
+    assert scorecard["plugin_version"] is None and scorecard["plugin_sha"] is None and summary["plugin_sha"] is None
+    assert len(scorecard["plugin_rows"]) == 2
+
+
+def test_rows_that_record_no_plugin_take_the_checked_identity() -> None:
+    scorecard, _ = _documents_for(_plugin_rows(None, None), _plugin("3"))
+    assert scorecard["plugin_sha"] == "3" * 40 and scorecard["plugin_rows"] == []
+
+
+def test_run_matrix_records_the_plugin_on_each_row_it_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    earlier = {"task": "earlier", "condition": "pact", "sample": 1, "status": "success", "outcome_pass": True,
+               "plugin": _plugin("9")}
+    out, calls = _seed(tmp_path, monkeypatch, earlier)
+    _probe_manifest(tmp_path / "probe-absent")
+    assert track_b.run_matrix(_args(tmp_path, retry=False)) == 0 and calls == [1]
+    rows = [json.loads(line) for line in (out / "results.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert rows[-1]["plugin"] == {"plugin_version": "4.8.38", "plugin_sha": PLUGIN_SHA, "plugin_tree_sha": "e" * 40}
+    # The earlier invocation ran another plugin: the resumed scorecard claims neither.
+    scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert scorecard["plugin_sha"] is None and len(scorecard["plugin_rows"]) == 2

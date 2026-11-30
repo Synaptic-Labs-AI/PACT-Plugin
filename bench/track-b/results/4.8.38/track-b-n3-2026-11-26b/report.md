@@ -93,8 +93,10 @@ verdicts are unchanged. The scorecard lists the change under
   tool use. The original runner summed usage on every transcript line, which
   counted one response's usage once per content block. Its token figures were
   about 2.3x (PACT) and 2.5x (solo) too high.
-- Not recorded by the raw rows: the session cap (derived above). The verifier
-  cap is the re-verification's own, 300 s, recorded in every row.
+- Not recorded by the raw rows: the session cap (derived above) and the plugin.
+  The plugin identity above is the probe manifest's, published only because it
+  matched the `--plugin-sha` the re-verification was given. The verifier cap is
+  the re-verification's own, 300 s, recorded in every row.
 - `harness` in the scorecard names the code the re-verification ran: repository
   HEAD 2c00a74f, with the runner's code and `bench/tasks` unmodified from it, the
   `bench/tasks` tree 58353447 and the verifier's pytest 9.2.0. Its
@@ -191,6 +193,7 @@ the run directory is copied (every input is read from `--source`):
     bench/.venv/bin/python bench/runner/reverify.py \
       --source bench/.runs/track-b/n3-2026-11-26b --run-id track-b-n3-2026-11-26b \
       --model 'deepseek-flash[1m]' --samples 3 --derived-session-cap 1800 \
+      --plugin-sha 1befafb314dd8124ad9225b87d0d5b064f0a6af6 \
       --caveats-file bench/track-b/results/4.8.38/track-b-n3-2026-11-26b/reverify-caveats.json \
       --out bench/.runs/track-b/n3-2026-11-26b-reverify-r7
 

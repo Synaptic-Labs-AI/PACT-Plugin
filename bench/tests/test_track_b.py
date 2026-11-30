@@ -620,7 +620,8 @@ def test_run_matrix_records_a_crashed_job_and_writes_the_scorecard(
     out = tmp_path / "out" / "run-x"
     rows = [json.loads(line) for line in (out / "results.jsonl").read_text(encoding="utf-8").splitlines()]
     assert rows == [
-        {"task": "probe", "condition": "pact", "sample": 1, "status": "error", "error": "RuntimeError: boom"}
+        {"task": "probe", "condition": "pact", "sample": 1, "status": "error", "error": "RuntimeError: boom",
+         "plugin": {"plugin_version": None, "plugin_sha": None, "plugin_tree_sha": None}}
     ]
     scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert scorecard["status_counts"] == {"error": 1}

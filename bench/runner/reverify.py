@@ -29,6 +29,7 @@ USED BY
     bench/.venv/bin/python bench/runner/reverify.py \
       --source bench/.runs/track-b/n3-2026-11-26b --run-id track-b-n3-2026-11-26b \
       --model 'deepseek-flash[1m]' --samples 3 --derived-session-cap 1800 \
+      --plugin-sha 1befafb314dd8124ad9225b87d0d5b064f0a6af6 \
       --caveats-file bench/track-b/results/4.8.38/track-b-n3-2026-11-26b/reverify-caveats.json \
       --out bench/.runs/track-b/n3-2026-11-26b-reverify-r7
 """
@@ -487,6 +488,21 @@ def _source_label(source: Path, given: str) -> str:
         return given.rstrip("/")
 
 
+def _checked_plugin(probe: Path, expected: str) -> dict[str, Any]:
+    """The plugin identity to publish. Rows recorded by the original runner name no plugin, and
+    the probe manifest names whatever plugin was prepared last, so the identity is taken from the
+    manifest only when it is the commit the caller says the sessions ran; anything else refuses."""
+    if not re.fullmatch(r"[0-9a-f]{7,64}", expected):
+        raise SystemExit(f"--plugin-sha {expected!r}: expected at least 7 lowercase hex digits")
+    plugin = track_b._probe_provenance(probe)
+    if not str(plugin.get("plugin_sha") or "").startswith(expected):
+        raise SystemExit(
+            f"--plugin-sha {expected} does not match the probe manifest's plugin sha {plugin.get('plugin_sha')} "
+            f"({probe / 'manifest.json'}): prepare the probe at the commit the sessions ran"
+        )
+    return plugin
+
+
 def _file_caveats(path: str | None) -> list[str]:
     if not path:
         return []
@@ -519,12 +535,15 @@ def _reverify(argv: list[str] | None) -> int:
                         help="a JSON list of run-specific caveats, appended before any --caveat")
     parser.add_argument("--derived-session-cap", type=int, default=None,
                         help="session cap derived from the raw elapsed times, when the rows record none")
+    parser.add_argument("--plugin-sha", required=True,
+                        help="the plugin commit the sessions ran (at least 7 hex digits); the probe manifest must name it")
     args = parser.parse_args(argv)
     # ~ is expanded for every path argument, as track_b.run_matrix does for --out and --probe.
     source = Path(args.source).expanduser().resolve()
     out = Path(args.out).expanduser().resolve()
     tasks_root = Path(args.tasks_root).expanduser()
     probe = Path(args.probe).expanduser()
+    plugin = _checked_plugin(probe, args.plugin_sha)
     out.mkdir(parents=True, exist_ok=True)
     # The runner's own reader: a non-JSON line, a row without a usable key or a duplicated key
     # is refused by name, never re-verified twice or skipped.
@@ -556,6 +575,9 @@ def _reverify(argv: list[str] | None) -> int:
         "producer": "bench/runner/reverify.py through track_b.build_documents",
         "method": "re-verification of every retained workspace under the shipped verifier",
         "raw_runner_revision": ORIGINAL_SCORER,
+        # The raw rows name no plugin: the published identity is the probe manifest's, accepted
+        # only because it matched the commit the caller named.
+        "plugin": {"source": "probe manifest at re-verification, matched to --plugin-sha", "expected_sha": args.plugin_sha},
         "fields_normalised_to_the_fixed_runner": {
             "outcome_pass": "hidden.passed from the re-verification",
             "completed": "sentinel, as recorded",
@@ -603,7 +625,7 @@ def _reverify(argv: list[str] | None) -> int:
     scorecard, summary = track_b.build_documents(
         rows,
         run_id=args.run_id,
-        provenance=track_b._probe_provenance(probe),
+        provenance=plugin,
         model=args.model,
         this_invocation={"samples": args.samples},
         harness=harness,

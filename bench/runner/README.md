@@ -88,7 +88,9 @@ the git object id of each of those runner paths (`runner_objects`: the `bench/ru
 tree and each file's blob, which a squash merge keeps while the branch commit in
 `repo_head` may stop resolving), and the Claude Code version. Each run row carries the same record, and the
 scorecard's `harness_rows` lists each distinct one, so a resumed run-id shows a
-mix. `elapsed_seconds` runs from spawn until the session is closed and its
+mix. Each row also records the plugin under test (`plugin`); the scorecard's
+plugin identity comes from the rows, and `plugin_rows` lists each distinct one (a
+mix publishes no single plugin). `elapsed_seconds` runs from spawn until the session is closed and its
 processes swept, before verification: it includes the startup screens, up to
 15 s of quiet wait, the Ctrl-C and `/exit`, and the post-session process sweep.
 `session_seconds` runs from the prompt being sent to the end of the wait.
@@ -102,7 +104,9 @@ recorded, so a retained run copied elsewhere re-verifies the same. A verifier
 raise on one row is that row's harness error, never an abort of the whole
 re-verification, and each row's scratch copy is removed even when it holds
 read-only directories (a removal that still fails is recorded as
-`scratch_cleanup_error`). Its outputs are private (files 0600,
+`scratch_cleanup_error`). Its rows name
+no plugin, so it takes a required `--plugin-sha` and refuses a probe whose
+manifest names another commit. Its outputs are private (files 0600,
 directories 0700) and have the provider token redacted, as the runner's are. Its
 `harness` names the re-verifying host's CLI as `verifier_claude_version` and has
 no `claude_version`: the version the sessions ran under was not recorded. Each

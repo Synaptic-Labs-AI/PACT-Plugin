@@ -2380,6 +2380,26 @@ def harness_provenance(claude: Path | None = None, repo: Path | None = None) -> 
     }
 
 
+PLUGIN_KEYS = ("plugin_version", "plugin_sha", "plugin_tree_sha")
+
+
+def _rows_plugin(results: list[dict[str, Any]], fallback: dict[str, Any]) -> tuple[dict[str, Any], list[Any]]:
+    """(published plugin identity, each distinct per-row record). Rows that record a plugin
+    decide it; a mix (including rows that record none beside rows that do) publishes no single
+    plugin. Only when no row records one is the caller's identity used (a re-verification of
+    rows that predate the field, which checks that identity itself)."""
+    seen: list[Any] = []
+    for item in results:
+        record = item.get("plugin")
+        if record not in seen:
+            seen.append(record)
+    if seen in ([], [None]):
+        return fallback, []
+    if len(seen) == 1:
+        return {key: seen[0].get(key) for key in PLUGIN_KEYS}, seen
+    return dict.fromkeys(PLUGIN_KEYS), seen
+
+
 def _distinct_harness(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Each distinct harness record among the rows, so a resumed run-id shows its mix."""
     seen: list[dict[str, Any]] = []
@@ -2434,6 +2454,7 @@ def build_documents(
         "conditions": sorted(set(covered["conditions"]) | set(this_invocation.get("conditions") or [])),
         "this_invocation": this_invocation,
     }
+    provenance, plugin_rows = _rows_plugin(results, provenance)
     agg = aggregate(results)
     timeouts = _timeout_rows(results)
     verifier_reruns = _verifier_reruns(results)
@@ -2446,6 +2467,7 @@ def build_documents(
         **provenance,
         "harness": harness,
         "harness_rows": _distinct_harness(results),
+        "plugin_rows": plugin_rows,
         "model": model,
         "samples": samples,
         "n_runs": len(results),
@@ -2705,6 +2727,9 @@ def _run_matrix_locked(
         os.replace(staged, results_path)
     harness = harness_provenance()
     this_run: list[dict[str, Any]] = []
+    # The plugin under test, recorded on every row this invocation writes: a later resume may run
+    # against a re-prepared probe, and the scorecard must not relabel these rows with it.
+    plugin = _probe_provenance(probe)
     with results_path.open("a", encoding="utf-8") as fh:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures = {
@@ -2742,6 +2767,7 @@ def _run_matrix_locked(
                         "status": "error",
                         "error": f"{type(exc).__name__}: {exc}",
                     }
+                result.setdefault("plugin", plugin)
                 results.append(result)
                 this_run.append(result)
                 fh.write(json.dumps(result) + "\n")
