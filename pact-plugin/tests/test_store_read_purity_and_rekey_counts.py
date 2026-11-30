@@ -1036,7 +1036,9 @@ class TestThePruneLedgerIsBounded:
         lines = data.splitlines()
         assert all(json.loads(item) for item in lines)
         assert json.loads(lines[-1])["session_id"] == f"s{count - 1}"
-        assert len(data) >= session_end._PRUNE_LEDGER_KEEP_BYTES // 2
+        # The window's whole lines: all of the last KEEP bytes but the one
+        # partial line at its start.
+        assert len(data) >= session_end._PRUNE_LEDGER_KEEP_BYTES - len(line) - 1, len(data)
 
     @staticmethod
     def _ledger_one_line_below_compaction(slug):
@@ -1096,6 +1098,9 @@ class TestThePruneLedgerIsBounded:
         assert final[-1]["session_id"] == "trigger"
         assert len(seen) >= 4
         assert min(len(records) for records in seen) >= len(final) - 1
+        # The cut-back keeps every whole line the reader saw in its window
+        # before it: the trigger line may push one out.
+        assert len(final) >= len(seen[0]) - 1, (len(final), len(seen[0]))
         assert [p.name for p in slug.iterdir()] == ["pruned-sessions.jsonl"]
         assert ledger.stat().st_mode & 0o777 == 0o600
 
