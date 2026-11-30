@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 
 import pytest
 from fixtures.identity_git import (
@@ -42,7 +43,7 @@ def identity_env(monkeypatch, tmp_path):
     return tmp_path
 
 
-def _memory(tmp_path: str, **kwargs) -> PACTMemory:
+def _memory(tmp_path: Path, **kwargs) -> PACTMemory:
     return PACTMemory(session_id="s", db_path=tmp_path / "identity.db", **kwargs)
 
 
@@ -550,7 +551,8 @@ class TestLegacyBasenameOverridePin:
 
 
 # ---------------------------------------------------------------------------
-# Precedence: supplied > repository override > declared directory
+# Precedence: a supplied id beats every rung; the declared directory takes
+# the same chain; the legacy name is the checkout folder's
 # ---------------------------------------------------------------------------
 
 class TestPrecedence:

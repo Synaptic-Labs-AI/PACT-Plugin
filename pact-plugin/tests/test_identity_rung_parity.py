@@ -732,7 +732,10 @@ class TestEveryRungGivesAShapeTheSameAnswer:
         own config includes (an `includeIf onbranch:`, an `includeIf
         gitdir:`, a plain `include.path`) declines as unrepresentable on
         every route; with the origin set in the repository's own config
-        before such an include, every route binds it."""
+        before such an include, every route binds it. For the `gitdir:`
+        include git itself sees no origin in the worktree (the pattern names
+        the main checkout's git dir), so that decline is the resolver's
+        fail-closed rule, not a reading of git's answer."""
         cells, _sites, _fired, _executed = matrix
         own = f"bound:{pi.normalize_remote_url(OWN)}"
         included = [shape for shape in SHAPES if shape.startswith("origin_from_")]

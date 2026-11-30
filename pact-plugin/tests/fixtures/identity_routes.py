@@ -397,6 +397,10 @@ def _origin_from_onbranch_include(base: Path) -> Path:
 
 
 def _origin_from_gitdir_include(base: Path) -> Path:
+    """The include's `gitdir:` names the common dir, which matches the main
+    checkout's git dir and not the linked worktree's: git, asked from the
+    worktree, applies no include and prints no origin. A decline here is the
+    resolver's own fail-closed choice, not git's answer."""
     return _worktree_with_included_origin(base, 'includeIf "gitdir:{common}"')
 
 

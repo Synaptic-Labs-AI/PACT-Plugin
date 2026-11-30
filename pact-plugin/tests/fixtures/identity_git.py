@@ -253,8 +253,10 @@ def call_argument(call: ast.Call, position: int, keyword: str):
 
 def bindings(scope, top_level_only: bool = False) -> dict:
     """Every value each plain name is assigned inside `scope`, or only in its
-    top-level statements (a module's constants), so a name in one function
-    is never resolved through another function's assignment."""
+    top-level statements (a module's constants). The full walk includes
+    functions nested in `scope`, so an outer function also sees an inner
+    one's assignments: that can only add values (more calls flagged), never
+    hide one. A sibling function's assignments are never seen."""
     found: dict = {}
     for node in (scope.body if top_level_only else ast.walk(scope)):
         if isinstance(node, ast.Assign):
