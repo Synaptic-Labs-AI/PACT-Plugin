@@ -143,6 +143,15 @@ def _clock_steps_backwards(work: Path) -> None:
     )
 
 
+def _stamps_in_whole_seconds(work: Path) -> None:
+    # Second-resolution stamps: the prompt says updated_at is refreshed, not how precisely.
+    service = work / "notes_api" / "service.py"
+    source = service.read_text(encoding="utf-8")
+    old = 'isoformat(timespec="microseconds")'
+    assert source.count(old) == 1
+    service.write_text(source.replace(old, 'isoformat(timespec="seconds")'), encoding="utf-8")
+
+
 def _rounds_claims_at_a_late_fraction(work: Path) -> None:
     # Round iat/exp instead of truncating ("whole seconds" allows either), on a clock that always
     # reads 0.75 s past a whole second, so rounding moves exp one second into the future.
@@ -164,6 +173,7 @@ def _rounds_claims_at_a_late_fraction(work: Path) -> None:
     [
         ("job-queue-retries", _rename_retry_fields),
         ("notes-api-crud", _clock_steps_backwards),
+        ("notes-api-crud", _stamps_in_whole_seconds),
         ("jwt-auth", _rounds_claims_at_a_late_fraction),
     ],
 )
