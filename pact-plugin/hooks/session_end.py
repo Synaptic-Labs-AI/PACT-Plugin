@@ -684,6 +684,7 @@ def _pruned_session_line(entry: Path) -> str | None:
 # (`memory_api._PRUNE_LEDGER_TAIL_BYTES`), so lines older than that window are
 # never read. Past twice the window the writer keeps only the last window's
 # whole lines, which bounds the file without dropping a line the reader sees.
+# test_prune_ledger_window_bound holds the writer's keep at least the reader's.
 _PRUNE_LEDGER_KEEP_BYTES = 1024 * 1024
 _PRUNE_LEDGER_COMPACT_BYTES = 2 * _PRUNE_LEDGER_KEEP_BYTES
 
