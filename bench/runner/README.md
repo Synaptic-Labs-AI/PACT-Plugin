@@ -239,12 +239,15 @@ is closable by environment-only isolation:
   after read-only directories were made writable; makes the row not clean), `swept_pids` (`before_verify` and
   `after_verify`), `ancestor_memory_files`, `archive_error`, `verifier_python_changed` (bench/.venv
   changed during the session, judged by a content hash bounded at 512 MiB of file
-  bytes) and `plugin_copy_changed` (the PACT arm's plugin
+  bytes), `verifier_python_window_overlap` (the other jobs whose fingerprint window
+  overlapped this one: bench/.venv is shared, so under `--jobs` > 1 a change is
+  not pinned on one job, and these are the candidates) and `plugin_copy_changed` (the PACT arm's plugin
   copy changed during the run; null for solo). `clean` is false when nothing was
   read or anything was recorded against the row: a flagged reference or link, a
   quarantined file, a memory file outside the workspace, an archive error, a
   changed bench interpreter, a changed plugin copy, a process either sweep had to
-  kill, or a hidden-tests path the subject had replaced. Git objects in the archived workspace are not
+  kill, a hidden-tests path the subject had replaced, or a workspace the runner
+  had to make writable or could not place the hidden tests in. Git objects in the archived workspace are not
   decompressed for redaction.
 - The verifier also runs under the job marker, and a second sweep after
   verification kills any process it left before the archive and scan. The scan

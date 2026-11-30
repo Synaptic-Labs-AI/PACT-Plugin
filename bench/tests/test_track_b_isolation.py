@@ -1475,6 +1475,9 @@ class _Child:
 def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_verifying(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit_plugin: bool, quiet: bool, plant: str | None
 ) -> None:
+    # Its own registry, holding one other job still in its window (another test's leftovers
+    # must not read as overlaps): this job's window opens inside it, so it is the one overlap.
+    monkeypatch.setattr(track_b, "_VENV_WINDOWS", {"other-job": set()})
     task_dir = tmp_path / "task"
     (task_dir / "fixture").mkdir(parents=True)
     (task_dir / "fixture" / "file.txt").write_text("x\n", encoding="utf-8")
@@ -1564,6 +1567,9 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         field = {"flag:plugin": "plugin_copy_changed", "flag:venv": "verifier_python_changed", "flag:archive": "archive_error"}[plant]
         assert result["isolation"][field], result["isolation"]
         assert result["isolation"]["ancestor_memory_files"] == []
+        # The venv window names the other job still running, and this job's window is closed.
+        assert result["isolation"]["verifier_python_window_overlap"] == ["other-job"]
+        assert track_b._VENV_WINDOWS == {"other-job": {"run-1/probe/pact/sample-1"}}
         assert result["isolation"]["clean"] is False
         return
     if plant in ("swept-before", "swept-after", "replaced-hidden", "made-writable", "unverifiable"):
@@ -1757,3 +1763,29 @@ PUTS_PATH_FIRST = re.compile(
 )
 def test_the_sys_path_guard_catches_every_way_to_go_first(line: str, first: bool) -> None:
     assert bool(PUTS_PATH_FIRST.search(line)) is first
+
+
+def test_a_job_whose_setup_fails_closes_its_venv_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Setup that raises after the venv window opened (here the plugin-copy fingerprint) still
+    closes it, so later jobs never list this one as overlapping."""
+    monkeypatch.setattr(track_b, "_VENV_WINDOWS", {})
+    task_dir = tmp_path / "task"
+    (task_dir / "fixture").mkdir(parents=True)
+    (task_dir / "fixture" / "file.txt").write_text("x\n", encoding="utf-8")
+    (task_dir / "hidden_tests").mkdir()
+    (task_dir / "prompt.md").write_text("Do the thing.\n", encoding="utf-8")
+    task = track_b.Task("probe", task_dir, task_dir / "fixture", task_dir / "hidden_tests", task_dir / "prompt.md", 60)
+    calls = {"n": 0}
+    real = track_b.tree_fingerprint
+
+    def fingerprint(root: Path, byte_cap: int | None = None) -> str | None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            assert track_b._VENV_WINDOWS, "the window is open by the second fingerprint"
+            raise OSError("plugin copy unreadable")
+        return real(root, byte_cap)
+
+    monkeypatch.setattr(track_b, "tree_fingerprint", fingerprint)
+    result = track_b.run_one(task, "pact", 1, "run-1", _probe(tmp_path), tmp_path / "out", tmp_path / "temp", 60)
+    assert result["status"] == "error" and result["error"].startswith("setup: OSError")
+    assert track_b._VENV_WINDOWS == {}

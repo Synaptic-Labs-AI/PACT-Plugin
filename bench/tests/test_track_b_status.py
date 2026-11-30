@@ -1717,3 +1717,34 @@ def test_reverify_row_keeps_the_sessions_own_harness_record(tmp_path: Path, monk
     monkeypatch.setattr(reverify.track_b, "run_hidden_tests", _pass_hidden)
     monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
     assert reverify.reverify_row(row, source, tmp_path / "out", tasks)["original"]["harness"] == {"repo_head": "session-head"}
+
+
+# --- a shared-venv change names every job that could have made it (C1-3) -------------------
+
+
+def test_venv_windows_record_every_overlapping_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Job A opens, B opens inside A's window, A closes, C opens after A closed, B closes:
+    A and B name each other, C names B only (A's window had ended)."""
+    monkeypatch.setattr(track_b, "_VENV_WINDOWS", {})
+    track_b._venv_window_open("A")
+    track_b._venv_window_open("B")
+    assert track_b._venv_window_close("A") == ["B"]
+    track_b._venv_window_open("C")
+    assert track_b._venv_window_close("B") == ["A", "C"]
+    assert track_b._venv_window_close("C") == ["B"]
+    assert track_b._VENV_WINDOWS == {}
+    track_b._venv_window_open("D")
+    assert track_b._venv_window_close("D") == []
+
+
+def test_run_matrix_closes_the_venv_window_of_a_job_that_raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(track_b, "_VENV_WINDOWS", {})
+    out, _calls = _seed(tmp_path, monkeypatch, {"task": "probe", "condition": "pact", "sample": 2, "status": "success"})
+
+    def crash(task, condition, sample, run_id, *rest):
+        track_b._venv_window_open(f"{run_id}/{task.id}/{condition}/sample-{sample}")
+        raise RuntimeError("crashed after setup")
+
+    monkeypatch.setattr(track_b, "run_one", crash)
+    assert track_b.run_matrix(_args(tmp_path, retry=False)) == 1
+    assert track_b._VENV_WINDOWS == {}

@@ -50,6 +50,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -1669,6 +1670,28 @@ SPAWN_OPTIONS = {"encoding": "utf-8", "codec_errors": "replace", "dimensions": (
 STARTUP_SCREENS = ("WARNING", "continue", "folder", "effort")
 
 
+# The shared bench interpreter is fingerprinted at each job's setup and again after its
+# verification. Under --jobs > 1 another job's session or verifier can change it inside that
+# window, so a change cannot be pinned on one job: every job whose window overlapped is
+# recorded beside the flag (isolation.verifier_python_window_overlap) as a candidate.
+_VENV_WINDOWS_LOCK = threading.Lock()
+_VENV_WINDOWS: dict[str, set[str]] = {}
+
+
+def _venv_window_open(label: str) -> None:
+    """Start label's fingerprint window; every window already open overlaps it, both ways."""
+    with _VENV_WINDOWS_LOCK:
+        for other, seen in _VENV_WINDOWS.items():
+            seen.add(label)
+        _VENV_WINDOWS[label] = set(_VENV_WINDOWS)
+
+
+def _venv_window_close(label: str) -> list[str]:
+    """End label's window; the other jobs whose windows overlapped it at any point."""
+    with _VENV_WINDOWS_LOCK:
+        return sorted(_VENV_WINDOWS.pop(label, set()) - {label})
+
+
 def run_one(
     task: Task,
     condition: str,
@@ -1702,6 +1725,7 @@ def run_one(
     ]
     plugin_before: str | None = None
     live: Path | None = None
+    window = f"{run_id}/{task.id}/{condition}/sample-{sample}"
     try:
         workspace = make_workspace(temp_root)
         live = workspace.parent
@@ -1711,6 +1735,7 @@ def run_one(
         prompt = build_prompt(task, sentinel)
         env = build_env(probe, live)
         venv_before = tree_fingerprint(BENCH_PYTHON.parent.parent)
+        _venv_window_open(window)
         if condition == "pact":
             # A copy, so the plugin root the subject sees is not a path inside the repository.
             plugin = live / "plugin"
@@ -1719,6 +1744,7 @@ def run_one(
             plugin_before = tree_fingerprint(plugin)
             args += ["--plugin-dir", str(plugin), "--agent", "PACT:pact-orchestrator"]
     except (Exception, SystemExit) as exc:
+        _venv_window_close(window)
         # SystemExit too: prepare.build_child_env exits on an empty token file (its CLI contract
         # for Track A), which must not escape the job, leak the job dir or abort the matrix.
         # Setup failed before any session started: remove the private job directory (it holds
@@ -1946,6 +1972,7 @@ def run_one(
         scan["swept_pids"] = {"before_verify": swept, "after_verify": swept_after}
         scan["archive_error"] = archive["error"]
         scan["verifier_python_changed"] = venv_before != tree_fingerprint(BENCH_PYTHON.parent.parent)
+        scan["verifier_python_window_overlap"] = _venv_window_close(window)
         scan["plugin_copy_changed"] = None if plugin_before is None else plugin_before != plugin_after
         scan["ancestor_memory_files"] = memory_after
         # Any flag dirties the row: a clean row means nothing at all was recorded against it.
@@ -2694,6 +2721,10 @@ def _run_matrix_locked(
                 try:
                     result = future.result()
                 except Exception as exc:
+                    # A job that raised may not have closed its venv window; closing is
+                    # idempotent, and a window left open would be listed as overlapping by
+                    # every later job.
+                    _venv_window_close(f"{run_id}/{task.id}/{condition}/sample-{sample}")
                     # A crashed job is a harness error, not a measured row: no model is
                     # recorded here, and _check_resume_model treats it as unknown and allows
                     # the retry (the row is replaced, not mixed into a measured population).
