@@ -1459,12 +1459,30 @@ def test_git_refuses_every_verb_the_runner_does_not_run(tmp_path: Path, where: s
     assert _fired(control_markers) == set(control_markers)
 
 
+# One call for every verb the runner runs on a subject's tree without trust.
+UNTRUSTED_GIT = {
+    "rev-parse": (("rev-parse", "HEAD"), ("rev-parse", "--show-toplevel")),
+    "branch": (("branch", "--show-current"),),
+    "init": (("init", "-q"),),
+}
+
+
 @pytest.mark.parametrize("where", ["worktree", "info"])
 def test_the_verbs_the_runner_runs_run_nothing_a_subject_configured(tmp_path: Path, where: str) -> None:
+    # Every untrusted verb is run here, so a verb added to GIT_VERBS must be added and checked.
+    assert set(UNTRUSTED_GIT) == {verb for verb, trusted in track_b.GIT_VERBS.items() if not trusted}
     workspace, markers = _hostile_repo(tmp_path, "runner", where)
-    assert track_b._git(workspace, "rev-parse", "HEAD") and track_b._git(workspace, "branch", "--show-current") == "main"
+    for calls in UNTRUSTED_GIT.values():
+        for args in calls:
+            track_b._git(workspace, *args)
+    assert track_b._git(workspace, "branch", "--show-current") == "main"
     assert Path(track_b._git(workspace, "rev-parse", "--show-toplevel")) == workspace.resolve()
     assert _fired(markers) == set()
+    # Control: the same repository's planted drivers are live, so the empty set above is not a
+    # dead fixture; a verb that reads content through the bare GIT prefix runs them.
+    subprocess.run([*track_b.GIT, "-C", str(workspace), "diff"], env=track_b.git_env(), capture_output=True,
+                   stdin=subprocess.DEVNULL, timeout=60)
+    assert _fired(markers) & {"textconv", "command", "external"}
 
 
 def test_trusted_worktree_verbs_select_no_attributes(tmp_path: Path) -> None:
