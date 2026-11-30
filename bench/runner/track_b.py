@@ -726,7 +726,6 @@ def _write_verifier_ini(run_dir: Path) -> Path:
 
 # Shared with the validator through runner/verdict.py (one rule, one parser).
 _junit_report_has_dtd = verdict.junit_report_has_dtd
-_junit_counts = verdict.junit_counts
 
 
 def _make_dir_writable(path: Path) -> bool:

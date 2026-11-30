@@ -150,10 +150,6 @@ def read_regular(path: Path, limit: int) -> bytes | None:
         os.close(fd)
 
 
-def junit_counts(report: Path) -> dict[str, int]:
-    return read_junit(report)[0]
-
-
 def is_pass(
     rc: int | None, counts: dict[str, int], report_status: str = REPORT_OK, expected_tests: int | None = None
 ) -> bool:

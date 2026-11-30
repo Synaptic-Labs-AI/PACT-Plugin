@@ -114,27 +114,17 @@ def test_shared_junit_parser_counts_each_outcome(tmp_path: Path, name: str) -> N
     xml, expected = REPORTS[name]
     report = tmp_path / f"{name}.xml"
     report.write_text(xml, encoding="utf-8")
-    assert verdict.junit_counts(report) == expected
+    assert verdict.read_junit(report)[0] == expected
 
 
-def test_runner_and_validator_count_through_the_shared_parser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Both callers use verdict.junit_counts, so they cannot disagree: the runner re-exports
-    it, and the validator's wrapper must delegate to it rather than parse on its own."""
+def test_no_caller_can_take_counts_without_the_report_status() -> None:
+    """The only reader is verdict.read_junit, which returns the counts WITH the report's status:
+    a counts-only helper let the validator compare zero counts from a report it could not read."""
     from runner import verdict
     from tasks import validate
 
-    assert track_b._junit_counts is verdict.junit_counts
-    marker = {"passed": 7, "failed": 0, "skipped": 0, "xfailed": 0}
-    monkeypatch.setattr(verdict, "junit_counts", lambda report: marker)
-    assert validate._junit_counts(tmp_path / "any.xml") is marker
-
-
-def test_validator_refuses_a_dtd_report(tmp_path: Path) -> None:
-    from tasks import validate
-
-    report = tmp_path / "dtd.xml"
-    report.write_text(REPORTS["dtd"][0], encoding="utf-8")
-    assert validate._junit_counts(report) == {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0}
+    assert not hasattr(verdict, "junit_counts")
+    assert not hasattr(validate, "_junit_counts") and not hasattr(track_b, "_junit_counts")
 
 
 def test_verifier_dir_refuses_a_planted_symlink(tmp_path: Path) -> None:

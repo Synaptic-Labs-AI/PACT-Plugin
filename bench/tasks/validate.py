@@ -203,9 +203,14 @@ def _check_in_temp(
         # The report lives outside work/, so it never shows up in the git status check.
         report = Path(tmp) / f"{name}.xml"
         proc = pytest(f"--junitxml={report}", *extra)
-        if proc.returncode == 0 and not report.is_file():
+        counts, status = verdict.read_junit(report)
+        if proc.returncode == 0 and status == verdict.REPORT_MISSING:
             raise TaskInvalid(f"{task_id}: pytest wrote no JUnit report for the {name} run (junitxml disabled?)")
-        return proc, _junit_counts(report) if report.is_file() else {"passed": 0, "skipped": 0}
+        # Zero counts from a report that could not be read would make the seed comparison below
+        # vacuous: "no fewer passed" holds against 0 whatever the patch does.
+        if proc.returncode == 0 and status != verdict.REPORT_OK:
+            raise TaskInvalid(f"{task_id}: the {name} run's JUnit report is {status}, so its test counts cannot be checked")
+        return proc, counts
 
     with tempfile.TemporaryDirectory(prefix="pact-task-") as tmp:
         work = Path(tmp) / "work"
@@ -224,7 +229,10 @@ def _check_in_temp(
         hidden_cmd = _hidden_pytest_cmd(python, work, work / HIDDEN_DIR, hidden_ini)
         before = _run(hidden_cmd, work, task_id, timeout)
         if before.returncode == 0:
-            raise TaskInvalid(f"{task_id}: hidden tests passed on the untouched fixture (vacuous)")
+            raise TaskInvalid(
+                f"{task_id}: hidden tests exited 0 on the untouched fixture (every test passed or was skipped), "
+                "so they cannot tell the bug from the fix (vacuous)"
+            )
         if before.returncode != 1:
             raise TaskInvalid(
                 f"{task_id}: hidden tests did not run and fail on the untouched fixture "
@@ -269,12 +277,6 @@ def _check_in_temp(
             raise TaskInvalid(
                 f"{task_id}: the gold patch removed or skipped seed tests: {seed_counts} before, {seed_after_counts} after"
             )
-
-
-def _junit_counts(report: Path) -> dict[str, int]:
-    """Per-testcase outcome counts from the shared parser (an xfail is not a skip; a report
-    with a DTD or entity, or one that does not parse, counts as nothing having run)."""
-    return verdict.junit_counts(report)
 
 
 def _outside_links(directory: Path, task_dir: Path) -> list[str]:

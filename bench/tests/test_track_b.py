@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from runner import track_b
+from runner import track_b, verdict
 
 
 def _task(hidden: Path) -> track_b.Task:
@@ -90,16 +90,16 @@ def test_junit_report_with_a_dtd_is_refused_before_parsing(tmp_path: Path) -> No
     body = '<!DOCTYPE tests [<!ENTITY x "boom">]><testsuite><testcase name="t">&x;</testcase></testsuite>'
     plain = tmp_path / "plain.xml"
     plain.write_text('<?xml version="1.0"?>' + body, encoding="utf-8")
-    assert track_b._junit_counts(plain) == empty
+    assert verdict.read_junit(plain) == (empty, verdict.REPORT_REFUSED)
     # UTF-16: the ASCII marker is not contiguous in the bytes and expat would expand the
     # entity, so this arm is what a raw-byte scan misses.
     utf16 = tmp_path / "utf16.xml"
     utf16.write_bytes(('<?xml version="1.0" encoding="utf-16"?>' + body).encode("utf-16"))
-    assert track_b._junit_counts(utf16) == empty
+    assert verdict.read_junit(utf16) == (empty, verdict.REPORT_REFUSED)
     # A normal report still parses, so the guard refuses the payload rather than all reports.
     normal = tmp_path / "normal.xml"
     normal.write_text('<testsuite><testcase name="ok"/></testsuite>', encoding="utf-8")
-    assert track_b._junit_counts(normal) == {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0}
+    assert verdict.read_junit(normal) == ({"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0}, verdict.REPORT_OK)
 
 
 def _fake_pytest_module(workspace: Path) -> None:

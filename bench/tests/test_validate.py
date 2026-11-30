@@ -316,6 +316,11 @@ BROKEN = {
         {"hidden": {"test_hidden.py": "from calc import value\n\ndef test_fix():\n    assert value() == 1\n"}},
         "vacuous",
     ),
+    # A suite that skips everything exits 0 too: named as such, not as tests that "passed".
+    "hidden_skips_before": (
+        {"hidden": {"test_hidden.py": HIDDEN_TEST, "conftest.py": SKIP_ALL}},
+        r"exited 0 on the untouched fixture \(every test passed or was skipped\).*vacuous",
+    ),
     "empty_patch": ({"gold": ""}, "did not apply"),
     "patch_does_not_apply": ({"gold": _patch("calc.py", "7", "2")}, "did not apply"),
     "patch_changes_only_ignored_files": (
@@ -596,3 +601,18 @@ def test_validator_requires_the_exact_hidden_test_count(tmp_path: Path, count: o
 def test_validator_requires_a_hidden_test_count(tmp_path: Path) -> None:
     with pytest.raises(validate.TaskInvalid, match="hidden_test_count"):
         validate.validate_task(make_task(tmp_path, drop=("hidden_test_count",)), sys.executable)
+
+
+
+def test_validator_fails_a_seed_run_whose_report_cannot_be_read(tmp_path: Path) -> None:
+    """A seed report the shared parser refuses yields zero counts; comparing the after-patch
+    counts against zero would accept any patch, so the task fails instead."""
+    corrupt = (
+        "def pytest_unconfigure(config):\n"
+        "    path = getattr(config.option, 'xmlpath', None)\n"
+        "    if path:\n"
+        "        open(path, 'w').write('<testsuite><testcase')\n"
+    )
+    task = make_task(tmp_path, files={"conftest.py": corrupt})
+    with pytest.raises(validate.TaskInvalid, match="the seed run's JUnit report is unparseable"):
+        validate.validate_task(task, sys.executable)
