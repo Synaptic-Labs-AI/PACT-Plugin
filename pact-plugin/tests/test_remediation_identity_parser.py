@@ -338,6 +338,7 @@ class TestAControlCharacterInTheOriginDeclines:
         """A tab follows the whitespace rules, as a space does: a local path
         holding one is a folder-name origin, as ../rel path is."""
         assert pi.classify_remote_origin("../rel\tpath") == pi.classify_remote_origin("../rel path")
+        assert pi.classify_remote_origin("../rel\tpath") == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None)
 
     def test_a_trailing_newline_is_part_of_the_value(self):
         """git keeps it and reaches no repository (see test_project_identity_canonical.py's
