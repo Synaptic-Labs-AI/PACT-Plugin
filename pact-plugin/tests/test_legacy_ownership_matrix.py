@@ -615,8 +615,42 @@ def test_s1_every_consumer_takes_the_one_verdict(module, qualified):
     assert _reaches(function, "decide_bucket", _defs(*trees.values())), qualified
     text = ast.unparse(function)
     assert "legacy_candidate_plausibility" not in text, qualified
-    for outcome in ('"verified"', '"unverified"', '"excluded"'):
-        assert f"outcome == {outcome}" not in text and f"outcome != {outcome}" not in text, (qualified, outcome)
+    assert _outcome_comparisons(function) == [], qualified
+
+
+_RETIRED_OUTCOMES = frozenset({"verified", "unverified", "excluded"})
+
+
+def _outcome_comparisons(function) -> list:
+    """Each comparison in `function` of an `outcome` (a name or attribute)
+    with one of the retired gate's outcome strings, read from the tree, so
+    no quoting or spacing of the source hides one. The verdict's own state
+    names are the same words and are compared freely."""
+    return [
+        ast.unparse(node) for node in ast.walk(function)
+        if isinstance(node, ast.Compare)
+        and any(
+            isinstance(operand, ast.Constant) and operand.value in _RETIRED_OUTCOMES
+            for operand in (node.left, *node.comparators)
+        )
+        and any(
+            ast.unparse(operand).rsplit(".", 1)[-1] == "outcome"
+            for operand in (node.left, *node.comparators)
+        )
+    ]
+
+
+def test_s1_the_outcome_check_finds_a_comparison_however_it_is_quoted():
+    """Control rows for `_outcome_comparisons`: a comparison of an outcome
+    string is found in either quoting and either side; another string is not.
+    RED WHEN the check reads text, which `ast.unparse` respells."""
+    for source, found in (
+        ("def f(outcome):\n    return outcome == 'verified'\n", 1),
+        ('def f(gate):\n    return "excluded" != gate.outcome\n', 1),
+        ("def f(o):\n    return o.outcome == 'other'\n", 0),
+        ("def f(state_name):\n    return state_name == 'excluded'\n", 0),
+    ):
+        assert len(_outcome_comparisons(ast.parse(source).body[0])) == found, source
 
 
 def test_s2_the_census_runs_at_most_once_per_command(tmp_path, monkeypatch, capfd):
