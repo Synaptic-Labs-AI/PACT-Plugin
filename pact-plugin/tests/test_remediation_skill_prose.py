@@ -1745,8 +1745,13 @@ class TestNullOverridePathIsMeasured:
                     if kw.arg in ("source", "label", "decline_label"):
                         emitted |= {v.value for v in values if isinstance(v, ast.Constant) and isinstance(v.value, str)}
                 func = node.func
-                if isinstance(func, ast.Attribute) and func.attr == "_declared_dir_identity" and isinstance(node.args[1], ast.Constant):
-                    emitted.add(node.args[1].value)
+                if isinstance(func, ast.Attribute) and func.attr == "_declared_dir_identity":
+                    # `source` by position or by keyword; a call that passes neither fails here.
+                    given = node.args[1] if len(node.args) > 1 else next(
+                        (kw.value for kw in node.keywords if kw.arg == "source"), None)
+                    assert given is not None, ast.unparse(node)
+                    if isinstance(given, ast.Constant):
+                        emitted.add(given.value)
             if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and any(
                 isinstance(t, ast.Name) and t.id == "recorded_label" for t in node.targets
             ):
@@ -1921,6 +1926,8 @@ def override_read_matrix(tmp_path_factory):
         return lambda target: {"HOME": str(routes.home_for(name, target))}
 
     shapes = {name: (build, home_env(name)) for name, build in routes.SHAPES.items()}
+    replaced = set(shapes) & set(extra)
+    assert not replaced, f"an extra shape takes a shared shape's name: {sorted(replaced)}"
     shapes.update(extra)
 
     def git_out(target, *args):
