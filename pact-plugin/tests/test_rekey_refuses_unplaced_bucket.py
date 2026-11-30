@@ -7,25 +7,15 @@ unless `--from-another-repository` is given.
 Used by: the test suite; no production code imports it.
 """
 
-import json
 import pytest
 from fixtures.identity_git import assert_outside_repository, make_repo
+from helpers import cli_envelope as _cli
 from helpers import create_test_schema
 
 from scripts.database import sqlite3
 
 CANONICAL = "github.com/acme/widget"
 STAMP = "2026-01-01T00:00:00+00:00"
-
-
-def _cli(argv, capfd):
-    from scripts.cli import main
-
-    with pytest.raises(SystemExit) as exit_info:
-        main(argv)
-    captured = capfd.readouterr()
-    stream = captured.out if exit_info.value.code == 0 else captured.err
-    return exit_info.value.code, json.loads(stream)
 
 
 @pytest.fixture
