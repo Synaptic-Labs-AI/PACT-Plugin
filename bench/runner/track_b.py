@@ -3193,6 +3193,14 @@ def run_matrix(args: argparse.Namespace) -> int:
     # check_clean_root also resolves the path: the workspace joins the verifier child's
     # sys.path, where a relative entry would resolve against the child's cwd (wrong tree).
     temp_root = _checked_temp_root(args.temp_root)
+    for flag in ("jobs", "samples", "timeout"):
+        value = getattr(args, flag)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise SystemExit(f"--{flag} must be a positive integer, got {value!r}")
+    # The run-id names the directory every row, lock and archive goes under: one plain component,
+    # so "../x" or "a/b" cannot put the run outside --out or split it across directories.
+    if args.run_id is not None and not _TASK_ID.fullmatch(args.run_id):
+        raise SystemExit(f"--run-id {args.run_id!r} must be one plain path component (letters, digits, '.', '_', '-')")
     run_id = args.run_id or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
     out_dir = out_root / run_id
     # A dry run writes nothing, not even the run-id directory or its lock.

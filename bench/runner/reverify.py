@@ -507,7 +507,10 @@ def _checked_plugin(probe: Path, expected: str) -> dict[str, Any]:
 def _file_caveats(path: str | None) -> list[str]:
     if not path:
         return []
-    caveats = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    try:
+        caveats = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"--caveats-file {path}: {type(exc).__name__}: {exc}") from None
     if not isinstance(caveats, list) or not all(isinstance(item, str) for item in caveats):
         raise SystemExit(f"{path}: expected a JSON list of strings")
     return caveats
@@ -552,19 +555,13 @@ def _reverify(argv: list[str] | None) -> int:
     tasks_root = Path(args.tasks_root).expanduser()
     probe = Path(args.probe).expanduser()
     plugin = _checked_plugin(probe, args.plugin_sha)
-    out.mkdir(parents=True, exist_ok=True)
-    # Two re-verifications into one --out would remove each other's verify/ trees mid-run.
-    lock = track_b.lock_dir(out, "another re-verification holds this --out; wait for it or choose another")
-    try:
-        return _write_reverification(args, source, out, tasks_root, probe, plugin)
-    finally:
-        os.close(lock)
-
-
-def _write_reverification(
-    args: argparse.Namespace, source: Path, out: Path, tasks_root: Path, probe: Path, plugin: dict[str, Any]
-) -> int:
-    """_reverify after its arguments are checked and --out is locked."""
+    # Every argument is checked before --out is created or any row is re-verified: a bad one
+    # found after the work would leave a results.jsonl with no scorecard behind it.
+    if args.jobs < 1:
+        raise SystemExit(f"--jobs must be at least 1, got {args.jobs}")
+    if args.derived_session_cap is not None and args.derived_session_cap < 1:
+        raise SystemExit(f"--derived-session-cap must be at least 1, got {args.derived_session_cap}")
+    caveats = _file_caveats(args.caveats_file)
     # The runner's own reader: a non-JSON line, a row without a usable key or a duplicated key
     # is refused by name, never re-verified twice or skipped.
     raw = track_b.read_result_rows(source / "results.jsonl")
@@ -573,6 +570,26 @@ def _write_reverification(
         raise SystemExit(
             f"--samples {args.samples} does not match the source rows, which hold samples 1-{recorded_samples}"
         )
+    out.mkdir(parents=True, exist_ok=True)
+    # Two re-verifications into one --out would remove each other's verify/ trees mid-run.
+    lock = track_b.lock_dir(out, "another re-verification holds this --out; wait for it or choose another")
+    try:
+        return _write_reverification(args, source, out, tasks_root, probe, plugin, raw, caveats)
+    finally:
+        os.close(lock)
+
+
+def _write_reverification(
+    args: argparse.Namespace,
+    source: Path,
+    out: Path,
+    tasks_root: Path,
+    probe: Path,
+    plugin: dict[str, Any],
+    raw: list[dict[str, Any]],
+    file_caveats: list[str],
+) -> int:
+    """_reverify after its arguments and the source rows are checked and --out is locked."""
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         rows = list(pool.map(lambda row: reverify_row(row, source, out, tasks_root), raw))
     rows.sort(key=lambda row: (row["task"], row["condition"], int(row["sample"])))
@@ -651,7 +668,7 @@ def _write_reverification(
         "outcomes are from a re-verification of the retained workspaces under the shipped verifier; "
         "the original scorer was " + ORIGINAL_SCORER,
         ELAPSED_CAVEAT,
-    ] + _file_caveats(args.caveats_file) + list(args.caveat)
+    ] + file_caveats + list(args.caveat)
     scorecard, summary = track_b.build_documents(
         rows,
         run_id=args.run_id,

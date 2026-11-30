@@ -104,7 +104,9 @@ and a retry cut off between its two writes is finished by the next run. A task w
 skipped with a note on stderr and listed in `requested.invalid_tasks`.
 The exit code is 0 only when this
 invocation produced a measured row (or ran nothing and the run-id holds one).
-`--dry-run` writes nothing.
+`--dry-run` writes nothing. `--jobs`, `--samples` and `--timeout` must be positive
+integers and `--run-id` one plain path component (letters, digits, `.`, `_`,
+`-`); each is checked before anything is written.
 
 The scorecard and summary carry `harness`: the repository HEAD, whether
 the runner's code (`bench/runner`, plus `bench/external/runner/prepare.py` and its

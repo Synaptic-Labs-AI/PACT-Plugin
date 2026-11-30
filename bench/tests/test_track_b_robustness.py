@@ -13,6 +13,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -579,3 +580,57 @@ def test_a_row_is_never_appended_onto_a_line_cut_off_mid_write(
         assert text.endswith("\n") and all(json.loads(line) for line in text.splitlines()), path
     # The next resume reads both files whole.
     assert track_b.run_matrix(_matrix(tmp_path, samples=2)) == 0
+
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "message"),
+    [
+        ("jobs", 0, "--jobs must be a positive integer"),
+        ("samples", 0, "--samples must be a positive integer"),
+        ("timeout", 0, "--timeout must be a positive integer"),
+        ("run_id", "../escape", "--run-id '../escape' must be one plain path component"),
+        ("run_id", "a/b", "must be one plain path component"),
+    ],
+)
+def test_matrix_arguments_are_refused_before_anything_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_task: track_b.Task, flag: str, value: object, message: str
+) -> None:
+    """A retry of an error row with a bad argument: the refusal comes before retried.jsonl or
+    results.jsonl is touched, so the error row is neither retired nor left to a plain resume."""
+    out = tmp_path / "out" / "run-x"
+    calls: list[tuple[int, str | None]] = []
+    monkeypatch.setattr(track_b, "run_one", _error_run_one(calls))
+    assert track_b.run_matrix(_matrix(tmp_path, samples=1)) == 1
+    before = (out / "results.jsonl").read_bytes()
+    args = _matrix(tmp_path, samples=1, retry=True)
+    setattr(args, flag, value)
+    with pytest.raises(SystemExit, match=re.escape(message)):
+        track_b.run_matrix(args)
+    assert (out / "results.jsonl").read_bytes() == before
+    assert not (out / "retried.jsonl").exists()
+    assert not (tmp_path / "escape").exists() and not (tmp_path / "out" / "a").exists()
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (["--jobs", "0"], "--jobs must be at least 1"),
+        (["--derived-session-cap", "0"], "--derived-session-cap must be at least 1"),
+        (["--caveats-file", "MISSING"], "No such file"),
+        (["--caveats-file", "BAD"], "expected a JSON list of strings"),
+    ],
+)
+def test_reverify_checks_every_argument_before_out_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: list[str], message: str
+) -> None:
+    row, source, tasks = _reverify_fixture(tmp_path)
+    (source / "results.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    (tmp_path / "bad.json").write_text('{"not": "a list"}', encoding="utf-8")
+    extra = [{"MISSING": str(tmp_path / "missing.json"), "BAD": str(tmp_path / "bad.json")}.get(item, item) for item in extra]
+    ran: list[object] = []
+    monkeypatch.setattr(reverify, "reverify_row", lambda *args: ran.append(args))
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit, match=message):
+        reverify.main(_reverify_args(source, out, tasks, _probe_manifest(tmp_path / "probe")) + extra)
+    assert not out.exists() and ran == []
