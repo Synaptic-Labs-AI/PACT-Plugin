@@ -204,9 +204,7 @@ inputs:
 
 - The retained run directory, given as `--source`. Copy it with its file
   modification times kept (`cp -a` or `rsync -a`); a plain copy makes
-  workspace files newer than `pty.log` and fails integrity. Put the copy inside
-  the repository: from a copy outside it, `derivation.source` records an
-  absolute host path, which the committed-results test refuses.
+  workspace files newer than `pty.log` and fails integrity.
 - A probe prepared at the plugin commit the sessions ran, given as `--probe`.
   The re-verification refuses a probe whose manifest names any other commit, and
   redacts the provider token the probe holds. Prepare it with

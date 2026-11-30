@@ -779,7 +779,6 @@ def check_reproduction(run: Path, report: str, derivation: dict) -> None:
     for needed in (
         "--probe",
         f"--plugin-ref {expected_sha}",
-        "Put the copy inside the repository",
         "reproduce only on a host where no other work by the same OS user leaves an orphaned process",
     ):
         assert needed in section, f"{run}: Reproduction section does not state {needed!r}"
