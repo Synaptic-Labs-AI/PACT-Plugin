@@ -1061,9 +1061,14 @@ def _g1_setting(tmp_path, outside):
 
 def _g1_supplied(tmp_path, outside):
     # The supplied id is not the folder's name, so "a supplied id is not
-    # refused" is told apart from "a folder-name id is not refused".
+    # refused" is told apart from "a folder-name id is not refused". The
+    # foreign rows sit in the supplied bucket itself, where a gate on
+    # supplied ids would find them. The repository has no origin: a
+    # repository-identity session never writes a folder-name bucket at all
+    # (LEGACY_BUCKET_WRITE_REFUSED), so only a folder-name session supplies one.
     root = make_repo(tmp_path / "work" / B)
-    return root, B, [_other_checkout(tmp_path) / "src.py"], {"project_id": "supplied-elsewhere"}
+    rival = make_repo(outside / "rival" / "supplied-elsewhere")
+    return root, "supplied-elsewhere", [_touch(rival / "src.py")], {"project_id": "supplied-elsewhere"}
 
 
 @pytest.mark.parametrize("source", [_g1_home, _g1_setting, _g1_supplied], ids=["home-landing", "user-setting", "supplied"])
