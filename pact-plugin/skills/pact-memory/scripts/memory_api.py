@@ -239,6 +239,11 @@ class _DetectedIdentity(NamedTuple):
 # like the other pass memos.
 _LEGACY_SCOPE_CACHE: Dict[tuple, tuple] = {}
 
+# The bucket census a submodule session's reads count the suppressed bucket
+# from, for ONE DETECTION PASS: (store, store and WAL stat) -> census. Read and
+# written only while a pass is open, emptied when the outermost pass ends.
+_BUCKET_CENSUS_CACHE: Dict[tuple, Dict[str, int]] = {}
+
 # Exclusion notices already emitted, keyed by (store, candidate). A warning
 # repeated on every read is a warning readers learn to ignore.
 _EXCLUSION_WARNED: set = set()
@@ -405,6 +410,34 @@ def hidden_legacy_buckets(state: Optional[Dict[str, Any]]) -> List[str]:
     ]
 
 
+def _store_stamp(store: str) -> tuple:
+    """The stat of `store` and its `-wal`, (None for an absent file), to key
+    an answer that holds only while neither changes."""
+    stamp = []
+    for path in (store, store + "-wal"):
+        try:
+            st = os.stat(path)
+        except (OSError, ValueError):
+            stamp.append(None)
+            continue
+        stamp.append((st.st_ino, st.st_size, st.st_mtime_ns))
+    return tuple(stamp)
+
+
+def _pass_bucket_census(store: str) -> Dict[str, int]:
+    """`read_project_bucket_census(store)`, read once per detection pass while
+    the store and its WAL are unchanged (`_BUCKET_CENSUS_CACHE`); outside a
+    pass every call reads."""
+    in_pass = project_identity.DETECTION_ANSWERS.get() is not None
+    key = (store, _store_stamp(store))
+    if in_pass and key in _BUCKET_CENSUS_CACHE:
+        return _BUCKET_CENSUS_CACHE[key]
+    census = read_project_bucket_census(store)
+    if in_pass:
+        _BUCKET_CENSUS_CACHE[key] = census
+    return census
+
+
 def _suppressed_bucket_rows(store: str, bucket: Optional[str]) -> int:
     """Rows in a SUPPRESSED legacy bucket, read read-only; disclosed if any.
 
@@ -416,7 +449,10 @@ def _suppressed_bucket_rows(store: str, bucket: Optional[str]) -> int:
     """
     if not bucket:
         return 0
-    count = read_project_bucket_census(store).get(bucket, 0)
+    # ONE CENSUS PER PASS for an unchanged store: every read in a submodule
+    # session asks, and the census counts the whole store.
+    census = _pass_bucket_census(store)
+    count = census[bucket] if bucket in census else 0
     key = (store, bucket)
     # QUIET DURING A REKEY --apply, as every legacy notice is; the count is
     # still returned, and a later read still discloses.
@@ -2754,6 +2790,7 @@ def detection_pass():
             var.reset(token)
         _LEGACY_SCOPE_CACHE.clear()
         _EARLIER_CANONICAL.clear()
+        _BUCKET_CENSUS_CACHE.clear()
 
 
 def main_repo_common_dir(start: Optional[str] = None) -> Optional[Path]:

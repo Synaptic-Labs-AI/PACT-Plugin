@@ -607,6 +607,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_store_sqlite_copy_guard.py",
         "tests/test_store_work_git_values_runtime.py",
         "tests/test_submodule_checkout_fail_closed.py",
+        "tests/test_suppressed_census_per_pass.py",
         "tests/test_sync_one_detection_pass.py",
         "tests/test_unset_core_worktree_checkout.py",
         "tests/test_user_setting_and_listing_reads.py",
