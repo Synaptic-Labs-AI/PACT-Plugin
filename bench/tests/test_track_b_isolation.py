@@ -1290,6 +1290,56 @@ def test_a_token_file_in_a_read_only_directory_is_masked_in_place(tmp_path: Path
     assert scan["redacted"] == ["run/workspace/ro/env.txt"]
 
 
+def test_a_directory_swapped_for_a_link_mid_rewrite_does_not_redirect_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = tmp_path / "run" / "w"
+    work.mkdir(parents=True)
+    (work / "env.txt").write_text(f"x {TOKEN}\n", encoding="utf-8")
+    operator = tmp_path / "operator"
+    operator.mkdir()
+    real = track_b.verdict.open_regular
+
+    def open_then_swap(path: Path, *args: object, **kwargs: object) -> int:
+        fd = real(path, *args, **kwargs)  # type: ignore[arg-type]
+        if not (tmp_path / "w-moved").exists():
+            # A straggler swaps the directory for a link to an operator directory.
+            work.rename(tmp_path / "w-moved")
+            work.symlink_to(operator, target_is_directory=True)
+        return fd
+
+    monkeypatch.setattr(track_b.verdict, "open_regular", open_then_swap)
+    track_b._redact_file(work / "env.txt", track_b._secret_forms([TOKEN]))
+    assert list(operator.iterdir()) == []
+    assert (tmp_path / "w-moved" / "env.txt").read_text(encoding="utf-8") == "x [REDACTED]\n"
+
+
+def test_a_fallback_delete_through_a_swapped_directory_spares_the_operator_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = tmp_path / "run"
+    work = run_dir / "w"
+    work.mkdir(parents=True)
+    (work / "env.txt").write_text(f"x {TOKEN}\n", encoding="utf-8")
+    operator = tmp_path / "operator"
+    operator.mkdir()
+    (operator / "env.txt").write_text("operator data\n", encoding="utf-8")
+
+    def cannot_redact(path: Path, *args: object, **kwargs: object) -> None:
+        raise OSError(30, "Read-only file system")
+
+    def swap_then_fail(path: Path, values: object) -> int:
+        work.rename(tmp_path / "w-moved")
+        work.symlink_to(operator, target_is_directory=True)
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(track_b, "_redact_file", cannot_redact)
+    monkeypatch.setattr(track_b, "_mask_secrets", swap_then_fail)
+    _done, failed = track_b.redact_tree([run_dir], [TOKEN])
+    assert [item["path"] for item in failed] == ["run/w/env.txt"]
+    assert (operator / "env.txt").read_text(encoding="utf-8") == "operator data\n"
+
+
 def test_a_failing_link_does_not_abort_the_fallback_redaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run_dir = tmp_path / "run"
     run_dir.mkdir()

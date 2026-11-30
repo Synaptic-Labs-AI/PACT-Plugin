@@ -112,11 +112,12 @@ def read_junit(report: Path) -> tuple[dict[str, int], str]:
     return counts, REPORT_OK
 
 
-def open_regular(path: Path) -> int:
-    """A read-only fd on a regular, non-symlink file. O_NOFOLLOW and O_NONBLOCK, so neither a
-    link nor a FIFO is followed or blocks the caller; raises OSError, or ValueError for a
-    non-regular file. The one open-and-check, shared by read_regular and track_b's scan."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def open_regular(path: Path, dir_fd: int | None = None) -> int:
+    """A read-only fd on a regular, non-symlink file (path relative to dir_fd when given).
+    O_NOFOLLOW and O_NONBLOCK, so neither a link nor a FIFO is followed or blocks the caller;
+    raises OSError, or ValueError for a non-regular file. The one open-and-check, shared by
+    read_regular and track_b's scan and redaction."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
         raise ValueError("not a regular file")

@@ -1130,27 +1130,37 @@ def _windows(fd: int, overlap: int, limit: int) -> Any:
 def _redact_file(path: Path, values: list[bytes], limit: int = SCAN_FILE_CAP) -> None:
     """Rewrite path with every value replaced, streaming: each window is redacted and all but
     its last (longest value - 1) bytes emitted, so a value spanning a boundary is still whole
-    in the next window. Written to a sibling temp file, then renamed over path. Reads at most
-    limit bytes (ScanLimit past it; the original is then left for the caller to quarantine)."""
+    in the next window. Written to a sibling temp file, then renamed over path. The directory is
+    opened once, refusing a link, and the read, the temp file and the rename all go through
+    that fd, so a directory swapped for a link mid-rewrite cannot redirect the write. Reads at
+    most limit bytes (ScanLimit past it; the original is then left for the caller to quarantine)."""
     keep = max(len(value) for value in values) - 1
-    fd = verdict.open_regular(path)
-    temp = path.with_name(f".{path.name}.redact-{os.getpid()}")
+    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        with open(temp, "xb") as out:
-            carry = b""
-            for chunk, _new in _windows(fd, 0, limit):
-                window = carry + chunk
-                for value in values:
-                    window = window.replace(value, b"[REDACTED]")
-                # Never negative: a window shorter than the longest secret is held back whole.
-                cut = max(0, len(window) - keep) if keep else len(window)
-                out.write(window[:cut])
-                carry = window[cut:]
-            out.write(carry)
-        os.replace(temp, path)
+        fd = verdict.open_regular(Path(path.name), dir_fd=parent)
+        temp = f".{path.name}.redact-{os.getpid()}"
+        try:
+            out_fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=parent)
+            with os.fdopen(out_fd, "wb") as out:
+                carry = b""
+                for chunk, _new in _windows(fd, 0, limit):
+                    window = carry + chunk
+                    for value in values:
+                        window = window.replace(value, b"[REDACTED]")
+                    # Never negative: a window shorter than the longest secret is held back whole.
+                    cut = max(0, len(window) - keep) if keep else len(window)
+                    out.write(window[:cut])
+                    carry = window[cut:]
+                out.write(carry)
+            os.replace(temp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+        finally:
+            os.close(fd)
+            try:
+                os.unlink(temp, dir_fd=parent)
+            except FileNotFoundError:
+                pass
     finally:
-        os.close(fd)
-        temp.unlink(missing_ok=True)
+        os.close(parent)
 
 
 def _after_store_opened(harness_root: Path | None, label: str) -> None:
@@ -1222,7 +1232,13 @@ def redact_tree(roots: list[Path], secrets: list[str]) -> tuple[list[str], list[
         except OSError:
             size = None
         try:
-            path.unlink()
+            # Through the directory's fd, refusing a link: a directory swapped for a link to an
+            # operator directory cannot turn this into deleting the operator's file.
+            parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.unlink(path.name, dir_fd=parent)
+            finally:
+                os.close(parent)
             action = "deleted"
         except OSError as exc:
             action = f"not removed: {type(exc).__name__}"
