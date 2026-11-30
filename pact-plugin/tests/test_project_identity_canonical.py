@@ -698,15 +698,28 @@ class TestEveryAcceptedSchemeIsPinned:
         assert pi.normalize_remote_url(url) == "host/owner/repo"
 
 
+_DEFAULT_PORT_URLS = (
+    "https://host:443/owner/repo",
+    "http://host:80/owner/repo",
+    "ssh://git@host:22/owner/repo",
+    "git://host:9418/owner/repo",
+    "git+ssh://git@host:22/owner/repo",
+    "ssh+git://git@host:22/owner/repo",
+)
+
+
 class TestEveryDefaultPortIsPinned:
-    @pytest.mark.parametrize(
-        "url",
-        [
-            "http://host:80/owner/repo",
-            "git://host:9418/owner/repo",
-            "git+ssh://git@host:22/owner/repo",
-        ],
-    )
+    def test_every_production_default_port_has_a_case(self):
+        """Each entry of `SCHEME_DEFAULT_PORTS` has its row here, so a port
+        the table gains is pinned too."""
+        from urllib.parse import urlsplit
+
+        from scripts.database import SCHEME_DEFAULT_PORTS
+
+        cased = {(urlsplit(url).scheme, urlsplit(url).port) for url in _DEFAULT_PORT_URLS}
+        assert cased == set(SCHEME_DEFAULT_PORTS.items()), cased ^ set(SCHEME_DEFAULT_PORTS.items())
+
+    @pytest.mark.parametrize("url", _DEFAULT_PORT_URLS)
     def test_each_default_port_is_dropped(self, url):
         """RED WHEN its entry is removed from `SCHEME_DEFAULT_PORTS`.
 
