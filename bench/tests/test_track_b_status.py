@@ -1437,10 +1437,18 @@ def _fired(markers: dict[str, Path]) -> set[str]:
 @pytest.mark.parametrize("where", ["worktree", "info"])
 def test_git_refuses_every_verb_the_runner_does_not_run(tmp_path: Path, where: str) -> None:
     workspace, markers = _hostile_repo(tmp_path, "runner", where)
+    ran = []
     for args in REFUSED_GIT:
-        with pytest.raises(ValueError):
+        try:
             track_b._git(workspace, *args)
+            ran.append(args)
+        except ValueError:
+            pass
+        except subprocess.CalledProcessError:
+            ran.append(args)
+    # Drivers first, so a guard that lets a shape through reds on the driver it ran.
     assert _fired(markers) == set()
+    assert ran == []
     # Control: through the bare GIT prefix the same commands run every planted driver and filter.
     control, control_markers = _hostile_repo(tmp_path, "prefix", where)
     for args in REFUSED_GIT:
