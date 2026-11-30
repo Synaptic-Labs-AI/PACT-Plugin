@@ -1523,8 +1523,13 @@ def test_no_user_facing_text_names_a_pact_memory_executable():
     for path in sorted(_SCRIPTS_DIR.glob("*.py")):
         scanned += 1
         source = path.read_text(encoding="utf-8")
-        occurrences += len(_EXECUTABLE.findall(source))
-        found, unread = _pact_memory_census(ast.parse(source), verbs)
+        tree = ast.parse(source)
+        # In string constants only: a comment's mention is no text the census reads.
+        occurrences += sum(
+            len(_EXECUTABLE.findall(node.value)) for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        )
+        found, unread = _pact_memory_census(tree, verbs)
         offences += [f"{path.name}:{site}" for site in found]
         unreadable += [(path.name, *site) for site in unread]
     assert scanned >= 10, scanned
