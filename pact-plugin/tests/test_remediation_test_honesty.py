@@ -350,7 +350,12 @@ class TestTheReadScopeCacheServesTheSecondRead:
         seen = len(decisions)
         assert memory._read_project_scopes() == (CANONICAL,)
         assert len(decisions) == seen, "the read inside the tick decided again"
-        assert "inside one timestamp tick" in memory_api._store_stat_key.__doc__
+        doc = " ".join(memory_api._store_stat_key.__doc__.split())
+        assert (
+            "two scope reads in one command, with another process's commit and close "
+            "between them, inside one timestamp tick and with no change in the main "
+            "file's size"
+        ) in doc, doc
 
     def test_a_write_landing_during_the_read_is_not_served_from_the_cache(
         self, repo_env, monkeypatch
