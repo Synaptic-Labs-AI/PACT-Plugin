@@ -6222,9 +6222,6 @@ def _foreign(graph, module: str, function, value, seen=None, deep=True) -> bool:
     import ast
 
     seen = set() if seen is None else seen
-    cache = graph.__dict__.setdefault("_foreign_cache", {})
-    if deep and id(value) in cache:
-        return cache[id(value)]
     if id(value) in seen:
         return True  # a cycle adds no value of its own
     seen.add(id(value))
@@ -6233,10 +6230,7 @@ def _foreign(graph, module: str, function, value, seen=None, deep=True) -> bool:
         else [value.left, value.right] if isinstance(value, ast.BinOp)
         else value.elts if isinstance(value, (ast.Tuple, ast.List, ast.Set)) else None)
     if parts is not None:
-        answer = all(_foreign(graph, module, function, part, seen, deep) for part in parts)
-        if deep and len(seen) == 1:
-            cache[id(value)] = answer
-        return answer
+        return all(_foreign(graph, module, function, part, seen, deep) for part in parts)
     head = value
     while isinstance(head, (ast.Attribute, ast.Subscript)) or (
             isinstance(head, ast.Call) and isinstance(head.func, ast.Attribute)
@@ -6268,8 +6262,6 @@ def _foreign(graph, module: str, function, value, seen=None, deep=True) -> bool:
                     answer = False
                 if not answer:
                     break
-    if deep and len(seen) == 1:
-        cache[id(value)] = answer
     return answer
 
 
