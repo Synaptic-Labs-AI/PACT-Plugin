@@ -2266,6 +2266,45 @@ def old_git_calls(tmp_path_factory):
     return _measure_git_calls(tmp_path_factory, shapes, refuse_z=True)
 
 
+# What an operand the tracer re-evaluates may not hold: anything that runs
+# code of its own (a call, a lambda, an await or yield) or binds a name. The
+# operand is evaluated again after its function returned, while
+# subprocess.run is patched to count git calls, so a call there would run
+# twice and count a git call the function never made.
+_OPERAND_FORBIDDEN = (
+    ast.Call, ast.Lambda, ast.Await, ast.Yield, ast.YieldFrom, ast.NamedExpr,
+    ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
+)
+
+
+def _callless_operand(node) -> ast.Expression:
+    """`node` as an expression the tracer may evaluate again, or an
+    AssertionError naming what in it could run code."""
+    found = [type(sub).__name__ for sub in ast.walk(node) if isinstance(sub, _OPERAND_FORBIDDEN)]
+    assert not found, f"a returned operand the tracer re-evaluates holds {found}: {ast.unparse(node)}"
+    return ast.Expression(node)
+
+
+@pytest.mark.parametrize("operand, runs_code", [
+    ("git_dir == common", False),
+    ("git_dir.parent == common / 'worktrees'", False),
+    ("check(git_dir)", True),
+    ("(lambda: 1)()", True),
+    ("(found := git_dir)", True),
+    ("any(x for x in parts)", True),
+])
+def test_an_operand_that_could_run_code_is_refused(operand, runs_code):
+    """Control rows for `_callless_operand`: the two shapes the predicates
+    return today pass, and an operand holding a call, a lambda, a binding or
+    a comprehension is refused. RED WHEN the check lets one through."""
+    node = ast.parse(operand, mode="eval").body
+    if runs_code:
+        with pytest.raises(AssertionError, match="re-evaluates holds"):
+            _callless_operand(node)
+    else:
+        assert isinstance(_callless_operand(node), ast.Expression)
+
+
 def _measure_git_calls(tmp_path_factory, shapes: dict, refuse_z: bool) -> tuple:
 
     real = subprocess.run
@@ -2275,7 +2314,7 @@ def _measure_git_calls(tmp_path_factory, shapes: dict, refuse_z: bool) -> tuple:
     operands = collections.defaultdict(dict)
     for (name, line, index), node in outcomes.items():
         if index is not None:
-            operands[(name, line)][index] = compile(ast.Expression(node), "<operand>", "eval")
+            operands[(name, line)][index] = compile(_callless_operand(node), "<operand>", "eval")
     reached = collections.defaultdict(set)
     current = []
 
