@@ -88,15 +88,19 @@ is the highest sample number the rows hold, and this invocation's `--samples` is
 `requested.samples`. A `--tasks` id
 that names no valid task stops the run before anything is written. A resume
 refuses, by file and line, a duplicated row key and any line that is not JSON
-(a final line cut off mid-write is skipped with a note), so no row is counted
-twice or silently re-run, and the run-id is locked (`.lock`) for the whole run,
+(a final line cut off mid-write is skipped with a note, and the file is rewritten
+from the rows read before any row is appended, so the next row is never glued
+onto it), so no row is counted twice or silently re-run, and the run-id is locked (`.lock`) for the whole run,
 so a second invocation on it stops. An interrupt (Ctrl-C or a signal) starts no
 queued job, waits for the running ones and records their rows before it exits.
 `run.json` is written whole (a temp file renamed over it), and a resume
 recovers a sample whose `run.json` is complete but whose row never reached
 `results.jsonl` (the runner was killed between the two writes): the row is
 appended with `recovered_from_run_json`, never re-run, so a finished attempt
-is never archived and re-rolled. A task whose `task.json` cannot be loaded is
+is never archived and re-rolled. A `run.json` whose attempt `--retry-errors`
+already moved to `retried.jsonl` is not recovered (an interrupt can stop a retry
+before its job starts): that sample is re-run, so the attempt is recorded once,
+and a retry cut off between its two writes is finished by the next run. A task whose `task.json` cannot be loaded is
 skipped with a note on stderr and listed in `requested.invalid_tasks`.
 The exit code is 0 only when this
 invocation produced a measured row (or ran nothing and the run-id holds one).

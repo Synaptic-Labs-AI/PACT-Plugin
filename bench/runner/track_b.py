@@ -2463,18 +2463,57 @@ def _finished_row(path: Path) -> dict[str, Any] | None:
     return item if (key[0], key[1], f"sample-{key[2]}") == expected else None
 
 
-def recover_finished_rows(out_dir: Path, recorded: set[tuple[str, str, int]]) -> list[dict[str, Any]]:
+# Keys a reader or writer adds to a row after the attempt itself: never part of its identity
+# (record() fills plugin in only when the job's own row lacks it).
+_RECORD_KEYS = ("retried_at", "recovered_from_run_json", "plugin")
+
+
+def attempt_identity(item: dict[str, Any]) -> str:
+    """One attempt's identity: the row as recorded, without the keys added when it was retired
+    or recovered. A retired attempt and its run.json, or its copy left in results.jsonl, compare
+    equal; a new attempt at the same sample never does (it names the attempt it replaced, and a
+    crashed job's row carries the time it was recorded)."""
+    return json.dumps({key: value for key, value in item.items() if key not in _RECORD_KEYS}, sort_keys=True)
+
+
+def recover_finished_rows(
+    out_dir: Path, recorded: set[tuple[str, str, int]], retired: set[str] | None = None
+) -> list[dict[str, Any]]:
     """Rows an earlier invocation finished (a complete run.json under out_dir/<task>/<condition>/
     sample-N) but never appended to results.jsonl, because it was interrupted or killed between
     the two writes. A resume appends these instead of re-running the sample, which would archive
-    a finished measured attempt and re-roll it. Each is marked recovered_from_run_json."""
+    a finished measured attempt and re-roll it. Each is marked recovered_from_run_json. A run.json
+    whose attempt --retry-errors already retired (its identity is in retired, from retried.jsonl)
+    is not recovered: its sample is re-run, as the retry meant, and the attempt stays recorded
+    once, in retried.jsonl."""
     rows = []
     # Three levels only: an archived attempt (replaced/<task>/<condition>/sample-N/attempt-K) never matches.
     for path in sorted(out_dir.glob("*/*/sample-*/run.json")):
         item = _finished_row(path)
-        if item is not None and _row_key(item) not in recorded:
-            rows.append({**item, "recovered_from_run_json": True})
+        if item is None or _row_key(item) in recorded or attempt_identity(item) in (retired or set()):
+            continue
+        rows.append({**item, "recovered_from_run_json": True})
     return rows
+
+
+def _ends_mid_line(path: Path) -> bool:
+    """True when the file's last line has no newline after it (a write cut off by a kill)."""
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                return False
+            fh.seek(-1, os.SEEK_END)
+            return fh.read(1) != b"\n"
+    except FileNotFoundError:
+        return False
+
+
+def _replace_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    """path rewritten whole with rows, one per line, by an atomic replace."""
+    staged = path.with_name(path.name + ".tmp")
+    staged.write_text("".join(json.dumps(item) + "\n" for item in rows), encoding="utf-8")
+    os.replace(staged, path)
 
 
 def _mean(values: list[float]) -> float | None:
@@ -3190,11 +3229,20 @@ def _run_matrix_locked(
     retried_path = out_dir / "retried.jsonl"
     results = read_result_rows(results_path)
     # Read now, so a bad retried.jsonl line stops the run before anything is written, not after.
-    read_result_rows(retried_path, unique=False)
+    retired_rows = read_result_rows(retried_path, unique=False)
+    retired = {attempt_identity(item) for item in retired_rows}
+    # A retry cut off after it appended to retried.jsonl but before it rewrote results.jsonl left
+    # the retired row in both: finish that retire, so the attempt is recorded once.
+    unfinished_retire = [item for item in results if attempt_identity(item) in retired]
+    results = [item for item in results if attempt_identity(item) not in retired]
+    # A final line cut off mid-write was skipped by the reader; appending after it would glue the
+    # next row onto it, so the file is rewritten from the rows read before anything is appended.
+    cut_off = _ends_mid_line(results_path) or _ends_mid_line(retried_path)
     existing_keys = {key for key in (_row_key(item) for item in results) if key is not None}
     # A sample an earlier invocation finished but never recorded is recovered from its run.json,
-    # never re-run: re-running it would archive a measured attempt and re-roll the subject.
-    recovered = recover_finished_rows(out_dir, existing_keys)
+    # never re-run: re-running it would archive a measured attempt and re-roll the subject. A
+    # run.json whose attempt a retry already retired is not recovered.
+    recovered = recover_finished_rows(out_dir, existing_keys, retired)
     results += recovered
     existing_keys |= {_row_key(item) for item in recovered}
     _check_resume_model(results, args.model)
@@ -3232,19 +3280,17 @@ def _run_matrix_locked(
                       "recovered": len(recovered), "tasks": [t.id for t in tasks]}, indent=2), flush=True)
     if args.dry_run:
         return 0
-    if retry or recovered:
+    if retry or recovered or unfinished_retire or cut_off:
         # Written only after the dry-run return: a preview must never edit the retained rows
         # (and must not drop malformed JSONL lines the reader skipped). The replaced rows are
-        # appended to retried.jsonl BEFORE results.jsonl is rewritten, and the rewrite is an
-        # atomic replace, so a kill mid-retry cannot lose the row it was replacing. Recovered
-        # rows are part of the rewrite (a recovered error row may itself be retried here).
-        retried_at = utc_now()
-        with retried_path.open("a", encoding="utf-8") as fh:
-            for item in replaced_rows:
-                fh.write(json.dumps({**item, "retried_at": retried_at}) + "\n")
-        staged = results_path.with_name(results_path.name + ".tmp")
-        staged.write_text("".join(json.dumps(item) + "\n" for item in results), encoding="utf-8")
-        os.replace(staged, results_path)
+        # recorded in retried.jsonl BEFORE results.jsonl is rewritten, and both writes are atomic
+        # replaces, so a kill mid-retry cannot lose the row it was replacing; a kill between the
+        # two is finished by the next run (unfinished_retire above). Recovered rows are part of
+        # the rewrite (a recovered error row may itself be retried here).
+        if replaced_rows or _ends_mid_line(retried_path):
+            retried_at = utc_now()
+            _replace_jsonl(retried_path, retired_rows + [{**item, "retried_at": retried_at} for item in replaced_rows])
+        _replace_jsonl(results_path, results)
     harness = harness_provenance()
     this_run: list[dict[str, Any]] = []
     # The plugin under test, recorded on every row this invocation writes: a later resume may run
@@ -3271,6 +3317,9 @@ def _run_matrix_locked(
                     "status": "error",
                     "error": f"{type(exc).__name__}: {exc}",
                     "harness": harness,
+                    # Makes each crashed attempt its own (attempt_identity): a second crash of
+                    # one sample with the same message is a new attempt, not the retired one.
+                    "recorded_at": utc_now(),
                 }
             result.setdefault("plugin", plugin)
             results.append(result)

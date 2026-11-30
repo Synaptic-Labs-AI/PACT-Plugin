@@ -475,3 +475,107 @@ def test_the_verifier_ini_text_has_one_definition(tmp_path: Path) -> None:
                if literal in path.read_text(encoding="utf-8")]
     assert holders == ["runner/verdict.py"]
     assert track_b._write_verifier_ini(tmp_path).read_text(encoding="utf-8") == verdict.VERIFIER_INI
+
+
+
+def _retried(out: Path) -> list[dict]:
+    path = out / "retried.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def _error_run_one(calls: list[tuple[int, str | None]]):
+    return _fake_run_one(calls, status="error")
+
+
+def test_an_interrupted_retry_does_not_revive_the_attempt_it_retired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_task: track_b.Task
+) -> None:
+    """--retry-errors retires an error row (into retried.jsonl) before its job runs; an interrupt
+    before that job starts leaves the retired attempt's run.json in place. The next resume must
+    re-run the sample, not recover that run.json as a live row, so the attempt is recorded once."""
+    out = tmp_path / "out" / "run-x"
+    calls: list[tuple[int, str | None]] = []
+    monkeypatch.setattr(track_b, "run_one", _error_run_one(calls))
+    assert track_b.run_matrix(_matrix(tmp_path, samples=1)) == 1
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt  # the retried job never starts
+
+    monkeypatch.setattr(track_b, "run_one", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        track_b.run_matrix(_matrix(tmp_path, samples=1, retry=True))
+    assert _rows(out) == [] and len(_retried(out)) == 1
+
+    calls.clear()
+    monkeypatch.setattr(track_b, "run_one", _fake_run_one(calls))
+    assert track_b.run_matrix(_matrix(tmp_path, samples=1)) == 0
+    assert calls == [(1, "replaced/probe/pact/sample-1/attempt-1")]
+    assert [(row["status"], row.get("recovered_from_run_json")) for row in _rows(out)] == [("success", None)]
+    scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert len(scorecard["retried_attempts"]) == 1 and scorecard["unmeasured"] == []
+
+
+def test_a_retire_cut_off_between_its_two_writes_is_finished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_task: track_b.Task
+) -> None:
+    """A kill after retried.jsonl took the retired row but before results.jsonl was rewritten
+    leaves the row in both. The next run finishes the retire: the row leaves results.jsonl and
+    is not recorded a second time."""
+    out = tmp_path / "out" / "run-x"
+    calls: list[tuple[int, str | None]] = []
+    monkeypatch.setattr(track_b, "run_one", _error_run_one(calls))
+    assert track_b.run_matrix(_matrix(tmp_path, samples=1)) == 1
+    [row] = _rows(out)
+    (out / "retried.jsonl").write_text(json.dumps({**row, "retried_at": "t"}) + "\n", encoding="utf-8")
+    calls.clear()
+    monkeypatch.setattr(track_b, "run_one", _fake_run_one(calls))
+    assert track_b.run_matrix(_matrix(tmp_path, samples=1, retry=True)) == 0
+    assert calls == [(1, "replaced/probe/pact/sample-1/attempt-1")]
+    assert [item["status"] for item in _rows(out)] == ["success"]
+    assert len(_retried(out)) == 1
+
+
+def test_a_second_crash_of_a_retried_sample_is_its_own_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_task: track_b.Task
+) -> None:
+    """Two crashes of one sample with one message are two attempts: the second stays a live row
+    after a resume, never mistaken for the retired first one."""
+    out = tmp_path / "out" / "run-x"
+    crashes: list[int] = []
+
+    def crash(task, condition, sample, *args, **kwargs):
+        crashes.append(sample)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(track_b, "run_one", crash)
+    assert track_b.run_matrix(_matrix(tmp_path, samples=1)) == 1
+    assert track_b.run_matrix(_matrix(tmp_path, samples=1, retry=True)) == 1
+    # A plain resume: the second crash is recorded and kept, so nothing is re-run.
+    assert track_b.run_matrix(_matrix(tmp_path, samples=1)) == 1
+    assert crashes == [1, 1]
+    assert [row["status"] for row in _rows(out)] == ["error"]
+    assert len(_retried(out)) == 1
+
+
+@pytest.mark.parametrize("name", ["results.jsonl", "retried.jsonl"])
+def test_a_row_is_never_appended_onto_a_line_cut_off_mid_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_task: track_b.Task, name: str
+) -> None:
+    out = tmp_path / "out" / "run-x"
+    calls: list[tuple[int, str | None]] = []
+    monkeypatch.setattr(track_b, "run_one", _error_run_one(calls))
+    assert track_b.run_matrix(_matrix(tmp_path, samples=1)) == 1
+    # A crashed job's row has no run.json, so a cut-off copy of it cannot be recovered.
+    with (out / name).open("a", encoding="utf-8") as fh:
+        fh.write('{"task": "probe", "condition": "pact", "sa')
+    monkeypatch.setattr(track_b, "run_one", _fake_run_one(calls))
+    # results.jsonl: a plain resume adding a sample (nothing else rewrites the file); retried.jsonl:
+    # a retry, the only run that adds to it.
+    assert track_b.run_matrix(_matrix(tmp_path, samples=2, retry=name == "retried.jsonl")) == 0
+    for path in (out / "results.jsonl", out / "retried.jsonl"):
+        if not path.exists():
+            continue
+        text = path.read_text(encoding="utf-8")
+        assert text.endswith("\n") and all(json.loads(line) for line in text.splitlines()), path
+    # The next resume reads both files whole.
+    assert track_b.run_matrix(_matrix(tmp_path, samples=2)) == 0
