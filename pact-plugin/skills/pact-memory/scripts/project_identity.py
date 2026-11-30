@@ -3171,8 +3171,9 @@ def _without_path(override_ignored: Optional[dict]) -> Optional[dict]:
 
 
 def _marker_names_external_git_dir(root: Path) -> bool:
-    """Whether the checkout's `.git` points at a git dir outside it that is
-    neither a linked worktree's admin dir nor a submodule's.
+    """Whether the checkout's `.git` points at a git dir outside it (not
+    the checkout or a folder in it) that is neither a linked worktree's admin
+    dir nor a submodule's.
 
     Such a dir is a user's own `--separate-git-dir` store, an Android
     `.repo/projects/<name>.git`, or a forged pointer at somebody else's: the
@@ -3182,6 +3183,14 @@ def _marker_names_external_git_dir(root: Path) -> bool:
     if target is None:
         return False
     git_dir = target[0]
+    # A GIT DIR INSIDE THE CHECKOUT (`gitdir: ./.bare`) is not outside it:
+    # its override path lies in the checkout and is printed.
+    try:
+        checkout = loopfree_resolve(root)
+    except (OSError, RuntimeError, ValueError):
+        checkout = None
+    if checkout is not None and (git_dir == checkout or checkout in git_dir.parents):
+        return False
     if os.path.exists(git_dir / "commondir"):
         return False
     return not _submodule_admin_dir(git_dir)

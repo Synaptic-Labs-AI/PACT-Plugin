@@ -537,6 +537,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_identity_scanners.py",
         "tests/test_identity_security_remediation.py",
         "tests/test_identity_text_and_pin.py",
+        "tests/test_inside_git_dir_pin_path.py",
         "tests/test_legacy_bucket_session_census.py",
         "tests/test_legacy_gate_remediation.py",
         "tests/test_legacy_ownership_matrix.py",

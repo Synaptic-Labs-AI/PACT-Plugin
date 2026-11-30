@@ -1690,6 +1690,7 @@ NAMED_LAYOUT_FORMS = {
     ('_marker_target', 'binds', 'a call to gitfile_target'): (1, 'assigns a call to `gitfile_target` (not a predicate) to a local in `_marker_target` (not a predicate)'),
     ('git_dir_answer', 'binds', 'a call to one_git_answer'): (1, 'assigns a call to `one_git_answer` (not a predicate) to a local in `git_dir_answer` (not a predicate)'),
     ('_gitfile_redirect_detail', 'binds', 'a call to _marker_target'): (1, 'assigns a call to `_marker_target` (not a predicate) to a local in `_gitfile_redirect_detail` (refusal)'),
+    ('_marker_names_external_git_dir', 'binds', 'a call to loopfree_resolve'): (1, 'assigns a call to `loopfree_resolve` (not a predicate) to a local in `_marker_names_external_git_dir` (predicate)'),
     ('_marker_names_external_git_dir', 'binds', 'a call to _marker_target'): (1, 'assigns a call to `_marker_target` (not a predicate) to a local in `_marker_names_external_git_dir` (predicate)'),
     ('_marker_names_external_git_dir', 'returns', 'not a call to _submodule_admin_dir'): (1, 'returns `not` applied to a call to `_submodule_admin_dir` (predicate) in `_marker_names_external_git_dir` (predicate)'),
     ('_marker_target', 'binds', 'a call to read_git_file'): (1, 'assigns a call to `read_git_file` (not a predicate) to a local in `_marker_target` (not a predicate)'),
