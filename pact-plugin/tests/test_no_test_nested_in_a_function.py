@@ -79,7 +79,11 @@ def _shadowed_tests(tree) -> list:
         for node in body:
             if isinstance(node, ast.ClassDef):
                 scan(node.body, f"{owner}{node.name}.")
-            if _collected_name(node):
+            # At module level pytest also collects a `test*` function that
+            # takes no `self` (`def testfoo():`).
+            module_test = not owner and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                and node.name.startswith("test")
+            if _collected_name(node) or module_test:
                 if node.name in seen:
                     found.append((seen[node.name], f"{owner}{node.name}"))
                 seen[node.name] = node.lineno
@@ -152,8 +156,9 @@ def test_the_scan_sees_a_test_defined_twice():
         "def test_a():\n    pass\n\ndef test_a():\n    pass\n\n"
         "class TestOne:\n    def test_b(self):\n        pass\n    def test_b(self):\n        pass\n\n"
         "class TestTwo:\n    def test_b(self):\n        pass\n"
+        "def testfoo():\n    pass\n\ndef testfoo():\n    pass\n"
     )
-    assert _shadowed_tests(ast.parse(source)) == [(1, "test_a"), (8, "TestOne.test_b")]
+    assert _shadowed_tests(ast.parse(source)) == [(1, "test_a"), (8, "TestOne.test_b"), (16, "testfoo")]
 
 
 def test_the_guard_runs_every_scan():
