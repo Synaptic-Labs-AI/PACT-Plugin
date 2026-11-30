@@ -2975,9 +2975,10 @@ def rekey_project(
     MEMORY LINKS USE A DETERMINISTIC KEEPER RULE. `memory_files` is keyed
     `(memory_id, file_id)`, so when the target already carries a link for the
     same pair, the TARGET's relationship is kept and the moved one is
-    DROPPED. `links_repointed` counts the links on file rows MERGED into an
-    existing target row (links on files moved in place are not re-pointed and
-    are not counted), and `links_conflicted` counts the ones whose
+    DROPPED. `links_repointed` counts the moved memories' links put on
+    another row: those on file rows MERGED into an existing target row and,
+    in a partial move, those moved onto a shared row's copy (links on files
+    moved in place are not re-pointed and are not counted), and `links_conflicted` counts the ones whose
     relationship was dropped because the target named that pair differently.
 
     VECTORS. A vec0 partition key cannot be UPDATEd in place, so each moved

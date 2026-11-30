@@ -45,6 +45,16 @@ def store(tmp_path):
     conn.close()
 
 
+def test_links_repointed_counts_merged_and_copied_links(store):
+    """A's link to E moves onto the target's row for E (a merge) and its
+    link to S moves onto S's copy: two links put on another row. RED WHEN
+    either kind is left out of the count."""
+    conn, a = store
+    result = d.rekey_project(conn, SRC, DST, dry_run=False, memory_ids=[a])
+    assert result["links_repointed"] == 2, result
+    assert result["files_copied"] == 1 and result["files_conflicted"] == 1, result
+
+
 def _crossing(conn):
     bucket = dict(conn.execute("SELECT id, project_id FROM files").fetchall())
     return [
