@@ -1864,22 +1864,26 @@ def test_the_submodule_and_case_variant_notices_follow_the_quiet_and_preview_rul
     being previewed is offered again."""
     store = tmp_path / "store.db"
     _seed(store, "Widget")
-    for registry in (memory_api._SUBMODULE_SUPPRESSED, memory_api._CASE_VARIANT_WARNED):
+    registries = (memory_api._SUBMODULE_SUPPRESSED, memory_api._CASE_VARIANT_WARNED)
+    for registry in registries:
         registry.clear()
-    with caplog.at_level(logging.WARNING):
-        with memory_api.legacy_notices_quiet():
+    try:
+        with caplog.at_level(logging.WARNING):
+            with memory_api.legacy_notices_quiet():
+                assert memory_api._suppressed_bucket_rows(str(store), "Widget") == 1
+                memory_api._warn_case_variant(str(store), "widget", ["Widget"], CANONICAL)
+        assert caplog.records == [], caplog.text
+        with caplog.at_level(logging.WARNING):
+            with memory_api.rekey_preview("Widget", CANONICAL):
+                memory_api._warn_case_variant(str(store), "widget", ["Widget"], CANONICAL)
             assert memory_api._suppressed_bucket_rows(str(store), "Widget") == 1
-            memory_api._warn_case_variant(str(store), "widget", ["Widget"], CANONICAL)
-    assert caplog.records == [], caplog.text
-    with caplog.at_level(logging.WARNING):
-        with memory_api.rekey_preview("Widget", CANONICAL):
-            memory_api._warn_case_variant(str(store), "widget", ["Widget"], CANONICAL)
-        assert memory_api._suppressed_bucket_rows(str(store), "Widget") == 1
-    text = caplog.text
-    assert "only by case" in text and "rekey --from" not in text, text
-    assert "is a submodule" in text, text
-    for registry in (memory_api._SUBMODULE_SUPPRESSED, memory_api._CASE_VARIANT_WARNED):
-        registry.clear()
+        text = caplog.text
+        assert "only by case" in text and "rekey --from" not in text, text
+        assert "is a submodule" in text, text
+    finally:
+        # A failed assert must not leave the notices marked for later tests.
+        for registry in registries:
+            registry.clear()
 
 
 def test_a_session_started_in_the_clones_second_predates_nothing(tmp_path):
