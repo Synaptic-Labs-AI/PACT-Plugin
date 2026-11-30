@@ -558,9 +558,12 @@ def maybe_embed_pending() -> dict:
             result["status"] = "error" if unknown == "query_failed" else "degraded"
             result["unembedded_unknown"] = unknown
             result["message"] = (
-                f"Outstanding embedding work is UNKNOWN ({unknown}) -- the sweep "
-                f"could not query the vector table, so this is not a report of "
-                f"zero work."
+                "There is no vector table and none can be created here, so no "
+                "memory was embedded; this is not a report of zero work."
+                if unknown == "vector_table_missing"
+                else f"Outstanding embedding work is UNKNOWN ({unknown}) -- the "
+                f"sweep could not query the vector table, so this is not a "
+                f"report of zero work."
             )
             return result
 
