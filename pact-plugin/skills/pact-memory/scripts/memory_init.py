@@ -363,7 +363,10 @@ _PROCESS_MARKER_TOKEN = f"process-{os.getpid()}-{uuid.uuid4().hex[:8]}"
 
 # Where the session markers live. A test harness relocates them with this
 # variable, read once at import, as it relocates the store
-# (`config.MEMORY_DIR_ENV`); production leaves it unset.
+# (`config.MEMORY_DIR_ENV`); production leaves it unset. It stays in shipped
+# code because the CLI tests run this module in child processes, which a
+# test-side patch cannot reach and an environment variable does; set, it only
+# moves the markers to another directory.
 MARKER_DIR_ENV = "PACT_TEST_MARKER_DIR"
 _MARKER_DIR = Path(os.environ.get(MARKER_DIR_ENV) or "/tmp")
 
