@@ -1742,7 +1742,7 @@ class TestNullOverridePathIsMeasured:
         """The clause claims EVERY outside-store cell is null for a pathed
         cause; such a cell that prints a path falsifies it."""
         if self.OUTSIDE_PHRASE not in self._clause():
-            return
+            pytest.skip("the clause makes no outside-store claim to check")
         always = self._always_null(null_cells)
         printed = {
             cell: path for cell, (_, path, outside) in null_cells.items()
@@ -2322,6 +2322,7 @@ _BINDING_NODE_TYPES = (
     "Lambda", "ClassDef", "Import", "ImportFrom", "Global", "Nonlocal",
 )
 _BINDING_NODES: dict = {}
+_BINDING_NODES_KEPT = 50_000
 
 
 def _binding_nodes(scope) -> tuple:
@@ -2333,6 +2334,9 @@ def _binding_nodes(scope) -> tuple:
 
     entry = _BINDING_NODES.get(id(scope))
     if entry is None or entry[0] is not scope:
+        if len(_BINDING_NODES) >= _BINDING_NODES_KEPT:
+            # Bounded, so scratch modules' scopes are not held for the session.
+            _BINDING_NODES.clear()
         kinds = tuple(getattr(ast, kind) for kind in _BINDING_NODE_TYPES)
         entry = _BINDING_NODES[id(scope)] = (
             scope, tuple(sub for sub in ast.walk(scope) if isinstance(sub, kinds)),
@@ -8991,7 +8995,7 @@ class TestEveryRouteEntryConditionIsARoute:
         in the memory scripts, on any object, fails here too."""
         import ast
 
-        tree = ast.parse((SCRIPTS / "memory_api.py").read_text())
+        tree = ast.parse((SCRIPTS / "memory_api.py").read_text(encoding="utf-8"))
         memory = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "PACTMemory")
 
         def assigned(node):
