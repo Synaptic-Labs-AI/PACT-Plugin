@@ -308,7 +308,7 @@ def test_a_live_run_must_record_its_harness(tmp_path: Path) -> None:
 def test_summary_pointer_must_resolve_to_a_sibling(tmp_path: Path) -> None:
     missing = _producer_summary()
     missing["scorecard"] = "missing.json"
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="points at a missing file"):
         check_run_shape(_synthetic_run(tmp_path / "missing", summary=missing))
 
     # The target EXISTS but is outside the run directory, so only the sibling rule can fail.
@@ -415,7 +415,7 @@ def check_aggregates(scorecard: dict) -> None:
     """Counts reconcile: n is MEASURED rows, rows is every row, and rates divide by n."""
     rows = scorecard["rows"]
     assert rows, "no aggregate rows"
-    assert scorecard["n_measured"] == sum(row["n"] for row in rows)
+    assert scorecard["n_measured"] == sum(row["n"] for row in rows), "n_measured differs from its rows"
     assert scorecard["n_runs"] == sum(row["rows"] for row in rows)
     assert sum(scorecard["status_counts"].values()) == scorecard["n_runs"]
     assert len(scorecard["unmeasured"]) == scorecard["n_runs"] - scorecard["n_measured"]
@@ -457,7 +457,7 @@ def test_aggregate_check_accepts_the_producer_and_refuses_a_drift() -> None:
         row["completed"] -= 1
         row["outcome_pass_rate"] = row["outcome_passes"] / row["n"]
         row["completion_rate"] = row["completed"] / row["n"]
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="n_measured differs"):
         check_aggregates(drifted)
     # One extra pass in the overall row, with its rate kept consistent: only the sum over the
     # task rows can see it.
@@ -469,20 +469,36 @@ def test_aggregate_check_accepts_the_producer_and_refuses_a_drift() -> None:
         check_aggregates(drifted)
 
 
-@pytest.mark.parametrize("change", ["missing", "passes-over-unclean", "over-n", "overall-drift"])
-def test_aggregate_check_requires_the_isolation_counts(change: str) -> None:
+@pytest.mark.parametrize(
+    ("change", "error", "message"),
+    [
+        ("missing", KeyError, "unclean"),
+        ("passes-over-unclean", AssertionError, "unclean passes outside"),
+        ("over-n", AssertionError, "isolation counts exceed n"),
+        ("overall-drift", AssertionError, "overall unclean differs"),
+    ],
+)
+def test_aggregate_check_requires_the_isolation_counts(change: str, error: type, message: str) -> None:
     scorecard = _producer_scorecard()
     row = scorecard["rows"][0]
+    overall = next(item for item in scorecard["overall"] if item["condition"] == row["condition"])
     if change == "missing":
         del row["unclean"]
     elif change == "passes-over-unclean":
-        row["unclean_outcome_passes"] = row["unclean"] + 1
+        # Changed in the task row AND its overall row, so the overall-sum check stays satisfied
+        # and only the bound can refuse it.
+        extra = row["unclean"] + 1 - row["unclean_outcome_passes"]
+        for item in (row, overall):
+            item["unclean_outcome_passes"] += extra
     elif change == "over-n":
-        row["isolation_unrecorded"] = row["n"] + 1
+        extra = row["n"] + 1 - row["unclean"] - row["isolation_unrecorded"]
+        for item in (row, overall):
+            item["isolation_unrecorded"] += extra
     else:
-        scorecard["overall"][0]["unclean"] += 1
-        scorecard["overall"][0]["unclean_outcome_passes"] = 0
-    with pytest.raises((AssertionError, KeyError)):
+        # Within every bound (one unrecorded row becomes unclean), so only the sum can see it.
+        overall["unclean"] += 1
+        overall["isolation_unrecorded"] -= 1
+    with pytest.raises(error, match=message):
         check_aggregates(scorecard)
 
 
