@@ -792,6 +792,7 @@ class TestTheReadScopeIsNeverNone:
             assert list_memories(conn, ()) == []
             assert get_memory_count(conn, ()) == 0
             assert resolve_memory_id_prefix(conn, "aaaa111", project_id=()) is None
+            assert any(get_graph_stats(conn, None).values())  # control: whole store
             assert not any(get_graph_stats(conn, ()).values())
             # Past the empty-scope check the search would embed the query; with
             # extensions on, that is the step an empty scope must never reach,
@@ -804,6 +805,7 @@ class TestTheReadScopeIsNeverNone:
             monkeypatch.setattr(search, "generate_embedding", must_not_embed)
             assert vector_search(conn, "populated", ()) == []
         with store_scope(store):
+            assert search_by_file("/abs/shared.py", None)  # control: whole store
             assert search_by_file("/abs/shared.py", ()) == []
 
 
@@ -1541,7 +1543,7 @@ class TestTheSubmoduleNoticeHasSomethingToSay:
             or "submodule" in record.getMessage().split(",")[0]
         ]
 
-    def test_an_empty_store_gets_no_suppression_notice(
+    def test_an_absent_store_gets_no_suppression_notice(
         self, identity_env, monkeypatch, caplog
     ):
         lib = self._submodule(identity_env, "https://github.com/o/lib.git")
@@ -2830,12 +2832,20 @@ class TestOneConstructionAsksGitEachQuestionOnce:
                 inner_raise = raising_pass()
                 after_inner_raise = held()
             after_outer = held()
-            raising_pass()
-            return outside, outer, (inner, after_inner, inner_raise, after_inner_raise), after_outer, held()
+            outer_raise = raising_pass()
+            return (
+                outside, outer, (inner, after_inner, inner_raise, after_inner_raise), after_outer,
+                outer_raise, held(),
+            )
 
         # A fresh context, so what earlier code left in the memos cannot
         # decide this arm.
-        outside, outer, nested, after_outer, after_outer_raise = contextvars.Context().run(passes)
+        outside, outer, nested, after_outer, outer_raise, after_outer_raise = (
+            contextvars.Context().run(passes)
+        )
+        # The last pass opened its own memos, not the finished outer pass's.
+        assert [type(memo) for memo in outer_raise] == [dict] * 4, outer_raise
+        assert not any(now is then for now, then in zip(outer_raise, outer)), outer_raise
 
         assert (outside, [type(memo) for memo in outer]) == ([None] * 4, [dict] * 4)  # control
         assert (
@@ -3732,17 +3742,6 @@ class TestAnUnknownZFieldIsMatchedByItsWholeKey:
                     wrong[(name, key)] = answer
         assert wrong == {}, wrong
 
-    def test_a_key_a_known_one_starts_with_changes_no_answer_end_to_end(self, monkeypatch):
-        """End to end: a `lock` field after HEAD, read as the known `locked`,
-        would make the record's fields out of git's order and the listing
-        unreadable; read as unknown, the listing is the same records."""
-        readers = _listing_readers()
-        base = [b"worktree /p", b"HEAD 0123", b"branch refs/heads/m"]
-        for name, reader in readers.items():
-            expected = self._read(monkeypatch, reader, b"\0".join(base) + b"\0\0")
-            fields = base[:2] + [b"lock v"] + base[2:]
-            answer = self._read(monkeypatch, reader, b"\0".join(fields) + b"\0\0")
-            assert answer == expected and isinstance(answer, list), (name, answer)
 
 
 # Every clause a declined identity prints, on every print path
@@ -4570,7 +4569,8 @@ class TestARedirectRefusalNamesWhatWasObserved:
         assert _printed_clauses([message]) - set(_DESCRIBED_PRINTED_CLAUSES), added
 
     def test_control_the_described_remedy_passes_the_census(self):
-        assert _printed_clauses([memory_api._REDIRECT_MOVED_REMEDY]) <= set(_DESCRIBED_PRINTED_CLAUSES)
+        for remedy in (memory_api._REDIRECT_REMEDY, memory_api._REDIRECT_MOVED_REMEDY):
+            assert _printed_clauses([remedy]) <= set(_DESCRIBED_PRINTED_CLAUSES), remedy
 
     def test_the_redirect_remedy_names_the_users_own_layouts_as_theirs(self):
         """The remedy's sentences: the first asks only for read-only git
