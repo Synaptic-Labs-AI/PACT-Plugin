@@ -105,16 +105,18 @@ class TestTheOriginIsTheUrlGitFetches:
         assert _origin_id(repo) == (CANONICAL, "own.example/o/own")
 
     def test_the_own_config_is_matched_by_its_real_path(self, tmp_path, monkeypatch):
-        """git names the file it read by the spelling of the git dir it was
-        given; a spelling of the same file through a symlink is still the
-        repository's own config."""
+        """The reader is handed the git dir through a symlink, and git's
+        answer names the config by its real path: the two spellings name one
+        file, so it is still the repository's own config. Only a real-path
+        match joins them; the plain strings differ."""
 
         assert_outside_repository(tmp_path)
         repo = make_repo(tmp_path / "repo")
         link = tmp_path / "link"
         link.symlink_to(repo / ".git")
-        # Named through the link, as git names it when given the link.
-        answer = f"file:{link / 'config'}".encode() + b"\0git@own.example:o/own.git\0"
+        real = (repo / ".git" / "config").resolve()
+        assert str(real) != str(link / "config")  # control: the spellings differ
+        answer = f"file:{real}".encode() + b"\0git@own.example:o/own.git\0"
 
         def git_answers(command, **_kwargs):
             return subprocess.CompletedProcess(command, 0, answer, b"")
