@@ -503,6 +503,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/fixtures/identity_git.py",
         "tests/fixtures/identity_routes.py",
         "tests/fixtures/python_resolve.py",
+        "tests/fixtures/route_analyser.py",
         "tests/fixtures/sqlite_copy_probe.py",
         "tests/fixtures/zero_create_worker.py",
         "tests/test_admin_gitdir_fifo.py",
@@ -571,6 +572,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_remediation_test_honesty.py",
         "tests/test_remote_url_edges.py",
         "tests/test_root_check_ownership_remedy.py",
+        "tests/test_route_analyser.py",
         "tests/test_same_owner_checkout.py",
         "tests/test_save_scope_check_fail_soft.py",
         "tests/test_settled_store_reads_leave_no_sidecars.py",
@@ -921,8 +923,10 @@ class TestTheCensusProseNamesTestsThatExist:
         "tests/test_identity_rung_parity.py",
         "tests/test_identity_scanners.py",
         "tests/test_remediation_skill_prose.py",
+        "tests/test_route_analyser.py",
         "tests/test_remediation_test_honesty.py",
         "tests/fixtures/code_readers.py",
+        "tests/fixtures/route_analyser.py",
     )
     # A name that starts like a test function or a test class, and is not a
     # module file name (ending `.py`) or a prefix (ending `_`).
