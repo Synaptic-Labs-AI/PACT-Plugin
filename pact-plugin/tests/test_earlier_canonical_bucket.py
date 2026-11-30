@@ -534,14 +534,17 @@ def test_another_buckets_memories_do_not_date_an_earlier_id(tmp_path, monkeypatc
 
 def test_a_quiet_first_read_does_not_silence_a_later_one(renamed, caplog):
     """RED WHEN a read under legacy_notices_quiet (rekey --apply) caches the
-    answer and the next read in the process never names the bucket."""
+    answer and the next read in the process never names the bucket. Both
+    reads run inside one detection pass, the only place an answer is
+    cached."""
     _repo, store = renamed
     memory = PACTMemory(session_id="s", db_path=store)
     with caplog.at_level(logging.WARNING):
-        with memory_api.legacy_notices_quiet():
+        with memory_api.detection_pass():
+            with memory_api.legacy_notices_quiet():
+                memory._read_project_scopes()
+            assert "is not this checkout's id" not in caplog.text
             memory._read_project_scopes()
-        assert "is not this checkout's id" not in caplog.text
-        memory._read_project_scopes()
     assert f"project bucket {OLD!r}" in caplog.text
 
 
