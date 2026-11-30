@@ -1374,9 +1374,9 @@ def _redact_file(path: Path, values: list[bytes], limit: int = SCAN_FILE_CAP, ro
     parent = _parent_fd(path, root)
     try:
         fd = verdict.open_regular(Path(path.name), dir_fd=parent)
-        temp = f".{path.name}.redact-{os.getpid()}"
+        temp = f".{path.name}.redact-{os.urandom(8).hex()}"
         try:
-            out_fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=parent)
+            out_fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
             with os.fdopen(out_fd, "wb") as out:
                 carry = b""
                 for chunk, _new in _windows(fd, 0, limit):

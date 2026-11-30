@@ -14,6 +14,7 @@ import concurrent.futures
 import json
 import os
 import re
+import stat
 import time
 from pathlib import Path
 
@@ -179,6 +180,23 @@ def test_result_writes_never_follow_a_planted_link(tmp_path: Path) -> None:
     assert not (tmp_path / "operator-lock").exists()
     assert all(target.read_text(encoding="utf-8") == "operator\n" for target in operator.values())
     assert [name for name in os.listdir(run_dir) if name.endswith(".tmp") and name != ".run.json.tmp"] == []
+
+
+def test_redact_file_uses_an_unguessable_private_temp_file(tmp_path: Path) -> None:
+    target = tmp_path / "f.txt"
+    target.write_text("token sk-secret-0000 here\n", encoding="utf-8")
+    target.chmod(0o644)
+    # A file at the name a pid-derived temp would take neither blocks the rewrite nor is removed.
+    squatter = tmp_path / f".f.txt.redact-{os.getpid()}"
+    squatter.write_text("someone else's\n", encoding="utf-8")
+    old_umask = os.umask(0o022)
+    try:
+        track_b._redact_file(target, [b"sk-secret-0000"], root=tmp_path)
+    finally:
+        os.umask(old_umask)
+    assert target.read_text(encoding="utf-8") == "token [REDACTED] here\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert squatter.read_text(encoding="utf-8") == "someone else's\n"
 
 
 def test_a_skipped_invalid_task_is_recorded_in_the_scorecard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
