@@ -487,6 +487,7 @@ def _git_derived_decline(target: Path):
         return "origin_unrepresentable"
     return None
 
+
 def _reached(cells) -> dict:
     """{shape: {route: (answer, override report)}} for the cells whose own
     rung answered, except the user setting at a home target (see
@@ -1135,6 +1136,7 @@ class TestEveryIdentityCallerIsCovered:
         every_use = dynamic_reaches(
             _identity_caller_files(), identity_dynamic_forms, lambda kind, value: True,
         )
+
         def getattr_of(use):
             """The object `getattr` reads in the use's code, or None."""
             try:
@@ -1377,6 +1379,7 @@ def _outcome_keys(predicates: set) -> dict:
                     )
     assert len(set(keys.values())) == len(keys), keys
     return keys
+
 
 # The typing generics an annotation may be built from and still be read as a
 # non-bool type, checked by identity against `typing`, with every argument
@@ -2645,6 +2648,7 @@ class TestTheDocumentedGitCallFloor:
         assert wrong == {}, f"(stated, derived) for a named reason that is not its site's code: {wrong}"
 
 # --- the git-call floor with an override pin --------------------------------
+
 
 FLOOR_PIN = "github.com/pinned/floor"
 # The pinned table's row name for the own layout that binds only through a

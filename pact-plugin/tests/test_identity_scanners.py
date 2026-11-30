@@ -53,7 +53,6 @@ from test_identity_rung_parity import (
 )
 
 
-
 @pytest.mark.parametrize("source, flagged", [
     ("def make():\n    return print\n\nINNER = {'a': make()}\nTABLE = {**INNER}\n\ndef f():\n    TABLE['a']()\n",
      True),
@@ -428,8 +427,6 @@ class TestEveryIdentityCallerIsCovered:
         assert _resolver_walk("two words") == set()
         assert _resolver_walk("calls os.O_NOFOLLOW") == set()
         assert _resolver_walk(b"bytes.name") == set()
-
-
 
 
 def _compiler_classes() -> dict:

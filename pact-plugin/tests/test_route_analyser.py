@@ -2333,7 +2333,6 @@ class TestEveryRouteEntryConditionIsARoute:
         }
         assert {text: _derived_reason(graph, ("call", text)) for text in rows} == rows
 
-
     def test_a_class_statement_on_a_project_class_is_reported(self):
         """A base, keyword value or decorator of a class statement reached
         through a project name is reported: a class of the same module, an
@@ -2512,6 +2511,7 @@ class TestEveryRouteEntryConditionIsARoute:
         identity -= again
         assert {"_project_id", "_project_identity_root", "_project_common_dir",
                 "_detection_common_dirs", "_detection_listings"} <= identity, identity  # control
+
         def setters(module):
             # A call of setattr or its kin, and any use of an object's
             # `__dict__` (`self.__dict__["_project_id"] = ...`, `.update`),

@@ -481,7 +481,6 @@ class TestCanonicaliserSpellings:
             "rekey command for it."
         ) in _body(SKILL)
 
-
     def test_the_canonicaliser_limit_notes_are_not_in_the_skill(self):
         """Limits no agent acts on live in the release notes, not here."""
         body = _body(SKILL)
@@ -642,8 +641,6 @@ class TestLegacyScopeStatesAreDocumented:
         ) in body
         assert "excluded: its absolute file rows place it in another repository" not in body
 
-
-
     def test_no_unproven_cause_says_so_before_the_template_does(self):
         """The read warning and the rekey refusal append ", so it is ..." to
         every cause clause, so a clause with its own "so" reads doubled.
@@ -732,13 +729,11 @@ class TestLegacyScopeStatesAreDocumented:
             "pin gives each its own id."
         ) in body
 
-
     def test_an_alias_id_is_shared_only_by_clones_using_that_alias(self):
         assert (
             "These spellings of one repository get different ids, and a pin naming one "
             "id joins them: an ssh host alias, a git insteadOf alias,"
         ) in _body(SKILL)
-
 
     def test_a_github_id_is_folded_in_one_place(self):
         body = _body(SKILL)
@@ -751,7 +746,6 @@ class TestLegacyScopeStatesAreDocumented:
             "dropped, www.github.com and ssh.github.com with no port named github.com, "
             "owner and repository lower-cased, one trailing .git dropped)."
         ) in body
-
 
     def test_the_rekey_dry_run_states_what_it_leaves(self):
         body = _body(SKILL)
@@ -788,8 +782,6 @@ class TestLegacyScopeStatesAreDocumented:
                      "Clones of a local-only repository", "local-pin remedy"):
             assert gone not in body, gone
 
-
-
     def test_the_suppression_reason_is_not_a_decline_reason(self):
         from scripts import memory_api
         from scripts.project_identity import DECLINE_REASONS
@@ -798,7 +790,6 @@ class TestLegacyScopeStatesAreDocumented:
             "or when the candidate is withheld (suppressed, for a submodule checkout)"
         ) in _body(SKILL)
         assert memory_api._suppression_record()["reason"] not in DECLINE_REASONS
-
 
     def test_the_retired_unverified_admission_is_gone(self):
         assert "included_unverified means no file row places it" in _body(SKILL)
@@ -906,7 +897,6 @@ class TestRekeyRemediesNameTheirTarget:
             "unless --from-another-repository is passed."
         ) in row
 
-
     def test_each_documented_envelope_field_is_one_the_cli_emits(self, tmp_path, monkeypatch, capfd):
         """`project-id rekey` against a store that does not exist answers
         store_absent and from_bucket_empty, and against a present store with
@@ -957,7 +947,6 @@ class TestRekeyRemediesNameTheirTarget:
 
     def test_links_repointed_is_not_misdescribed(self):
         assert "links_repointed counts old links examined" not in _body(SKILL)
-
 
 
 class TestRepositorySessionsNeverWriteAFolderNameBucket:
@@ -1498,7 +1487,6 @@ def null_cells(routed_matrix):
     return routed_matrix["cells"]
 
 
-
 class TestNullOverridePathIsMeasured:
     """When `override_path` is null is MEASURED, never restated.
 
@@ -1971,6 +1959,7 @@ def override_read_matrix(tmp_path_factory):
         "own_bare_repository": (own_bare_repository, None),
         "home_root": (home_root, lambda target: {"HOME": str(target)}),
     }
+
     def home_env(name):
         """The environment a shared shape runs under: its documented HOME."""
         if getattr(routes.SHAPES[name], "home", None) is None:
