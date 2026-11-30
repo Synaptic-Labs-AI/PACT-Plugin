@@ -316,7 +316,11 @@ is closable by environment-only isolation:
   through the directory's file descriptor, refusing links, and a rewrite that
   fails deletes pty.log rather than leave the split secret in it. The check also
   removes the padding a terminal puts around a line break (trailing and
-  continuation spaces, and box-drawing borders). The scan
+  continuation spaces, and box-drawing borders). After its walk, every read,
+  rewrite, mask, unlink and tree removal opens each component from the scanned
+  root down by file descriptor, refusing links, and every directory chmod changes
+  the inode it opened, so a component the subject swaps for a link is refused
+  rather than followed. The scan
   reads every file in overlapping chunks, whatever its size, and redacts the
   token, raw and JSON-escaped, in files and in run.json, even across chunk
   boundaries, and also when the reference check is off or the scan fails

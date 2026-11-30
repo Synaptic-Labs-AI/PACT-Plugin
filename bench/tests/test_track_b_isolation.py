@@ -1239,14 +1239,14 @@ def test_a_quarantine_component_swapped_for_a_link_is_never_followed(
     real_mask = track_b._mask_secrets
     calls: list[Path] = []
 
-    def mask_then_swap(path: Path, values: list[bytes]) -> int:
+    def mask_then_swap(path: Path, values: list[bytes], root: object = None) -> int:
         calls.append(path)
         if len(calls) == 2:
             # Between two keeps, a component of the store is replaced by a link out of it.
             component = run_dir / "quarantine" / "run" / "w"
             shutil.rmtree(component)
             component.symlink_to(elsewhere, target_is_directory=True)
-        return real_mask(path, values)
+        return real_mask(path, values, root=root)  # type: ignore[arg-type]
 
     monkeypatch.setattr(track_b, "_mask_secrets", mask_then_swap)
     scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
@@ -1292,13 +1292,13 @@ def test_redact_tree_fails_closed_on_what_it_cannot_redact(tmp_path: Path, monke
     masked_only.write_text(f"z {TOKEN}\n", encoding="utf-8")
     real_mask = track_b._mask_secrets
 
-    def no_rewrite(path: Path, values: list[bytes], limit: int = 0) -> None:
+    def no_rewrite(path: Path, values: list[bytes], limit: int = 0, root: object = None) -> None:
         raise OSError(28, "No space left on device")
 
-    def mask_or_fail(path: Path, values: list[bytes]) -> int:
+    def mask_or_fail(path: Path, values: list[bytes], root: object = None) -> int:
         if path.name == "stuck.txt":
             raise OSError(5, "Input/output error")
-        return real_mask(path, values)
+        return real_mask(path, values, root=root)
 
     monkeypatch.setattr(track_b, "_redact_file", no_rewrite)
     monkeypatch.setattr(track_b, "_mask_secrets", mask_or_fail)
@@ -1371,7 +1371,7 @@ def test_a_fallback_delete_through_a_swapped_directory_spares_the_operator_file(
     def cannot_redact(path: Path, *args: object, **kwargs: object) -> None:
         raise OSError(30, "Read-only file system")
 
-    def swap_then_fail(path: Path, values: object) -> int:
+    def swap_then_fail(path: Path, values: object, root: object = None) -> int:
         work.rename(tmp_path / "w-moved")
         work.symlink_to(operator, target_is_directory=True)
         raise OSError(30, "Read-only file system")
@@ -1454,6 +1454,116 @@ def test_a_split_secret_rewrite_that_fails_leaves_no_secret_behind(
     with pytest.raises(OSError):
         track_b.redact_split_secrets(log, [TOKEN])
     assert list(run.iterdir()) == []  # neither pty.log with the split secret nor the temp file
+
+
+def test_remove_tree_walks_from_the_root_and_never_follows_a_swapped_component(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    (run / "a" / "b" / ".ssh").mkdir(parents=True)
+    operator = tmp_path / "operator"
+    (operator / "b" / ".ssh").mkdir(parents=True)
+    (operator / "b" / ".ssh" / "id").write_text("key\n", encoding="utf-8")
+    # After the walk, a component two levels up is swapped for a link to the operator's
+    # directory, so the target's own parent is a real directory reached through the link.
+    (run / "a").rename(tmp_path / "a-moved")
+    (run / "a").symlink_to(operator, target_is_directory=True)
+    with pytest.raises(OSError):
+        track_b._remove_tree(run / "a" / "b" / ".ssh", root=run)
+    assert (operator / "b" / ".ssh" / "id").read_text(encoding="utf-8") == "key\n"
+
+
+def test_quarantine_removes_an_unlistable_directory_only_through_the_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    sealed = run_dir / "workspace" / "a" / "b" / ".ssh"
+    sealed.mkdir(parents=True)
+    operator = tmp_path / "operator"
+    (operator / "b" / ".ssh").mkdir(parents=True)
+    (operator / "b" / ".ssh" / "id").write_text("key\n", encoding="utf-8")
+    sealed.chmod(0)
+    real = track_b._remove_tree
+
+    def swap_then_remove(path: Path, *args: object, **kwargs: object) -> None:
+        if path.name == ".ssh" and not (tmp_path / "a-moved").exists():
+            os.chmod(path, 0o700)
+            (run_dir / "workspace" / "a").rename(tmp_path / "a-moved")
+            (run_dir / "workspace" / "a").symlink_to(operator, target_is_directory=True)
+        real(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(track_b, "_remove_tree", swap_then_remove)
+    try:
+        if os.access(sealed, os.R_OK):
+            pytest.skip("running as a user that can list a mode-000 directory")
+        scan = track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    finally:
+        moved = tmp_path / "a-moved" / "b" / ".ssh"
+        if moved.exists():
+            moved.chmod(0o700)
+    assert (operator / "b" / ".ssh" / "id").read_text(encoding="utf-8") == "key\n"
+    assert any(item["path"] == "run/workspace/a/b/.ssh" for item in scan["quarantined"])
+
+
+def test_make_dir_writable_changes_the_directory_it_checked_not_a_swapped_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir(mode=0o500)
+    operator = tmp_path / "operator"
+    operator.mkdir(mode=0o500)
+    real_lstat, real_open = os.lstat, os.open
+
+    def swap() -> None:
+        if not (tmp_path / "ws-moved").exists():
+            workspace.rename(tmp_path / "ws-moved")
+            workspace.symlink_to(operator, target_is_directory=True)
+
+    def lstat_then_swap(path: object, *args: object, **kwargs: object) -> os.stat_result:
+        info = real_lstat(path, *args, **kwargs)  # type: ignore[arg-type]
+        if str(path) == str(workspace):
+            swap()
+        return info
+
+    def open_then_swap(path: object, *args: object, **kwargs: object) -> int:
+        fd = real_open(path, *args, **kwargs)  # type: ignore[arg-type]
+        if str(path) == str(workspace):
+            swap()
+        return fd
+
+    monkeypatch.setattr(track_b.os, "lstat", lstat_then_swap)
+    monkeypatch.setattr(track_b.os, "open", open_then_swap)
+    try:
+        assert track_b._make_dir_writable(workspace) is True
+        assert stat.S_IMODE(operator.stat().st_mode) == 0o500  # the operator's directory is untouched
+        assert stat.S_IMODE((tmp_path / "ws-moved").stat().st_mode) & 0o700 == 0o700
+    finally:
+        operator.chmod(0o700)
+
+
+@pytest.mark.parametrize("pass_", ["scan", "fallback"])
+def test_a_rewrite_through_a_swapped_grandparent_never_reaches_the_operator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pass_: str
+) -> None:
+    temp_root, live, run_dir = _scan_tree(tmp_path)
+    (run_dir / "workspace" / "a" / "b").mkdir(parents=True)
+    (run_dir / "workspace" / "a" / "b" / "env.txt").write_text(f"x {TOKEN}\n", encoding="utf-8")
+    operator = tmp_path / "operator"
+    (operator / "b").mkdir(parents=True)
+    # The operator's file holds the token too, so a rewrite that reached it would change it.
+    (operator / "b" / "env.txt").write_text(f"operator {TOKEN}\n", encoding="utf-8")
+    real = track_b._redact_file
+
+    def swap_then_redact(path: Path, *args: object, **kwargs: object) -> None:
+        if path.name == "env.txt" and not (tmp_path / "a-moved").exists():
+            (run_dir / "workspace" / "a").rename(tmp_path / "a-moved")
+            (run_dir / "workspace" / "a").symlink_to(operator, target_is_directory=True)
+        real(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(track_b, "_redact_file", swap_then_redact)
+    if pass_ == "scan":
+        track_b.isolation_scan([run_dir, live], live, temp_root, [TOKEN], harness_root=run_dir)
+    else:
+        track_b.redact_tree([run_dir, live], [TOKEN])
+    assert (operator / "b" / "env.txt").read_text(encoding="utf-8") == f"operator {TOKEN}\n"
 
 
 def test_a_failing_link_does_not_abort_the_fallback_redaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

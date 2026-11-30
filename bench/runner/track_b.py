@@ -689,13 +689,20 @@ def _make_dir_writable(path: Path) -> bool:
     the mode had to change. The subject runs as the same user and can leave its workspace
     read-only, which would otherwise stop the hidden tests being copied in."""
     try:
-        info = os.lstat(path)
+        fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY)
     except FileNotFoundError:
         return False  # copytree creates it
-    if stat.S_ISLNK(info.st_mode) or (info.st_mode & stat.S_IRWXU) == stat.S_IRWXU:
-        return False
-    os.chmod(path, info.st_mode | stat.S_IRWXU)
-    return True
+    except OSError:
+        return False  # a link or not a directory: never changed through it
+    try:
+        mode = os.fstat(fd).st_mode
+        if (mode & stat.S_IRWXU) == stat.S_IRWXU:
+            return False
+        # The inode opened above, through /proc/self/fd: a swap after the open changes nothing.
+        os.chmod(f"/proc/self/fd/{fd}", mode | stat.S_IRWXU)
+        return True
+    finally:
+        os.close(fd)
 
 
 def _clear_hidden_tests_path(hidden: Path) -> str | None:
@@ -1126,23 +1133,56 @@ def cleanup_error(path: Path) -> str | None:
     return None if not path.exists() else f"left behind: {path}"
 
 
-def _remove_tree(path: Path) -> None:
+def _parent_fd(path: Path, root: Path | None = None) -> int:
+    """An fd on path's directory. With root (a directory the harness walked from), every
+    component from root down is opened by fd with links refused, so a component the subject
+    swapped for a link after the walk cannot redirect what is done there; without, only the
+    parent itself is opened, refusing a link. The caller closes it."""
+    if root is None:
+        return os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    for part in path.relative_to(root).parent.parts:
+        try:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        finally:
+            os.close(fd)
+        fd = child
+    return fd
+
+
+def _chmod_dir_at(dir_fd: int, name: str, mode: int) -> None:
+    """chmod the directory name in dir_fd, never through a link: the directory is opened
+    O_PATH|O_NOFOLLOW|O_DIRECTORY (which works on a mode-000 directory and refuses a link) and
+    that very inode is changed through /proc/self/fd, so a swap after a check cannot redirect it."""
+    fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=dir_fd)
+    try:
+        os.chmod(f"/proc/self/fd/{fd}", mode)
+    finally:
+        os.close(fd)
+
+
+def _remove_tree(path: Path, root: Path | None = None) -> None:
     """Remove path, making each directory searchable and writable first, so a mode-000
-    directory the subject left can still be deleted. os.walk is top-down, so each child is
-    opened only after the loop below has made it searchable. A link at path itself is refused
-    before anything is changed, so a swapped job directory never has its target chmodded."""
-    if os.path.islink(path):
-        raise OSError(errno.ELOOP, "refusing to remove a tree through a symlink", str(path))
-    os.chmod(path, 0o700)
-    for directory, dirs, _names in os.walk(path, onerror=lambda exc: None):
-        for name in dirs:
-            child = os.path.join(directory, name)
-            if not os.path.islink(child):
+    directory the subject left can still be deleted. Every chmod and the removal act relative
+    to directory fds (_parent_fd, os.fwalk, rmtree with dir_fd) and never follow a link, so a
+    tree swapped for a link, at its top or below, never has its target changed or removed."""
+    parent = _parent_fd(path, root)
+    try:
+        try:
+            _chmod_dir_at(parent, path.name, 0o700)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise OSError(errno.ELOOP, "refusing to remove a tree through a symlink", str(path)) from exc
+            raise
+        for _directory, dirs, _names, dir_fd in os.fwalk(path.name, dir_fd=parent, onerror=lambda exc: None):
+            for name in dirs:
                 try:
-                    os.chmod(child, 0o700)
+                    _chmod_dir_at(dir_fd, name, 0o700)
                 except OSError:
                     pass
-    shutil.rmtree(path)
+        shutil.rmtree(path.name, dir_fd=parent)
+    finally:
+        os.close(parent)
 
 
 # Files are scanned in chunks carrying SCAN_OVERLAP bytes of the previous chunk, so a needle,
@@ -1192,7 +1232,7 @@ def _windows(fd: int, overlap: int, limit: int) -> Any:
         carry = window[-overlap:] if overlap else b""
 
 
-def _redact_file(path: Path, values: list[bytes], limit: int = SCAN_FILE_CAP) -> None:
+def _redact_file(path: Path, values: list[bytes], limit: int = SCAN_FILE_CAP, root: Path | None = None) -> None:
     """Rewrite path with every value replaced, streaming: each window is redacted and all but
     its last (longest value - 1) bytes emitted, so a value spanning a boundary is still whole
     in the next window. Written to a sibling temp file, then renamed over path. The directory is
@@ -1200,7 +1240,7 @@ def _redact_file(path: Path, values: list[bytes], limit: int = SCAN_FILE_CAP) ->
     that fd, so a directory swapped for a link mid-rewrite cannot redirect the write. Reads at
     most limit bytes (ScanLimit past it; the original is then left for the caller to quarantine)."""
     keep = max(len(value) for value in values) - 1
-    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    parent = _parent_fd(path, root)
     try:
         fd = verdict.open_regular(Path(path.name), dir_fd=parent)
         temp = f".{path.name}.redact-{os.getpid()}"
@@ -1337,12 +1377,20 @@ def _after_store_opened(harness_root: Path | None, label: str) -> None:
     component for a link at that moment; it does nothing in a run."""
 
 
-def _mask_secrets(path: Path, values: list[bytes]) -> int:
+def _mask_secrets(path: Path, values: list[bytes], root: Path | None = None) -> int:
     """Overwrite every occurrence of each value in path with "*" bytes of the same length, in
     place, reading only its data segments (SEEK_DATA/SEEK_HOLE), so a sparse file is not read
     through its holes and the layout is unchanged. Not bound by any scan budget. Raises OSError
-    or ValueError (not a regular file) when it cannot finish. Returns the occurrences masked."""
-    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    or ValueError (not a regular file) when it cannot finish. Returns the occurrences masked.
+    With root, the file is opened through directory fds walked from it (_parent_fd)."""
+    if root is None:
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    else:
+        parent = _parent_fd(path, root)
+        try:
+            fd = os.open(path.name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        finally:
+            os.close(parent)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
@@ -1398,16 +1446,17 @@ def redact_tree(roots: list[Path], secrets: list[str]) -> tuple[list[str], list[
         return done, failed
     overlap = max(SCAN_OVERLAP, *(len(value) + 1 for value in values))
 
-    def drop(path: Path, label: str, reason: str) -> None:
+    def drop(path: Path, root: Path, label: str, reason: str) -> None:
+        size = None
         try:
-            size = os.lstat(path).st_size
-        except OSError:
-            size = None
-        try:
-            # Through the directory's fd, refusing a link: a directory swapped for a link to an
-            # operator directory cannot turn this into deleting the operator's file.
-            parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            # Through directory fds walked from the root, links refused: a directory swapped
+            # for a link to an operator directory cannot turn this into deleting the operator's file.
+            parent = _parent_fd(path, root)
             try:
+                try:
+                    size = os.stat(path.name, dir_fd=parent, follow_symlinks=False).st_size
+                except OSError:
+                    pass
                 os.unlink(path.name, dir_fd=parent)
             finally:
                 os.close(parent)
@@ -1415,6 +1464,13 @@ def redact_tree(roots: list[Path], secrets: list[str]) -> tuple[list[str], list[
         except OSError as exc:
             action = f"not removed: {type(exc).__name__}"
         failed.append({"path": label, "reason": reason, "size": size, "action": action})
+
+    def open_at(path: Path, root: Path) -> int:
+        parent = _parent_fd(path, root)
+        try:
+            return verdict.open_regular(Path(path.name), dir_fd=parent)
+        finally:
+            os.close(parent)
 
     for root in roots:
         if root.is_symlink() or not root.is_dir():
@@ -1427,12 +1483,12 @@ def redact_tree(roots: list[Path], secrets: list[str]) -> tuple[list[str], list[
                 try:
                     if path.is_symlink():
                         if any(value in os.fsencode(os.readlink(path)) for value in values):
-                            drop(path, label, "link names a secret")
+                            drop(path, root, label, "link names a secret")
                         continue
                     try:
-                        fd = verdict.open_regular(path)
+                        fd = open_at(path, root)
                     except (OSError, ValueError) as exc:
-                        drop(path, label, f"unreadable: {exc}")
+                        drop(path, root, label, f"unreadable: {exc}")
                         continue
                     try:
                         found = any(
@@ -1445,18 +1501,18 @@ def redact_tree(roots: list[Path], secrets: list[str]) -> tuple[list[str], list[
                     if not found:
                         continue
                     try:
-                        _redact_file(path, values, limit=SCAN_RUN_BUDGET)
+                        _redact_file(path, values, limit=SCAN_RUN_BUDGET, root=root)
                         done.append(label)
                     except (OSError, ScanLimit):
                         try:
-                            _mask_secrets(path, values)
+                            _mask_secrets(path, values, root=root)
                             done.append(label)
                         except (OSError, ValueError) as exc:
-                            drop(path, label, f"redaction failed: {type(exc).__name__}")
+                            drop(path, root, label, f"redaction failed: {type(exc).__name__}")
                 except Exception as exc:
                     # One entry failing (a link that vanished, an I/O error) must not abort the
                     # pass: it is dropped and recorded, and the next entry is still redacted.
-                    drop(path, label, f"redaction error: {type(exc).__name__}: {exc}")
+                    drop(path, root, label, f"redaction error: {type(exc).__name__}: {exc}")
     return done, failed
 
 def isolation_scan(
@@ -1569,8 +1625,13 @@ def isolation_scan(
         except (OSError, ValueError):
             return False
 
+    def root_of(path: Path) -> Path:
+        """The scanned root path lies under: every later operation on path walks from it by fd."""
+        return next(root for root in roots if path == root or root in path.parents)
+
     def move_into_store(path: Path, label: str) -> None:
-        """Move path to the store by fds: no path under the store is resolved by name."""
+        """Move path to the store by fds: no path under the store, and no component between the
+        scanned root and path, is resolved by name."""
         dst_fd = store_dir(label)
         try:
             _after_store_opened(harness_root, label)
@@ -1581,7 +1642,7 @@ def isolation_scan(
                 pass
             else:
                 raise ValueError(f"quarantine target already exists: {label}")
-            src_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            src_fd = _parent_fd(path, root_of(path))
             try:
                 try:
                     os.rename(path.name, name, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
@@ -1623,13 +1684,30 @@ def isolation_scan(
         that may still hold the token is kept, and nothing is moved through a link. Without a
         harness_root the file is deleted."""
         entry: dict[str, Any] = {"path": label, "reason": reason}
+        root = root_of(path)
+
+        def unlink() -> None:
+            # Through directory fds walked from the root, never the full path by name.
+            parent = _parent_fd(path, root)
+            try:
+                os.unlink(path.name, dir_fd=parent)
+            except FileNotFoundError:
+                pass
+            finally:
+                os.close(parent)
+
         try:
-            if keep and harness_root is not None and path.is_file() and not path.is_symlink():
-                size = path.stat().st_size
+            parent = _parent_fd(path, root)
+            try:
+                info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+            finally:
+                os.close(parent)
+            if keep and harness_root is not None and stat.S_ISREG(info.st_mode):
+                size = info.st_size
                 try:
-                    masked = _mask_secrets(path, values)
+                    masked = _mask_secrets(path, values, root=root)
                 except (OSError, ValueError) as exc:
-                    path.unlink()
+                    unlink()
                     entry.update(reason=f"{reason}; redaction failed, deleted: {type(exc).__name__}", size=size)
                     record["quarantined"].append(entry)
                     return
@@ -1638,15 +1716,15 @@ def isolation_scan(
                 except (OSError, ValueError) as exc:
                     # No safe store (one existed before this scan, or a component is not this
                     # uid's real directory): the masked file is deleted, never moved anywhere unsafe.
-                    path.unlink(missing_ok=True)
+                    unlink()
                     entry.update(reason=f"{reason}; no safe quarantine store, deleted: {exc}", size=size)
                     record["quarantined"].append(entry)
                     return
                 entry.update(kept=f"{QUARANTINE_DIR}/{label}", redacted=True, masked=masked)
-            elif path.is_dir() and not path.is_symlink():
-                _remove_tree(path)
+            elif stat.S_ISDIR(info.st_mode):
+                _remove_tree(path, root)
             else:
-                path.unlink()
+                unlink()
         except OSError as exc:
             entry["reason"] = f"{reason}; not removed: {type(exc).__name__}"
         record["quarantined"].append(entry)
@@ -1753,8 +1831,13 @@ def isolation_scan(
                 note(key, label)
 
     def scan_file(path: Path, label: str, refs: bool) -> None:
+        root = root_of(path)
         try:
-            fd = verdict.open_regular(path)
+            parent = _parent_fd(path, root)
+            try:
+                fd = verdict.open_regular(Path(path.name), dir_fd=parent)
+            finally:
+                os.close(parent)
         except (OSError, ValueError) as exc:
             quarantine(path, label, f"unreadable: {exc}")
             return
@@ -1784,12 +1867,12 @@ def isolation_scan(
             # Redaction reads the file again, so it is charged to the budget first.
             spend(size)
             try:
-                _redact_file(path, values)
+                _redact_file(path, values, root=root)
             except OSError:
                 # The sibling temp file could not be made (a read-only directory, say): mask in
                 # place instead. If that fails too, the caller quarantines the entry, which
                 # records it and leaves the row not clean.
-                _mask_secrets(path, values)
+                _mask_secrets(path, values, root=root)
             note("redacted", label)
         record["files"] += 1
         for key in sorted(found):
