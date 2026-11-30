@@ -403,15 +403,22 @@ def _is_location_free_env_call(node, aliases: dict = None) -> bool:
     """A call of `git_env_without_location`, by its own name or through the
     module's imports (`from shared.project_scope import
     git_env_without_location as env`, or `ps.git_env_without_location()`
-    after `import shared.project_scope as ps`). A name imported from
-    anywhere else, or bound to another function, is not it."""
+    after `import shared.project_scope as ps`). A name imported from any
+    other module, a same-named one included, or another function imported
+    under that name, is not it. A bare name no import binds is taken as the
+    helper itself (project_scope's own calls); a local def of that name is
+    not told apart."""
     if not isinstance(node, ast.Call):
         return False
     name = qualified_name(node.func, aliases or {})
     if name == "git_env_without_location":
         return True
     module, _, function = (name or "").rpartition(".")
-    return function == "git_env_without_location" and module.rpartition(".")[2] == "project_scope"
+    return function == "git_env_without_location" and module in _HELPER_MODULES
+
+
+# The import paths the location-free helper is reached by.
+_HELPER_MODULES = frozenset({"shared.project_scope", "hooks.shared.project_scope", "project_scope"})
 
 
 def _is_key_filter_of_it(node, aliases: dict = None) -> bool:
@@ -918,7 +925,8 @@ def test_the_scan_accepts_only_an_inline_key_filter_of_the_location_free_env():
 def test_the_helper_is_recognised_under_its_import_alias():
     """The location-free helper counts however the module imports it: under
     an alias, or as an attribute of an aliased module. A name bound by
-    importing another function, and a call with no environment, still fail."""
+    importing another function, the same name imported from another
+    module's `project_scope`, and a call with no environment, still fail."""
     source = textwrap.dedent("""
         import subprocess
         import shared.project_scope as scope
@@ -936,12 +944,16 @@ def test_the_helper_is_recognised_under_its_import_alias():
 
         def no_environment():
             subprocess.run(["git", "d"])
+
+        def same_name_from_another_module():
+            from vendor.project_scope import git_env_without_location as impostor
+            subprocess.run(["git", "e"], env=impostor())
     """)
     verdicts = {
         call.args[0].elts[1].value: passes
         for _name, call, passes in _module_git_calls(source)
     }
-    assert verdicts == {"a": True, "b": True, "c": False, "d": False}, verdicts
+    assert verdicts == {"a": True, "b": True, "c": False, "d": False, "e": False}, verdicts
 
 
 # THE SHARED SCOPE HELPER DECIDES WHAT EVERY SCANNER SEES. Its scope kinds are
