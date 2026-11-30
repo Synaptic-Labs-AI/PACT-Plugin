@@ -1,0 +1,42 @@
+"""
+Location: pact-plugin/tests/test_healed_session_undated.py
+Summary: A session whose SessionStart recorded no start (its journal's
+first event is the `session_start` a prompt wrote, as after a heal of a
+missing context file) has no confirmed start, so `read_session_record`
+gives it no `started_at` and it is never evidence for a legacy bucket.
+Used by: the test suite; no production code imports it.
+"""
+
+import json
+
+import pytest
+
+from shared.pact_context import read_session_record
+
+HEALED = "2026-06-01T12:00:00+00:00"
+PROMPT = "2026-06-01T12:00:01+00:00"
+
+
+def _folder(tmp_path, source):
+    folder = tmp_path / "s1"
+    folder.mkdir()
+    (folder / "pact-session-context.json").write_text(
+        json.dumps({"session_id": "s1", "project_dir": "/p", "started_at": HEALED}), encoding="utf-8",
+    )
+    event = {"v": 1, "type": "session_start", "ts": PROMPT}
+    if source is not None:
+        event["source"] = source
+    (folder / "session-journal.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+    return folder
+
+
+def test_a_prompt_recorded_start_dates_nothing(tmp_path):
+    """RED WHEN the heal time, or the prompt's start, dates the session."""
+    record = read_session_record(_folder(tmp_path, "prompt"))
+    assert record is not None and "started_at" not in record, record
+
+
+@pytest.mark.parametrize("source", ["startup", "resume", None])
+def test_control_a_session_start_record_still_dates_it(tmp_path, source):
+    record = read_session_record(_folder(tmp_path, source))
+    assert record["started_at"] == HEALED, record

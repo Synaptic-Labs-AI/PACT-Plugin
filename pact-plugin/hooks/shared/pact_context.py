@@ -1596,7 +1596,9 @@ def _journal_first_start(folder) -> str | None:
 
     A resume or a heal rewrites the context file's `started_at` but keeps
     the session folder and appends to its journal, so the journal's first
-    event dates the session's first start. Reads at most
+    event dates the session's first start. None too when that first event is
+    a `session_start` a prompt recorded because SessionStart recorded none:
+    the session's real start is then unknown. Reads at most
     `_JOURNAL_FIRST_LINE_MAX_BYTES` of a regular file (a symlink or FIFO is
     refused, as for the context file).
     """
@@ -1616,6 +1618,15 @@ def _journal_first_start(folder) -> str | None:
             return None
         head = os.read(fd, _JOURNAL_FIRST_LINE_MAX_BYTES)
         first = json.loads(head.split(b"\n", 1)[0].decode("utf-8"))
+        # A FIRST `session_start` WRITTEN AT A PROMPT (`source: prompt`, from
+        # bootstrap_prompt_gate) means SessionStart recorded no start: it dates
+        # the first prompt, which can follow a heal, not the session's start.
+        if (
+            isinstance(first, dict)
+            and first.get("type") == "session_start"
+            and first.get("source") == "prompt"
+        ):
+            return None
         ts = first.get("ts") if isinstance(first, dict) else None
         if isinstance(ts, str) and datetime.fromisoformat(ts).tzinfo is not None:
             return ts
@@ -2854,8 +2865,9 @@ def heal_context_if_missing(input_data: dict) -> bool:
     started_at is heal time, not session start. The legacy-bucket evidence
     readers (read_session_record) date the session by the earlier of it and
     the journal's first event, and give no evidence at all when the journal
-    has no readable first event, so the heal time cannot make an old
-    session count as evidence.
+    has no readable first event or its first event is the `session_start` a
+    prompt recorded (SessionStart recorded none, as when a heal follows), so
+    the heal time cannot make an old session count as evidence.
 
     Two-healer race (bootstrap_marker_writer + bootstrap_prompt_gate fire
     on the same prompt; the platform runs same-event hooks in parallel):
