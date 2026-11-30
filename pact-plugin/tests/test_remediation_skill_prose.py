@@ -777,12 +777,13 @@ class TestLegacyScopeStatesAreDocumented:
 
 
     def test_the_suppression_reason_is_not_a_decline_reason(self):
+        from scripts import memory_api
         from scripts.project_identity import DECLINE_REASONS
 
         assert (
             "or when the candidate is withheld (suppressed, for a submodule checkout)"
         ) in _body(SKILL)
-        assert "repository_chosen_name" not in DECLINE_REASONS
+        assert memory_api._suppression_record()["reason"] not in DECLINE_REASONS
 
 
     def test_the_retired_unverified_admission_is_gone(self):
