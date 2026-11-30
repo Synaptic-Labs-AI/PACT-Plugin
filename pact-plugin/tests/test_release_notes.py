@@ -155,13 +155,17 @@ def test_an_ordinary_line_is_not_a_glued_bullet(line):
 
 
 def _prose_lines(lines):
-    """(number, line) for each line outside a fenced code block."""
-    fenced = False
+    """(number, line) for each line outside a fenced code block, fenced by
+    ``` or ~~~ (a fence closes on its own character). An indented code
+    block is not recognised and is read as prose, which can only add a false
+    alarm, never hide a glued bullet."""
+    fence = None
     for number, line in enumerate(lines, 1):
-        if line.lstrip().startswith("```"):
-            fenced = not fenced
+        marker = line.lstrip()[:3]
+        if marker in ("```", "~~~") and fence in (None, marker):
+            fence = None if fence else marker
             continue
-        if not fenced:
+        if fence is None:
             yield number, line
 
 
@@ -170,6 +174,8 @@ def test_a_fenced_line_is_not_scanned():
     there is never read as a glued bullet."""
     lines = ["text", "```", "echo a.- B", "```", "after.- B"]
     assert [n for n, _line in _prose_lines(lines)] == [1, 5]
+    tilde = ["text", "~~~", "echo a.- B", "```", "still code", "~~~", "after.- B"]
+    assert [n for n, _line in _prose_lines(tilde)] == [1, 7]
 
 
 def test_no_changelog_bullet_is_glued_to_the_line_before():
