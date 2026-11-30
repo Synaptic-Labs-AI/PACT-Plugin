@@ -648,15 +648,17 @@ class TestEveryRungGivesAShapeTheSameAnswer:
             derived = _git_derived_decline(target)
             if derived in ("broken_git_marker", "no_working_tree"):
                 continue
+            # Bytes, with git's one final newline dropped: a shape whose path
+            # holds a line separator must reach read_origin as spelled.
             common = subprocess.run(
                 ["git", "-C", str(target), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                capture_output=True, text=True, timeout=10, check=False, env=_probe_env(),
+                capture_output=True, timeout=10, check=False, env=_probe_env(),
             )
-            if common.returncode != 0:
+            if common.returncode != 0 or not common.stdout.endswith(b"\n"):
                 continue
             with pytest.MonkeyPatch.context() as cell_patch:
                 _clear(cell_patch)
-                status = pi.read_origin(Path(common.stdout.rstrip("\n"))).state
+                status = pi.read_origin(Path(os.fsdecode(common.stdout[:-1]))).state
             verdicts[shape] = (derived == "origin_unrepresentable", status == pi.ORIGIN_NOT_OWN_FILE)
         assert any(derived for derived, _ in verdicts.values()), verdicts  # control
         assert any(not derived for derived, _ in verdicts.values()), verdicts  # control
