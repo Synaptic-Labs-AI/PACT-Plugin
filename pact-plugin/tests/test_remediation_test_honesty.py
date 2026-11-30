@@ -534,6 +534,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_legacy_gate_remediation.py",
         "tests/test_legacy_ownership_matrix.py",
         "tests/test_memory_module_boundaries.py",
+        "tests/test_no_test_nested_in_a_function.py",
         "tests/test_pre_change_name_dangling.py",
         "tests/test_project_identity_canonical.py",
         "tests/test_project_identity_name_provenance.py",
