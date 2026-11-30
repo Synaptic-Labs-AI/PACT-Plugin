@@ -865,6 +865,24 @@ def test_reverify_expands_every_path_argument(tmp_path: Path, monkeypatch: pytes
     assert "a caveat" in scorecard["caveats"]
 
 
+def test_reverify_reads_and_checks_the_source_rows_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "results.jsonl").write_text("", encoding="utf-8")
+    _probe_manifest(tmp_path / "probe")
+    monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {})
+    reads: list[str] = []
+    real = reverify.track_b.read_result_rows
+    monkeypatch.setattr(reverify.track_b, "read_result_rows", lambda path, *a, **k: reads.append(path.name) or real(path, *a, **k))
+    checks: list[int] = []
+    real_refuse = reverify.refuse_shipped_runner_rows
+    monkeypatch.setattr(reverify, "refuse_shipped_runner_rows", lambda rows, path: checks.append(1) or real_refuse(rows, path))
+    reverify.main([
+        "--source", str(tmp_path / "src"), "--out", str(tmp_path / "out"), "--run-id", "r", "--model", "m",
+        "--samples", "1", "--probe", str(tmp_path / "probe"), "--tasks-root", str(tmp_path), "--plugin-sha", PLUGIN_SHA[:8],
+    ])
+    assert reads.count("results.jsonl") == 1 and checks == [1]
+
+
 def test_a_narrowed_resume_lists_its_rows_population_and_records_only_its_own_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

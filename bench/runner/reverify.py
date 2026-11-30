@@ -620,10 +620,6 @@ def _reverify(argv: list[str] | None) -> int:
     if args.derived_session_cap is not None and args.derived_session_cap < 1:
         raise SystemExit(f"--derived-session-cap must be at least 1, got {args.derived_session_cap}")
     caveats = _file_caveats(args.caveats_file)
-    # The runner's own reader: a non-JSON line, a row without a usable key or a duplicated key
-    # is refused by name, never re-verified twice or skipped, and rows out of scope are refused.
-    raw = track_b.read_result_rows(source / "results.jsonl")
-    refuse_shipped_runner_rows(raw, source / "results.jsonl")
     recorded_samples = track_b.population(raw)["samples"]
     if raw and args.samples != recorded_samples:
         raise SystemExit(
