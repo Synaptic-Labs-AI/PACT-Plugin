@@ -1658,10 +1658,11 @@ class TestOneDetectionAsksGitEachQuestionOnce:
 
         def recording(argv, *args, **kwargs):
             normalised = list(argv)
-            if normalised[:1] == ["git"] and normalised[1:2] == ["-C"]:
+            if normalised[:1] == ["git"] and normalised[1:2] == ["-C"] and len(normalised) > 2:
+                # One directory is one question however it is spelled.
                 try:
-                    if os.path.realpath(normalised[2]) == os.path.realpath(os.getcwd()):
-                        normalised = ["git"] + normalised[3:]
+                    where = os.path.realpath(normalised[2])
+                    normalised = ["git"] + ([] if where == os.path.realpath(os.getcwd()) else ["-C", where]) + normalised[3:]
                 except OSError:
                     pass
             if normalised[:1] == ["git"]:
@@ -1676,6 +1677,16 @@ class TestOneDetectionAsksGitEachQuestionOnce:
         from collections import Counter
 
         return {argv: n for argv, n in Counter(calls).items() if n > 1}
+
+    def test_the_spy_takes_two_spellings_of_one_directory_as_one_question(self, tmp_path, monkeypatch):
+        """Control for `_spy`: `-C <dir>` and `-C <dir>/.` from another
+        directory are one question asked twice."""
+        repo = make_repo(tmp_path / "repo")
+        monkeypatch.chdir(tmp_path)
+        calls = self._spy(monkeypatch)
+        for spelled in (str(repo), str(repo) + "/."):
+            subprocess.run(["git", "-C", spelled, "rev-parse", "--git-dir"], capture_output=True, check=False)
+        assert len(self._repeats(calls)) == 1, calls
 
     def test_a_linked_worktree_detection(self, identity_env, monkeypatch):
         main = make_repo(identity_env / "main", remote=REMOTE)
