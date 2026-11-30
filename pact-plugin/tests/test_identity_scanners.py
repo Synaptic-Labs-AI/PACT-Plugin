@@ -98,6 +98,9 @@ def test_a_parameter_a_caller_in_another_file_fills_is_read(tmp_path):
         "caller": "from callee import call\n\ndef make():\n    return print\n\ncall(make())\n",
     })
     assert [site[:2] for site in call_result_callees(paths)] == [("callee.py", 2)]
+
+
+class TestEveryIdentityCallerIsCovered:
     def test_the_callee_reader_reads_every_binding_in_the_identity_scope(self):
         """The ban above is only as wide as its reader: every name the
         compiled identity-scope modules bind is read by some binding form."""
