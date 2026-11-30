@@ -390,16 +390,20 @@ class TestEndToEndOverTheRealSeam:
         root, so this runs both for real over the per-test sandbox root:
         build_context_cache + persist_context write the context, the real
         cleanup_old_sessions reaps it, and the ledger line carries the
-        context's own started_at. RED WHEN the reaper stops recording or the
-        line drops the start time."""
+        context's own started_at, set an hour before the journal's first
+        event so the record's start is the earlier one. RED WHEN the reaper
+        stops recording, the line drops the start time, or the reader takes
+        the journal's time over an earlier recorded start."""
         root = get_claude_config_dir()
         project = root.parent / "work" / "proj"
         project.mkdir(parents=True)
         from datetime import datetime
 
         from shared.session_journal import append_event, make_event
+        from datetime import timedelta, timezone
 
         target, context = pact_context.build_context_cache("session-x", SID, str(project))
+        context["started_at"] = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
         target.parent.mkdir(parents=True, exist_ok=True)
         assert pact_context.persist_context(target, context)
         entry = target.parent
@@ -408,16 +412,15 @@ class TestEndToEndOverTheRealSeam:
             session_dir=str(entry),
         )
         first = json.loads((entry / "session-journal.jsonl").read_text().splitlines()[0])["ts"]
+        # control: the recorded start is the earlier of the two
+        assert datetime.fromisoformat(context["started_at"]) < datetime.fromisoformat(first)
         _age(entry)
         session_end.cleanup_old_sessions(pact_context.project_slug(str(project)), OTHER)
         assert not entry.exists()
-        earliest = min(
-            (context["started_at"], first), key=lambda ts: datetime.fromisoformat(ts)
-        )
         assert _lines(entry.parent) == [{
             "session_id": SID,
             "project_dir": str(project),
-            "started_at": earliest,
+            "started_at": context["started_at"],
         }]
 
 
