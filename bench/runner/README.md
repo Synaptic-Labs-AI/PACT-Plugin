@@ -422,7 +422,9 @@ PACT 18/18 hidden outcomes, solo 18/18, re-verified from the retained
 workspaces by reverify.py (one solo verdict changed from the original scorer's
 120 s verifier timeout; see the scorecard's `derivation.changed_verdicts`); PACT
 completion 15/18 (three ~1,800 s caps, the cap itself derived rather than
-recorded), mean 1,103 s/32.4M tokens vs solo 233 s/1.7M. The comparison is not
+recorded), mean 1,103 s/32.4M tokens vs solo 233 s/1.7M (times copied from
+the earlier runner, whose timed span was not recorded; PACT's means are lower
+bounds, and this runner would cap the three capped runs at 2,100 s or 2,700 s). The comparison is not
 differentially clean (ancestor CLAUDE.md in both arms, shared host /tmp). See
 that report for the per-task table and caveats.
 

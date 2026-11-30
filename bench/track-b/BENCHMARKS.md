@@ -20,7 +20,12 @@ transcripts, counting each API response once.
 
 PACT completion was 15/18; three runs hit the session cap but hidden-passed.
 The cap is not recorded in the raw rows and is derived at about 1,800 s from
-their elapsed times.
+their elapsed times. The shipped runner would cap those runs at their tasks'
+own 2,100 s (jwt-auth) and 2,700 s (job-queue-retries), so 15/18 is not
+reproducible like-for-like with its defaults. The mean times are the
+elapsed_seconds the earlier runner recorded, copied unchanged; the span it
+timed was not recorded, and the three capped runs make PACT's mean time and
+tokens lower bounds.
 
 The comparison is not differentially clean. All 36 runs received 53,944
 characters (~54 KB) of ancestor CLAUDE.md. Every PACT workspace holds the
