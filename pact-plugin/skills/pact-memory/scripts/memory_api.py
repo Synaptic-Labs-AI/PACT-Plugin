@@ -4766,7 +4766,12 @@ class PACTMemory:
         (`checkout_is_same_owner`). The url is the first origin url of this
         repository's own config (`origin_url_in_config`, read from the
         common dir git reported), the url the id came from; a session whose
-        id comes from its pin has none and matches siblings by pin alone."""
+        id comes from its pin has none and matches siblings by pin alone.
+        That makes the judgment one-way under a pin: a plain clone of the same
+        remote counts the pinned checkout as its own by the pin, while the
+        pinned session counts that clone as a rival, so the clone's evidence
+        does not place a bucket here and the bucket is reported with its
+        rekey command rather than read (fail closed)."""
         own_id = self._project_id
         if not own_id or not is_canonical(own_id) or common is None:
             return None
