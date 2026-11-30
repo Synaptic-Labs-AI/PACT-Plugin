@@ -8175,7 +8175,8 @@ def test_without_nul_a_path_holding_a_newline_records_no_worktree(tmp_path, monk
         f"worktree {tmp_path / 'main'}\nHEAD 1\n\nworktree {tmp_path / 'w'}\nt\nHEAD 2\n\n",
     )
     (tmp_path / "main").mkdir()
-    (tmp_path / "w").mkdir()
+    # `w` is left absent: a listed worktree whose folder is absent is kept,
+    # so only refusing the cut record keeps `w` out.
     _root_is(monkeypatch, tmp_path / "main", tmp_path / "main" / ".git")
     assert backlog.checkout_roots() == [str(tmp_path / "main")]
 
