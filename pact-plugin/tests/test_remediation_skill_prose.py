@@ -4997,7 +4997,9 @@ def route_inputs() -> dict:
             called = qualified_name(sub.func, names) or ""
             if called in ("pathlib.Path.cwd", "Path.cwd", "os.getcwd"):
                 add(("cwd",), f"{site}:{sub.lineno}")
-            elif called in ("pathlib.Path.home", "Path.home", "os.path.expanduser"):
+            elif called in ("pathlib.Path.home", "Path.home", "os.path.expanduser") or (
+                    isinstance(sub.func, ast.Attribute) and sub.func.attr == "expanduser"):
+                # `Path(x).expanduser()` reads HOME as `os.path.expanduser` does.
                 add(("home",), f"{site}:{sub.lineno}")
     for condition, site, target in _env_from_call_sites(graph, scanned, parameter_keys):
         add(condition, site)
@@ -9535,6 +9537,32 @@ def test_route_inputs_reads_both_key_parameters_and_a_self_call(tmp_path, monkey
     monkeypatch.setattr(module, "_pass_openings", no_openings)
     envs = sorted(condition[1] for condition in route_inputs() if condition[0] == "env")
     assert envs == ["A", "B", "M"], envs
+
+
+def test_route_inputs_reads_home_through_a_path_s_expanduser(tmp_path, monkeypatch):
+    """`Path(x).expanduser()` reads HOME as `os.path.expanduser` does, so an
+    entry that calls only it has the home condition."""
+    import sys
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "m.py").write_text(
+        "from pathlib import Path\n\n\n"
+        "def caller(spelled):\n    return Path(spelled).expanduser()\n"
+    )
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "_PROJECT_ROOTS", (tmp_path,))
+    monkeypatch.setattr(module, "DETECTION_MODULES", ("pkg.m",))
+    monkeypatch.setattr(module, "DETECTION_ENTRY", ("pkg.m", "caller"))
+    monkeypatch.setattr(module, "PASS_SETUPS", ())
+
+    def no_openings(graph):
+        graph.opening_classes, graph.opening_locals = {}, {}
+        return {}
+
+    monkeypatch.setattr(module, "_pass_openings", no_openings)
+    assert ("home",) in route_inputs()
 
 
 def test_a_held_value_proof_does_not_reuse_a_freed_node(tmp_path, monkeypatch):
