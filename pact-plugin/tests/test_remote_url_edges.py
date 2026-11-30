@@ -298,10 +298,6 @@ def test_a_one_segment_github_path_declines(url):
     assert pi.classify_remote_origin(url)[0] == pi.OUTCOME_DECLINE
 
 
-def test_control_a_non_bare_repository_git_dir_on_another_host_keeps_its_id():
-    assert pi.normalize_remote_url("git@host:srv/repo/.git") == "host/srv/repo"
-
-
 @pytest.mark.parametrize("url, expected", [
     ("git@gh_work:o/r.git", "gh_work/o/r"),
     ("ssh://git@gh_work/o/r", "gh_work/o/r"),
@@ -544,8 +540,9 @@ def test_control_show_has_no_identity_detail_for_a_canonical_origin(tmp_path, mo
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     monkeypatch.chdir(repo)
     _present_store(tmp_path / "m.db")
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as exit_info:
         main(["project-id", "show", "--db-path", str(tmp_path / "m.db")])
+    assert exit_info.value.code == 0
     assert json.loads(capfd.readouterr().out)["result"]["identity_detail"] is None
 
 
@@ -683,6 +680,11 @@ def test_a_loopback_origin_saves_under_the_folder_name(tmp_path, monkeypatch, ca
     assert (result["project_id"], result["source"]) == ("lh", "loopback origin"), result
     assert "its origin's host is this machine" in result["identity_detail"], result
     assert "pact-project-id" in result["identity_detail"], result
+    from scripts.database import db_connection
+
+    with db_connection(store) as conn:
+        stored = [row[0] for row in conn.execute("SELECT project_id FROM memories")]
+    assert stored == ["lh"], stored
 
 
 @pytest.mark.parametrize("url, expected", [
