@@ -614,6 +614,12 @@ def _reverify(argv: list[str] | None) -> int:
             ],
         },
         "changed_verdicts": _changed_verdicts(rows),
+        # The raw rows do not record the secret their sessions used; the --probe token is the
+        # only one there is, and an empty one is stated, never left to read as "redacted".
+        "redaction": (
+            "the provider token the --probe manifest names" if token
+            else "none: the --probe manifest names no readable token, so nothing was redacted"
+        ),
     }
     # The runner's elapsed_seconds caveat defines what the SHIPPED runner records; these rows
     # were recorded by the original runner, so that caveat is replaced, not repeated.

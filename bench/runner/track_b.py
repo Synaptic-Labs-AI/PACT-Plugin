@@ -1798,6 +1798,9 @@ def run_one(
         sentinel = live / "DONE"
         prompt = build_prompt(task, sentinel)
         env = build_env(probe, live)
+        # The secrets actually handed to the subject, kept for redaction: re-reading the token
+        # file after the session would redact whatever it holds by then, not what was used.
+        secrets = sorted({env[key] for key in SCRUBBED_ENV_KEYS if env.get(key)})
         venv_before = tree_fingerprint(BENCH_PYTHON.parent.parent)
         _venv_window_open(window)
         if condition == "pact":
@@ -2031,13 +2034,14 @@ def run_one(
         result.update(evidence)
         for note in evidence_errors:
             result["error"] = (result["error"] or "") + f"; evidence: {note}"
-        token = _provider_token(probe)
         try:
-            scan = isolation_scan([run_dir, live], live, temp_root, [token] if token else [], harness_root=run_dir)
+            scan = isolation_scan([run_dir, live], live, temp_root, secrets, harness_root=run_dir)
         except Exception as exc:
             # The reference scan failed outright: redaction still runs on every run file.
             scan = {"error": f"{type(exc).__name__}: {exc}", "clean": False}
-            scan["redacted"], scan["redaction_failed"] = redact_tree([run_dir, live], [token] if token else [])
+            scan["redacted"], scan["redaction_failed"] = redact_tree([run_dir, live], secrets)
+        # Redacting with no secret proves nothing was left behind only vacuously.
+        scan["redaction_secrets"] = len(secrets)
         scan["swept_pids"] = {"before_verify": swept, "after_verify": swept_after}
         scan["surviving_processes"] = left_behind
         scan["archive_error"] = archive["error"]
@@ -2061,13 +2065,15 @@ def run_one(
             or swept
             or swept_after
             or left_behind
+            or not secrets
             or (result["hidden"] or {}).get("replaced_hidden_tests") is not None
             or (result["hidden"] or {}).get("workspace_made_writable")
             or (result["hidden"] or {}).get("workspace_unverifiable")
         ):
             scan["clean"] = False
         result["isolation"] = scan
-        _redact_row(result, token)
+        for secret in secrets:
+            _redact_row(result, secret)
         result["outcome_pass"] = bool(result["hidden"] and result["hidden"].get("passed"))
         result["completed"] = bool(result["sentinel"])
         result["status"] = classify(result)

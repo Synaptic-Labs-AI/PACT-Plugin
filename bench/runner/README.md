@@ -269,7 +269,10 @@ is closable by environment-only isolation:
   had to make writable or could not place the hidden tests in. Git objects in the archived workspace are not
   decompressed for redaction.
 - The verifier also runs under the job marker, and a second sweep after
-  verification kills any process it left before the archive and scan. The scan
+  verification kills any process it left before the archive and scan. The
+  secrets redacted are the ones placed in the subject's environment at setup,
+  not the token file read again after the session; their count is
+  `isolation.redaction_secrets`, and a row with none is not clean. The scan
   reads every file in overlapping chunks, whatever its size, and redacts the
   token, raw and JSON-escaped, in files and in run.json, even across chunk
   boundaries, and also when the reference check is off or the scan fails

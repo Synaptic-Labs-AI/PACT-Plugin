@@ -965,6 +965,22 @@ def test_reverify_main_writes_the_untracked_summary(tmp_path: Path, monkeypatch:
     ]
 
 
+def test_reverify_states_when_it_had_no_secret_to_redact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    (home / "src").mkdir(parents=True)
+    (home / "src" / "results.jsonl").write_text("", encoding="utf-8")
+    (home / "tasks").mkdir()
+    _probe_manifest(home / "probe")  # names the plugin, but no provider token
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {})
+    assert reverify.main([
+        "--source", "~/src", "--out", "~/out", "--run-id", "r", "--model", "m", "--samples", "1",
+        "--probe", "~/probe", "--plugin-sha", PLUGIN_SHA, "--tasks-root", "~/tasks",
+    ]) == 0
+    derivation = json.loads((home / "out" / "scorecard.json").read_text(encoding="utf-8"))["derivation"]
+    assert derivation["redaction"].startswith("none:")
+
+
 def test_reverify_outputs_are_private_and_redacted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     token = "sk-reverify-token-0123456789"
     probe = tmp_path / "probe"
@@ -1004,6 +1020,7 @@ def test_reverify_outputs_are_private_and_redacted(tmp_path: Path, monkeypatch: 
         assert token not in (out / name).read_text(encoding="utf-8"), name
     assert "saw [REDACTED]" in (out / "results.jsonl").read_text(encoding="utf-8")
     assert "a caveat naming [REDACTED]" in (out / "scorecard.json").read_text(encoding="utf-8")
+    assert json.loads((out / "scorecard.json").read_text(encoding="utf-8"))["derivation"]["redaction"].startswith("the provider token")
     # The re-verifying host's CLI version is the verifier's, never published as the sessions'.
     harness = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))["harness"]
     assert harness == {"verifier_claude_version": "9.9.9 (host)"}

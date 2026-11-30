@@ -1508,6 +1508,8 @@ class _Child:
         (False, True, "made-writable"),
         (False, True, "unverifiable"),
         (False, True, "left-behind"),
+        (False, False, "rotated-token"),
+        (False, True, "no-secret"),
     ],
     ids=[
         "plugin-untouched",
@@ -1528,6 +1530,8 @@ class _Child:
         "made-writable-workspace-dirties",
         "unverifiable-workspace-dirties",
         "process-left-behind-dirties",
+        "token-file-changed-after-setup",
+        "no-secret-dirties",
     ],
 )
 def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_verifying(
@@ -1553,7 +1557,7 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     child = _Child(clock)
     child.edit_plugin = edit_plugin
     child.leak_token = not quiet
-    child.plant = plant if plant is not None and not plant.startswith(("flag:", "unreadable")) else None
+    child.plant = plant if plant is not None and not plant.startswith(("flag:", "unreadable", "rotated", "no-secret")) else None
     if plant == "flag:plugin":
         child.edit_plugin = True
     if plant == "flag:venv":
@@ -1604,6 +1608,15 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     # The host's own process churn is not this run's; an arm plants an orphan the sweeps missed.
     left = [{"pid": 4343, "comm": "sleep"}] if plant == "left-behind" else []
     monkeypatch.setattr(track_b, "processes_left_behind", lambda before: list(left))
+    if plant == "rotated-token":
+        # The token file now names another secret: redaction must still use the one handed out.
+        monkeypatch.setattr(track_b, "_provider_token", lambda probe: "sk-rotated-after-setup-0000")
+    if plant == "no-secret":
+        real_env = track_b.build_env
+        monkeypatch.setattr(
+            track_b, "build_env",
+            lambda probe, live: {k: v for k, v in real_env(probe, live).items() if k not in track_b.SCRUBBED_ENV_KEYS},
+        )
 
     def hidden(task: object, workspace: Path, run_dir: Path, **kwargs: object) -> dict[str, object]:
         # The verifier runs under the job marker, so the second sweep can find its children.
@@ -1632,6 +1645,14 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         assert result["isolation"]["verifier_python_window_overlap"] == ["other-job"]
         assert track_b._VENV_WINDOWS == {"other-job": {"run-1/probe/pact/sample-1"}}
         assert result["isolation"]["clean"] is False
+        return
+    if plant == "rotated-token":
+        run_dir = out_root / "run-1" / "probe" / "pact" / "sample-1"
+        assert TOKEN not in (run_dir / "pty.log").read_text(encoding="utf-8")
+        assert TOKEN not in json.dumps(result) and result["isolation"]["redaction_secrets"] == 1
+        return
+    if plant == "no-secret":
+        assert result["isolation"]["redaction_secrets"] == 0 and result["isolation"]["clean"] is False
         return
     if plant in ("swept-before", "swept-after", "replaced-hidden", "made-writable", "unverifiable", "left-behind"):
         # A process left to kill or left behind, hidden tests the subject replaced, or a workspace
