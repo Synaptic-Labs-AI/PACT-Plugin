@@ -638,9 +638,11 @@ def test_reverify_skips_a_fifo_and_sweeps_with_a_marker(tmp_path: Path, monkeypa
     assert new["status"] == "success"
 
 
-def test_reverify_fails_the_integrity_of_a_row_whose_verification_left_a_survivor(
+def test_reverify_keeps_a_survivor_rows_verdict_and_counts_it_not_clean(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # As in the live runner: a process that outlived the verification leaves the verdict and the
+    # row in n, and marks the row not clean, so it shows in unclean and unclean_outcome_passes.
     row, source, tasks = _reverify_fixture(tmp_path)
     passed = {"rc": 0, "passed": True, "verdict": "pass", "counts": _counts(passed=1), "attempt_records": []}
     monkeypatch.setattr(reverify.track_b, "run_hidden_tests", lambda *args, **kwargs: dict(passed))
@@ -651,14 +653,16 @@ def test_reverify_fails_the_integrity_of_a_row_whose_verification_left_a_survivo
     new = reverify.reverify_row(row, source, tmp_path / "out", tasks)
     assert new["surviving_processes"] == survivor
     assert new["surviving_processes_window_overlap"] == ["sibling-row"]
-    assert new["integrity"]["passed"] is False and "outlived" in new["integrity"]["failures"][-1]
-    assert new["hidden"]["passed"] is False and new["hidden"]["discarded"]["passed"] is True
-    assert new["status"] == "error" and track_b._VENV_WINDOWS == {"sibling-row": {new_window(row)}}
-    # Control: with no survivor the same row passes, and records none.
+    assert new["integrity"]["passed"] is True and new["hidden"]["passed"] is True
+    assert new["status"] == "success" and new["isolation"]["clean"] is False
+    assert track_b._VENV_WINDOWS == {"sibling-row": {new_window(row)}}
+    aggregate = track_b._summary_row("t", "solo", [new])
+    assert (aggregate["n"], aggregate["unclean"], aggregate["unclean_outcome_passes"]) == (1, 1, 1)
+    # Control: with no survivor the same row records none and carries no isolation record.
     monkeypatch.setattr(track_b, "processes_left_behind", lambda before, *args, **kwargs: [])
     clean = reverify.reverify_row(row, source, tmp_path / "out", tasks)
     assert clean["integrity"]["passed"] is True and clean["surviving_processes"] == []
-    assert clean["surviving_processes_window_overlap"] == []
+    assert clean["surviving_processes_window_overlap"] == [] and "isolation" not in clean
 
 
 def new_window(row: dict) -> str:

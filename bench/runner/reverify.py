@@ -11,8 +11,8 @@ WHAT THIS OWNS
     workspace itself is never written: integrity git runs with GIT_OPTIONAL_LOCKS=0, the copy
     skips special files (listed per row), a copy failure becomes that row's integrity error,
     a verifier raise becomes that row's harness error (never an abort of the run), processes
-    the verification starts are swept by a per-row marker, any that escaped the sweep fail the
-    row's integrity (surviving_processes), and the scratch copy is removed even when it holds
+    the verification starts are swept by a per-row marker, any that escaped the sweep mark the
+    row not clean (surviving_processes; the verdict stands, as in the runner), and the scratch copy is removed even when it holds
     read-only directories (a failure is the row's scratch_cleanup_error).
   - Evidence recomputed from each retained run directory by the runner's own reader
     (track_b.collect_evidence): a value the run did not record stays None, never 0.
@@ -459,12 +459,11 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
             # that still fails is recorded on the row, never left behind silently.
             new["scratch_cleanup_error"] = track_b.cleanup_error(scratch)
         if left:
-            # The survivor may have rewritten this or a concurrent row's copy: no verdict stands.
-            failure = f"processes outlived the verification: {left[:5]}"
-            new["integrity"].update(passed=False, failures=[*new["integrity"]["failures"], failure])
-            new["hidden"] = {"rc": None, "passed": False, "verdict": "error", "output_tail": failure,
-                             "discarded": new["hidden"]}
-            new["error"] = "IntegrityError: " + failure
+            # As run_one does: the verdict stands and the row is not clean (counted in unclean and
+            # unclean_outcome_passes). A uid-wide census also lists other tools' orphans, so a
+            # survivor cannot be pinned on this row's subject code.
+            new["isolation"] = {"clean": False, "surviving_processes": left,
+                                "surviving_processes_window_overlap": new["surviving_processes_window_overlap"]}
     new["outcome_pass"] = bool(new["hidden"].get("passed"))
     new["completed"] = bool(new["sentinel"])
     new["status"] = track_b.classify(new)

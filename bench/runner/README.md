@@ -145,9 +145,10 @@ re-verification, and each row's scratch copy is removed even when it holds
 read-only directories (a removal that still fails is recorded as
 `scratch_cleanup_error`). After each row's verification it lists, as the runner
 does, every process of its uid started since that verification began and
-orphaned to pid 1 or an ancestor (`surviving_processes`); a row with any fails
-integrity and its verdict is discarded, and the rows whose verification
-overlapped it are recorded as candidate owners
+orphaned to pid 1 or an ancestor (`surviving_processes`); as in the runner, a
+row with any keeps its verdict and is marked not clean (`isolation.clean`
+false, counted in `unclean`), and the rows whose verification overlapped it are
+recorded as candidate owners
 (`surviving_processes_window_overlap`). A re-run into the same `--out` removes each row's
 earlier `verify/` tree the same way (the whole `verify/` tree is cleared before
 any row runs), and a failure there is that row's error.
