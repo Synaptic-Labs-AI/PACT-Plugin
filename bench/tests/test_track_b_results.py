@@ -257,6 +257,13 @@ def _documents(results: list[dict], **overrides: object) -> tuple[dict, dict]:
         "caveats": [],
     }
     kwargs.update(overrides)
+    # Both producers record the harness they ran with on every row, and the published harness is
+    # read from the rows: give the rows the harness under test, or none when it is None.
+    harness = kwargs["harness"]
+    results = [
+        {**{key: value for key, value in row.items() if key != "harness"}, **({"harness": harness} if harness else {})}
+        for row in results
+    ]
     return track_b.build_documents(results, **kwargs)
 
 

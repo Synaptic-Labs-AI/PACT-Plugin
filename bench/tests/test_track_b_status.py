@@ -2571,6 +2571,27 @@ def test_run_matrix_records_the_plugin_on_each_row_it_writes(tmp_path: Path, mon
     assert scorecard["plugin_sha"] is None and len(scorecard["plugin_rows"]) == 2
 
 
+@pytest.mark.parametrize(
+    ("harnesses", "published"),
+    [
+        (({"repo_head": "a"}, {"repo_head": "a"}), {"repo_head": "a"}),
+        (({"repo_head": "a"}, {"repo_head": "b"}), None),
+        ((None, {"repo_head": "a"}), None),
+        ((None, None), {"repo_head": "now"}),
+    ],
+    ids=["one", "mix", "unrecorded-beside-recorded", "none-recorded"],
+)
+def test_the_published_harness_is_the_one_its_rows_recorded(harnesses: tuple, published: dict | None) -> None:
+    rows = _plugin_rows(_plugin("1"), _plugin("1"))
+    for row, harness in zip(rows, harnesses):
+        if harness is not None:
+            row["harness"] = harness
+    scorecard, summary = track_b.build_documents(rows, run_id="r", provenance=_plugin("1"), model="m",
+                                                 this_invocation={"samples": 1}, harness={"repo_head": "now"},
+                                                 caveats=[])
+    assert scorecard["harness"] == summary["harness"] == published
+
+
 def test_a_summary_alone_tells_a_re_derivation_from_a_live_run() -> None:
     rows = [{**row, "harness": {"repo_head": "h"}} for row in _plugin_rows(_plugin("1"))]
     _, live = _documents_for(rows, _plugin("1"))

@@ -3172,6 +3172,16 @@ def _distinct_harness(results: list[dict[str, Any]]) -> list[dict[str, Any] | No
     return [] if seen in ([], [None]) else seen
 
 
+def _rows_harness(results: list[dict[str, Any]], fallback: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The harness to publish, by _rows_plugin's rule: the one record every row carries, None on
+    a mix (unrecorded rows beside recorded ones included), and the caller's own only when no row
+    records one. A resume that ran nothing new never publishes a harness that produced no row."""
+    seen = _distinct_harness(results)
+    if not seen:
+        return fallback
+    return seen[0] if len(seen) == 1 else None
+
+
 RUN_CAVEATS = [
     "outcome_pass uses hidden tests (pytest exit 0 and a JUnit report with >=1 passed and 0 skipped, "
     "0 xfailed and 0 failed or errored, holding exactly the task's hidden_test_count tests); completed "
@@ -3212,6 +3222,7 @@ def build_documents(
     in its place."""
     samples = population(results)["samples"]
     provenance, plugin_rows = _rows_plugin(results, provenance)
+    harness = _rows_harness(results, harness)
     agg = aggregate(results)
     timeouts = _timeout_rows(results)
     verifier_reruns = _verifier_reruns(results)
