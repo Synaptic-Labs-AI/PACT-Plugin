@@ -2,8 +2,9 @@
 Location: pact-plugin/tests/test_admin_gitdir_fifo.py
 Summary: A start inside a linked worktree's admin dir whose `gitdir` file is
 a FIFO: the memory CLI and the project-memory root answer without blocking,
-because every admin `gitdir` read goes through the bounded,
-regular-file-only reader.
+and so does each memory-script reader of that file (database,
+project_identity, memory_api), because every admin `gitdir` read goes
+through a bounded, regular-file-only reader.
 Used by: pytest. Real repos, real git, each read in a child process with a
 hard time limit.
 """
@@ -116,3 +117,67 @@ def test_the_old_git_listing_skips_a_fifo_admin_gitdir(tmp_path, kind):
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == str(main.resolve()), result.stdout
+
+
+def _within(seconds, fifo, call):
+    """`call()`'s answer, failing if it has not returned in `seconds`; a
+    blocked open of `fifo` is released so the thread ends."""
+    import threading
+
+    answers = []
+    worker = threading.Thread(target=lambda: answers.append(call()), daemon=True)
+    worker.start()
+    worker.join(timeout=seconds)
+    if worker.is_alive():
+        release = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+        worker.join(timeout=1)
+        os.close(release)
+        pytest.fail(f"a reader blocked on the FIFO at {fifo} for {seconds} s")
+    return answers[0]
+
+
+def _store_admin_check(main, worktree, admin):
+    from scripts.database import _worktree_admin_of
+
+    return _worktree_admin_of(str(worktree), str(main / ".git"), "wt")
+
+
+def _identity_gate_roots(main, worktree, admin):
+    from scripts import project_identity
+
+    listing = [[f"worktree {main}"], [f"worktree {worktree}"]]
+    return project_identity.verified_worktree_roots(main, main / ".git", listing)
+
+
+def _api_moved_entry(main, worktree, admin):
+    from scripts import memory_api
+
+    records = [[f"worktree {main}"], [f"worktree {worktree}", "prunable gitdir file points nowhere"]]
+    return memory_api._entry_listed_as_moved(admin, records)
+
+
+# Each in-process reader of an admin `gitdir` file outside project_scope,
+# with the answer it gives when that file names nothing.
+_IN_PROCESS_READERS = {
+    "database._worktree_admin_of": (_store_admin_check, lambda main, wt: False),
+    "project_identity.verified_worktree_roots": (_identity_gate_roots, lambda main, wt: [main.resolve()]),
+    "memory_api._entry_listed_as_moved": (_api_moved_entry, lambda main, wt: False),
+}
+
+
+@pytest.mark.parametrize("reader", sorted(_IN_PROCESS_READERS))
+@pytest.mark.parametrize("kind", ["regular", "fifo"])
+def test_each_in_process_reader_answers_on_a_fifo_admin_gitdir(tmp_path, reader, kind):
+    """The memory scripts' own readers of an admin `gitdir` file answer at
+    once on a FIFO, reading it as naming nothing. Control: with the regular
+    file each names the worktree (True, the worktree among the roots, a
+    moved entry), so the FIFO's answer is not one the reader always gives.
+    RED WHEN a reader opens the file blocking."""
+    admin = _admin_dir(tmp_path, kind)
+    main, worktree = (tmp_path / "main").resolve(), (tmp_path / "wt").resolve()
+    read, nothing = _IN_PROCESS_READERS[reader]
+    answer = _within(10, admin / "gitdir", lambda: read(main, worktree, admin.resolve()))
+    if kind == "fifo":
+        assert answer == nothing(main, worktree), answer
+    else:
+        assert answer != nothing(main, worktree), answer
