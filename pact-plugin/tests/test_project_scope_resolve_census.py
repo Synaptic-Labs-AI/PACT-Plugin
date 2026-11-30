@@ -8,9 +8,12 @@ project_scope resolves through `git_helpers.loopfree_resolve`, which raises
 RuntimeError on a loop on every Python, and classifies directories for
 writers, so a raise there would crash a hook instead of answering
 "unknown". This census reads the module's syntax tree: no bare
-`.resolve()` call is left, and each `loopfree_resolve` call sits in the
-body of a `try` that has a handler naming RuntimeError. A new call of
-either kind outside the rule turns this red.
+`.resolve()` call is left, each `loopfree_resolve` call sits in the
+body of a `try` that has a handler naming RuntimeError, and an
+`os.path.realpath` call, which never raises on a loop on any Python and
+returns the looped path, stands only where `REALPATH_SITES` says why a
+looped answer is harmless there. A new call of any kind outside the rule
+turns this red.
 """
 from __future__ import annotations
 
@@ -65,6 +68,50 @@ def _loopfree_calls(tree) -> list[int]:
         and isinstance(node.func, ast.Name)
         and node.func.id == "loopfree_resolve"
     ]
+
+
+# The functions that may keep `os.path.realpath`, with how many calls and why
+# a looped path there cannot pass a check it should fail.
+REALPATH_SITES = {
+    "_git_metadata_at_or_above": (
+        1, "the looped path is stat'ed next, which raises OSError on the loop, "
+           "and that handler answers True (metadata present): fail closed",
+    ),
+    "_record_worktree_identity": (
+        2, "a looped project_dir never reaches either call: the function returns "
+           "at its directory.is_dir() check, which is False for any path with a loop "
+           "in it, and for every other path realpath and loopfree_resolve agree",
+    ),
+}
+
+
+def _realpath_calls(tree) -> dict:
+    """{function: os.path.realpath calls in it}."""
+    found: dict = {}
+    for function in ast.walk(tree):
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            count = sum(
+                isinstance(node, ast.Call) and ast.unparse(node.func) == "os.path.realpath"
+                for node in ast.walk(function)
+            )
+            if count:
+                found[function.name] = count
+    return found
+
+
+def test_every_realpath_call_is_one_a_looped_answer_cannot_mislead():
+    """RED WHEN a function gains an `os.path.realpath` call `REALPATH_SITES`
+    does not list, or a listed site's count changes (a converted or stale
+    entry), so each looped answer the module keeps is one named here."""
+    found = _realpath_calls(ast.parse(SOURCE.read_text(encoding="utf-8")))
+    assert found == {name: count for name, (count, _why) in REALPATH_SITES.items()}, found
+    assert all(why for _count, why in REALPATH_SITES.values())
+
+
+def test_the_realpath_census_sees_a_call():
+    """Control: a call by its full name, nested in a function, is counted."""
+    tree = ast.parse("import os\ndef f(p):\n    return [os.path.realpath(p), os.path.realpath(p)]\n")
+    assert _realpath_calls(tree) == {"f": 2}
 
 
 def test_every_resolve_call_is_caught_for_a_symlink_loop():
