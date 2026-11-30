@@ -1485,7 +1485,9 @@ class TestReviewDbGateWorktreeRoots:
         memory = PACTMemory(session_id="s", db_path=":memory:")
         repo_root = memory._project_identity_root
         _roots, common = memory._legacy_gate_roots(repo_root)
-        memory._read_gate_roots = (str(repo_root), ([str(root) for root in roots], common))
+        # As given: a caller passes a list, one path or a string, as the
+        # roots argument the read path hands bucket_evidence takes them.
+        memory._read_gate_roots = (str(repo_root), (roots, common))
         gathered = []
         real = database.bucket_evidence
 
@@ -1636,10 +1638,14 @@ class TestReviewDbGateWorktreeRoots:
         state = self._canonical_state
         with db_connection(union_env.store) as conn:
             main_only = state(conn, "legacy-main", [main_root])
-            only_main_against_worktree_row = state(conn, LEGACY, main_root)
+            only_main_against_worktree_row = state(conn, LEGACY, [main_root])
             checkout_set = state(conn, LEGACY, [main_root, worktree])
-            single_path = state(conn, LEGACY, worktree)
-            as_string = state(conn, LEGACY, str(worktree))
+            # bucket_evidence's own leniency, which the read path does not
+            # use (it always hands a list): one Path or one string is one root.
+            from scripts.database import bucket_evidence
+
+            single_path = bucket_evidence(conn, LEGACY, worktree)
+            as_string = bucket_evidence(conn, LEGACY, str(worktree))
             foreign = state(conn, "legacy-foreign", [main_root, worktree])
             relative_only = state(conn, "legacy-relative", [main_root, worktree])
             through_link = state(conn, "legacy-linked", [main_root, worktree])
@@ -1655,10 +1661,10 @@ class TestReviewDbGateWorktreeRoots:
             "a row written from the linked worktree did not verify against "
             f"the checkout set: {checkout_set}"
         )
-        assert single_path[0] == "verified", (
+        assert (single_path["contained_rows"], single_path["roots"]) == (1, 1), (
             "a single Path root is no longer accepted as a one-element set"
         )
-        assert as_string[0] == "verified", (
+        assert (as_string["contained_rows"], as_string["roots"]) == (1, 1), (
             "a single STRING root was not treated as one root; it must not "
             "be iterated as characters"
         )
