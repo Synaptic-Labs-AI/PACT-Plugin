@@ -703,15 +703,19 @@ def _read_catchup() -> dict:
     """The catch-up a read runs for its own scope, or postpones when it
     cannot work in a read (`_read_can_catch_up`). Caller holds `_init_lock`."""
     global _last_catchup_result
+    scope = catchup_projects_bound()
     if not _read_can_catch_up():
         _catchup_deferred.add(_store_key())
+        # The outcome is recorded too, so a later read of the same scope does
+        # not probe again; the store-wide sweep outside a read takes it up.
+        if scope:
+            _read_caught_up.add((_store_key(), scope))
         # A STATUS READER SEES THE POSTPONEMENT, not an older outcome.
         postponed = {"status": "deferred", "message": None}
         _last_catchup_result = postponed
         return postponed
     swept = maybe_embed_pending()
     _last_catchup_result = swept
-    scope = catchup_projects_bound()
     if scope is not None:
         # A read's scoped catch-up leaves the store-wide sweep due.
         _catchup_deferred.add(_store_key())

@@ -29,6 +29,19 @@ def init(monkeypatch, tmp_path):
     memory_init.reset_initialization()
 
 
+def test_a_postponed_read_scope_is_not_probed_again(init, monkeypatch):
+    """A read whose catch-up cannot run here (no usable vector table) records
+    that outcome, so a later read of the same scope does not repeat the
+    probe. RED WHEN every read probes again."""
+    probes = []
+    monkeypatch.setattr(memory_init, "_read_can_catch_up", lambda: probes.append(1) or False)
+    for _ in range(3):
+        with read_only_scope(), catchup_projects(("github.com/o/r",)):
+            memory_init.ensure_memory_ready()
+    assert len(probes) == 1, probes
+    assert init == []
+
+
 def test_a_scoped_read_after_an_empty_scope_still_catches_up(init):
     """RED WHEN the first, empty-scope read's initialization makes every later
     read take the fast path."""
