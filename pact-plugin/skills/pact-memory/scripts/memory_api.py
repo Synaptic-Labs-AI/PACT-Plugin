@@ -4874,7 +4874,8 @@ class PACTMemory:
         vanished between the presence check and the open, is DEGRADED, not
         fatal: the scope narrows to the canonical id, the state is disclosed
         in `_legacy_scope_state` (`degraded` is `no schema` or
-        `store_unreadable`), and the result is not cached. A store that is
+        `store_unreadable`; a save records `check_failed` when this read
+        raises), and the result is not cached. A store that is
         PRESENT but cannot be opened, or is not a readable SQLite database,
         RAISES `StoreFaultError` with the remedy named: reporting the
         canonical scope alone for it would hide every legacy row it holds.
@@ -5982,8 +5983,17 @@ class PACTMemory:
             # The save envelope's evidence, computed BEFORE the write: "no prior rows"
             # must be the state the save FOUND, not the state it created.
             # `_read_project_scopes` records the legacy candidate, whether it
-            # was admitted, and the canonical bucket's prior count.
-            self._read_project_scopes(conn)
+            # was admitted, and the canonical bucket's prior count. It only
+            # describes the save, so a check that raises (other than a store
+            # fault, which the write would meet too) is recorded as
+            # `check_failed` and never fails the save.
+            try:
+                self._read_project_scopes(conn)
+            except sqlite3.DatabaseError:
+                raise
+            except Exception as exc:
+                logger.debug("the save's legacy-bucket check failed: %r", exc)
+                self._legacy_scope_state = _legacy_scope_record(degraded="check_failed")
             from .database import count_project_memories
 
             filed_into = memory.get("project_id")
