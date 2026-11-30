@@ -3,8 +3,9 @@ Location: pact-plugin/tests/test_backlog_loop_safe_census.py
 Summary: backlog.py resolves every checkout, worktree, git dir and plan path
 through a loop-safe resolver: shared.git_helpers.loopfree_resolve, which raises
 on a symlink loop on every Python, or backlog_store._resolved, which hands a
-looped path back unresolved (pinned in test_backlog_store_resolved_loop.py); a bare Path.resolve returns a looped path on 3.13 and can let it
-pass a containment or equality test. Several of those sites give the same
+looped path back unresolved (pinned in test_backlog_store_resolved_loop.py).
+A bare Path.resolve returns a looped path on 3.13 and can let it pass a
+containment or equality test. Several of those sites give the same
 answer either way on today's inputs, so a revert would not show in behaviour:
 this census reads the module's syntax tree instead.
 Used by: the test suite; no production code imports it.
