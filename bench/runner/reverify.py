@@ -381,7 +381,6 @@ def _evidence(run_dir: Path, condition: str) -> dict[str, Any]:
 
 def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path) -> dict[str, Any]:
     run_dir = _run_dir(source, row)
-    task = track_b.load_task(tasks_root / str(row["task"]))
     original_hidden = row.get("hidden") or {}
     new: dict[str, Any] = {
         key: row.get(key)
@@ -425,8 +424,17 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
         # sweep, so the uid's orphans started since now are listed after it. Under --jobs > 1 a
         # sibling row's orphan lands here too, so the rows whose windows overlapped are recorded.
         window = f"reverify/{row['task']}/{row['condition']}/sample-{int(row['sample'])}"
+        try:
+            task = track_b.load_task(tasks_root / str(row["task"]))
+            scratch = Path(tempfile.mkdtemp(prefix="pact-track-b-reverify-"))
+        except (track_b.TaskDefinitionError, OSError) as exc:
+            # As a verifier raise is: this row's unjudged error, never an abort of the whole run,
+            # and taken before the census opens, so no window is left open.
+            failure = f"{type(exc).__name__}: {exc}"
+            new["hidden"] = {"rc": None, "passed": False, "verdict": "error", "output_tail": failure}
+            new["error"] = f"VerifierError: setup: {failure}"
+            return _finish(new)
         before = track_b.census_open(window)
-        scratch = Path(tempfile.mkdtemp(prefix="pact-track-b-reverify-"))
         # A per-row marker: subject code the hidden tests import can start detached children,
         # and the sweep finds them by it (or by a cwd inside the scratch copy).
         marker = scratch.name
@@ -473,6 +481,11 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
         }
         isolation["clean"] = False if track_b.dirty_flags(isolation, new["hidden"]) else None
         new["isolation"] = isolation
+    return _finish(new)
+
+
+def _finish(new: dict[str, Any]) -> dict[str, Any]:
+    """The fields every re-verified row ends with, read from its hidden result and sentinel."""
     new["outcome_pass"] = bool(new["hidden"].get("passed"))
     new["completed"] = bool(new["sentinel"])
     new["status"] = track_b.classify(new)

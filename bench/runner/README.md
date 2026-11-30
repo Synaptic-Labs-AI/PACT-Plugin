@@ -141,8 +141,9 @@ recorded, so a retained run copied elsewhere re-verifies the same, provided the
 copy keeps file modification times (`cp -a` or `rsync -a`; a plain `cp -r`
 or `scp` without `-p` resets them, and rows then fail the "newer than
 `pty.log`" check). A verifier
-raise on one row is that row's harness error, never an abort of the whole
-re-verification, and each row's scratch copy is removed even when it holds
+raise on one row, or a row whose verification cannot be set up (its task no
+longer loads from `--tasks-root`, or its scratch copy cannot be created), is that
+row's harness error, never an abort of the whole re-verification, and each row's scratch copy is removed even when it holds
 read-only directories (a removal that still fails is recorded as
 `scratch_cleanup_error`). After each row's verification it lists, as the runner
 does, every process of its uid started since that verification began and

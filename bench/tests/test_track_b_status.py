@@ -686,6 +686,31 @@ def test_reverify_dirties_a_row_by_the_runners_own_rule(
     assert track_b._summary_row("t", "solo", [new])["unclean"] == 1
 
 
+@pytest.mark.parametrize("cause", ["task-gone", "no-scratch"])
+def test_a_row_whose_verification_cannot_be_set_up_is_that_rows_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    row, source, tasks = _reverify_fixture(tmp_path)
+    monkeypatch.setattr(track_b, "_VENV_WINDOWS", {})
+    if cause == "task-gone":
+        tasks = tmp_path / "no-such-tasks-root"
+    else:
+        real_mkdtemp = reverify.tempfile.mkdtemp
+
+        def no_scratch(*args: object, **kwargs: object) -> str:
+            # Only the row's scratch copy: the integrity check's own temporary git dir still works.
+            if str(kwargs.get("prefix", "")).startswith("pact-track-b-reverify-"):
+                raise OSError(28, "No space left on device")
+            return real_mkdtemp(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(reverify.tempfile, "mkdtemp", no_scratch)
+    new = reverify.reverify_row(row, source, tmp_path / "out", tasks)
+    assert new["status"] == "error" and new["error"].startswith("VerifierError: setup: ")
+    assert reverify.reverify_exit_code([new]) == 1
+    # No census window was opened and left open for later rows to overlap.
+    assert track_b._VENV_WINDOWS == {}
+
+
 def new_window(row: dict) -> str:
     return f"reverify/{row['task']}/{row['condition']}/sample-{int(row['sample'])}"
 

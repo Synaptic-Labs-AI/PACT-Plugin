@@ -142,7 +142,7 @@ REVERIFY_API = (
     "read_result_rows", "redact_row", "redact_tree", "retried_attempts", "run_hidden_tests",
     "special_files", "sweep_run_processes", "tree_fingerprint", "write_result_file",
     "unusable_workspace", "unusable_workspace_result",
-    "census_open", "census_close", "links_leaving", "dirty_flags",
+    "census_open", "census_close", "links_leaving", "dirty_flags", "TaskDefinitionError",
 )
 
 
