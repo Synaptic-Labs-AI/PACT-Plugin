@@ -3813,7 +3813,8 @@ def _pass_openings(graph) -> dict:
 
 
 def test_the_census_root_holds_every_pass_opening():
-    """Pin for the census root (`route_inputs`): `_pass_openings` finds the
+    """Pin for the openings the census root (`route_inputs`) starts from,
+    read through `_pass_openings` directly: it finds the
     places the memory scripts and the hooks open the detection pass,
     `cli.main`'s, a store's construction and `backlog.main`'s among them, and
     each of them and both `PASS_SETUPS` is a def the census reads, the block
@@ -4309,7 +4310,8 @@ def test_the_trace_lists_its_adversarial_only_forms_and_does_not_follow_them(tmp
     each form the first list names (`_NOT_FOLLOWED_ROWS`) is not followed,
     and each form the second names (`_READ_AS_BUILTIN_ROWS`) is read as the
     built-in only, so `Memory.get`'s read is not reached; each list names
-    exactly its rows' forms (their anchors appear in its paragraph); and the
+    every one of its rows' forms (their anchors appear in its paragraph; a
+    form the paragraph names with no row is not caught here); and the
     honest forms beside them (`_FOLLOWED_ROWS`) are followed, while the
     controls (`_STILL_BUILTIN_ROWS`) stay built-in. If the trace comes to
     follow a listed form, stops following an honest one, or a list drops a
@@ -7451,7 +7453,9 @@ _KEPT_TEXT_PINS = {
 def test_each_kept_text_pin_names_a_pin_here():
     """Every function here that pins Python source or docstring text is in
     `_KEPT_TEXT_PINS` with a reason, and every function listed there still
-    pins it, so the table and the module cannot drift apart."""
+    pins it, so the table and the module cannot drift apart. A row that
+    names a data table rather than a function is checked for existence and
+    a reason only."""
     import sys
 
     from fixtures.code_readers import kept_pin_mismatch
