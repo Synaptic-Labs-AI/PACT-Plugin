@@ -1612,6 +1612,21 @@ def _project_id_rekey(args, db_path) -> NoReturn:
     # Every envelope that answers `--from` equal to `--to` carries
     # `noop: True`, whichever route answers it.
     noop = from_id == to_id
+    # AN APPLIED MOVE IS A WRITE, refused on a CLAUDE_PROJECT_DIR/session-record
+    # disagreement as `save` is: "this checkout's own id" would otherwise be
+    # the environment's alone. A no-op writes nothing.
+    if args.apply and not noop:
+        from scripts.pact_session import (
+            env_record_project_dir_disagreement,
+            format_project_dir_disagreement,
+        )
+
+        disagreement = env_record_project_dir_disagreement()
+        if disagreement is not None:
+            _error(
+                "SCOPE_DISAGREEMENT",
+                escape_for_envelope(_scrub(format_project_dir_disagreement(*disagreement))),
+            )
     try:
         # AN APPLIED MOVE READS THE SCOPE QUIETLY: the legacy notices advise
         # the very move this run performs, so printing them beside its result
