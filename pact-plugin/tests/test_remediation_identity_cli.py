@@ -2159,7 +2159,7 @@ class TestTheRepairSentencePrintsOnlyForAMovedWorktree:
         shutil.copytree(original, copy, symlinks=True)
         for text in self._printed(copy, store, monkeypatch, capfd, caplog):
             assert memory_api._REDIRECT_REMEDY in " ".join(text.split()), text
-            assert "git worktree repair" not in text, text
+            assert "git worktree repair" not in " ".join(text.split()), text
 
 
 # A `git` that prints the `worktree list -z` answer from $LISTING_FILE,
