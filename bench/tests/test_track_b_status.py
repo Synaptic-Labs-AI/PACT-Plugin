@@ -39,6 +39,7 @@ def test_is_pass_needs_every_clause() -> None:
     assert not verdict.is_pass(0, _counts(passed=1, skipped=1))
     assert not verdict.is_pass(0, _counts(passed=1), verdict.REPORT_UNPARSEABLE)
     assert not verdict.is_pass(0, _counts(passed=1, failed=1))
+    assert not verdict.is_pass(0, {**_counts(passed=1), "xfailed": 1})
 
 
 def test_read_junit_names_each_report_state(tmp_path: Path) -> None:
@@ -728,7 +729,9 @@ def test_unmeasured_and_retried_records_carry_type_and_stage(tmp_path: Path) -> 
 
 def test_a_forced_exit_zero_after_a_failure_is_not_a_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Subject code the hidden tests import registers atexit os._exit(0): pytest exits 0 after
-    its report recorded a failure. The verdict reads the report's failed count, not rc alone."""
+    its report recorded a failure. The verdict reads the report's failed count, not rc alone.
+    This pins only the forced-exit route: the same hook rewriting the report is the disclosed
+    in-process residual (verdict.is_pass docstring, runner README, RUN_CAVEATS)."""
     # The test interpreter, not bench/.venv: the fast suite runs where no bench venv exists.
     monkeypatch.setattr(track_b, "BENCH_PYTHON", Path(sys.executable))
     workspace = tmp_path / "ws"

@@ -8,7 +8,8 @@ A task is valid only when:
   - every task.json path, and every symlink inside the fixture and hidden_tests,
     resolves inside the task directory;
   - the gold patch leaves hidden_tests/ alone, applies, changes the tree, makes
-    at least one hidden test pass with none skipped (an xfail is not a skip), and
+    at least one hidden test pass with none skipped, xfailed or failed (the runner's
+    verdict rule), and
     keeps seed tests green with no fewer passing and no more skipped than before
     (counted from pytest's JUnit report, which must be written). A patch that
     rewrites that report from a conftest can still fool it; the check targets
@@ -247,9 +248,9 @@ def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python
         # The runner's verdict rule, not a copy of it: the messages below say which clause failed.
         if not verdict.is_pass(after.returncode, after_counts, after_report):
             raise TaskInvalid(
-                f"{task_id}: after the gold patch hidden tests must run and pass, none skipped: "
+                f"{task_id}: after the gold patch hidden tests must run and pass, none skipped or xfailed: "
                 f"{after_counts['passed']} passed, {after_counts['skipped']} skipped, "
-                f"{after_counts['failed']} failed (report {after_report})"
+                f"{after_counts['xfailed']} xfailed, {after_counts['failed']} failed (report {after_report})"
             )
 
         seed_after, seed_after_counts = counted("seed-after", f"--ignore={HIDDEN_DIR}")

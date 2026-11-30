@@ -150,10 +150,13 @@ def test_validation_uses_the_runner_verifier_command(tmp_path: Path, monkeypatch
         assert any(arg.startswith("--confcutdir=") for arg in command)
 
 
-def test_hidden_xfail_is_not_a_skip(tmp_path: Path) -> None:
+def test_hidden_xfail_after_gold_fails_the_task(tmp_path: Path) -> None:
+    """The runner's verdict rejects any xfailed hidden test (subject code can call pytest.xfail),
+    so a task whose gold run reports one would score fail in production: validation refuses it."""
     hidden = HIDDEN_TEST + "\n\nimport pytest\n\n\n@pytest.mark.xfail(strict=True)\ndef test_known_bug():\n    assert False\n"
     task = make_task(tmp_path, hidden={"test_hidden.py": hidden})
-    assert validate.validate_task(task, sys.executable)["status"] == "pass"
+    with pytest.raises(validate.TaskInvalid, match="none skipped or xfailed: 1 passed, 0 skipped, 1 xfailed, 0 failed"):
+        validate.validate_task(task, sys.executable)
 
 
 def test_fixture_conftest_cannot_affect_the_hidden_run(tmp_path: Path) -> None:
@@ -369,7 +372,7 @@ BROKEN = {
                 + "\n\n@pytest.mark.skip(reason='skip')\ndef test_extra():\n    pass\n"
             },
         },
-        "must run and pass, none skipped: 1 passed, 1 skipped",
+        "must run and pass, none skipped or xfailed: 1 passed, 1 skipped",
     ),
     "hidden_test_xfails_after_gold": (
         {
@@ -378,7 +381,7 @@ BROKEN = {
                 "    if value() == 2:\n        pytest.xfail('x')\n    assert value() == 2\n"
             },
         },
-        "must run and pass, none skipped: 0 passed, 0 skipped",
+        "must run and pass, none skipped or xfailed: 0 passed, 0 skipped, 1 xfailed",
     ),
     "patch_skips_seed_tests": (
         {"gold": GOLD + _add_patch("tests/conftest.py", SKIP_ALL)},

@@ -4,7 +4,8 @@ WHAT THIS OWNS
   - verifier_command: the pytest argv that scores a subject workspace.
   - read_junit: per-testcase JUnit counts plus the report's status (ok, missing, refused,
     unparseable), refusing a report that declares a DTD or entity before parsing.
-  - is_pass: rc 0 AND a parsed report with at least one passed and no skipped test.
+  - is_pass: rc 0 AND a parsed report with at least one passed and no skipped, xfailed or
+    failed test.
   - read_regular: the one no-follow, non-blocking, size-capped file read, also used by the
     runner's evidence parsers and sentinel check.
 
@@ -143,15 +144,22 @@ def junit_counts(report: Path) -> dict[str, int]:
 
 
 def is_pass(rc: int | None, counts: dict[str, int], report_status: str = REPORT_OK) -> bool:
-    """The verdict rule: exit 0, a parsed report, at least one passed, none skipped and none
-    failed, so --collect-only, an empty suite and a skip-all run cannot pass. The failed count
-    ("failed" holds both failures and errors) is checked as well as the exit code, because code
-    the tests import can force exit 0 (atexit os._exit(0)) after the report recorded a failure."""
+    """The verdict rule: exit 0, a parsed report, at least one passed, and none skipped, xfailed
+    or failed, so --collect-only, an empty suite, a skip-all run and subject code that calls
+    pytest.xfail() on an unfinished path cannot pass. The failed count ("failed" holds both
+    failures and errors) is checked as well as the exit code, so forcing exit 0 (atexit
+    os._exit(0)) after the report recorded a failure is not a pass.
+
+    Residual, not closed here: the report is written by a pytest that imported subject code in
+    process, so that code can rewrite the report itself (from the same atexit hook) or patch
+    pytest. Against a hostile subject the verdict is forgeable; the runner README states this
+    limit and RUN_CAVEATS records it in every scorecard."""
     return (
         rc == 0
         and report_status == REPORT_OK
         and counts["passed"] >= 1
         and counts["skipped"] == 0
+        and counts["xfailed"] == 0
         and counts["failed"] == 0
     )
 
@@ -159,6 +167,7 @@ def is_pass(rc: int | None, counts: dict[str, int], report_status: str = REPORT_
 def _self_check() -> None:
     assert is_pass(0, {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0})
     assert not is_pass(0, {"passed": 1, "failed": 0, "skipped": 1, "xfailed": 0})
+    assert not is_pass(0, {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 1})
     assert not is_pass(0, empty_counts())
     assert not is_pass(1, {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0})
     assert not is_pass(0, {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0}, REPORT_UNPARSEABLE)

@@ -2254,7 +2254,8 @@ def _distinct_harness(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 RUN_CAVEATS = [
-    "outcome_pass uses hidden tests (JUnit: >=1 passed and 0 skipped); completed uses the sentinel",
+    "outcome_pass uses hidden tests (pytest exit 0 and a JUnit report with >=1 passed and 0 skipped, "
+    "0 xfailed and 0 failed or errored); completed uses the sentinel",
     "status is timeout-first among judged runs: a run that hit its session cap is a timeout even if "
     "hidden tests passed; a run the verifier never judged is no_verdict or error whatever its cap",
     "n, rates and means cover measured rows only (success, timeout, hidden_fail, exited_incomplete); "
@@ -2264,7 +2265,9 @@ RUN_CAVEATS = [
     "and the post-session process sweep; session_seconds is prompt-to-end-of-wait",
     "mean elapsed and tokens are censored by the session cap, so they are lower bounds for timed-out runs",
     "PACT token counts are summed assistant usage from the child transcript tree, not USD",
-    "the verifier shuts out subject pytest config, but imported subject code can still tamper in-process",
+    "the verifier shuts out subject pytest config, but imported subject code can still tamper in-process "
+    "(patch pytest, or rewrite the JUnit report from an atexit hook), so the verdict is not proof against "
+    "a hostile subject",
 ]
 
 

@@ -34,12 +34,14 @@ def _task(root: Path, hidden_body: str, timeout_seconds: int = 60) -> track_b.Ta
     )
 
 
-# --- the verdict gate: rc 0 AND >=1 passed AND 0 skipped -------------------------------
+# --- the verdict gate: rc 0 AND >=1 passed AND 0 skipped AND 0 xfailed ------------------
 
 PASS_AND_SKIP = (
     "import pytest\n\ndef test_a():\n    pass\n\n@pytest.mark.skip(reason='s')\ndef test_b():\n    pass\n"
 )
 ALL_XFAIL = "import pytest\n\n@pytest.mark.xfail(strict=False)\ndef test_a():\n    assert 0\n"
+# Subject code calling pytest.xfail() on an unfinished path: one real pass beside it.
+PASS_AND_XFAIL = "import pytest\n\ndef test_a():\n    pass\n\ndef test_b():\n    pytest.xfail('unfinished')\n"
 ONE_PASS = "def test_a():\n    pass\n"
 
 
@@ -48,12 +50,15 @@ ONE_PASS = "def test_a():\n    pass\n"
     [
         # Only the "0 skipped" clause rejects this: rc 0 and one test passed.
         (PASS_AND_SKIP, False, {"passed": 1, "failed": 0, "skipped": 1, "xfailed": 0}),
-        # Only the ">=1 passed" clause rejects this: rc 0, nothing skipped, nothing passed.
+        # Rejected by ">=1 passed" and "0 xfailed"; ">=1 passed" alone is pinned by
+        # test_is_pass_needs_every_clause (empty counts).
         (ALL_XFAIL, False, {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 1}),
+        # Only the "0 xfailed" clause rejects this: rc 0, one passed, nothing skipped or failed.
+        (PASS_AND_XFAIL, False, {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 1}),
         # Control: the gate is not simply closed.
         (ONE_PASS, True, {"passed": 1, "failed": 0, "skipped": 0, "xfailed": 0}),
     ],
-    ids=["pass-and-skip", "all-xfail", "one-pass"],
+    ids=["pass-and-skip", "all-xfail", "pass-and-xfail", "one-pass"],
 )
 def test_each_clause_of_the_verdict_gate_decides_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, expected: bool, counts: dict[str, int]

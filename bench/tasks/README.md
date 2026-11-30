@@ -63,8 +63,8 @@ All six task directories are committed here. Validate them with
 - A git-format patch relative to fixture/.
 - Apply with: git apply --directory=fixture gold.patch (or from a copy of fixture).
 - It must not modify hidden_tests/ in any way (edit, delete, rename in or out).
-- It must make hidden tests pass (at least one passed, no plain skips and no
-  failed or errored tests; xfails are allowed) and keep seed tests passing (no fewer passed, no more skipped).
+- It must make hidden tests pass under the runner's verdict rule (at least one passed, and no
+  skipped, xfailed, failed or errored tests) and keep seed tests passing (no fewer passed, no more skipped).
 
 ## Prompt
 
@@ -111,7 +111,7 @@ before the gold patch is applied, and any change to them (an edit, a deletion,
 a rename in or out, non-ASCII names included) rejects the task. A gold patch
 that only adds files is accepted, and the seed tests after the patch run with
 `--ignore=hidden_tests`. After the patch, the hidden tests must have at least one
-test passed and no plain skips (xfails are counted separately and allowed), and
+test passed and none skipped, xfailed or failed (the runner's verdict rule), and
 the seed tests no fewer passed and no more skipped than before, counted from
 pytest's JUnit report; a pytest run that writes no JUnit report fails the task; a patch whose conftest
 rewrites that report can still fool the check, which targets accidental skips.
