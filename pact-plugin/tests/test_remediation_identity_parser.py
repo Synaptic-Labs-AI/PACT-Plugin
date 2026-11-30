@@ -113,7 +113,8 @@ class TestTheOriginIsTheUrlGitFetches:
         repo = make_repo(tmp_path / "repo")
         link = tmp_path / "link"
         link.symlink_to(repo / ".git")
-        answer = f"file:{repo / '.git' / 'config'}".encode() + b"\0git@own.example:o/own.git\0"
+        # Named through the link, as git names it when given the link.
+        answer = f"file:{link / 'config'}".encode() + b"\0git@own.example:o/own.git\0"
 
         def git_answers(command, **_kwargs):
             return subprocess.CompletedProcess(command, 0, answer, b"")
@@ -2006,16 +2007,17 @@ class TestTheSubmoduleCheckRefusesWhatItCannotCheck:
         assert identity.project_id is None and identity.decline_reason["reason"] == "submodule_checkout"
 
     def test_a_dot_git_that_cannot_be_examined_counts_as_a_submodule(self, tmp_path, monkeypatch):
+        """RED WHEN a .git that cannot be stat'ed counts as no submodule."""
         submodule, common = self._submodule(tmp_path)
-        real = Path.is_file
-        marker = submodule / ".git"
+        real = pi.os.stat
+        marker = str(submodule / ".git")
 
-        def is_file(self):
-            if self == marker:
+        def stat(path, *args, **kwargs):
+            if str(path) == marker:
                 raise OSError("cannot examine")
-            return real(self)
+            return real(path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "is_file", is_file)
+        monkeypatch.setattr(pi.os, "stat", stat)
         assert pi._submodule_checkout(submodule, common, submodule) is True
 
     def test_no_git_dir_answer_declines_the_basename(self, tmp_path, monkeypatch):
