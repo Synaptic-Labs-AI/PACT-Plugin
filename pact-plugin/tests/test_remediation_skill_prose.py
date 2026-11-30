@@ -5313,6 +5313,8 @@ def _one_runner_problems(trees: dict) -> tuple:
             if not (isinstance(runner, ast.Call) and ast.unparse(runner.func) == "subprocess.run"
                     and len(runner.args) == 1 and not isinstance(runner.args[0], ast.Starred)
                     and len(keywords) == len(runner.keywords)
+                    # `**extra` can carry a `cwd=` (or anything) the key never sees.
+                    and None not in keywords and None not in given
                     and {"capture_output", "text", "timeout", "env"} <= set(keywords)
                     and isinstance(keywords["capture_output"], ast.Constant)
                     and keywords["capture_output"].value is True
@@ -5428,18 +5430,25 @@ _GIT = "subprocess.run({argv}, capture_output=True, text=False, timeout=5, env=N
      f"    return {_ASKED_ONCE.format(run='lambda: ' + _GIT.format(argv='copied', cwd=''), cwd='')}\n", False),
     (f"    argv = ['git', 'rev-parse']\n"
      f"    return {_ASKED_ONCE.format(run='lambda: ' + _GIT.format(argv='list(argv)', cwd=''), cwd='')}\n", False),
+    (f"    argv = ['git', 'rev-parse']\n"
+     f"    return {_ASKED_ONCE.format(run='lambda: ' + _GIT.format(argv='argv', cwd=', **other'), cwd='')}\n", False),
+    (f"    argv = ['git', 'rev-parse']\n"
+     f"    return {_ASKED_ONCE.format(run='lambda: ' + _GIT.format(argv='argv', cwd=''), cwd=', **other')}\n", False),
 ], ids=[
     "a nested def the function rebinds to another command",
     "argv in a variable", "nested def", "same cwd on both", "cwd on the runner only", "cwd on the call only",
     "two different cwds", "argv the runner reads through a copy", "argv the runner rebuilds",
+    "unpacked keywords on the runner", "unpacked keywords on the call",
 ])
 def test_a_runner_is_its_questions_own_command(body, honest):
     """Rows for `_one_runner_problems`: an argv built in a variable and passed
     to both is the question's own command, and so is a runner that passes
     the same `cwd=` the call passes. A runner whose `cwd=` the call does not
     pass, a call whose `cwd=` the runner does not pass, two different cwds,
-    and an argv the runner reaches by another expression each fail; an argv
-    the census cannot show to be the one keyed fails closed."""
+    and an argv the runner reaches by another expression each fail, as do
+    unpacked keywords (`**other`) on either, which can carry a `cwd=` the
+    key never sees; an argv the census cannot show to be the one keyed fails
+    closed."""
     import ast
 
     source = ("import subprocess\nfrom shared.git_helpers import answered_once\n\n"
