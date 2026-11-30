@@ -1,9 +1,10 @@
 """
 Location: pact-plugin/tests/test_partial_rekey_edges.py
-Summary: A partial rekey (`memory_ids`) leaves no file relation between a
-row that stays in the old bucket and a row of the target bucket: a merged
-target row takes no edge from or to a staying row, and the staying row's
-relation reaches the target only through its copy.
+Summary: A partial rekey (`memory_ids`) and the edges of the file rows it
+touches. A staying row that the move copies reaches the target only through
+its copy: a merged target row takes no edge from or to it. A staying row
+with no copy keeps its edge to a row that merges into the target, re-pointed
+onto the merged row, so that edge then joins the two buckets on purpose.
 Used by: the test suite; no production code imports it.
 """
 
