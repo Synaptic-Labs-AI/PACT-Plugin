@@ -6,7 +6,8 @@ SHA, so the file holds one row per version and SHA. Track A summaries are
 assembled by hand from the raw runs and bench/tests/test_results.py checks each
 row against its summary; Track B aggregates are written by bench/runner (a live
 run by track_b.py, the 4.8.38 baseline by reverify.py from its retained rows) and
-bench/tests/test_track_b_results.py checks those artifacts and their row. These are model-specific diagnostics, not certification or merge gates.
+bench/tests/test_track_b_results.py checks those artifacts and their row. These
+are model-specific diagnostics, not certification or merge gates.
 
 | Version | Plugin SHA | Date | P1 internal suite | Track A native eval | PluginEval selected | Orchestration smoke | Spawn tokens | Track B |
 |---|---|---|---|---|---|---|---|---|
