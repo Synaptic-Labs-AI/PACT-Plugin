@@ -246,6 +246,34 @@ def test_a_tasks_root_outside_the_repository_publishes_its_tasks_tree_as_unknown
     assert scorecard["derivation"]["tasks_root"] == str(tasks)
 
 
+@pytest.mark.parametrize("tamper", [False, True])
+def test_a_verifier_interpreter_changed_during_reverification_is_recorded_and_fails_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tamper: bool
+) -> None:
+    """Subject code imported by one row's hidden tests can write the shared verifier interpreter
+    that later rows run under; the re-verification fingerprints it, as the runner does per job."""
+    row, source, tasks = _reverify_fixture(tmp_path)
+    (source / "results.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").write_text("", encoding="utf-8")
+    monkeypatch.setattr(reverify.track_b, "BENCH_PYTHON", venv / "bin" / "python")
+
+    def hidden(task, workspace, run_dir, attempts=2, marker=None):
+        if tamper:
+            (venv / "planted.pth").write_text("import os\n", encoding="utf-8")
+        return _pass_hidden(task, workspace, run_dir)
+
+    monkeypatch.setattr(reverify.track_b, "run_hidden_tests", hidden)
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {})
+    out = tmp_path / "out"
+    assert reverify.main(_reverify_args(source, out, tasks, _probe_manifest(tmp_path / "probe"))) == (1 if tamper else 0)
+    scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert scorecard["derivation"]["verifier_python_changed"] is tamper
+    assert any("bench/.venv) changed during the re-verification" in caveat for caveat in scorecard["caveats"]) is tamper
+
+
 def test_reverify_exit_code_needs_rows_integrity_and_a_judgement() -> None:
     good = {"integrity": {"passed": True}, "error": None}
     assert reverify.reverify_exit_code([good]) == 0
@@ -260,6 +288,7 @@ def test_reverify_exit_code_needs_rows_integrity_and_a_judgement() -> None:
     assert reverify.reverify_exit_code([good, {**good, "scratch_cleanup_error": "left behind: /x"}]) == 1
     assert reverify.reverify_exit_code([good], [{"path": "verify/x", "error": "OSError"}]) == 1
     assert reverify.reverify_exit_code([good], []) == 0
+    assert reverify.reverify_exit_code([good], verifier_python_changed=True) == 1
 
 
 def test_reverify_exits_1_when_every_verifier_raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

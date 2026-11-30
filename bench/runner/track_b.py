@@ -136,11 +136,11 @@ class TaskDefinitionError(Exception):
 # re-verification, so change both together. bench/tests/test_track_b_results.py checks reverify
 # uses nothing outside this list.
 REVERIFY_API = (
-    "DEFAULT_PROBE", "GIT", "REPO", "RUN_CAVEATS", "TASKS", "VERIFIER_TIMEOUT",
+    "BENCH_PYTHON", "DEFAULT_PROBE", "GIT", "REPO", "RUN_CAVEATS", "TASKS", "VERIFIER_TIMEOUT",
     "build_documents", "classify", "cleanup_error", "collect_evidence", "fresh_dir", "git_env",
     "harness_provenance", "load_task", "lock_dir", "population", "probe_provenance", "provider_token",
     "read_result_rows", "redact_row", "redact_tree", "retried_attempts", "run_hidden_tests",
-    "special_files", "sweep_run_processes",
+    "special_files", "sweep_run_processes", "tree_fingerprint",
 )
 
 

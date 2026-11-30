@@ -628,8 +628,14 @@ def _write_reverification(
         track_b.fresh_dir(out / "verify")
     except OSError as exc:
         raise SystemExit(f"{out / 'verify'}: cannot clear an earlier re-verification's trees: {exc}") from None
+    # Subject code the hidden tests import runs as the operator and can write the shared verifier
+    # interpreter, which every later and concurrent row then runs under: fingerprinted around the
+    # whole re-verification, as the runner does around each job.
+    venv = track_b.BENCH_PYTHON.parent.parent
+    venv_before = track_b.tree_fingerprint(venv)
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         rows = list(pool.map(lambda row: reverify_row(row, source, out, tasks_root), raw))
+    verifier_python_changed = venv_before != track_b.tree_fingerprint(venv)
     rows.sort(key=lambda row: (row["task"], row["condition"], int(row["sample"])))
     harness = track_b.harness_provenance()
     # The CLI on this host did not run the sessions; the version the sessions ran under was
@@ -713,6 +719,7 @@ def _write_reverification(
             else "none: the --probe manifest names no readable token, so nothing was redacted"
         ),
         "verify_redaction": {"redacted": len(verify_redacted), "failed": verify_failed},
+        "verifier_python_changed": verifier_python_changed,
     }
     # The runner's elapsed_seconds caveat defines what the SHIPPED runner records; these rows
     # were recorded by the original runner, so that caveat is replaced, not repeated.
@@ -721,6 +728,11 @@ def _write_reverification(
         "the original scorer was " + ORIGINAL_SCORER,
         ELAPSED_CAVEAT,
     ] + file_caveats + list(args.caveat)
+    if verifier_python_changed:
+        caveats.append(
+            "the verifier interpreter (bench/.venv) changed during the re-verification, so a verdict may have "
+            "run under code a subject wrote there; no verdict of this run is trustworthy"
+        )
     scorecard, summary = track_b.build_documents(
         rows,
         run_id=args.run_id,
@@ -740,14 +752,19 @@ def _write_reverification(
     print(json.dumps({"rows": len(rows), "integrity_passed": integrity_passed,
                       "status_counts": scorecard["status_counts"],
                       "changed_verdicts": derivation["changed_verdicts"]}, indent=2))
-    return reverify_exit_code(rows, verify_failed)
+    return reverify_exit_code(rows, verify_failed, verifier_python_changed=verifier_python_changed)
 
 
-def reverify_exit_code(rows: list[dict[str, Any]], verify_redaction_failed: list[Any] | None = None) -> int:
+def reverify_exit_code(
+    rows: list[dict[str, Any]], verify_redaction_failed: list[Any] | None = None, verifier_python_changed: bool = False
+) -> int:
     """0 only when there were rows, every one passed integrity, the re-verification itself judged
     every one (no VerifierError row, and no no_verdict row whose every verifier attempt timed
-    out), every scratch copy was removed, and every verify/ file was redacted: a run that judged
-    or cleaned up less than all of it is not a success."""
+    out), every scratch copy was removed, every verify/ file was redacted, and the verifier
+    interpreter did not change during it: a run that judged or cleaned up less than all of it,
+    or judged under a changed interpreter, is not a success."""
+    if verifier_python_changed:
+        return 1
     judged = all(
         not str(row.get("error") or "").startswith("VerifierError") and row.get("status") != "no_verdict" for row in rows
     )
