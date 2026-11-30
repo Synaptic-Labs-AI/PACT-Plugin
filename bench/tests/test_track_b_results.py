@@ -222,8 +222,7 @@ def _documents(results: list[dict], **overrides: object) -> tuple[dict, dict]:
         "run_id": "run-1",
         "provenance": PROVENANCE,
         "model": "m",
-        "samples": 3,
-        "requested": {"samples": 3, "tasks": ["t"], "conditions": ["pact", "solo"]},
+        "this_invocation": {"samples": 3, "tasks": ["t"], "conditions": ["pact", "solo"]},
         "harness": HARNESS,
         "caveats": [],
     }

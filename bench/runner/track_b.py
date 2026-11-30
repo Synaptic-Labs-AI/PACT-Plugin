@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import errno
+import fcntl
 import hashlib
 import json
 from collections import Counter
@@ -151,7 +152,12 @@ def discover_tasks(root: Path = TASKS, only: list[str] | None = None) -> list[Ta
             # One bad task must not abort the matrix; skipping it is loud on stderr.
             print(f"track-b: skipping invalid task: {exc}", file=sys.stderr)
     if only:
-        wanted = set(only)
+        wanted = {name.strip() for name in only if name.strip()}
+        # A requested id that names no valid task is refused before anything runs or is written:
+        # dropping it silently would publish a scorecard that never shows it was asked for.
+        unknown = sorted(wanted - {task.id for task in tasks})
+        if unknown:
+            raise SystemExit(f"unknown or invalid task id(s): {', '.join(unknown)}")
         tasks = [task for task in tasks if task.id in wanted]
     if not tasks:
         raise SystemExit("no tasks selected")
@@ -1975,6 +1981,28 @@ def _mean(values: list[float]) -> float | None:
     return sum(values) / len(values) if values else None
 
 
+def _outcome_pass(item: dict[str, Any]) -> bool:
+    """The row's hidden-test outcome: outcome_pass when recorded, else the row's own hidden
+    verdict, and only for a row with neither the status. A legacy row that hit its session cap
+    and passed its hidden tests is a pass, as a current row records it, not a fail because its
+    status is timeout."""
+    if "outcome_pass" in item:
+        return bool(item["outcome_pass"])
+    if isinstance(item.get("hidden"), dict):
+        return bool(item["hidden"].get("passed"))
+    return item.get("status") == "success"
+
+
+def _completed(item: dict[str, Any]) -> bool:
+    """The row's completion: completed when recorded, else its sentinel, and only for a row with
+    neither the status."""
+    if "completed" in item:
+        return bool(item["completed"])
+    if "sentinel" in item:
+        return bool(item["sentinel"])
+    return item.get("status") == "success"
+
+
 def _summary_row(task: str, condition: str, items: list[dict[str, Any]]) -> dict[str, Any]:
     """One aggregate row. n, the rates and the means are over MEASURED rows only; harness
     errors and no-verdict rows are counted apart (errors, no_verdict), so a crash or an
@@ -1982,12 +2010,8 @@ def _summary_row(task: str, condition: str, items: list[dict[str, Any]]) -> dict
     (cap, elapsed, tokens) is counted as missing, never filled with a current default."""
     measured = [item for item in items if item.get("status") in MEASURED_STATUSES]
     n = len(measured)
-    outcome_passes = sum(
-        1 for item in measured if item.get("outcome_pass", item.get("status") == "success")
-    )
-    completed = sum(
-        1 for item in measured if item.get("completed", item.get("status") == "success")
-    )
+    outcome_passes = sum(1 for item in measured if _outcome_pass(item))
+    completed = sum(1 for item in measured if _completed(item))
     elapsed = [item["elapsed_seconds"] for item in measured if item.get("elapsed_seconds") is not None]
     tokens = [item["tokens"] for item in measured if item.get("tokens") is not None]
     return {
@@ -2173,14 +2197,10 @@ def _error_parts(error: Any) -> tuple[str | None, str | None]:
 
 def _retried_attempts(path: Path) -> list[dict[str, Any]]:
     """The committed view of retried.jsonl: one record per replaced error row."""
-    if not path.is_file():
-        return []
     rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        try:
-            item = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+    # The resume reader: a bad line is refused by name (run_matrix reads this file before it
+    # writes anything), never dropped from the committed record.
+    for item in read_result_rows(path, unique=False):
         rows.append(
             {
                 "task": item.get("task"),
@@ -2362,15 +2382,24 @@ def build_documents(
     run_id: str,
     provenance: dict[str, Any],
     model: str,
-    samples: int,
-    requested: dict[str, Any],
+    this_invocation: dict[str, Any],
     harness: dict[str, Any] | None,
     caveats: list[str],
     retried_attempts: list[dict[str, Any]] | None = None,
     derivation: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """(scorecard, summary) from result rows: the one producer for a live matrix and for a
-    re-verification, so the two cannot aggregate differently."""
+    re-verification, so the two cannot aggregate differently. Every field that describes the
+    population (samples, requested) comes from the rows through population(); this_invocation
+    is the caller's own request, recorded beside it and never used in its place."""
+    covered = population(results)
+    samples = covered["samples"]
+    requested = {
+        "samples": samples,
+        "tasks": sorted(set(covered["tasks"]) | set(this_invocation.get("tasks") or [])),
+        "conditions": sorted(set(covered["conditions"]) | set(this_invocation.get("conditions") or [])),
+        "this_invocation": this_invocation,
+    }
     agg = aggregate(results)
     timeouts = _timeout_rows(results)
     verifier_reruns = _verifier_reruns(results)
@@ -2452,11 +2481,14 @@ def _check_resume_model(results: list[dict[str, Any]], model: str) -> None:
             )
 
 
-def _matrix_exit_code(results: list[dict[str, Any]]) -> int:
-    """0 when at least one measured outcome exists. A timeout, a hidden failure and an
-    incomplete exit are measured outcomes; only a matrix with nothing but harness errors or
-    unjudged rows (or no rows at all) exits non-zero, so an all-timeout run is a completed run."""
-    return 0 if any(item.get("status") in MEASURED_STATUSES for item in results) else 1
+def _matrix_exit_code(results: list[dict[str, Any]], this_run: list[dict[str, Any]] | None = None) -> int:
+    """0 when this invocation produced at least one measured outcome (a timeout, a hidden
+    failure and an incomplete exit are measured, so an all-timeout run is a completed run).
+    Rows from earlier invocations of a resumed run-id do not count, so a resume whose every new
+    job errored exits non-zero. An invocation that ran no job (everything already recorded) is
+    judged on the run-id's rows."""
+    judged = this_run if this_run else results
+    return 0 if any(item.get("status") in MEASURED_STATUSES for item in judged) else 1
 
 
 def _row_key(item: Any) -> tuple[str, str, int] | None:
@@ -2472,18 +2504,71 @@ def _row_key(item: Any) -> tuple[str, str, int] | None:
         return None
 
 
-def _requested_population(
-    results: list[dict[str, Any]], samples: int, tasks: list[str], conditions: list[str]
-) -> dict[str, Any]:
-    """What the scorecard covers. A resumed run-id can be narrowed with --tasks or
-    --conditions, so tasks and conditions are the union of this invocation's request and every
-    row already in the run-id; this_invocation records the narrower request on its own."""
+def population(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """What the rows cover, the one source for every scorecard and summary field that
+    describes the population: the tasks, the conditions, and samples, the highest sample number
+    any row holds (0 for no rows). A resumed or narrowed invocation's own --samples, --tasks and
+    --conditions never stand in for these; they are recorded as this_invocation."""
+    keys = [key for key in (_row_key(item) for item in results) if key is not None]
     return {
-        "samples": samples,
-        "tasks": sorted(set(tasks) | {str(item["task"]) for item in results if item.get("task")}),
-        "conditions": sorted(set(conditions) | {str(item["condition"]) for item in results if item.get("condition")}),
-        "this_invocation": {"tasks": list(tasks), "conditions": list(conditions)},
+        "tasks": sorted({task for task, _condition, _sample in keys}),
+        "conditions": sorted({condition for _task, condition, _sample in keys}),
+        "samples": max((sample for _task, _condition, sample in keys), default=0),
     }
+
+
+def read_result_rows(path: Path, unique: bool = True) -> list[dict[str, Any]]:
+    """The rows of a results.jsonl (unique=True) or retried.jsonl (unique=False), or [] when the
+    file is absent. Refuses, naming the file and line, a line that is not a JSON object with a
+    usable task, condition and sample, and (unique) a key an earlier line already holds: a row
+    the reader skipped would be re-run silently, and a duplicate would be counted twice. Only
+    a final line with no newline after it (a write cut off by a kill) is skipped, with a note on
+    stderr."""
+    if not path.is_file():
+        return []
+    data = path.read_text(encoding="utf-8")
+    lines = data.splitlines()
+    rows: list[dict[str, Any]] = []
+    seen: dict[tuple[str, str, int], int] = {}
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            if number == len(lines) and not data.endswith("\n"):
+                print(f"track-b: {path}:{number}: skipping a final line cut off mid-write", file=sys.stderr)
+                continue
+            raise SystemExit(f"{path}:{number}: not a JSON row; fix or remove that line before resuming this run-id")
+        key = _row_key(item)
+        if key is None:
+            # A row the resume cannot place would be silently re-run or mixed in; refuse it
+            # by name instead of failing on it later with a KeyError.
+            raise SystemExit(
+                f"{path}:{number}: results row lacks a usable task, condition or sample; "
+                "fix or remove that line before resuming this run-id"
+            )
+        if unique and key in seen:
+            raise SystemExit(
+                f"{path}:{number}: duplicates the row for {key} at line {seen[key]}; "
+                "keep one of them before resuming this run-id"
+            )
+        seen.setdefault(key, number)
+        rows.append(item)
+    return rows
+
+
+def _lock_run_id(out_dir: Path) -> int:
+    """An exclusive, non-blocking lock on out_dir/.lock, held (as the returned fd) for the
+    whole matrix: two invocations on one run-id would schedule the same jobs, append duplicate
+    rows and archive each other's sample directories mid-session."""
+    fd = os.open(out_dir / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise SystemExit(f"{out_dir}: another track_b run holds this run-id; wait for it or pick another --run-id") from None
+    return fd
 
 
 def run_matrix(args: argparse.Namespace) -> int:
@@ -2503,7 +2588,29 @@ def run_matrix(args: argparse.Namespace) -> int:
     temp_root = _checked_temp_root(args.temp_root)
     run_id = args.run_id or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
     out_dir = out_root / run_id
-    out_dir.mkdir(parents=True, exist_ok=True)
+    # A dry run writes nothing, not even the run-id directory or its lock.
+    lock = None
+    if not args.dry_run:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        lock = _lock_run_id(out_dir)
+    try:
+        return _run_matrix_locked(args, out_root, out_dir, run_id, probe, tasks, conditions, temp_root)
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
+def _run_matrix_locked(
+    args: argparse.Namespace,
+    out_root: Path,
+    out_dir: Path,
+    run_id: str,
+    probe: Path,
+    tasks: list[Task],
+    conditions: list[str],
+    temp_root: Path,
+) -> int:
+    """run_matrix after its arguments are checked and (outside a dry run) the run-id is locked."""
     jobs = [
         (task, condition, sample)
         for task in tasks
@@ -2511,24 +2618,11 @@ def run_matrix(args: argparse.Namespace) -> int:
         for sample in range(1, args.samples + 1)
     ]
     results_path = out_dir / "results.jsonl"
-    results: list[dict[str, Any]] = []
-    existing_keys: set[tuple[str, str, int]] = set()
-    if results_path.is_file():
-        for number, line in enumerate(results_path.read_text(encoding="utf-8").splitlines(), start=1):
-            try:
-                item = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            key = _row_key(item)
-            if key is None:
-                # A row the resume cannot place would be silently re-run or mixed in; refuse it
-                # by name instead of failing on it later with a KeyError.
-                raise SystemExit(
-                    f"{results_path}:{number}: results row lacks a usable task, condition or sample; "
-                    "fix or remove that line before resuming this run-id"
-                )
-            results.append(item)
-            existing_keys.add(key)
+    retried_path = out_dir / "retried.jsonl"
+    results = read_result_rows(results_path)
+    # Read now, so a bad retried.jsonl line stops the run before anything is written, not after.
+    read_result_rows(retried_path, unique=False)
+    existing_keys = {key for key in (_row_key(item) for item in results) if key is not None}
     _check_resume_model(results, args.model)
     retry: set[tuple[str, str, int]] = set()
     replaced_rows: list[dict[str, Any]] = []
@@ -2563,7 +2657,6 @@ def run_matrix(args: argparse.Namespace) -> int:
     print(json.dumps({"run_id": run_id, "new_jobs": len(jobs), "already_done": len(existing_keys), "tasks": [t.id for t in tasks]}, indent=2), flush=True)
     if args.dry_run:
         return 0
-    retried_path = out_dir / "retried.jsonl"
     if retry:
         # Written only after the dry-run return: a preview must never edit the retained rows
         # (and must not drop malformed JSONL lines the reader skipped). The replaced rows are
@@ -2577,6 +2670,7 @@ def run_matrix(args: argparse.Namespace) -> int:
         staged.write_text("".join(json.dumps(item) + "\n" for item in results), encoding="utf-8")
         os.replace(staged, results_path)
     harness = harness_provenance()
+    this_run: list[dict[str, Any]] = []
     with results_path.open("a", encoding="utf-8") as fh:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures = {
@@ -2611,12 +2705,13 @@ def run_matrix(args: argparse.Namespace) -> int:
                         "error": f"{type(exc).__name__}: {exc}",
                     }
                 results.append(result)
+                this_run.append(result)
                 fh.write(json.dumps(result) + "\n")
                 fh.flush()
                 print(
                     json.dumps(
                         {
-                            "done": len(results),
+                            "done": len(this_run),
                             "total": len(jobs),
                             "task": task.id,
                             "condition": condition,
@@ -2632,8 +2727,7 @@ def run_matrix(args: argparse.Namespace) -> int:
         run_id=run_id,
         provenance=_probe_provenance(probe),
         model=args.model,
-        samples=args.samples,
-        requested=_requested_population(results, args.samples, [task.id for task in tasks], conditions),
+        this_invocation={"tasks": [task.id for task in tasks], "conditions": list(conditions), "samples": args.samples},
         harness=harness,
         caveats=list(RUN_CAVEATS),
         retried_attempts=_retried_attempts(retried_path),
@@ -2641,7 +2735,7 @@ def run_matrix(args: argparse.Namespace) -> int:
     (out_dir / "scorecard.json").write_text(json.dumps(scorecard, indent=2) + "\n", encoding="utf-8")
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(scorecard["overall"], indent=2), flush=True)
-    return _matrix_exit_code(results)
+    return _matrix_exit_code(results, this_run)
 
 
 def main(argv: list[str] | None = None) -> int:

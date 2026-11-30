@@ -222,7 +222,8 @@ def test_dry_run_retry_errors_does_not_rewrite_the_raw_file(tmp_path: Path) -> N
     results.write_text(
         json.dumps({"task": "notes-api-crud", "condition": "pact", "sample": 1, "status": "error"})
         + "\n"
-        + "{not json\n",
+        # A final line cut off mid-write: the reader skips it, and a dry run must not drop it.
+        + '{"task": "notes-api-',
         encoding="utf-8",
     )
     before = results.read_bytes()

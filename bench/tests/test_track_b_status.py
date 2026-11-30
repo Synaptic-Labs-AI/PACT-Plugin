@@ -589,7 +589,7 @@ def test_a_narrowed_resume_keeps_every_task_and_condition_in_requested(
     requested = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))["requested"]
     assert requested["tasks"] == ["earlier-task", "probe"]
     assert requested["conditions"] == ["pact", "solo"]
-    assert requested["this_invocation"] == {"tasks": ["probe"], "conditions": ["pact"]}
+    assert requested["this_invocation"] == {"tasks": ["probe"], "conditions": ["pact"], "samples": 1}
 
 
 # --- cycle 4: porcelain dirty flags, verdict-level changed_verdicts, error type/stage ---
@@ -1553,3 +1553,123 @@ def test_reverify_removes_a_scratch_copy_left_read_only(tmp_path: Path, monkeypa
     monkeypatch.setattr(reverify.track_b, "_remove_tree", refuse)
     new = reverify.reverify_row(row, source, tmp_path / "out2", tasks)
     assert "PermissionError" in new["scratch_cleanup_error"]
+
+
+# --- every population field comes from the rows (B8-4, C1-1, B8-6, C1-n1, C1-n2, C1-n3) -------
+
+
+def test_a_narrowed_resume_reports_the_samples_its_rows_hold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run-id holding sample 3, resumed with --samples 1: samples and requested.samples
+    describe the rows (3), and the narrower request is recorded as this_invocation only."""
+    earlier = {"task": "probe", "condition": "pact", "sample": 3, "status": "success", "outcome_pass": True}
+    out, calls = _seed(tmp_path, monkeypatch, earlier)
+    assert track_b.run_matrix(_args(tmp_path, retry=False)) == 0
+    assert calls == [1]
+    for name in ("scorecard.json", "summary.json"):
+        assert json.loads((out / name).read_text(encoding="utf-8"))["samples"] == 3
+    scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert scorecard["requested"]["samples"] == 3
+    assert scorecard["requested"]["this_invocation"]["samples"] == 1
+
+
+def test_population_is_read_from_the_rows() -> None:
+    rows = [
+        {"task": "b", "condition": "solo", "sample": 2},
+        {"task": "a", "condition": "pact", "sample": "5"},
+        {"task": "a", "condition": "pact"},  # no usable key: not counted
+    ]
+    assert track_b.population(rows) == {"tasks": ["a", "b"], "conditions": ["pact", "solo"], "samples": 5}
+    assert track_b.population([]) == {"tasks": [], "conditions": [], "samples": 0}
+
+
+def test_reverify_refuses_samples_the_source_rows_do_not_hold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    rows = [{"task": "t", "condition": "solo", "sample": s} for s in (1, 2, 3)]
+    (source / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    monkeypatch.setattr(reverify, "reverify_row", lambda *args: pytest.fail("ran before the --samples check"))
+    with pytest.raises(SystemExit, match="--samples 2 does not match the source rows, which hold samples 1-3"):
+        reverify.main(["--source", str(source), "--out", str(tmp_path / "out"), "--run-id", "r", "--model", "m", "--samples", "2"])
+
+
+def test_an_unknown_task_id_is_refused_before_anything_is_written(tmp_path: Path) -> None:
+    args = _args(tmp_path, retry=False)
+    args.tasks = "jwt-auth,oauth-pkce"
+    with pytest.raises(SystemExit, match="unknown or invalid task id\\(s\\): oauth-pkce"):
+        track_b.run_matrix(args)
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        ('{"task": "probe", "condition": "pact", "sample": 1, "status": "error"}\n' * 2, "duplicates the row for"),
+        ('{not json\n{"task": "probe", "condition": "pact", "sample": 1, "status": "error"}\n', ":1: not a JSON row"),
+    ],
+    ids=["duplicate-key", "bad-middle-line"],
+)
+def test_a_resume_refuses_rows_it_cannot_count_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, match: str
+) -> None:
+    out, calls = _seed(tmp_path, monkeypatch, {"task": "probe", "condition": "pact", "sample": 1, "status": "success"})
+    (out / "results.jsonl").write_text(body, encoding="utf-8")
+    with pytest.raises(SystemExit, match=match):
+        track_b.run_matrix(_args(tmp_path, retry=True))
+    assert calls == []
+    assert (out / "results.jsonl").read_text(encoding="utf-8") == body
+
+
+def test_a_bad_retried_line_stops_the_run_before_it_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    row = {"task": "probe", "condition": "pact", "sample": 1, "status": "error", "error": "OSError: boom"}
+    out, calls = _seed(tmp_path, monkeypatch, row)
+    (out / "retried.jsonl").write_text("{not json\n" + json.dumps(row) + "\n", encoding="utf-8")
+    before = (out / "results.jsonl").read_bytes()
+    with pytest.raises(SystemExit, match="retried.jsonl:1: not a JSON row"):
+        track_b.run_matrix(_args(tmp_path, retry=True))
+    assert calls == [] and (out / "results.jsonl").read_bytes() == before
+
+
+def test_a_second_invocation_on_a_locked_run_id_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out, calls = _seed(tmp_path, monkeypatch, {"task": "probe", "condition": "pact", "sample": 2, "status": "success"})
+    held = track_b._lock_run_id(out)
+    try:
+        with pytest.raises(SystemExit, match="another track_b run holds this run-id"):
+            track_b.run_matrix(_args(tmp_path, retry=False))
+        assert calls == []
+    finally:
+        os.close(held)
+    assert track_b.run_matrix(_args(tmp_path, retry=False)) == 0
+    assert calls == [1]
+
+
+def test_the_exit_code_judges_this_invocations_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An earlier measured row does not make a resume whose every new job errored exit 0."""
+    earlier = {"task": "probe", "condition": "pact", "sample": 2, "status": "success", "outcome_pass": True}
+    out, calls = _seed(tmp_path, monkeypatch, earlier)
+    monkeypatch.setattr(
+        track_b, "run_one", lambda *args, **kwargs: calls.append(1) or {"task": "probe", "condition": "pact", "sample": 1, "status": "error"}
+    )
+    assert track_b.run_matrix(_args(tmp_path, retry=False)) == 1
+    assert calls == [1]
+    # Nothing left to run: the run-id's rows are judged.
+    assert track_b._matrix_exit_code([earlier], []) == 0
+
+
+def test_a_dry_run_creates_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60)
+    monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [task])
+    args = _args(tmp_path, retry=False)
+    args.dry_run = True
+    assert track_b.run_matrix(args) == 0
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_legacy_row_is_scored_from_its_own_evidence() -> None:
+    """A row with no outcome_pass or completed field: a timed-out run whose hidden tests passed
+    is an outcome pass (as a current row records it), and completion comes from its sentinel."""
+    legacy = [
+        {"task": "a", "condition": "pact", "status": "timeout", "timed_out": True, "sentinel": False, "hidden": {"passed": True}},
+        {"task": "a", "condition": "pact", "status": "hidden_fail", "sentinel": True, "hidden": {"passed": False}},
+    ]
+    summary = track_b._summary_row("a", "pact", legacy)
+    assert (summary["outcome_passes"], summary["completed"]) == (1, 1)

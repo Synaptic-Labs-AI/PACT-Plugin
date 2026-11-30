@@ -514,7 +514,14 @@ def _reverify(argv: list[str] | None) -> int:
     tasks_root = Path(args.tasks_root).expanduser()
     probe = Path(args.probe).expanduser()
     out.mkdir(parents=True, exist_ok=True)
-    raw = [json.loads(line) for line in (source / "results.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    # The runner's own reader: a non-JSON line, a row without a usable key or a duplicated key
+    # is refused by name, never re-verified twice or skipped.
+    raw = track_b.read_result_rows(source / "results.jsonl")
+    recorded_samples = track_b.population(raw)["samples"]
+    if raw and args.samples != recorded_samples:
+        raise SystemExit(
+            f"--samples {args.samples} does not match the source rows, which hold samples 1-{recorded_samples}"
+        )
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         rows = list(pool.map(lambda row: reverify_row(row, source, out, tasks_root), raw))
     rows.sort(key=lambda row: (row["task"], row["condition"], int(row["sample"])))
@@ -582,12 +589,7 @@ def _reverify(argv: list[str] | None) -> int:
         run_id=args.run_id,
         provenance=track_b._probe_provenance(probe),
         model=args.model,
-        samples=args.samples,
-        requested={
-            "samples": args.samples,
-            "tasks": sorted({row["task"] for row in rows}),
-            "conditions": sorted({row["condition"] for row in rows}),
-        },
+        this_invocation={"samples": args.samples},
         harness=harness,
         caveats=caveats,
         derivation=derivation,
