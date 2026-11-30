@@ -1673,3 +1673,47 @@ def test_a_legacy_row_is_scored_from_its_own_evidence() -> None:
     ]
     summary = track_b._summary_row("a", "pact", legacy)
     assert (summary["outcome_passes"], summary["completed"]) == (1, 1)
+
+
+# --- re-verified documents carry the record's provenance (C3-3, B8-7) ----------------------
+
+
+def test_reverify_rows_carry_the_harness_and_the_source_retries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    session_harness = {"repo_head": "session-head"}
+    raw = {"task": "t", "condition": "pact", "sample": 1, "harness": session_harness}
+    (source / "results.jsonl").write_text(json.dumps(raw) + "\n", encoding="utf-8")
+    replaced = {"task": "t", "condition": "pact", "sample": 1, "status": "error", "error": "OSError: boom", "retried_at": "then"}
+    (source / "retried.jsonl").write_text(json.dumps(replaced) + "\n", encoding="utf-8")
+
+    def fake_row(row, src, out, tasks_root):
+        return {
+            **row, "status": "success", "outcome_pass": True, "completed": True, "sentinel": True,
+            "timed_out": False, "hidden": {"passed": True, "counts": _counts(passed=1)},
+            "original": {"status": "success", "hidden_rc": 0, "hidden_passed": True, "harness": row.get("harness")},
+            "integrity": {"passed": True, "failures": [], "untracked": []},
+        }
+
+    monkeypatch.setattr(reverify, "reverify_row", fake_row)
+    monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {"repo_head": "verify-head", "claude_version": "v"})
+    out = tmp_path / "out"
+    assert reverify.main([
+        "--source", str(source), "--out", str(out), "--run-id", "r", "--model", "m", "--samples", "1",
+        "--probe", str(tmp_path / "probe"), "--tasks-root", str(tmp_path / "tasks"),
+    ]) == 0
+    expected = {"repo_head": "verify-head", "verifier_claude_version": "v"}
+    scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert scorecard["harness_rows"] == [expected]
+    [row] = [json.loads(line) for line in (out / "results.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert row["harness"] == expected and row["original"]["harness"] == session_harness
+    assert [(item["task"], item["error_type"], item["retried_at"]) for item in scorecard["retried_attempts"]] == [("t", "OSError", "then")]
+    assert json.loads((out / "summary.json").read_text(encoding="utf-8"))["retried_attempts"] == scorecard["retried_attempts"]
+
+
+def test_reverify_row_keeps_the_sessions_own_harness_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    row, source, tasks = _reverify_fixture(tmp_path)
+    row["harness"] = {"repo_head": "session-head"}
+    monkeypatch.setattr(reverify.track_b, "run_hidden_tests", _pass_hidden)
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    assert reverify.reverify_row(row, source, tmp_path / "out", tasks)["original"]["harness"] == {"repo_head": "session-head"}

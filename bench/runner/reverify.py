@@ -352,6 +352,7 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
             "status": row.get("status"),
             "hidden_rc": original_hidden.get("rc"),
             "hidden_passed": original_hidden.get("passed"),
+            "harness": row.get("harness"),
         },
         # The raw rows record no session cap; the verifier cap is the re-verification's own.
         session_timeout_seconds=row.get("session_timeout_seconds"),
@@ -525,14 +526,18 @@ def _reverify(argv: list[str] | None) -> int:
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         rows = list(pool.map(lambda row: reverify_row(row, source, out, tasks_root), raw))
     rows.sort(key=lambda row: (row["task"], row["condition"], int(row["sample"])))
-    token = track_b._provider_token(probe)
-    for row in rows:
-        track_b._redact_row(row, token)
-    (out / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     harness = track_b.harness_provenance()
     # The CLI on this host did not run the sessions; the version the sessions ran under was
     # not recorded. Named for the verifier so it is never read as the sessions' version.
     harness["verifier_claude_version"] = harness.pop("claude_version", None)
+    token = track_b._provider_token(probe)
+    for row in rows:
+        # Each re-verified verdict was produced by this harness, so each row records it (the
+        # scorecard's harness_rows is read from the rows); the session's own record, when the
+        # source row has one, stays under original.harness.
+        row["harness"] = harness
+        track_b._redact_row(row, token)
+    (out / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     integrity_passed = sum(1 for row in rows if row["integrity"]["passed"])
     session_recorded = any(row.get("session_timeout_seconds") for row in rows)
     derivation = {
@@ -592,6 +597,8 @@ def _reverify(argv: list[str] | None) -> int:
         this_invocation={"samples": args.samples},
         harness=harness,
         caveats=caveats,
+        # The source run's own record of replaced attempts, carried into the derived scorecard.
+        retried_attempts=track_b._retried_attempts(source / "retried.jsonl"),
         derivation=derivation,
     )
     track_b._redact_row(scorecard, token)

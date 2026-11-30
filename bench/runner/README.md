@@ -97,7 +97,10 @@ scratch copy is removed even when it holds read-only directories (a removal
 that still fails is recorded as `scratch_cleanup_error`). Its outputs are private (files 0600,
 directories 0700) and have the provider token redacted, as the runner's are. Its
 `harness` names the re-verifying host's CLI as `verifier_claude_version` and has
-no `claude_version`: the version the sessions ran under was not recorded. The
+no `claude_version`: the version the sessions ran under was not recorded. Each
+re-verified row carries that harness record (a source row's own stays under
+`original.harness`), and the source run's `retried.jsonl` becomes the derived
+scorecard's `retried_attempts`. The
 verdict rule itself lives in `bench/runner/verdict.py`, shared with
 `bench/tasks/validate.py`.
 
