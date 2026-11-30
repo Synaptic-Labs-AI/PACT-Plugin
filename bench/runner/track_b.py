@@ -316,8 +316,13 @@ def _host_prefixes() -> tuple[str, ...]:
     return tuple(str(path) for path in {REPO.resolve(), Path.home().resolve()})
 
 
+# What can end a path inside a value: a "/" (a path below it), the end, or a list separator,
+# so "/home/u:/usr/bin" names /home/u while "/home/u2" does not.
+_HOST_PATH_END = r"(?=$|[/\s:;,='\"])"
+
+
 def _names_host_path(text: str) -> bool:
-    return any(text == prefix or f"{prefix}/" in text for prefix in _host_prefixes())
+    return any(re.search(re.escape(prefix) + _HOST_PATH_END, text) for prefix in _host_prefixes())
 
 
 def _strip_host_paths(value: Any) -> Any:

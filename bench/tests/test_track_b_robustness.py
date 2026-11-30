@@ -443,3 +443,15 @@ def test_a_child_that_exits_just_before_the_deadline_is_not_a_timeout(
     result = rig.run(timeout=60, task_timeout=60)
     assert result["timed_out"] is False and result["sentinel"] is False
 
+
+
+# --- host-path stripping ---------------------------------------------------------------------
+
+
+def test_a_path_list_naming_a_host_tree_is_stripped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(track_b, "_host_prefixes", lambda: ("/home/op", "/repo"))
+    for named in ("/home/op", "/home/op/x", "/home/op:/usr/bin", "/usr/bin:/home/op", "PATH=/repo;x", "'/home/op'"):
+        assert track_b._names_host_path(named), named
+    for other in ("/home/op2", "/home/operator/x", "/usr/bin", "/repository"):
+        assert not track_b._names_host_path(other), other
+    assert track_b._strip_host_paths({"PATH": "/home/op:/usr/bin", "keep": "/usr/bin"}) == {"keep": "/usr/bin"}
