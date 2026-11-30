@@ -459,13 +459,16 @@ def test_a_remote_helper_origin_binds_and_discloses_its_folder_name(tmp_path, mo
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     monkeypatch.chdir(repo)
     monkeypatch.setattr(memory_api, "_REMOTE_HELPER_WARNED", set())
-    with caplog.at_level(logging.WARNING):
+    # DEBUG, not WARNING: the token must reach no log record at any level.
+    with caplog.at_level(logging.DEBUG):
         memory = PACTMemory(session_id="s", db_path=tmp_path / "m.db")
         PACTMemory(session_id="s", db_path=tmp_path / "m.db")
     assert (memory.project_id, memory._project_id_source) == ("proj", "remote helper")
     warned = [r.getMessage() for r in caplog.records if "remote-helper or ftp transport" in r.getMessage()]
     assert len(warned) == 1, warned
-    assert "pact-project-id" in warned[0] and "SECRETTOKEN" not in caplog.text
+    assert "pact-project-id" in warned[0]
+    assert caplog.records, "control: the records were captured"
+    assert not [r.getMessage() for r in caplog.records if "SECRETTOKEN" in r.getMessage()], caplog.text
 
 
 def test_a_remote_helper_separate_git_dir_names_the_id_it_uses(tmp_path, monkeypatch, caplog):
