@@ -523,15 +523,25 @@ class TestTheRekeyRefusalContract:
         assert rows["proj"]["rekey"] is None
         assert rows["github.com/o/one"]["relation"] == "current"
 
-    def test_every_rendered_command_names_its_target(self, identity_env, monkeypatch):
+    def test_every_rendered_command_names_its_target(self, identity_env, store, monkeypatch, capfd):
+        """Every rekey command `project-id show` renders for an unproven
+        bucket names both the bucket and this checkout's id. RED WHEN a
+        surface renders a command without `--to=`, or for another bucket."""
         from scripts import memory_api
 
-        commands = [
-            memory_api.render_rekey_command("a", "github.com/o/a"),
-            memory_api.render_rekey_command("a", "github.com/o/a", db_path="/s.db"),
+        for memo in (memory_api._LEGACY_SCOPE_CACHE, memory_api._UNPROVEN_WARNED):
+            memo.clear()
+        monkeypatch.chdir(make_repo(identity_env / "proj", remote="https://github.com/o/proj.git"))
+        _seed(store, "proj", memory_id="legacy0001", path="src/relative.py")
+        code, show = _cli(["project-id", "show", "--db-path", str(store)], capfd)
+        assert code == 0, show
+        result = show["result"]
+        commands = [result["legacy_scope"]["rekey"]] + [
+            row["rekey"] for row in result["candidates"] if row.get("rekey")
         ]
+        assert result["legacy_scope"]["unproven"] and len(commands) >= 2, result  # control
         for command in commands:
-            assert "--to=github.com/o/a" in command and "--from=a" in command
+            assert "--to=github.com/o/proj" in command and "--from=proj" in command, command
 
 
 class TestAPrintedCommandRuns:
