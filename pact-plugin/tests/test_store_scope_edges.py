@@ -113,9 +113,10 @@ def test_a_folder_name_save_reports_its_buckets_prior_count(tmp_path, monkeypatc
 
 
 def test_a_full_id_get_does_not_judge_the_read_scope(tmp_path, monkeypatch):
-    """A full-id `get` never reads the scope, so it pays no git call and
-    prints no legacy warning for it; a prefix still judges it. RED WHEN a
-    full-id lookup computes the read scope."""
+    """A full-id `get` never computes the read scope; a prefix still does.
+    Only that is checked: the git calls and legacy warning a scope read
+    would bring are not counted here. RED WHEN a full-id lookup computes
+    the read scope."""
     assert_outside_repository(tmp_path)
     folder = tmp_path / "myproj"
     folder.mkdir()
@@ -169,12 +170,17 @@ def test_a_repeated_read_drops_the_earlier_id_answer_the_moved_read_cached(tmp_p
         memory_api._EARLIER_CANONICAL.pop(other, None)
 
 
-@pytest.mark.parametrize(
-    "row, expected",
-    [("/srv/project/a.py", True), ("/a.py", True)],
-)
-def test_the_filesystem_root_contains_its_rows(row, expected):
-    assert _contained_by_root(row, "/", {}, None) is expected
+def test_the_filesystem_root_contains_its_rows(tmp_path):
+    """The filesystem root is its own prefix: a row in a plain folder under
+    it is contained, and a row inside a checkout nested below it is not,
+    because that checkout owns it. RED WHEN "/" gets a second separator
+    (nothing is contained) or the nested-checkout walk is skipped."""
+    assert_outside_repository(tmp_path)
+    plain = tmp_path / "plain" / "a.py"
+    nested = make_repo(tmp_path / "nested") / "a.py"
+    assert _contained_by_root(str(plain), "/", {}, None) is True
+    assert _contained_by_root("/a.py", "/", {}, None) is True
+    assert _contained_by_root(str(nested), "/", {}, None) is False
 
 
 @pytest.mark.requires_non_root
