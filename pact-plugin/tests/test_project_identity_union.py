@@ -431,6 +431,11 @@ class TestEmptyScopeNeverSelectsTheStore:
             assert get_file_ids(conn, "any/path.py", (FOREIGN,)) == ["file-f1"]
             # Positive control: None keeps its no-filter meaning.
             assert len(list_memories(conn, project_id=None)) == 2
+            # Positive controls for the search and count seams: each reaches
+            # the row under its own bucket, so their empties above are the
+            # empty-scope guard's.
+            assert [m["id"] for m in search_memories_by_text(conn, "canonical", project_id=(CANONICAL,))] == ["c1"]
+            assert get_memory_count(conn, [CANONICAL]) == 1
 
 
 # ---------------------------------------------------------------------------
