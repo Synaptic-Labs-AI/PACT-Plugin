@@ -811,6 +811,12 @@ class TestRekeyRemediesNameTheirTarget:
         rendered = render_rekey_command("OLD", "host/o/r", db_path="/s.db")
         assert "--from=OLD" in rendered and "--to=host/o/r" in rendered
         assert "--db-path=/s.db" in rendered
+        # The command the SKILL documents spells each flag as the rendered
+        # one does, with its placeholder in place of the value.
+        documented = _body(SKILL)
+        for flag, placeholder in (("--from=", "<id>"), ("--to=", "<canonical>"), ("--db-path=", "<store>")):
+            assert flag in rendered, flag
+            assert f"{flag}{placeholder}" in documented, (flag, placeholder)
 
     def test_a_printed_command_carries_db_path_only_for_a_store_not_the_default(self, monkeypatch):
         """--db-path is hidden from --help, so a printed command names it only
