@@ -305,6 +305,50 @@ def test_a_refused_temp_root_changes_nothing_on_disk(tmp_path: Path, monkeypatch
     assert not (tmp_path / "out" / "run-new").exists()
 
 
+def test_matrix_writes_never_follow_a_planted_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    row = {"task": "probe", "condition": "pact", "sample": 1, "status": "error", "error": "OSError: boom"}
+    out, calls = _seed(tmp_path, monkeypatch, row)
+    operator = tmp_path / "operator.txt"
+    operator.write_text("operator\n", encoding="utf-8")
+    for name in ("scorecard.json", "summary.json"):
+        (out / name).symlink_to(operator)
+    track_b.run_matrix(_args(tmp_path, retry=False))  # exit 1: the seeded error row is kept
+    assert not (out / "scorecard.json").is_symlink() and not (out / "summary.json").is_symlink()
+    empty = tmp_path / "operator-empty.txt"
+    empty.write_text("", encoding="utf-8")  # parses as no rows, so only the write is in play
+    (out / "retried.jsonl").symlink_to(empty)
+    for staged in ("retried.jsonl.tmp", "results.jsonl.tmp"):  # the old fixed staging names
+        (out / staged).symlink_to(operator)
+    track_b.run_matrix(_args(tmp_path, retry=True))  # retried.jsonl is rewritten whole: the link is replaced
+    assert not (out / "retried.jsonl").is_symlink() and empty.read_text(encoding="utf-8") == ""
+    (out / "retried.jsonl").unlink()
+    (out / "results.jsonl").unlink()
+    (out / "results.jsonl").symlink_to(empty)
+    with pytest.raises(OSError):
+        track_b.run_matrix(_args(tmp_path, retry=False))
+    assert operator.read_text(encoding="utf-8") == "operator\n" and empty.read_text(encoding="utf-8") == ""
+
+
+def test_reverify_writes_never_follow_a_planted_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "results.jsonl").write_text("", encoding="utf-8")
+    (tmp_path / "tasks").mkdir()
+    _probe_manifest(tmp_path / "probe")
+    monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {})
+    out = tmp_path / "out"
+    out.mkdir()
+    operator = tmp_path / "operator.txt"
+    operator.write_text("operator\n", encoding="utf-8")
+    for name in ("results.jsonl", "scorecard.json", "summary.json"):
+        (out / name).symlink_to(operator)
+    assert reverify.main([
+        "--source", str(tmp_path / "src"), "--out", str(out), "--run-id", "r", "--model", "m", "--samples", "1",
+        "--probe", str(tmp_path / "probe"), "--tasks-root", str(tmp_path / "tasks"), "--plugin-sha", PLUGIN_SHA[:8],
+    ]) == 1
+    assert operator.read_text(encoding="utf-8") == "operator\n"
+    assert not any((out / name).is_symlink() for name in ("results.jsonl", "scorecard.json", "summary.json"))
+
+
 def test_retry_errors_records_the_replaced_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     row = {"task": "probe", "condition": "pact", "sample": 1, "status": "error", "error": "OSError: /home/x boom"}
     out, calls = _seed(tmp_path, monkeypatch, row)

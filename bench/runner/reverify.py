@@ -669,7 +669,7 @@ def _write_reverification(
     # The per-row verify/ trees hold what subject code wrote during verification (JUnit output,
     # verifier-home/, verifier-tmp/): they are redacted like the runner's run directories.
     verify_redacted, verify_failed = track_b.redact_tree([out / "verify"], [token] if token else [])
-    (out / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    track_b.write_result_file(out, "results.jsonl", "".join(json.dumps(row) + "\n" for row in rows))
     integrity_passed = sum(1 for row in rows if row["integrity"]["passed"])
     integrity_not_checked = sum(1 for row in rows if row["integrity"]["passed"] is None)
     # Recorded only when every row records its cap: one row's record says nothing of the rest.
@@ -764,8 +764,8 @@ def _write_reverification(
     )
     track_b.redact_row(scorecard, token)
     track_b.redact_row(summary, token)
-    (out / "scorecard.json").write_text(json.dumps(scorecard, indent=2) + "\n", encoding="utf-8")
-    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    track_b.write_result_file(out, "scorecard.json", json.dumps(scorecard, indent=2) + "\n")
+    track_b.write_result_file(out, "summary.json", json.dumps(summary, indent=2) + "\n")
     print(json.dumps({"rows": len(rows), "integrity_passed": integrity_passed,
                       "status_counts": scorecard["status_counts"],
                       "changed_verdicts": derivation["changed_verdicts"]}, indent=2))

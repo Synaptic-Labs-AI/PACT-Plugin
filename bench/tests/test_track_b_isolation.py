@@ -1965,6 +1965,7 @@ class _Child:
         (False, True, "split-secret"),
         (False, True, "no-workspace"),
         (False, True, "git-timeout"),
+        (False, True, "pty-link"),
     ],
     ids=[
         "plugin-untouched",
@@ -1990,6 +1991,7 @@ class _Child:
         "split-secret-dirties",
         "unarchived-workspace-dirties",
         "git-read-timeout-dirties",
+        "planted-pty-log-link-is-never-written",
     ],
 )
 def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_verifying(
@@ -2015,7 +2017,7 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     child = _Child(clock)
     child.edit_plugin = edit_plugin
     child.leak_token = not quiet
-    child.plant = plant if plant is not None and not plant.startswith(("flag:", "unreadable", "rotated", "no-secret", "split-secret", "no-workspace", "git-timeout")) else None
+    child.plant = plant if plant is not None and not plant.startswith(("flag:", "unreadable", "rotated", "no-secret", "split-secret", "no-workspace", "git-timeout", "pty-link")) else None
     if plant == "flag:plugin":
         child.edit_plugin = True
     if plant == "flag:venv":
@@ -2076,6 +2078,18 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         monkeypatch.setattr(
             track_b, "archive_live", lambda live, run_dir: {**real_archive(live, run_dir), "workspace": None},
         )
+    operator_file = tmp_path / "operator.txt"
+    if plant == "pty-link":
+        # A survivor of an earlier job plants pty.log in the new run directory as a link.
+        operator_file.write_text("operator\n", encoding="utf-8")
+        real_config = track_b.build_config
+
+        def plant_log(probe: Path, live: Path, workspace: Path) -> Path:
+            built = real_config(probe, live, workspace)
+            (tmp_path / "out" / "run-1" / "probe" / "pact" / "sample-1" / "pty.log").symlink_to(operator_file)
+            return built
+
+        monkeypatch.setattr(track_b, "build_config", plant_log)
     if plant == "git-timeout":
         # The workspace's git read stalls (an [include] path at a FIFO): branch and commit are
         # unknown, the row still verifies, and the stalled read dirties it.
@@ -2135,6 +2149,10 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         return
     if plant == "no-workspace":
         assert result["isolation"]["workspace_archived"] is False and result["isolation"]["clean"] is False
+        return
+    if plant == "pty-link":
+        assert operator_file.read_text(encoding="utf-8") == "operator\n"
+        assert result["session_exception"] is True and result["isolation"]["clean"] is False
         return
     if plant == "git-timeout":
         assert result["branch"] is None and result["commit"] is None and "hidden" in order

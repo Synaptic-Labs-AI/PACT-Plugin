@@ -140,7 +140,7 @@ REVERIFY_API = (
     "build_documents", "classify", "cleanup_error", "collect_evidence", "fresh_dir", "git_env",
     "harness_provenance", "load_task", "lock_dir", "population", "probe_provenance", "provider_token",
     "read_result_rows", "redact_row", "redact_tree", "retried_attempts", "run_hidden_tests",
-    "special_files", "sweep_run_processes", "tree_fingerprint",
+    "special_files", "sweep_run_processes", "tree_fingerprint", "write_result_file",
     "unusable_workspace", "unusable_workspace_result",
 )
 
@@ -2270,8 +2270,13 @@ def run_one(
     before_session = _process_table()
     started = time.time()
     child = None
-    log = log_path.open("w", encoding="utf-8")
+    log = None
     try:
+        # Created, never opened through a link: anything already at pty.log (a link a survivor
+        # planted in the new run_dir) makes this a harness error, never a write elsewhere.
+        log = os.fdopen(
+            os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8"
+        )
         # Imported at call time, its only user: the pure functions import without pexpect, and
         # a test's fake pexpect in sys.modules is the one spawned.
         import pexpect
@@ -2387,7 +2392,8 @@ def run_one(
             # exitstatus is only set once the child is reaped; reading it earlier left 36/36 null.
             result["exit_code"] = child.exitstatus
             result["exit_signal"] = child.signalstatus
-        log.close()
+        if log is not None:
+            log.close()
         # Detached or setsid descendants left the session group: find them by the run marker
         # (or a cwd inside the job directory) and kill them before the verifier reads anything.
         swept = sweep_run_processes(live.name, [live])
@@ -2500,12 +2506,48 @@ def run_one(
     return result
 
 
+def write_result_file(directory: Path, name: str, text: str) -> None:
+    """directory/name written whole or not at all: an unguessable temp file created with
+    O_EXCL|O_NOFOLLOW and renamed over name, both relative to one fd on directory opened with
+    links refused. A link planted at name, at a temp name or as directory itself (a survivor can
+    find the run directory) is never written through: the rename replaces a link at name."""
+    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        temp = f".{name}.{os.urandom(8).hex()}.tmp"
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.replace(temp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except BaseException:
+            try:
+                os.unlink(temp, dir_fd=dir_fd)
+            except OSError:
+                pass
+            raise
+    finally:
+        os.close(dir_fd)
+
+
+def open_result_append(directory: Path, name: str) -> Any:
+    """directory/name opened for appending text, created if missing, relative to an fd on
+    directory with links refused; a link at name, or anything but a regular file (a FIFO
+    included: O_NONBLOCK makes one without a reader fail rather than block), is refused."""
+    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(name, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(f"{directory / name} is not a regular file")
+    return os.fdopen(fd, "a", encoding="utf-8")
+
+
 def _write_run_json(run_dir: Path, row: dict[str, Any]) -> None:
     """run.json written whole or not at all (a temp file renamed over it): a resume recovers a
     row from a complete run.json, so a write cut off by a kill must not look like one."""
-    staged = run_dir / ".run.json.tmp"
-    staged.write_text(json.dumps(row, indent=2) + "\n", encoding="utf-8")
-    os.replace(staged, run_dir / "run.json")
+    write_result_file(run_dir, "run.json", json.dumps(row, indent=2) + "\n")
 
 
 def _finished_row(path: Path) -> dict[str, Any] | None:
@@ -2570,10 +2612,9 @@ def _ends_mid_line(path: Path) -> bool:
 
 
 def _replace_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
-    """path rewritten whole with rows, one per line, by an atomic replace."""
-    staged = path.with_name(path.name + ".tmp")
-    staged.write_text("".join(json.dumps(item) + "\n" for item in rows), encoding="utf-8")
-    os.replace(staged, path)
+    """path rewritten whole with rows, one per line, by an atomic replace (write_result_file: a
+    link planted at path or at a temp name is never written through)."""
+    write_result_file(path.parent, path.name, "".join(json.dumps(item) + "\n" for item in rows))
 
 
 def _mean(values: list[float]) -> float | None:
@@ -3270,7 +3311,7 @@ def read_result_rows(path: Path, unique: bool = True) -> list[dict[str, Any]]:
 def lock_dir(directory: Path, refusal: str) -> int:
     """An exclusive, non-blocking lock on directory/.lock, held (as the returned fd) by the
     caller for as long as it writes there; a second holder stops with refusal."""
-    fd = os.open(directory / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(directory / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -3412,7 +3453,7 @@ def _run_matrix_locked(
     # The plugin under test, recorded on every row this invocation writes: a later resume may run
     # against a re-prepared probe, and the scorecard must not relabel these rows with it.
     plugin = probe_provenance(probe)
-    with results_path.open("a", encoding="utf-8") as fh:
+    with open_result_append(out_dir, results_path.name) as fh:
 
         def record(future: concurrent.futures.Future, task: Task, condition: str, sample: int) -> None:
             """Append one finished job's row to results.jsonl the moment it is known."""
@@ -3508,8 +3549,8 @@ def _run_matrix_locked(
         caveats=list(RUN_CAVEATS),
         retried_attempts=retried_attempts(retried_path),
     )
-    (out_dir / "scorecard.json").write_text(json.dumps(scorecard, indent=2) + "\n", encoding="utf-8")
-    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    write_result_file(out_dir, "scorecard.json", json.dumps(scorecard, indent=2) + "\n")
+    write_result_file(out_dir, "summary.json", json.dumps(summary, indent=2) + "\n")
     print(json.dumps(scorecard["overall"], indent=2), flush=True)
     return _matrix_exit_code(results, this_run)
 

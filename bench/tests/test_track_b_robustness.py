@@ -150,6 +150,30 @@ def test_run_json_is_written_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert json.loads((tmp_path / "run.json").read_text(encoding="utf-8"))["status"] == "success"
 
 
+def test_result_writes_never_follow_a_planted_link(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    operator = {name: tmp_path / f"operator-{name}" for name in (".run.json.tmp", "run.json", "log.jsonl")}
+    for name, target in operator.items():
+        target.write_text("operator\n", encoding="utf-8")
+        (run_dir / name).symlink_to(target)
+    track_b._write_run_json(run_dir, {"task": "t", "status": "success"})
+    # The rename replaced the link at run.json; neither link was written through.
+    assert not (run_dir / "run.json").is_symlink()
+    assert json.loads((run_dir / "run.json").read_text(encoding="utf-8"))["status"] == "success"
+    with pytest.raises(OSError):
+        track_b.open_result_append(run_dir, "log.jsonl")
+    os.mkfifo(run_dir / "fifo.jsonl")
+    with pytest.raises(OSError):  # refused, never blocked on
+        track_b.open_result_append(run_dir, "fifo.jsonl")
+    (run_dir / ".lock").symlink_to(tmp_path / "operator-lock")  # a link to a missing path is not created
+    with pytest.raises(OSError):
+        track_b.lock_dir(run_dir, "held")
+    assert not (tmp_path / "operator-lock").exists()
+    assert all(target.read_text(encoding="utf-8") == "operator\n" for target in operator.values())
+    assert [name for name in os.listdir(run_dir) if name.endswith(".tmp") and name != ".run.json.tmp"] == []
+
+
 def test_a_skipped_invalid_task_is_recorded_in_the_scorecard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tasks = tmp_path / "tasks"
     (tasks / "good").mkdir(parents=True)

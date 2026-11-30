@@ -369,6 +369,12 @@ is closable by environment-only isolation:
   that store itself: a quarantine entry already in the run directory is scanned
   like any other entry, and a file is never moved into a store the scan did not
   create or through a link (it is deleted, with its size recorded).
+- Every run-level write (run.json, results.jsonl, retried.jsonl, scorecard.json,
+  summary.json, pty.log, the run-id `.lock`, and reverify's results and
+  documents) goes through a directory fd opened with links refused: a whole-file
+  write is an unguessable O_EXCL temp file renamed over its target, and an
+  append, pty.log or the lock refuses a link or non-regular file, so a link a
+  surviving process plants there is never written through.
 - The archive renames workspace/, config/ and plugin/ into the run directory when both
   are on one filesystem; otherwise it copies them, keeping links as links and
   skipping FIFOs and sockets. home/ and tmp/ are not archived.
