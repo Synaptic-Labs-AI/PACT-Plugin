@@ -177,24 +177,24 @@ def _rounds_claims_at_a_late_fraction(work: Path) -> None:
         ("jwt-auth", _rounds_claims_at_a_late_fraction),
     ],
 )
-def test_hidden_tests_accept_a_solution_the_prompt_allows(task_id, variant, tmp_path: Path) -> None:
+def test_hidden_tests_accept_a_solution_the_prompt_allows(
+    task_id, variant, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A hidden test may read only what its prompt names and must not depend on the wall clock:
-    the gold solution, reshaped in a way the prompt allows, still passes every hidden test."""
-    task = TASKS / task_id
+    the gold solution, reshaped in a way the prompt allows, passes under the runner's own
+    verifier (its ini, confcutdir and environment) with the verdict rule, every one of the
+    task's hidden_test_count tests run and passed."""
+    monkeypatch.setattr(track_b, "BENCH_PYTHON", Path(sys.executable))
+    task = track_b.load_task(TASKS / task_id)
     work = tmp_path / "work"
-    shutil.copytree(task / "fixture", work)
+    shutil.copytree(task.fixture, work)
     env = track_b.git_env()
     subprocess.run([*track_b.GIT, "init", "-q"], cwd=work, env=env, check=True)
-    subprocess.run([*track_b.GIT, "apply", str(task / "gold.patch")], cwd=work, env=env, check=True)
+    subprocess.run([*track_b.GIT, "apply", str(task.directory / "gold.patch")], cwd=work, env=env, check=True)
     variant(work)
-    shutil.copytree(task / "hidden_tests", work / "hidden_tests")
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:randomly", "-p", "no:cacheprovider", "hidden_tests"],
-        cwd=work,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-2000:]
+    result = track_b.run_hidden_tests(task, work, tmp_path / "run")
+    assert result["verdict"] == "pass" and result["passed"] is True, result.get("output_tail")
+    assert result["counts"] == {"passed": task.hidden_test_count, "failed": 0, "skipped": 0, "xfailed": 0}
 
 
 def _readme_prose() -> str:
