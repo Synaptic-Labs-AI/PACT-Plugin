@@ -2261,6 +2261,8 @@ def folded_github_id(value: Any, what: str) -> Any:
     if not isinstance(value, str):
         return value
     value = value.strip(" ")
+    if not value:
+        raise ValueError(f"{what} is only spaces, so it names no bucket.")
     hostport, slash, path = value.partition("/")
     if slash and ";" in value:
         raise ValueError(f"{what} {PATH_PARAMETER_RULE}")

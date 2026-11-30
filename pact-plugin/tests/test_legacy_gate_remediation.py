@@ -1658,6 +1658,26 @@ def test_a_github_payload_id_drops_its_git_suffix(canonical_session, payload):
     assert filed == {CANONICAL}, filed
 
 
+@pytest.mark.parametrize("payload", [" ", "   "])
+def test_a_spaces_only_payload_id_is_refused_as_project_id(canonical_session, capfd, payload):
+    """A spaces-only id strips to nothing; its refusal names `project_id`,
+    not a generic identifier. RED WHEN the fold lets it through to the
+    store's identifier check."""
+    repo, store = canonical_session
+    memory = PACTMemory(session_id="s", db_path=store)
+    with pytest.raises(ValueError, match="project_id is only spaces"):
+        memory.save({"context": "c", "project_id": payload})
+    row = memory.save({"context": "mine"})
+    with pytest.raises(ValueError, match="project_id is only spaces"):
+        memory.update(row, {"project_id": payload})
+    code, envelope = _cli_err(
+        ["save", json.dumps({"context": "c", "project_id": payload}), "--db-path", str(store)],
+        capfd,
+    )
+    assert code == 2 and envelope["error"] == "INVALID_INPUT", envelope
+    assert "project_id is only spaces" in envelope["message"], envelope
+
+
 @pytest.mark.parametrize("payload", ["github.com/Acme", "www.github.com/Acme", "github.com/a/b/c"])
 def test_a_github_payload_id_that_is_not_owner_repo_is_refused(canonical_session, capfd, payload):
     """No GitHub remote gives a one-segment or deeper github.com id, so a
