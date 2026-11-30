@@ -12,6 +12,7 @@ Each arm names the defect it would catch.
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from scripts.database import sqlite3
 from pathlib import Path
@@ -634,16 +635,16 @@ class TestTheCatchUpOnASessionThatStartsWithARead:
         )
         conn.commit()
         conn.close()
-        tables = sqlite3.connect(str(store)).execute(
-            "SELECT name, sql FROM sqlite_master ORDER BY name").fetchall()
+        with closing(sqlite3.connect(str(store))) as conn:
+            tables = conn.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall()
 
         hits = memory_api.PACTMemory().search("zebra")
         assert "b" * 32 in [hit.id for hit in hits]
         assert [m for m, _ in self._vectors(store)] == ["a" * 32, "b" * 32]
         assert memory_init.get_embedding_catchup_status()["status"] == "ok"
         # Nothing but vector rows changed: the schema is as it was.
-        assert sqlite3.connect(str(store)).execute(
-            "SELECT name, sql FROM sqlite_master ORDER BY name").fetchall() == tables
+        with closing(sqlite3.connect(str(store))) as conn:
+            assert conn.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall() == tables
 
     def test_the_read_embeds_no_row_outside_its_scope(
         self, monkeypatch, tmp_path, identity_env
@@ -853,16 +854,17 @@ class TestTheStoredVectorDimension:
     def _dimension(self, ddl, vector=None):
         from scripts.memory_init import _stored_vector_dimension
 
-        conn = sqlite3.connect(":memory:")
-        conn.execute(ddl)
-        if vector is not None:
-            conn.execute("INSERT INTO vec_memories VALUES ('m', 'p', ?)", (vector,))
-        return _stored_vector_dimension(conn)
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute(ddl)
+            if vector is not None:
+                conn.execute("INSERT INTO vec_memories VALUES ('m', 'p', ?)", (vector,))
+            return _stored_vector_dimension(conn)
 
     def test_no_table(self):
         from scripts.memory_init import _stored_vector_dimension
 
-        assert _stored_vector_dimension(sqlite3.connect(":memory:")) == (False, None)
+        with closing(sqlite3.connect(":memory:")) as conn:
+            assert _stored_vector_dimension(conn) == (False, None)
 
     def test_a_declared_dimension_wins_over_an_empty_table(self):
         ddl = ("CREATE TABLE vec_memories (memory_id TEXT, project_id TEXT, "
