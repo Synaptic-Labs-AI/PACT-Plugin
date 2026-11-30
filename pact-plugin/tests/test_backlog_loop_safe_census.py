@@ -1,8 +1,9 @@
 """
 Location: pact-plugin/tests/test_backlog_loop_safe_census.py
 Summary: backlog.py resolves every checkout, worktree, git dir and plan path
-through shared.git_helpers.loopfree_resolve, which raises on a symlink loop on
-every Python; a bare Path.resolve returns a looped path on 3.13 and can let it
+through a loop-safe resolver: shared.git_helpers.loopfree_resolve, which raises
+on a symlink loop on every Python, or backlog_store._resolved, which hands a
+looped path back unresolved (pinned in test_backlog_store_resolved_loop.py); a bare Path.resolve returns a looped path on 3.13 and can let it
 pass a containment or equality test. Several of those sites give the same
 answer either way on today's inputs, so a revert would not show in behaviour:
 this census reads the module's syntax tree instead.
@@ -61,6 +62,49 @@ def test_every_backlog_resolve_is_loop_safe():
     loopfree, bare = _calls(ast.parse(SOURCE.read_text(encoding="utf-8")))
     assert {name: loopfree[name] for name in FLOORS if loopfree[name] < FLOORS[name]} == {}, dict(loopfree)
     assert bare == [], f"backlog.py lines with a bare .resolve() (not loop-safe on 3.13): {bare}"
+
+
+# The path resolvers backlog.py may call by name, each loop-safe, and where
+# that is pinned. A call to any other name of this shape is a resolver the
+# census does not know, so it fails until it is judged and listed.
+LOOP_SAFE_RESOLVERS = {
+    "loopfree_resolve": "shared.git_helpers: raises on a symlink loop",
+    "_resolved": "backlog_store: a looped path comes back as given (test_backlog_store_resolved_loop.py)",
+}
+
+
+def _resolver_calls(tree) -> dict:
+    """{name: line} of each call to a function whose name reads as a path
+    resolver (ends in `resolve` or `resolved`), the `.resolve()` method
+    aside (the census above reads it)."""
+    found = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            name = node.func.id
+            if name.endswith(("resolve", "resolved")):
+                found.setdefault(name, node.lineno)
+    return found
+
+
+def test_every_named_path_resolver_backlog_calls_is_loop_safe():
+    """RED WHEN backlog.py calls a path resolver the table does not list, or
+    takes `_resolved` from anywhere but backlog_store."""
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    calls = _resolver_calls(tree)
+    assert "_resolved" in calls and "loopfree_resolve" in calls, calls  # control
+    assert set(calls) <= set(LOOP_SAFE_RESOLVERS), {name: calls[name] for name in set(calls) - set(LOOP_SAFE_RESOLVERS)}
+    sources = {
+        alias.asname or alias.name: node.module
+        for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) for alias in node.names
+    }
+    assert (sources.get("_resolved") or "").rsplit(".", 1)[-1] == "backlog_store", sources.get("_resolved")
+
+
+def test_the_resolver_census_sees_an_unlisted_resolver():
+    """Control: a call to a resolver the table does not list is found."""
+    assert _resolver_calls(ast.parse("x = plain_resolve(p)\ny = _resolved(q)\n")) == {
+        "plain_resolve": 1, "_resolved": 2,
+    }
 
 
 def test_the_census_sees_a_bare_resolve():
