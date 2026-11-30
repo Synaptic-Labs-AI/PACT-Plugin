@@ -97,7 +97,8 @@ def test_me_requires_valid_bearer_token(headers):
 def test_me_rejects_expired_tampered_or_unknown_subject_tokens():
     api, _store = make_api()
     tokens = load_tokens()
-    expired = tokens.issue_token("alice", SECRET, ttl_seconds=0)
+    # Issued at a pinned past instant: expired whether a solution truncates or rounds iat/exp.
+    expired = tokens.issue_token("alice", SECRET, ttl_seconds=0, now=1_000_000_000)
     other_secret = tokens.issue_token("alice", "wrong-secret")
     unknown_subject = tokens.issue_token("ghost", SECRET)
     valid = tokens.issue_token("alice", SECRET)

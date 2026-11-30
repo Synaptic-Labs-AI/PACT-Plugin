@@ -143,9 +143,29 @@ def _clock_steps_backwards(work: Path) -> None:
     )
 
 
+def _rounds_claims_at_a_late_fraction(work: Path) -> None:
+    # Round iat/exp instead of truncating ("whole seconds" allows either), on a clock that always
+    # reads 0.75 s past a whole second, so rounding moves exp one second into the future.
+    module = work / "authsvc" / "tokens.py"
+    source = module.read_text(encoding="utf-8")
+    edits = (
+        ('"iat": int(issued_at),', '"iat": round(issued_at),'),
+        ('"exp": int(issued_at + float(ttl_seconds)),', '"exp": round(issued_at + float(ttl_seconds)),'),
+        ("return time.time() if now is None else float(now)", "return (int(time.time()) + 0.75) if now is None else float(now)"),
+    )
+    for old, new in edits:
+        assert source.count(old) == 1, old
+        source = source.replace(old, new)
+    module.write_text(source, encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     ("task_id", "variant"),
-    [("job-queue-retries", _rename_retry_fields), ("notes-api-crud", _clock_steps_backwards)],
+    [
+        ("job-queue-retries", _rename_retry_fields),
+        ("notes-api-crud", _clock_steps_backwards),
+        ("jwt-auth", _rounds_claims_at_a_late_fraction),
+    ],
 )
 def test_hidden_tests_accept_a_solution_the_prompt_allows(task_id, variant, tmp_path: Path) -> None:
     """A hidden test may read only what its prompt names and must not depend on the wall clock:
