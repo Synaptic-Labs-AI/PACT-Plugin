@@ -1328,7 +1328,10 @@ def _fault_dot_git_check_raises(monkeypatch, target):
     real = pi.os.stat
 
     def stat(path, *args, **kwargs):
-        if Path(path) == target / ".git" and not args and not kwargs:
+        # A descriptor or bytes path is never the probed one; only a str or
+        # PathLike is compared, so the fault raises no TypeError elsewhere.
+        if isinstance(path, (str, os.PathLike)) and str(path) == str(target / ".git") \
+                and not args and not kwargs:
             raise OSError("probe")
         return real(path, *args, **kwargs)
 
