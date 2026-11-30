@@ -379,9 +379,11 @@ class TestRunnableRekeyCommand:
     def test_the_command_carries_an_interpreter_and_a_script_path(self):
         """Catches the bare `pact-memory` verb, which no executable provides."""
         command = pi_module_render("host/owner/repo")
-        words = command.split(" ", 2)
-        assert words[0] == "python3"
-        assert words[1].endswith("cli.py"), words[1]
+        # Split on the verb, not on spaces: the script path may hold one.
+        interpreter, _, rest = command.partition(" ")
+        script = rest.split(" project-id rekey --from", 1)[0]
+        assert interpreter == "python3"
+        assert script.endswith("cli.py"), script
         assert "project-id rekey --from" in command
 
     def test_the_command_carries_the_store_when_known(self, tmp_path):
