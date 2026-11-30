@@ -1991,9 +1991,12 @@ def override_read_matrix(tmp_path_factory):
         detected = routes._detect()
         home = os.environ["HOME"]
     # Its properties are measured on the declared target as every other
-    # cell's are, not assumed.
+    # cell's are, not assumed: the declared rung answers, and git reports no
+    # common dir to plant a pin in.
+    _answer, rung = routes._answer(detected)
     cells[("declaration_unresolved", "CLAUDE_PROJECT_DIR")] = {
-        "error": None, "reached": True, "placeable": False,
+        "error": None, "reached": rung in routes.ROUTES["CLAUDE_PROJECT_DIR"][1],
+        "placeable": routes.plant_unusable_pin(base / "missing") is not None,
         "read": routes._override(detected) is not None,
         **properties(base / "missing", home),
     }
