@@ -5955,7 +5955,7 @@ def _writes_into_uncached(graph, module: str, function, name: str, attr, seen) -
         for key in callees:
             node = graph.defs[key]
             positional = [argument.arg for argument in node.args.posonlyargs + node.args.args]
-            offset = 1 if "." in key[1] and isinstance(sub.func, ast.Attribute) else 0
+            offset = 1 if _binds_its_first(key, node) and isinstance(sub.func, ast.Attribute) else 0
             for index, keyword in handed:
                 parameter = keyword if keyword is not None else (
                     positional[index + offset] if index + offset < len(positional) else None)
@@ -6523,8 +6523,7 @@ def _arguments_for(graph, module: str, function, name: str, unresolved: list) ->
     if key is None or name not in own:
         return _nested_arguments(module, function, name)
     positional = [argument.arg for argument in arguments.posonlyargs + arguments.args]
-    method = "." in key[1]
-    if method and positional[:1] == [name]:
+    if _binds_its_first(key, function) and positional[:1] == [name]:
         return []
     found = list(_default_of(graph, function, name))
     calls, unseen = _calls_of(graph, key)
@@ -6534,6 +6533,20 @@ def _arguments_for(graph, module: str, function, name: str, unresolved: list) ->
     for owner, caller, call in calls:
         found += [(owner, caller, value) for value in _passed(graph, function, name, call)]
     return found
+
+
+def _binds_its_first(key, function) -> bool:
+    """A method whose first parameter the call binds (`self`, `cls`): a def
+    in a class body that is not a `@staticmethod`, whose parameters all
+    take the call's arguments."""
+    import ast
+
+    static = any(
+        (isinstance(decorator, ast.Name) and decorator.id == "staticmethod")
+        or (isinstance(decorator, ast.Attribute) and decorator.attr == "staticmethod")
+        for decorator in function.decorator_list
+    )
+    return "." in key[1] and not static
 
 
 def _default_of(graph, function, name: str) -> list:
@@ -6561,7 +6574,7 @@ def _passed(graph, function, name: str, call) -> list:
     key = graph._keys.get(id(function))
     arguments = function.args
     positional = [argument.arg for argument in arguments.posonlyargs + arguments.args]
-    method = key is not None and "." in key[1]
+    method = key is not None and _binds_its_first(key, function)
     star = arguments.vararg.arg if arguments.vararg else None
     double = arguments.kwarg.arg if arguments.kwarg else None
     named = set(positional) | {argument.arg for argument in arguments.kwonlyargs}
@@ -8871,3 +8884,39 @@ class TestEveryRouteEntryConditionIsARoute:
             "{**os.environ}",
             "os.path.expandvars(key)",
         ]), reported
+
+
+def test_a_static_methods_first_parameter_holds_the_first_argument(tmp_path, monkeypatch):
+    """A `@staticmethod` binds nothing, so its first parameter takes the first
+    argument of `C.s(x)`; a method's and a classmethod's first parameter is
+    the object, and their next takes the first argument."""
+    import ast
+    import sys
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "m.py").write_text(
+        "class C:\n"
+        "    @staticmethod\n    def s(start, other=None):\n        return start\n\n"
+        "    def m(self, a):\n        return a\n\n"
+        "    @classmethod\n    def c(cls, a):\n        return a\n\n\n"
+        "def caller(x, y, z, w):\n"
+        "    C.s(x, other=w)\n    C().m(y)\n    C.c(z)\n"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "_PROJECT_ROOTS", (tmp_path,))
+    graph = _DetectionGraph()
+    assert graph.load("pkg.m")
+
+    def held(method, parameter):
+        node = graph.defs[("pkg.m", method)]
+        return sorted(
+            value.id for _module, _caller, value in _arguments_for(graph, "pkg.m", node, parameter, [])
+            if isinstance(value, ast.Name)
+        )
+
+    assert held("C.s", "start") == ["x"]
+    assert held("C.s", "other") == ["w"]
+    assert held("C.m", "a") == ["y"]
+    assert held("C.c", "a") == ["z"]
+    assert held("C.m", "self") == [] and held("C.c", "cls") == []
