@@ -623,34 +623,32 @@ def test_s2_the_census_runs_at_most_once_per_command(tmp_path, monkeypatch, capf
     """Row 6 needs the session census; list and save each run it at most
     once, and the first command does run it. Row 3's foreign file row
     decides first, so the census never runs."""
-    from shared.pact_context import reconstruct_session_dir
-
     assert_outside_repository(tmp_path)
     layout = row_6(tmp_path, True)
     _seed(layout)
-    sessions_root = Path(reconstruct_session_dir(str(layout.root), "x")).parent.parent
-    listings = []
-    real = os.listdir
+    # The census itself is counted, not the folder listing under it: the
+    # listing is cached for the process (`_DIR_LISTINGS`), so a census run
+    # three times would still list once.
+    runs = []
+    real = memory_api._legacy_session_census
 
-    def counting(path="."):
-        if Path(path) == sessions_root:
-            import traceback
+    def counting(*args, **kwargs):
+        runs.append(args[1] if len(args) > 1 else kwargs.get("bucket"))
+        return real(*args, **kwargs)
 
-            listings.append("".join(traceback.format_stack(limit=8)[:-1]))
-        return real(path)
-
-    monkeypatch.setattr(memory_api.os, "listdir", counting)
+    monkeypatch.setattr(memory_api, "_legacy_session_census", counting)
     monkeypatch.chdir(layout.root)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     for argv in (["list"], ["save", json.dumps({"context": "new"})]):
-        listings.clear()
+        runs.clear()
+        _fresh()
         code, envelope = _cli([*argv, "--db-path", str(layout.store)], capfd)
         assert code == 0, envelope
-        assert len(listings) <= 1, (argv, len(listings), listings)
+        assert len(runs) <= 1, (argv, runs)
         if argv == ["list"]:
             # Control: the first command does run the census row 6 needs, so
             # an empty count is not read as "at most once".
-            assert len(listings) == 1, listings
+            assert len(runs) == 1, runs
 
 
 def test_s2_the_census_is_skipped_when_file_rows_decide_foreign(tmp_path, monkeypatch, capfd):
