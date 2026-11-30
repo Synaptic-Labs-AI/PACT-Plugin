@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import time
 
 import pytest
 
@@ -182,8 +183,16 @@ def test_the_listing_sees_an_entry_added_within_one_mtime_tick(tmp_path, monkeyp
     assert memory_api._listing(folder) == {"a"}
     (folder / "b").mkdir()
     # The add lands in the same mtime tick. Restoring the mtime moves the
-    # ctime, which is what the listing then sees; a ctime as coarse as the
-    # mtime would hide the add (the module docstring's limit).
-    os.utime(folder, ns=(before.st_atime_ns, before.st_mtime_ns))
-    assert os.stat(folder).st_mtime_ns == before.st_mtime_ns, "precondition"
+    # ctime, which is what the listing then sees. A ctime as coarse as the
+    # mtime (the module docstring's limit) can leave it in the old tick, so
+    # the restore repeats until the ctime has moved, as a later write would.
+    deadline = time.monotonic() + 5
+    while True:
+        os.utime(folder, ns=(before.st_atime_ns, before.st_mtime_ns))
+        if os.stat(folder).st_ctime_ns != before.st_ctime_ns or time.monotonic() > deadline:
+            break
+        time.sleep(0.01)
+    after = os.stat(folder)
+    assert after.st_mtime_ns == before.st_mtime_ns, "precondition"
+    assert after.st_ctime_ns != before.st_ctime_ns, "precondition: the ctime never left its tick"
     assert memory_api._listing(folder) == {"a", "b"}
