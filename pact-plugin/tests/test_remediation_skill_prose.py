@@ -3872,6 +3872,8 @@ def _traced_rows(tmp_path, monkeypatch, source):
 
 
 @pytest.mark.parametrize("source, reaches", [
+    ("def fill(lst):\n    lst.append(read_row())\n\n"
+     "def ask(obj):\n    fill(obj.items)\n    return run(['git', '-C', obj.items[0]])\n", True),
     ("def ask(a, b):\n    return run(['git', '-C', b])\n\n"
      "def entry(xs):\n    return ask(*xs, read_row())\n", True),
     # A node whose proof failed is not proved when it is met again.
@@ -3935,6 +3937,7 @@ def _traced_rows(tmp_path, monkeypatch, source):
      "    def search(self):\n        self.status = read_row()\n        return ask(self)\n\n"
      "def ask(memory):\n    return run(['git', '-C', memory.status])\n", True),
 ], ids=[
+    "through an attribute handed to a writer",
     "through a positional argument after a starred one",
     "a value whose proof failed met again", "control: the same call on another object",
     "through a caller's local", "through the callee's own local", "through a self attribute",
@@ -5934,7 +5937,9 @@ def _writes_into(graph, module: str, function, name: str, attr=None) -> list:
 def _writes_into_uncached(graph, module: str, function, name: str, attr, seen) -> list:
     """(module, def, value) for each value `function` writes into the
     object its local `name` holds, or into a local bound to that same
-    object (`alias = name`); with `attr`, only into that attribute of it.
+    object (`alias = name`); with `attr`, only into that attribute of it,
+    and the attribute handed to a function (`fill(name.attr)`) is the
+    whole of that function's parameter.
     A write is an item or attribute assignment, or a writer method
     (`_CONTAINER_WRITERS`), on a chain that starts from the object
     (`_base`); and, when the object is passed to a project function, each
@@ -5970,6 +5975,11 @@ def _writes_into_uncached(graph, module: str, function, name: str, attr, seen) -
         base = _base(node)
         return isinstance(base, ast.Name) and base.id in names
 
+    def the_attribute(node):
+        # `obj.attr` itself, so what is written into it is any write into it.
+        return (attr is not None and isinstance(node, ast.Attribute) and node.attr == attr
+                and isinstance(node.value, ast.Name) and node.value.id in names)
+
     for sub in ast.walk(function):
         for target, value in _stores(sub):
             if isinstance(target, ast.Attribute) and attr is not None and target.attr == attr and held(target.value):
@@ -5981,8 +5991,10 @@ def _writes_into_uncached(graph, module: str, function, name: str, attr, seen) -
         if isinstance(sub.func, ast.Attribute) and sub.func.attr in _CONTAINER_WRITERS and holds(sub.func.value):
             found += [(module, function, value) for value in [*sub.args, *(item.value for item in sub.keywords)]]
             continue
-        handed = [(index, None) for index, value in enumerate(sub.args) if held(value)] + [
-            (None, item.arg) for item in sub.keywords if item.arg is not None and held(item.value)]
+        handed = [(index, None, None if the_attribute(value) else attr)
+                  for index, value in enumerate(sub.args) if held(value) or the_attribute(value)] + [
+            (None, item.arg, None if the_attribute(item.value) else attr)
+            for item in sub.keywords if item.arg is not None and (held(item.value) or the_attribute(item.value))]
         if not handed:
             continue
         callee = graph.callee(sub, module, function)
@@ -5993,11 +6005,11 @@ def _writes_into_uncached(graph, module: str, function, name: str, attr, seen) -
             node = graph.defs[key]
             positional = [argument.arg for argument in node.args.posonlyargs + node.args.args]
             offset = _call_shift(key, node, sub)
-            for index, keyword in handed:
+            for index, keyword, inner in handed:
                 parameter = keyword if keyword is not None else (
                     positional[index + offset] if index + offset < len(positional) else None)
                 if parameter is not None:
-                    found += _writes_into_uncached(graph, key[0], node, parameter, attr, seen)
+                    found += _writes_into_uncached(graph, key[0], node, parameter, inner, seen)
     return found
 
 
