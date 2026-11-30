@@ -1460,7 +1460,7 @@ class TestReviewDbGateWorktreeRoots:
         own = memory._own_identity(common)
         assert own, "control: the session's own identity is read, so same_owner is passed"
         evidence = bucket_evidence(
-            conn, bucket, roots, root_common=common,
+            conn, bucket, roots or None, root_common=common,
             recorded_dirs=memory_api._recorded_project_dirs,
             same_owner=(
                 functools.partial(memory_api.checkout_is_same_owner, own_id=own[0], own_url=own[1])
