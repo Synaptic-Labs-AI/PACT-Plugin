@@ -81,7 +81,9 @@ def test_a_stale_command_beside_the_defaults_is_refused_unless_marked() -> None:
     current = "run it: track_b.py --samples 3 --jobs 2 --timeout 2700\n"
     stale = "track_b.py --samples 5 --jobs 1 --timeout 1800\n"
     assert _stale_commands(current + stale, defaults) == [stale.strip()]
-    assert _stale_commands(current + "track_b.py \\\n    --samples 5 --jobs 1 --timeout 1800\n", defaults) != []
+    # A backslash-continued command is judged as the one line it runs as.
+    continued = "track_b.py \\\n    --samples 5 --jobs 1 --timeout 1800\n"
+    assert _stale_commands(current + continued, defaults) == ["track_b.py  --samples 5 --jobs 1 --timeout 1800"]
     assert _stale_commands(current + f"{stale.strip()}  ({NON_DEFAULT_EXAMPLE})\n", defaults) == []
 
 
