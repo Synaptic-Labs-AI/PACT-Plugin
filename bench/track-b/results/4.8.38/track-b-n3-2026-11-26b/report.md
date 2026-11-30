@@ -54,7 +54,7 @@ Every outcome here comes instead from `bench/runner/reverify.py`, which scores a
 scratch copy of each retained workspace with the shipped verifier: an
 allowlisted environment, the runner's own pytest config, and a pass only on
 exit 0 with a JUnit report showing at least one passed and no skipped, xfailed,
-failed or errored test. The
+failed or errored test, holding exactly the task's `hidden_test_count` tests. The
 retained workspace itself is never written. Before scoring, each workspace had
 to pass integrity checks under this rule: integrity = HEAD equals the recorded
 commit AND no tracked file modified; untracked session output is allowed because
@@ -101,8 +101,8 @@ verdicts are unchanged. The scorecard lists the change under
   the re-verification's own, 300 s, recorded in every row.
 - `harness` in the scorecard names the code the re-verification ran by git
   object id, which still resolves after a squash merge: `bench/runner` tree
-  0062f14e, `bench/external/runner/prepare.py` blob a2bbf1d5 (with its package
-  `__init__` blobs ce3f99ae and f5539129), and the `bench/tasks` tree 9e55283e,
+  657a23b5, `bench/external/runner/prepare.py` blob ffa25c92 (with its package
+  `__init__` blobs ce3f99ae and f5539129), and the `bench/tasks` tree 37e31107,
   all unmodified in the working tree (`runner_dirty` and
   `tasks_dirty` false), and the verifier's pytest 9.2.0. Its
   `verifier_claude_version`, Claude Code 2.1.332, is the re-verifying host's; the

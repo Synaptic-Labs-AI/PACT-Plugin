@@ -5,30 +5,30 @@
   "plugin_sha": "1befafb314dd8124ad9225b87d0d5b064f0a6af6",
   "plugin_tree_sha": "e668fbf505d74f4eb7b35a543cfa26e70e8b0f1b",
   "harness": {
-    "repo_head": "cf5ca131de25d2ddd06e3f2835efeb7ad0238057",
+    "repo_head": "f6775f0814425626361dd52f92bb38051dd9ef10",
     "runner_dirty": false,
     "tasks_dirty": false,
-    "tasks_tree": "9e55283e7c4bd2efd79346ea7688b353f6c70887",
+    "tasks_tree": "37e3110710519ff2c6f48c100142873871018830",
     "runner_objects": {
-      "bench/runner": "0062f14e5d108a06dc6807ce3a9f2094227bdee2",
+      "bench/runner": "657a23b5dd5bb1828154780bd4a7490d205ec704",
       "bench/external/__init__.py": "f5539129edcd3a769837e7bee1f010ec0375be46",
       "bench/external/runner/__init__.py": "ce3f99ae2d1688a02a8a9940a8691772402024ae",
-      "bench/external/runner/prepare.py": "a2bbf1d58f62ce525914fff75ffb3568b6007bdb"
+      "bench/external/runner/prepare.py": "ffa25c92ec5d1c7385a24af5f204a79e0811e685"
     },
     "bench_pytest_version": "9.2.0",
     "verifier_claude_version": "2.1.332 (Claude Code)"
   },
   "harness_rows": [
     {
-      "repo_head": "cf5ca131de25d2ddd06e3f2835efeb7ad0238057",
+      "repo_head": "f6775f0814425626361dd52f92bb38051dd9ef10",
       "runner_dirty": false,
       "tasks_dirty": false,
-      "tasks_tree": "9e55283e7c4bd2efd79346ea7688b353f6c70887",
+      "tasks_tree": "37e3110710519ff2c6f48c100142873871018830",
       "runner_objects": {
-        "bench/runner": "0062f14e5d108a06dc6807ce3a9f2094227bdee2",
+        "bench/runner": "657a23b5dd5bb1828154780bd4a7490d205ec704",
         "bench/external/__init__.py": "f5539129edcd3a769837e7bee1f010ec0375be46",
         "bench/external/runner/__init__.py": "ce3f99ae2d1688a02a8a9940a8691772402024ae",
-        "bench/external/runner/prepare.py": "a2bbf1d58f62ce525914fff75ffb3568b6007bdb"
+        "bench/external/runner/prepare.py": "ffa25c92ec5d1c7385a24af5f204a79e0811e685"
       },
       "bench_pytest_version": "9.2.0",
       "verifier_claude_version": "2.1.332 (Claude Code)"
@@ -572,7 +572,7 @@
   "retried_attempts": [],
   "verifier_reruns": [],
   "caveats": [
-    "outcome_pass uses hidden tests (pytest exit 0 and a JUnit report with >=1 passed and 0 skipped, 0 xfailed and 0 failed or errored); completed uses the sentinel",
+    "outcome_pass uses hidden tests (pytest exit 0 and a JUnit report with >=1 passed and 0 skipped, 0 xfailed and 0 failed or errored, holding exactly the task's hidden_test_count tests); completed uses the sentinel",
     "status is timeout-first among judged runs: a run that hit its session cap is a timeout even if hidden tests passed; a run the verifier never judged is no_verdict or error whatever its cap",
     "n, rates and means cover measured rows only (success, timeout, hidden_fail, exited_incomplete); error and no_verdict rows are listed under unmeasured and never enter a rate",
     "--retry-errors re-runs error rows only: a no_verdict row (its session finished, every verifier attempt timed out) is never re-run, because a retry re-runs the session and would re-roll the subject",
@@ -589,6 +589,7 @@
   ],
   "derivation": {
     "source": "bench/.runs/track-b/n3-2026-11-26b/results.jsonl",
+    "tasks_root": "bench/tasks",
     "producer": "bench/runner/reverify.py through track_b.build_documents",
     "method": "re-verification of every retained workspace under the shipped verifier",
     "raw_runner_revision": "an earlier runner revision, not in this tree: it ran `python -m pytest -q hidden_tests` from the workspace cwd with the host environment, scored a pass on exit code 0 alone (no JUnit report, no passed/skipped gate), capped the verifier at 120 s with no retry, and recorded no session cap",
@@ -626,6 +627,7 @@
       ],
       "rows": 36,
       "passed": 36,
+      "not_checked": 0,
       "rows_with_untracked_files": 27,
       "untracked_by_row": [
         {
@@ -1172,6 +1174,7 @@
     "verify_redaction": {
       "redacted": 0,
       "failed": []
-    }
+    },
+    "verifier_python_changed": false
   }
 }
