@@ -9,6 +9,11 @@ Used by: the test suite; no production code imports it.
 
 database.py's pre-existing lazy import of memory_api (the CLAUDE.md sync
 helper) is outside both rules and is not checked here.
+
+The scan reads each module's own import statements only. At runtime,
+importing `scripts.database` runs the package `__init__`, which loads
+every module, project_identity and memory_api included; that load is not
+what these rules govern.
 """
 
 import ast
