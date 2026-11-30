@@ -1467,6 +1467,21 @@ def test_redact_tree_fails_closed_on_what_it_cannot_redact(tmp_path: Path, monke
     assert not locked.exists() and not stuck.exists() and not (run_dir / "named").is_symlink()
 
 
+def test_redact_tree_fails_closed_on_a_directory_it_cannot_list(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    hidden = run_dir / "workspace" / "hidden"
+    hidden.mkdir(parents=True)
+    (hidden / "env.txt").write_text(f"ANTHROPIC_AUTH_TOKEN={TOKEN}\n", encoding="utf-8")
+    hidden.chmod(0)
+    if os.access(hidden, os.R_OK):
+        hidden.chmod(0o700)
+        pytest.skip("running as a user that can list a mode-000 directory")
+    _done, failed = track_b.redact_tree([run_dir], [TOKEN])
+    # Never skipped in silence: removed, as an unredactable file is deleted, and recorded.
+    assert failed == [{"path": "run/workspace/hidden", "reason": "unlistable directory", "size": None, "action": "deleted"}]
+    assert not hidden.exists()
+
+
 def test_a_token_file_in_a_read_only_directory_is_masked_in_place(tmp_path: Path) -> None:
     temp_root, live, run_dir = _scan_tree(tmp_path)
     ro = run_dir / "workspace" / "ro"

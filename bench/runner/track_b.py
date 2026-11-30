@@ -1574,7 +1574,7 @@ def redact_tree(roots: list[Path], secrets: list[str]) -> tuple[list[str], list[
     """Redact every secret form from every file under roots (no links followed), for when the
     reference scan could not run. Fails closed: a file that cannot be read and rewritten is
     masked in place (_mask_secrets); one that cannot be masked either, a link naming a secret,
-    or a special file is deleted. Returns (files redacted, [{path, reason, size, action}])."""
+    a special file, or a directory the walk cannot list is deleted. Returns (files redacted, [{path, reason, size, action}])."""
     values = _secret_forms(secrets)
     done: list[str] = []
     failed: list[dict[str, Any]] = []
@@ -1608,10 +1608,26 @@ def redact_tree(roots: list[Path], secrets: list[str]) -> tuple[list[str], list[
         finally:
             os.close(parent)
 
+    def unlistable(exc: OSError, root: Path) -> None:
+        # A directory the walk cannot list hides whatever it holds from this pass: it is removed
+        # (a removal makes each directory writable first), as an unredactable file is deleted.
+        path = Path(exc.filename) if exc.filename else root
+        label = f"{root.name}/{path.relative_to(root).as_posix()}" if path != root else root.name
+        action = "not removed: the scanned root itself"
+        if path != root:
+            try:
+                _remove_tree(path, root=root)
+                action = "deleted"
+            except OSError as error:
+                action = f"not removed: {type(error).__name__}"
+        failed.append({"path": label, "reason": "unlistable directory", "size": None, "action": action})
+
     for root in roots:
         if root.is_symlink() or not root.is_dir():
             continue
-        for directory, dirs, names in os.walk(root, followlinks=False, onerror=lambda exc: None):
+        for directory, dirs, names in os.walk(
+            root, followlinks=False, onerror=lambda exc, root=root: unlistable(exc, root)
+        ):
             links = [name for name in dirs if (Path(directory) / name).is_symlink()]
             for name in [*names, *links]:
                 path = Path(directory) / name
