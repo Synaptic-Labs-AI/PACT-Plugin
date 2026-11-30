@@ -919,8 +919,8 @@ class TestRekeyCounterMeaning:
         `f-old` and `f-new` each carry an edge to the other. Re-pointing both
         ends onto `f-new` yields ONE self-loop row, but TWO edges moved, and
         the counter must report the edges. Summing the two INSERT rowcounts
-        would report 3 (the second INSERT is `INSERT OR IGNORE`), which is the
-        drift this arm exists to catch.
+        would report 1 (the second INSERT is `INSERT OR IGNORE` onto the row
+        the first made), which is the drift this arm exists to catch.
         """
         _seed(
             rekey_env,

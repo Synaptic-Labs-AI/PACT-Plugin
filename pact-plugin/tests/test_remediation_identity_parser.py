@@ -341,8 +341,9 @@ class TestAControlCharacterInTheOriginDeclines:
         assert pi.classify_remote_origin("../rel\tpath") == pi.classify_remote_origin("../rel path")
 
     def test_a_trailing_newline_is_part_of_the_value(self):
-        """git keeps it and reaches no repository (see
-        test_a_trailing_newline_or_space_declines), so a network remote with
+        """git keeps it and reaches no repository (see test_project_identity_canonical.py's
+        test_a_trailing_newline_declines_and_a_trailing_space_is_unusable_on_https),
+        so a network remote with
         one declines; a local path with one still falls through."""
         assert pi.classify_remote_origin("https://host/o/r\n") == (DECLINE, None)
         assert pi.classify_remote_origin("/srv/repo\n") == (NO_PORTABLE, None)
@@ -2135,9 +2136,9 @@ def _peak_bytes(read) -> tuple:
 
 
 class TestAnOversizedGitFileIsNotReadWhole:
-    """Every reader of a `.git` file or a worktree admin `gitdir` file reads
-    at most git's 1 MiB limit and treats a longer file as naming nothing;
-    a planted file far larger than the limit is never held in memory."""
+    """Every reader of a `.git` file or a worktree admin `gitdir` file treats
+    a file longer than git's 1 MiB limit as naming nothing, and a planted
+    64 MiB file is never held in memory: each read peaks under LIMIT."""
 
     LIMIT = 8 << 20
 
@@ -2787,14 +2788,14 @@ print("imported without", len(optional), "flags")
 
 
 class TestEveryOpenFlagReadInTheClaimingModulesIsPortable:
-    """project_identity.py, memory_api.py and session_end.py promise that
+    """git_helpers.py, project_identity.py, memory_api.py and session_end.py promise that
     their open-flag readers run on a platform lacking an optional flag. Their
     every `os.O_*` read is found in the parse, module-level constants and
     default arguments included, and checked three ways: no read names an
     optional flag directly, each function reading one runs with every
     optional flag deleted, and each module imports with them deleted.
 
-    The population is those three modules. state_file.py, working_memory.py,
+    The population is those four modules. state_file.py, working_memory.py,
     session_resume.py, the merge_guard hooks and session_init.py read
     optional flags directly, but they make no such promise and their readers
     are not changed alongside these, so they sit outside this census, not

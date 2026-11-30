@@ -191,11 +191,10 @@ class TestNormalizationEquivalence:
         assert pi.normalize_remote_url("git@host:~") == "host/~git"
         assert pi.normalize_remote_url("ssh://git@host/~") == "host/~git"
 
-    def test_the_literal_format_is_pinned_in_exactly_one_place(self):
-        """The user-visible shape, pinned once so a format change is one edit.
-
-        Every other arm compares outputs; this one is the single literal.
-        """
+    def test_the_literal_format_is_pinned(self):
+        """The user-visible shape, `host/owner/repo` with the path's case
+        kept, as a literal: a format change fails here by name. Other arms
+        pin literal ids too."""
         assert (
             pi.normalize_remote_url("git@gitlab.com:Org/Repo.git")
             == "gitlab.com/Org/Repo"

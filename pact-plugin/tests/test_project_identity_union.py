@@ -513,9 +513,11 @@ class TestDisclosure:
     def test_a_relative_only_bucket_is_included_as_unverified(
         self, union_env, caplog
     ):
-        """The live store's own shape (relative file rows only). Catches a gate
-        that excludes a bucket it cannot judge — which would drop the 2,535-row
-        bucket this change exists to reach."""
+        """The live store's own shape (relative file rows only), read because
+        the fixture records a session that wrote it: relative rows alone
+        neither place nor exclude a bucket. Catches a gate that excludes a
+        bucket it cannot judge — which would drop the 2,535-row bucket this
+        change exists to reach."""
         _seed(
             union_env,
             [("l1", "legacy", LEGACY, "2026-01-01T00:00:00+00:00")],
