@@ -1990,8 +1990,13 @@ class TestSyncReportsItsReadScope:
             ["sync", "--db-path", str(store), "--claude-md-root", str(repo)], capfd
         )
         assert code == 0, envelope
-        read_scope = envelope["result"]["read_scope"]
-        assert read_scope == ["github.com/o/proj", "proj"]
+        assert envelope["result"]["read_scope"] == ["github.com/o/proj", "proj"]
+        # The secretary binds the scope from `project-id show`, so the count
+        # below uses show's, and it must be sync's.
+        code, show = _cli(["project-id", "show", "--db-path", str(store)], capfd)
+        assert code == 0, show
+        read_scope = show["result"]["read_scope"]
+        assert read_scope == envelope["result"]["read_scope"], (read_scope, envelope)
 
         conn = sqlite3.connect(str(store))
         try:
