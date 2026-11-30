@@ -10,9 +10,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
+import time
 import types
 import uuid
 from pathlib import Path
@@ -892,6 +894,60 @@ def test_redact_tree_redacts_when_the_scan_itself_fails(tmp_path: Path) -> None:
     assert TOKEN not in (run_dir / "pty.log").read_text(encoding="utf-8")
 
 
+def test_processes_left_behind_lists_only_orphans_of_this_runner() -> None:
+    me, other = os.getuid(), os.getuid() + 1
+    before = {1: (0, "1", 0, "init"), 50: (1, "50", me, "bash"), 100: (50, "100", me, "runner"),
+              200: (1, "200", me, "daemon"), 210: (1, "210", me, "old-orphan")}
+    after = {
+        **before,
+        300: (1, "300", me, "escaped"),          # reparented to init: left behind
+        301: (50, "301", me, "adopted"),         # reparented to an ancestor of the runner: left behind
+        302: (100, "302", me, "verifier"),       # the runner's own child: not
+        303: (302, "303", me, "grandchild"),     # its descendant: not
+        304: (200, "304", me, "unrelated"),      # child of a process outside the lineage: not
+        305: (1, "305", other, "other-user"),    # another uid: not
+        200: (1, "999", me, "reused-pid"),       # same pid, new start time: a new orphan
+    }
+    left = track_b.processes_left_behind(before, after, runner=100)
+    assert [item["pid"] for item in left] == [200, 300, 301]
+
+
+def test_an_orphan_that_dropped_the_marker_survives_the_sweep_and_is_found(tmp_path: Path) -> None:
+    # sec-r8's measured escape: env -i drops the run marker and cd / leaves the job dir, so the
+    # sweep cannot see it; the census finds it as an orphan of this process's lineage.
+    marker = "pb-escape-test"
+    tag = f"{uuid.uuid4().int % 10**6:06d}"  # a unique fraction, so each sleep is findable
+    before = track_b._process_table()
+    env = {**os.environ, track_b.RUN_MARKER_KEY: marker}
+    for prefix, seconds in (("", "61"), ("env -i ", "62")):
+        subprocess.run(["sh", "-c", f"cd / && {prefix}setsid nohup sleep {seconds}.{tag} >/dev/null 2>&1 &"],
+                       env=env, check=True)
+    time.sleep(0.5)
+
+    def pid_of(seconds: str) -> int | None:
+        for pid in track_b._process_table():
+            try:
+                if f"{seconds}.{tag}".encode() in Path(f"/proc/{pid}/cmdline").read_bytes():
+                    return pid
+            except OSError:
+                continue
+        return None
+
+    kept, escaped = pid_of("61"), pid_of("62")
+    try:
+        assert kept and escaped
+        killed = track_b.sweep_run_processes(marker, [tmp_path])
+        assert kept in killed and escaped not in killed  # the measured gap
+        assert escaped in [item["pid"] for item in track_b.processes_left_behind(before)]
+    finally:
+        for pid in (kept, escaped):
+            if pid:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+
 def test_run_one_redacts_run_files_when_the_scan_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[list[Path]] = []
 
@@ -1451,6 +1507,7 @@ class _Child:
         (False, True, "replaced-hidden"),
         (False, True, "made-writable"),
         (False, True, "unverifiable"),
+        (False, True, "left-behind"),
     ],
     ids=[
         "plugin-untouched",
@@ -1470,6 +1527,7 @@ class _Child:
         "replaced-hidden-tests-dirties",
         "made-writable-workspace-dirties",
         "unverifiable-workspace-dirties",
+        "process-left-behind-dirties",
     ],
 )
 def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_verifying(
@@ -1543,6 +1601,9 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         "sweep_run_processes",
         lambda marker, roots: order.append("sweep") or sweep_roots.append(roots) or stragglers.get(len(sweep_roots) - 1, []),
     )
+    # The host's own process churn is not this run's; an arm plants an orphan the sweeps missed.
+    left = [{"pid": 4343, "comm": "sleep"}] if plant == "left-behind" else []
+    monkeypatch.setattr(track_b, "processes_left_behind", lambda before: list(left))
 
     def hidden(task: object, workspace: Path, run_dir: Path, **kwargs: object) -> dict[str, object]:
         # The verifier runs under the job marker, so the second sweep can find its children.
@@ -1572,11 +1633,13 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         assert track_b._VENV_WINDOWS == {"other-job": {"run-1/probe/pact/sample-1"}}
         assert result["isolation"]["clean"] is False
         return
-    if plant in ("swept-before", "swept-after", "replaced-hidden", "made-writable", "unverifiable"):
-        # A process left to kill, hidden tests the subject replaced, or a workspace the runner
-        # had to make writable (or could not enter) is recorded: not clean.
+    if plant in ("swept-before", "swept-after", "replaced-hidden", "made-writable", "unverifiable", "left-behind"):
+        # A process left to kill or left behind, hidden tests the subject replaced, or a workspace
+        # the runner had to make writable (or could not enter) is recorded: not clean.
         if plant == "replaced-hidden":
             assert result["hidden"]["replaced_hidden_tests"] == "directory"
+        elif plant == "left-behind":
+            assert result["isolation"]["surviving_processes"] == [{"pid": 4343, "comm": "sleep"}]
         elif plant in ("swept-before", "swept-after"):
             key = "before_verify" if plant == "swept-before" else "after_verify"
             assert result["isolation"]["swept_pids"][key] == [4242]

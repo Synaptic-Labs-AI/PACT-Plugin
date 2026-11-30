@@ -858,6 +858,60 @@ def sweep_run_processes(marker: str, roots: list[Path], passes: int = 5) -> list
     return sorted(killed)
 
 
+def _process_table() -> dict[int, tuple[int, str, int, str]]:
+    """{pid: (ppid, start time, uid, comm)} for every process /proc lets this uid read; the
+    start time (clock ticks since boot) tells a reused pid from the process it replaced."""
+    table: dict[int, tuple[int, str, int, str]] = {}
+    try:
+        entries = [int(entry) for entry in os.listdir("/proc") if entry.isdigit()]
+    except OSError:
+        return table
+    for pid in entries:
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as fh:
+                raw = fh.read()
+            uid = os.stat(f"/proc/{pid}").st_uid
+        except OSError:
+            continue
+        head, _, rest = raw.rpartition(b")")
+        fields = rest.split()
+        if len(fields) < 20:
+            continue
+        table[pid] = (int(fields[1]), fields[19].decode(), uid, head.partition(b"(")[2].decode(errors="replace"))
+    return table
+
+
+def processes_left_behind(before: dict[int, tuple[int, str, int, str]],
+                          after: dict[int, tuple[int, str, int, str]] | None = None,
+                          runner: int | None = None) -> list[dict[str, Any]]:
+    """Processes the sweep could not find: started since before, owned by this uid, and
+    orphaned, that is reparented to pid 1 or to an ancestor of the runner (the only places a
+    process the session or the verifier started can be adopted, whatever it did to its
+    environment, cwd, session or process group; the runner's own children are never there). A process another tool
+    starts under an ancestor in the same window is listed too, which only fails closed. Not
+    found: a process handed to a pre-existing server (systemd-run --user, a running tmux).
+    Linux /proc only; where /proc is absent this finds nothing."""
+    after = _process_table() if after is None else after
+    runner = os.getpid() if runner is None else runner
+
+    def lineage(pid: int) -> list[int]:
+        chain: list[int] = []
+        while pid in after and pid not in chain:
+            chain.append(pid)
+            pid = after[pid][0]
+        return chain
+
+    adopters = {1, *lineage(runner)[1:]}
+    uid = os.getuid()
+    left = []
+    for pid, (ppid, start, owner, comm) in after.items():
+        if owner != uid or before.get(pid, (0, None))[1] == start:
+            continue
+        if ppid in adopters:
+            left.append({"pid": pid, "comm": comm})
+    return sorted(left, key=lambda item: item["pid"])
+
+
 def tree_fingerprint(root: Path, byte_cap: int | None = None) -> str | None:
     """A sha256 over root's entries (relative path, mode, size, and file bytes or link target),
     walked in sorted order without following links, or None when root is absent. Taken before
@@ -1818,6 +1872,8 @@ def run_one(
         # the startup screens and the post-run quiet window that elapsed_seconds includes.
         "session_seconds": None,
     }
+    # Taken before the session starts, so anything it leaves behind is new against it.
+    before_session = _process_table()
     started = time.time()
     child = None
     log = log_path.open("w", encoding="utf-8")
@@ -1965,6 +2021,9 @@ def run_one(
         # subject, and its workspace/ copy only exists after this sweep (archive_live), so no
         # subject process can be running there yet; the marker catches children elsewhere.
         swept_after = sweep_run_processes(live.name, [live])
+        # A process that dropped the run marker and left the job directory escapes both sweeps;
+        # it is found as an orphan the session left behind, and the row is not clean.
+        left_behind = processes_left_behind(before_session)
         archive = archive_live(live, run_dir)
         result["live_workspace"] = str(workspace)
         result["workspace"] = archive["workspace"] or str(workspace)
@@ -1980,6 +2039,7 @@ def run_one(
             scan = {"error": f"{type(exc).__name__}: {exc}", "clean": False}
             scan["redacted"], scan["redaction_failed"] = redact_tree([run_dir, live], [token] if token else [])
         scan["swept_pids"] = {"before_verify": swept, "after_verify": swept_after}
+        scan["surviving_processes"] = left_behind
         scan["archive_error"] = archive["error"]
         scan["verifier_python_changed"] = venv_before != tree_fingerprint(BENCH_PYTHON.parent.parent)
         scan["verifier_python_window_overlap"] = _venv_window_close(window)
@@ -2000,6 +2060,7 @@ def run_one(
             or scan["cleanup_error"]
             or swept
             or swept_after
+            or left_behind
             or (result["hidden"] or {}).get("replaced_hidden_tests") is not None
             or (result["hidden"] or {}).get("workspace_made_writable")
             or (result["hidden"] or {}).get("workspace_unverifiable")

@@ -219,7 +219,14 @@ is closable by environment-only isolation:
   or LSP servers; Track B configures none) do not pass through the wrapper.
 - Before verification the runner kills every process that carries the job's
   marker or runs inside the job directory, including setsid and nohup
-  descendants.
+  descendants. A process that drops the marker (`env -i`) and leaves the job
+  directory escapes that sweep; after verification the runner lists every process
+  of its uid started since the session began that was orphaned to pid 1 or to an
+  ancestor of the runner, records it under `isolation.surviving_processes`
+  without killing it, and the row is not clean. A process started meanwhile by
+  something else under the same ancestor is listed too. A process handed to an
+  already running server (`systemd-run --user`, an existing tmux server) is not
+  orphaned and is not found.
 - Nothing the runner copies from the probe names a path in the repository or the
   operator's home. The subject's .claude.json keeps only its own workspace under
   `projects`, every copied settings and state file is filtered for such paths,
