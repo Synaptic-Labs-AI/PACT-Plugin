@@ -2553,7 +2553,6 @@ def test_a_torn_reads_notice_is_not_printed_beside_the_repeats_verdict(
     verified. Only the kept attempt's notices print, and the torn read's
     once-per-process mark is rolled back. RED WHEN the torn read's unproven
     notice prints beside the verified answer."""
-    from contextlib import closing
 
     repo, store = canonical_session
     (repo / "a.py").write_text("x\n")
