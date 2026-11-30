@@ -2525,7 +2525,7 @@ class TestADeclineCausePrintsOneRemedyOnEveryVerb:
         )
         prefix_code, prefix = _cli(["get", "abc1234", "--db-path", str(store)], capfd)
         assert show["result"]["decline_reason"] == {
-            "source": show["result"]["decline_reason"]["source"],
+            "source": "CLAUDE_PROJECT_DIR",
             "reason": "origin_unreadable",
             "override_path": None,
         }, show
