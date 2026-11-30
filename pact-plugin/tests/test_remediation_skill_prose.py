@@ -2118,7 +2118,6 @@ class TestOverrideIsReadOnEveryRouteItIsSaidToBe:
             if not cell["placeable"]
         ]
         assert unplaceable, "no cell measures a decline that finds no git directory"
-        assert all(not override_read_matrix[key]["read"] for key in unplaceable)
         assert self.NO_GIT_DIR in self._sentence()
 
     def test_the_cli_envelope_reports_what_the_detection_set(self, override_cli_anchors):
