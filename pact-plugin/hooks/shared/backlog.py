@@ -1585,7 +1585,9 @@ def _slug_from_remote_url(url: Any) -> Optional[Tuple[str, str]]:
     read by `project_identity.normalize_remote_url`, and only an id that is
     `github.com/<owner>/<repo>` gives a slug. Every spelling, port, `.git`
     form, host fold (www.github.com, ssh.github.com) and refusal
-    (a backslash, more than one `@`, a leading-zero port) is the id's.
+    (a backslash, more than one `@`) is the id's; a leading-zero port is
+    read as git reads it, in decimal (`:022` is port 22, which git passes to
+    ssh as `-p 022`), so it gives the slug its port would.
     Names come back lower-cased, as the id holds them; GitHub resolves them
     case-insensitively. Any other id (GitHub Enterprise, another forge, a
     decline) returns None and the chain falls through to `gh repo view`.
