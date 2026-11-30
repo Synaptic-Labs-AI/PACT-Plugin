@@ -60,8 +60,9 @@ def _add_url(repo: Path, url: str) -> None:
 class TestTheOriginIsTheUrlGitFetches:
     """The origin is the first `remote.origin.url` in the repository's own
     config. git fetches from the first of several urls; the last one is a
-    push-only url. A first url that does not come from the repository's own
-    config file declines."""
+    push-only url. A url that comes from an included file is skipped
+    wherever it sits, so the first of the repository's own urls is the
+    origin."""
 
     def test_the_first_of_two_urls_wins(self, tmp_path):
         assert_outside_repository(tmp_path)
