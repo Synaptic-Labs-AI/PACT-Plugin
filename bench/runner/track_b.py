@@ -602,7 +602,7 @@ def _verifier_env(run_dir: Path, marker: str | None = None) -> dict[str, str]:
     # Fresh for every verification: a directory left by an earlier attempt (or planted as a
     # link) could carry a sitecustomize, .pth or pytest cache into the verdict.
     for path in (home, tmp):
-        _fresh_dir(path)
+        fresh_dir(path)
     env = {
         key: value
         for key, value in os.environ.items()
@@ -635,12 +635,13 @@ def _verifier_dir(run_dir: Path) -> Path:
     return verify
 
 
-def _fresh_dir(path: Path) -> None:
-    """Remove whatever is at path (a link is unlinked, never followed) and create it empty."""
+def fresh_dir(path: Path) -> None:
+    """Remove whatever is at path (a link is unlinked, never followed) and create it empty. A
+    directory goes through _remove_tree, so one subject code left read-only is removed too."""
     if path.is_symlink() or path.is_file():
         path.unlink()
     elif path.exists():
-        shutil.rmtree(path)
+        _remove_tree(path)
     path.mkdir(parents=True)
 
 
@@ -1003,7 +1004,7 @@ def archive_live(live: Path, run_dir: Path) -> dict[str, Any]:
                 continue
             target = run_dir / name
             if target.exists():
-                shutil.rmtree(target)
+                _remove_tree(target)
             try:
                 os.rename(source, target)
             except OSError:
@@ -1015,7 +1016,8 @@ def archive_live(live: Path, run_dir: Path) -> dict[str, Any]:
                     return found
 
                 shutil.copytree(source, target, symlinks=True, ignore=ignore)
-                shutil.rmtree(source)
+                # The subject's tree: it may hold read-only directories.
+                _remove_tree(source)
                 record["skipped_special"] += len(skipped)
         if (run_dir / "workspace").is_dir():
             record["workspace"] = str(run_dir / "workspace")
@@ -2820,17 +2822,22 @@ def read_result_rows(path: Path, unique: bool = True) -> list[dict[str, Any]]:
     return rows
 
 
-def _lock_run_id(out_dir: Path) -> int:
-    """An exclusive, non-blocking lock on out_dir/.lock, held (as the returned fd) for the
-    whole matrix: two invocations on one run-id would schedule the same jobs, append duplicate
-    rows and archive each other's sample directories mid-session."""
-    fd = os.open(out_dir / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+def lock_dir(directory: Path, refusal: str) -> int:
+    """An exclusive, non-blocking lock on directory/.lock, held (as the returned fd) by the
+    caller for as long as it writes there; a second holder stops with refusal."""
+    fd = os.open(directory / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(fd)
-        raise SystemExit(f"{out_dir}: another track_b run holds this run-id; wait for it or pick another --run-id") from None
+        raise SystemExit(f"{directory}: {refusal}") from None
     return fd
+
+
+def _lock_run_id(out_dir: Path) -> int:
+    """lock_dir for the whole matrix: two invocations on one run-id would schedule the same
+    jobs, append duplicate rows and archive each other's sample directories mid-session."""
+    return lock_dir(out_dir, "another track_b run holds this run-id; wait for it or pick another --run-id")
 
 
 def run_matrix(args: argparse.Namespace) -> int:

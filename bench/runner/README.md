@@ -117,11 +117,19 @@ shipped verifier, after integrity checks (recorded HEAD, no modified tracked
 file, nothing newer than `pty.log`), and writes a scorecard through the same
 producer with a `derivation` block. It reads each row's workspace and `pty.log`
 from the run directory inside `--source`, never from the absolute path the row
-recorded, so a retained run copied elsewhere re-verifies the same. A verifier
+recorded, so a retained run copied elsewhere re-verifies the same, provided the
+copy keeps file modification times (`cp -a` or `rsync -a`; a plain `cp -r`
+or `scp` without `-p` resets them, and rows then fail the "newer than
+`pty.log`" check). A verifier
 raise on one row is that row's harness error, never an abort of the whole
 re-verification, and each row's scratch copy is removed even when it holds
 read-only directories (a removal that still fails is recorded as
-`scratch_cleanup_error`). Its rows name
+`scratch_cleanup_error`). A re-run into the same `--out` removes each row's
+earlier `verify/` tree the same way, and a failure there is that row's error.
+It refuses a `--source` with no `results.jsonl`, an `--out` that is, holds or
+sits inside `--source`, and a second re-verification into one `--out` (locked
+by `.lock`). It exits 0 only when the source held rows, every row passed
+integrity and the re-verification judged every one. Its rows name
 no plugin, so it takes a required `--plugin-sha` and refuses a probe whose
 manifest names another commit. Its outputs are private (files 0600,
 directories 0700) and have the provider token redacted, as the runner's are. Its

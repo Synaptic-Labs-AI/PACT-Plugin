@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import os
 import time
 from pathlib import Path
 
@@ -176,3 +177,143 @@ def test_a_crashed_job_row_records_the_harness(tmp_path: Path, monkeypatch: pyte
     monkeypatch.setattr(track_b, "run_one", crash)
     assert track_b.run_matrix(_matrix(tmp_path, samples=1)) == 1
     assert _rows(tmp_path / "out" / "run-x")[0]["harness"] == {"repo_head": "h"}
+
+
+# --- re-verification: refusals, exit code, re-runs into the same --out, lock ---------------
+
+from runner import reverify  # noqa: E402
+from test_track_b_status import PLUGIN_SHA, _pass_hidden, _probe_manifest, _reverify_fixture, _unlock_all  # noqa: E402
+
+
+def _reverify_args(source: Path, out: Path, tasks: Path, probe: Path, samples: int = 1) -> list[str]:
+    return ["--source", str(source), "--out", str(out), "--run-id", "r", "--model", "m", "--samples", str(samples),
+            "--probe", str(probe), "--plugin-sha", PLUGIN_SHA[:7], "--tasks-root", str(tasks)]
+
+
+def test_reverify_refuses_a_source_with_no_results_file(tmp_path: Path) -> None:
+    probe = _probe_manifest(tmp_path / "probe")
+    with pytest.raises(SystemExit, match="has no results.jsonl"):
+        reverify.main(_reverify_args(tmp_path / "typo", tmp_path / "out", tmp_path, probe, samples=3))
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("shape", ["same", "out-inside-source", "source-inside-out"])
+def test_reverify_refuses_an_out_that_overlaps_the_source(tmp_path: Path, shape: str) -> None:
+    source = tmp_path / "run"
+    source.mkdir()
+    (source / "results.jsonl").write_text("", encoding="utf-8")
+    out = {"same": source, "out-inside-source": source / "reverify", "source-inside-out": tmp_path}[shape]
+    with pytest.raises(SystemExit, match="overlaps --source"):
+        reverify.main(_reverify_args(source, out, tmp_path, _probe_manifest(tmp_path / "probe")))
+    assert not (source / "reverify").exists() and not (source / "scorecard.json").exists()
+
+
+def test_reverify_exit_code_needs_rows_integrity_and_a_judgement() -> None:
+    good = {"integrity": {"passed": True}, "error": None}
+    assert reverify.reverify_exit_code([good]) == 0
+    assert reverify.reverify_exit_code([]) == 1
+    assert reverify.reverify_exit_code([good, {**good, "integrity": {"passed": False}}]) == 1
+    assert reverify.reverify_exit_code([good, {**good, "error": "VerifierError: RuntimeError: x"}]) == 1
+    # The original session's own error is that row's record, not a failure of this re-verification.
+    assert reverify.reverify_exit_code([{**good, "error": "RuntimeError: spawn failed"}]) == 0
+
+
+def test_reverify_exits_1_when_every_verifier_raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    row, source, tasks = _reverify_fixture(tmp_path)
+    (source / "results.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("verifier setup failed")
+
+    monkeypatch.setattr(reverify.track_b, "run_hidden_tests", boom)
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {})
+    assert reverify.main(_reverify_args(source, tmp_path / "out", tasks, _probe_manifest(tmp_path / "probe"))) == 1
+
+
+def test_a_reverification_rerun_into_the_same_out_survives_a_read_only_verifier_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row, source, tasks = _reverify_fixture(tmp_path)
+    out = tmp_path / "out"
+
+    def lock_home(task, workspace, run_dir, attempts=2, marker=None):
+        locked = run_dir / "verifier-home" / "cache"
+        locked.mkdir(parents=True)
+        (locked / "f").write_text("x", encoding="utf-8")
+        locked.chmod(0o500)
+        return _pass_hidden(task, workspace, run_dir)
+
+    monkeypatch.setattr(reverify.track_b, "run_hidden_tests", lock_home)
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    try:
+        assert reverify.reverify_row(row, source, out, tasks)["status"] == "success"
+        assert reverify.reverify_row(row, source, out, tasks)["status"] == "success"
+    finally:
+        _unlock_all(out)
+
+
+def test_a_failed_verify_dir_removal_is_that_rows_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    row, source, tasks = _reverify_fixture(tmp_path)
+
+    def refuse(path: Path) -> None:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(reverify.track_b, "fresh_dir", refuse)
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    new = reverify.reverify_row(row, source, tmp_path / "out", tasks)
+    assert new["status"] == "error" and new["error"].startswith("VerifierError: PermissionError")
+
+
+def test_fresh_dir_removes_a_read_only_tree(tmp_path: Path) -> None:
+    target = tmp_path / "verifier-home"
+    (target / "locked").mkdir(parents=True)
+    (target / "locked" / "f").write_text("x", encoding="utf-8")
+    (target / "locked").chmod(0o500)
+    try:
+        track_b.fresh_dir(target)
+    finally:
+        if (target / "locked").exists():
+            _unlock_all(target)
+    assert target.is_dir() and not any(target.iterdir())
+
+
+def test_a_second_reverification_into_one_out_stops(tmp_path: Path) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "results.jsonl").write_text("", encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    held = track_b.lock_dir(out, "held")
+    try:
+        with pytest.raises(SystemExit, match="another re-verification holds this --out"):
+            reverify.main(_reverify_args(source, out, tmp_path, _probe_manifest(tmp_path / "probe")))
+    finally:
+        os.close(held)
+    assert not (out / "scorecard.json").exists()
+
+
+def test_archive_live_removes_a_read_only_tree_on_the_copy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    live, run_dir = tmp_path / "live", tmp_path / "run"
+    (live / "workspace" / "locked").mkdir(parents=True)
+    (live / "workspace" / "locked" / "f").write_text("x", encoding="utf-8")
+    (live / "workspace" / "locked").chmod(0o500)
+    run_dir.mkdir()
+    # A stale target from an earlier attempt, read-only too: replaced, not an archive error.
+    (run_dir / "workspace" / "old").mkdir(parents=True)
+    (run_dir / "workspace" / "old" / "f").write_text("x", encoding="utf-8")
+    (run_dir / "workspace" / "old").chmod(0o500)
+
+    def cross_device(*args, **kwargs):
+        raise OSError(18, "Invalid cross-device link")
+
+    monkeypatch.setattr(track_b.os, "rename", cross_device)
+    try:
+        record = track_b.archive_live(live, run_dir)
+    finally:
+        for root in (live, run_dir):
+            if root.exists():
+                _unlock_all(root)
+    assert record["error"] is None
+    assert not (live / "workspace").exists()
+    assert (run_dir / "workspace" / "locked" / "f").is_file() and not (run_dir / "workspace" / "old").exists()

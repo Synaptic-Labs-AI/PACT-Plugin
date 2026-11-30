@@ -666,7 +666,7 @@ def test_reverify_expands_every_path_argument(tmp_path: Path, monkeypatch: pytes
         "--source", "~/src", "--out", "~/out", "--run-id", "r", "--model", "m", "--samples", "1",
         "--probe", "~/probe", "--tasks-root", "~/tasks", "--caveats-file", "~/caveats.json",
         "--plugin-sha", PLUGIN_SHA[:8],
-    ]) == 0
+    ]) == 1  # an empty source judges nothing (exit 1); the documents are still written
     assert seen["probe"] == home / "probe"
     scorecard = json.loads((home / "out" / "scorecard.json").read_text(encoding="utf-8"))
     assert "a caveat" in scorecard["caveats"]
@@ -927,7 +927,7 @@ def test_reverify_caveats_do_not_restate_the_shipped_runner_s_elapsed_definition
     assert reverify.main([
         "--source", "~/src", "--out", "~/out", "--run-id", "r", "--model", "m", "--samples", "1",
         "--probe", "~/probe", "--tasks-root", "~/tasks", "--plugin-sha", PLUGIN_SHA,
-    ]) == 0
+    ]) == 1  # an empty source judges nothing (exit 1); the documents are still written
     scorecard = json.loads((home / "out" / "scorecard.json").read_text(encoding="utf-8"))
     elapsed = [caveat for caveat in scorecard["caveats"] if caveat.startswith("elapsed_seconds")]
     assert elapsed == [reverify.ELAPSED_CAVEAT]
@@ -976,7 +976,7 @@ def test_reverify_states_when_it_had_no_secret_to_redact(tmp_path: Path, monkeyp
     assert reverify.main([
         "--source", "~/src", "--out", "~/out", "--run-id", "r", "--model", "m", "--samples", "1",
         "--probe", "~/probe", "--plugin-sha", PLUGIN_SHA, "--tasks-root", "~/tasks",
-    ]) == 0
+    ]) == 1  # an empty source judges nothing (exit 1); the documents are still written
     derivation = json.loads((home / "out" / "scorecard.json").read_text(encoding="utf-8"))["derivation"]
     assert derivation["redaction"].startswith("none:")
 
@@ -1960,7 +1960,8 @@ def test_reverify_publishes_the_probe_plugin_only_when_it_is_the_named_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     probe = _probe_manifest(tmp_path / "probe")
-    assert _reverify_main(tmp_path, monkeypatch, "--probe", str(probe), "--plugin-sha", PLUGIN_SHA[:7]) == 0
+    # An empty source judges nothing (exit 1); the documents are still written.
+    assert _reverify_main(tmp_path, monkeypatch, "--probe", str(probe), "--plugin-sha", PLUGIN_SHA[:7]) == 1
     scorecard = json.loads((tmp_path / "out" / "scorecard.json").read_text(encoding="utf-8"))
     assert (scorecard["plugin_version"], scorecard["plugin_sha"]) == ("4.8.38", PLUGIN_SHA)
     assert scorecard["derivation"]["plugin"]["expected_sha"] == PLUGIN_SHA[:7]

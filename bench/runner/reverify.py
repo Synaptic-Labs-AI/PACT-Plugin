@@ -380,9 +380,6 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
         new["error"] = "IntegrityError: " + "; ".join(failures)
     else:
         verify_dir = out / "verify" / str(row["task"]) / str(row["condition"]) / f"sample-{int(row['sample'])}"
-        if verify_dir.exists():
-            shutil.rmtree(verify_dir)
-        verify_dir.mkdir(parents=True)
         scratch = Path(tempfile.mkdtemp(prefix="pact-track-b-reverify-"))
         # A per-row marker: subject code the hidden tests import can start detached children,
         # and the sweep finds them by it (or by a cwd inside the scratch copy).
@@ -398,6 +395,9 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
                 new["error"] = "IntegrityError: " + failure
             else:
                 try:
+                    # An earlier re-verification's tree holds what subject code wrote (a
+                    # read-only directory included); a removal failure is this row's error.
+                    track_b.fresh_dir(verify_dir)
                     new["hidden"] = track_b.run_hidden_tests(task, copy, verify_dir, marker=marker)
                 except Exception as exc:
                     # As run_one does: a verifier raise is this row's harness error, never an
@@ -541,10 +541,29 @@ def _reverify(argv: list[str] | None) -> int:
     # ~ is expanded for every path argument, as track_b.run_matrix does for --out and --probe.
     source = Path(args.source).expanduser().resolve()
     out = Path(args.out).expanduser().resolve()
+    # --out is rewritten (verify/ trees removed, results replaced): it must never be, contain or
+    # sit inside the retained run it re-verifies.
+    if out == source or out.is_relative_to(source) or source.is_relative_to(out):
+        raise SystemExit(f"--out {out} overlaps --source {source}; choose an output outside the retained run")
+    # A typo'd --source must not read as an empty population and exit 0.
+    if not (source / "results.jsonl").is_file():
+        raise SystemExit(f"--source {source} has no results.jsonl")
     tasks_root = Path(args.tasks_root).expanduser()
     probe = Path(args.probe).expanduser()
     plugin = _checked_plugin(probe, args.plugin_sha)
     out.mkdir(parents=True, exist_ok=True)
+    # Two re-verifications into one --out would remove each other's verify/ trees mid-run.
+    lock = track_b.lock_dir(out, "another re-verification holds this --out; wait for it or choose another")
+    try:
+        return _write_reverification(args, source, out, tasks_root, probe, plugin)
+    finally:
+        os.close(lock)
+
+
+def _write_reverification(
+    args: argparse.Namespace, source: Path, out: Path, tasks_root: Path, probe: Path, plugin: dict[str, Any]
+) -> int:
+    """_reverify after its arguments are checked and --out is locked."""
     # The runner's own reader: a non-JSON line, a row without a usable key or a duplicated key
     # is refused by name, never re-verified twice or skipped.
     raw = track_b.read_result_rows(source / "results.jsonl")
@@ -651,7 +670,14 @@ def _reverify(argv: list[str] | None) -> int:
     print(json.dumps({"rows": len(rows), "integrity_passed": integrity_passed,
                       "status_counts": scorecard["status_counts"],
                       "changed_verdicts": derivation["changed_verdicts"]}, indent=2))
-    return 0 if integrity_passed == len(rows) else 1
+    return reverify_exit_code(rows)
+
+
+def reverify_exit_code(rows: list[dict[str, Any]]) -> int:
+    """0 only when there were rows, every one passed integrity, and the re-verification itself
+    judged every one (no VerifierError row): a run that judged nothing is not a success."""
+    judged = all(not str(row.get("error") or "").startswith("VerifierError") for row in rows)
+    return 0 if rows and judged and all(row["integrity"]["passed"] for row in rows) else 1
 
 
 if __name__ == "__main__":
