@@ -267,6 +267,29 @@ class TestRekeyAtomicity:
             "the new one complete"
         )
 
+    def test_a_failure_mid_subset_move_leaves_the_bucket_intact(self, rekey_env):
+        """The same either/or for a subset move (`memory_ids`, which
+        --only-placed-here runs): the moved memory's own file row is updated
+        and the shared one copied after the memories UPDATE, and a fault in
+        either rolls the whole move back."""
+        _seed(
+            rekey_env,
+            [("m1", LEGACY), ("m2", LEGACY)],
+            files=[("f-own", "src/a.py", LEGACY), ("f-shared", "src/s.py", LEGACY)],
+            links=[("m1", "f-own"), ("m1", "f-shared"), ("m2", "f-shared")],
+        )
+        with db_connection(rekey_env.store) as conn:
+            for event in ("UPDATE", "INSERT"):
+                conn.execute(
+                    f"CREATE TRIGGER abort_file_{event.lower()} BEFORE {event} ON files "
+                    "BEGIN SELECT RAISE(ABORT, 'injected-mid-subset'); END"
+                )
+            conn.commit()
+        before = _rows(rekey_env.store)
+        with db_connection(rekey_env.store) as conn, pytest.raises(db_sqlite3.IntegrityError):
+            rekey_project(conn, LEGACY, CANONICAL, dry_run=False, memory_ids=["m1"])
+        assert _rows(rekey_env.store) == before, "a subset move committed part of itself"
+
     def test_a_failure_in_apply_can_be_retried_to_a_complete_move(self, rekey_env):
         """The other half of the either/or: after removing the fault the same
         call completes, so the failed run left no poisoned state."""
