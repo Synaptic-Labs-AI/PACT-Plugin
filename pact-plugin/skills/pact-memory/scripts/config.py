@@ -327,11 +327,16 @@ def catchup_projects(project_ids) -> Iterator[None]:
     read scope of the read that runs it, so a read embeds no other project's
     memories. An empty scope embeds nothing. A str is ONE id, as
     `database.normalise_project_scopes` reads it, never its characters, and
-    an empty str is an empty scope, as it reads that too."""
-    token = _CATCHUP_PROJECTS.set(
-        ((project_ids,) if project_ids else ())
-        if isinstance(project_ids, str) else tuple(project_ids)
-    )
+    an empty str is an empty scope, as it reads that too. None is the empty
+    scope as well, never "unbound": binding nothing would let a read embed
+    every project's memories."""
+    if project_ids is None:
+        bound: tuple = ()
+    elif isinstance(project_ids, str):
+        bound = (project_ids,) if project_ids else ()
+    else:
+        bound = tuple(project_ids)
+    token = _CATCHUP_PROJECTS.set(bound)
     try:
         yield
     finally:

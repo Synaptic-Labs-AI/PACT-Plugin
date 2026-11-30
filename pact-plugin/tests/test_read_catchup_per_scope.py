@@ -53,3 +53,11 @@ def test_a_scoped_read_after_an_empty_scope_still_catches_up(init):
     with read_only_scope(), catchup_projects(("github.com/o/r",)):
         memory_init.ensure_memory_ready()
     assert swept == [(), ("github.com/o/r",)], swept
+
+
+def test_a_none_scope_binds_the_empty_scope():
+    """RED WHEN None raises TypeError or binds "unbound" (None), which would
+    read as no limit on the catch-up."""
+    with catchup_projects(None):
+        assert catchup_projects_bound() == ()
+    assert catchup_projects_bound() is None
