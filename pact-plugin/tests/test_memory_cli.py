@@ -2954,12 +2954,13 @@ class TestSearchWindowContainment:
                 f"stdout {result.stdout!r}, stderr {result.stderr!r}"
             ) from exc
 
-    def test_a_load_failure_an_earlier_test_cached_does_not_degrade_the_seed(
+    def test_control_the_seed_helper_ignores_a_failed_service_an_earlier_test_cached(
         self, cli_db
     ):
-        """An earlier test in this worker that left the embedding service
-        unavailable must not degrade the seed. RED WHEN the seed reuses the
-        process's cached service."""
+        """A control for this class's own `_seed` helper, not for production
+        code: an earlier test in this worker that left the embedding service
+        unavailable must not degrade the seed the window arms measure. RED
+        WHEN the helper reuses the process's cached service."""
         from scripts import embeddings
 
         embeddings.reset_embedding_service()
