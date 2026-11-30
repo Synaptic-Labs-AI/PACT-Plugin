@@ -30,16 +30,21 @@ CANONICAL = "github.com/o/proj"
 CREATED_AT = "2026-01-01T00:00:00+00:00"
 
 
-@pytest.fixture
-def checkout(monkeypatch, tmp_path):
-    """A checkout named like its legacy bucket, its store, and its config root."""
-    assert_outside_repository(tmp_path)
-    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+def _clear_scope_caches():
+    """The read-scope verdict cache and every once-per-process notice set."""
     for name in (
         "_LEGACY_SCOPE_CACHE", "_EXCLUSION_WARNED", "_CASE_VARIANT_WARNED",
         "_UNPROVEN_WARNED", "_SUBMODULE_SUPPRESSED",
     ):
         getattr(memory_api, name).clear()
+
+
+@pytest.fixture
+def checkout(monkeypatch, tmp_path):
+    """A checkout named like its legacy bucket, its store, and its config root."""
+    assert_outside_repository(tmp_path)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    _clear_scope_caches()
     repo = make_repo(tmp_path / "proj", remote=REMOTE)
     monkeypatch.chdir(repo)
     return repo, tmp_path / "store.db", tmp_path / "home" / ".claude"
@@ -470,8 +475,7 @@ def test_a_folder_name_repository_keeps_its_bucket_with_a_nested_worktree_sessio
     session in a subfolder of its nested linked worktree."""
     assert_outside_repository(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    for name in ("_LEGACY_SCOPE_CACHE", "_EXCLUSION_WARNED", "_UNPROVEN_WARNED"):
-        getattr(memory_api, name).clear()
+    _clear_scope_caches()
     repo = make_repo(tmp_path / "proj")
     monkeypatch.chdir(repo)
     store, config = tmp_path / "store.db", tmp_path / "home" / ".claude"
