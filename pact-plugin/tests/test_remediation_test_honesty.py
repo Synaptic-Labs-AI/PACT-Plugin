@@ -485,7 +485,10 @@ class TestIdentityFilesCarryNoPlanningLabels:
     the memory scripts and backlog resolver it edits carry no planning
     labels, each scanned whole.
 
-    The population is exactly CREATED, LLM_EDITED and SCRIPTS. Any other file
+    The population is exactly CREATED, LLM_EDITED and SCRIPTS, listed by
+    hand and read from no git history, so the scan means the same on a
+    branch and after it merges: a file added later is outside it until
+    someone lists it, and a listed file that no longer exists fails. Any other file
     the change edited keeps the references it already had, as the repository
     allows outside LLM-loaded files. A label such as an issue number, a
     review-finding id, a corpus-row id or a test-matrix tag points at a
@@ -603,15 +606,6 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_submodule_checkout_fail_closed.py",
         "tests/test_unset_core_worktree_checkout.py",
         "tests/test_user_setting_and_listing_reads.py",
-    )
-    # The name prefixes only this change's files carry: a file matching one
-    # that CREATED does not list is a created file the scan would miss.
-    CREATED_GLOBS = (
-        "tests/test_remediation_*.py",
-        "tests/test_project_identity_*.py",
-        "tests/test_identity_*.py",
-        "tests/test_legacy_*.py",
-        "tests/fixtures/identity_*.py",
     )
     # The LLM-loaded files this change edited, where no planning reference
     # may stand anywhere in the file.
@@ -781,45 +775,10 @@ class TestIdentityFilesCarryNoPlanningLabels:
         assert self._hits(line) == []
 
     def test_the_scan_population_is_whole(self):
-        """Every listed file exists, and every file with a prefix only this
-        change's files carry is listed, so a created file cannot fall out of
-        the scan."""
+        """Every listed file exists, so a renamed or deleted file cannot keep
+        a row that scans nothing."""
         missing = [relpath for relpath in self._population() if not (PLUGIN_ROOT / relpath).is_file()]
         assert missing == [], f"listed but absent: {missing}"
-        unlisted = sorted(
-            str(path.relative_to(PLUGIN_ROOT))
-            for pattern in self.CREATED_GLOBS for path in PLUGIN_ROOT.glob(pattern)
-            if str(path.relative_to(PLUGIN_ROOT)) not in self.CREATED
-        )
-        assert unlisted == [], f"created files missing from CREATED: {unlisted}"
-
-    def test_every_python_file_the_branch_adds_is_listed(self):
-        """Every Python file this branch adds since it left main is in
-        CREATED, read from git, so a new file whose name matches no glob is
-        not left out of the scan. Skipped where git cannot name the fork
-        point (a shallow checkout, no main ref)."""
-        import subprocess
-
-        repo = PLUGIN_ROOT.parent
-
-        def git(*args):
-            return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=30)
-
-        base = None
-        for ref in ("origin/main", "main"):
-            answer = git("merge-base", "HEAD", ref)
-            if answer.returncode == 0 and answer.stdout.strip():
-                base = answer.stdout.strip()
-                break
-        if base is None:
-            pytest.skip("git cannot name where this branch left main")
-        added = git("diff", "--name-only", "--diff-filter=A", base, "HEAD", "--", "pact-plugin")
-        assert added.returncode == 0, added.stderr
-        python = {
-            name[len("pact-plugin/"):] for name in added.stdout.split()
-            if name.endswith(".py") and (name.startswith("pact-plugin/tests/") or name.startswith("pact-plugin/skills/"))
-        }
-        assert sorted(python - set(self.CREATED)) == []
 
     @pytest.mark.parametrize("relpath", SCRIPTS + CREATED + LLM_EDITED)
     def test_the_files_carry_no_planning_label(self, relpath):
