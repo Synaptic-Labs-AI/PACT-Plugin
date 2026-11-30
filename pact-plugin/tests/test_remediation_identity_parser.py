@@ -2531,6 +2531,8 @@ class TestAnIncludeOnlyOriginDeclinesOnEveryBranch:
             answers[route] = (
                 detected.project_id, (detected.decline_reason or {}).get("reason")
             )
+        # Control: the routes ran, so an empty `wrong` is not an empty loop.
+        assert len(answers) >= 2, answers
         wrong = {
             route: answer for route, answer in answers.items()
             if answer != (None, "origin_unrepresentable")
