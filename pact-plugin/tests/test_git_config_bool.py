@@ -203,6 +203,7 @@ def test_a_valueless_core_bare_reads_as_bare_and_global_config_is_ignored(tmp_pa
     subprocess.run(["git", "init", "-q", str(plain)], check=True)
     plain_common = plain / ".git"
     text = (plain_common / "config").read_text()
+    assert "\tbare = false\n" in text, text
     (plain_common / "config").write_text(text.replace("\tbare = false\n", ""))
     home = tmp_path / "home"
     home.mkdir()
