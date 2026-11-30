@@ -3123,39 +3123,9 @@ def test_a_static_methods_first_parameter_holds_the_first_argument(tmp_path, mon
     assert held("C.m", "self") == [] and held("C.c", "cls") == []
 
 
-def test_route_inputs_reads_both_key_parameters_and_a_self_call(tmp_path, monkeypatch):
-    """End to end through `route_inputs`: from an entry that calls a
-    two-key reader and a method on `self`, every key is a condition."""
-    import sys
-
-    package = tmp_path / "pkg"
-    package.mkdir()
-    (package / "__init__.py").write_text("")
-    (package / "m.py").write_text(
-        "import os\n\n\n"
-        "def two(a, b):\n    return os.environ.get(a), os.environ.get(b)\n\n\n"
-        "class C:\n"
-        "    def m(self, first, key):\n        return os.environ.get(key)\n\n"
-        "    def run(self):\n        return self.m('NOT_A_KEY', 'M')\n\n\n"
-        "def caller():\n    C().run()\n    return two('A', 'B')\n"
-    )
-    module = sys.modules[route_analyser.__name__]
-    monkeypatch.setattr(module, "_PROJECT_ROOTS", (tmp_path,))
-    monkeypatch.setattr(module, "DETECTION_MODULES", ("pkg.m",))
-    monkeypatch.setattr(module, "DETECTION_ENTRY", ("pkg.m", "caller"))
-    monkeypatch.setattr(module, "PASS_SETUPS", ())
-
-    def no_openings(graph):
-        graph.opening_classes, graph.opening_locals = {}, {}
-        return {}
-
-    monkeypatch.setattr(module, "_pass_openings", no_openings)
-    envs = sorted(condition[1] for condition in route_inputs() if condition[0] == "env")
-    assert envs == ["A", "B", "M"], envs
-
-
-def _env_conditions(tmp_path, monkeypatch, source):
-    """The env conditions `route_inputs` finds from `pkg.m.caller` in `source`."""
+def _single_module_inputs(tmp_path, monkeypatch, source):
+    """`route_inputs()` for a project of one module, `pkg.m` holding
+    `source`, entered at `pkg.m.caller`, with no pass setups or openings."""
     import sys
 
     package = tmp_path / "pkg"
@@ -3173,7 +3143,30 @@ def _env_conditions(tmp_path, monkeypatch, source):
         return {}
 
     monkeypatch.setattr(module, "_pass_openings", no_openings)
-    return sorted(condition[1] for condition in route_inputs() if condition[0] == "env")
+    return route_inputs()
+
+
+def test_route_inputs_reads_both_key_parameters_and_a_self_call(tmp_path, monkeypatch):
+    """End to end through `route_inputs`: from an entry that calls a
+    two-key reader and a method on `self`, every key is a condition."""
+    inputs = _single_module_inputs(tmp_path, monkeypatch, (
+        "import os\n\n\n"
+        "def two(a, b):\n    return os.environ.get(a), os.environ.get(b)\n\n\n"
+        "class C:\n"
+        "    def m(self, first, key):\n        return os.environ.get(key)\n\n"
+        "    def run(self):\n        return self.m('NOT_A_KEY', 'M')\n\n\n"
+        "def caller():\n    C().run()\n    return two('A', 'B')\n"
+    ))
+    envs = sorted(condition[1] for condition in inputs if condition[0] == "env")
+    assert envs == ["A", "B", "M"], envs
+
+
+def _env_conditions(tmp_path, monkeypatch, source):
+    """The env conditions `route_inputs` finds from `pkg.m.caller` in `source`."""
+    return sorted(
+        condition[1] for condition in _single_module_inputs(tmp_path, monkeypatch, source)
+        if condition[0] == "env"
+    )
 
 
 def test_a_rebound_key_parameter_is_reported_not_read_from_the_caller(tmp_path, monkeypatch):
@@ -3204,27 +3197,11 @@ def test_a_key_passed_by_keyword_is_the_one_read(tmp_path, monkeypatch):
 def test_route_inputs_reads_home_through_a_path_s_expanduser(tmp_path, monkeypatch):
     """`Path(x).expanduser()` reads HOME as `os.path.expanduser` does, so an
     entry that calls only it has the home condition."""
-    import sys
-
-    package = tmp_path / "pkg"
-    package.mkdir()
-    (package / "__init__.py").write_text("")
-    (package / "m.py").write_text(
+    inputs = _single_module_inputs(tmp_path, monkeypatch, (
         "from pathlib import Path\n\n\n"
         "def caller(spelled):\n    return Path(spelled).expanduser()\n"
-    )
-    module = sys.modules[route_analyser.__name__]
-    monkeypatch.setattr(module, "_PROJECT_ROOTS", (tmp_path,))
-    monkeypatch.setattr(module, "DETECTION_MODULES", ("pkg.m",))
-    monkeypatch.setattr(module, "DETECTION_ENTRY", ("pkg.m", "caller"))
-    monkeypatch.setattr(module, "PASS_SETUPS", ())
-
-    def no_openings(graph):
-        graph.opening_classes, graph.opening_locals = {}, {}
-        return {}
-
-    monkeypatch.setattr(module, "_pass_openings", no_openings)
-    assert ("home",) in route_inputs()
+    ))
+    assert ("home",) in inputs
 
 
 def test_the_recording_monkeypatch_records_each_input_it_changes():
@@ -3502,28 +3479,12 @@ def test_a_key_parameter_with_no_call_site_is_reported(tmp_path, monkeypatch):
     """A function reading the environment through a parameter, reached only
     as a value handed to `functools.partial`, has no call site the scan can
     read the key from, so the read is reported rather than dropped."""
-    import sys
-
-    package = tmp_path / "pkg"
-    package.mkdir()
-    (package / "__init__.py").write_text("")
-    (package / "m.py").write_text(
+    inputs = _single_module_inputs(tmp_path, monkeypatch, (
         "import functools\nimport os\n\n\n"
         "def reader(key):\n    return os.environ.get(key)\n\n\n"
         "def caller():\n    return functools.partial(reader, 'HIDDEN')()\n"
-    )
-    module = sys.modules[route_analyser.__name__]
-    monkeypatch.setattr(module, "_PROJECT_ROOTS", (tmp_path,))
-    monkeypatch.setattr(module, "DETECTION_MODULES", ("pkg.m",))
-    monkeypatch.setattr(module, "DETECTION_ENTRY", ("pkg.m", "caller"))
-    monkeypatch.setattr(module, "PASS_SETUPS", ())
-
-    def no_openings(graph):
-        graph.opening_classes, graph.opening_locals = {}, {}
-        return {}
-
-    monkeypatch.setattr(module, "_pass_openings", no_openings)
-    envs = sorted(condition[1] for condition in route_inputs() if condition[0] == "env")
+    ))
+    envs = sorted(condition[1] for condition in inputs if condition[0] == "env")
     assert envs == ["<pkg.m.reader: a key parameter no call site passes>"], envs
 
 
