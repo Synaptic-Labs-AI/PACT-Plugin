@@ -18,6 +18,7 @@ import ast
 import json
 import logging
 import os
+import threading
 from scripts.database import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -942,9 +943,45 @@ def _amended_cases():
             yield pytest.param(builder, False, folder, id=f"{name}-folder-name")
 
 
+def _within(seconds, fifo, run):
+    """Run `run` in a thread and fail if it has not returned in `seconds`.
+    A hung reader or writer of `fifo` is released by opening its other end,
+    so the thread ends instead of outliving the test."""
+    errors = []
+
+    def body():
+        try:
+            run()
+        except BaseException as exc:  # re-raised below
+            errors.append(exc)
+
+    worker = threading.Thread(target=body, daemon=True)
+    worker.start()
+    worker.join(timeout=seconds)
+    hung = worker.is_alive()
+    if hung:
+        release = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+        try:
+            worker.join(timeout=1)
+        finally:
+            os.close(release)  # a reader past its open now sees end of file
+        worker.join(timeout=seconds)
+    assert not hung, f"a consumer blocked on the FIFO at {fifo} for {seconds} s"
+    if errors:
+        raise errors[0]
+
+
 @pytest.mark.parametrize("builder, canonical, expect", list(_amended_cases()))
 def test_every_consumer_follows_the_amended_row(builder, canonical, expect, tmp_path, monkeypatch, capfd, caplog):
-    test_every_consumer_follows_the_row(builder, canonical, expect, tmp_path, monkeypatch, capfd, caplog)
+    def run():
+        test_every_consumer_follows_the_row(builder, canonical, expect, tmp_path, monkeypatch, capfd, caplog)
+
+    if builder is row_a23c:
+        # Its worktree's `.git` is a FIFO: an open that waits on it must fail
+        # the row, not hang the run.
+        _within(30, tmp_path / "wt" / "feat" / ".git", run)
+    else:
+        run()
     if builder is row_a30:
         # The carve-out's positive control: the dotfiles row is neutral.
         _fresh()
