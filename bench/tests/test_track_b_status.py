@@ -672,17 +672,19 @@ def test_reverify_expands_every_path_argument(tmp_path: Path, monkeypatch: pytes
     assert "a caveat" in scorecard["caveats"]
 
 
-def test_a_narrowed_resume_keeps_every_task_and_condition_in_requested(
+def test_a_narrowed_resume_lists_its_rows_population_and_records_only_its_own_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The population (tasks, conditions) comes from the rows; requested is exactly what this
+    invocation asked for, never a union with the rows."""
     earlier = {"task": "earlier-task", "condition": "solo", "sample": 1, "status": "success", "outcome_pass": True}
     out, calls = _seed(tmp_path, monkeypatch, earlier)
     assert track_b.run_matrix(_args(tmp_path, retry=False)) == 0
     assert calls == [1]
-    requested = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))["requested"]
-    assert requested["tasks"] == ["earlier-task", "probe"]
-    assert requested["conditions"] == ["pact", "solo"]
-    assert requested["this_invocation"] == {"tasks": ["probe"], "conditions": ["pact"], "samples": 1, "invalid_tasks": []}
+    scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert scorecard["tasks"] == ["earlier-task", "probe"]
+    assert scorecard["conditions"] == ["pact", "solo"]
+    assert scorecard["requested"] == {"tasks": ["probe"], "conditions": ["pact"], "samples": 1, "invalid_tasks": []}
 
 
 # --- cycle 4: porcelain dirty flags, verdict-level changed_verdicts, error type/stage ---
@@ -1740,8 +1742,8 @@ def test_reverify_removes_a_scratch_copy_left_read_only(tmp_path: Path, monkeypa
 
 
 def test_a_narrowed_resume_reports_the_samples_its_rows_hold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A run-id holding sample 3, resumed with --samples 1: samples and requested.samples
-    describe the rows (3), and the narrower request is recorded as this_invocation only."""
+    """A run-id holding sample 3, resumed with --samples 1: samples describes the rows (3), and
+    the narrower request is recorded as requested only."""
     earlier = {"task": "probe", "condition": "pact", "sample": 3, "status": "success", "outcome_pass": True}
     out, calls = _seed(tmp_path, monkeypatch, earlier)
     assert track_b.run_matrix(_args(tmp_path, retry=False)) == 0
@@ -1749,8 +1751,7 @@ def test_a_narrowed_resume_reports_the_samples_its_rows_hold(tmp_path: Path, mon
     for name in ("scorecard.json", "summary.json"):
         assert json.loads((out / name).read_text(encoding="utf-8"))["samples"] == 3
     scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
-    assert scorecard["requested"]["samples"] == 3
-    assert scorecard["requested"]["this_invocation"]["samples"] == 1
+    assert scorecard["requested"]["samples"] == 1
 
 
 def test_population_is_read_from_the_rows() -> None:

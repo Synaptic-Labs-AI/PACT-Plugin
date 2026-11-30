@@ -162,8 +162,8 @@ def test_a_skipped_invalid_task_is_recorded_in_the_scorecard(tmp_path: Path, mon
     monkeypatch.setattr(track_b, "run_one", _fake_run_one(calls))
     assert track_b.run_matrix(_matrix(tmp_path, samples=1)) == 0
     scorecard = json.loads((tmp_path / "out" / "run-x" / "scorecard.json").read_text(encoding="utf-8"))
-    assert scorecard["requested"]["this_invocation"]["invalid_tasks"] == ["bad"]
-    assert scorecard["requested"]["this_invocation"]["tasks"] == ["good"]
+    assert scorecard["requested"]["invalid_tasks"] == ["bad"]
+    assert scorecard["requested"]["tasks"] == ["good"]
 
 
 def test_harness_rows_show_rows_that_record_no_harness() -> None:

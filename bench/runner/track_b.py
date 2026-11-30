@@ -2741,16 +2741,10 @@ def build_documents(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """(scorecard, summary) from result rows: the one producer for a live matrix and for a
     re-verification, so the two cannot aggregate differently. Every field that describes the
-    population (samples, requested) comes from the rows through population(); this_invocation
-    is the caller's own request, recorded beside it and never used in its place."""
-    covered = population(results)
-    samples = covered["samples"]
-    requested = {
-        "samples": samples,
-        "tasks": sorted(set(covered["tasks"]) | set(this_invocation.get("tasks") or [])),
-        "conditions": sorted(set(covered["conditions"]) | set(this_invocation.get("conditions") or [])),
-        "this_invocation": this_invocation,
-    }
+    population (samples, tasks, conditions) comes from the rows through population();
+    requested is this_invocation, the caller's own request, recorded beside it and never used
+    in its place."""
+    samples = population(results)["samples"]
     provenance, plugin_rows = _rows_plugin(results, provenance)
     agg = aggregate(results)
     timeouts = _timeout_rows(results)
@@ -2771,7 +2765,7 @@ def build_documents(
         "n_measured": len(measured),
         "tasks": sorted({item.get("task") for item in results if item.get("task")}),
         "conditions": sorted({item.get("condition") for item in results if item.get("condition")}),
-        "requested": requested,
+        "requested": this_invocation,
         "session_timeout_seconds": sorted(
             {item["session_timeout_seconds"] for item in measured if item.get("session_timeout_seconds")}
         ),
@@ -2864,7 +2858,7 @@ def population(results: list[dict[str, Any]]) -> dict[str, Any]:
     """What the rows cover, the one source for every scorecard and summary field that
     describes the population: the tasks, the conditions, and samples, the highest sample number
     any row holds (0 for no rows). A resumed or narrowed invocation's own --samples, --tasks and
-    --conditions never stand in for these; they are recorded as this_invocation."""
+    --conditions never stand in for these; they are recorded as requested."""
     keys = [key for key in (_row_key(item) for item in results) if key is not None]
     return {
         "tasks": sorted({task for task, _condition, _sample in keys}),

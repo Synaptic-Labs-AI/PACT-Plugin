@@ -73,13 +73,14 @@ under `unmeasured`. The replaced row is appended to `retried.jsonl` before
 `results.jsonl` is rewritten, its run directory is moved to
 `replaced/<task>/<condition>/sample-N/attempt-K` rather than deleted, and the
 scorecard lists it under `retried_attempts`. A scorecard for a resumed run-id
-lists every task and condition present in its rows under `requested`, and a
-narrower `--tasks` or `--conditions` under `requested.this_invocation`.
+lists every task and condition present in its rows under `tasks` and
+`conditions`, and records this invocation's own `--tasks`, `--conditions` and
+`--samples` under `requested`.
 
 Every scorecard and summary field that describes the population comes from the
 rows (`track_b.population`), never from this invocation's arguments: `samples`
-and `requested.samples` are the highest sample number the rows hold, and this
-invocation's `--samples` is `requested.this_invocation.samples`. A `--tasks` id
+is the highest sample number the rows hold, and this invocation's `--samples` is
+`requested.samples`. A `--tasks` id
 that names no valid task stops the run before anything is written. A resume
 refuses, by file and line, a duplicated row key and any line that is not JSON
 (a final line cut off mid-write is skipped with a note), so no row is counted
@@ -91,7 +92,7 @@ recovers a sample whose `run.json` is complete but whose row never reached
 `results.jsonl` (the runner was killed between the two writes): the row is
 appended with `recovered_from_run_json`, never re-run, so a finished attempt
 is never archived and re-rolled. A task whose `task.json` cannot be loaded is
-skipped with a note on stderr and listed in `requested.this_invocation.invalid_tasks`.
+skipped with a note on stderr and listed in `requested.invalid_tasks`.
 The exit code is 0 only when this
 invocation produced a measured row (or ran nothing and the run-id holds one).
 `--dry-run` writes nothing.

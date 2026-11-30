@@ -52,22 +52,7 @@
     "solo"
   ],
   "requested": {
-    "samples": 3,
-    "tasks": [
-      "discount-strategy-refactor",
-      "invoice-rounding-bug",
-      "job-queue-retries",
-      "jwt-auth",
-      "notes-api-crud",
-      "oauth-pkce-flow"
-    ],
-    "conditions": [
-      "pact",
-      "solo"
-    ],
-    "this_invocation": {
-      "samples": 3
-    }
+    "samples": 3
   },
   "session_timeout_seconds": [],
   "session_timeout_seconds_missing": 36,
