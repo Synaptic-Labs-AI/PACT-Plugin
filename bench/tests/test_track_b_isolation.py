@@ -433,8 +433,25 @@ def _unique_marker() -> str:
 # calling one of these on track_b, through any alias of track_b or of the function itself, or
 # through a module-level helper that does. run_one and reverify are not listed: they sweep with
 # a fresh mkdtemp marker of their own and their own job directory, and find nothing without
-# /proc. processes_left_behind reads /proc only when it is not given an "after" table.
-_REAL_PROC_CALLS = {"sweep_run_processes", "_process_table", "processes_left_behind"}
+# /proc. processes_left_behind reads /proc only when it is not given an "after" table; the
+# census pair takes the table (census_open) and reads it again (census_close).
+_REAL_PROC_CALLS = {"sweep_run_processes", "_process_table", "processes_left_behind", "census_open", "census_close"}
+_FUNCTION_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _test_functions(tree: ast.Module) -> list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, list[ast.expr]]]:
+    """(name, node, decorators) for each test pytest collects from a module: top-level test_
+    functions, sync or async, and test_ methods of a top-level Test* class, whose decorators
+    include the class's own (a mark on the class applies to every method)."""
+    found: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, list[ast.expr]]] = []
+    for node in tree.body:
+        if isinstance(node, _FUNCTION_DEFS) and node.name.startswith("test_"):
+            found.append((node.name, node, list(node.decorator_list)))
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            for item in node.body:
+                if isinstance(item, _FUNCTION_DEFS) and item.name.startswith("test_"):
+                    found.append((f"{node.name}::{item.name}", item, [*node.decorator_list, *item.decorator_list]))
+    return found
 
 
 def _sweep_offenders(source: str, filename: str) -> list[str]:
@@ -473,7 +490,7 @@ def _sweep_offenders(source: str, filename: str) -> list[str]:
             return len(call.args) < 2 and not any(keyword.arg == "after" for keyword in call.keywords)
         return name is not None
 
-    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    functions = {node.name: node for node in tree.body if isinstance(node, _FUNCTION_DEFS)}
     helpers: set[str] = set()
     changed = True
     while changed:  # a module-level helper that reaches the real calls, directly or via another
@@ -488,14 +505,12 @@ def _sweep_offenders(source: str, filename: str) -> list[str]:
                     break
 
     offenders: list[str] = []
-    for name, node in functions.items():
-        if not name.startswith("test_"):
-            continue
+    for name, node, decorators in _test_functions(tree):
         calls = [item for item in ast.walk(node) if isinstance(item, ast.Call)]
         if not any(reads_proc(call) or (isinstance(call.func, ast.Name) and call.func.id in helpers) for call in calls):
             continue
         where = f"{filename}::{name}"
-        if not any(isinstance(dec, ast.Name) and dec.id == "NEEDS_PROC" for dec in node.decorator_list):
+        if not any(isinstance(dec, ast.Name) and dec.id == "NEEDS_PROC" for dec in decorators):
             offenders.append(f"{where}: no @NEEDS_PROC")
         fresh = {
             target.id
@@ -539,6 +554,18 @@ def test_ok(tmp_path):
     track_b.processes_left_behind(before, after, runner=1)
 """
 
+# A mark on the class covers its methods, as it does in pytest.
+_GOOD_CLASS_SWEEP = """
+@NEEDS_PROC
+class TestSweep:
+    def test_ok(self, tmp_path):
+        track_b.sweep_run_processes(_unique_marker(), [tmp_path])
+
+    async def test_census(self):
+        before = track_b.census_open('w')
+        track_b.census_close('w', before)
+"""
+
 
 @pytest.mark.parametrize(
     "source",
@@ -553,12 +580,21 @@ def test_ok(tmp_path):
         "def _helper(root):\n    return track_b.sweep_run_processes(_unique_marker(), [root])\n"
         "def test_x(tmp_path):\n    _helper(tmp_path)\n",
         "def test_x():\n    reverify.track_b.processes_left_behind({})\n",
+        "class TestSweep:\n    @NEEDS_PROC\n    def test_x(self, tmp_path):\n"
+        "        track_b.sweep_run_processes('pb-fixed', [tmp_path])\n",
+        "class TestSweep:\n    def test_x(self, tmp_path):\n"
+        "        track_b.sweep_run_processes(_unique_marker(), [tmp_path])\n",
+        "async def test_x(tmp_path):\n    track_b.sweep_run_processes(_unique_marker(), [tmp_path])\n",
+        "def test_x():\n    track_b.census_open('x')\n",
+        "def test_x():\n    track_b.census_close('x', {})\n",
     ],
     ids=["no-needs-proc", "literal", "fstring-keyword", "literal-via-name", "function-alias", "module-alias",
-         "through-a-helper", "census-reads-proc"],
+         "through-a-helper", "census-reads-proc", "class-method-literal", "class-method-no-needs-proc",
+         "async-test", "census-open", "census-close"],
 )
 def test_the_sweep_guard_sees_every_way_to_reach_the_real_sweep(source: str) -> None:
     assert _sweep_offenders(_GOOD_SWEEP, "good.py") == []
+    assert _sweep_offenders(_GOOD_CLASS_SWEEP, "good.py") == []
     assert _sweep_offenders(source, "bad.py") != []
 
 
