@@ -576,7 +576,7 @@
     "integrity": {
       "rule": "integrity = HEAD equals the recorded commit AND no tracked file modified; untracked session output is allowed because the original verifier scored the same tree",
       "checks": [
-        "the workspace recorded in the row exists",
+        "the workspace in the retained run directory (<task>/<condition>/sample-N/workspace under --source) exists; the row's recorded path is not read",
         "git HEAD equals the commit the row recorded",
         "no tracked file is modified or staged (git status --porcelain --untracked-files=no is empty)",
         "no file outside .git, tracked or untracked, is newer than the run's pty.log"

@@ -60,7 +60,8 @@ commit AND no tracked file modified; untracked session output is allowed because
 the original verifier scored the same tree. The checks, all of which all 36
 workspaces passed:
 
-- the workspace recorded in the row exists;
+- the workspace in the retained run directory (`<task>/<condition>/sample-N/workspace`
+  under `--source`) exists; the row's recorded path is not read;
 - git HEAD equals the commit the row recorded;
 - no tracked file is modified or staged;
 - no file outside `.git`, tracked or untracked, is newer than the run's `pty.log`.

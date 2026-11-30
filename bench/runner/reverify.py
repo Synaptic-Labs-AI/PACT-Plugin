@@ -57,7 +57,7 @@ ORIGINAL_SCORER = (
     "no passed/skipped gate), capped the verifier at 120 s with no retry, and recorded no session cap"
 )
 INTEGRITY_CHECKS = [
-    "the workspace recorded in the row exists",
+    "the workspace in the retained run directory (<task>/<condition>/sample-N/workspace under --source) exists; the row's recorded path is not read",
     "git HEAD equals the commit the row recorded",
     "no tracked file is modified or staged (git status --porcelain --untracked-files=no is empty)",
     "no file outside .git, tracked or untracked, is newer than the run's pty.log",

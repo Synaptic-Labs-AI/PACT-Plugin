@@ -772,3 +772,35 @@ def test_track_b_artifacts_carry_no_token_or_host_path() -> None:
         for pattern in LEAK_PATTERNS:
             match = pattern.search(text)
             assert match is None, f"{path}: {pattern.pattern} matched {match.group(0)[:12]!r}..."
+
+
+# --- the published integrity checks are the ones reverify runs ------------------------------
+
+
+def test_a_committed_derivation_publishes_the_integrity_checks_reverify_runs() -> None:
+    """derivation.integrity copies reverify's INTEGRITY_CHECKS and INTEGRITY_RULE verbatim, so a
+    reworded check in the code that is not regenerated into the artifact (or the reverse) reds."""
+    from runner import reverify
+
+    derived = [run for run in _runs() if "derivation" in _scorecard(run)]
+    assert derived
+    for run in derived:
+        integrity = _scorecard(run)["derivation"]["integrity"]
+        assert integrity["checks"] == reverify.INTEGRITY_CHECKS, run
+        assert integrity["rule"] == reverify.INTEGRITY_RULE, run
+
+
+def test_the_existence_check_is_on_the_retained_workspace_not_the_recorded_path(tmp_path: Path) -> None:
+    """The first integrity check says what check_integrity does: it looks for the workspace inside
+    the retained run directory and never at the row's recorded absolute path."""
+    from runner import reverify
+
+    recorded = tmp_path / "where-the-session-ran" / "workspace"
+    recorded.mkdir(parents=True)
+    run_dir = tmp_path / "source" / "t" / "solo" / "sample-1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "pty.log").write_text("", encoding="utf-8")
+    failures, _ = reverify.check_integrity({"workspace": str(recorded), "commit": "x"}, run_dir)
+    assert failures == [f"workspace missing: {run_dir / 'workspace'}"]
+    assert "retained run directory" in reverify.INTEGRITY_CHECKS[0]
+    assert "recorded in the row" not in reverify.INTEGRITY_CHECKS[0]
