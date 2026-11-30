@@ -3376,7 +3376,8 @@ def _git_on_path(monkeypatch, folder: Path, mode: str) -> None:
 
 def _route_answers(tmp_path, shape: str, mode: str) -> dict:
     """{route: (project id, decline reason, decline detail)} for `shape` on
-    every route that is not forced, with the `git` wrapper of `mode`."""
+    every route that is not forced, with the `git` wrapper of `mode`; at
+    least two routes, so no caller's check runs over nothing."""
     from fixtures.identity_routes import ROUTES, SHAPES, _clear
 
     tmp_path.mkdir(parents=True, exist_ok=True)
@@ -3396,6 +3397,9 @@ def _route_answers(tmp_path, shape: str, mode: str) -> dict:
             detected = run(cell, target, elsewhere)
         reason = (detected.decline_reason or {}).get("reason")
         answers[route] = (detected.project_id, reason, detected.decline_detail)
+    # Control for every caller: a check over these answers that finds no
+    # route to judge passes empty, so an emptied route table fails here.
+    assert len(answers) >= 2, sorted(ROUTES)
     return answers
 
 
