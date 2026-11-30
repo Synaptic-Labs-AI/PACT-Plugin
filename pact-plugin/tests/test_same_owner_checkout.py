@@ -140,10 +140,24 @@ def test_a_continuation_trick_config_is_not_the_same_owner(tmp_path, text):
 
 
 def test_a_fifo_config_is_not_read(tmp_path):
+    """A FIFO config reads as no url, at once. RED WHEN the reader opens it
+    blocking: the read then waits for a writer, and the bounded join fails
+    the test instead of hanging the run."""
     import os
+    import threading
 
-    os.mkfifo(tmp_path / "config")
-    assert origin_url_in_config(tmp_path / "config") is None
+    fifo = tmp_path / "config"
+    os.mkfifo(fifo)
+    answers = []
+    reader = threading.Thread(target=lambda: answers.append(origin_url_in_config(fifo)), daemon=True)
+    reader.start()
+    reader.join(timeout=10)
+    if reader.is_alive():
+        release = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)  # end the blocked open
+        reader.join(timeout=1)
+        os.close(release)
+        pytest.fail("the config reader blocked on a FIFO for 10 s")
+    assert answers == [None]
 
 
 def test_a_plain_clone_with_the_same_url_is_the_same_owner(tmp_path):
