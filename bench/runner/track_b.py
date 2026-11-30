@@ -2383,6 +2383,8 @@ def run_one(
         deadline = prompt_sent + session_timeout
         tail = ""
         last_approval = 0.0
+        # No pause between reads: the 0.5 s read timeout paces an idle session, and a pause
+        # while output is pending lets the terminal buffer fill and blocks the CLI on its writes.
         while time.time() < deadline:
             if _sentinel_done(sentinel):
                 result["sentinel"] = True
@@ -2402,7 +2404,6 @@ def run_one(
                 pass
             except pexpect.EOF:
                 break
-            time.sleep(2)
         completed, timed_out = _finalise_completion(sentinel, result["sentinel"], deadline, child.isalive())
         result["session_seconds"] = round(time.time() - prompt_sent, 1)
         result["sentinel"] = completed

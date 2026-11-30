@@ -260,28 +260,31 @@ def test_run_one_reads_exit_status_after_the_child_is_reaped(tmp_path: Path, mon
 
 
 def test_run_one_rereads_the_sentinel_after_the_wait_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # DONE lands during the loop's last sleep, after its last sentinel check and at the
+    # DONE lands during the loop's last read, after its last sentinel check and at the
     # deadline, so only the re-read after the loop can see it.
     rig = _Rig(tmp_path, monkeypatch, alive=True)
-    timeout = 5
+    cap = 5
     paste: list[float] = []
     real_send = rig.child.send
+    real_read = rig.child.read_nonblocking
 
     def send(text: str) -> None:
         real_send(text)
         if text.startswith("\x1b[200~"):
             paste.append(rig.clock.now)
 
-    def sleep(seconds: float) -> None:
-        rig.clock.now += seconds
-        # prompt_sent is the paste time plus run_one's 1 s pause before Enter.
-        sentinel = rig.child.sentinel
-        if paste and sentinel is not None and rig.clock.now >= paste[0] + 1 + timeout and not sentinel.exists():
-            rig.child.write_sentinel()
+    def read_nonblocking(size: int = 65536, timeout: float = 0.5) -> str:
+        try:
+            return real_read(size, timeout)
+        finally:
+            # prompt_sent is the paste time plus run_one's 1 s pause before Enter.
+            sentinel = rig.child.sentinel
+            if paste and sentinel is not None and rig.clock.now >= paste[0] + 1 + cap and not sentinel.exists():
+                rig.child.write_sentinel()
 
     rig.child.send = send  # type: ignore[method-assign]
-    rig.clock.sleep = sleep  # type: ignore[method-assign]
-    result = rig.run(timeout=timeout, task_timeout=60)
+    rig.child.read_nonblocking = read_nonblocking  # type: ignore[method-assign]
+    result = rig.run(timeout=cap, task_timeout=60)
     assert (result["sentinel"], result["timed_out"], result["status"]) == (True, False, "success")
 
 
@@ -326,6 +329,41 @@ def test_run_one_answers_a_permission_prompt_once(tmp_path: Path, monkeypatch: p
     result = rig.run()
     assert result["auto_approvals"] == 1
     assert rig.child.sent.count("1\r") == 1
+
+
+def test_run_one_drains_the_terminal_without_pausing_between_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A pause between reads lets the terminal buffer fill while output is pending, and the CLI
+    # then blocks on its writes: the session wait loop reads back to back until a read times out.
+    rig = _Rig(tmp_path, monkeypatch, sentinel_at=1040.0, outputs=[f"chunk {n}" for n in range(20)])
+    events: list[str] = []
+    real_read = rig.child.read_nonblocking
+    real_sleep = rig.clock.sleep
+    real_send = rig.child.send
+
+    def read_nonblocking(size: int = 65536, timeout: float = 0.5) -> str:
+        events.append("read")
+        return real_read(size, timeout)
+
+    def sleep(seconds: float) -> None:
+        events.append("sleep")
+        real_sleep(seconds)
+
+    def send(text: str) -> None:
+        events.append("send")
+        real_send(text)
+
+    rig.child.read_nonblocking = read_nonblocking  # type: ignore[method-assign]
+    rig.clock.sleep = sleep  # type: ignore[method-assign]
+    rig.child.send = send  # type: ignore[method-assign]
+    result = rig.run()
+    # The wait loop is everything from the Enter after the paste up to the first post-loop sleep
+    # (the quiet window reads without sleeping, then the Ctrl-C pause sleeps).
+    start = max(index for index, event in enumerate(events) if event == "send" and index < events.index("read")) + 1
+    loop = events[start:events.index("sleep", start)]
+    assert loop.count("read") >= 20, loop
+    assert result["sentinel"] is True
 
 
 @pytest.mark.parametrize(
