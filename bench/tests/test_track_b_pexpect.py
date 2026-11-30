@@ -4,12 +4,14 @@ bench/tests/test_track_b.py exercises run_one through a fake pexpect module; thi
 checks that the calls it fakes behave as assumed in the real one, using run_one's own
 spawn options and startup screens. The real-pexpect tests need pexpect, which bench/.venv
 (bench/bootstrap.sh) carries and the bench-harness job builds. Under an interpreter without
-pexpect they skip at run time, never at collection (test_bench_tasks forbids collection
-skips), and test_real_pexpect_tests_run_on_the_bench_venv then runs them on bench/.venv
-instead, so a gate on another interpreter still executes them whenever bench/.venv exists.
+pexpect each one runs itself on bench/.venv instead (real_pexpect), so a gate on another
+interpreter still executes them, and reports them as passed rather than skipped, whenever
+bench/.venv exists; only without bench/.venv do they skip, at run time, never at collection
+(test_bench_tasks forbids collection skips).
 """
 from __future__ import annotations
 
+import functools
 import io
 import os
 import re
@@ -30,30 +32,35 @@ def _pexpect():
     return pytest.importorskip("pexpect", "4.9")
 
 
-def test_real_pexpect_tests_run_on_the_bench_venv() -> None:
-    # Fail closed: when this interpreter has no pexpect, the real-pexpect tests skip here, so
-    # this module runs again on bench/.venv, where every test must pass and none skip (this
-    # one returns at once there, because pexpect imports). Only a
-    # checkout with no bench/.venv is left with the skips (bench/runner/README.md says so).
-    try:
-        import pexpect  # noqa: F401
-    except ImportError:
-        pass
-    else:
-        return  # this interpreter ran them itself
-    if not track_b.BENCH_PYTHON.exists():
-        pytest.skip("no bench/.venv: build it with bench/bootstrap.sh to run the real-pexpect tests")
-    env = {key: value for key, value in os.environ.items() if not key.startswith(("PYTEST_", "PYTHONPATH"))}
-    proc = subprocess.run(
-        [str(track_b.BENCH_PYTHON), "-m", "pytest", str(Path(__file__)), "-q", "-rA", "-p", "no:cacheprovider",
-         "-p", "no:randomly"],
-        cwd=track_b.REPO, env=env, capture_output=True, text=True, timeout=300,
-    )
-    out = proc.stdout + proc.stderr
-    # The bare -q summary of a run with nothing skipped, failed or errored.
-    assert proc.returncode == 0 and re.search(r"^\d+ passed in ", out, re.M), out
+def real_pexpect(test):
+    """Run a real-pexpect test here when this interpreter has pexpect; else run that one test on
+    bench/.venv and pass or fail with it there (a skip or failure there fails it here), so a
+    gate on the repository .venv reports these tests as run rather than as skipped. Only a
+    checkout with no bench/.venv skips them (bench/runner/README.md says so)."""
+
+    @functools.wraps(test)
+    def run(*args: object, **kwargs: object) -> None:
+        try:
+            import pexpect  # noqa: F401
+        except ImportError:
+            if not track_b.BENCH_PYTHON.exists():
+                pytest.skip("no bench/.venv: build it with bench/bootstrap.sh to run the real-pexpect tests")
+            env = {key: value for key, value in os.environ.items() if not key.startswith(("PYTEST_", "PYTHONPATH"))}
+            proc = subprocess.run(
+                [str(track_b.BENCH_PYTHON), "-m", "pytest", f"{Path(__file__)}::{test.__name__}", "-q", "-rA",
+                 "-p", "no:cacheprovider", "-p", "no:randomly"],
+                cwd=track_b.REPO, env=env, capture_output=True, text=True, timeout=300,
+            )
+            out = proc.stdout + proc.stderr
+            # The bare -q summary of exactly this test passing, with nothing skipped or failed.
+            assert proc.returncode == 0 and re.search(r"^1 passed in ", out, re.M), out
+            return None
+        return test(*args, **kwargs)
+
+    return run
 
 
+@real_pexpect
 def test_spawn_expect_and_eof_with_run_one_arguments(tmp_path: Path) -> None:
     pexpect = _pexpect()
     child = pexpect.spawn("/bin/echo", ["effort"], cwd=str(tmp_path),
@@ -68,6 +75,7 @@ def test_spawn_expect_and_eof_with_run_one_arguments(tmp_path: Path) -> None:
     assert "effort" in child.logfile.getvalue()
 
 
+@real_pexpect
 def test_terminal_has_run_one_dimensions(tmp_path: Path) -> None:
     pexpect = _pexpect()
     stty = shutil.which("stty")
@@ -79,6 +87,7 @@ def test_terminal_has_run_one_dimensions(tmp_path: Path) -> None:
     child.close(force=True)
 
 
+@real_pexpect
 def test_interactive_send_and_control_d(tmp_path: Path) -> None:
     pexpect = _pexpect()
     child = pexpect.spawn("/bin/cat", [], cwd=str(tmp_path), env={"HOME": str(tmp_path)}, **SPAWN_KW)
@@ -95,6 +104,7 @@ def test_interactive_send_and_control_d(tmp_path: Path) -> None:
     assert not child.isalive()
 
 
+@real_pexpect
 def test_idle_child_read_times_out_and_control_c_ends_it(tmp_path: Path) -> None:
     # sleep writes nothing, so TIMEOUT here does not depend on output timing.
     pexpect = _pexpect()
