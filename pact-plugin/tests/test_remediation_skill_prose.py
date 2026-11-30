@@ -4071,6 +4071,9 @@ def _traced_rows(tmp_path, monkeypatch, source):
      "    def ask(self):\n        return run(['git', '-C', self.seen])\n", True),
     ("class Store:\n    def load(self):\n        with read_row() as self.seen:\n            pass\n\n"
      "    def ask(self):\n        return run(['git', '-C', self.seen])\n", True),
+    ("class Box:\n    def strip(self):\n        return read_row()\n\nclass Store:\n    def load(self):\n"
+     "        [None for self.seen in [Box()]]\n\n    def ask(self):\n        return run(['git', '-C', self.seen.strip()])\n",
+     True),
 ], ids=[
     "through a super() call",
     "through a table lookup bound to a local that shadows an import",
@@ -4098,6 +4101,7 @@ def _traced_rows(tmp_path, monkeypatch, source):
     "through a constructor's positional argument", "through a constructor's keyword argument",
     "through a tuple target's matching element", "a tuple target's other element",
     "through a tuple target unpacking a parameter", "through a for target", "through a with target",
+    "through a method of an attribute bound only by a form the attribute listing misses",
 ])
 def test_a_git_argument_is_traced_to_every_value_that_reaches_it(tmp_path, monkeypatch, source, reaches):
     """Rows for `_traced_sources`: a value that can reach an argument of a git
@@ -4109,9 +4113,10 @@ def test_a_git_argument_is_traced_to_every_value_that_reaches_it(tmp_path, monke
     on a chain of any length and through a cycle, which ends. A helper's
     parameter read as `p.attr` carries only that attribute of the object
     handed to it, so a write into another attribute of that object is not
-    followed. A constructor call binds its arguments after `self`, and a tuple,
-    `for` or `with` target binds each part. A read
-    beside the question, a constant, a
+    followed. A constructor call binds its arguments after `self`; a tuple,
+    `for` or `with` target binds each part; and an attribute that something
+    stores but whose values the listing misses is not read as built-in. A
+    read beside the question, a constant, a
     helper's own read it does not return, an argument another call passes
     (the trace enters a function through one call and reads that call's
     arguments), and a comprehension's own variable are not."""
@@ -6126,6 +6131,26 @@ def _attribute_values(graph, attr: str) -> list:
     return cache[1].get(attr, [])
 
 
+def _attribute_stored(graph, attr: str) -> bool:
+    """Some function of the loaded modules binds or deletes an attribute
+    named `attr` (any assignment, loop or `with` target, `del`, or a
+    literal `setattr`), by any form, read or not by `_stores`."""
+    import ast
+
+    cache = graph.__dict__.setdefault("_stored_attributes", {})
+    if cache.get("size") != len(graph.defs):
+        names = set()
+        for node in list(graph.defs.values()):
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Attribute) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+                    names.add(sub.attr)
+                elif (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "setattr"
+                      and len(sub.args) > 1 and isinstance(sub.args[1], ast.Constant)):
+                    names.add(sub.args[1].value)
+        cache.update(size=len(graph.defs), names=names)
+    return attr in cache["names"]
+
+
 def _stores(node) -> list:
     """(target, value) for each name, attribute or item `node` binds: a plain,
     annotated, augmented or walrus assignment, a `for` target (bound to what
@@ -6466,6 +6491,10 @@ def _holds_by_form(graph, module: str, function, value, level: int, deep, seen) 
             node = names.setdefault((package[0], value.attr), ast.Name(id=value.attr, ctx=ast.Load()))
             return bool(graph.load(package[0])) and again(package[0], None, node)
         held = _field_values(graph, value.attr)
+        if held == [] and _attribute_stored(graph, value.attr):
+            # Stored somewhere, yet no value listed: a form the listing misses
+            # bound it, so an empty list proves nothing.
+            return False
         return held is not None and all(again(where, scope, item) for where, scope, item in held)
     if isinstance(value, ast.Call):
         func = value.func
