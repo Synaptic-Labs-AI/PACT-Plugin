@@ -1013,9 +1013,10 @@ def _confine_embedding_markers(tmp_path_factory, monkeypatch):
     production), and a session's marker outlives its process by design, so
     without this a run leaves markers in the real /tmp. The variable carries
     the directory to a child the test spawns; the session-wide one set in
-    pytest_configure covers what runs outside a test, and the bare
-    `memory_init` module some tests import. A test that sets `_MARKER_DIR`
-    itself replaces this one for that test.
+    pytest_configure covers what runs outside a test. The bare `memory_init`
+    module some tests import is pointed at the same directory, so a marker
+    it writes is one the importer-id guard sees. A test that sets
+    `_MARKER_DIR` itself replaces this one for that test.
     """
     try:
         from scripts import memory_init
@@ -1026,6 +1027,12 @@ def _confine_embedding_markers(tmp_path_factory, monkeypatch):
     # A child spawned by the test reads the variable at import.
     monkeypatch.setenv(_MARKER_DIR_ENV, str(markers))
     monkeypatch.setattr(memory_init, "_MARKER_DIR", markers)
+    # The bare `memory_init` (the scripts directory is on sys.path) is a
+    # second module object with its own directory, bound when it was first
+    # imported; it writes here too, where the importer-id guard looks.
+    bare = sys.modules.get("memory_init")
+    if bare is not None and bare is not memory_init:
+        monkeypatch.setattr(bare, "_MARKER_DIR", markers)
     yield
 
 
