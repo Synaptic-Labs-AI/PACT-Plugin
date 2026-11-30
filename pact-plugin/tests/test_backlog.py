@@ -2797,24 +2797,31 @@ def test_a_raised_error_keeps_the_carried_roots(tmp_path, monkeypatch, error):
 
 
 def test_without_git_no_recorded_root_is_carried(tmp_path, monkeypatch):
-    """With no git to ask, there is no common dir to check a recorded root
-    against, so none is carried: the roots are the project folder alone.
-    The control shows the recorded root names a git dir, so with git it
-    would be carried.
+    """With no common dir (git is absent, or no repository holds the root)
+    there is nothing to check a recorded root against, so none is carried:
+    the roots are the project folder alone. The control runs from a
+    checkout of the repository with git, where the same recorded root is
+    carried, so the bare answer below comes from the missing common dir.
 
     Real folders; git's absence is real (an empty PATH)."""
     import os
 
-    main, store, _wt = _separate_git_dir_repo(tmp_path)
+    main, store, wt = _separate_git_dir_repo(tmp_path)
     folder = tmp_path / "folder"
     folder.mkdir()
     assert backlog._names_common_dir(str(main), store), "control: the recorded root names a git dir"
+    for name in [n for n in os.environ if n.startswith("CLAUDE_") and n != "CLAUDE_PROJECT_DIR"]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(wt))
+    monkeypatch.chdir(wt)
+    assert str(main.resolve()) in backlog.checkout_roots([str(main)]), (
+        "control: with git, a checkout of the repository carries the recorded root"
+    )
+    monkeypatch.chdir(tmp_path)
     empty = tmp_path / "no-git"
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(folder))
-    for name in [n for n in os.environ if n.startswith("CLAUDE_") and n != "CLAUDE_PROJECT_DIR"]:
-        monkeypatch.delenv(name)
 
     assert backlog.checkout_roots([str(main)]) == [str(folder.resolve())]
 
