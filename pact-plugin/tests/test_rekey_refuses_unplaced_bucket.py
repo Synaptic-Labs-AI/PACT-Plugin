@@ -72,6 +72,9 @@ def test_the_rekey_refuses_it_without_the_flag(widget, capfd, apply):
     code, envelope = _cli(argv + (["--apply"] if apply else []), capfd)
     assert code == 1 and envelope["error"] == "REKEY_REFUSED", envelope
     assert "--from-another-repository" in envelope["message"], envelope
+    # One "so" per sentence: the reason clause does not repeat the template's.
+    assert "repository: nothing places it here" in envelope["message"], envelope
+    assert ", so nothing places" not in envelope["message"], envelope
     assert _bucket(widget) == "foo"
 
 

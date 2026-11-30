@@ -1862,7 +1862,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             # case variant of it or an earlier id of this repository.
             foreign_source = (
                 "is not this checkout's legacy bucket, a case variant of it or "
-                "an earlier id of this repository, so nothing places it here "
+                "an earlier id of this repository: nothing places it here "
                 "(`project-id show` lists it as `other`, with no move)"
             )
             undetected_earlier = (
