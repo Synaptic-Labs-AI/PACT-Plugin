@@ -859,3 +859,16 @@ def root_or_input(directory):
 
     root = known_root(directory)
     return root if root is not None else Path(directory)
+
+
+def cli_envelope(argv, capfd):
+    """Run the memory CLI in process; return (exit code, parsed JSON
+    envelope), read from stdout on success and stderr on failure."""
+    import pytest
+    from scripts.cli import main
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv)
+    captured = capfd.readouterr()
+    stream = captured.out if exit_info.value.code == 0 else captured.err
+    return exit_info.value.code, json.loads(stream)
