@@ -162,7 +162,9 @@ verdict rule itself lives in `bench/runner/verdict.py`, shared with
   cap; and
   both the session cap used and the verifier timeout are recorded in every row.
   The sentinel is re-read once after the wait loop, so a DONE written between
-  the last poll and the deadline is not recorded as incomplete.
+  the last poll and the deadline is not recorded as incomplete, and a session
+  that exited on its own before the deadline is not a timeout however late the
+  loop noticed.
 - The verifier timeout is 300 s. Only a verifier TIMEOUT is retried, and every
   attempt keeps its own rc, counts and output tail (`hidden.attempt_records`,
   `verifier_reruns`), so an absorbed first-attempt timeout stays visible. A

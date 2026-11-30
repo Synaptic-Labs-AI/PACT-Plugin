@@ -1800,12 +1800,16 @@ def isolation_scan(
     return record
 
 
-def _finalise_completion(sentinel: Path, seen_in_loop: bool, deadline: float) -> tuple[bool, bool]:
+def _finalise_completion(
+    sentinel: Path, seen_in_loop: bool, deadline: float, alive_at_end: bool = True
+) -> tuple[bool, bool]:
     """(completed, timed_out). The sentinel is re-read once after the wait loop, because a
     DONE written between the last poll and the deadline (or just before the child exits) would
-    otherwise be recorded as incomplete."""
+    otherwise be recorded as incomplete. A timeout needs the session still running when the
+    loop ended (alive_at_end): a child that exited between the last poll and the deadline ended
+    by itself, and is not a timeout however late the loop noticed."""
     completed = seen_in_loop or _sentinel_done(sentinel)
-    return completed, (not completed and time.time() >= deadline)
+    return completed, (not completed and alive_at_end and time.time() >= deadline)
 
 
 def _sentinel_done(sentinel: Path) -> bool:
@@ -2108,7 +2112,7 @@ def run_one(
             except pexpect.EOF:
                 break
             time.sleep(2)
-        completed, timed_out = _finalise_completion(sentinel, result["sentinel"], deadline)
+        completed, timed_out = _finalise_completion(sentinel, result["sentinel"], deadline, child.isalive())
         result["session_seconds"] = round(time.time() - prompt_sent, 1)
         result["sentinel"] = completed
         result["timed_out"] = timed_out

@@ -410,3 +410,36 @@ def test_split_secret_redaction_keeps_the_log_times_and_every_other_byte(tmp_pat
     text = log.read_bytes()
     assert text == raw.replace(SECRET[:8].encode(), b"*" * 8).replace(SECRET[8:].encode(), b"*" * (len(SECRET) - 8))
     assert log.stat().st_mtime == 2_000_000
+
+
+
+# --- the session-timeout edge ---------------------------------------------------------------
+
+from test_track_b_gates import _Rig  # noqa: E402
+
+
+def test_finalise_completion_needs_the_session_alive_for_a_timeout(tmp_path: Path) -> None:
+    past = _time.time() - 1
+    assert track_b._finalise_completion(tmp_path / "absent", False, past, alive_at_end=True) == (False, True)
+    assert track_b._finalise_completion(tmp_path / "absent", False, past, alive_at_end=False) == (False, False)
+
+
+def test_a_child_that_exits_just_before_the_deadline_is_not_a_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = _Rig(tmp_path, monkeypatch)
+    child = rig.child
+    real_send = child.send
+    die_at: dict[str, float] = {}
+
+    def send(text: str) -> None:
+        real_send(text)
+        if text.startswith("\x1b[200~"):
+            # The runner sleeps 1 s after the paste, then starts the 60 s cap: exit 10 ms before it.
+            die_at["t"] = rig.clock.now + 1 + 60 - 0.01
+
+    child.send = send  # type: ignore[method-assign]
+    child.isalive = lambda: "t" not in die_at or rig.clock.now < die_at["t"]  # type: ignore[method-assign]
+    result = rig.run(timeout=60, task_timeout=60)
+    assert result["timed_out"] is False and result["sentinel"] is False
+
