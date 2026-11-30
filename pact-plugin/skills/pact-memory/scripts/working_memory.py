@@ -1831,7 +1831,7 @@ class SyncResult:
     MISSING = "missing"          # resolved a path that does not exist
     FAILED = "failed"            # the write itself raised
     EMPTY = "empty"              # nothing to write; caller passed no entries
-    KEPT = "kept"                # no entries passed, and `clear_if` kept the section's
+    KEPT = "kept"                # no entries passed, and `clear_if` kept the section as it was
     # A NEW REASON RATHER THAN `REFUSED`, AND THE CAUSE IS THE SIGNAL AND NOT
     # THE ENUM SIZE. A new CLASS of document stops being written here, and a
     # reader must be able to see WHICH class. `REFUSED` is the ambient-target

@@ -273,11 +273,9 @@ def maybe_migrate_embeddings() -> dict:
         conn = get_connection()
         load_sqlite_vec(conn)
 
-        # Check actual dimension via byte-length of a stored embedding.
-        # Uses len(blob)//4 (not MATCH probe) because we need the actual old
-        # dimension value for the diagnostic message below.
-        # Note: database.py:_check_and_migrate_vector_table uses a MATCH probe
-        # instead — it only needs binary match/mismatch, not the old value.
+        # The table's dimension (`_stored_vector_dimension`): the one its
+        # definition declares, else one stored vector's size. The value itself
+        # is needed for the diagnostic message below.
         try:
             exists, actual_dim = _stored_vector_dimension(conn)
         except Exception:
