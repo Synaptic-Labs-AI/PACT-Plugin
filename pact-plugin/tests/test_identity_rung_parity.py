@@ -763,6 +763,11 @@ class TestTheMatrixCoversTheCode:
         assert unexecuted == [], f"a rung no route reaches: {unexecuted}"
 
     def test_every_guard_arm_is_produced(self, matrix):
+        """Each decline reason `_root_guard` can return is the answer of some
+        cell. A cell's answer does not say which code declined it, and
+        `gitfile_redirect` and `broken_git_marker` are also produced outside
+        the guard, so a dead guard arm for either is not caught here; the
+        guard's own arms are measured in the resolver tests."""
         cells, _sites, _fired, _executed = matrix
         reasons, unresolved = _guard_reason_forms()
         assert unresolved == [], f"a guard decline the census cannot read: {unresolved}"
