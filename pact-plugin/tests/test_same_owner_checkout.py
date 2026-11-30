@@ -408,8 +408,10 @@ def test_the_remote_and_the_pin_share_one_unreserved_set():
 
 def test_a_mixed_case_pin_and_its_lower_case_origin_are_one_owner(tmp_path):
     """The cold review's layout: clone B pinned to github.com/Acme/Widget and
-    clone A on origin github.com/acme/widget have one id, so each is the
-    other's same owner."""
+    clone A on origin github.com/acme/widget have one id. Judged from A, B
+    is the same owner. Judged from B the answer is one-way on purpose: a
+    pinned session has no origin url to compare (`_own_identity` gives
+    None), so A stays a rival, which fails closed."""
     from scripts import project_identity as pi
 
     assert_outside_repository(tmp_path)
@@ -419,6 +421,8 @@ def test_a_mixed_case_pin_and_its_lower_case_origin_are_one_owner(tmp_path):
     assert pi.read_override(b / ".git").value == "github.com/acme/widget"
     assert pi.detect_id_for_root(a, a / ".git", asked_root=a).project_id == "github.com/acme/widget"
     assert checkout_is_same_owner(str(b), "github.com/acme/widget", "https://github.com/acme/widget.git") is True
+    # From B: the pinned session's own url is None, so A is judged a rival.
+    assert checkout_is_same_owner(str(a), "github.com/acme/widget", None) is False
 
 
 @pytest.mark.parametrize("pin, expected", [
