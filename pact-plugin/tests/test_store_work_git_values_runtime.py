@@ -142,15 +142,23 @@ if _log and _root:
 
 
 def _calls(log: Path) -> list:
-    """Each logged git call as (cwd, argv, env lines)."""
-    calls = []
-    for line in log.read_text(encoding="utf-8").splitlines() if log.exists() else ():
+    """Each logged git call as (cwd, argv, env lines). A line with neither
+    prefix continues the one before it (a value holding a newline), so a
+    marked value cannot hide on a line of its own."""
+    calls, last = [], None
+    for line in log.read_text(encoding="utf-8").split("\n") if log.exists() else ():
         if line.startswith("CALL\t"):
             cwd, *argv = line.split("\t")[1:]
-            calls.append((cwd, tuple(argv), []))
+            calls.append([cwd, argv, []])
+            last = "argv"
         elif line.startswith("ENV\t") and calls:
             calls[-1][2].append(line[4:])
-    return calls
+            last = "env"
+        elif calls and last == "argv" and calls[-1][1]:
+            calls[-1][1][-1] += "\n" + line
+        elif calls and last == "env":
+            calls[-1][2][-1] += "\n" + line
+    return [(cwd, tuple(argv), environ) for cwd, argv, environ in calls]
 
 
 def _question(cwd: str, argv: tuple) -> tuple:
