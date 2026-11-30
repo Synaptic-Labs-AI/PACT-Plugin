@@ -6514,6 +6514,22 @@ def _rebindings(names, nodes, parents) -> dict:
     return found
 
 
+def _is_class_var(annotation) -> bool:
+    """Whether an annotation is `ClassVar` or `ClassVar[...]`, spelled bare,
+    as `typing.ClassVar`, or as a string."""
+    import ast
+
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        try:
+            annotation = ast.parse(annotation.value, mode="eval").body
+        except SyntaxError:
+            return False
+    if isinstance(annotation, ast.Subscript):
+        annotation = annotation.value
+    return (isinstance(annotation, ast.Name) and annotation.id == "ClassVar") or (
+        isinstance(annotation, ast.Attribute) and annotation.attr == "ClassVar")
+
+
 def _field_values(graph, attr: str):
     """(module, def, value) for every value an attribute named `attr` of any
     object can hold, or None when one cannot be listed: each assignment of
@@ -6538,8 +6554,10 @@ def _field_values(graph, attr: str):
     for owner in list(graph.class_names):
         for classes in graph.class_names[owner].values():
             for _qualified, node in classes.items():
+                # A `ClassVar` is a class attribute, not a field: it takes no slot.
                 fields = [statement.target.id for statement in node.body
-                          if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name)]
+                          if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name)
+                          and not _is_class_var(statement.annotation)]
                 for statement in node.body:
                     target = statement.target if isinstance(statement, ast.AnnAssign) else (
                         statement.targets[0] if isinstance(statement, ast.Assign) and len(statement.targets) == 1
@@ -9209,3 +9227,26 @@ def test_a_parameter_is_typed_by_callers_a_load_during_indexing_adds(tmp_path, m
         answers.append(graph.parameter_class(graph.defs[("pkg.m", "f")], "p"))
     assert answers[0] is not None, answers  # control: the caller types it
     assert answers[0] == answers[1], answers
+
+
+@pytest.mark.parametrize("annotation", ["ClassVar[int]", "ClassVar", "typing.ClassVar[int]", "'ClassVar[int]'"])
+def test_a_class_var_takes_no_field_slot(tmp_path, monkeypatch, annotation):
+    """A dataclass `ClassVar` declared before a field is a class attribute,
+    so the field's slot in the generated `__init__` is still the first:
+    `D(v)` fills `root` with `v`."""
+    import sys
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "m.py").write_text(
+        "import typing\nfrom dataclasses import dataclass\nfrom typing import ClassVar\n\n\n"
+        f"@dataclass\nclass D:\n    k: {annotation} = 0\n    root: str = ''\n\n\n"
+        "def build(v):\n    return D(v)\n"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "_PROJECT_ROOTS", (tmp_path,))
+    graph = _DetectionGraph()
+    assert graph.load("pkg.m")
+    held = _field_values(graph, "root")
+    assert held is not None
+    assert "v" in {getattr(value, "id", None) for _module, _scope, value in held}, held
