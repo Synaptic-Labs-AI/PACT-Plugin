@@ -3482,8 +3482,9 @@ class TestAnOldGitsEchoedOptionIsNoAnswer:
         """Each route binds the repository's own origin or declines; the
         cwd-marker routes, the ones that ask for the absolute git dir, never
         read the echo as a git dir that git looked past. The checkout is the
-        case the echo broke; the linked worktree and the submodule bound
-        their own id even then, and are controls."""
+        case the echo broke. For the linked worktree and the submodule, the
+        cwd-marker routes decline the echo as a broken marker and every other
+        route binds their own id; those two are held to exactly that."""
         assert_outside_repository(tmp_path)
         answers = _route_answers(tmp_path, shape, "ECHO--absolute-git-dir")
         canonical = {
@@ -3495,6 +3496,17 @@ class TestAnOldGitsEchoedOptionIsNoAnswer:
             if answer[0] is not None and answer[0] not in canonical
         }
         assert wrong == {}, f"an echoed --absolute-git-dir was read as a git dir: {wrong}"
+        if shape != "control_own_checkout":
+            # The controls are held to their measured split, not only to
+            # binding no wrong id: the routes that ask for the absolute git
+            # dir decline the echo as a broken marker, and every other route
+            # binds the repository's own id.
+            unbound = {route: answer for route, answer in answers.items() if answer[0] not in canonical}
+            assert unbound and all(
+                route.startswith("cwd marker") and answer[1] == "broken_git_marker"
+                for route, answer in unbound.items()
+            ), unbound
+            assert len(unbound) < len(answers), answers
 
     @pytest.mark.parametrize("shape", ["control_own_checkout", "control_own_linked_worktree"])
     def test_an_echoed_common_dir_is_a_marker_git_cannot_answer_for(self, tmp_path, shape):
