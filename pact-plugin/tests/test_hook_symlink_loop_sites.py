@@ -28,6 +28,25 @@ def _resolve_as_python_3_13(monkeypatch):
     monkeypatch.setattr(Path, "resolve", resolve)
 
 
+def _resolve_as_python_3_12(monkeypatch):
+    """Path.resolve as Python 3.12 runs it on a symlink loop: RuntimeError,
+    on any interpreter (a later Python returns the looped path instead)."""
+    import errno
+
+    real = Path.resolve
+
+    def resolve(self, strict=False):
+        found = real(self, strict=strict)
+        try:
+            os.stat(found)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise RuntimeError(f"Symlink loop from {str(self)!r}") from exc
+        return found
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+
+
 def _loop(folder):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "loop-a").symlink_to(folder / "loop-b")
@@ -39,7 +58,21 @@ def _loop(folder):
 def python(request, monkeypatch):
     if request.param == "3.13":
         _resolve_as_python_3_13(monkeypatch)
+    else:
+        _resolve_as_python_3_12(monkeypatch)
     return request.param
+
+
+def test_the_stand_in_resolves_a_loop_as_its_python_does(tmp_path, python):
+    """Control for the `python` fixture: under "3.12" a loop raises
+    RuntimeError, under "3.13" it comes back unresolved, whatever Python runs
+    the suite."""
+    looped = _loop(tmp_path / "f")
+    if python == "3.12":
+        with pytest.raises(RuntimeError):
+            looped.resolve()
+    else:
+        assert looped.resolve() == Path(os.path.abspath(looped))
 
 
 def test_a_looped_previous_session_dir_is_refused(tmp_path, monkeypatch, python):
