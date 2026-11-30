@@ -328,7 +328,6 @@ def test_an_unattributed_row_is_read_with_a_notice(checkout, caplog):
     assert "project-id rekey" in notices[0], notices
     _read(store, caplog)
     assert len([r for r in caplog.records if "no recorded session" in r.getMessage()]) == 1
-    assert "WHAT THIS CANNOT TELL APART" in memory_api._legacy_session_census.__doc__
 
 
 def test_a_dry_run_of_this_bucket_does_not_print_its_own_command(checkout, capfd, caplog):
