@@ -372,8 +372,9 @@ Decline remedies. For `gitfile_redirect`, the CLI prints: "Check that git can an
 WHEN A PROJECT RETURNS NO MEMORIES, run `project-id show` before concluding
 anything. The rows it offers a command for carry a literal, runnable rekey
 command that names its target, interpreter-prefixed
-(`python3 "<skill>/scripts/cli.py" project-id rekey --from=<id> --to=<canonical>`),
-with `--db-path=<store>` when the store is not the default one. Run the
+(`python3 <skill>/scripts/cli.py project-id rekey --from=<id> --to=<canonical>`),
+with `--db-path=<store>` when the store is not the default one. Each part of
+it is shell-quoted only where it needs quoting. Run the
 command exactly as printed. Run that command with
 `--apply` ONLY with the user's explicit approval, and NEVER for an excluded
 bucket or for another repository's canonical id. Before asking to move an `unproven` bucket, tell the user that a different checkout with the same folder name may have written its memories from no recorded session, and that such a checkout gets no notice of the move (the warning shows only in this checkout): its next read finds its folder-name bucket empty and says nothing. The CLI refuses an `--apply`
