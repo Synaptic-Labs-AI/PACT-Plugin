@@ -534,15 +534,74 @@ def test_a_path_list_naming_a_host_tree_is_stripped(monkeypatch: pytest.MonkeyPa
 # --- one verifier ini --------------------------------------------------------------------------
 
 
+_INI_SECTION = re.compile(r"\[\s*(?:tool:)?pytest\s*\]", re.IGNORECASE)
+
+
+def _spelled_strings(source: str) -> list[str]:
+    """Every string the module spells out, however it is written: any quoting or implicit
+    concatenation (one constant), the literal parts of an f-string, and a "+" chain with at
+    least one literal piece, folded into one text. A piece nested in a larger one is not
+    listed again on its own."""
+    import ast
+
+    def fold(node: ast.AST) -> str | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.JoinedStr):
+            return "".join(part.value if isinstance(part, ast.Constant) else "\0" for part in node.values)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left, right = fold(node.left), fold(node.right)
+            if left is not None or right is not None:
+                return (left or "\0") + (right or "\0")
+        return None
+
+    tree = ast.parse(source)
+    nested: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            nested.update((id(node.left), id(node.right)))
+        elif isinstance(node, ast.JoinedStr):
+            nested.update(id(part) for part in node.values)
+    return [text for node in ast.walk(tree) if id(node) not in nested and (text := fold(node)) is not None]
+
+
+def _ini_definitions(source: str) -> list[str]:
+    return [text for text in _spelled_strings(source) if _INI_SECTION.search(text)]
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "X = '[pytest]\\naddopts =\\n'",
+        'X = """[pytest]\naddopts =\n"""',
+        "X = '[pytest]' '\\naddopts =\\n'",
+        "X = '[pyt' + 'est]\\naddopts =\\n'",
+        "X = f'[pytest]\\naddopts = {flags}\\n'",
+        "X = '[tool:pytest]\\n'",
+    ],
+    ids=["single-quoted", "triple-quoted", "implicit-concatenation", "plus-chain", "f-string", "setup-cfg-section"],
+)
+def test_the_ini_guard_sees_every_spelling_of_an_ini(spelling: str) -> None:
+    assert len(_ini_definitions(spelling)) == 1
+    assert _ini_definitions("X = 'pytest'\nY = '[tool.pytest.ini_options]'") == []
+
+
 def test_the_verifier_ini_text_has_one_definition(tmp_path: Path) -> None:
     from runner import verdict
 
     bench = Path(track_b.__file__).resolve().parents[1]
-    literal = '"[pytest]\\naddopts'
-    holders = [path.relative_to(bench).as_posix() for path in (bench / "runner" / "track_b.py", bench / "runner" / "verdict.py",
-                                                                 bench / "tasks" / "validate.py")
-               if literal in path.read_text(encoding="utf-8")]
-    assert holders == ["runner/verdict.py"]
+    # The harness code: the runner, the task validator and the external runner (not the task
+    # fixtures or hidden tests, which are subject-side, and not these tests).
+    harness = sorted(
+        [*(bench / "runner").glob("*.py"), *(bench / "tasks").glob("*.py"), *(bench / "external").rglob("*.py")]
+    )
+    assert harness
+    holders = [
+        (path.relative_to(bench).as_posix(), text)
+        for path in harness
+        for text in _ini_definitions(path.read_text(encoding="utf-8"))
+    ]
+    assert holders == [("runner/verdict.py", verdict.VERIFIER_INI)]
     assert track_b._write_verifier_ini(tmp_path).read_text(encoding="utf-8") == verdict.VERIFIER_INI
 
 
