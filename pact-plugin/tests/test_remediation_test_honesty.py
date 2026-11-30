@@ -893,6 +893,23 @@ class TestSourceTextPinsAreFound:
             kept_pin_mismatch(module, {"gone": "r"})
 
 
+@pytest.mark.parametrize(("body", "pinned"), [
+    ("from pathlib import Path\n\n\ndef f():\n    assert 'x' in Path(__file__).read_text()\n", True),
+    ("def f():\n    assert 'x' in open(__file__).read()\n", True),
+    ("import inspect\nimport re as regex\n\n\ndef f():\n    assert regex.search('x', inspect.getsource(f))\n", True),
+    ("from pathlib import Path\nROOT = Path(__file__).resolve().parent\n\n\n"
+     "def f():\n    assert 'x' in (ROOT / 'doc.md').read_text()\n", False),
+])
+def test_source_text_pins_reads_the_own_file_and_an_re_alias(body, pinned):
+    """Control rows for `source_text_pins`: a lookup in the module's own
+    file read through a bare `__file__`, and an `re` call under an alias,
+    are pins; a Markdown file under a folder derived from `__file__` is not.
+    RED WHEN the bare `__file__` or the alias is missed again."""
+    from fixtures.code_readers import source_text_pins
+
+    assert bool(source_text_pins(body)) is pinned, source_text_pins(body)
+
+
 class TestTheCensusProseNamesTestsThatExist:
     """A comment or docstring in the census modules that names a test or a
     test class names one that exists, so a rename cannot leave a pointer to

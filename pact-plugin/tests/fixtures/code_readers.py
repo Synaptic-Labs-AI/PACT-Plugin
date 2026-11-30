@@ -1353,13 +1353,32 @@ _TEXT_LOOKUPS = frozenset({
 
 def _names_a_python_file(node, python_paths) -> bool:
     """True when `node` names a Python file: a `.py` string literal, a
-    module's `__file__`, or a module-level name bound to either."""
-    return any(
+    module's `__file__` (`m.__file__`), the bare `__file__` of the module
+    the code sits in when it is the file itself (`Path(__file__)`, its
+    `.resolve()`, `str(...)`, not a folder derived from it), or a
+    module-level name bound to any of these."""
+    return _module_file(node) or any(
         (isinstance(part, ast.Constant) and isinstance(part.value, str) and part.value.endswith(".py"))
         or (isinstance(part, ast.Attribute) and part.attr == "__file__")
         or (isinstance(part, ast.Name) and part.id in python_paths)
         for part in ast.walk(node)
     )
+
+
+def _module_file(node) -> bool:
+    """Whether `node` is the bare `__file__`, unwrapped through `Path(...)`,
+    `str(...)`, `os.path.abspath`/`realpath` and `.resolve()`/`.absolute()`."""
+    while True:
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            if name in ("Path", "PurePath", "str", "abspath", "realpath") and node.args:
+                node = node.args[0]
+                continue
+            if name in ("resolve", "absolute") and isinstance(func, ast.Attribute) and not node.args:
+                node = func.value
+                continue
+        return isinstance(node, ast.Name) and node.id == "__file__"
 
 
 def _reads_source_text(node, python_paths) -> bool:
@@ -1420,9 +1439,10 @@ def _text_names(function, python_paths) -> set:
 _PATTERN_LOOKUPS = frozenset({"search", "match", "fullmatch", "findall", "finditer", "sub", "subn", "split"})
 
 
-def _text_lookups(function, python_paths, module_text=frozenset()) -> list:
+def _text_lookups(function, python_paths, module_text=frozenset(), re_names=frozenset({"re"})) -> list:
     """The lines where `function` looks something up in source text: `x in
-    text`, a str lookup method on text, an `re` call over text, or a
+    text`, a str lookup method on text, an `re` call over text (`re_names`:
+    the names the module binds to `re`, `import re as regex` included), or a
     compiled pattern's lookup method given text. `module_text` names the
     module-level names bound to source text."""
     names = _text_names(function, python_paths) | set(module_text)
@@ -1441,10 +1461,10 @@ def _text_lookups(function, python_paths, module_text=frozenset()) -> list:
             receiver, name = node.func.value, node.func.attr
             if name in _TEXT_LOOKUPS and node.args and text(receiver):
                 found.append(node.lineno)
-            elif isinstance(receiver, ast.Name) and receiver.id == "re" and len(node.args) > 1 and text(node.args[1]):
+            elif isinstance(receiver, ast.Name) and receiver.id in re_names and len(node.args) > 1 and text(node.args[1]):
                 found.append(node.lineno)
             elif name in _PATTERN_LOOKUPS and node.args and text(node.args[0]) and not (
-                    isinstance(receiver, ast.Name) and receiver.id == "re"):
+                    isinstance(receiver, ast.Name) and receiver.id in re_names):
                 found.append(node.lineno)
     return sorted(set(found))
 
@@ -1472,6 +1492,10 @@ def source_text_pins(source: str) -> dict:
         for target in node.targets if isinstance(target, ast.Name)
         if _carries_source_text(node.value, set(), python_paths)
     }
+    re_names = {"re"} | {
+        alias.asname for node in ast.walk(tree) if isinstance(node, ast.Import)
+        for alias in node.names if alias.name == "re" and alias.asname
+    }
     pins = {}
 
     def visit(body, prefix):
@@ -1479,7 +1503,7 @@ def source_text_pins(source: str) -> dict:
             if isinstance(node, ast.ClassDef):
                 visit(node.body, f"{prefix}{node.name}.")
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                lines = _text_lookups(node, python_paths, module_text)
+                lines = _text_lookups(node, python_paths, module_text, re_names)
                 if lines:
                     pins[prefix + node.name] = lines
 
