@@ -504,6 +504,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/fixtures/code_readers.py",
         "tests/fixtures/identity_git.py",
         "tests/fixtures/identity_routes.py",
+        "tests/fixtures/python_resolve.py",
         "tests/fixtures/sqlite_copy_probe.py",
         "tests/fixtures/zero_create_worker.py",
         "tests/test_admin_gitdir_fifo.py",
@@ -512,8 +513,11 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_backlog_loop_safe_census.py",
         "tests/test_backlog_shared_git_dir_roots.py",
         "tests/test_backlog_slug_from_remote.py",
+        "tests/test_bare_repo_marker.py",
         "tests/test_bucket_evidence_reused_folder.py",
+        "tests/test_bucket_row_counts_raise_store_faults.py",
         "tests/test_catchup_store_postponement.py",
+        "tests/test_catchup_without_vector_table.py",
         "tests/test_config_reader_agreement.py",
         "tests/test_config_reader_differential.py",
         "tests/test_core_worktree_project_root.py",
@@ -524,7 +528,9 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_git_ceiling_one_parser.py",
         "tests/test_git_config_bool.py",
         "tests/test_git_config_env.py",
+        "tests/test_gitfile_target_nul.py",
         "tests/test_hidden_bucket_on_stdout.py",
+        "tests/test_hook_symlink_loop_sites.py",
         "tests/test_identity_audit_remediation.py",
         "tests/test_identity_rung_parity.py",
         "tests/test_identity_scanners.py",
@@ -533,6 +539,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_legacy_bucket_session_census.py",
         "tests/test_legacy_gate_remediation.py",
         "tests/test_legacy_ownership_matrix.py",
+        "tests/test_loop_safe_identity_sites.py",
         "tests/test_memory_module_boundaries.py",
         "tests/test_no_test_nested_in_a_function.py",
         "tests/test_pre_change_name_dangling.py",
@@ -541,6 +548,9 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_project_identity_override.py",
         "tests/test_project_identity_rekey.py",
         "tests/test_project_identity_union.py",
+        "tests/test_project_scope_record_loop.py",
+        "tests/test_prune_ledger_persistent_fault.py",
+        "tests/test_quiet_read_in_a_pass.py",
         "tests/test_rekey_dry_run_untouched.py",
         "tests/test_remediation_identity_cli.py",
         "tests/test_remediation_identity_parser.py",
@@ -559,6 +569,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_store_scope_edges.py",
         "tests/test_store_sqlite_copy_guard.py",
         "tests/test_store_work_git_values_runtime.py",
+        "tests/test_submodule_checkout_fail_closed.py",
         "tests/test_unset_core_worktree_checkout.py",
         "tests/test_user_setting_and_listing_reads.py",
     )
@@ -750,6 +761,34 @@ class TestIdentityFilesCarryNoPlanningLabels:
             if str(path.relative_to(PLUGIN_ROOT)) not in self.CREATED
         )
         assert unlisted == [], f"created files missing from CREATED: {unlisted}"
+
+    def test_every_python_file_the_branch_adds_is_listed(self):
+        """Every Python file this branch adds since it left main is in
+        CREATED, read from git, so a new file whose name matches no glob is
+        not left out of the scan. Skipped where git cannot name the fork
+        point (a shallow checkout, no main ref)."""
+        import subprocess
+
+        repo = PLUGIN_ROOT.parent
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=30)
+
+        base = None
+        for ref in ("origin/main", "main"):
+            answer = git("merge-base", "HEAD", ref)
+            if answer.returncode == 0 and answer.stdout.strip():
+                base = answer.stdout.strip()
+                break
+        if base is None:
+            pytest.skip("git cannot name where this branch left main")
+        added = git("diff", "--name-only", "--diff-filter=A", base, "HEAD", "--", "pact-plugin")
+        assert added.returncode == 0, added.stderr
+        python = {
+            name[len("pact-plugin/"):] for name in added.stdout.split()
+            if name.endswith(".py") and (name.startswith("pact-plugin/tests/") or name.startswith("pact-plugin/skills/"))
+        }
+        assert sorted(python - set(self.CREATED)) == []
 
     @pytest.mark.parametrize("relpath", SCRIPTS + CREATED + LLM_EDITED)
     def test_the_files_carry_no_planning_label(self, relpath):
