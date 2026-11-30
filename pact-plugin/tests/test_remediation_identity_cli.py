@@ -2693,16 +2693,16 @@ class TestEachCliCommandAsksGitEachQuestionOnce:
 
 
 def test_the_legacy_write_refusal_says_the_printed_rekey_is_a_preview(identity_env, monkeypatch):
-    """The refusal names `project-id rekey` as a preview, with --apply as the
-    user-approved step that performs the move: run as printed, the command
-    is a dry run."""
+    """The refusal a real save into a folder-name bucket raises names
+    `project-id rekey` as a preview, with --apply as the user-approved step
+    that performs the move: run as printed, the command is a dry run."""
     from scripts.memory_api import LegacyBucketWriteRefusedError, PACTMemory
 
     repo = make_repo(identity_env / "proj", remote="https://github.com/acme/proj.git")
     monkeypatch.chdir(repo)
     memory = PACTMemory(session_id="s", db_path=identity_env / "m.db")
     with pytest.raises(LegacyBucketWriteRefusedError) as refusal:
-        memory._refuse_legacy_write("save")
+        memory.save({"context": "c", "project_id": "proj"})
     text = " ".join(str(refusal.value).replace("`", "").split())
     assert "preview the move with project-id rekey --from=FOLDER_NAME --to=host/owner/repo" in text, text
     assert "add --apply, with the user's approval, to perform it" in text, text
