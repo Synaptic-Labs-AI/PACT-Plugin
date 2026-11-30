@@ -3607,7 +3607,7 @@ def test_a_show_that_opens_the_memory_store_reads_each_roots_identity_once(tmp_p
 
 def _cli_run(start: Path, store: Path, *argv: str) -> "subprocess.CompletedProcess":
     """`backlog.py <argv>` run as its own process from `start`, declared as
-    the project directory, as `_cli_write` runs `add`."""
+    the project directory."""
     import os
 
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_")}
@@ -3689,17 +3689,10 @@ def test_a_bare_repository_refuses_and_its_linked_worktree_writes(tmp_path):
 
 
 def _cli_write(start: Path, store: Path) -> "subprocess.CompletedProcess":
-    """`backlog.py add` run as its own process from `start`, declared as the
-    project directory: the memory skill's warnings reach stderr there as
-    they do for a user, which they do not inside pytest's logging capture."""
-    import os
-
-    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_")}
-    env["CLAUDE_PROJECT_DIR"] = str(start)
-    return subprocess.run(
-        [sys.executable, str(Path(backlog.__file__)), "--backlog-dir", str(store), "add", "x"],
-        env=env, cwd=str(start), capture_output=True, text=True, timeout=60,
-    )
+    """`backlog.py add` run as its own process from `start` (`_cli_run`):
+    the memory skill's warnings reach stderr there as they do for a user,
+    which they do not inside pytest's logging capture."""
+    return _cli_run(start, store, "add", "x")
 
 
 def _named_apart_layout(tmp_path, layout):
