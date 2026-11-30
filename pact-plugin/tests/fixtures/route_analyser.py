@@ -1324,8 +1324,10 @@ def _env_reads(node, module: str, function: str, graph: "_DetectionGraph"):
       argument of a function anchor, or each `$NAME`/`${NAME}` of a constant
       `expandvars` template; the key node is yielded (bytes keys decoded);
     - ACCEPTED: the value of a binding that makes a name an anchor, whose
-      own uses are checked in turn, and an identity test (`env is None`),
-      which reads no variable; nothing is yielded;
+      own uses are checked in turn as a mapping's, and an identity test
+      (`env is None`), which reads no variable; nothing is yielded. A name
+      bound to an environment FUNCTION (`getenv = os.getenv`) is checked as
+      a mapping too, so its call is REPORTED below rather than read;
     - REPORTED: any other occurrence (the mapping copied, iterated, passed
       or spliced; a key or template that is not a constant); None is
       yielded, so the census names it as an unreadable condition."""
@@ -2958,7 +2960,10 @@ def _imported_callable(graph, module: str, function, name: str):
     """[(module, def, def key)] for a name an import inside `function` binds
     to a project function; [] for one bound to a standard-library or
     third-party name; None when it names a project object that is not a
-    function."""
+    function. A relative import is resolved against `module`'s dotted name
+    less `level` parts, as for a plain module; a package's `__init__`
+    (named by the package) therefore resolves one level higher than Python
+    does, and an import that climbs past the top answers None."""
     import ast
 
     for node in ast.walk(function):
@@ -3570,7 +3575,9 @@ def _scoped_bindings(graph, function, name) -> list:
 def _builtin_test(graph, module: str, function, test, name: str):
     """True when `test` is `isinstance(name, T)` and every T is a built-in
     type other than `type` and `super`; "not" when it is `not` such a test;
-    None otherwise."""
+    None otherwise. An instance of a subclass of T passes the test too, so a
+    value of a project class that subclasses a built-in is read as that
+    built-in."""
     import ast
     import builtins
 
