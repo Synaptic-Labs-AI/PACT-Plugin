@@ -1303,7 +1303,11 @@ def test_a_verified_bucket_still_takes_a_defaulted_target(canonical_session, cap
     _seed(store, NAME, files=[repo / "a.py"])
     with pytest.raises(SystemExit) as exit_info:
         main(["project-id", "rekey", f"--from={NAME}", "--db-path", str(store)])
-    assert exit_info.value.code == 0, capfd.readouterr().err
+    out = capfd.readouterr().out
+    assert exit_info.value.code == 0, out
+    result = json.loads(out)["result"]
+    # The dry run defaulted the target to this checkout's id and would move the row.
+    assert (result["to"], result["target_defaulted"], result["memories"]) == (CANONICAL, True, 1), result
 
 
 def test_a_defaulted_rekey_of_a_files_only_own_bucket_is_refused(canonical_session, capfd):
