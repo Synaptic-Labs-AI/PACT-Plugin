@@ -138,6 +138,9 @@ class TestOneDeclineRecord:
                 ft.partial(_DetectedIdentity, "a")  # positional
                 DI("a")  # positional
                 DI(project_id="a")  # keyword
+                bound = functools.partial(_DetectedIdentity, source="b")
+                bound("a")  # positional
+                bound(project_id="a")  # keyword
 
             class _DetectedIdentity(NamedTuple):
                 project_id: str
@@ -187,7 +190,7 @@ class TestOneDeclineRecord:
             for number, line in enumerate(source.splitlines(), start=1)
             if line.rstrip().endswith(("# positional", "# keyword"))
         }
-        assert len(expected) == 29, expected
+        assert len(expected) == 31, expected
         found = set(positional_constructions(ast.parse(source), "_DetectedIdentity"))
         assert {
             number: ("positional" if number in found else "keyword") for number in expected

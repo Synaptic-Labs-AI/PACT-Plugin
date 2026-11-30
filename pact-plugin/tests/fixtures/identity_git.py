@@ -591,7 +591,10 @@ def _class_names(tree: ast.AST, class_name: str):
     while changed:
         changed = False
         for node in ast.walk(tree):
-            if isinstance(node, ast.Assign) and is_class(node.value):
+            if isinstance(node, ast.Assign) and (is_class(node.value) or (
+                    isinstance(node.value, ast.Call) and _is_partial_of(node.value, imports, is_class))):
+                # A name bound to the class, or to a partial of it, builds it
+                # when called.
                 bound = [target.id for target in node.targets if isinstance(target, ast.Name)]
             elif isinstance(node, ast.ClassDef) and any(is_class(base) for base in node.bases):
                 bound = [node.name]
