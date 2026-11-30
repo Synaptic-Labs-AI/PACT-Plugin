@@ -10,9 +10,10 @@ that can reach a function by a computed name (`dynamic_access_forms`,
 `dynamic_reaches`, `named_anchor_strings`), the callees whose value is a
 call result (`call_result_callees`) and the strings a chooser can return
 (`chooser_elements`). Used by test_identity_rung_parity.py,
-test_remediation_identity_resolver.py, test_remediation_identity_parser.py
-and test_remediation_skill_prose.py. These are direct-import helpers, not
-pytest fixtures.
+test_remediation_identity_resolver.py, test_remediation_identity_parser.py,
+test_remediation_skill_prose.py, test_remediation_test_honesty.py and
+test_dynamic_access_forms.py. These are direct-import helpers, not pytest
+fixtures.
 """
 
 from __future__ import annotations
@@ -87,7 +88,7 @@ def chooser_elements(tree, node) -> tuple:
             if isinstance(element, ast.Constant) and (element.value is None or isinstance(element.value, str)):
                 texts |= {element.value} - {None}
                 continue
-            held = name_values(element, None, tree) if isinstance(element, ast.Name) else None
+            held = name_values(element, tree) if isinstance(element, ast.Name) else None
             if held:
                 texts |= held
             else:
@@ -194,7 +195,7 @@ def module_string_constants(tree) -> dict:
     return found
 
 
-def name_values(node, function, tree, seen=frozenset()):
+def name_values(node, tree, seen=frozenset()):
     """The strings `node` can hold, or None when they cannot be read from
     the code: a constant; or a name each of whose bindings, by every
     binding form the compiler defines (`_CalleeReader`), holds only such
@@ -204,7 +205,7 @@ def name_values(node, function, tree, seen=frozenset()):
     every value a call in the module passes are such values. FAIL CLOSED:
     any other binding (a call result, a `with` target, an augmented
     assignment, an import, an unread binding) makes the name unreadable.
-    `function` is unused: the reader finds the scope the name is read in."""
+    The reader finds the scope the name is read in."""
     if isinstance(node, ast.Constant):
         return {node.value} if isinstance(node.value, str) else set()
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
@@ -218,7 +219,7 @@ def name_values(node, function, tree, seen=frozenset()):
     values = set()
     for kind, value in sources:
         if kind == "value":
-            found = name_values(value, None, tree, seen | {id(node)})
+            found = name_values(value, tree, seen | {id(node)})
         elif kind == "element" and value is not None:
             found = _element_values(value, tree, seen | {id(node)})
         elif kind == "param":
@@ -226,7 +227,7 @@ def name_values(node, function, tree, seen=frozenset()):
             found = None if passed is None else set()
             for given, _scope, whole in passed or ():
                 part = (
-                    name_values(given, None, tree, seen | {id(node)}) if whole
+                    name_values(given, tree, seen | {id(node)}) if whole
                     else _element_values(given, tree, seen | {id(node)})
                 )
                 if part is None:
@@ -251,7 +252,7 @@ def _element_values(container, tree, seen=frozenset()):
             element = element.value if isinstance(element, ast.Starred) else element
             found = (
                 _element_values(element, tree, seen) if isinstance(element, (ast.List, ast.Tuple, ast.Set))
-                else name_values(element, None, tree, seen)
+                else name_values(element, tree, seen)
             )
             if found is None:
                 return None
@@ -318,7 +319,7 @@ def dynamic_reaches(paths, forms, reaches_by_name, read_outright=lambda path, ca
                         hit = True
                     else:
                         arguments = node.args[index:index + 1]
-                        values = name_values(arguments[0], function, tree) if arguments else None
+                        values = name_values(arguments[0], tree) if arguments else None
                         hit = values is None or any(reaches_by_name(kind, value) for value in values)
                     if hit:
                         found.append((Path(path).name, node.lineno, ast.unparse(node)))

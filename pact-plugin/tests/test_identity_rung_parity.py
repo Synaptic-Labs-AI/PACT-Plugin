@@ -1323,7 +1323,7 @@ class TestEveryIdentityCallerIsCovered:
         makes it unreadable, which the dynamic-access ban reds."""
         tree = ast.parse(source)
         call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "getattr")
-        found = name_values(call.args[1], None, tree)
+        found = name_values(call.args[1], tree)
         assert (sorted(found) if found is not None else None) == held
 
     @pytest.mark.parametrize("source, table", [
