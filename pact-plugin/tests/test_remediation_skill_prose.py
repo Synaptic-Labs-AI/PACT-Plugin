@@ -4133,7 +4133,7 @@ _NOT_FOLLOWED_ROWS = {
     "`list.append(argv, value)`": "def ask():\n    argv = ['git']\n    list.append(argv, read_row())\n    return run(argv)\n",
     "`operator.setitem`": "def ask():\n    argv = ['git', '-C', '.']\n    operator.setitem(argv, 2, read_row())\n"
                           "    return run(argv)\n",
-    "exception": "def ask():\n    try:\n        raise ValueError(read_row())\n    except ValueError as error:\n"
+    "a value carried out of a function by an exception it raises": "def ask():\n    try:\n        raise ValueError(read_row())\n    except ValueError as error:\n"
                  "        return run(['git', '-C', error.args[0]])\n",
 }
 # Each form `_traced_sources`' second ADVERSARIAL-ONLY list names, with a row
@@ -4144,7 +4144,7 @@ _READ_AS_BUILTIN_ROWS = {
     "nested function": "def ask(item, holder):\n    if isinstance(item, dict):\n        def swap():\n"
                        "            nonlocal item\n            item = holder[0]\n        swap()\n"
                        "        return run(['git', '-C', item.get('root')])\n",
-    "table": "class Found:\n    reason: dict = None\n\nKINDS = {'found': Found}\n\ndef make(holder):\n"
+    "reaches its class through a table": "class Found:\n    reason: dict = None\n\nKINDS = {'found': Found}\n\ndef make(holder):\n"
              "    return KINDS['found'](holder)\n\ndef ask(found):\n    return run(['git', '-C', found.reason.get('root')])\n",
     "`getattr`": "import sys\n\nclass Found:\n    reason: dict = None\n\ndef make(holder):\n"
                  "    return getattr(sys.modules[__name__], 'Found')(holder)\n\n"
