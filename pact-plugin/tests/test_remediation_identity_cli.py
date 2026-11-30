@@ -3542,9 +3542,8 @@ def test_a_stray_worktree_entry_does_not_end_the_headless_search(
     ), shown
 
 
-@pytest.mark.parametrize("headless", [False, True])
 def test_an_include_only_origin_declines_with_or_without_the_main_head(
-    identity_env, store, monkeypatch, capfd, headless
+    identity_env, store, monkeypatch, capfd
 ):
     """An origin set only by a conditional include declines the same way whether
     the main checkout has its HEAD or not: the include check reads the
@@ -3562,8 +3561,7 @@ def test_an_include_only_origin_declines_with_or_without_the_main_head(
     run_git("worktree", "add", "-q", str(worktree), cwd=main)
     monkeypatch.chdir(worktree)
     _, with_head = _cli(["project-id", "show", "--db-path", str(store)], capfd)
-    if headless:
-        (main / ".git" / "HEAD").unlink()
+    (main / ".git" / "HEAD").unlink()
     _, shown = _cli(["project-id", "show", "--db-path", str(store)], capfd)
     assert with_head["result"]["decline_reason"] is not None, with_head
     assert shown["result"]["project_id"] == with_head["result"]["project_id"], shown
