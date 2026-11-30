@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from external.runner import prepare  # noqa: E402
 from runner import track_b  # noqa: E402
 
 ORIGINAL_SCORER = (
@@ -515,7 +516,7 @@ def _file_caveats(path: str | None) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     # Rows, scorecard and summary can carry the provider token (an error text, a caveat), as the
     # runner's can: create everything 0600/0700 under a private umask, as track_b.main does.
-    with track_b.prepare.private_umask():
+    with prepare.private_umask():
         return _reverify(argv)
 
 

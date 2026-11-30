@@ -8,8 +8,9 @@ WHAT THIS OWNS
   - Drive an interactive PTY session for the PACT or solo condition and detect
     completion with an absolute sentinel file.
   - Run the task's hidden tests after the agent exits, under an allowlisted
-    environment with a runner-owned pytest config, and score a pass only from a
-    JUnit report with at least one passed and no skipped tests.
+    environment with a runner-owned pytest config, and score a pass only by
+    verdict.is_pass: exit 0 and a JUnit report with at least one passed and no
+    skipped, xfailed, failed or errored test.
   - Write per-run run.json, a scorecard.json and a summary.json.
 
 ISOLATION (see README for what is NOT isolated)
@@ -29,8 +30,10 @@ ISOLATION (see README for what is NOT isolated)
   closed.
 
 USED BY
-  bench/tests/test_track_b.py and the bench-harness CI job; its scorecard and
-  summary shapes are consumed by the committed Track B results.
+  bench/runner/reverify.py, which re-verifies retained runs through the names in
+  REVERIFY_API (the verifier, the evidence reader, the producer, the row reader,
+  provenance and redaction); bench/tests and the bench-harness CI job. Its scorecard
+  and summary shapes are consumed by the committed Track B results.
 """
 from __future__ import annotations
 
@@ -124,6 +127,18 @@ class Task:
 
 class TaskDefinitionError(Exception):
     """task.json could not be read, parsed, or indexed by its required fields."""
+
+
+# Every track_b name bench/runner/reverify.py uses: renaming or reshaping one breaks the
+# re-verification, so change both together. bench/tests/test_track_b_results.py checks reverify
+# uses nothing outside this list.
+REVERIFY_API = (
+    "DEFAULT_PROBE", "GIT", "REPO", "RUN_CAVEATS", "TASKS", "VERIFIER_TIMEOUT",
+    "build_documents", "classify", "cleanup_error", "collect_evidence", "fresh_dir", "git_env",
+    "harness_provenance", "load_task", "lock_dir", "population", "probe_provenance", "provider_token",
+    "read_result_rows", "redact_row", "redact_tree", "retried_attempts", "run_hidden_tests",
+    "special_files", "sweep_run_processes",
+)
 
 
 def utc_now() -> str:

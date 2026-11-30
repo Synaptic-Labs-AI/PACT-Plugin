@@ -825,3 +825,22 @@ def test_the_baseline_states_that_its_hidden_tests_differ_from_the_sessions() ->
     for run in [run for run in _runs() if "derivation" in _scorecard(run)]:
         assert any("hidden tests the re-verification ran" in caveat and "was not recorded" in caveat
                    for caveat in _scorecard(run)["caveats"]), run
+
+
+
+def test_reverify_uses_only_the_track_b_names_track_b_declares_for_it() -> None:
+    """reverify's interface to track_b is the declared REVERIFY_API: every track_b attribute it
+    reads is listed there (and exists), so a new use or a removed declaration reds, and reverify
+    reaches no module through track_b (prepare is imported directly)."""
+    import ast
+
+    source = (ROOT / "bench" / "runner" / "reverify.py").read_text(encoding="utf-8")
+    used = {
+        node.attr
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "track_b"
+    }
+    assert used
+    assert used <= set(track_b.REVERIFY_API), sorted(used - set(track_b.REVERIFY_API))
+    assert all(hasattr(track_b, name) for name in track_b.REVERIFY_API)
+    assert "reverify.py" in (track_b.__doc__ or "").split("USED BY", 1)[1]
