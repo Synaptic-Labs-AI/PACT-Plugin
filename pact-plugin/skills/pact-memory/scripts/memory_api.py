@@ -4646,11 +4646,9 @@ class PACTMemory:
                             and not evidence["foreign_rows"]
                             and not evidence["neutral_outside"]
                         ):
+                            # At least one memory: a dated row (`dated_only`)
+                            # is dated by this bucket's own memories.
                             memories = count_project_memories(connection, bucket)
-                            if not memories:
-                                # Its rows are linked by another bucket's
-                                # memories: nothing of its own would move.
-                                continue
                             # ROWS IN ONE OF THIS CHECKOUT'S SUBMODULES may be the
                             # submodule's: they are left out of the count, and a
                             # whole-bucket rekey would move them too, so no
