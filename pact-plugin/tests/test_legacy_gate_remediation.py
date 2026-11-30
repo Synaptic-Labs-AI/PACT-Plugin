@@ -1579,7 +1579,7 @@ def test_a_payload_id_loses_surrounding_blanks(canonical_session, capfd, payload
     assert (rows[saved], rows[other]) == (filed, filed), rows
     _seed(store, "oldbucket")
     code, envelope = _rekey_cli(
-        ["project-id", "rekey", "--from=oldbucket", f"--to={payload}", "--db-path", str(store)],
+        ["project-id", "rekey", "--from=oldbucket", f"--to={payload}", "--from-another-repository", "--db-path", str(store)],
         capfd,
     )
     assert (code, envelope.get("result", {}).get("to")) == (0, filed), envelope
@@ -1621,7 +1621,7 @@ def test_a_github_payload_id_drops_a_default_port(canonical_session, capfd, payl
     assert filed == {CANONICAL}, filed
     _seed(store, "oldbucket")
     code, envelope = _rekey_cli(
-        ["project-id", "rekey", "--from=oldbucket", f"--to={payload}", "--db-path", str(store)],
+        ["project-id", "rekey", "--from=oldbucket", f"--to={payload}", "--from-another-repository", "--db-path", str(store)],
         capfd,
     )
     assert (code, envelope.get("result", {}).get("to")) == (0, CANONICAL), envelope
@@ -1654,7 +1654,7 @@ def test_ssh_github_com_folds_to_github_com_in_a_pin_a_payload_and_a_target(
     assert filed == {CANONICAL}, filed
     _seed(store, "oldbucket")
     code, envelope = _rekey_cli(
-        ["project-id", "rekey", "--from=oldbucket", f"--to={spelling}", "--db-path", str(store)],
+        ["project-id", "rekey", "--from=oldbucket", f"--to={spelling}", "--from-another-repository", "--db-path", str(store)],
         capfd,
     )
     assert (code, envelope.get("result", {}).get("to")) == (0, CANONICAL), envelope
@@ -1799,7 +1799,7 @@ def test_a_rekey_target_is_folded_as_a_payload_is(canonical_session, capfd):
     _seed(store, "oldbucket")
     code, envelope = _rekey_cli(
         ["project-id", "rekey", "--from=oldbucket", "--to=github.com/ACME/Widget",
-         "--apply", "--db-path", str(store)],
+         "--from-another-repository", "--apply", "--db-path", str(store)],
         capfd,
     )
     assert code == 0, envelope

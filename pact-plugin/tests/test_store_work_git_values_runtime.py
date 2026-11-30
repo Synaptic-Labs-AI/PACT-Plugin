@@ -269,7 +269,8 @@ def rig(tmp_path_factory):
             )
 
     # The move runs first so the search below reads the moved row.
-    run("rekey --apply", "project-id", "rekey", "--from", OTHER_BUCKET, "--to", canonical, "--apply")
+    run("rekey --apply", "project-id", "rekey", "--from", OTHER_BUCKET, "--to", canonical,
+        "--from-another-repository", "--apply")
     run("search", "search", MARK)
     run("search --current-file", "search", MARK, "--current-file", repo / FILE_ROW)
     run("search --claude-md-root", "search", MARK, "--claude-md-root", repo)

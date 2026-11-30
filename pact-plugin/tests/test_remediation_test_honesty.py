@@ -561,6 +561,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_read_creates_no_store_dir.py",
         "tests/test_rekey_dry_run_untouched.py",
         "tests/test_rekey_empty_to.py",
+        "tests/test_rekey_refuses_unplaced_bucket.py",
         "tests/test_remediation_identity_cli.py",
         "tests/test_remediation_identity_parser.py",
         "tests/test_remediation_identity_resolver.py",

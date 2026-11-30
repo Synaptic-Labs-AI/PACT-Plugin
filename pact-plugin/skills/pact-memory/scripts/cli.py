@@ -1436,6 +1436,13 @@ def _bucket_rows_under(store: Path, bucket: str, roots: list, common=None) -> in
 
     return _stable_read_only(str(store), count)
 
+def _bucket_rows(store: Path, bucket: str) -> int:
+    """How many memories `bucket` holds, read without writing; 0 for an
+    absent store or bucket (`read_project_bucket_census`)."""
+    census = read_project_bucket_census(str(store))
+    return census[bucket] if bucket in census else 0
+
+
 def _own_folder_name_target(memory, from_id: str, to_id: str) -> bool:
     """Whether `to_id` is this session's OWN folder-name id and `from_id` its
     legacy candidate, the one folder-name target a rekey may take.
@@ -1827,6 +1834,26 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             foreign_source = (
                 "is this submodule's pre-upgrade bucket, whose name its "
                 "superproject chooses, so it is not read here"
+            )
+        elif not is_canonical(from_id) and _bucket_rows(store, from_id) and project_candidate_rows(
+            {from_id: 1},
+            store=store,
+            current_id=memory._project_scope(),
+            legacy_state=state,
+            earlier=getattr(memory, "_earlier_canonical", None),
+            declined_legacy=getattr(memory, "_declined_legacy", None),
+        )[0]["relation"] == "other":
+            # `project-id show`'s own decision (`project_candidate_rows`): a
+            # folder-name bucket that is not this checkout's legacy bucket, a
+            # case variant of it or an earlier id of this repository.
+            foreign_source = (
+                "is not this checkout's legacy bucket, a case variant of it or "
+                "an earlier id of this repository, so nothing places it here "
+                "(`project-id show` lists it as `other`, with no move)"
+            )
+            undetected_earlier = (
+                " It is also how to move this repository's own bucket under a "
+                "folder name it no longer has, such as a renamed folder's."
             )
         elif is_canonical(from_id) and from_id not in (
             getattr(memory, "_earlier_canonical", None) or {}
@@ -2563,9 +2590,10 @@ def build_parser():
         action="store_true",
         help=(
             "Allow a move into this checkout's own id from a bucket that is "
-            "excluded here or is a canonical id that is neither this "
-            "checkout's nor an earlier id of it; only with the user's "
-            "explicit approval."
+            "excluded here, a folder-name bucket nothing places here (one "
+            "`project-id show` lists as other, such as a renamed folder's old "
+            "bucket), or a canonical id that is neither this checkout's nor an "
+            "earlier id of it; only with the user's explicit approval."
         ),
     )
     project_id_rekey_parser.add_argument(

@@ -797,8 +797,9 @@ class TestOldFolderNameRowsReachableAfterRekey:
         )
         assert candidates["PACT-prompt"]["memory_count"] == 2
 
-        # The bucket is NOT this checkout's own folder name, so the operator
-        # names the target: a defaulted --to is refused for a foreign bucket.
+        # The bucket is NOT this checkout's own folder name and nothing places
+        # it here, so the operator names the target and confirms the rows are
+        # this repository's with --from-another-repository.
         code, payload = _cli(
             [
                 "project-id",
@@ -807,6 +808,7 @@ class TestOldFolderNameRowsReachableAfterRekey:
                 "PACT-prompt",
                 "--to",
                 CANONICAL,
+                "--from-another-repository",
                 "--apply",
                 "--db-path",
                 str(env.store),
