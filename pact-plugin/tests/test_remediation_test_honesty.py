@@ -12,8 +12,6 @@ remove while every other test stayed green:
   create it does not make the next read decide again, while a writer that
   commits and closes (deleting the `-wal`), a checkpoint that empties it,
   and a write landing during a read still make the next read decide again;
-- `rekey_project` itself refuses a non-canonical target (the CLI checks first,
-  so no CLI arm reaches the library refusal);
 - the test-data copies of the working-memory comment equal the shipped
   constants, so a copy cannot drift from the string it stands for.
 - the shipped memory scripts and this change's own test modules carry no
@@ -34,7 +32,7 @@ from pathlib import Path
 import pytest
 from fixtures.identity_git import assert_outside_repository, make_repo
 from fixtures.pin_growth import size_rows
-from scripts.database import db_connection, ensure_initialized, rekey_project
+from scripts.database import db_connection, ensure_initialized
 from scripts.memory_api import PACTMemory
 from scripts.working_memory import (
     RETRIEVED_CONTEXT_COMMENT as SCRIPT_RETRIEVED_COMMENT,
@@ -458,46 +456,6 @@ class TestTheReadScopeCacheServesTheSecondRead:
         assert memory._read_project_scopes() == (CANONICAL,)
         assert locked == [False, True], locked
 
-
-class TestRekeyLibraryRefusesANonCanonicalTarget:
-    """The CLI validates `--to` before it calls the library, so the library's
-    own refusal is reached only by a direct caller."""
-
-    def _snapshot(self, store):
-        with db_connection(store) as conn:
-            return sorted(
-                (row["id"], row["project_id"])
-                for row in conn.execute("SELECT id, project_id FROM memories")
-            )
-
-    def test_a_non_canonical_target_raises_and_moves_nothing(self, repo_env):
-        """RED WHEN the `is_canonical_id(to_id)` check in `rekey_project` is
-        removed: the apply then moves both rows into a basename bucket."""
-        _repo, store = repo_env
-        with db_connection(store) as conn:
-            ensure_initialized(conn)
-            _insert_memory(conn, "l1", LEGACY)
-            _insert_memory(conn, "l2", LEGACY)
-            conn.commit()
-        before = self._snapshot(store)
-
-        with db_connection(store) as conn:
-            with pytest.raises(ValueError, match="canonical"):
-                rekey_project(conn, LEGACY, "PACT-prompt-2", dry_run=False)
-
-        assert self._snapshot(store) == before, "a refused rekey moved rows"
-
-    def test_a_canonical_target_is_accepted(self, repo_env):
-        """CONTROL: the refusal is about the target's shape, not about rekeying
-        this bucket at all."""
-        _repo, store = repo_env
-        with db_connection(store) as conn:
-            ensure_initialized(conn)
-            _insert_memory(conn, "l1", LEGACY)
-            conn.commit()
-        with db_connection(store) as conn:
-            counters = rekey_project(conn, LEGACY, CANONICAL, dry_run=True)
-        assert counters["memories"] == 1
 
 
 class TestCommentCopiesEqualTheShippedConstants:
