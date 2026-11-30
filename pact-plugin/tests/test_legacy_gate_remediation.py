@@ -355,9 +355,9 @@ def test_held_ledger_lock_skips_the_line_within_the_bound(tmp_path, monkeypatch)
     holder = os.open(ledger, os.O_RDWR)
     fcntl.flock(holder, fcntl.LOCK_EX)
     # In a thread, so an unbounded lock fails this test instead of hanging it.
+    answers = []
     append = threading.Thread(
-        target=session_end._append_ledger_line,
-        args=(tmp_path, '{"session_id": "x"}\n'),
+        target=lambda: answers.append(session_end._append_ledger_line(tmp_path, '{"session_id": "x"}\n')),
     )
     try:
         append.start()
@@ -366,8 +366,10 @@ def test_held_ledger_lock_skips_the_line_within_the_bound(tmp_path, monkeypatch)
     finally:
         os.close(holder)
         append.join()
+    # False: the line was skipped, so the caller keeps the folder.
+    assert answers == [False], answers
     assert ledger.read_bytes() == b""
-    session_end._append_ledger_line(tmp_path, '{"session_id": "x"}\n')
+    assert session_end._append_ledger_line(tmp_path, '{"session_id": "x"}\n') is True
     assert ledger.read_bytes() == b'{"session_id": "x"}\n'
 
 
