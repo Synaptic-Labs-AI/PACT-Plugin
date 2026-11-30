@@ -159,17 +159,27 @@ def _discovered(plugin):
     )
 
 
+def _interpreter():
+    """The interpreter as an absolute path, however this process spells it.
+
+    A process found through a relative PATH entry spells ``sys.executable``
+    ``../.venv/bin/python3``, and a child it starts by that path spells the
+    same file ``<cwd>/../.venv/bin/python3``. The rig starts every child by
+    the absolute path, so the child spells it as the rig records it.
+    """
+    return os.path.abspath(sys.executable)
+
+
 def _command(selection, cwd, mode, **options):
-    """``build_argv`` with the interpreter as the verifier child spells it.
+    """``build_argv`` with the interpreter as an absolute path.
 
     The verifier is a child process and recomputes both commands with its
-    own ``sys.executable``. Started through a relative path that climbs with
-    ``..``, this process keeps that spelling and a child started with the
-    path does not, so a command taken from ``build_argv`` as it stands
-    differs from the recomputed one in its first word.
+    own ``sys.executable``. The rig starts every child by the absolute path
+    and records that path, so the recorded command and the recomputed one
+    agree in their first word however this process was started.
     """
     argv = build_argv(selection, cwd, mode, **options)
-    return [os.path.normpath(argv[0]), *argv[1:]]
+    return [os.path.abspath(argv[0]), *argv[1:]]
 
 
 def _artifacts(root, plugin, manifest, *, summary_line=None,
@@ -276,7 +286,7 @@ def _artifacts(root, plugin, manifest, *, summary_line=None,
 def _run(summary_path, canary_path, base_sha, root, manifest,
          run_record=None, env_updates=None):
     command = [
-        sys.executable, str(VERIFIER),
+        _interpreter(), str(VERIFIER),
         "--summary", str(summary_path),
         "--canary", str(canary_path),
         "--repo-root", str(root),
@@ -324,24 +334,32 @@ def test_the_valid_baseline_is_green(tmp_path, rig):
     assert "VERIFY-OK" in proc.stdout
 
 
+@pytest.mark.parametrize("spelling", ["climbing", "relative"])
 @pytest.mark.parametrize("builder", ["artifacts", "from_selection"])
 @pytest.mark.parametrize("verifier_run", ["child", "in_process"])
-def test_the_rig_survives_an_interpreter_path_that_climbs(
-        tmp_path, rig, monkeypatch, capsys, builder, verifier_run):
-    """The recorded commands name the interpreter as the verifier spells
-    it, however this process was started.
+def test_the_rig_survives_how_the_interpreter_is_spelled(
+        tmp_path, rig, monkeypatch, capsys, spelling, builder, verifier_run):
+    """The recorded commands and the verifier's recomputed ones name the
+    interpreter alike, however this process spells it.
 
-    Started as ``../.venv/bin/python3``, this process keeps the ``..`` in
-    ``sys.executable`` and a child started with that path does not. The rig
-    then recorded one spelling and the verifier recomputed the other, and
-    every arm that starts from a valid pair refused it. Both artifact
-    builders record commands, and the verifier runs as a child and in this
-    process.
+    Two spellings of one interpreter disagree between a process and the child
+    it starts: an absolute path that climbs with ``..``, which the child
+    reports without the ``..``, and a relative path, which the child reports
+    joined to its working directory. Left as spelled, the rig recorded one and
+    the verifier recomputed the other, and every arm that starts from a valid
+    pair refused it. Both artifact builders record commands, and the verifier
+    runs as a child and in this process.
     """
     executable = Path(sys.executable)
-    climbing = str(executable.parent / ".." / executable.parent.name / executable.name)
-    assert climbing != sys.executable and ".." in climbing
-    monkeypatch.setattr(sys, "executable", climbing)
+    if spelling == "climbing":
+        other = str(executable.parent / ".." / executable.parent.name / executable.name)
+    else:
+        # With a leading "./", so that it differs from sys.executable even in
+        # a process that was itself found through a relative PATH entry.
+        other = os.path.join(os.curdir, os.path.relpath(executable))
+        assert not os.path.isabs(other)
+    assert other != sys.executable
+    monkeypatch.setattr(sys, "executable", other)
     root, plugin, manifest = rig
     if builder == "artifacts":
         summary, canary, base_sha = _artifacts(root, plugin, manifest)
@@ -707,7 +725,7 @@ def test_the_runner_canary_rejects_a_deselected_summary(tmp_path, rig):
     env = env_without_pytest_vars()
     env.pop(OWNER_ENV, None)
     proc = subprocess.run(
-        [sys.executable, str(runner), "--collect-only",
+        [_interpreter(), str(runner), "--collect-only",
          "--base-sha", base_sha, "--repo-root", str(root),
          "--manifest", str(manifest), "--summary", str(summary),
          "--canary", str(summary.with_name(".fast-suite-canary.json"))],
@@ -913,7 +931,7 @@ def test_the_run_record_option_is_required(tmp_path, rig):
     root, plugin, manifest = rig
     summary, canary, base_sha = _artifacts(root, plugin, manifest)
     proc = subprocess.run(
-        [sys.executable, str(VERIFIER), "--summary", str(summary),
+        [_interpreter(), str(VERIFIER), "--summary", str(summary),
          "--canary", str(canary), "--repo-root", str(root),
          "--manifest", str(manifest), "--base-sha", base_sha],
         capture_output=True, text=True, timeout=60)
@@ -934,7 +952,7 @@ def _run_canary(root, manifest, summary, base_sha, env=None):
         env = env_without_pytest_vars()
         env.pop("PACT_FULL_RUN_RECORD_OWNER", None)
     return subprocess.run(
-        [sys.executable, str(runner), "--collect-only",
+        [_interpreter(), str(runner), "--collect-only",
          "--base-sha", base_sha, "--repo-root", str(root),
          "--manifest", str(manifest), "--summary", str(summary),
          "--canary", str(summary.with_name(".fast-suite-canary.json"))],
@@ -1070,7 +1088,7 @@ def test_the_runner_captures_the_first_collected_header_only(tmp_path, rig):
     env = env_without_pytest_vars()
     env.pop(OWNER_ENV, None)
     proc = subprocess.run(
-        [sys.executable, str(runner), "--base-sha", base_sha,
+        [_interpreter(), str(runner), "--base-sha", base_sha,
          "--repo-root", str(root), "--manifest", str(manifest),
          "--summary", str(summary),
          "--canary", str(summary.with_name(".fast-suite-canary.json"))],
@@ -1105,7 +1123,7 @@ def test_the_runner_refuses_to_write_without_a_collected_header(tmp_path, rig):
     env = env_without_pytest_vars()
     env.pop(OWNER_ENV, None)
     proc = subprocess.run(
-        [sys.executable, str(runner), "--base-sha", base_sha,
+        [_interpreter(), str(runner), "--base-sha", base_sha,
          "--repo-root", str(root), "--manifest", str(manifest),
          "--summary", str(summary),
          "--canary", str(summary.with_name(".fast-suite-canary.json"))],
@@ -1724,10 +1742,9 @@ def _verify_in_process(root, manifest, summary, canary, base_sha,
     # artifacts: locally it is absent, in CI it is present and true.
     for name in ("GITHUB_ACTIONS", "BASE_SHA"):
         monkeypatch.delenv(name, raising=False)
-    # The verifier recomputes the commands with sys.executable, which here is
-    # this process's own spelling and in a child is the normalized path. The
-    # artifacts record the latter.
-    monkeypatch.setattr(sys, "executable", os.path.normpath(sys.executable))
+    # The verifier recomputes the commands with sys.executable. The artifacts
+    # record the absolute path, which is what a child started by it spells.
+    monkeypatch.setattr(sys, "executable", _interpreter())
     monkeypatch.setattr(
         verifier, "select_for_change",
         lambda repo_root, manifest_path, base: (selection, None, None))
@@ -1918,7 +1935,7 @@ def test_the_artifact_paths_have_no_environment_default(tmp_path, rig):
     env = os.environ.copy()
     env["GITHUB_WORKSPACE"] = str(tmp_path)
     proc = subprocess.run(
-        [sys.executable, str(VERIFIER), "--repo-root", str(root),
+        [_interpreter(), str(VERIFIER), "--repo-root", str(root),
          "--manifest", str(manifest), "--base-sha", "0" * 40],
         capture_output=True, text=True, env=env, timeout=60)
     assert proc.returncode == 2, proc.stdout + proc.stderr
