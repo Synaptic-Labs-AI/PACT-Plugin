@@ -2576,9 +2576,11 @@ class TestEveryRouteEntryConditionIsARoute:
         handing = set()
         for _condition, site in allowed:
             module, _, line = site.rpartition(".py:")
-            owner = next(name for (owned, name), node in graph.defs.items() if owned == module and any(
-                getattr(sub, "lineno", None) == int(line) for sub in ast.walk(node)) and "." in name)
-            handing.add(owner)
+            # The innermost method holding the line, whatever order the defs
+            # table lists its enclosing defs in.
+            holding = [(node.lineno, name) for (owned, name), node in graph.defs.items() if owned == module and any(
+                getattr(sub, "lineno", None) == int(line) for sub in ast.walk(node)) and "." in name]
+            handing.add(max(holding)[1])
         assert handing and all(name.startswith("PACTMemory.") and name != "PACTMemory.__init__"
                                for name in handing), handing
         # Control: the git commands are found, and the read scope's question
@@ -3407,6 +3409,17 @@ def test_a_table_written_after_its_display_is_listed_unresolved(tmp_path, monkey
     )
     sources, unresolved = _traced_rows(tmp_path, monkeypatch, source)
     assert unresolved, (sources, unresolved)
+
+
+def test_a_table_nothing_writes_after_its_display_is_read_as_displayed(tmp_path, monkeypatch):
+    """Control for the arm above: with no write after the display, a lookup
+    in the table is read as the display's functions, not listed unresolved."""
+    source = (
+        "def safe():\n    return 'x'\n\n_TABLE = {'a': safe}\n\n"
+        "def ask(k):\n    handler = _TABLE[k]\n    return run(['git', '-C', handler()])\n"
+    )
+    sources, unresolved = _traced_rows(tmp_path, monkeypatch, source)
+    assert not unresolved, (sources, unresolved)
 
 
 def test_a_key_parameter_with_no_call_site_is_reported(tmp_path, monkeypatch):
