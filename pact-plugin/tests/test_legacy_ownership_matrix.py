@@ -348,13 +348,13 @@ def _separate_git_dir_rival(tmp_path):
 
 
 def row_ns5(tmp_path, canonical):
-    """N-S5: the separate-git-dir rival beside a row under this root."""
+    """The separate-git-dir rival beside a row under this root."""
     root = _repo(tmp_path / "work" / B, canonical)
     return Layout(root, tmp_path / "store.db", files=[_touch(root / "src.py"), _separate_git_dir_rival(tmp_path)])
 
 
 def row_ns5b(tmp_path, canonical):
-    """N-S5's rival row alone."""
+    """The separate-git-dir rival's row alone."""
     root = _repo(tmp_path / "work" / B, canonical)
     return Layout(root, tmp_path / "store.db", files=[_separate_git_dir_rival(tmp_path)])
 
@@ -409,7 +409,7 @@ def row_sibsession(tmp_path, canonical):
 
 
 def row_sibother(tmp_path, canonical):
-    """CB-1: a clone named like the bucket with a DIFFERENT origin stays a rival."""
+    """A clone named like the bucket with a DIFFERENT origin stays a rival."""
     root = _repo(tmp_path / "work" / B, canonical)
     return Layout(
         root, tmp_path / "store.db",
@@ -734,7 +734,7 @@ def test_s3_decide_bucket_is_pure():
 # ===========================================================================
 # The rows added or changed later, and the arms that go with them. Rows 13
 # and 17 changed above. The new rows are numbered 21 to 30 here, because
-# this module's Bugbot rows already hold 21 and 22.
+# this module's earlier rows already hold 21 and 22.
 # ===========================================================================
 
 
@@ -831,7 +831,7 @@ def _ns4(tmp_path):
 
 
 def row_a27(tmp_path, canonical):
-    """N-S4: the bucket `proj` holds rows in the linked worktree proj-feat,
+    """The bucket `proj` holds rows in the linked worktree proj-feat,
     whose pre-change name is proj. Canonical: run from the main checkout.
     Folder-name: run from a no-origin repo at proj-feat/vendor/proj."""
     main, feature = _ns4(tmp_path)

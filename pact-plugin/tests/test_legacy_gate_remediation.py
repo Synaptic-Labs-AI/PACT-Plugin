@@ -64,7 +64,7 @@ def scopes_clean():
 
 
 # ---------------------------------------------------------------------------
-# BR-1: the first read on an absent DERIVED store
+# The first read on an absent DERIVED store
 # ---------------------------------------------------------------------------
 
 
@@ -206,7 +206,7 @@ def test_an_existing_directory_outside_the_roots_is_still_elsewhere(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# BR-4: the session record is read bounded, regular files only
+# The session record is read bounded, regular files only
 # ---------------------------------------------------------------------------
 
 
@@ -350,7 +350,7 @@ def test_ledger_compaction_keeps_no_partial_line_when_the_window_has_no_newline(
 
 
 # ---------------------------------------------------------------------------
-# BR-6: a held ledger lock costs the line, never a hung hook
+# A held ledger lock costs the line, never a hung hook
 # ---------------------------------------------------------------------------
 
 
@@ -478,7 +478,7 @@ def test_a_journal_beside_the_store_blocks_the_immutable_open(
 
 
 # ---------------------------------------------------------------------------
-# CB-1: a bucket shared with another checkout is not admitted whole
+# A bucket shared with another checkout is not admitted whole
 # ---------------------------------------------------------------------------
 
 ORIGIN = "https://github.com/Acme/Widget.git"
@@ -559,7 +559,7 @@ def test_a_foreign_row_whose_path_is_gone_is_no_evidence(shared_bucket, monkeypa
 
 
 # ---------------------------------------------------------------------------
-# CS-10 / CS-11: the folder-name save refusal is a refusal with a usable remedy
+# The folder-name save refusal is a refusal with a usable remedy
 # ---------------------------------------------------------------------------
 
 
@@ -1469,7 +1469,7 @@ def test_rule_b_sees_a_victim_around_a_nested_hostile_root(tmp_path):
 def test_a_separate_git_dir_checkout_named_like_the_bucket_is_a_rival(
     tmp_path, monkeypatch, scopes_clean
 ):
-    """N-S5: a rival `--separate-git-dir` checkout `rival/widget` (git dir
+    """A rival `--separate-git-dir` checkout `rival/widget` (git dir
     `store/x.git`, so its pre-change name is `store` and its folder-name id
     `x`) is named like the bucket, so its rows are foreign to the canonical
     `widget`'s legacy candidate."""

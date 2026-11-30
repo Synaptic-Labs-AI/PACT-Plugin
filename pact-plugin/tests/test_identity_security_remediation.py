@@ -63,7 +63,7 @@ class TestLeadingBytesClassification:
 
 
 class TestAbsoluteScpRemotes:
-    """Bugbot: an ABSOLUTE scp path named the same endpoint as the URL form,
+    """An ABSOLUTE scp path named the same endpoint as the URL form,
     but left its leading slash in the path, produced an empty first segment,
     and declined — so a present network remote silently failed to bind."""
 
