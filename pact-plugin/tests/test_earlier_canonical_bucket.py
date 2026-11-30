@@ -210,6 +210,12 @@ def test_the_earlier_id_moves_into_this_checkouts_id_with_no_override(renamed, c
     from scripts.cli import main
 
     _repo, store = renamed
+
+    def buckets():
+        with db_connection(store) as conn:
+            return sorted(tuple(row) for row in conn.execute("SELECT id, project_id FROM memories"))
+
+    before = buckets()
     for source, expected in ((ELSEWHERE, 1), (OLD, 0)):
         with pytest.raises(SystemExit) as exit_info:
             main(["project-id", "rekey", f"--from={source}", f"--to={NEW}",
@@ -218,6 +224,14 @@ def test_the_earlier_id_moves_into_this_checkouts_id_with_no_override(renamed, c
         envelope = json.loads(captured.out or captured.err)
         assert exit_info.value.code == expected, envelope
     assert envelope["result"]["memories"] == 2, envelope
+    # The store itself: a dry run moves nothing; an apply moves exactly the
+    # earlier id's two memories, and the refused bucket stays where it was.
+    moved = {memory_id for memory_id, project in before if project == OLD}
+    assert len(moved) == 2, before  # control
+    expected_rows = before if not apply else sorted(
+        (memory_id, NEW if memory_id in moved else project) for memory_id, project in before
+    )
+    assert buckets() == expected_rows
 
 
 @pytest.mark.parametrize("source, reason", [
