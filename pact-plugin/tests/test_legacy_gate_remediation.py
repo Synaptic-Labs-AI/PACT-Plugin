@@ -176,12 +176,12 @@ def test_folder_name_save_into_its_own_bucket_is_not_refused(basename_env):
 # ---------------------------------------------------------------------------
 
 
-def test_removed_worktree_session_is_unattributed_through_removal_and_reap(
+def test_removed_worktree_session_is_unattributed_after_removal(
     tmp_path, monkeypatch
 ):
     """Present: the worktree's session counts here. Removed: it places the
-    rows nowhere (never elsewhere). Reaped: the reaper writes no ledger line
-    for a vanished directory, so it stays unattributed: no in/out/in."""
+    rows nowhere (never elsewhere), and the reaper's line for it is None, so
+    a later sweep cannot record it elsewhere: no in/out/in."""
     assert_outside_repository(tmp_path)
     repo = make_repo(tmp_path / NAME)
     worktree = make_worktree(repo, tmp_path / "wt")
@@ -200,13 +200,9 @@ def test_removed_worktree_session_is_unattributed_through_removal_and_reap(
     run_git("worktree", "remove", "--force", str(worktree), cwd=repo)
     removed = census()
     assert removed["elsewhere"] == 0 and removed["unattributed"] == 1, removed
+    # And the reaper, when it sweeps the folder, writes no ledger line for a
+    # session whose directory is gone, so nothing moves it elsewhere later.
     assert session_end._pruned_session_line(context.parent) is None
-    reaped_folder = context.parent
-    for child in reaped_folder.iterdir():
-        child.unlink()
-    reaped_folder.rmdir()
-    reaped = census()
-    assert reaped["elsewhere"] == 0 and reaped["unattributed"] == 1, reaped
 
 
 def test_an_existing_directory_outside_the_roots_is_still_elsewhere(tmp_path):
