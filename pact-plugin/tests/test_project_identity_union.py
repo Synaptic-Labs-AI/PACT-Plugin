@@ -1475,28 +1475,31 @@ class TestReviewDbGateWorktreeRoots:
 
     @staticmethod
     def _canonical_state(conn, bucket, roots):
-        """The canonical verdict's state for a bucket with no sessions, from
-        the evidence the read path gathers (`PACTMemory._bucket_verdict`):
-        the given roots, with the session's own common dir, recorded project
-        dirs and same-owner check, as that caller passes them."""
-        import functools
-
-        from scripts.database import bucket_evidence
+        """The canonical verdict's state, and the evidence it was decided on,
+        for a bucket, through the read path's own caller
+        (`PACTMemory._bucket_verdict`) with its gate roots handed in as the
+        read hands them (`_read_gate_roots`), so the arguments it passes
+        `bucket_evidence` are the read path's, whatever they become."""
+        from scripts import database
 
         memory = PACTMemory(session_id="s", db_path=":memory:")
-        _roots, common = memory._legacy_gate_roots(memory._project_identity_root)
-        own = memory._own_identity(common)
-        assert own, "control: the session's own identity is read, so same_owner is passed"
-        evidence = bucket_evidence(
-            conn, bucket, roots or None, root_common=common,
-            recorded_dirs=memory_api._recorded_project_dirs,
-            same_owner=(
-                functools.partial(memory_api.checkout_is_same_owner, own_id=own[0], own_url=own[1])
-                if own else None
-            ),
-        )
-        sessions = None if evidence["foreign_rows"] else {}
-        return memory_api.decide_bucket(evidence, sessions).state, evidence
+        repo_root = memory._project_identity_root
+        _roots, common = memory._legacy_gate_roots(repo_root)
+        memory._read_gate_roots = (str(repo_root), ([str(root) for root in roots], common))
+        gathered = []
+        real = database.bucket_evidence
+
+        def recording(*args, **kwargs):
+            gathered.append(real(*args, **kwargs))
+            return gathered[-1]
+
+        database.bucket_evidence = recording
+        try:
+            verdict = memory._bucket_verdict(conn, ":memory:", bucket)
+        finally:
+            database.bucket_evidence = real
+        assert len(gathered) == 1, gathered  # control: the verdict gathered its evidence once
+        return verdict.state, gathered[0]
 
     def test_an_unreadable_path_is_neutral_and_never_raises(self, union_env):
         """A `files.path` with an embedded NUL makes `os.path.realpath` raise
