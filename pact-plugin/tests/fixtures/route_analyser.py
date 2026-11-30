@@ -2567,7 +2567,12 @@ def _traced_sources(graph, starts, unresolved=None, parents=None, barriers=froze
     binding. Reading the local instead (a scope-aware table) also follows a
     callable unpacked from a call's tuple (`is_canonical_id, _ =
     _server_identity_impl()` in project_identity) into both of the tuple's
-    functions, which adds flows the store-work census cannot resolve.
+    functions, which adds flows the store-work census cannot resolve. A
+    class attribute's default (`class Config: root = read_row()`, read as
+    `Config.root`) is not followed to the expression the class body binds,
+    and is not listed unresolved either. A crossing found while tracing a
+    crossing's own argument (`sink(sink(x))`) is not traced again: the
+    store-work census follows one level of crossings.
 
     ADVERSARIAL-ONLY, and so not followed: a write into an object through
     `setattr`, `vars()`, `__dict__`, `globals()` or `locals()`; a

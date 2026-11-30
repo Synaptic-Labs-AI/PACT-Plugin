@@ -467,6 +467,12 @@ _FOLLOWED_ROWS = {
     "an attribute assignment": "class Box:\n    pass\n\ndef ask():\n    box = Box()\n    box.root = read_row()\n"
                                "    return run(['git', '-C', box.root])\n",
     "a writer method": "def ask():\n    argv = ['git']\n    argv.append(read_row())\n    return run(argv)\n",
+    # Measured as followed, though a review read them as lost: a nested
+    # function handed on as a value, and a callee unpacked from a tuple.
+    "a nested function handed on": "def ask():\n    def inner():\n        return read_row()\n"
+                                   "    return run(['git', '-C', call_it(inner)])\n\ndef call_it(fn):\n    return fn()\n",
+    "a callee unpacked from a tuple": "def src():\n    return read_row()\n\ndef pair():\n    return src, None\n\n"
+                                      "def ask():\n    getter, _ = pair()\n    return run(['git', '-C', getter()])\n",
     "a narrowed local rebound in its branch": "def ask(item, holder):\n    if isinstance(item, dict):\n"
                                               "        item = holder[0]\n        return run(['git', '-C', item.get('root')])\n",
     "a narrowed local rebound after an early return": "def ask(item, holder):\n    if not isinstance(item, dict):\n"
@@ -667,6 +673,8 @@ _NOT_COVERED_ROWS = {
     "self.fn = make()": "def src():\n    return read_row()\n\ndef make():\n    return src\n\nclass Store:\n"
                         "    def __init__(self):\n        self.fn = make()\n\n"
                         "    def ask(self):\n        return run(['git', '-C', self.fn()])\n",
+    "class attribute's default": "class Config:\n    root = read_row()\n\n"
+                                 "def ask():\n    return run(['git', '-C', Config.root])\n",
 }
 
 
@@ -681,6 +689,23 @@ def test_the_trace_names_what_it_does_not_cover(tmp_path, monkeypatch):
         (tmp_path / str(index)).mkdir()
         sources, _unresolved = _traced_rows(tmp_path / str(index), monkeypatch, source)
         assert "read_row" not in sources, (source, sources)
+
+
+def test_the_nested_crossing_limit_is_named_and_holds():
+    """Pin for the NOT COVERED sentence on nested crossings: the paragraph
+    names it, and the store-work census's second-level trace still passes
+    no `crossings=`, so a crossing inside a crossing is not traced. When the
+    census comes to follow it, this fails and the sentence goes."""
+    import ast
+    import inspect
+    import textwrap
+
+    named = _paragraph(" ".join(_traced_sources.__doc__.split()), "NOT COVERED")
+    assert "sink(sink(x))" in named, named
+    tree = ast.parse(textwrap.dedent(inspect.getsource(_store_work_git_taint)))
+    traces = [node for node in ast.walk(tree)
+              if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_traced_sources"]
+    assert [any(keyword.arg == "crossings" for keyword in call.keywords) for call in traces] == [True, False]
 
 
 def test_the_trace_names_its_limits(tmp_path, monkeypatch):
@@ -1161,6 +1186,10 @@ def _store_work_taint_for(fingerprint: tuple) -> tuple:
 # detector to replace with a check of the behaviour it states. Text read from
 # SKILL.md or the secretary's prompt is the documented contract, not source.
 _KEPT_TEXT_PINS = {
+    "test_the_nested_crossing_limit_is_named_and_holds": (
+        "the NOT COVERED sentence on nested crossings is tied to the one call shape that makes it true "
+        "(the second-level trace passes no crossings=), so following them turns this red"
+    ),
     "TestEveryRouteEntryConditionIsARoute.NOT_A_ROUTE": (
         "each row is a judgement that an input the resolver reads needs no route, which no code "
         "computes; a new or renamed input must fail until someone writes that judgement. A reason the "
