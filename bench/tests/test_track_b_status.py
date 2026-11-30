@@ -324,15 +324,20 @@ def test_matrix_writes_never_follow_a_planted_link(tmp_path: Path, monkeypatch: 
     assert not (out / "scorecard.json").is_symlink() and not (out / "summary.json").is_symlink()
     empty = tmp_path / "operator-empty.txt"
     empty.write_text("", encoding="utf-8")  # parses as no rows, so only the write is in play
-    (out / "retried.jsonl").symlink_to(empty)
     for staged in ("retried.jsonl.tmp", "results.jsonl.tmp"):  # the old fixed staging names
         (out / staged).symlink_to(operator)
-    track_b.run_matrix(_args(tmp_path, retry=True))  # retried.jsonl is rewritten whole: the link is replaced
-    assert not (out / "retried.jsonl").is_symlink() and empty.read_text(encoding="utf-8") == ""
+    track_b.run_matrix(_args(tmp_path, retry=True))  # retried.jsonl is written whole through a temp name
+    assert not (out / "retried.jsonl").is_symlink()
+    # A link at a file the resume reads is refused before anything is read through it or written.
+    (out / "retried.jsonl").unlink()
+    (out / "retried.jsonl").symlink_to(empty)
+    with pytest.raises(SystemExit, match="retried.jsonl: not a regular file"):
+        track_b.run_matrix(_args(tmp_path, retry=True))
+    assert (out / "retried.jsonl").is_symlink() and empty.read_text(encoding="utf-8") == ""
     (out / "retried.jsonl").unlink()
     (out / "results.jsonl").unlink()
     (out / "results.jsonl").symlink_to(empty)
-    with pytest.raises(OSError):
+    with pytest.raises(SystemExit, match="results.jsonl: not a regular file"):
         track_b.run_matrix(_args(tmp_path, retry=False))
     assert operator.read_text(encoding="utf-8") == "operator\n" and empty.read_text(encoding="utf-8") == ""
 
@@ -2456,6 +2461,50 @@ def test_run_json_recovery_never_recovers_a_row_it_cannot_place(tmp_path: Path, 
     run_json.parent.mkdir(parents=True)
     run_json.write_text(json.dumps({**row, "status": "success"}), encoding="utf-8")
     assert track_b.recover_finished_rows(tmp_path, set()) == []
+
+
+def _within(seconds: float, call):
+    """Run call in a thread and return ("returned", value) or ("raised", exc); a call still
+    running after seconds fails the test by name instead of hanging the suite."""
+    import threading
+
+    outcome: list = []
+
+    def target() -> None:
+        try:
+            outcome.append(("returned", call()))
+        except BaseException as exc:  # SystemExit included: it is the refusal under test
+            outcome.append(("raised", exc))
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert outcome, f"still blocked after {seconds}s"
+    return outcome[0]
+
+
+@pytest.mark.parametrize("name", ["results.jsonl", "retried.jsonl"])
+@pytest.mark.parametrize("planted", ["fifo", "link"])
+def test_a_resume_refuses_a_non_regular_results_file_without_blocking(tmp_path: Path, name: str, planted: str) -> None:
+    # A survivor or subject that reaches out_dir can plant a FIFO (which a plain open blocks on
+    # until a writer appears) or a link at the files a resume reads first.
+    path = tmp_path / name
+    if planted == "fifo":
+        os.mkfifo(path)
+    else:
+        (tmp_path / "elsewhere.jsonl").write_text("", encoding="utf-8")
+        path.symlink_to(tmp_path / "elsewhere.jsonl")
+    for call in (lambda: track_b._ends_mid_line(path), lambda: track_b.read_result_rows(path, unique=name == "results.jsonl")):
+        kind, value = _within(5, call)
+        assert kind == "raised" and isinstance(value, SystemExit), (kind, value)
+        assert "not a regular file" in str(value) and name in str(value)
+
+
+def test_a_resume_skips_a_run_json_fifo_without_blocking(tmp_path: Path) -> None:
+    sample = tmp_path / "t" / "solo" / "sample-1"
+    sample.mkdir(parents=True)
+    os.mkfifo(sample / "run.json")
+    assert _within(5, lambda: track_b.recover_finished_rows(tmp_path, set())) == ("returned", [])
 
 
 def test_an_unknown_task_id_is_refused_before_anything_is_written(tmp_path: Path) -> None:

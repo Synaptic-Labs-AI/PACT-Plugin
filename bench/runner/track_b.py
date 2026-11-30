@@ -2655,9 +2655,14 @@ def _write_run_json(run_dir: Path, row: dict[str, Any]) -> None:
 def _finished_row(path: Path) -> dict[str, Any] | None:
     """The row in a sample directory's run.json when it is complete: a JSON object whose task,
     condition and sample match the directory and which carries a status. Else None."""
+    # No-follow and non-blocking: a link or FIFO planted at run.json is not a finished row and
+    # must never stall the resume.
+    data = verdict.read_regular(path, SCAN_FILE_CAP)
+    if data is None:
+        return None
     try:
-        item = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        item = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
         return None
     sample_dir = path.parent
     expected = (sample_dir.parent.parent.name, sample_dir.parent.name, sample_dir.name)
@@ -2700,17 +2705,29 @@ def recover_finished_rows(
     return rows
 
 
+def _open_result_file(path: Path) -> int | None:
+    """A read-only fd on a results-side file (results.jsonl, retried.jsonl), or None when nothing
+    is there. Opened by verdict.open_regular, so a link or FIFO planted at the path is neither
+    followed nor blocks the resume; anything there that is not a regular file is refused by name
+    rather than read as absent."""
+    try:
+        return verdict.open_regular(path)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"{path}: not a regular file ({exc}); move it aside before resuming") from None
+
+
 def _ends_mid_line(path: Path) -> bool:
     """True when the file's last line has no newline after it (a write cut off by a kill)."""
-    try:
-        with path.open("rb") as fh:
-            fh.seek(0, os.SEEK_END)
-            if fh.tell() == 0:
-                return False
-            fh.seek(-1, os.SEEK_END)
-            return fh.read(1) != b"\n"
-    except FileNotFoundError:
+    fd = _open_result_file(path)
+    if fd is None:
         return False
+    try:
+        size = os.fstat(fd).st_size
+        return size > 0 and os.pread(fd, 1, size - 1) != b"\n"
+    finally:
+        os.close(fd)
 
 
 def _replace_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -3397,9 +3414,11 @@ def read_result_rows(path: Path, unique: bool = True) -> list[dict[str, Any]]:
     the reader skipped would be re-run silently, and a duplicate would be counted twice. Only
     a final line with no newline after it (a write cut off by a kill) is skipped, with a note on
     stderr."""
-    if not path.is_file():
+    fd = _open_result_file(path)
+    if fd is None:
         return []
-    data = path.read_text(encoding="utf-8")
+    with os.fdopen(fd, "rb") as fh:
+        data = fh.read().decode("utf-8")
     lines = data.splitlines()
     rows: list[dict[str, Any]] = []
     seen: dict[tuple[str, str, int], int] = {}
