@@ -227,8 +227,16 @@ def test_session_record_read_refuses_a_fifo_without_blocking(tmp_path):
 
 
 def test_session_record_read_refuses_an_oversized_file(tmp_path):
-    record = {"session_id": "s", "pad": "x" * pact_context.SESSION_CONTEXT_MAX_BYTES}
-    (tmp_path / "pact-session-context.json").write_text(json.dumps(record))
+    """A record that is valid JSON, padded with trailing whitespace past the
+    size cap, is refused. The padding keeps it valid JSON, so only the cap
+    can refuse it: the bytes a capped read takes still parse. RED WHEN the
+    cap is dropped."""
+    record = json.dumps({"session_id": "s"})
+    path = tmp_path / "pact-session-context.json"
+    # control: the same record under the cap is read
+    path.write_text(record + " " * 10)
+    assert pact_context.read_session_record(tmp_path) == {"session_id": "s"}
+    path.write_text(record + " " * pact_context.SESSION_CONTEXT_MAX_BYTES)
     assert pact_context.read_session_record(tmp_path) is None
 
 
