@@ -15,7 +15,8 @@ plugin runtime behavior.
 - results/ - committed Track A per-run summaries, assembled by hand from the raw
   runs under .runs/; tests/test_results.py checks them against BENCHMARKS.md.
 - track-b/ - committed Track B outcome results under
-  track-b/results/<version>/<run-id>/, re-derived from the retained raw rows;
+  track-b/results/<version>/<run-id>/, written by runner/ (the 4.8.38 baseline
+  re-derived from its retained raw rows by runner/reverify.py);
   tests/test_track_b_results.py checks each scorecard, summary, report and the
   track-b/BENCHMARKS.md row.
 - runner/ - the Track B PTY runner, which discovers tasks/, drives the PACT and
