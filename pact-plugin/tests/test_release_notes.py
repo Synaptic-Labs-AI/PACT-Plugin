@@ -569,3 +569,15 @@ def test_checker_refuses_a_version_that_is_not_semver(tmp_path):
     changelog.write_bytes(_GOOD)
     code, reason, _, _ = _check(root, "1.2", changelog)
     assert code == 1 and "not X.Y.Z" in reason
+
+
+def test_the_changelog_says_a_tilde_path_gets_its_own_id():
+    """The release notes state that the `~` and no-`~` spellings of one
+    plain-ssh home path get two ids, as SKILL.md does
+    (test_remediation_skill_prose.py pins the SKILL.md side)."""
+    root = _require_checkout()
+    changelog = (root / _CHANGELOG_REL).read_text(encoding="utf-8")
+    assert (
+        "So a path written with `~` gets a different id from the same directory "
+        "written without it"
+    ) in changelog

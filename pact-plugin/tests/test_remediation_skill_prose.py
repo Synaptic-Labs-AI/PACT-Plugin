@@ -720,12 +720,8 @@ class TestLegacyScopeStatesAreDocumented:
         assert "earlier mixed-case spelling" not in body
 
     def test_the_plain_ssh_collapse_and_its_pin_remedy_are_stated(self):
-        # The ~ and no-~ spellings of one home get two ids; the CHANGELOG says so too.
-        changelog = (PLUGIN_ROOT.parent / "CHANGELOG.md").read_text(encoding="utf-8")
-        assert (
-            "So a path written with `~` gets a different id from the same directory "
-            "written without it"
-        ) in changelog
+        # The ~ and no-~ spellings of one home get two ids; the CHANGELOG's
+        # sentence for it is pinned in test_release_notes.py.
         body = _body(SKILL)
         assert (
             "These spellings of one repository get different ids, and a pin naming one "
