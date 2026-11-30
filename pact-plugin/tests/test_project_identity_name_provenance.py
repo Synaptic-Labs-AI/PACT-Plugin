@@ -158,6 +158,10 @@ class TestNoRepositoryChosenNameBindsAStoreKey:
         )
         store = tmp_path / "store.db"
         _seed_bucket(store, "PACT-prompt")
+        # A recorded session of this checkout wrote the bucket, so the read
+        # would admit it if the name reached the scope: the scope and list
+        # checks below then measure the fix, not a bucket that is never read.
+        seed_session_evidence(tmp_path / "home" / ".claude", checkout, "s")
         _enter(monkeypatch, tmp_path, checkout)
         memory = _memory(store)
 
@@ -200,6 +204,10 @@ class TestNoRepositoryChosenNameBindsAStoreKey:
         )
         store = tmp_path / "store.db"
         _seed_bucket(store, "modules")
+        # A recorded session of this checkout wrote the bucket, so the read
+        # would admit it if the name reached the scope: the scope and list
+        # checks below then measure the fix, not a bucket that is never read.
+        seed_session_evidence(tmp_path / "home" / ".claude", checkout, "s")
         _enter(monkeypatch, tmp_path, checkout)
         memory = _memory(store)
 
@@ -238,6 +246,10 @@ class TestNoRepositoryChosenNameBindsAStoreKey:
         )
         store = tmp_path / "store.db"
         _seed_bucket(store, "ForeignProj", memory_id="folded")
+        # A recorded session of this checkout wrote the bucket, so the read
+        # would admit it if the name reached the scope: the scope and list
+        # checks below then measure the fix, not a bucket that is never read.
+        seed_session_evidence(tmp_path / "home" / ".claude", repo, "s")
         _enter(monkeypatch, tmp_path, repo)
         memory = _memory(store)
 
