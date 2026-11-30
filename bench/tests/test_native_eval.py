@@ -146,13 +146,27 @@ def _dead(pid: int, wait: float = 5.0) -> bool:
     while True:
         try:
             state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):  # gone before, or while, the read
             return True
         if state == "Z":
             return True
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.05)
+
+
+def test_dead_reads_a_pid_vanishing_mid_read_as_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The pid can exit between opening /proc/<pid>/stat and reading it; the read then raises
+    # ProcessLookupError (ESRCH), which means the process is gone, not a test error.
+    real = Path.read_text
+
+    def read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if str(self) == "/proc/424242/stat":
+            raise ProcessLookupError(3, "No such process")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert _dead(424242, wait=0) is True
 
 
 def _kill(pid: int) -> None:
@@ -238,6 +252,7 @@ def test_native_eval_records_a_sigterm_and_cleans_up(tmp_path: Path, short_root:
     finally:
         proc.kill()
         proc.wait()
+        proc.stderr.close()
         _kill(claude)
 
 
@@ -396,7 +411,6 @@ def test_native_eval_refuses_a_manifest_whose_plugin_is_not_its_own_copy(tmp_pat
     assert (elsewhere / "evals").is_dir()
 
 
-
 def test_native_eval_names_a_partial_keep(tmp_path: Path, short_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     manifest, cases, _plugin = _prepared(tmp_path)
     fake = _fake_claude(tmp_path, "os.makedirs(os.path.join(os.environ['TMPDIR'], 'claude-eval-x'))\n")
@@ -408,7 +422,6 @@ def test_native_eval_names_a_partial_keep(tmp_path: Path, short_root: Path, monk
     monkeypatch.setattr(native_eval.shutil, "move", partial_move)
     assert native_eval.run(_args(manifest, cases, fake, short_root)) == 1
     assert "partial copy left at" in _result(manifest)["cleanup_error"]
-
 
 
 def test_native_eval_build_command_is_the_documented_command_line(tmp_path: Path) -> None:
@@ -455,7 +468,6 @@ def test_native_eval_fails_when_a_memory_file_appears_during_the_run(tmp_path: P
     record = _result(manifest)
     assert record["exit_code"] == 0
     assert record["clean_root_changed"] == [str(short_root.resolve() / "CLAUDE.local.md")]
-
 
 
 def _case(root: Path, name: str, frontmatter: str) -> None:
@@ -543,7 +555,6 @@ def test_a_missing_yaml_library_is_a_clear_failure(tmp_path: Path, monkeypatch: 
         native_eval.case_tool_grants(tmp_path)
 
 
-
 @pytest.mark.parametrize("flag", ["--timeout", "--runs", "--concurrency"])
 def test_numeric_options_must_be_positive(flag: str) -> None:
     with pytest.raises(SystemExit) as exc:
@@ -561,7 +572,6 @@ def test_native_eval_replaces_leftover_evals(tmp_path: Path, short_root: Path) -
     assert native_eval.run(_args(manifest, cases, fake, short_root)) == 0
     assert sorted(path.name for path in seen.iterdir()) == ["probe"]
     assert not (plugin / "evals").exists()
-
 
 
 def test_native_eval_fails_when_a_memory_file_appears_in_its_cwd(tmp_path: Path, short_root: Path) -> None:
@@ -616,7 +626,6 @@ def test_native_eval_forwards_the_cost_cap(tmp_path: Path, cap: float | None, ta
         assert "--max-cost-usd" not in command
     else:
         assert command[-2:] == tail
-
 
 
 def test_native_eval_refuses_a_cases_dir_without_cases(tmp_path: Path, short_root: Path) -> None:

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Create the hermetic/verifier Python environment for bench/ from the hashed
-# lock in bench/constraints.txt (Python >= 3.12; pytest and pyyaml). Each run
+# lock in bench/constraints.txt (Python >= 3.12; pytest, pyyaml and pexpect). Each run
 # builds a fresh venv in bench/.venv-new.XXXXXX (same filesystem, gitignored),
 # installs the lock and import-checks it there, and only then swaps it into
 # bench/.venv; a run that fails before the swap leaves bench/.venv untouched.
@@ -21,10 +21,11 @@ trap 'rm -rf "$tmp"' EXIT
 python3 -m venv "$tmp/venv"
 "$tmp/venv/bin/python" -m pip install --only-binary=:all: --require-hashes -r "$here/constraints.txt"
 "$tmp/venv/bin/python" - <<'PY'
-import sys, pytest, yaml
+import sys, pytest, yaml, pexpect
 print("bench python", sys.version.split()[0])
 print("bench pytest", pytest.__version__)
 print("bench pyyaml", yaml.__version__)
+print("bench pexpect", pexpect.__version__)
 PY
 
 # Same-filesystem renames: the old venv moves aside, and is moved back if the swap fails.

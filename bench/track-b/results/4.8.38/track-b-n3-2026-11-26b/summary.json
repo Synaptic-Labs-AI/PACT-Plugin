@@ -1,0 +1,568 @@
+{
+  "schema": "pact-bench/track-b-result/1",
+  "run_id": "track-b-n3-2026-11-26b",
+  "scorecard": "scorecard.json",
+  "plugin_version": "4.8.38",
+  "plugin_sha": "1befafb314dd8124ad9225b87d0d5b064f0a6af6",
+  "derived_from": {
+    "method": "re-verification of every retained workspace under the shipped verifier",
+    "source": "bench/.runs/track-b/n3-2026-11-26b/results.jsonl"
+  },
+  "harness": {
+    "repo_head": "298b636af78e4eafcc1b81a5c44d4aeb3031f404",
+    "runner_dirty": false,
+    "tasks_dirty": false,
+    "tasks_tree": "288d39708ea0471053277c12801a67b2feab1f56",
+    "runner_objects": {
+      "bench/runner": "fe6c4b0cc1de1cf6ce04b6d92a35d1bf8b8617dd",
+      "bench/external/__init__.py": "f5539129edcd3a769837e7bee1f010ec0375be46",
+      "bench/external/runner/__init__.py": "ce3f99ae2d1688a02a8a9940a8691772402024ae",
+      "bench/external/runner/prepare.py": "ffa25c92ec5d1c7385a24af5f204a79e0811e685"
+    },
+    "bench_pytest_version": "9.2.0",
+    "verifier_claude_version": "2.1.332 (Claude Code)"
+  },
+  "harness_rows": [
+    {
+      "repo_head": "298b636af78e4eafcc1b81a5c44d4aeb3031f404",
+      "runner_dirty": false,
+      "tasks_dirty": false,
+      "tasks_tree": "288d39708ea0471053277c12801a67b2feab1f56",
+      "runner_objects": {
+        "bench/runner": "fe6c4b0cc1de1cf6ce04b6d92a35d1bf8b8617dd",
+        "bench/external/__init__.py": "f5539129edcd3a769837e7bee1f010ec0375be46",
+        "bench/external/runner/__init__.py": "ce3f99ae2d1688a02a8a9940a8691772402024ae",
+        "bench/external/runner/prepare.py": "ffa25c92ec5d1c7385a24af5f204a79e0811e685"
+      },
+      "bench_pytest_version": "9.2.0",
+      "verifier_claude_version": "2.1.332 (Claude Code)"
+    }
+  ],
+  "plugin_rows": [],
+  "model": "deepseek-flash[1m]",
+  "samples": 3,
+  "n_runs": 36,
+  "overall": [
+    {
+      "condition": "pact",
+      "n": 18,
+      "rows": 18,
+      "errors": 0,
+      "no_verdict": 0,
+      "exited_incomplete": 0,
+      "outcome_passes": 18,
+      "outcome_pass_rate": 1.0,
+      "unclean": 0,
+      "unclean_outcome_passes": 0,
+      "isolation_unrecorded": 18,
+      "completed": 15,
+      "completion_rate": 0.8333333333333334,
+      "timeouts": 3,
+      "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 18,
+      "verifier_timeout_seconds": [
+        300
+      ],
+      "verifier_timeout_seconds_missing": 0,
+      "mean_elapsed_seconds": 1103.4166666666667,
+      "elapsed_seconds_missing": 0,
+      "mean_tokens": 32356851.555555556,
+      "tokens_missing": 0,
+      "handoffs_mean": 3.388888888888889,
+      "handoffs_missing": 0,
+      "task_tools": [
+        [
+          "TaskGet",
+          "TaskList",
+          "TaskUpdate"
+        ]
+      ]
+    },
+    {
+      "condition": "solo",
+      "n": 18,
+      "rows": 18,
+      "errors": 0,
+      "no_verdict": 0,
+      "exited_incomplete": 0,
+      "outcome_passes": 18,
+      "outcome_pass_rate": 1.0,
+      "unclean": 0,
+      "unclean_outcome_passes": 0,
+      "isolation_unrecorded": 18,
+      "completed": 18,
+      "completion_rate": 1.0,
+      "timeouts": 0,
+      "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 18,
+      "verifier_timeout_seconds": [
+        300
+      ],
+      "verifier_timeout_seconds_missing": 0,
+      "mean_elapsed_seconds": 233.17222222222225,
+      "elapsed_seconds_missing": 0,
+      "mean_tokens": 1652245.5555555555,
+      "tokens_missing": 0,
+      "handoffs_mean": 0.0,
+      "handoffs_missing": 0,
+      "task_tools": [
+        []
+      ]
+    }
+  ],
+  "rows": [
+    {
+      "task": "discount-strategy-refactor",
+      "condition": "pact",
+      "n": 3,
+      "rows": 3,
+      "errors": 0,
+      "no_verdict": 0,
+      "exited_incomplete": 0,
+      "outcome_passes": 3,
+      "outcome_pass_rate": 1.0,
+      "unclean": 0,
+      "unclean_outcome_passes": 0,
+      "isolation_unrecorded": 3,
+      "completed": 3,
+      "completion_rate": 1.0,
+      "timeouts": 0,
+      "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
+      "verifier_timeout_seconds": [
+        300
+      ],
+      "verifier_timeout_seconds_missing": 0,
+      "mean_elapsed_seconds": 1199.8666666666666,
+      "elapsed_seconds_missing": 0,
+      "mean_tokens": 39968941.666666664,
+      "tokens_missing": 0,
+      "handoffs_mean": 4.666666666666667,
+      "handoffs_missing": 0,
+      "task_tools": [
+        [
+          "TaskGet",
+          "TaskList",
+          "TaskUpdate"
+        ]
+      ]
+    },
+    {
+      "task": "discount-strategy-refactor",
+      "condition": "solo",
+      "n": 3,
+      "rows": 3,
+      "errors": 0,
+      "no_verdict": 0,
+      "exited_incomplete": 0,
+      "outcome_passes": 3,
+      "outcome_pass_rate": 1.0,
+      "unclean": 0,
+      "unclean_outcome_passes": 0,
+      "isolation_unrecorded": 3,
+      "completed": 3,
+      "completion_rate": 1.0,
+      "timeouts": 0,
+      "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
+      "verifier_timeout_seconds": [
+        300
+      ],
+      "verifier_timeout_seconds_missing": 0,
+      "mean_elapsed_seconds": 197.5666666666667,
+      "elapsed_seconds_missing": 0,
+      "mean_tokens": 1481312.0,
+      "tokens_missing": 0,
+      "handoffs_mean": 0.0,
+      "handoffs_missing": 0,
+      "task_tools": [
+        []
+      ]
+    },
+    {
+      "task": "invoice-rounding-bug",
+      "condition": "pact",
+      "n": 3,
+      "rows": 3,
+      "errors": 0,
+      "no_verdict": 0,
+      "exited_incomplete": 0,
+      "outcome_passes": 3,
+      "outcome_pass_rate": 1.0,
+      "unclean": 0,
+      "unclean_outcome_passes": 0,
+      "isolation_unrecorded": 3,
+      "completed": 3,
+      "completion_rate": 1.0,
+      "timeouts": 0,
+      "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
+      "verifier_timeout_seconds": [
+        300
+      ],
+      "verifier_timeout_seconds_missing": 0,
+      "mean_elapsed_seconds": 657.4,
+      "elapsed_seconds_missing": 0,
+      "mean_tokens": 18509886.0,
+      "tokens_missing": 0,
+      "handoffs_mean": 2.6666666666666665,
+      "handoffs_missing": 0,
+      "task_tools": [
+        [
+          "TaskGet",
+          "TaskList",
+          "TaskUpdate"
+        ]
+      ]
+    },
+    {
+      "task": "invoice-rounding-bug",
+      "condition": "solo",
+      "n": 3,
+      "rows": 3,
+      "errors": 0,
+      "no_verdict": 0,
+      "exited_incomplete": 0,
+      "outcome_passes": 3,
+      "outcome_pass_rate": 1.0,
+      "unclean": 0,
+      "unclean_outcome_passes": 0,
+      "isolation_unrecorded": 3,
+      "completed": 3,
+      "completion_rate": 1.0,
+      "timeouts": 0,
+      "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
+      "verifier_timeout_seconds": [
+        300
+      ],
+      "verifier_timeout_seconds_missing": 0,
+      "mean_elapsed_seconds": 169.53333333333333,
+      "elapsed_seconds_missing": 0,
+      "mean_tokens": 1049834.6666666667,
+      "tokens_missing": 0,
+      "handoffs_mean": 0.0,
+      "handoffs_missing": 0,
+      "task_tools": [
+        []
+      ]
+    },
+    {
+      "task": "job-queue-retries",
+      "condition": "pact",
+      "n": 3,
+      "rows": 3,
+      "errors": 0,
+      "no_verdict": 0,
+      "exited_incomplete": 0,
+      "outcome_passes": 3,
+      "outcome_pass_rate": 1.0,
+      "unclean": 0,
+      "unclean_outcome_passes": 0,
+      "isolation_unrecorded": 3,
+      "completed": 2,
+      "completion_rate": 0.6666666666666666,
+      "timeouts": 1,
+      "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
+      "verifier_timeout_seconds": [
+        300
+      ],
+      "verifier_timeout_seconds_missing": 0,
+      "mean_elapsed_seconds": 1747.9666666666665,
+      "elapsed_seconds_missing": 0,
+      "mean_tokens": 52112785.0,
+      "tokens_missing": 0,
+      "handoffs_mean": 5.333333333333333,
+      "handoffs_missing": 0,
+      "task_tools": [
+        [
+          "TaskGet",
+          "TaskList",
+          "TaskUpdate"
+        ]
+      ]
+    },
+    {
+      "task": "job-queue-retries",
+      "condition": "solo",
+      "n": 3,
+      "rows": 3,
+      "errors": 0,
+      "no_verdict": 0,
+      "exited_incomplete": 0,
+      "outcome_passes": 3,
+      "outcome_pass_rate": 1.0,
+      "unclean": 0,
+      "unclean_outcome_passes": 0,
+      "isolation_unrecorded": 3,
+      "completed": 3,
+      "completion_rate": 1.0,
+      "timeouts": 0,
+      "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
+      "verifier_timeout_seconds": [
+        300
+      ],
+      "verifier_timeout_seconds_missing": 0,
+      "mean_elapsed_seconds": 333.76666666666665,
+      "elapsed_seconds_missing": 0,
+      "mean_tokens": 2152924.0,
+      "tokens_missing": 0,
+      "handoffs_mean": 0.0,
+      "handoffs_missing": 0,
+      "task_tools": [
+        []
+      ]
+    },
+    {
+      "task": "jwt-auth",
+      "condition": "pact",
+      "n": 3,
+      "rows": 3,
+      "errors": 0,
+      "no_verdict": 0,
+      "exited_incomplete": 0,
+      "outcome_passes": 3,
+      "outcome_pass_rate": 1.0,
+      "unclean": 0,
+      "unclean_outcome_passes": 0,
+      "isolation_unrecorded": 3,
+      "completed": 1,
+      "completion_rate": 0.3333333333333333,
+      "timeouts": 2,
+      "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
+      "verifier_timeout_seconds": [
+        300
+      ],
+      "verifier_timeout_seconds_missing": 0,
+      "mean_elapsed_seconds": 1543.8333333333333,
+      "elapsed_seconds_missing": 0,
+      "mean_tokens": 39162212.0,
+      "tokens_missing": 0,
+      "handoffs_mean": 3.3333333333333335,
+      "handoffs_missing": 0,
+      "task_tools": [
+        [
+          "TaskGet",
+          "TaskList",
+          "TaskUpdate"
+        ]
+      ]
+    },
+    {
+      "task": "jwt-auth",
+      "condition": "solo",
+      "n": 3,
+      "rows": 3,
+      "errors": 0,
+      "no_verdict": 0,
+      "exited_incomplete": 0,
+      "outcome_passes": 3,
+      "outcome_pass_rate": 1.0,
+      "unclean": 0,
+      "unclean_outcome_passes": 0,
+      "isolation_unrecorded": 3,
+      "completed": 3,
+      "completion_rate": 1.0,
+      "timeouts": 0,
+      "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
+      "verifier_timeout_seconds": [
+        300
+      ],
+      "verifier_timeout_seconds_missing": 0,
+      "mean_elapsed_seconds": 348.1333333333334,
+      "elapsed_seconds_missing": 0,
+      "mean_tokens": 2565754.0,
+      "tokens_missing": 0,
+      "handoffs_mean": 0.0,
+      "handoffs_missing": 0,
+      "task_tools": [
+        []
+      ]
+    },
+    {
+      "task": "notes-api-crud",
+      "condition": "pact",
+      "n": 3,
+      "rows": 3,
+      "errors": 0,
+      "no_verdict": 0,
+      "exited_incomplete": 0,
+      "outcome_passes": 3,
+      "outcome_pass_rate": 1.0,
+      "unclean": 0,
+      "unclean_outcome_passes": 0,
+      "isolation_unrecorded": 3,
+      "completed": 3,
+      "completion_rate": 1.0,
+      "timeouts": 0,
+      "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
+      "verifier_timeout_seconds": [
+        300
+      ],
+      "verifier_timeout_seconds_missing": 0,
+      "mean_elapsed_seconds": 450.2,
+      "elapsed_seconds_missing": 0,
+      "mean_tokens": 9825527.666666666,
+      "tokens_missing": 0,
+      "handoffs_mean": 0.6666666666666666,
+      "handoffs_missing": 0,
+      "task_tools": [
+        [
+          "TaskGet",
+          "TaskList",
+          "TaskUpdate"
+        ]
+      ]
+    },
+    {
+      "task": "notes-api-crud",
+      "condition": "solo",
+      "n": 3,
+      "rows": 3,
+      "errors": 0,
+      "no_verdict": 0,
+      "exited_incomplete": 0,
+      "outcome_passes": 3,
+      "outcome_pass_rate": 1.0,
+      "unclean": 0,
+      "unclean_outcome_passes": 0,
+      "isolation_unrecorded": 3,
+      "completed": 3,
+      "completion_rate": 1.0,
+      "timeouts": 0,
+      "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
+      "verifier_timeout_seconds": [
+        300
+      ],
+      "verifier_timeout_seconds_missing": 0,
+      "mean_elapsed_seconds": 147.46666666666667,
+      "elapsed_seconds_missing": 0,
+      "mean_tokens": 1079389.6666666667,
+      "tokens_missing": 0,
+      "handoffs_mean": 0.0,
+      "handoffs_missing": 0,
+      "task_tools": [
+        []
+      ]
+    },
+    {
+      "task": "oauth-pkce-flow",
+      "condition": "pact",
+      "n": 3,
+      "rows": 3,
+      "errors": 0,
+      "no_verdict": 0,
+      "exited_incomplete": 0,
+      "outcome_passes": 3,
+      "outcome_pass_rate": 1.0,
+      "unclean": 0,
+      "unclean_outcome_passes": 0,
+      "isolation_unrecorded": 3,
+      "completed": 3,
+      "completion_rate": 1.0,
+      "timeouts": 0,
+      "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
+      "verifier_timeout_seconds": [
+        300
+      ],
+      "verifier_timeout_seconds_missing": 0,
+      "mean_elapsed_seconds": 1021.2333333333332,
+      "elapsed_seconds_missing": 0,
+      "mean_tokens": 34561757.0,
+      "tokens_missing": 0,
+      "handoffs_mean": 3.6666666666666665,
+      "handoffs_missing": 0,
+      "task_tools": [
+        [
+          "TaskGet",
+          "TaskList",
+          "TaskUpdate"
+        ]
+      ]
+    },
+    {
+      "task": "oauth-pkce-flow",
+      "condition": "solo",
+      "n": 3,
+      "rows": 3,
+      "errors": 0,
+      "no_verdict": 0,
+      "exited_incomplete": 0,
+      "outcome_passes": 3,
+      "outcome_pass_rate": 1.0,
+      "unclean": 0,
+      "unclean_outcome_passes": 0,
+      "isolation_unrecorded": 3,
+      "completed": 3,
+      "completion_rate": 1.0,
+      "timeouts": 0,
+      "session_timeout_seconds": [],
+      "session_timeout_seconds_missing": 3,
+      "verifier_timeout_seconds": [
+        300
+      ],
+      "verifier_timeout_seconds_missing": 0,
+      "mean_elapsed_seconds": 202.5666666666667,
+      "elapsed_seconds_missing": 0,
+      "mean_tokens": 1584259.0,
+      "tokens_missing": 0,
+      "handoffs_mean": 0.0,
+      "handoffs_missing": 0,
+      "task_tools": [
+        []
+      ]
+    }
+  ],
+  "timeouts": [
+    {
+      "task": "job-queue-retries",
+      "condition": "pact",
+      "sample": 1,
+      "elapsed_seconds": 1812.9,
+      "session_timeout_seconds": null,
+      "hidden_passed": true
+    },
+    {
+      "task": "jwt-auth",
+      "condition": "pact",
+      "sample": 1,
+      "elapsed_seconds": 1811.7,
+      "session_timeout_seconds": null,
+      "hidden_passed": true
+    },
+    {
+      "task": "jwt-auth",
+      "condition": "pact",
+      "sample": 3,
+      "elapsed_seconds": 1811.0,
+      "session_timeout_seconds": null,
+      "hidden_passed": true
+    }
+  ],
+  "unmeasured": [],
+  "retried_attempts": [],
+  "verifier_reruns": [],
+  "caveats": [
+    "outcome_pass uses hidden tests (pytest exit 0 and a JUnit report with >=1 passed and 0 skipped, 0 xfailed and 0 failed or errored, holding exactly the task's hidden_test_count tests); completed uses the sentinel",
+    "status is timeout-first among judged runs: a run that hit its session cap is a timeout even if hidden tests passed; a run the verifier never judged is no_verdict or error whatever its cap",
+    "n, rates and means cover measured rows only (success, timeout, hidden_fail, exited_incomplete); error and no_verdict rows are listed under unmeasured and never enter a rate",
+    "--retry-errors re-runs error rows only: a no_verdict row (its session finished, every verifier attempt timed out) is never re-run, because a retry re-runs the session and would re-roll the subject",
+    "mean elapsed and tokens are censored by the session cap, so they are lower bounds for timed-out runs",
+    "PACT token counts are summed assistant usage from the child transcript tree, not USD",
+    "the verifier shuts out subject pytest config, but imported subject code can still tamper in-process (patch pytest, or rewrite the JUnit report from an atexit hook), so the verdict is not proof against a hostile subject",
+    "outcomes are from a re-verification of the retained workspaces under the shipped verifier; the original scorer was an earlier runner revision, not in this tree: it ran `python -m pytest -q hidden_tests` from the workspace cwd with the host environment, scored a pass on exit code 0 alone (no JUnit report, no passed/skipped gate), capped the verifier at 120 s with no retry, and recorded no session cap",
+    "elapsed_seconds is copied unchanged from the original run rows; the runner that recorded it is not in this tree, so the span it measures is not recorded here; session_seconds was not recorded",
+    "n=3 per task/condition; no statistical significance claim.",
+    "PACT teammate mode was in-process; all PACT task groups show TaskGet/TaskList/TaskUpdate in subagent transcripts.",
+    "All 36 runs received 28,184 + 461 + 25,299 = 53,944 characters (~54 KB) of ancestor CLAUDE.md. Every PACT workspace holds the 640-645-character .claude/CLAUDE.md PACT writes at session start, and 4 of 18 PACT runs auto-loaded it; no solo workspace has one. Both arms carried the ~54 KB ancestor memory and the arms were never differentially clean, so the time/token gap cannot be attributed to the plugin and cannot be read as favouring solo either.",
+    "Runs shared host /tmp: six solo runs used Python environments built in other runs of this baseline, four of them built by PACT runs, and one PACT run used another PACT run's; the comparison is cross-arm contaminated.",
+    "The hidden tests the re-verification ran (harness.tasks_tree) are not the ones the sessions were scored with: hidden tests were edited after the sessions ran (report.md, Provenance, lists the edits), and the bench/tasks tree the sessions ran under was not recorded."
+  ]
+}

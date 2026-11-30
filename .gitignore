@@ -20,8 +20,9 @@ __pycache__/
 CLAUDE.md
 .worktrees/
 
-# Cloud Agent bootstrap venv (created by .cursor/install.sh)
-.venv/
+# Cloud Agent bootstrap venv (created by .cursor/install.sh). No trailing slash: a .venv that
+# is a symlink to a venv elsewhere (bench/.venv included) is ignored too.
+.venv
 
 # Sidecar lock files created by file_lock() helper
 .*.lock
@@ -36,5 +37,5 @@ CLAUDE.md
 
 # PACT benchmark scratch state and raw runs
 bench/.runs/
-# bench/bootstrap.sh's build dir (bench/.venv itself is covered by .venv/ above)
+# bench/bootstrap.sh's build dir (bench/.venv itself is covered by .venv above)
 bench/.venv-new.*/

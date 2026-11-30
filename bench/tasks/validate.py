@@ -8,7 +8,8 @@ A task is valid only when:
   - every task.json path, and every symlink inside the fixture and hidden_tests,
     resolves inside the task directory;
   - the gold patch leaves hidden_tests/ alone, applies, changes the tree, makes
-    at least one hidden test pass with none skipped (an xfail is not a skip), and
+    at least one hidden test pass with none skipped, xfailed or failed, and exactly
+    task.json's hidden_test_count tests in the report (the runner's verdict rule), and
     keeps seed tests green with no fewer passing and no more skipped than before
     (counted from pytest's JUnit report, which must be written). A patch that
     rewrites that report from a conftest can still fool it; the check targets
@@ -18,9 +19,12 @@ Every task is validated and reported; the exit code is 1 if any task failed.
 Any Exception inside one task becomes that task's fail row.
 Children (git and pytest) get only PATH, LANG, TERM and LC_* from the host
 environment, with HOME and TMPDIR pointed at the task's temp dir. Git also runs
-with no global or system config and with hooks off. Not isolated: pytest's ini
-search still walks up from the temp dir, so an ini file there or above (e.g. a
-stray /tmp/pytest.ini) applies when the fixture has none of its own.
+with no global or system config and with hooks off. Hidden-test runs use the
+runner's own invocation (an explicit ini, -o addopts= and a --confcutdir at the
+hidden-tests directory), so a fixture conftest.py, pyproject or pytest.ini cannot
+change what validation proves. Not isolated: the fixture's own SEED runs keep
+pytest's ini search walking up from the temp dir, so an ini file there or above
+(e.g. a stray /tmp/pytest.ini) still applies to them.
 """
 from __future__ import annotations
 
@@ -31,13 +35,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
 # Run directly (python bench/tasks/validate.py), bench/ is not on sys.path yet.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from external.runner import prepare  # noqa: E402
+from runner import taskdef, verdict  # noqa: E402
 
 REQUIRED_FIELDS = (
     "schema",
@@ -53,6 +57,7 @@ REQUIRED_FIELDS = (
     "hidden_tests",
     "gold_patch",
     "rubric",
+    "hidden_test_count",
 )
 HIDDEN_DIR = "hidden_tests"
 GIT_ENV = {
@@ -82,7 +87,14 @@ def _child_env(home: Path) -> dict[str, str]:
         for key, value in os.environ.items()
         if key in prepare.INHERITED_ENV_KEYS or key.startswith(prepare.INHERITED_ENV_PREFIXES)
     }
-    env.update(GIT_ENV, HOME=str(home), TMPDIR=str(home), PYTHONDONTWRITEBYTECODE="1")
+    env.update(
+        GIT_ENV,
+        HOME=str(home),
+        TMPDIR=str(home),
+        PYTHONDONTWRITEBYTECODE="1",
+        # The runner's verifier disables plugin autoload; validation must prove that run.
+        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+    )
     return env
 
 
@@ -123,11 +135,13 @@ def _load_meta(task_dir: Path) -> dict[str, Any]:
     missing = [field for field in REQUIRED_FIELDS if field not in meta]
     if missing:
         raise TaskInvalid(f"{task_dir.name}: missing task.json fields: {missing}")
-    if meta.get("schema") != "pact-bench/task/1":
-        raise TaskInvalid(f"{task_dir.name}: unsupported schema {meta.get('schema')!r}")
-    timeout = meta["timeout_seconds"]
-    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
-        raise TaskInvalid(f"{task_dir.name}: timeout_seconds must be a positive integer, got {timeout!r}")
+    # The runner's rule (track_b.load_task applies the same one): schema, id equal to the
+    # directory name, positive integer timeout and hidden-test count.
+    try:
+        taskdef.check_task_meta(meta, task_dir.name)
+    except ValueError as exc:
+        # Named by task.json's id, as every later failure of this task is.
+        raise TaskInvalid(f"{meta.get('id', task_dir.name)}: {exc}") from None
     return meta
 
 
@@ -151,7 +165,9 @@ def validate_task(task_dir: Path, python: str) -> dict[str, Any]:
     for label in ("fixture", "hidden_tests"):
         if paths[label].is_dir() and (links := _outside_links(paths[label], task_dir)):
             raise TaskInvalid(f"{task_id}: {label} has symlinks resolving outside the task directory: {links}")
-    _check_in_temp(task_id, paths["fixture"], paths["hidden_tests"], paths["gold_patch"], python, timeout)
+    _check_in_temp(
+        task_id, paths["fixture"], paths["hidden_tests"], paths["gold_patch"], python, timeout, meta["hidden_test_count"]
+    )
     return {
         "id": meta["id"],
         "path": str(task_dir),
@@ -165,7 +181,18 @@ def validate_task(task_dir: Path, python: str) -> dict[str, Any]:
     }
 
 
-def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python: str, timeout: int) -> None:
+def _hidden_pytest_cmd(
+    python: str, workspace: Path, hidden: Path, ini: Path, report: Path | None = None
+) -> list[str]:
+    """The runner's verifier command for hidden tests, taken from the shared verdict module
+    (runner.verdict.verifier_command) rather than copied: a parallel argv would drift, and
+    validation would stop proving what production does."""
+    return verdict.verifier_command(python, workspace, ini, hidden, report)
+
+
+def _check_in_temp(
+    task_id: str, fixture: Path, hidden: Path, gold: Path, python: str, timeout: int, expected_tests: int
+) -> None:
     pytest_cmd = [python, "-m", "pytest", "-q", "-p", "no:randomly", "-p", "no:cacheprovider"]
 
     def pytest(*extra: str) -> subprocess.CompletedProcess[str]:
@@ -175,12 +202,19 @@ def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python
         # The report lives outside work/, so it never shows up in the git status check.
         report = Path(tmp) / f"{name}.xml"
         proc = pytest(f"--junitxml={report}", *extra)
-        if proc.returncode == 0 and not report.is_file():
+        counts, status = verdict.read_junit(report)
+        if proc.returncode == 0 and status == verdict.REPORT_MISSING:
             raise TaskInvalid(f"{task_id}: pytest wrote no JUnit report for the {name} run (junitxml disabled?)")
-        return proc, _junit_counts(report) if report.is_file() else {"passed": 0, "skipped": 0}
+        # Zero counts from a report that could not be read would make the seed comparison below
+        # vacuous: "no fewer passed" holds against 0 whatever the patch does.
+        if proc.returncode == 0 and status != verdict.REPORT_OK:
+            raise TaskInvalid(f"{task_id}: the {name} run's JUnit report is {status}, so its test counts cannot be checked")
+        return proc, counts
 
     with tempfile.TemporaryDirectory(prefix="pact-task-") as tmp:
         work = Path(tmp) / "work"
+        hidden_ini = Path(tmp) / "hidden-pytest.ini"
+        hidden_ini.write_text(verdict.VERIFIER_INI, encoding="utf-8")
         shutil.copytree(fixture, work)
         _git(["init", "-q", "-b", "main"], work, task_id, timeout)
         _git(["add", "-A"], work, task_id, timeout)
@@ -191,9 +225,13 @@ def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python
             raise TaskInvalid(f"{task_id}: seed tests failed:\n{seed.stdout[-4000:]}\n{seed.stderr[-2000:]}")
 
         shutil.copytree(hidden, work / HIDDEN_DIR)
-        before = pytest(HIDDEN_DIR)
+        hidden_cmd = _hidden_pytest_cmd(python, work, work / HIDDEN_DIR, hidden_ini)
+        before = _run(hidden_cmd, work, task_id, timeout)
         if before.returncode == 0:
-            raise TaskInvalid(f"{task_id}: hidden tests passed on the untouched fixture (vacuous)")
+            raise TaskInvalid(
+                f"{task_id}: hidden tests exited 0 on the untouched fixture (every test passed or was skipped), "
+                "so they cannot tell the bug from the fix (vacuous)"
+            )
         if before.returncode != 1:
             raise TaskInvalid(
                 f"{task_id}: hidden tests did not run and fail on the untouched fixture "
@@ -215,13 +253,20 @@ def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python
         if not changed.stdout.strip():
             raise TaskInvalid(f"{task_id}: gold patch applied but changed nothing")
 
-        after, after_counts = counted("hidden-after", HIDDEN_DIR)
+        report = Path(tmp) / "hidden-after.xml"
+        after = _run(_hidden_pytest_cmd(python, work, work / HIDDEN_DIR, hidden_ini, report), work, task_id, timeout)
+        if after.returncode == 0 and not report.is_file():
+            raise TaskInvalid(f"{task_id}: pytest wrote no JUnit report for the hidden-after run (junitxml disabled?)")
+        after_counts, after_report = verdict.read_junit(report)
         if after.returncode != 0:
             raise TaskInvalid(f"{task_id}: hidden tests failed after gold patch:\n{after.stdout[-4000:]}\n{after.stderr[-2000:]}")
-        if after_counts["passed"] < 1 or after_counts["skipped"]:
+        # The runner's verdict rule, not a copy of it: the messages below say which clause failed.
+        if not verdict.is_pass(after.returncode, after_counts, after_report, expected_tests):
             raise TaskInvalid(
-                f"{task_id}: after the gold patch hidden tests must run and pass, none skipped: "
-                f"{after_counts['passed']} passed, {after_counts['skipped']} skipped"
+                f"{task_id}: after the gold patch hidden tests must run and pass, none skipped or xfailed: "
+                f"{after_counts['passed']} passed, {after_counts['skipped']} skipped, "
+                f"{after_counts['xfailed']} xfailed, {after_counts['failed']} failed (report {after_report}); "
+                f"{verdict.tests_run(after_counts)} tests ran, task.json hidden_test_count is {expected_tests}"
             )
 
         seed_after, seed_after_counts = counted("seed-after", f"--ignore={HIDDEN_DIR}")
@@ -231,19 +276,6 @@ def _check_in_temp(task_id: str, fixture: Path, hidden: Path, gold: Path, python
             raise TaskInvalid(
                 f"{task_id}: the gold patch removed or skipped seed tests: {seed_counts} before, {seed_after_counts} after"
             )
-
-
-def _junit_counts(report: Path) -> dict[str, int]:
-    """Per-testcase outcome counts; an expected failure (xfail) is counted apart from a skip."""
-    counts = {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0}
-    for case in ET.parse(report).getroot().iter("testcase"):
-        if case.find("failure") is not None or case.find("error") is not None:
-            counts["failed"] += 1
-        elif (skip := case.find("skipped")) is not None:
-            counts["xfailed" if skip.get("type") == "pytest.xfail" else "skipped"] += 1
-        else:
-            counts["passed"] += 1
-    return counts
 
 
 def _outside_links(directory: Path, task_dir: Path) -> list[str]:
