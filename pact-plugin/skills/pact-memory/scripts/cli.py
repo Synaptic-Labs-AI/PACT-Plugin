@@ -1434,6 +1434,17 @@ def _own_folder_name_target(memory, from_id: str, to_id: str) -> bool:
         return False
 
 
+def _excluded_cause(state: dict, bucket: str) -> str:
+    """Why the read excluded the legacy bucket, in the read warning's own
+    words (`_unproven_cause`): another checkout's file rows, or sessions
+    recorded only at another folder, whichever the verdict found."""
+    return _unproven_cause(
+        state.get("unproven_reason") or "foreign_rows",
+        {**(state.get("sessions") or {}), **(state.get("detail") or {})},
+        bucket,
+    )
+
+
 def _refuse_unresolved_rekey(memory, what: str) -> None:
     """Exit with `PROJECT_IDENTITY_UNRESOLVED` (exit 1) for a rekey that needs
     this checkout's id when none resolves. `what` names what cannot be done;
@@ -1761,8 +1772,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             )
         elif legacy_verdict == "excluded":
             foreign_source = (
-                "was excluded for this checkout: its file rows place it in "
-                "another repository"
+                "was excluded for this checkout (" + _excluded_cause(state, from_id) + ")"
             )
         elif (
             candidate is not None
@@ -1771,8 +1781,8 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         ):
             foreign_source = (
                 f"differs only by case from the legacy bucket {candidate!r}, "
-                "which was excluded for this checkout: its file rows place it "
-                "in another repository"
+                "which was excluded for this checkout ("
+                + _excluded_cause(state, candidate) + ")"
             )
         elif from_id in (state.get("ambiguous") or []):
             foreign_source = (

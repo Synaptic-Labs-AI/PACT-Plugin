@@ -514,3 +514,29 @@ def test_an_unchanged_sessions_root_is_not_listed_again(checkout, caplog, monkey
     memory_api._LEGACY_SCOPE_CACHE.clear()
     _read(store, caplog)
     assert listed.count("pact-sessions") == 2, listed
+
+
+def test_the_rekey_refusal_names_why_a_bucket_was_excluded(checkout, caplog, capfd):
+    """A bucket excluded because every session that wrote it was recorded at
+    another folder is refused with that cause, not with file rows it does
+    not have. RED WHEN the refusal says its file rows place it in another
+    repository."""
+    import json
+
+    from scripts.cli import main
+
+    repo, store, config = checkout
+    _rows(store, [("m1", "other-1")])
+    elsewhere = repo.parent / "delivered" / "proj"
+    elsewhere.mkdir(parents=True)
+    seed_session_evidence(config, elsewhere, "other-1")
+    _scopes, state, _notices = _read(store, caplog)
+    assert state["excluded"] and state["unproven_reason"] == "recorded_elsewhere", state
+    for name in ("_LEGACY_SCOPE_CACHE", "_EXCLUSION_WARNED"):
+        getattr(memory_api, name).clear()
+    with pytest.raises(SystemExit) as exit_info:
+        main(["project-id", "rekey", "--from=proj", f"--to={CANONICAL}", "--db-path", str(store)])
+    envelope = json.loads(capfd.readouterr().err)
+    assert exit_info.value.code == 1 and envelope["error"] == "REKEY_REFUSED", envelope
+    assert "written by sessions recorded at another existing folder" in envelope["message"], envelope
+    assert "file rows" not in envelope["message"].split("would merge")[0], envelope
