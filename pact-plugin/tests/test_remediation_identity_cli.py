@@ -868,9 +868,18 @@ class TestTheSyncHelpMatchesWhatSyncReports:
         )
         assert code == 0, envelope
         assert any("entries_from_hidden_bucket" in name for name in reads), reads
-        memory = memory_api.PACTMemory(session_id="s", db_path=store)
+        # The census half, through sync too: a session recorded here makes the
+        # bucket included_unverified, whose rows sync places by the census.
+        from fixtures.identity_git import seed_session_evidence
+
+        seed_session_evidence(identity_env / "home" / ".claude", where, "legacy-session")
+        for memo in (memory_api._LEGACY_SCOPE_CACHE, memory_api._UNPROVEN_WARNED):
+            memo.clear()
         reads.clear()
-        memory._sessions_recorded_here("proj")
+        code, envelope = _cli(
+            ["sync", "--db-path", str(store), "--claude-md-root", str(where)], capfd
+        )
+        assert code == 0, envelope
         assert any("_sessions_recorded_here" in name for name in reads), reads
 
     @pytest.mark.parametrize(
