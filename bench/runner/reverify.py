@@ -74,6 +74,13 @@ def _run_dir(source: Path, row: dict[str, Any]) -> Path:
     return source / str(row["task"]) / str(row["condition"]) / f"sample-{int(row['sample'])}"
 
 
+def _workspace(run_dir: Path) -> Path:
+    """The retained workspace inside the run directory, where the legacy and the shipped runner
+    both leave it. Every input is read from --source: the row's recorded absolute "workspace"
+    names where the run happened, which moves or disappears once the retained run is copied."""
+    return run_dir / "workspace"
+
+
 def _read_only_git_raw(work: Path, *args: str, git_dir: Path) -> str:
     """git against a retained workspace without writing it and without running its config:
     the repository is read through git_dir, a sanitised copy of the workspace's .git
@@ -237,10 +244,10 @@ def check_integrity(row: dict[str, Any], run_dir: Path) -> tuple[list[str], list
     """(failures, untracked). Each failure is a sentence; no failures means the workspace is
     the code the session left behind. untracked lists the session's untracked paths."""
     failures: list[str] = []
-    workspace = Path(str(row.get("workspace") or ""))
+    workspace = _workspace(run_dir)
     log = run_dir / "pty.log"
-    if not row.get("workspace") or not workspace.is_dir():
-        return [f"workspace missing: {row.get('workspace')}"], []
+    if not workspace.is_dir() or workspace.is_symlink():
+        return [f"workspace missing: {workspace}"], []
     if not log.is_file():
         return [f"pty.log missing: {log}"], []
     try:
@@ -361,6 +368,10 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
         error=row.get("error"),
     )
     new.update(_evidence(run_dir))
+    # The paths this row was scored from (inside --source); the recorded absolute path is kept
+    # as data only, because it names where the session ran, not where the retained run is now.
+    new.update(workspace=str(_workspace(run_dir)), log=str(run_dir / "pty.log"),
+               recorded_workspace=row.get("workspace"))
     failures, untracked = check_integrity(row, run_dir)
     new["integrity"] = {"passed": not failures, "failures": failures, "untracked": untracked}
     if failures:
@@ -378,7 +389,7 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
         try:
             copy = scratch / "workspace"
             try:
-                new["integrity"]["skipped_special"] = _copy_workspace(Path(row["workspace"]), copy)
+                new["integrity"]["skipped_special"] = _copy_workspace(_workspace(run_dir), copy)
             except (OSError, shutil.Error) as exc:
                 failure = f"copy failed: {type(exc).__name__}: {exc}"
                 new["integrity"].update(passed=False, failures=[failure])

@@ -318,15 +318,15 @@ def _git(work: Path, *args: str) -> str:
 
 
 def _retained(tmp_path: Path) -> tuple[dict, Path]:
-    workspace = tmp_path / "ws"
-    workspace.mkdir()
+    # Laid out as a retained run: the workspace inside the run directory, as both runners leave it.
+    run_dir = tmp_path / "run"
+    workspace = run_dir / "workspace"
+    workspace.mkdir(parents=True)
     (workspace / "a.py").write_text("x = 1\n", encoding="utf-8")
     subprocess.run([*track_b.GIT, "init", "-q", "-b", "main"], cwd=workspace, env=track_b._git_env(), check=True)
     subprocess.run([*track_b.GIT, "add", "-A"], cwd=workspace, env=track_b._git_env(), check=True)
     subprocess.run([*track_b.GIT, "commit", "-q", "--no-gpg-sign", "-m", "s"], cwd=workspace, env=track_b._git_env(), check=True)
     (workspace / "untracked.txt").write_text("session output\n", encoding="utf-8")
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
     log = run_dir / "pty.log"
     log.write_text("log\n", encoding="utf-8")
     later = time.time() + 5
@@ -352,7 +352,52 @@ def test_integrity_refuses_each_kind_of_change(tmp_path: Path) -> None:
     future = time.time() + 60
     os.utime(workspace / "late.txt", (future, future))
     assert any("newer than pty.log" in item for item in reverify.check_integrity(row, run_dir)[0])
-    assert reverify.check_integrity({**row, "workspace": str(tmp_path / "gone")}, run_dir)[0]
+    shutil.rmtree(workspace)
+    assert reverify.check_integrity(row, run_dir)[0] == [f"workspace missing: {workspace}"]
+
+
+def test_integrity_reads_the_workspace_inside_the_run_directory_not_the_recorded_path(tmp_path: Path) -> None:
+    # A retained run copied elsewhere: the recorded absolute path no longer exists...
+    row, run_dir = _retained(tmp_path / "orig")
+    moved = tmp_path / "copy" / "run"
+    moved.parent.mkdir()
+    shutil.copytree(run_dir, moved, symlinks=True)
+    shutil.rmtree(tmp_path / "orig")
+    assert reverify.check_integrity(row, moved) == ([], ["untracked.txt"])
+    # ...or names a different tree (the original checkout, since changed): the copy is still the one read.
+    decoy, _ = _retained(tmp_path / "decoy")
+    Path(decoy["workspace"], "a.py").write_text("x = 99\n", encoding="utf-8")
+    assert reverify.check_integrity({**row, "workspace": decoy["workspace"]}, moved) == ([], ["untracked.txt"])
+
+
+def test_integrity_refuses_a_linked_workspace(tmp_path: Path) -> None:
+    row, run_dir = _retained(tmp_path / "orig")
+    other = tmp_path / "elsewhere"
+    (run_dir / "workspace").rename(other)
+    (run_dir / "workspace").symlink_to(other)
+    assert reverify.check_integrity(row, run_dir)[0] == [f"workspace missing: {run_dir / 'workspace'}"]
+
+
+def test_reverify_scores_the_copy_in_the_source_it_was_given(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    row, source, tasks = _reverify_fixture(tmp_path)
+    recorded = row["workspace"]
+    relocated = tmp_path / "relocated"
+    source.rename(relocated)
+    assert not Path(recorded).exists()
+    seen: dict[str, str] = {}
+
+    def fake_hidden(task, workspace, run_dir, attempts=2, marker=None):
+        seen["a.py"] = (workspace / "a.py").read_text(encoding="utf-8")
+        return {"rc": 0, "passed": True, "verdict": "pass", "counts": _counts(passed=1), "attempt_records": []}
+
+    monkeypatch.setattr(reverify.track_b, "run_hidden_tests", fake_hidden)
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    new = reverify.reverify_row(row, relocated, tmp_path / "out", tasks)
+    assert new["integrity"]["passed"] is True and new["status"] == "success"
+    assert seen == {"a.py": "x = 1\n"}
+    assert new["workspace"] == str(relocated / "t" / "solo" / "sample-1" / "workspace")
+    assert new["log"] == str(relocated / "t" / "solo" / "sample-1" / "pty.log")
+    assert new["recorded_workspace"] == recorded
 
 
 # --- unjudged timeouts, re-verification robustness, --out expansion -----------------------
@@ -377,6 +422,7 @@ def _reverify_fixture(tmp_path: Path) -> tuple[dict, Path, Path]:
     sample = source / "t" / "solo" / "sample-1"
     sample.parent.mkdir(parents=True)
     run_dir.rename(sample)
+    row["workspace"] = str(sample / "workspace")
     tasks = tmp_path / "tasks"
     hidden = tasks / "t" / "hidden_tests"
     hidden.mkdir(parents=True)

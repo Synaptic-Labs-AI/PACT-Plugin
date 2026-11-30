@@ -94,10 +94,13 @@ processes swept, before verification: it includes the startup screens, up to
 `bench/runner/reverify.py` re-scores a retained run's workspaces under the
 shipped verifier, after integrity checks (recorded HEAD, no modified tracked
 file, nothing newer than `pty.log`), and writes a scorecard through the same
-producer with a `derivation` block. A verifier raise on one row is that row's
-harness error, never an abort of the whole re-verification, and each row's
-scratch copy is removed even when it holds read-only directories (a removal
-that still fails is recorded as `scratch_cleanup_error`). Its outputs are private (files 0600,
+producer with a `derivation` block. It reads each row's workspace and `pty.log`
+from the run directory inside `--source`, never from the absolute path the row
+recorded, so a retained run copied elsewhere re-verifies the same. A verifier
+raise on one row is that row's harness error, never an abort of the whole
+re-verification, and each row's scratch copy is removed even when it holds
+read-only directories (a removal that still fails is recorded as
+`scratch_cleanup_error`). Its outputs are private (files 0600,
 directories 0700) and have the provider token redacted, as the runner's are. Its
 `harness` names the re-verifying host's CLI as `verifier_claude_version` and has
 no `claude_version`: the version the sessions ran under was not recorded. Each

@@ -185,7 +185,8 @@ does and does not isolate.
 
 The sessions cannot be re-run by the shipped runner: these rows came from an
 earlier revision, and a live run needs a provider and PTYs. Anyone holding the
-retained run can repeat the re-verification and the aggregation:
+retained run can repeat the re-verification and the aggregation, from wherever
+the run directory is copied (every input is read from `--source`):
 
     bench/.venv/bin/python bench/runner/reverify.py \
       --source bench/.runs/track-b/n3-2026-11-26b --run-id track-b-n3-2026-11-26b \
