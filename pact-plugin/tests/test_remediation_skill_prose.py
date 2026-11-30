@@ -4057,6 +4057,10 @@ def _traced_rows(tmp_path, monkeypatch, source):
     ("class Store:\n    def __init__(self):\n        self.root = 'here'\n\n"
      "    def search(self):\n        self.status = read_row()\n        return ask(self)\n\n"
      "def ask(memory):\n    return run(['git', '-C', memory.status])\n", True),
+    ("def src():\n    return read_row()\n\nclass Store:\n    def __init__(self, fn):\n        self.fn = fn\n\n"
+     "    def ask(self):\n        return run(['git', '-C', self.fn()])\n\ndef entry():\n    return Store(src)\n", True),
+    ("def src():\n    return read_row()\n\nclass Store:\n    def __init__(self, fn):\n        self.fn = fn\n\n"
+     "    def ask(self):\n        return run(['git', '-C', self.fn()])\n\ndef entry():\n    return Store(fn=src)\n", True),
 ], ids=[
     "through a super() call",
     "through a table lookup bound to a local that shadows an import",
@@ -4081,6 +4085,7 @@ def _traced_rows(tmp_path, monkeypatch, source):
     "a helper handed the object reads the field the work writes",
     "a helper handed the object reads one field through getattr",
     "a helper handed the object reads the field holding the read",
+    "through a constructor's positional argument", "through a constructor's keyword argument",
 ])
 def test_a_git_argument_is_traced_to_every_value_that_reaches_it(tmp_path, monkeypatch, source, reaches):
     """Rows for `_traced_sources`: a value that can reach an argument of a git
@@ -4092,7 +4097,8 @@ def test_a_git_argument_is_traced_to_every_value_that_reaches_it(tmp_path, monke
     on a chain of any length and through a cycle, which ends. A helper's
     parameter read as `p.attr` carries only that attribute of the object
     handed to it, so a write into another attribute of that object is not
-    followed. A read beside the question, a constant, a
+    followed. A constructor call binds its arguments after `self`. A read
+    beside the question, a constant, a
     helper's own read it does not return, an argument another call passes
     (the trace enters a function through one call and reads that call's
     arguments), and a comprehension's own variable are not."""
@@ -6832,6 +6838,16 @@ def _call_shift(key, function, call) -> int:
     import ast
 
     func = call.func
+    name = key[1].rsplit(".", 1)[-1]
+    if name in ("__init__", "__new__") and _binds_its_first(key, function):
+        # `Store(src)` binds the new object (or the class) first; the
+        # explicit `Store.__init__(obj, src)` and `super().__new__(cls)`
+        # pass it themselves.
+        explicit = isinstance(func, ast.Attribute) and func.attr == name
+        if not explicit:
+            return 1
+        if name == "__new__":
+            return 0
     if not (_binds_its_first(key, function) and isinstance(func, ast.Attribute)):
         return 0
     owner = func.value.attr if isinstance(func.value, ast.Attribute) else (
