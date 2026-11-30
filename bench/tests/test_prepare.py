@@ -471,7 +471,8 @@ def test_token_count_tuning_keys_are_kept_and_dropped_keys_are_recorded(tmp_path
     assert manifest["settings"]["dropped_env_keys"] == ["ANTHROPIC_AUTH_TOKEN", "MY_API_KEY"]
     # The provider token (from --token-file) is never written anywhere under --out.
     token = (tmp_path / "live-token").read_bytes().strip()
-    assert all(token not in path.read_bytes() for path in out.rglob("*") if path.is_file())
+    written = [path for path in out.rglob("*") if path.is_file()]
+    assert written and all(token not in path.read_bytes() for path in written)
     assert "secret" not in (out / "manifest.json").read_text(encoding="utf-8")
 
 
@@ -943,7 +944,9 @@ def test_live_env_outside_the_allowlist_or_with_url_credentials_is_dropped(tmp_p
     assert env["CLAUDE_CODE_EFFORT_LEVEL"] == "max" and env["DISABLE_AUTO_COMPACT"] == "1"
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["settings"]["dropped_env_keys"] == ["ANTHROPIC_CUSTOM_URL", "DEEPSEEK_AUTH", "HTTPS_PROXY"]
-    blob = b"".join(p.read_bytes() for p in out.rglob("*") if p.is_file())
+    written = [p for p in out.rglob("*") if p.is_file()]
+    assert written
+    blob = b"".join(p.read_bytes() for p in written)
     for value in (b"PROXYPASS", b"SECRET-AUTH", b"URLPASS"):
         assert value not in blob
 

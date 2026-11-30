@@ -29,7 +29,10 @@ NATIVE_CELLS = {
 
 
 def _summaries() -> list[Path]:
-    return sorted(RESULTS.glob("*/*/summary.json"))
+    # Never empty: every loop over the committed summaries would otherwise pass having checked nothing.
+    paths = sorted(RESULTS.glob("*/*/summary.json"))
+    assert paths, "no committed summaries found"
+    return paths
 
 
 def _rows() -> list[dict[str, str]]:

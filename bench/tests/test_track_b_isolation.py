@@ -1301,7 +1301,8 @@ def test_a_quarantined_file_is_kept_only_redacted(tmp_path: Path, monkeypatch: p
     assert stat.S_IMODE((run_dir / "quarantine").stat().st_mode) == 0o700
     assert scan["clean"] is False
     # The token survives nowhere under the run directory.
-    assert not any(TOKEN.encode() in p.read_bytes() for p in run_dir.rglob("*") if p.is_file() and not p.is_symlink())
+    kept_files = [p for p in run_dir.rglob("*") if p.is_file() and not p.is_symlink()]
+    assert kept_files and not any(TOKEN.encode() in p.read_bytes() for p in kept_files)
 
 
 def test_mask_counts_each_occurrence_once_across_a_long_carry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

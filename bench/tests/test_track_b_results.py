@@ -101,7 +101,10 @@ SHARED_KEYS = ("harness", "overall", "rows", "timeouts", "unmeasured", "retried_
 
 
 def _runs() -> list[Path]:
-    return sorted({path.parent for path in RESULTS.glob("*/*/scorecard.json")})
+    # Never empty: every loop over the committed runs would otherwise pass having checked nothing.
+    runs = sorted({path.parent for path in RESULTS.glob("*/*/scorecard.json")})
+    assert runs, "no committed Track B runs found"
+    return runs
 
 
 def _scorecard(run: Path) -> dict:

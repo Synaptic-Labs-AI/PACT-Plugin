@@ -16,7 +16,9 @@ def test_plan_json_files_are_valid() -> None:
     # Only a plan a test ties to the runner may sit here: a plan nothing reads or pins drifts
     # without anything failing.
     assert sorted(path.name for path in (BENCH / "plans").glob("*")) == ["track-b.json"]
-    for path in sorted((BENCH / "plans").glob("*.json")):
+    plans = sorted((BENCH / "plans").glob("*.json"))
+    assert plans, "no plan files found"
+    for path in plans:
         data = json.loads(path.read_text(encoding="utf-8"))
         assert data["schema"] == "pact-bench/plan/1"
         assert data["id"]
@@ -30,7 +32,7 @@ def test_track_b_plan_lists_the_real_tasks() -> None:
         json.loads(path.read_text(encoding="utf-8"))["id"]
         for path in (BENCH / "tasks").glob("*/task.json")
     }
-    assert set(plan["tasks"]) == real
+    assert real and set(plan["tasks"]) == real
 
 
 def _runner_defaults(monkeypatch) -> argparse.Namespace:
@@ -65,7 +67,9 @@ def test_documented_default_commands_use_the_runner_defaults(monkeypatch, doc: s
 def test_a_committed_report_names_the_samples_its_run_recorded() -> None:
     # A committed report is history: its commands are checked against its own scorecard, never
     # against the runner's current defaults, which may change after it is published.
-    for scorecard_path in sorted((BENCH / "track-b" / "results").glob("*/*/scorecard.json")):
+    scorecards = sorted((BENCH / "track-b" / "results").glob("*/*/scorecard.json"))
+    assert scorecards, "no committed scorecards found"
+    for scorecard_path in scorecards:
         scorecard = json.loads(scorecard_path.read_text(encoding="utf-8"))
         text = re.sub(r"\\\n\s*", " ", (scorecard_path.parent / "report.md").read_text(encoding="utf-8"))
         samples = set(re.findall(r"--samples (\d+)", text))
