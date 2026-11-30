@@ -1004,9 +1004,12 @@ def test_every_compiler_scope_is_a_yielded_scope():
 def test_the_subprocess_runners_are_read_from_the_module():
     """The git arm's runners are every public subprocess callable except
     exception classes and `_NOT_A_COMMAND`; an exclusion the module no
-    longer has, or a runner without a command parameter, fails here."""
+    longer has, or a runner whose command is not taken as `args` or `cmd`
+    (a callable that is no runner, whose first parameter is something else),
+    fails here."""
     assert set(_NOT_A_COMMAND) <= set(subprocess.__all__)
     assert {"run", "Popen", "getoutput"} <= set(_SUBPROCESS_CALLS)  # known-present control
-    for name, keyword in _SUBPROCESS_CALLS.items():
-        parameters = inspect.signature(getattr(subprocess, name)).parameters
-        assert keyword in parameters or keyword in inspect.signature(subprocess.Popen).parameters
+    command_names = {"args", "cmd"}
+    assert {name: keyword for name, keyword in _SUBPROCESS_CALLS.items() if keyword not in command_names} == {}
+    # Control: a public callable that runs nothing takes no command, so it would fail.
+    assert _argv_keyword(subprocess.list2cmdline) not in command_names
