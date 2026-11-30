@@ -421,7 +421,430 @@ afternoon.
   the duplicates note stops naming      test_the_duplicates_message_reports_what_it_saw_and_claims_no_cause
   the top-level type check removed      test_a_top_level_non_object_reaches_the_named_path_machinery
   the title TYPE check removed          test_a_non_string_title_is_reported_and_the_block_still_renders
-  `GITHUB_NAME_RE` anchored on `$`         test_a_repo_slug_with_a_trailing_newline_is_refused
+  `GITHUB_NAME_RE` anchored on `"""Substantive coverage for the cross-session backlog.
+
+These cases do not occur naturally and are constructed deliberately.
+Each corresponds to a defect found in this feature by running something rather
+than by reading it, and none would be sampled by an ordinary fixture:
+
+  worktree identity      a session inside a worktree names a path the main
+                         root does not equal, so it resolves only because the
+                         writer recorded that checkout
+  symlink normalisation  `/var` resolves to `/private/var` on macOS, making
+                         divergence the default under any temporary directory
+  corrupt sibling        one flat store shared by every project, so another
+                         project's unreadable file must not suppress this
+                         project's healthy block
+  repair round trip      the moved-aside name once ended `.json` while the read
+                         path globs `*.json`, so the corrupt file was read
+                         straight back and the loud state survived its repair
+  partial-success ref    `gh api graphql` exits non-zero while carrying every
+                         field that did resolve, so a return-code gate discards
+                         good data and reports a blanket outage
+
+Every assertion here is paired with the condition that turns it red. Where a
+naive implementation would pass an assertion for the wrong reason, the test
+states the discriminating fact explicitly rather than trusting the fixture to
+be adversarial by luck.
+
+Mutation record
+---------------
+This record quotes real assertions, so mutating this file by bare substring can
+hit the prose copy instead of the code. Anchor on the `assert ` prefix, or work
+from the AST.
+
+A MUTATION MUST BE FAITHFUL AND ITS KILL MUST BE CHECKED FOR REASON. A
+mutation that breaks the code in a different way than intended still reddens,
+still reads as a kill, and certifies nothing about the property in its row:
+reverting half of a two-part change leaves the halves incompatible and kills by
+TypeError. Two tells — a row owned by one arm that reddens SEVERAL, and a
+failure message carrying an exception type where the row claims a behaviour.
+Some rows here are killed by an exception legitimately: exactly those whose
+stated property IS that an exception must not escape. That is the whole
+licence, and an exception-kill on any other row is unfaithful until shown
+otherwise.
+
+Some mutations are recorded as strings because re-deriving them is where the
+unfaithful version comes from. These are questions, not a harness: the runner
+is boring and rebuildable, the questions are not.
+
+  staleness  BOTH halves or neither. `cutoff` to a bare timestamp AND
+             `touched.date() < cutoff` to `touched < cutoff`. Reverting the
+             cutoff alone leaves `date < datetime`, which kills by TypeError.
+  _is_newer  Revert the BODY to `a > b` on two datetimes. Renaming the
+             function kills by NameError at the call site instead.
+  read path  Inject the rename into `session_block` and read the NAMED arm
+             alone. In a full run it takes thirteen bystanders down with it
+             and the signal is buried.
+  membership Change BOTH dereference sites, the test and the message. Leaving
+             `data["items"]` in the message body kills by KeyError from the
+             mutant's own shape rather than by the property.
+  next.md  Mutate the trigger SENTENCE, not the section. Every boundary file
+             is ALSO named in the write table below it, so dropping one from
+             the sentence leaves the section mention and the mutation survives
+             against an arm that scans the section. Measured.
+  gated    A MUTATION INSIDE A GUARD THE FIXTURE DOES NOT ENTER IS
+             UNREACHABLE, AND IT SURVIVES LOOKING LIKE A COVERAGE GAP. Swapping
+             the dedup key to labels while KEEPING `if isinstance(item_id, str)`
+             never runs for an id-less subject, so the arm that exists to catch
+             label-keying passed. The design actually rejected drops the gate —
+             not needing an id is the POINT of keying on labels. Faithful form:
+             replace the whole gated block with an ungated label key.
+  scratch  MUTATE A COPY, AND RUN PYTEST *FROM* IT. Putting the scratch
+             `hooks/` on PYTHONPATH is INERT — conftest inserts the real tree
+             at sys.path[0] and wins, so the mutant never loads and EVERY ARM
+             PASSES. Proven before use by breaking `as_datetime` in the copy
+             and confirming an arm went red. The copy must also carry
+             `scripts/`: without it a CLI-subprocess arm dies with
+             ModuleNotFoundError, which reads as a kill and is an environment
+             gap. That false kill masked a real survivor for one run.
+  no-parent ARM 2 HAS NO HISTORICAL PRE-FIX STATE. Measured: at `88f7eeda`
+             the live-blocked-by-done row ALREADY emits the correct message,
+             so no committed parent produces the substitution it guards. Its
+             mutant is HAND-BUILT — move the settled filter from the subject
+             loop into `by_id`, and the blocker vanishes so the row emits
+             `blocked_by names unknown id`. A constructed mutant is honest
+             here because the failure mode is a WRONG FIX, not a past one.
+  census   THE TABLE NAMES CONDITIONS, NOT STATE LITERALS. `_ref_flags`
+             emits `abandoned`; the row says "ref was closed WITHOUT the work
+             being done". A lexical census on state names demands internals
+             leak into agent-facing prose and reports a false finding against
+             a correct table — mine did. Count the rows instead, and say that
+             a count cannot catch a row describing the wrong condition.
+  path     ONE PROPERTY, TWO PATHS, AND ONLY ONE READS EACH FIELD. Asserting
+             that every list-typed field reports its type through
+             `file_local_flags` FAILED on `memory`, which that function does
+             not read at all — its type report is on the validate path. The
+             arm was measuring the wrong subject for one field of four. Split
+             each field to the path that reads it.
+  hunk     REVERT THE HUNK, NOT THE FILE. Swapping in a whole pre-fix module
+             from a parent nine commits back replaces far more than the one
+             fix: it removed symbols the current tests import, pytest failed
+             at COLLECTION, and the run produced NO SUMMARY LINE AT ALL rather
+             than a kill. A crashed swap also leaves the tree mid-mutation, so
+             wrap every restore in `finally` — measured, it left 50 lines
+             deleted in a production file.
+  traps    Both measured against 6c99af63^, not argued. Arm 1 with ONE
+             poisoned ref: no exception, SURVIVES — `{5}` is a one-element set
+             and `sorted()` never compares. Arm 2 with `5`: 0 names, SURVIVES
+             — `git -C 5` fails for the wrong reason. The real fixtures kill:
+             two items raise TypeError, and `"."` returns names from the
+             WRONG repository. NO COUNT HERE ON PURPOSE: it was measured
+             against a return shape that has since changed, and a figure in
+             durable prose rots on every change to what it counts.
+  settled  THE SHIPPED DEFECT is neither of the obvious mutations. Recover
+             it verbatim: `git show 08b4f5b8^` — the ref set is built from
+             `items` with NO filter, the loop is unfiltered, and a mid-loop
+             `elif status in SETTLED: continue` sits AFTER the unverifiable
+             branch. So its ONLY symptom was a settled item with an
+             UNVERIFIABLE ref flagging and being queried; done/abandoned/closed
+             were already clean. MEASURED: it is killed by the three
+             `_ref_flags` arms and survives both `_memory_flags` arms, which is
+             correct because the revert does not touch that function.
+             A MUTATION MUST BE AT LEAST AS SUBTLE AS THE DEFECT IT STANDS IN
+             FOR — a clean one-line inversion breaks louder than the bug that
+             survived review, so it asks an easier question.
+  settled  The half-filter shape is the id/ref set reading `live` while the
+             EMITTING LOOP reads `items` — one line, not the whole filter.
+             Measured: that half-filter is killed ONLY by the two
+             cardinality-two arms (one ref, one memory id, each shared by a
+             live and a settled item). The three all-settled arms SURVIVE it,
+             because one item per ref cannot separate "filtered the loop" from
+             "filtered the set". Removing the filter entirely kills all five,
+             which is the weaker mutation and the tempting one to re-derive.
+  CAS pop  The pop must move ABOVE the `return [` inside the refusal branch.
+             Placed after the return it is DEAD CODE and the mutation is a
+             no-op that reads as a surviving arm — twice, before I read the
+             control flow instead of the diff. The faithful form is killed by
+             the RETRY clause, not by the refusal clause.
+  memory ids The two sites now share one accessor, so the DISAGREEMENT between
+             them is reproducible only by reverting SITE TWO to
+             `item.get("memory") or []`. Dropping the str filter from the
+             accessor instead un-filters site one as well, and kills by
+             TypeError out of `sorted({5, "mem-real"})` — a crash in the batch
+             builder, where the row claims a fabricated flag.
+  tie glob THE FIXTURE THAT CANNOT SEE IT, AND MY OWN WAS ONE. Removing
+             `sorted(` from `_scan`'s glob reddens the source pin AND NOTHING
+             ELSE — both tie arms survive it. Raw `glob()` order is a
+             deterministic function of the exact NAME SET here (indifferent to
+             creation order and to the parent directory), and whether it agrees
+             with sorted order flips between name sets with no usable pattern:
+             `aaa.json`/`zzz.json` disagree, `aaa-tie.json`/`zzz-tie.json`
+             agree. The tie fixture drew an agreeing pair, so the behavioural
+             arms are blind to the defect by luck. Renaming them would make
+             them catch it and that is exactly why the pin exists rather than
+             the rename: the detection would rest on an ordering nobody chose,
+             and a later rename-for-clarity would switch it off silently.
+  tie sort Revert `found.sort(key=lambda entry: entry[0], reverse=True)` to
+             `found.sort(reverse=True)`. Killed by the two tie-outcome arms and
+             NOTHING ELSE. Survived by the source pin and by the unequal-stamp
+             arm, correctly: neither reads a tie outcome. `reverse=False` is
+             the mirror mutation and separates them the other way — it kills
+             the unequal-stamp arm and the rename arm and LEAVES BOTH TIE ARMS
+             GREEN, because a stable sort over equal keys preserves order in
+             either direction.
+             NARROWING A PIN CAN RETIRE A DETECTOR SILENTLY, AND IT DID HERE.
+             While the tie message was pinned BYTE-EXACT this mutation killed
+             THREE arms, because the winning file's NAME sits in that sentence.
+             Narrowing the pin to the clause `not chosen by recency — N share
+             the newest stamp` bought reword-tolerance and cost that third
+             kill: the clause is invariant under the revert, since `tied` keys
+             on `found[0][0]` and both sorts put the maximum stamp at position
+             0. Both counts were measured, before and after. The lesson is not
+             that narrowing was wrong — it was right — but that the kill count
+             moved without anything going red, so a pin's SCOPE is part of the
+             coverage claim and re-measuring after a scope change is not
+             optional.
+  tie text Two mutations, two disjoint kills, which is what makes them two
+             pins rather than one. Collapsing `chosen` to the bare
+             `"most recently updated"` kills the tie-message arm alone;
+             changing that same literal kills the unequal-stamp arm alone. The
+             non-tie sentence was already correct before this round, so its pin
+             guards a REWORDING of a working message — the regression class
+             nothing else in the file would catch.
+  git scratch A SCRATCH COPY MUST BE A GIT CHECKOUT. Ten write-path arms fail
+             in a bare copytree with "the main repository root did not
+             resolve", which reads as a kill and is an environment gap — the
+             same false-kill shape as the missing `scripts/` recorded above.
+             `git init` in the scratch root restores the control to the
+             worktree's exact result. RUN THE UNMUTATED CONTROL FIRST: that is
+             what separated these ten from the one real red already standing.
+  no cause AN IDENTICAL RED SET ACROSS MUTATIONS IS NOT ALWAYS A BROKEN
+             BUILD, AND HERE THE DISCRIMINATION IS ONE LEVEL DOWN. Three
+             mutations of the duplicate sentence — re-adding the cause clause,
+             emptying the claimant join, dropping the remedy — redden the SAME
+             three arms, because the two byte-exact pins are change-detectors
+             over the whole sentence and cannot say WHICH clause moved. The
+             control is green, so the build is fine; what separates the three
+             is which ASSERTION of the no-cause arm fires, and each fires its
+             own: the cause assert, `claimants not named`, and the remedy
+             assert respectively. Measured by running that arm alone under each
+             mutation and reading the raised `E` line. A red-set diagonal was
+             the wrong instrument for this trio; the assertion identity is the
+             right one.
+  order    A CLI-LEVEL pin cannot see a check-then-move inversion. Reordering
+             `archive_items` to mutate inside the check loop survived the arm
+             that drives `main()`: the refusal raises before `save` under ANY
+             loop order, so the file's bytes are unchanged either way and the
+             arm read green on the defect it names. The order is observable
+             only on the IN-MEMORY document — the fix was a second arm calling
+             `archive_items` directly and asserting the raise arrives with
+             `items` unmoved, which kills it. When a mutation touches an
+             intermediate state the CLI discards, pin the function, not the
+             file.
+  tmpname  THE TMPDIR NAME IS IN THE FIXTURE. A bare-word substring scan of
+             the rendered report can match the HEADER's project_path, which
+             under pytest is the tmp dir named after the test itself: the
+             word "hidden" matched `test_the_hidden_line_...` and reddened a
+             correct render. Pin a line's distinctive fragment, never a bare
+             word, when the header carries a path.
+
+Each arm was verified by mutating production source and confirming the NAMED
+test reddens. Every mutation listed was killed, run against an unmutated green
+baseline with the tree restored byte-identical after every arm. The list is its
+own census; no count is restated beside it. Naming which test kills
+which mutation is what makes this a coverage claim rather than a survival
+count, since one over-broad assertion can kill many mutants while pinning
+nothing in particular.
+
+One mutation SURVIVED on the way to that number, and the fixture it exposed is
+recorded because the same shape will recur. Flagging a ref-less item survived
+against a fixture whose items were ALL ref-less: `_ref_flags` returns early
+when no item carries a ref, so the assertion was reached without the per-item
+skip ever executing. A mixed fixture — one ref-carrying item, one without —
+forces the loop and kills it.
+
+Fixing that survivor produced a second lesson worth as much as the first. The
+mixed fixture initially gave both items the same title, and write-side flags
+are labelled by TITLE rather than by id (the read side labels by ID — the two
+sides differ, so check which one a flag came from), so `len(flags) == 1` passed
+while the membership
+assertion could not tell which item had been flagged. A COUNT IS NOT A
+MEMBERSHIP CHECK: it is satisfied by the right number of the wrong things. Any
+arm here asserting a flag count also asserts which item the flag names, and
+fixtures give items distinct titles for that reason.
+
+The two import-closure tests carry their own counter-test in this file rather
+than a row in this record.
+
+Some arms build real git repositories, so this file needs `git` on the runner
+where every other arm is pure Python. They read the same signals the production
+code reads, so faked git state would keep them green and stop them testing
+anything.
+
+The harness itself is deliberately not committed: an executable nothing runs
+in CI is exactly the check that stops firing while still looking like
+coverage. This list is the checkable claim, and it can be rebuilt from in an
+afternoon.
+
+  MUTATION (in hooks/shared/ or hooks/session_init.py)  ->  TEST THAT KILLS IT
+  Two spaces at least before the test name; one makes the row invisible
+  to the reconciliation that counts them.
+
+  a recorded worktree stops matching    test_a_recorded_worktree_finds_its_project_backlog
+  the match admits a descendant         test_an_ancestor_checkout_does_not_claim_an_unrelated_project
+  the match becomes a string prefix     test_a_textual_prefix_sibling_is_not_matched
+  `.resolve()` dropped                  test_the_match_resolves_both_sides_across_a_symlink
+  an unreadable file aborts the scan    test_corrupt_sibling_sorting_first_does_not_suppress_the_block
+  the two channels made symmetric       test_corrupt_sibling_splits_the_two_channels_asymmetrically
+  the read path repairs what it finds   test_the_read_path_writes_nothing_when_it_reports_corruption
+  repair keeps the `.json` suffix       test_repair_then_read_round_trip_clears_the_loud_state
+  repair overwrites the bytes           test_repair_preserves_the_corrupt_bytes
+  tracker gated on the return code      test_partial_success_yields_per_ref_unverifiable
+  tracker timeout dropped               test_every_tracker_call_carries_an_explicit_timeout
+  unreachable tracker reads as open     test_an_unreachable_tracker_is_unverifiable_not_a_clean_pass
+  absent tracker reads as open          test_no_tracker_configured_is_supported_end_to_end
+  a ref-less item gets flagged          test_no_tracker_configured_is_supported_end_to_end
+  note limit not enforced               test_an_over_long_note_is_rejected_and_nothing_is_written
+  note limit off by one                 test_a_note_at_the_limit_is_accepted
+  memory cap not enforced               test_a_sixth_memory_id_is_rejected_rather_than_dropped
+  absolute plan path accepted           test_an_absolute_plan_path_is_rejected_at_write_time
+  item id anchored on `$`               test_an_item_id_with_a_trailing_newline_is_rejected
+  the sort loses recency                test_a_rename_prefers_the_newer_stamp_and_reports_the_duplication
+  filename used as a fallback match     test_nothing_matches_on_the_filename
+  an absent store made loud             test_an_absent_store_is_silent
+  a no-match state reads as empty       test_a_non_empty_store_with_no_match_is_loud_not_silent
+  a relative project dir accepted       test_a_relative_project_dir_is_loud
+  totality broken, exception escapes    test_session_block_never_raises_on_a_hostile_store
+  call site emits nothing               test_session_init_emits_the_block_for_a_worktree_session
+  block prepended, marker displaced     test_session_init_emits_the_block_for_a_worktree_session
+  the rejected equal-or-under sketch    test_an_ancestor_checkout_does_not_claim_an_unrelated_project
+  store no longer home-pinned           test_session_init_emits_the_block_for_a_worktree_session
+  source gate deleted                   test_the_alert_channel_is_gated_on_the_launch_source
+  source gate stuck off                 test_the_alert_channel_is_gated_on_the_launch_source
+  `main` calls `sys.exit`               test_main_returns_an_exit_code_and_calls_no_sys_exit
+  a `bin/pact-backlog` entry appears    test_no_bin_executable_was_added
+  the None-project-id guard removed     test_an_unresolvable_project_id_refuses_to_write
+  `reconcile` returns an empty list     test_reconcile_emits_every_drift_class
+  `reconcile` drops file_local_flags    test_reconcile_emits_every_drift_class
+  `reconcile` drops _ref_flags          test_reconcile_emits_every_drift_class
+  `reconcile` drops _plan_flags         test_reconcile_emits_every_drift_class
+  `reconcile` drops _memory_flags       test_reconcile_emits_every_drift_class
+  `reconcile` drops _staleness_flags    test_reconcile_emits_every_drift_class
+  `reconcile` drops _abandoned_flags    test_reconcile_emits_every_drift_class
+  the `-C` anchor dropped               test_the_git_calls_are_anchored_to_the_project
+  the title flatten removed             test_a_title_cannot_forge_a_line_in_the_session_block
+  the title cap removed                 test_a_title_cannot_forge_a_line_in_the_session_block
+  non-conformance takes the loud path   test_a_non_conforming_file_still_renders_with_a_note
+  the isinstance gate removed           test_a_non_list_items_takes_the_loud_path
+  `_safe_detail` left unguarded         test_totality_survives_an_exception_that_cannot_be_printed
+  the id dropped from `show`            test_show_puts_the_item_id_in_reach_of_the_agent
+  `--ref none` made inert               test_ref_none_clears_and_an_unpassed_ref_does_not
+  `--ref` clears unconditionally        test_ref_none_clears_and_an_unpassed_ref_does_not
+  `_UNVERIFIABLE` collapses to None     test_an_unopenable_memory_store_is_distinct_from_an_unresolved_id
+  duplicates note ASSERTS a cause       test_the_duplicates_message_reports_what_it_saw_and_claims_no_cause
+  exit 3 collapses to the refusal       test_an_unreadable_file_and_a_refusal_exit_DIFFERENTLY
+  unreadable returns the refusal code   test_an_unreadable_file_and_a_refusal_exit_DIFFERENTLY
+  `_is_newer` compares instants         test_a_memory_record_flags_only_on_a_LATER_DAY
+  the rung becomes plain containment    test_a_nested_project_with_its_own_git_is_declined
+  writer records only the main root     test_the_writer_records_every_checkout_not_just_the_main_root
+  writer drops the worktree filter      test_the_writer_records_every_checkout_not_just_the_main_root
+  abandoned heuristic never flags       test_the_abandoned_heuristic_reads_real_branches
+  abandoned heuristic always flags      test_the_abandoned_heuristic_reads_real_branches
+  abandoned loses its `-C` anchor       test_the_abandoned_heuristic_reads_real_branches
+  staleness cutoff back to a timestamp  test_staleness_flags_at_the_threshold_not_before
+  staleness never flags                 test_staleness_flags_at_the_threshold_not_before
+  `add` guard reverted (crash)          test_add_refuses_a_non_list_items_and_leaves_the_file_UNCHANGED
+  `add` COERCES instead of refusing     test_add_refuses_a_non_list_items_and_leaves_the_file_UNCHANGED
+  `add` refuses but writes anyway       test_add_refuses_a_non_list_items_and_leaves_the_file_UNCHANGED
+  the absoluteness clause dropped       test_validate_reports_a_relative_stored_root
+  the scan's relative filter dropped    test_a_relative_root_never_matches_but_its_absolute_siblings_still_do
+  the plan containment gate dropped     test_an_escaping_plan_is_not_resolved_and_is_never_probed
+  the plan probe runs before the gate   test_an_escaping_plan_is_not_resolved_and_is_never_probed
+  a schema problem reddens a READ      test_only_an_unparseable_file_reports_as_unreadable
+  a schema WRITE reports unreadable    test_only_an_unparseable_file_reports_as_unreadable
+  a parse failure reads as refused    test_only_an_unparseable_file_reports_as_unreadable
+  non-utf8 bytes routed nowhere       test_repair_moves_every_corrupt_shape_including_non_utf8
+  the readable guard removed          test_repair_refuses_what_it_cannot_read_and_leaves_it_in_place
+  the unreadable guard removed        test_repair_refuses_what_it_cannot_read_and_leaves_it_in_place
+  repair refuses but moves anyway     test_repair_refuses_what_it_cannot_read_and_leaves_it_in_place
+  `force` defaulted on                test_repair_refuses_what_it_cannot_read_and_leaves_it_in_place
+  the caveat glued to every move      test_the_success_message_says_only_what_was_established
+  the caveat dropped when unreadable  test_the_success_message_says_only_what_was_established
+  `corrupt` back in the prose         test_the_success_message_says_only_what_was_established
+  no success message at all           test_the_success_message_says_only_what_was_established
+  the `_items` guard removed          test_show_reports_a_non_iterable_items_rather_than_raising
+  the old repair promise restored     test_neither_note_promises_repair_will_move_a_corrupt_file
+  the call-site gate dropped          test_the_age_line_keys_on_the_trigger_and_not_on_the_anchor
+  the CAS comparison removed          test_a_refused_write_preserves_the_first_writers_data_and_stays_armed
+  the baseline popped on refusal      test_a_refused_write_preserves_the_first_writers_data_and_stays_armed
+  the query drops `stateReason`       test_the_query_requests_every_field_the_outcome_logic_reads
+  bootstrap loses its read site       test_every_backlog_report_site_is_a_choice_point
+  wrap-up loses its read site         test_every_backlog_report_site_is_a_choice_point
+  a report site uses a NON-reporting verb  test_every_backlog_report_site_is_a_choice_point
+  a fourth file gains a report site   test_every_backlog_report_site_is_a_choice_point
+  next.md loses its own report site   test_every_backlog_report_site_is_a_choice_point
+  the wrap-up report moves below the ask   test_every_backlog_report_site_is_a_choice_point
+  the report verb is renamed in the CLI    test_the_verb_classification_covers_every_cli_subcommand
+  the report verb becomes a write verb     test_the_verb_classification_covers_every_cli_subcommand
+  a rule sentence names a ghost file        test_every_backlog_report_site_is_a_choice_point
+  a report site gains a hedged lead-in      test_every_backlog_report_site_is_a_choice_point
+  the write rule names a ghost file         test_next_md_names_exactly_the_files_that_carry_write_sites
+  usage errors collide with refusals again  test_a_usage_error_and_a_refusal_exit_DIFFERENTLY
+  the read-only clause drops from step 8   test_every_backlog_report_site_is_a_choice_point
+  the read rule and the tree disagree      test_every_backlog_report_site_is_a_choice_point
+  the read rule is reworded away entirely  test_every_backlog_report_site_is_a_choice_point
+  a write site appears in rePACT      test_four_files_stay_at_zero_write_sites
+  the write-site detector orphaned    test_four_files_stay_at_zero_write_sites
+  the wrap-up write moves below       test_the_wrap_up_write_precedes_the_worktree_removal
+  a CLI subcommand goes unclassified  test_the_verb_classification_covers_every_cli_subcommand
+  a write site in an unnamed file     test_next_md_names_exactly_the_files_that_carry_write_sites
+  the sentence drops a carried file   test_next_md_names_exactly_the_files_that_carry_write_sites
+  the FOUR/list count drifts apart    test_next_md_names_exactly_the_files_that_carry_write_sites
+  a relational-id row becomes APPLY   test_the_two_unrecoverable_rows_still_ask
+  the old Step 3 heading returns      test_the_two_unrecoverable_rows_still_ask
+  a writable field loses its row      test_the_boundary_table_and_the_cli_name_the_same_writes
+  a row names an unwritable field     test_the_boundary_table_and_the_cli_name_the_same_writes
+  a row names an unknown status       test_the_boundary_table_and_the_cli_name_the_same_writes
+  the CLI gains an undocumented flag  test_the_boundary_table_and_the_cli_name_the_same_writes
+  _ref_flags loop reads `items`       test_one_ref_shared_by_a_live_and_a_settled_item
+  _memory_flags loop reads `items`    test_one_memory_id_shared_by_a_live_and_a_settled_item
+  the settled filter removed          test_a_settled_item_neither_flags_nor_reaches_the_resolver
+  the settled filter removed          test_an_all_settled_backlog_makes_no_tracker_call
+  the settled filter removed          test_an_all_settled_backlog_opens_no_memory_store
+  the shipped defect, 08b4f5b8^       test_a_settled_item_neither_flags_nor_reaches_the_resolver
+  the shipped defect, 08b4f5b8^       test_one_ref_shared_by_a_live_and_a_settled_item
+  the shipped defect, 08b4f5b8^       test_an_all_settled_backlog_makes_no_tracker_call
+  ref set unfiltered, 6c99af63^       test_a_ref_set_mixing_a_string_and_an_int_does_not_raise
+  project_path guard removed          test_a_relative_project_path_yields_no_branch_names
+  branch reader treats None as the CWD    test_a_missing_or_absent_project_path_reads_no_branches_and_runs_no_git
+  branch reader back to absolute-only     test_a_missing_or_absent_project_path_reads_no_branches_and_runs_no_git
+  the `ref` type rule removed         test_a_non_string_ref_is_reported_by_the_schema_check
+  the `ref` type rule removed         test_a_bad_field_on_one_item_locks_writes_to_every_other_item
+  the date rule becomes type-only     test_an_unparseable_date_is_reported_not_just_a_wrong_type
+  the date rule removed               test_an_unparseable_date_is_reported_not_just_a_wrong_type
+  the two parsers, a6800f4d^          test_both_date_parsers_agree_on_a_padded_stamp
+  the `memory` type report removed    test_every_list_typed_field_reports_its_type
+  the relational type report removed  test_every_list_typed_field_reports_its_type
+  88f7eeda, the settled-subject filter    test_a_settled_subject_emits_no_file_local_flag
+  88f7eeda, include_settled absent        test_include_settled_restores_the_settled_subjects_own_flags
+  suppression moved to the blocker        test_a_live_item_blocked_by_a_settled_one_is_told_it_will_not_clear
+  bab1d9b7, the exit-3 advice             test_exit_three_gives_different_advice_for_unreadable_and_unparseable
+  bab1d9b7, the ref-outcome split         test_every_ref_flag_branch_has_a_row_in_the_step_three_table
+  the ordering guard returns, 463e0a37    test_a_one_sided_exclusive_pair_flags_in_either_id_order
+  the dedup deleted entirely              test_a_two_sided_exclusive_pair_flags_once_in_either_visit_order
+  the dedup key made order-dependent      test_a_two_sided_exclusive_pair_flags_once_in_either_visit_order
+  labels keyed with no id gate            test_two_id_less_items_each_flag_against_a_shared_peer
+  the accessor reverted at site two   test_a_poisoned_memory_field_crashes_neither_site
+  the accessor reverted at site two   test_the_flagged_ids_are_exactly_the_ids_that_were_looked_up
+  the accessor reverted at site one   test_a_poisoned_memory_field_crashes_neither_site
+  the accessor guard removed          test_a_poisoned_memory_field_crashes_neither_site
+  the accessor guard removed          test_a_str_or_dict_memory_fabricates_no_ids
+  the guard narrowed to crash-safety  test_a_str_or_dict_memory_fabricates_no_ids
+  the resolve batch emptied           test_the_flagged_ids_are_exactly_the_ids_that_were_looked_up
+  the default store never opened      test_a_linked_memory_id_flags_through_the_real_store_open
+  the accessor returns nothing        test_a_linked_memory_id_flags_through_the_real_store_open
+  the payload type check removed      test_a_malformed_tracker_payload_is_unverifiable_not_a_crash
+  the repository type check removed   test_a_malformed_tracker_payload_is_unverifiable_not_a_crash
+  the slug payload check removed      test_a_malformed_repo_slug_payload_yields_no_tracker
+  the slug value type check removed   test_a_malformed_repo_slug_payload_yields_no_tracker
+  the argv regains `--no-reconcile`   test_show_reports_a_non_iterable_items_rather_than_raising
+  membership simplified to `.get()`     test_an_ABSENT_item_list_is_still_allowed_while_an_explicit_null_refuses
+  membership reverted to `is not None`  test_an_ABSENT_item_list_is_still_allowed_while_an_explicit_null_refuses
+  the duplicates note stops naming      test_the_duplicates_message_reports_what_it_saw_and_claims_no_cause
+  the top-level type check removed      test_a_top_level_non_object_reaches_the_named_path_machinery
+  the title TYPE check removed          test_a_non_string_title_is_reported_and_the_block_still_renders
+         test_a_repo_slug_with_a_trailing_newline_is_refused
 
 The REST-fallback rows (#1667 and its review cycles) are recorded in
 tests/test_backlog_rest_fallback.py, next to the arms they name.
@@ -3730,11 +4153,16 @@ def test_the_file_key_and_project_path_name_different_folders_by_design(tmp_path
     canonical id says nothing about a write keyed by the folder name), and
     stores the identity root under the folder-name key.
 
-    A KNOWN COLLISION, older than this test: a submodule with no origin keys
-    to `modules.json` (the parent of its git dir), so two unrelated such
-    submodules in different superprojects share that one file, and the
-    second write's roots replace the first's. This test pins the key, not
-    that the key is unique.
+    KNOWN COLLISIONS, older than this test, each because the key is the
+    folder holding the git dir:
+    - a submodule with no origin keys to `modules.json`, so two unrelated
+      such submodules in different superprojects share that one file;
+    - a `--separate-git-dir` repository keys to the folder holding its git
+      dir, so two unrelated repositories whose git dirs share a folder
+      (`~/gitdirs/a.git` and `~/gitdirs/b.git`) share `gitdirs.json`.
+    In each, the second write's roots replace the first's, since a recorded
+    root is kept only while its `.git` names the writing repository's git
+    dir. This test pins the key, not that the key is unique.
 
     Real repositories, real git, the CLI."""
     start = _named_apart_layout(tmp_path, layout)
