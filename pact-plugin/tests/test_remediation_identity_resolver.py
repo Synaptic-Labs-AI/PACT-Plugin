@@ -5686,8 +5686,7 @@ class TestAnUnreadableCoreWorktreeIsNamed:
 
 def _git_dir_layouts(root: Path) -> dict:
     """Each start inside a git dir, and the separate-git-dir linked worktree:
-    {name: (start, expected checkout or None)}. Real repositories with fake
-    origins; nothing is fetched."""
+    {name: start}. Real repositories with fake origins; nothing is fetched."""
     main = make_repo(root / "main", remote="https://example.com/o/main.git")
     make_worktree(main, root / "wt")
     hub = root / "hub.git"
@@ -5706,15 +5705,15 @@ def _git_dir_layouts(root: Path) -> dict:
     (forged / ".git").write_text(f"gitdir: {root / 'store' / 'repo.git' / 'worktrees' / 'sepwt'}\n",
                                  encoding="utf-8")
     return {
-        "main/.git": (main / ".git", main),
-        "main/.git/refs": (main / ".git" / "refs", main),
-        "a linked worktree's admin dir": (main / ".git" / "worktrees" / "wt", root / "wt"),
-        "the twin's other/.git": (other / ".git", other),
-        "the bare hub": (hub, None),
-        "a separate-git-dir store": (root / "store" / "repo.git", None),
-        "a submodule's git dir": (superproject / ".git" / "modules" / "sub", None),
-        "a separate-git-dir linked worktree": (root / "sepwt", None),
-        "a .git file naming that worktree's admin dir": (forged, None),
+        "main/.git": main / ".git",
+        "main/.git/refs": main / ".git" / "refs",
+        "a linked worktree's admin dir": main / ".git" / "worktrees" / "wt",
+        "the twin's other/.git": other / ".git",
+        "the bare hub": hub,
+        "a separate-git-dir store": root / "store" / "repo.git",
+        "a submodule's git dir": superproject / ".git" / "modules" / "sub",
+        "a separate-git-dir linked worktree": root / "sepwt",
+        "a .git file naming that worktree's admin dir": forged,
     }
 
 
@@ -5732,8 +5731,8 @@ class TestAStartInsideAGitDirIsItsCheckout:
         from shared import project_scope
 
         layouts = _git_dir_layouts(identity_env)
-        answers, expected = {}, {}
-        for name, (start, checkout) in layouts.items():
+        answers = {}
+        for name, start in layouts.items():
             _fresh_scope_state()
             monkeypatch.chdir(start)
             mapped = project_scope.git_dir_checkout(start)
@@ -5767,7 +5766,7 @@ class TestAStartInsideAGitDirIsItsCheckout:
         outside = identity_env / "outside"
         outside.mkdir()
         answers = {}
-        for name, (start, _checkout) in layouts.items():
+        for name, start in layouts.items():
             _fresh_scope_state()
             monkeypatch.chdir(outside)
             monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(start))
