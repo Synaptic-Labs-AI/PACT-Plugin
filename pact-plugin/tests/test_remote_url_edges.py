@@ -1,10 +1,11 @@
 """
 Location: pact-plugin/tests/test_remote_url_edges.py
-Summary: Remote url spellings that must give the same id as their plain form:
-a percent-encoded `.git` suffix, an Azure DevOps collection name in any case
-and an empty port; a host with an empty label, which declines; and a config
-text whose `[include]` line continues a value, which git reads as part of
-that value.
+Summary: Remote url edge spellings: a percent-encoded `.git` suffix, read as
+each transport sends it (dropped on a generic host, declined on GitHub, kept
+in scp syntax); an Azure DevOps collection name in any case and an empty
+port, which give the plain form's id; a host with an empty label, which
+declines; and a config text whose `[include]` line continues a value, which
+git reads as part of that value.
 Used by: the test suite; no production code imports it.
 """
 
@@ -28,7 +29,7 @@ from scripts import project_identity as pi
         ("git@h.example:o/r%2Egit", "h.example/o/r%252Egit"),
     ],
 )
-def test_an_encoded_git_suffix_is_dropped_as_the_plain_one_is(url, expected):
+def test_an_encoded_git_suffix_is_read_as_its_transport_sends_it(url, expected):
     assert pi.normalize_remote_url(url) == expected
 
 
