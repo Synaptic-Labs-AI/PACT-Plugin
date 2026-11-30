@@ -1307,10 +1307,16 @@ class TestTheRenderedCommandExecutes:
         # this checkout's own candidate and the census renders its command,
         # which names the canonical target explicitly.
         checkout = _repo(tmp_path / "Legacy-Bucket", "https://github.com/owner/target")
+        # The rendered command names `python3`; put this interpreter first on
+        # PATH under that name, so the remedy runs where the test runs.
+        interpreter = tmp_path / "bin"
+        interpreter.mkdir()
+        (interpreter / "python3").symlink_to(sys.executable)
         env = dict(
             os.environ,
             PACT_TEST_MEMORY_DIR=str(store.parent),
             CLAUDE_PROJECT_DIR=str(checkout),
+            PATH=os.pathsep.join([str(interpreter), os.environ.get("PATH", "")]),
         )
 
         from scripts.database import create_memory, db_connection
