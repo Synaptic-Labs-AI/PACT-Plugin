@@ -1320,6 +1320,12 @@ class TestStatusNeverWritesIntoACorruptStore:
         self._status(store, capfd)
         self._first_call_outside_the_read(store)
         assert catchup == [], "the catch-up embedded into a store that failed its check"
+        # The store has no vector table, so a catch-up past the check would
+        # also stop, at the table; the reason says which one stopped it.
+        from scripts.memory_init import get_embedding_catchup_status
+
+        status = get_embedding_catchup_status()
+        assert "failed its integrity check" in str(status), status
 
     @pytest.mark.requires_embedding_backend
     def test_a_healthy_vector_store_still_embeds_through_the_real_catch_up(
