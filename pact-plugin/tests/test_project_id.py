@@ -225,6 +225,37 @@ def _extract_method_body(source_path, method_name):
     return segment.strip() if segment is not None else None
 
 
+def _code_text(source_path, function_name):
+    """One function's source text as written, with its docstring and every
+    comment blanked out, so a marker searched in it is code and keeps the
+    quoting and spacing the file has (`ast.unparse` would respell both)."""
+    import io
+    import tokenize
+
+    source = source_path.read_text(encoding="utf-8")
+    node = _function_node(source_path, function_name)
+    lines = source.splitlines(keepends=True)[node.lineno - 1:node.end_lineno]
+    first = node.lineno
+
+    def blank(start, end):
+        (row, col), (end_row, end_col) = start, end
+        for index in range(row - first, end_row - first + 1):
+            line = lines[index]
+            left = col if index == row - first else 0
+            right = end_col if index == end_row - first else len(line.rstrip("\n"))
+            lines[index] = line[:left] + " " * (right - left) + line[right:]
+
+    body = node.body
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+            and isinstance(body[0].value.value, str):
+        doc = body[0]
+        blank((doc.lineno, doc.col_offset), (doc.end_lineno, doc.end_col_offset))
+    for token in tokenize.generate_tokens(io.StringIO("".join(lines)).readline):
+        if token.type == tokenize.COMMENT:
+            blank((token.start[0] + first - 1, token.start[1]), (token.end[0] + first - 1, token.end[1]))
+    return "".join(lines)
+
+
 def _function_code(source_path, function_name):
     """One function's CODE, without its docstring or comments.
 
@@ -366,12 +397,10 @@ class TestSourceEquivalence:
         assertions below pin that the resolver does not pre-read the cwd
         repository's override.
         """
-        real_source = _extract_method_body(
-            _MEMORY_API_PATH, "_detect_project_identity_with_legacy"
-        )
-        assert real_source is not None, (
-            "Could not find _detect_project_identity_with_legacy in "
-            "memory_api.py"
+        # CODE ONLY (`_code_text`): a marker that moved into a comment or the
+        # docstring does not satisfy these pins.
+        real_source = _code_text(
+            _MEMORY_API_PATH, "PACTMemory._detect_project_identity_with_legacy"
         )
 
         # Check key implementation lines are present
@@ -550,8 +579,7 @@ class TestSourceEquivalence:
         this method with NO assertion at all — coverage lost at exactly the
         moment it stopped containing anything to cover.
         """
-        real_source = _extract_method_body(_MEMORY_API_PATH, "_detect_project_id")
-        assert real_source is not None, "Could not find _detect_project_id"
+        real_source = _code_text(_MEMORY_API_PATH, "PACTMemory._detect_project_id")
         assert "_detect_project_id_with_source()[0]" in real_source, (
             "the bare-string detector no longer delegates to the "
             "tuple-returning detector"
