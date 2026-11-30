@@ -101,8 +101,8 @@ verdicts are unchanged. The scorecard lists the change under
   the re-verification's own, 300 s, recorded in every row.
 - `harness` in the scorecard names the code the re-verification ran by git
   object id, which still resolves after a squash merge: `bench/runner` tree
-  657a23b5, `bench/external/runner/prepare.py` blob ffa25c92 (with its package
-  `__init__` blobs ce3f99ae and f5539129), and the `bench/tasks` tree 37e31107,
+  b41a8bfe, `bench/external/runner/prepare.py` blob ffa25c92 (with its package
+  `__init__` blobs ce3f99ae and f5539129), and the `bench/tasks` tree 288d3970,
   all unmodified in the working tree (`runner_dirty` and
   `tasks_dirty` false), and the verifier's pytest 9.2.0. Its
   `verifier_claude_version`, Claude Code 2.1.332, is the re-verifying host's; the

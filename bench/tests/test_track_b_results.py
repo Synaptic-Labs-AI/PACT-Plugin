@@ -83,6 +83,7 @@ DERIVATION_KEYS = (
     "caps",
     "integrity",
     "changed_verdicts",
+    "model",
 )
 CHANGED_VERDICT_KEYS = (
     "task",
@@ -349,6 +350,7 @@ def _derivation(**overrides: object) -> dict:
         "integrity": {"checks": ["HEAD"], "rows": 6, "passed": 6, "rows_with_untracked_files": 0},
         "changed_verdicts": [],
         "plugin": {"source": "probe manifest", "expected_sha": PROVENANCE["plugin_sha"][:7]},
+        "model": {"value": "m", "source": "operator-supplied --model: the raw rows record no model"},
     }
     derivation.update(overrides)
     return derivation
