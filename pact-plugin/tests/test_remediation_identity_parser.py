@@ -510,7 +510,7 @@ class TestARedirectAtANestedSubmoduleAdminDirIsRefused:
         assert memory.project_id is None
         assert memory._decline_reason["reason"] == "gitfile_redirect"
 
-    def test_a_pointer_at_a_one_segment_admin_dir_still_declines(self, tmp_path):
+    def test_a_pointer_at_a_one_segment_admin_dir_still_declines(self, tmp_path, monkeypatch):
         """Control: the shape that was already recognised."""
         assert_outside_repository(tmp_path)
         source = make_repo(tmp_path / "solosrc")
@@ -520,6 +520,9 @@ class TestARedirectAtANestedSubmoduleAdminDirIsRefused:
         forged = _forged_checkout(tmp_path, superproject / ".git" / "modules" / "solo")
 
         assert pi._gitfile_redirect_detail(forged) is not None
+        memory = _memory_in(monkeypatch, forged, tmp_path / "m.db")
+        assert memory.project_id is None
+        assert memory._decline_reason["reason"] == "gitfile_redirect"
 
     @pytest.mark.parametrize("where", ["main", "worktree"])
     def test_the_genuine_slash_named_submodule_still_resolves(
