@@ -219,6 +219,9 @@ def _admin_copy(tmp_path, name, commondir):
 
 def _git_common_dir(checkout):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    # Git stops at the checkout's parent, so an enclosing repository (a
+    # temp dir inside a checkout) cannot answer for it.
+    env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.abspath(checkout))
     return subprocess.run(
         ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
         cwd=checkout, capture_output=True, text=True, env=env,
