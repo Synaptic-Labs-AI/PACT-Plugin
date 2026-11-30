@@ -426,7 +426,7 @@ class TestUnrepresentableRemoteRemedy:
     def test_the_decline_message_names_the_override_and_the_inspection_verb(
         self, identity_env, monkeypatch, caplog
     ):
-        """An unrepresentable remote path (an interior space) is DECLINED,
+        """An unrepresentable remote path (a bad percent-escape, `%po`) is DECLINED,
         and the remedy must be
         actionable. Catches a decline that leaves the user with a folder-name
         fallback or no way to recover.
@@ -594,8 +594,8 @@ class TestPrecedence:
         """Catches a worktree legacy candidate equal to the worktree folder.
 
         The pre-change resolver rewrote a worktree to its main repo, so the
-        legacy bucket is the MAIN checkout's name — computed here by the same
-        old derivation, never hand-written.
+        legacy bucket is the MAIN checkout's name — read here from git's common
+        dir as the old derivation read it, and pinned to the literal name.
         """
         main = make_repo(identity_env / "PACT-prompt-checkout", remote=REMOTE)
         worktree = make_worktree(main, identity_env / "worktree-folder")
