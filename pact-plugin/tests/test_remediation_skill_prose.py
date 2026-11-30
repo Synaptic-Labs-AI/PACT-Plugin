@@ -4675,7 +4675,7 @@ def route_inputs() -> dict:
             ):
                 add(("env", graph.constants[module][read.id]), f"{site}:{read.lineno}", key)
             elif isinstance(read, ast.Name) and read.id in params(node):
-                parameter_keys[key] = params(node).index(read.id)
+                parameter_keys.setdefault(key, set()).add(params(node).index(read.id))
             else:
                 add(("env", f"<{module}.{key[1]}: {shown}>"), site, key)
         for sub in ast.walk(node):
@@ -4686,30 +4686,46 @@ def route_inputs() -> dict:
                 add(("cwd",), f"{site}:{sub.lineno}", key)
             elif called in ("pathlib.Path.home", "Path.home", "os.path.expanduser"):
                 add(("home",), f"{site}:{sub.lineno}", key)
+    for condition, site, target in _env_from_call_sites(graph, scanned, parameter_keys):
+        add(condition, site, target)
+    for condition, site in _unresolved_opening_locals(graph):
+        add(condition, site, None)
+    for condition, sites in outward.items():
+        found.setdefault(condition, set()).update(sites)
+    return {condition: sorted(sites) for condition, sites in found.items()}
+
+
+def _env_from_call_sites(graph, scanned, parameter_keys: dict) -> list:
+    """(condition, site, target) for every call in `scanned` of a function
+    in `parameter_keys`, once for each parameter of it that names an
+    environment key: the constant or module-constant argument there, or a
+    report naming the call. A method called on an attribute binds its first
+    parameter (`_binds_its_first`), so its arguments start at the next."""
+    import ast
+
+    found = []
     for key, scope in scanned:
+        constants = graph.constants[key[0]]
         for node in ast.walk(scope):
             if not isinstance(node, ast.Call):
                 continue
             target = graph.target(node, key[0])
             if target not in parameter_keys:
                 continue
-            position = parameter_keys[target]
-            argument = node.args[position] if len(node.args) > position else None
-            constants = graph.constants[key[0]]
-            if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
-                add(("env", argument.value), f"{key[0]}.py:{node.lineno}", target)
-            elif isinstance(argument, ast.Name) and argument.id in constants and (
-                key[1] == "<import>" or not graph._bindings(scope, name=argument.id)
-            ):
-                add(("env", constants[argument.id]), f"{key[0]}.py:{node.lineno}", target)
-            else:
-                add(("env", f"<{target[0]}.{target[1]}: argument at {key[0]}.py:{node.lineno}>"),
-                    f"{key[0]}.py:{node.lineno}", target)
-    for condition, site in _unresolved_opening_locals(graph):
-        add(condition, site, None)
-    for condition, sites in outward.items():
-        found.setdefault(condition, set()).update(sites)
-    return {condition: sorted(sites) for condition, sites in found.items()}
+            site = f"{key[0]}.py:{node.lineno}"
+            shift = 1 if _binds_its_first(target, graph.defs[target]) and isinstance(node.func, ast.Attribute) else 0
+            for position in sorted(parameter_keys[target]):
+                index = position - shift
+                argument = node.args[index] if 0 <= index < len(node.args) else None
+                if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                    found.append((("env", argument.value), site, target))
+                elif isinstance(argument, ast.Name) and argument.id in constants and (
+                    key[1] == "<import>" or not graph._bindings(scope, name=argument.id)
+                ):
+                    found.append((("env", constants[argument.id]), site, target))
+                else:
+                    found.append((("env", f"<{target[0]}.{target[1]}: argument at {site}>"), site, target))
+    return found
 
 
 def _source_fingerprint() -> tuple:
@@ -8920,3 +8936,34 @@ def test_a_static_methods_first_parameter_holds_the_first_argument(tmp_path, mon
     assert held("C.m", "a") == ["y"]
     assert held("C.c", "a") == ["z"]
     assert held("C.m", "self") == [] and held("C.c", "cls") == []
+
+
+def test_route_inputs_reads_both_key_parameters_and_a_self_call(tmp_path, monkeypatch):
+    """End to end through `route_inputs`: from an entry that calls a
+    two-key reader and a method on `self`, every key is a condition."""
+    import sys
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "m.py").write_text(
+        "import os\n\n\n"
+        "def two(a, b):\n    return os.environ.get(a), os.environ.get(b)\n\n\n"
+        "class C:\n"
+        "    def m(self, first, key):\n        return os.environ.get(key)\n\n"
+        "    def run(self):\n        return self.m('NOT_A_KEY', 'M')\n\n\n"
+        "def caller():\n    C().run()\n    return two('A', 'B')\n"
+    )
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "_PROJECT_ROOTS", (tmp_path,))
+    monkeypatch.setattr(module, "DETECTION_MODULES", ("pkg.m",))
+    monkeypatch.setattr(module, "DETECTION_ENTRY", ("pkg.m", "caller"))
+    monkeypatch.setattr(module, "PASS_SETUPS", ())
+
+    def no_openings(graph):
+        graph.opening_classes, graph.opening_locals = {}, {}
+        return {}
+
+    monkeypatch.setattr(module, "_pass_openings", no_openings)
+    envs = sorted(condition[1] for condition in route_inputs() if condition[0] == "env")
+    assert envs == ["A", "B", "M"], envs
