@@ -3872,6 +3872,8 @@ def _traced_rows(tmp_path, monkeypatch, source):
 
 
 @pytest.mark.parametrize("source, reaches", [
+    ("def ask(a, b):\n    return run(['git', '-C', b])\n\n"
+     "def entry(xs):\n    return ask(*xs, read_row())\n", True),
     # A node whose proof failed is not proved when it is met again.
     ("class Memory:\n    def me(self, other):\n        return other\n\n    def save(self):\n        return read_row()\n\n"
      "def ask():\n    x = Memory()\n    y = x.me(x)\n    return run(['git', '-C', y.save()])\n", True),
@@ -3933,6 +3935,7 @@ def _traced_rows(tmp_path, monkeypatch, source):
      "    def search(self):\n        self.status = read_row()\n        return ask(self)\n\n"
      "def ask(memory):\n    return run(['git', '-C', memory.status])\n", True),
 ], ids=[
+    "through a positional argument after a starred one",
     "a value whose proof failed met again", "control: the same call on another object",
     "through a caller's local", "through the callee's own local", "through a self attribute",
     "through a keyword argument", "a read beside the question", "an attribute bound to a constant",
@@ -6636,9 +6639,9 @@ def _default_of(graph, function, name: str) -> list:
 def _passed(graph, function, name: str, call) -> list:
     """The argument expressions `call`, a call of the def `function`, can pass
     to its parameter `name`: by position or keyword; a starred or unpacked
-    argument that could fill it; every extra argument for `*args` or
-    `**kwargs`. A method's position counts `self` when it is called on an
-    attribute."""
+    argument that could fill it, and a positional one after a starred one
+    that could; every extra argument for `*args` or `**kwargs`. A method's
+    position counts `self` when it is called on an attribute."""
     import ast
 
     graph.parameter_class(function, name)  # builds the def-key index
@@ -6660,9 +6663,16 @@ def _passed(graph, function, name: str, call) -> list:
     if name in positional:
         index = positional.index(name) - shift
         for position, item in enumerate(call.args):
-            if isinstance(item, ast.Starred) and position <= index:
-                passed.append(item.value)
-            elif position == index and not any(isinstance(earlier, ast.Starred) for earlier in call.args[:position]):
+            if isinstance(item, ast.Starred):
+                if position <= index:
+                    passed.append(item.value)
+                continue
+            # After a starred argument a positional one lands at its count of
+            # plain arguments before it or later, as far as the unpacking
+            # reaches, so it can fill any parameter from there on.
+            plain_before = sum(not isinstance(earlier, ast.Starred) for earlier in call.args[:position])
+            after_star = plain_before != position
+            if position == index if not after_star else plain_before <= index:
                 passed.append(item)
     return passed
 
