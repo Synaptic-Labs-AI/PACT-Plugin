@@ -23,6 +23,9 @@ bucket read on session evidence alone requires;
 delete). Positional JSON input and `--limit` are not run separately: they
 change only how a value arrives, or how many rows come back.
 
+The project's CLAUDE.md is seeded, so each save and sync writes the marked
+rows into it and that write runs under the check too.
+
 Each sentinel also needs evidence that the run read it; otherwise a clean
 log would mean nothing. Store rows are read back in command output, and the
 session records and the prune ledger are read through files the process
@@ -55,6 +58,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from fixtures.claude_md_seed import seed_claude_md
 from fixtures.identity_git import make_repo, start_after_description
 from shared.pact_context import PRUNE_LEDGER_NAME, project_slug
 
@@ -163,6 +167,9 @@ def rig(tmp_path_factory):
     base = tmp_path_factory.mktemp("store-work-rig")
     repo = make_repo(base / "proj", remote="https://example.com/o/proj.git")
     recorded = make_repo(base / RECORDED_DIR_NAME)
+    # The project's CLAUDE.md, so each sync and save writes rows into it and
+    # that write runs under the leak check.
+    claude_md = seed_claude_md(repo)
     home = base / "home"
     config = home / ".claude"
     config.mkdir(parents=True)
@@ -178,7 +185,7 @@ def rig(tmp_path_factory):
     sitedir.mkdir()
     (sitedir / "sitecustomize.py").write_text(_SITECUSTOMIZE, encoding="utf-8")
     read_log = base / "read.log"
-    documents = {p: p.read_bytes() for p in base.rglob("CLAUDE.md")}
+    documents = {p: p.read_bytes() for p in base.rglob("CLAUDE.md") if p != claude_md}
 
     sessions = config / "pact-sessions"
     slug_dir = sessions / project_slug(str(repo))
@@ -322,7 +329,7 @@ def rig(tmp_path_factory):
         "--to", canonical)
     return {
         "runs": runs, "recorded": recorded, "read_log": read_log, "base": base,
-        "documents": documents,
+        "documents": documents, "claude_md": claude_md,
         "records": {"legacy live session record": legacy_live,
                     "legacy session record naming another directory": legacy_elsewhere,
                     "prune ledger": ledger, "disagreeing session record": disagreeing_record},
@@ -381,4 +388,8 @@ def test_no_store_work_value_reaches_a_git_command(rig):
     assert asked == {label: list(RECORDED_DIR_QUESTIONS) for label in refusals}, (
         f"the disagreement check did not ask exactly its questions at each write site: {asked}"
     )
-    assert {p: p.read_bytes() for p in rig["base"].rglob("CLAUDE.md")} == rig["documents"]
+    # The write path ran: the project's CLAUDE.md holds a marked row, and no
+    # other CLAUDE.md was made or changed.
+    assert MARK in rig["claude_md"].read_text(encoding="utf-8"), "no sync wrote the project's CLAUDE.md"
+    others = {p: p.read_bytes() for p in rig["base"].rglob("CLAUDE.md") if p != rig["claude_md"]}
+    assert others == rig["documents"]
