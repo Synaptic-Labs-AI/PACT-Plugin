@@ -2787,6 +2787,19 @@ class TestAnUnresolvableMarkerIsNotTheIdentityRoot:
         elsewhere = tmp_path / "elsewhere"
         assert memory_api._home_checkout(elsewhere, home / "sub", None) == home
 
+    def test_a_marker_at_home_lands_home_with_no_toplevel(self, tmp_path, monkeypatch):
+        """The nearest `.git` marker's own directory is the checkout, with no
+        git toplevel and an identity root elsewhere: a `.git` at HOME lands
+        home from a folder below it. RED WHEN the marker half is dropped or
+        tests another directory."""
+        home = tmp_path / "home"
+        (home / ".git").mkdir(parents=True)
+        (home / "sub").mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        assert memory_api._home_checkout(tmp_path / "elsewhere", home / "sub", None) == home
+        # Control: the same call from a folder with no marker above it is not home.
+        assert memory_api._home_checkout(tmp_path / "elsewhere", tmp_path / "other", None) is None
+
 
 # --- every git question about the identity asks its own repository ----------
 
