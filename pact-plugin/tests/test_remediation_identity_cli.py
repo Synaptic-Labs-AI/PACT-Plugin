@@ -2099,8 +2099,11 @@ class TestARedirectsRemedyIsItsMarker:
         assert show["result"]["decline_reason"]["reason"] == "gitfile_redirect"
         assert show["result"]["decline_reason"]["override_path"] is None
 
-        # Follow the remedy the refusal printed: run from the repository the
-        # `.git` points at. The forged marker stays in place.
+        # Follow the remedy the refusal printed: run the save again from the
+        # repository the `.git` points at. The forged marker stays in place.
+        monkeypatch.chdir(lib)
+        code, saved = _cli(["save", json.dumps({"context": "c"}), "--db-path", str(store)], capfd)
+        assert code == 0, saved
         assert victim_ids() == before
         assert not (admin_root / "pact-project-id").exists()
 
