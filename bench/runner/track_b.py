@@ -1067,7 +1067,10 @@ def _cleanup_error(path: Path) -> str | None:
 def _remove_tree(path: Path) -> None:
     """Remove path, making each directory searchable and writable first, so a mode-000
     directory the subject left can still be deleted. os.walk is top-down, so each child is
-    opened only after the loop below has made it searchable."""
+    opened only after the loop below has made it searchable. A link at path itself is refused
+    before anything is changed, so a swapped job directory never has its target chmodded."""
+    if os.path.islink(path):
+        raise OSError(errno.ELOOP, "refusing to remove a tree through a symlink", str(path))
     os.chmod(path, 0o700)
     for directory, dirs, _names in os.walk(path, onerror=lambda exc: None):
         for name in dirs:

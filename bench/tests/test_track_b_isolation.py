@@ -1817,6 +1817,18 @@ def test_tree_fingerprint_sees_a_same_length_symlink_retarget(tmp_path: Path) ->
     assert track_b.tree_fingerprint(tmp_path) != before
 
 
+def test_remove_tree_refuses_a_symlinked_top_and_touches_nothing(tmp_path: Path) -> None:
+    operator = tmp_path / "operator"
+    (operator / "sub").mkdir(parents=True)
+    (operator / "sub").chmod(0o755)
+    link = tmp_path / "job"
+    link.symlink_to(operator, target_is_directory=True)
+    with pytest.raises(OSError):
+        track_b._remove_tree(link)
+    assert stat.S_IMODE((operator / "sub").stat().st_mode) == 0o755 and link.is_symlink()
+    assert track_b._cleanup_error(link) is not None  # recorded, never silently skipped
+
+
 def test_a_setup_cleanup_failure_is_recorded_on_the_error_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fixture = tmp_path / "task" / "fixture"
     fixture.mkdir(parents=True)
