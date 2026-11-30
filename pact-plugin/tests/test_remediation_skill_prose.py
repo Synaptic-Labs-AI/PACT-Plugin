@@ -3596,10 +3596,15 @@ def _table_callees(graph, module: str, function, call):
     import builtins
 
     func = call.func
-    if not isinstance(func, ast.Name) or graph.project_name(func.id, module) is not None or (
-            func.id in graph.aliases[module] or hasattr(builtins, func.id)):
+    if not isinstance(func, ast.Name):
         return None
     found = graph._bindings(function, name=func.id)
+    # A local the function binds is a local even when it shadows a module
+    # name, an import or a builtin of the same name.
+    shadows = any(kind not in ("import", "global") for kind, _expression in found)
+    if not shadows and (graph.project_name(func.id, module) is not None or (
+            func.id in graph.aliases[module] or hasattr(builtins, func.id))):
+        return None
     if not found:
         return None
     targets = []
@@ -3933,6 +3938,8 @@ def _traced_rows(tmp_path, monkeypatch, source):
 
 
 @pytest.mark.parametrize("source, reaches", [
+    ("def reads():\n    return read_row()\n\nfrom os import getcwd\n\n_TABLE = {'a': reads}\n\n"
+     "def ask(k):\n    getcwd = _TABLE[k]\n    return run(['git', '-C', getcwd()])\n", True),
     ("def safe():\n    return 'x'\n\ndef reads():\n    return read_row()\n\n_TABLE = {'a': safe}\n\n"
      "def ask(k):\n    handler = _TABLE.get(k, reads)\n    return run(['git', '-C', handler()])\n", True),
     ("def ask():\n    def inner(p=read_row()):\n        return p\n    return run(['git', '-C', inner()])\n", True),
@@ -4008,6 +4015,7 @@ def _traced_rows(tmp_path, monkeypatch, source):
      "    def search(self):\n        self.status = read_row()\n        return ask(self)\n\n"
      "def ask(memory):\n    return run(['git', '-C', memory.status])\n", True),
 ], ids=[
+    "through a table lookup bound to a local that shadows an import",
     "through a table lookup's default",
     "through a nested function's default", "through a lambda bound to a local and called",
     "through a function stored on an attribute and called there",
