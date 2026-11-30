@@ -2669,10 +2669,10 @@ class TestEachCliCommandAsksGitEachQuestionOnce:
             )
             questions = []
             for line in (log.read_text(encoding="utf-8").splitlines() if log.exists() else []):
-                where, *args = line.rstrip("\t").split("\t")
+                asked_in, *args = line.rstrip("\t").split("\t")
                 while len(args) >= 2 and args[0] == "-C":
-                    where, args = os.path.join(where, args[1]), args[2:]
-                questions.append((os.path.realpath(where), tuple(args)))
+                    asked_in, args = os.path.join(asked_in, args[1]), args[2:]
+                questions.append((os.path.realpath(asked_in), tuple(args)))
             return done, questions
 
         documents = {p: p.read_bytes() for p in identity_env.rglob("CLAUDE.md")}
@@ -3191,7 +3191,6 @@ def test_only_placed_here_places_a_row_as_the_gate_does(identity_env, store, mon
         "climb0001": "app", "link00001": "github.com/a/app", "sibling01": "app",
         "updown001": "app", "nested001": "app",
     }, applied
-
 
 
 def test_only_placed_here_moves_a_memory_placed_in_a_linked_worktree(identity_env, store, monkeypatch, capfd):
