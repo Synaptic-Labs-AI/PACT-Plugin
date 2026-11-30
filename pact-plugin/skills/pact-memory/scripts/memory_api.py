@@ -2018,6 +2018,10 @@ def render_rekey_command(
     NO `--apply`: the printed command is a DRY RUN that previews the move,
     and every message printing it says so (`_APPLY_CLAUSE`), leaving the
     apply to the user.
+
+    `example_prog` is for the --help example alone: its script path is
+    double-quoted as the other examples write it, which does not protect a
+    `$` or a backtick, so only the arguments after it are shell-quoted.
     """
     argv = [
         "python3",
@@ -2036,7 +2040,8 @@ def render_rekey_command(
         argv.append("--db-path=" + str(db_path))
     if example_prog:
         # A --help example: the script path is double-quoted as every other
-        # example of the CLI writes it; the rest stays shell-quoted.
+        # example of the CLI writes it (not shell-quoted: a `$` or backtick
+        # in it is not protected); the rest stays shell-quoted.
         return f'python3 "{argv[1]}" ' + shlex.join(argv[2:])
     return shlex.join(argv)
 
