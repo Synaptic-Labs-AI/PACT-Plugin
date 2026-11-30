@@ -2903,12 +2903,13 @@ class TestNoPrintedPinPathInAnotherRepository:
         monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(asked))
         with caplog.at_level(logging.WARNING):
             memory = PACTMemory(session_id="s", db_path=identity_env / "store.db")
-            try:
+            # Only the identity refusal is caught: any other exception fails
+            # the test instead of reading as a refusal with no path in it.
+            with pytest.raises(memory_api.ProjectIdentityUnresolvedError) as refused:
                 memory.save({"context": "x"})
-                refusal = ""
-            except Exception as exc:
-                refusal = str(exc)
-        texts = [record.getMessage() for record in caplog.records] + [refusal]
+        texts = [record.getMessage() for record in caplog.records] + [str(refused.value)]
+        # control: the decline was told, in a warning and in the refusal
+        assert caplog.records and str(refused.value), texts
         return memory, texts
 
     def test_a_forged_redirect_prints_no_path_into_the_victim(
