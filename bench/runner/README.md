@@ -260,7 +260,9 @@ is closable by environment-only isolation:
   without killing it, and the row is not clean. A process started meanwhile by
   something else under the same ancestor is listed too. A process handed to an
   already running server (`systemd-run --user`, an existing tmux server) is not
-  orphaned and is not found.
+  orphaned and is not found, and neither is work handed to a scheduler
+  (`crontab`, `at`, a systemd --user timer), which runs later as the operator
+  and outlives the run.
 - Nothing the runner copies from the probe names a path in the repository or the
   operator's home. The subject's .claude.json keeps only its own workspace under
   `projects`, every copied settings and state file is filtered for such paths,
@@ -350,9 +352,13 @@ is closable by environment-only isolation:
 - Limit: the subject runs as the operator's OS user, so it can still open any
   path that user can: other jobs' pb-* directories while they run, the
   repository if it finds it, the token file and bench/.venv. The token also
-  stays readable through /proc/<cli pid>/environ; the post-run redaction is the
-  backstop. The scan records reach that shows in transcripts, the PTY log and
-  the workspace, not reach it cannot see.
+  stays readable through /proc/<cli pid>/environ, and the CLI's parent is the
+  runner, so /proc/<runner pid>/environ holds the operator's whole host
+  environment (GH_TOKEN, cloud keys, SSH_AUTH_SOCK and the rest) for the subject
+  to read; only the provider token is redacted afterwards. Launch the runner and
+  reverify from a minimal environment (`env -i` with PATH, HOME and the provider
+  settings) when that matters. The scan records reach that shows in transcripts,
+  the PTY log and the workspace, not reach it cannot see.
 
 ## Agent memory and git isolation
 

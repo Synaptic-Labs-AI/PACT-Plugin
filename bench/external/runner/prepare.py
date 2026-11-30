@@ -556,9 +556,10 @@ def build_child_env(
     """Child environment: an allowlist of live keys, the scratch settings env (filtered
     again with keeps_live_env, since the child can rewrite its own settings.json),
     scratch HOME/TMPDIR/CLAUDE_CONFIG_DIR and the provider token. Nothing else
-    from the live environment (CLAUDE*, GH_TOKEN, SSH_*, XDG_*, AWS_*, ...) passes.
-    The isolation is environment-only: a child's file tools can still open
-    absolute host paths.
+    from the live environment (CLAUDE*, GH_TOKEN, SSH_*, XDG_*, AWS_*, ...) is
+    passed to the child. The isolation is environment-only: a child's file tools
+    can still open absolute host paths, including /proc/<parent pid>/environ,
+    which holds the caller's full environment.
     """
     token = token_file.read_text(encoding="utf-8").strip()
     if not token:
