@@ -323,34 +323,33 @@ class TestSecretaryProjectionKey:
         monkeypatch.chdir(checkout)
         return checkout
 
-    # (phrase of the sentence naming the case, case, a user setting, declared,
-    # the identity it states: a literal, "folder" for the folder's name, or
-    # None for a decline)
+    # (case, a user setting, declared, the identity it resolves to: a
+    # literal, "folder" for the folder's name, or None for a decline)
     CASES = [
-        ("from the repository's override file", "override file", None, False, _OVERRIDE),
-        ("or its origin remote", "origin remote", None, False, _CANONICAL),
-        ("the origin is absent or a local path", "no origin", None, False, "folder"),
-        ("the origin is absent or a local path", "local-path origin", None, False, "folder"),
-        ("folder name when there is no override file", "no repository", None, False, "folder"),
-        ("except in a submodule", "submodule", None, False, None),
-        ("home directory is keyed by its folder name", "home checkout", None, False, "folder"),
-        ("home directory is keyed by its folder name", "home checkout", "my-setting", False, "folder"),
-        ("home directory is keyed by its folder name", "home checkout", None, True, "folder"),
-        ("no project directory is declared and no repository is found", "no repository", "my-setting", False,
+        ("override file", None, False, _OVERRIDE),
+        ("origin remote", None, False, _CANONICAL),
+        ("no origin", None, False, "folder"),
+        ("local-path origin", None, False, "folder"),
+        ("no repository", None, False, "folder"),
+        ("submodule", None, False, None),
+        ("home checkout", None, False, "folder"),
+        ("home checkout", "my-setting", False, "folder"),
+        ("home checkout", None, True, "folder"),
+        ("no repository", "my-setting", False,
          "my-setting"),
-        ("no project directory is declared and no repository is found", "no repository", "my-setting", True,
+        ("no repository", "my-setting", True,
          "folder"),
-        ("when git cannot see a home-directory checkout", "home checkout git cannot see", "my-setting", False,
+        ("home checkout git cannot see", "my-setting", False,
          "my-setting"),
-        ("when git cannot see a home-directory checkout", "home checkout git cannot see", None, False, "folder"),
-        ("a present origin that cannot be represented", "unrepresentable origin", None, False, None),
-        ("a broken, redirected or bare .git", "broken .git", None, False, None),
-        ("a broken, redirected or bare .git", "bare .git", None, False, None),
+        ("home checkout git cannot see", None, False, "folder"),
+        ("unrepresentable origin", None, False, None),
+        ("broken .git", None, False, None),
+        ("bare .git", None, False, None),
     ]
 
-    @pytest.mark.parametrize("phrase, case, setting, declared, stated", CASES)
-    def test_each_case_the_sentence_names_resolves_as_it_states(
-            self, tmp_path, monkeypatch, phrase, case, setting, declared, stated):
+    @pytest.mark.parametrize("case, setting, declared, stated", CASES)
+    def test_each_resolver_case_resolves_as_stated(
+            self, tmp_path, monkeypatch, case, setting, declared, stated):
         import json
         import os
 
