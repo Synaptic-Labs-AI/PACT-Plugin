@@ -3730,6 +3730,12 @@ def test_the_file_key_and_project_path_name_different_folders_by_design(tmp_path
     canonical id says nothing about a write keyed by the folder name), and
     stores the identity root under the folder-name key.
 
+    A KNOWN COLLISION, older than this test: a submodule with no origin keys
+    to `modules.json` (the parent of its git dir), so two unrelated such
+    submodules in different superprojects share that one file, and the
+    second write's roots replace the first's. This test pins the key, not
+    that the key is unique.
+
     Real repositories, real git, the CLI."""
     start = _named_apart_layout(tmp_path, layout)
     store = tmp_path / "store"
