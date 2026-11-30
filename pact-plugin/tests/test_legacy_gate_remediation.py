@@ -82,7 +82,7 @@ def test_first_read_on_absent_derived_store_answers_empty_with_schema(
     memory = PACTMemory(session_id="s", project_id="github.com/acme/widget")
     assert memory.list(limit=5) == []
     store = root / "memory.db"
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         tables = {
             row[0]
             for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
@@ -114,7 +114,7 @@ def _evidence(store: Path, bucket: str, roots) -> dict:
     """`bucket_evidence` for `bucket` against `roots`."""
     from scripts.database import bucket_evidence
 
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         conn.row_factory = sqlite3.Row
         return bucket_evidence(
             conn, bucket, [str(Path(root).resolve()) for root in roots],
@@ -193,7 +193,7 @@ def test_removed_worktree_session_is_unattributed_after_removal(
     common = (repo / ".git").resolve()
 
     def census():
-        with sqlite3.connect(str(store)) as conn:
+        with closing(sqlite3.connect(str(store))) as conn, conn:
             return memory_api._legacy_session_census(conn, NAME, roots, common)
 
     assert census()["here"] == 1
@@ -214,7 +214,7 @@ def test_an_existing_directory_outside_the_roots_is_still_elsewhere(tmp_path):
     seed_session_evidence(config, other, "far")
     store = tmp_path / "store.db"
     _seed(store, NAME, session_id="far")
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         counts = memory_api._legacy_session_census(
             conn, NAME, [str(repo.resolve())], (repo / ".git").resolve()
         )
@@ -227,7 +227,6 @@ def test_an_existing_directory_outside_the_roots_is_still_elsewhere(tmp_path):
 
 
 def test_session_record_read_refuses_a_fifo_without_blocking(tmp_path):
-    import threading
 
     os.mkfifo(tmp_path / "pact-session-context.json")
     # Read on a daemon thread with a bounded wait, so a read that blocks on
@@ -482,7 +481,7 @@ def test_a_journal_beside_the_store_blocks_the_immutable_open(
     tmp_path, monkeypatch, suffix
 ):
     store = tmp_path / "store.db"
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         conn.execute("CREATE TABLE t (x)")
     opened = []
     real_connect = sqlite3.connect
@@ -593,7 +592,7 @@ def test_the_gate_calls_a_shared_bucket_unverified(shared_bucket):
     from scripts.database import bucket_evidence
 
     mine, theirs, store = shared_bucket
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         conn.row_factory = sqlite3.Row
         detail = bucket_evidence(conn, NAME, [str(mine.resolve())])
     assert detail["foreign_rows"] == 1 and detail["contained_rows"] == 1, detail
@@ -667,7 +666,7 @@ def test_a_session_folder_enclosing_the_root_is_neutral(tmp_path):
     seed_session_evidence(tmp_path / "home" / ".claude", tmp_path / "outer", "up")
     store = tmp_path / "store.db"
     _seed(store, NAME, session_id="up")
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         counts = memory_api._legacy_session_census(
             conn, NAME, [str(root.resolve())], (root / ".git").resolve()
         )
@@ -744,7 +743,7 @@ def test_a_non_git_roots_own_subfolder_session_is_a_subfolder(tmp_path):
     store = tmp_path / "store.db"
     _seed(store, NAME, session_id="sub-session")
     _seed(store, NAME, files=["rel.py"], session_id="nested-session")
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         counts = memory_api._legacy_session_census(conn, NAME, [str(root.resolve())], None)
     assert counts["subfolder"] == 1 and counts["elsewhere"] == 1, counts
 
@@ -816,7 +815,7 @@ def test_a_separate_git_dir_checkout_can_move_its_old_bucket(separate_git_dir, c
     assert exit_info.value.code == 0, captured.err
     moved = json.loads(captured.out)
     assert moved["result"]["memories"] == 1
-    with sqlite3.connect(str(db)) as conn:
+    with closing(sqlite3.connect(str(db))) as conn, conn:
         assert conn.execute(
             "SELECT project_id FROM memories"
         ).fetchall() == [("proj",)]
@@ -1184,7 +1183,7 @@ def test_a_legacy_bucket_update_is_refused_with_its_own_envelope(canonical_sessi
     repo, store = canonical_session
     _seed(store, CANONICAL)
     row_id = "a" * 32
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         conn.execute("UPDATE memories SET id = ?", (row_id,))
     code, envelope = _cli_err(
         ["update", row_id, json.dumps({"project_id": "folder"}), "--db-path", str(store)],
@@ -1229,7 +1228,7 @@ def test_a_declined_session_update_into_a_folder_name_bucket_is_refused(
     _repo, store = declined_session
     _seed(store, "folder")
     row_id = "a" * 32
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         conn.execute("UPDATE memories SET id = ?", (row_id,))
     code, envelope = _cli_err(
         ["update", row_id, json.dumps(change), "--db-path", str(store)], capfd
@@ -1259,7 +1258,7 @@ def test_a_stale_declaration_in_a_plain_folder_may_save_its_folder_name(
         main(["save", "--no-sync", json.dumps({"context": "c", "project_id": "plainfolder"}),
               "--db-path", str(store)])
     assert exit_info.value.code in (0, None), capfd.readouterr()
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         assert conn.execute("SELECT project_id FROM memories").fetchall() == [("plainfolder",)]
 
 
@@ -1285,7 +1284,7 @@ def test_a_declined_session_may_save_under_a_supplied_canonical_id(declined_sess
         main(["save", "--no-sync", json.dumps({"context": "c", "project_id": CANONICAL}),
               "--db-path", str(store)])
     assert exit_info.value.code in (0, None), capfd.readouterr()
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         assert conn.execute("SELECT project_id FROM memories").fetchall() == [(CANONICAL,)]
 
 
@@ -1357,7 +1356,7 @@ def test_a_defaulted_rekey_of_a_files_only_own_bucket_is_refused(canonical_sessi
     )
     assert code == 1 and envelope["error"] == "REKEY_REFUSED", envelope
     assert "holds file rows but no memories" in envelope["message"], envelope
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         assert conn.execute("SELECT COUNT(*) FROM files WHERE project_id = ?", (NAME,)).fetchone()[0] == 1
 
 
@@ -1576,7 +1575,7 @@ def test_a_github_payload_id_is_folded_into_the_detected_bucket(canonical_sessio
     memory.update(other, {"project_id": payload})
     listed = {m.id: m.project_id for m in PACTMemory(session_id="s", db_path=store).list()}
     assert listed.get(saved) == CANONICAL and listed.get(other) == CANONICAL, listed
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         assert {row[0] for row in conn.execute("SELECT project_id FROM memories")} == {CANONICAL}
 
 
@@ -1598,7 +1597,7 @@ def test_a_payload_id_loses_surrounding_blanks(canonical_session, capfd, payload
     saved = memory.save({"context": "pasted with a blank", "project_id": payload})
     other = memory.save({"context": "moved by update"})
     memory.update(other, {"project_id": payload})
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         rows = dict(conn.execute("SELECT id, project_id FROM memories"))
     assert (rows[saved], rows[other]) == (filed, filed), rows
     _seed(store, "oldbucket")
@@ -1616,7 +1615,7 @@ def test_a_github_payload_id_keeps_its_port(canonical_session, port):
     repo, store = canonical_session
     memory = PACTMemory(session_id="s", db_path=store)
     memory.save({"context": "a ported id", "project_id": f"GitHub.com:{port}/Acme/Widget"})
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         filed = {row[0] for row in conn.execute("SELECT project_id FROM memories")}
     assert filed == {f"github.com:{port}/acme/widget"}, filed
 
@@ -1640,7 +1639,7 @@ def test_a_github_payload_id_drops_a_default_port(canonical_session, capfd, payl
     repo, store = canonical_session
     memory = PACTMemory(session_id="s", db_path=store)
     memory.save({"context": "a default port", "project_id": payload})
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         filed = {row[0] for row in conn.execute("SELECT project_id FROM memories")}
     assert filed == {CANONICAL}, filed
     _seed(store, "oldbucket")
@@ -1673,7 +1672,7 @@ def test_ssh_github_com_folds_to_github_com_in_a_pin_a_payload_and_a_target(
     repo, store = canonical_session
     memory = PACTMemory(session_id="s", db_path=store)
     memory.save({"context": "through the 443 host", "project_id": spelling})
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         filed = {row[0] for row in conn.execute("SELECT project_id FROM memories")}
     assert filed == {CANONICAL}, filed
     _seed(store, "oldbucket")
@@ -1703,7 +1702,7 @@ def test_a_github_payload_id_drops_its_git_suffix(canonical_session, payload):
     repo, store = canonical_session
     memory = PACTMemory(session_id="s", db_path=store)
     memory.save({"context": "pasted from the url", "project_id": payload})
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         filed = {row[0] for row in conn.execute("SELECT project_id FROM memories")}
     assert filed == {CANONICAL}, filed
 
@@ -1742,7 +1741,7 @@ def test_a_github_payload_id_that_is_not_owner_repo_is_refused(canonical_session
     row = memory.save({"context": "mine"})
     with pytest.raises(ValueError, match="names no GitHub repository"):
         memory.update(row, {"project_id": payload})
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         assert {r[0] for r in conn.execute("SELECT project_id FROM memories")} == {CANONICAL}
     code, envelope = _cli_err(
         ["save", json.dumps({"context": "c", "project_id": payload}), "--db-path", str(store)],
@@ -1809,7 +1808,7 @@ def test_an_older_spelling_of_this_checkouts_id_moves_unflagged(canonical_sessio
     )
     assert code == 0, envelope
     assert envelope["result"]["memories"] == 1, envelope
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         assert {r[0] for r in conn.execute("SELECT project_id FROM memories")} == {CANONICAL}
 
 
@@ -1828,7 +1827,7 @@ def test_a_rekey_target_is_folded_as_a_payload_is(canonical_session, capfd):
     )
     assert code == 0, envelope
     assert envelope["result"]["to"] == CANONICAL, envelope
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         assert {r[0] for r in conn.execute("SELECT project_id FROM memories")} == {CANONICAL}
     assert [m.project_id for m in PACTMemory(session_id="s", db_path=store).list()] == [CANONICAL]
 
@@ -1847,7 +1846,7 @@ def test_a_rekey_target_no_github_remote_gives_is_refused(canonical_session, cap
     assert code == 2 and envelope["error"] == "INVALID_INPUT", envelope
     assert "names no GitHub repository" in envelope["message"], envelope
     assert "Nothing was moved" in envelope["message"], envelope
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         assert {r[0] for r in conn.execute("SELECT project_id FROM memories")} == {"oldbucket"}
 
 
@@ -1879,7 +1878,7 @@ def _hidden_bucket_session(tmp_path, monkeypatch):
     (rival / "f.py").write_text("x\n")
     store = tmp_path / "store.db"
     _seed(store, NAME, files=[rival / "f.py"])
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         conn.execute("UPDATE memories SET id = ?", (_ROW,))
         conn.commit()
     monkeypatch.chdir(mine)
@@ -1920,13 +1919,12 @@ def test_the_submodule_and_case_variant_notices_follow_the_quiet_and_preview_rul
             registry.clear()
 
 
-def test_a_session_started_in_the_clones_second_predates_nothing(tmp_path):
+def test_a_session_started_in_the_clones_second_counts_as_after_it(tmp_path):
     """A start the journal cut to whole seconds, in the same second as the
     clone, still counts as after it; the second before does not, and a
     start with a fraction is compared strictly. RED WHEN the whole-second
     start must be strictly later than the description's ctime."""
     import math
-    import os
     from datetime import datetime, timezone
 
     (tmp_path / "description").write_text("x\n")
@@ -1949,7 +1947,6 @@ def test_a_session_started_in_the_clones_second_predates_nothing(tmp_path):
 def test_a_memory_saved_in_the_clones_second_dates_its_file_row(tmp_path):
     """The file-row dating rule shares the whole-second reading."""
     import math
-    import os
     from datetime import datetime, timezone
 
     from scripts.database import recorded_after
@@ -2107,7 +2104,7 @@ def test_an_update_into_this_checkouts_id_gets_the_reads_own_remedy(
 
     # A second memory of the bucket, linked to a file in this checkout.
     (tmp_path / NAME / "mine.py").write_text("x\n")
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         conn.execute(
             "INSERT INTO memories (id, context, project_id, session_id, created_at, "
             "updated_at) VALUES ('m-mine', 'ctx', ?, 's', '2026-01-01T00:00:00+00:00', "
@@ -2135,7 +2132,7 @@ def test_an_update_into_this_checkouts_id_gets_the_reads_own_remedy(
     # The partial move is described as one, not as a move of the bucket.
     assert "To move only " in message and "moving that bucket" not in message, message
     assert _row_project(store) == NAME
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         assert conn.execute(
             "SELECT project_id FROM memories WHERE id = 'm-mine'"
         ).fetchone() == (NAME,)
@@ -2152,7 +2149,7 @@ def test_an_update_into_this_checkouts_id_prints_the_whole_bucket_move(
     mine = make_repo(tmp_path / NAME, remote=ORIGIN)
     store = tmp_path / "store.db"
     _seed(store, NAME)
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         conn.execute("UPDATE memories SET id = ?", (_ROW,))
         conn.commit()
     monkeypatch.chdir(mine)
@@ -2176,7 +2173,7 @@ def test_an_update_still_moves_a_row_of_a_bucket_the_read_reads(canonical_sessio
     memory = PACTMemory(session_id="s", db_path=store)
     row = memory.save({"context": "mine"})
     assert memory.update(row, {"project_id": "gitlab.com/other/widget"}) == row
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         assert conn.execute("SELECT project_id FROM memories").fetchone()[0] == "gitlab.com/other/widget"
 
 
@@ -2223,7 +2220,7 @@ def _journal(session_dir: Path, first_ts: str) -> None:
 
 
 def _root_census(repo: Path, store: Path) -> dict:
-    with sqlite3.connect(str(store)) as conn:
+    with closing(sqlite3.connect(str(store))) as conn, conn:
         return memory_api._legacy_session_census(
             conn, NAME, [str(repo.resolve())], (repo / ".git").resolve()
         )
