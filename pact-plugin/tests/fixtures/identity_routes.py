@@ -580,7 +580,9 @@ def _declared_subdirectory(monkeypatch, target, elsewhere):
 
 def _declared_via_symlink(monkeypatch, target, elsewhere):
     link = elsewhere / "link-to-target"
-    if not link.exists():
+    if os.path.lexists(link) and os.readlink(link) != str(target):
+        link.unlink()  # a link left from another target would answer for it
+    if not os.path.lexists(link):
         link.symlink_to(target)
     monkeypatch.chdir(elsewhere)
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(link))
