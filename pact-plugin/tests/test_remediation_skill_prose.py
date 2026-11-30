@@ -2977,10 +2977,16 @@ class _DetectionGraph:
             return all(again(item) for item in made)
         if isinstance(value, ast.Name):
             arguments = function.args
+            parameter = None
             for argument in arguments.posonlyargs + arguments.args + arguments.kwonlyargs:
                 if argument.arg == value.id:
-                    return parameters or self._stdlib_annotation(argument.annotation)
+                    parameter = parameters or self._stdlib_annotation(argument.annotation)
             found = self._bindings(function, name=value.id)
+            if parameter is not None and (
+                    not parameter or all(kind == "param" for kind, _expression in found)):
+                return parameter
+            # A rebound parameter holds what each binding does, its argument
+            # among them: every binding is proved below.
             if found:
                 # A binding that reads the name itself (`path = path.resolve()`)
                 # is proved on the assumption under test; every other binding
@@ -3000,7 +3006,7 @@ class _DetectionGraph:
                     elif kind == "import":
                         if self.project_name(value.id, module) is not None:
                             return False
-                    elif not (kind == "param" and parameters):
+                    elif not (kind == "param" and (parameters or parameter)):
                         return False
                 return all(
                     self._foreign_value(item, module, function, seen | {key}, depth + 1, parameters)
@@ -9314,3 +9320,33 @@ def test_a_self_method_names_no_other_class_s_method(tmp_path, monkeypatch):
 
     assert named("C.ask") == ("pkg.m", "C.only")  # control: one class defines it
     assert named("B.ask") is None
+
+
+def test_a_rebound_parameter_is_proved_only_by_every_binding(tmp_path, monkeypatch):
+    """A parameter annotated with a standard-library type is a
+    standard-library value only while nothing rebinds it: `p = Box()`
+    makes it a project object too."""
+    import ast
+    import sys
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "m.py").write_text(
+        "class Box:\n    pass\n\n\n"
+        "def kept(p: str):\n    return p\n\n\n"
+        "def rebound(p: str):\n    p = Box()\n    return p\n\n\n"
+        "def rebound_to_text(p: str):\n    p = p.strip()\n    return p\n"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "_PROJECT_ROOTS", (tmp_path,))
+    graph = _DetectionGraph()
+    assert graph.load("pkg.m")
+
+    def proved(name):
+        function = graph.defs[("pkg.m", name)]
+        returned = next(node.value for node in ast.walk(function) if isinstance(node, ast.Return))
+        return graph._foreign_value(returned, "pkg.m", function, frozenset())
+
+    assert proved("kept") is True  # control: the annotation proves it
+    assert proved("rebound_to_text") is True  # control: a rebinding that stays text
+    assert proved("rebound") is False
