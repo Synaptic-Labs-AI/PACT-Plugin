@@ -2702,7 +2702,7 @@ def test_one_roots_lookup_lists_the_worktrees_once(tmp_path, monkeypatch, layout
 
     try:
         roots = backlog.checkout_roots(recorded)
-    except Exception as error:  # a refusal is the answer under test, not a harness failure
+    except Exception as error:  # kept as the value, so a raise shows in the assertion; no case expects one
         roots = error
 
     calls = _git_questions(log)
@@ -2770,7 +2770,7 @@ def test_a_listing_with_no_record_to_read_gives_one_answer(tmp_path, monkeypatch
     read = backlog._memory_api().project_identity.worktree_records(["--git-dir", str(store)])
     try:
         roots = backlog.checkout_roots([str(main), str(wt)])
-    except Exception as error:  # a raise is the answer under test, not a harness failure
+    except Exception as error:  # kept as the value, so a raise shows in the assertion; no case expects one
         roots = error
 
     assert not (isinstance(read, list) and read), f"control: the reader found a record to read: {read!r}"
@@ -3805,7 +3805,7 @@ def test_a_listing_with_no_record_to_read_adds_no_worktree_names(tmp_path, monke
 
     try:
         names = backlog._branch_and_worktree_names(str(repo))
-    except Exception as error:  # a raise is the answer under test, not a harness failure
+    except Exception as error:  # kept as the value, so a raise shows in the assertion; no case expects one
         names = error
 
     assert without_listing is not None and set(without_listing) < set(expected), (
