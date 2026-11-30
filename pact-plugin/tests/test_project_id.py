@@ -485,8 +485,9 @@ class TestSourceEquivalence:
         `_project_name_for_declared_dir` façade was removed in this batch, so
         the markers are pinned on the helper that now carries them.
         """
-        helper_body = _extract_method_body(_MEMORY_API_PATH, "_declared_dir_identity")
-        assert helper_body is not None, "_declared_dir_identity must exist in memory_api.py"
+        # Code only, so a docstring or comment naming a marker cannot stand in
+        # for it (`_function_code`).
+        helper_body = _function_code(_MEMORY_API_PATH, "_declared_dir_identity")
         assert "main_repo_common_dir(declared_dir)" in helper_body
         assert "os.path.normcase" in helper_body
         assert "declared_main_root or declared_root or Path(declared_dir)" in helper_body
