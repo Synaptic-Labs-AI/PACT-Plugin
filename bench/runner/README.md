@@ -58,8 +58,9 @@ and `no_verdict` rows are counted apart per row (`errors`, `no_verdict`) and
 listed under `unmeasured`. Beside the rates, which they do not change, each
 aggregate row counts the measured rows the isolation scan marked not clean
 (`unclean`), how many of those still count as outcome passes
-(`unclean_outcome_passes`), and the measured rows with no scan at all
-(`isolation_unrecorded`), so a contaminated pass is visible in the published
+(`unclean_outcome_passes`), and the measured rows whose session carries no
+scan (`isolation_unrecorded`; a re-verified row records `session_scanned` false,
+so a flag found during its verification makes it unclean and leaves it unrecorded), so a contaminated pass is visible in the published
 documents, not only in its run.json. A value a row did not record (a cap, elapsed time or
 tokens) is counted as missing, never filled in. That includes a value whose
 evidence file the bounded reader refused (a link, a FIFO or device, or a file
@@ -145,11 +146,13 @@ re-verification, and each row's scratch copy is removed even when it holds
 read-only directories (a removal that still fails is recorded as
 `scratch_cleanup_error`). After each row's verification it lists, as the runner
 does, every process of its uid started since that verification began and
-orphaned to pid 1 or an ancestor (`surviving_processes`); as in the runner, a
-row with any keeps its verdict and is marked not clean (`isolation.clean`
-false, counted in `unclean`), and the rows whose verification overlapped it are
-recorded as candidate owners
-(`surviving_processes_window_overlap`). A re-run into the same `--out` removes each row's
+orphaned to pid 1 or an ancestor (`surviving_processes`). It applies the runner's
+own not-clean rule (`track_b.dirty_flags`): a row with a survivor, a process its
+sweep had to kill (`swept_pids`) or a scratch copy it could not remove keeps its
+verdict and is marked not clean (`isolation.clean` false, counted in `unclean`),
+and the rows whose verification overlapped a survivor are recorded as candidate owners
+(`surviving_processes_window_overlap`). An unflagged re-verified row is
+`isolation.clean` null, never true, because its session was never scanned. A re-run into the same `--out` removes each row's
 earlier `verify/` tree the same way (the whole `verify/` tree is cleared before
 any row runs), and a failure there is that row's error.
 It refuses a `--source` with no `results.jsonl`, an `--out` that is, holds or

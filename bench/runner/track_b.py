@@ -142,7 +142,7 @@ REVERIFY_API = (
     "read_result_rows", "redact_row", "redact_tree", "retried_attempts", "run_hidden_tests",
     "special_files", "sweep_run_processes", "tree_fingerprint", "write_result_file",
     "unusable_workspace", "unusable_workspace_result",
-    "census_open", "census_close", "links_leaving",
+    "census_open", "census_close", "links_leaving", "dirty_flags",
 )
 
 
@@ -2560,26 +2560,7 @@ def run_one(
         scan["cleanup_error"] = None
         if archive["error"] is None:
             scan["cleanup_error"] = cleanup_error(live)
-        if (
-            memory_after
-            or archive["error"]
-            or scan["verifier_python_changed"]
-            or scan["plugin_copy_changed"]
-            or scan["cleanup_error"]
-            or swept
-            or swept_after
-            or left_behind
-            or git_timed_out
-            or git_read_error
-            # The workspace was not archived (it was gone, a link or not a directory): nothing of
-            # the work is retained, so nothing vouches for the row.
-            or archive["workspace"] is None
-            or not secrets
-            or split
-            or (result["hidden"] or {}).get("replaced_hidden_tests") is not None
-            or (result["hidden"] or {}).get("workspace_made_writable")
-            or (result["hidden"] or {}).get("workspace_unverifiable")
-        ):
+        if dirty_flags(scan, result["hidden"]):
             scan["clean"] = False
         result["isolation"] = scan
         for secret in secrets:
@@ -2589,6 +2570,35 @@ def run_one(
         result["status"] = classify(result)
         _write_run_json(run_dir, result)
     return result
+
+
+def dirty_flags(scan: dict[str, Any], hidden: dict[str, Any] | None) -> list[str]:
+    """The flags recorded against a row, by name: the one not-clean rule, which run_one and the
+    re-verification both apply, so the same event dirties a row in either. Any flag dirties: a
+    clean row means nothing at all was recorded against it. A field a phase does not record (the
+    re-verification records no session scan) is absent and never dirties."""
+    hidden = hidden or {}
+    flags = [
+        key
+        for key in (
+            "ancestor_memory_files", "archive_error", "verifier_python_changed", "plugin_copy_changed",
+            "cleanup_error", "surviving_processes", "git_read_timed_out", "git_read_error", "split_secret_pty_log",
+        )
+        if scan.get(key)
+    ]
+    # A process either sweep had to kill.
+    flags += [f"swept_pids.{phase}" for phase, pids in (scan.get("swept_pids") or {}).items() if pids]
+    # The workspace was not archived (it was gone, a link or not a directory): nothing of the work
+    # is retained, so nothing vouches for the row.
+    if scan.get("workspace_archived") is False:
+        flags.append("workspace_archived")
+    # Redacting with no secret proves nothing was left behind only vacuously.
+    if scan.get("redaction_secrets") == 0:
+        flags.append("redaction_secrets")
+    if hidden.get("replaced_hidden_tests") is not None:
+        flags.append("hidden.replaced_hidden_tests")
+    flags += [f"hidden.{key}" for key in ("workspace_made_writable", "workspace_unverifiable") if hidden.get(key)]
+    return flags
 
 
 def write_result_file(directory: Path, name: str, text: str) -> None:
@@ -2735,6 +2745,15 @@ def _isolation_clean(item: dict[str, Any]) -> bool | None:
     return clean if isinstance(clean, bool) else None
 
 
+def _session_scanned(item: dict[str, Any]) -> bool:
+    """Whether the row's SESSION was scanned: a re-verified row records verification-time flags
+    only (session_scanned false), so a flag found then makes it unclean without making it scanned."""
+    isolation = item.get("isolation")
+    return isinstance(isolation, dict) and isolation.get("session_scanned", True) is not False and isinstance(
+        isolation.get("clean"), bool
+    )
+
+
 def _summary_row(task: str, condition: str, items: list[dict[str, Any]]) -> dict[str, Any]:
     """One aggregate row. n, the rates and the means are over MEASURED rows only; harness
     errors and no-verdict rows are counted apart (errors, no_verdict), so a crash or an
@@ -2758,10 +2777,11 @@ def _summary_row(task: str, condition: str, items: list[dict[str, Any]]) -> dict
         "outcome_pass_rate": outcome_passes / n if n else None,
         # The isolation verdict beside the rates, which it does not change: measured rows the scan
         # marked not clean, how many of those still count as outcome passes, and measured rows
-        # that carry no scan at all (so a 0 above is never read as "scanned and clean").
+        # whose session carries no scan (so a 0 above is never read as "scanned and clean"); a
+        # re-verified row's verification-time flag makes it unclean, never a scanned session.
         "unclean": sum(1 for item in measured if _isolation_clean(item) is False),
         "unclean_outcome_passes": sum(1 for item in measured if _isolation_clean(item) is False and _outcome_pass(item)),
-        "isolation_unrecorded": sum(1 for item in measured if _isolation_clean(item) is None),
+        "isolation_unrecorded": sum(1 for item in measured if not _session_scanned(item)),
         "completed": completed,
         "completion_rate": completed / n if n else None,
         "timeouts": sum(1 for item in measured if item.get("timed_out")),

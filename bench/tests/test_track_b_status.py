@@ -658,11 +658,32 @@ def test_reverify_keeps_a_survivor_rows_verdict_and_counts_it_not_clean(
     assert track_b._VENV_WINDOWS == {"sibling-row": {new_window(row)}}
     aggregate = track_b._summary_row("t", "solo", [new])
     assert (aggregate["n"], aggregate["unclean"], aggregate["unclean_outcome_passes"]) == (1, 1, 1)
-    # Control: with no survivor the same row records none and carries no isolation record.
+    # Its session was still never scanned: a verification-time flag does not make it scanned.
+    assert aggregate["isolation_unrecorded"] == 1
+    # Control: with no survivor the row is unflagged, and neither clean nor scanned.
     monkeypatch.setattr(track_b, "processes_left_behind", lambda before, *args, **kwargs: [])
     clean = reverify.reverify_row(row, source, tmp_path / "out", tasks)
     assert clean["integrity"]["passed"] is True and clean["surviving_processes"] == []
-    assert clean["surviving_processes_window_overlap"] == [] and "isolation" not in clean
+    assert clean["surviving_processes_window_overlap"] == [] and clean["isolation"]["clean"] is None
+    aggregate = track_b._summary_row("t", "solo", [clean])
+    assert (aggregate["unclean"], aggregate["isolation_unrecorded"]) == (0, 1)
+
+
+@pytest.mark.parametrize("event", ["swept", "scratch-left-behind"])
+def test_reverify_dirties_a_row_by_the_runners_own_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    # The same events that dirty a live row: a process the sweep had to kill, a cleanup that failed.
+    row, source, tasks = _reverify_fixture(tmp_path)
+    passed = {"rc": 0, "passed": True, "verdict": "pass", "counts": _counts(passed=1), "attempt_records": []}
+    monkeypatch.setattr(reverify.track_b, "run_hidden_tests", lambda *args, **kwargs: dict(passed))
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [777] if event == "swept" else [])
+    monkeypatch.setattr(track_b, "processes_left_behind", lambda before, *args, **kwargs: [])
+    if event == "scratch-left-behind":
+        monkeypatch.setattr(reverify.track_b, "cleanup_error", lambda path: f"left behind: {path}")
+    new = reverify.reverify_row(row, source, tmp_path / "out", tasks)
+    assert new["status"] == "success" and new["isolation"]["clean"] is False
+    assert track_b._summary_row("t", "solo", [new])["unclean"] == 1
 
 
 def new_window(row: dict) -> str:
