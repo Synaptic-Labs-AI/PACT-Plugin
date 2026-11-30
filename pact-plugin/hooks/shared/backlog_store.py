@@ -565,9 +565,10 @@ def _resolved(path: Path) -> Path:
     """Absolute, symlink-free form, or the path unchanged when it will not
     resolve: a symlink loop on every Python, as `git_helpers.loopfree_resolve`
     finds one (Python 3.13's resolve returns the looped path, whose stat
-    raises ELOOP). Not imported from there: that module pulls `subprocess`
-    into this module's read path. Never raises, so a comparison is always well
-    defined."""
+    raises ELOOP). Not imported from there: that module imports `subprocess`,
+    so a module-level import would put it in this module's import closure,
+    which is kept free of it, and an import here would load it on every read
+    that calls this. Never raises, so a comparison is always well defined."""
     try:
         resolved = path.resolve()
     except (OSError, RuntimeError, ValueError):
