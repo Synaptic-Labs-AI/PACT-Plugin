@@ -526,6 +526,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_hidden_bucket_on_stdout.py",
         "tests/test_identity_audit_remediation.py",
         "tests/test_identity_rung_parity.py",
+        "tests/test_identity_scanners.py",
         "tests/test_identity_security_remediation.py",
         "tests/test_identity_text_and_pin.py",
         "tests/test_legacy_bucket_session_census.py",
@@ -846,6 +847,7 @@ class TestTheCensusProseNamesTestsThatExist:
 
     MODULES = (
         "tests/test_identity_rung_parity.py",
+        "tests/test_identity_scanners.py",
         "tests/test_remediation_skill_prose.py",
         "tests/test_remediation_test_honesty.py",
         "tests/fixtures/code_readers.py",
