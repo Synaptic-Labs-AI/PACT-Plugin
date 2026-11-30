@@ -2271,8 +2271,18 @@ class _HeldWarnings(logging.Filter):
         self.replayed = True
         self.__exit__()
         records, self.records = self.records, []
+        # ONE PRINT PER WARNING: the backlog's own detection
+        # (`detect_project_basename`) repeats a decline a memory store the
+        # command opened already logged.
+        printed = set()
         for record in records:
-            self.logger.handle(record)
+            key = (
+                (record.levelno, record.getMessage())
+                if isinstance(record, logging.LogRecord) else id(record)
+            )
+            if key not in printed:
+                printed.add(key)
+                self.logger.handle(record)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
