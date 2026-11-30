@@ -579,9 +579,11 @@ class TestPrecedence:
         workspace.mkdir()
         monkeypatch.chdir(workspace)
         monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(repo))
+        # The id comes from the declared checkout's origin, and is disclosed
+        # as such.
         assert PACTMemory._detect_project_id_with_source() == (
             CANONICAL,
-            "CLAUDE_PROJECT_DIR",
+            "origin remote",
         )
 
     def test_the_legacy_basename_is_the_checkout_folder_not_the_remote_repo(

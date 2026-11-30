@@ -215,6 +215,10 @@ class _DetectedIdentity(NamedTuple):
     # True when the id came from the HOME-landing branch: a folder-name id the
     # user chose by working at HOME, which the legacy gate does not judge.
     home_landing: bool = False
+    # The DECLARED rung (`CLAUDE_PROJECT_DIR`, `session record`) whose id
+    # is disclosed as `origin remote`, else None: the identity root is that
+    # declaration's, not the process's own git root.
+    declared_rung: Optional[str] = None
 
 
 # `_read_project_scopes` result cache, held for ONE DETECTION PASS: (store,
@@ -1970,6 +1974,15 @@ def _disclosed_source(identity: "RootIdentity", rung_label: str) -> str:
     return rung_label
 
 
+def _declared_origin_disclosed(detected: "_DetectedIdentity", label: str) -> "_DetectedIdentity":
+    """A declared rung's id read from the origin is disclosed as `origin
+    remote`, as the git rung's is, so `project-id show` gives its origin's
+    note; a pin, a folder name or a note-bearing origin keeps its label."""
+    if detected.source == label and is_canonical(detected.project_id):
+        return detected._replace(source="origin remote", declared_rung=label)
+    return detected
+
+
 def runnable_rekey_command(
     from_id: str, to_id: str, db_path: Any = None, only_placed: bool = False
 ) -> Optional[str]:
@@ -3509,7 +3522,7 @@ class PACTMemory:
             # divergence check reuses it instead of asking git again.
             self._git_rung_root = (
                 detected.identity_root
-                if detected.source in ("origin remote", "git root")
+                if detected.source in ("origin remote", "git root") and detected.declared_rung is None
                 else None
             )
             # STRUCTURED DECLINE DISCLOSURE, carried from the same pass. None
@@ -4028,7 +4041,7 @@ class PACTMemory:
         if project_dir:
             detected = PACTMemory._declared_dir_identity(project_dir, "CLAUDE_PROJECT_DIR")
             if detected.project_id:
-                return detected
+                return _declared_origin_disclosed(detected, "CLAUDE_PROJECT_DIR")
             if _is_live_decline(detected):
                 # A LIVE declaration that declines ENDS resolution.
                 return detected._replace(source="unresolved")
@@ -4042,7 +4055,7 @@ class PACTMemory:
         if record_dir:
             detected = PACTMemory._declared_dir_identity(record_dir, "session record")
             if detected.project_id:
-                return detected
+                return _declared_origin_disclosed(detected, "session record")
             if _is_live_decline(detected):
                 # A LIVE declaration that declines ENDS resolution.
                 return detected._replace(source="unresolved")

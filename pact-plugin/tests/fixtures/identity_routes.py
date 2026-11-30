@@ -685,7 +685,9 @@ def _answer(detected) -> tuple:
     record = detected.decline_reason or {}
     if record:
         return record.get("reason"), record.get("source")
-    return f"bound:{detected.project_id}", detected.source
+    # A declared rung discloses an origin id as `origin remote`; the rung
+    # that answered is still the declaration.
+    return f"bound:{detected.project_id}", detected.declared_rung or detected.source
 
 
 def _override(detected) -> Optional[tuple]:

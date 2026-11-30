@@ -596,6 +596,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_route_analyser.py",
         "tests/test_same_owner_checkout.py",
         "tests/test_save_scope_check_fail_soft.py",
+        "tests/test_session_identity_detail.py",
         "tests/test_settled_store_reads_leave_no_sidecars.py",
         "tests/test_show_sessions_recorded_here.py",
         "tests/test_ssh_login_colon.py",
