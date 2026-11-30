@@ -1191,6 +1191,15 @@ def test_load_task_refuses_a_task_without_a_positive_hidden_test_count(tmp_path:
     assert track_b.load_task(task_dir).hidden_test_count == 3
 
 
+def test_run_hidden_tests_refuses_zero_attempts_before_touching_the_workspace(tmp_path: Path) -> None:
+    task = track_b.Task("t", tmp_path, tmp_path, tmp_path / "hidden", tmp_path, 60, hidden_test_count=1)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    with pytest.raises(ValueError, match="at least one attempt"):
+        track_b.run_hidden_tests(task, workspace, tmp_path / "run", attempts=0)
+    assert not (workspace / "hidden_tests").exists()
+
+
 def test_a_task_cannot_be_built_without_its_hidden_test_count(tmp_path: Path) -> None:
     # A default would let a production Task quietly drop the verdict's exact-count clause.
     with pytest.raises(TypeError, match="hidden_test_count"):

@@ -883,6 +883,8 @@ def run_hidden_tests(
     bind. A swap after the checks needs a process that outlived the sweeps; processes_left_behind
     records it, so such a row is never clean and a pass shows in unclean_outcome_passes.
     """
+    if attempts < 1:
+        raise ValueError(f"run_hidden_tests needs at least one attempt, got {attempts}")
     hidden = workspace / "hidden_tests"
     records: list[dict[str, Any]] = []
     replaced_hidden_tests = None
