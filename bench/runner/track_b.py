@@ -3392,7 +3392,8 @@ def run_matrix(args: argparse.Namespace) -> int:
     probe = Path(args.probe).expanduser()
     tasks = discover_tasks(TASKS, args.tasks.split(",") if args.tasks else None)
     invalid_tasks = invalid_task_dirs(TASKS)
-    conditions = [part.strip() for part in args.conditions.split(",") if part.strip()]
+    # Each condition once, in order: a repeated one would schedule every sample of it twice.
+    conditions = list(dict.fromkeys(part.strip() for part in args.conditions.split(",") if part.strip()))
     for condition in conditions:
         if condition not in {"pact", "solo"}:
             raise SystemExit(f"unknown condition: {condition}")

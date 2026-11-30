@@ -2364,6 +2364,19 @@ def test_a_dry_run_creates_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert not (tmp_path / "out").exists()
 
 
+def test_a_repeated_condition_schedules_each_sample_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    task = track_b.Task("probe", tmp_path, tmp_path, tmp_path, tmp_path, 60)
+    monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [task])
+    args = _args(tmp_path, retry=False)
+    args.dry_run = True
+    args.conditions = "pact,pact, pact"
+    assert track_b.run_matrix(args) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["new_jobs"] == 1
+
+
 def test_a_legacy_row_is_scored_from_its_own_evidence() -> None:
     """A row with no outcome_pass or completed field: a timed-out run whose hidden tests passed
     is an outcome pass (as a current row records it), and completion comes from its sentinel."""
