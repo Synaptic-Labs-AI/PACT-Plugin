@@ -632,6 +632,9 @@ def test_project_file_from_a_bare_repository_at_a_folders_git_asks_each_question
     env.update(
         PATH=f"{bin_dir}{os.pathsep}{env['PATH']}", HOME=str(home),
         CLAUDE_CONFIG_DIR=str(home / ".claude"), PACT_TEST_MEMORY_DIR=str(tmp_path / "memdir"),
+        # The embedding-marker redirect, restored as the store-work rig does:
+        # a child without it would write its markers under /tmp.
+        PACT_TEST_MARKER_DIR=str(tmp_path / "markers"),
     )
     cli = Path(__file__).resolve().parent.parent / "skills" / "pact-memory" / "scripts" / "cli.py"
     documents = {p: p.read_bytes() for p in tmp_path.rglob("CLAUDE.md")}
