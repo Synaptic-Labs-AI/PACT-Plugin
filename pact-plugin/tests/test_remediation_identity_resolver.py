@@ -2113,16 +2113,20 @@ class TestAnAncestorRootDoesNotClaimANestedCheckout:
         assert state["verified"] is False and state["included"] is False
 
     @staticmethod
-    def _gate(store, bucket, roots, **kwargs):
-        """(canonical verdict state, evidence) for a bucket with no sessions."""
-        from scripts.database import bucket_evidence, db_connection
+    def _gate(monkeypatch, store, bucket, checkout):
+        """(verdict state, counts) for `bucket`, as the read path decides it
+        for a session in `checkout` (`PACTMemory._bucket_verdict`: its own
+        gate roots, common dir and session census)."""
+        from scripts.database import db_connection
 
+        _fresh_scope_state()
+        monkeypatch.chdir(checkout)
+        memory = PACTMemory(session_id="s", db_path=store)
         with db_connection(store) as conn:
-            evidence = bucket_evidence(conn, bucket, roots, **kwargs)
-        sessions = None if evidence["foreign_rows"] else {}
-        return memory_api.decide_bucket(evidence, sessions).state, evidence
+            verdict = memory._bucket_verdict(conn, str(store), bucket)
+        return verdict.state, verdict.counts
 
-    def test_a_registered_submodules_rows_stay_the_superprojects(self, identity_env):
+    def test_a_registered_submodules_rows_stay_the_superprojects(self, identity_env, monkeypatch):
         """A superproject session that saved a memory naming a file inside its
         own submodule: that row is the superproject's, so its bucket still
         verifies. Catches the nested-checkout rule excluding a genuine
@@ -2135,14 +2139,11 @@ class TestAnAncestorRootDoesNotClaimANestedCheckout:
         )
         store = identity_env / "store.db"
         _seed(store, "super", path=str(superproject / "vendor" / "lib" / "x.py"))
-        common = run_git(
-            "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=superproject
-        )
-        outcome, detail = self._gate(store, "super", [superproject], root_common=common)
+        outcome, detail = self._gate(monkeypatch, store, "super", superproject)
         assert outcome == "verified", detail
 
     def test_a_nested_gitfile_naming_a_foreign_git_dir_is_a_separate_checkout(
-        self, identity_env
+        self, identity_env, monkeypatch
     ):
         """A `.git` FILE that names a git dir outside the root's modules (a
         linked worktree of another repository, say) still ends the root's
@@ -2155,17 +2156,17 @@ class TestAnAncestorRootDoesNotClaimANestedCheckout:
         assert (worktree / ".git").is_file()
         store = identity_env / "store.db"
         _seed(store, "outer", path=str(worktree / "x.py"))
-        outcome, detail = self._gate(store, "outer", [outer])
+        outcome, detail = self._gate(monkeypatch, store, "outer", outer)
         assert outcome == "unproven", detail
         assert detail["contained_rows"] == 0, detail
 
-    def test_a_row_in_the_roots_own_tree_still_verifies(self, identity_env):
+    def test_a_row_in_the_roots_own_tree_still_verifies(self, identity_env, monkeypatch):
         """Control: a nested plain directory (no `.git`) is still the root's."""
         repo = make_repo(identity_env / "proj", remote=REMOTE)
         (repo / "a" / "b").mkdir(parents=True)
         store = identity_env / "store.db"
         _seed(store, "proj", path=str(repo / "a" / "b" / "c.py"))
-        outcome, detail = self._gate(store, "proj", [repo])
+        outcome, detail = self._gate(monkeypatch, store, "proj", repo)
         assert outcome == "verified", detail
 
 
