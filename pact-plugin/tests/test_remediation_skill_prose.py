@@ -6462,8 +6462,11 @@ def _field_values(graph, attr: str):
     import ast
 
     cache = graph.__dict__.setdefault("_field_cache", {})
-    if attr in cache:
-        return cache[attr]
+    # Keyed on the graph's size too: a module loaded mid-trace can add a
+    # writer of the attribute, and the answer read before it is then short.
+    key = (attr, len(graph.defs))
+    if key in cache:
+        return cache[key]
     declaring, found = {}, list(_attribute_values(graph, attr))
     for owner in list(graph.class_names):
         for classes in graph.class_names[owner].values():
@@ -6492,14 +6495,14 @@ def _field_values(graph, attr: str):
             if built:
                 if any(isinstance(item, ast.Starred) for item in call.args) or any(
                         item.arg is None for item in call.keywords):
-                    cache[attr] = None
+                    cache[key] = None
                     return None
                 slots = set().union(*(declaring[name] for name in built))
                 found += [(owner, node, item) for index, item in enumerate(call.args)
                           if None in slots or index in slots]
     for key in _methods_named(graph, attr):
         found += [(key[0], graph.defs[key], item) for item in _returned_values(graph.defs[key])]
-    cache[attr] = found
+    cache[key] = found
     return found
 
 
@@ -9061,3 +9064,26 @@ def test_a_held_value_proof_does_not_reuse_a_freed_node(tmp_path, monkeypatch):
     for _ in range(3):
         holds("good")
     assert len(handed) >= 3 and len({id(node) for node in handed}) == 1, handed
+
+
+def test_a_field_answer_is_read_again_once_more_modules_load(tmp_path, monkeypatch):
+    """`_field_values` caches what an attribute can hold; a module loaded
+    after the first answer can add a writer of it, so the answer is read
+    again rather than served short."""
+    import sys
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "m.py").write_text("class A:\n    def set(self):\n        self.name = 'a'\n")
+    (package / "m2.py").write_text("class B:\n    def set(self):\n        self.name = 'b'\n")
+    monkeypatch.setattr(sys.modules[__name__], "_PROJECT_ROOTS", (tmp_path,))
+    graph = _DetectionGraph()
+    assert graph.load("pkg.m")
+
+    def held():
+        return sorted(value.value for _module, _scope, value in _field_values(graph, "name"))
+
+    assert held() == ["a"]  # control: one writer loaded
+    assert graph.load("pkg.m2")
+    assert held() == ["a", "b"]
