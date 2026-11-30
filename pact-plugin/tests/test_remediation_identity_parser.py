@@ -1371,7 +1371,7 @@ class TestAPointerAtASeparateGitDirWorktreeAdminDirIsRefused:
                 memory = _memory_in(monkeypatch, delivered, store)
             monkeypatch.setattr(memory_api, "_ensure_ready", lambda: None)
             monkeypatch.setattr(PACTMemory, "_store_embedding", lambda self, *a, **k: None)
-            with pytest.raises(Exception) as refused:
+            with pytest.raises(memory_api.ProjectIdentityUnresolvedError) as refused:
                 memory.save({"context": "from the forged checkout"}, sync_to_claude=False)
         envelope = repr((memory._decline_reason, memory._override_ignored))
         texts = [record.getMessage() for record in caplog.records]

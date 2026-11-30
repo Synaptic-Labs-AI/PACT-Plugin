@@ -1998,7 +1998,7 @@ class TestACanonicalSessionWritesNoFolderNameBucket:
         self._repo(identity_env, monkeypatch)
         store = identity_env / "store.db"
         _seed(store, "proj", session_id="user-session")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="folder-name bucket"):
             PACTMemory(session_id="attacker", db_path=store).save(
                 {"context": "x", "project_id": "proj"}, sync_to_claude=False
             )
@@ -3066,7 +3066,7 @@ class TestAWithheldPinPathStillReportsItsReason:
         monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(asked))
         memory = PACTMemory(session_id="s", db_path=identity_env / "store.db")
         assert memory._override_ignored == {"path": None, "reason": "not_canonical"}
-        with pytest.raises(Exception) as refused:
+        with pytest.raises(memory_api.ProjectIdentityUnresolvedError) as refused:
             memory.save({"context": "x"})
         message = str(refused.value)
         assert "present but unusable (not_canonical)" in message, message
