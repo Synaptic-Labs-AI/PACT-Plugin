@@ -430,6 +430,11 @@ class TestSecretaryProjectionKey:
         with db_connection(store) as conn:
             census = memory_api._legacy_session_census(conn, "proj", [str(repo)], repo / ".git")
             assert (census["here"] > 0) is counts
+        # The bullet this arm measures, so a SKILL.md that drops or inverts it fails.
+        assert (
+            "included_unverified means no file row places it but a session recorded "
+            "at the root of this repository or of one of its linked worktrees wrote into it"
+        ) in _body(SKILL)
 
     def test_the_retired_folder_name_key_is_gone(self):
         assert "The projection reads every id in the envelope's read_scope" in _body(SECRETARY)
@@ -461,9 +466,13 @@ class TestOverrideAcceptsCanonicalIdsOnly:
 
 
 class TestCanonicaliserSpellings:
-    """The percent-encoded, Azure DevOps and case forms the canonicaliser
-    produces, and the one instruction SKILL.md gives about them."""
+    """The one instruction SKILL.md gives about spellings (the first two
+    arms read SKILL.md), and the percent-encoded, Azure DevOps and case forms
+    the canonicaliser produces, measured on the code (the rest; SKILL.md
+    does not list them)."""
 
+    # One Azure DevOps repository's id, the one every Azure spelling below
+    # gives; SKILL.md names no Azure example.
     EXAMPLE = "dev.azure.com/fabrikam/My%20Project/_git/repo"
 
     def test_two_spellings_are_joined_by_an_approved_rekey(self):
@@ -526,7 +535,7 @@ class TestCanonicaliserSpellings:
             "https://fabrikam.visualstudio.com/My%20Project/_git/repo",
         ),
     )
-    def test_each_azure_spelling_canonicalises_to_the_documented_id(self, url):
+    def test_each_azure_spelling_canonicalises_to_one_id(self, url):
         from scripts.project_identity import normalize_remote_url
 
         assert normalize_remote_url(url) == self.EXAMPLE
