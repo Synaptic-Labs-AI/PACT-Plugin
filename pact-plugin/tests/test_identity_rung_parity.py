@@ -868,18 +868,18 @@ def _callee(func, aliases: dict, scope_bindings: dict):
     return None
 
 
-def _identity_call_forms() -> tuple:
+def _identity_call_forms(paths=None) -> tuple:
     """(sites, unresolved). `sites` is {(file, enclosing function, callee,
-    first line, last line)}: one site per call expression of an identity
+    first line, last line, column)}: one site per call expression of an identity
     function in the memory scripts and the backlog writer, module-level code
     included (`<module>`). FAIL CLOSED: an identity function read other than
-    as a call target or the value of a plain assignment (which `_callee`
+    as a call target or the value of an assignment to plain names (which `_callee`
     resolves through the scope's bindings), for example passed to `partial`
     or stored in a container, is listed in `unresolved`. Only reads count:
     an assignment's target is a name being bound, not a reference."""
     sites, unresolved = set(), []
-    for path in _identity_caller_files():
-        rel = path.relative_to(PLUGIN_ROOT).as_posix()
+    for path in paths or _identity_caller_files():
+        rel = path.relative_to(PLUGIN_ROOT).as_posix() if path.is_relative_to(PLUGIN_ROOT) else path.name
         tree = ast.parse(path.read_text(encoding="utf-8"))
         aliases = import_aliases(tree)
         module_bindings = bindings(tree, top_level_only=True)
@@ -887,19 +887,23 @@ def _identity_call_forms() -> tuple:
         def visit(node, function, scope_bindings):
             for child in ast.iter_child_nodes(node):
                 if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    scoped = dict(module_bindings)
+                    # A nested def sees the names its enclosing function binds.
+                    scoped = dict(scope_bindings)
                     scoped.update(bindings(child))
                     visit(child, child.name, scoped)
                     continue
                 if isinstance(child, ast.Call):
                     callee = _callee(child.func, aliases, scope_bindings)
                     if callee is not None:
-                        sites.add((rel, function, callee, child.lineno, child.end_lineno))
+                        sites.add((rel, function, callee, child.lineno, child.end_lineno, child.col_offset))
                 elif (
                     isinstance(child, (ast.Name, ast.Attribute))
                     and isinstance(child.ctx, ast.Load)
                     and not (isinstance(node, ast.Call) and child is node.func)
-                    and not (isinstance(node, ast.Assign) and child is node.value)
+                    and not (
+                        isinstance(node, ast.Assign) and child is node.value
+                        and all(isinstance(target, ast.Name) for target in node.targets)
+                    )
                     and _callee(child, aliases, scope_bindings) is not None
                 ):
                     unresolved.append(f"{rel}:{child.lineno}: {ast.unparse(node)}")
@@ -3617,3 +3621,22 @@ class TestEveryBindingFormOfADetailIsCounted:
             tree = ast.parse(module)
             defined = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
             assert _is_refusal(defined["refusal"], defined, frozenset(), tree) is expected, module
+
+
+def test_the_identity_call_census_reads_nested_aliases_and_each_call(tmp_path):
+    """A nested def calling an alias its enclosing function bound is a call
+    site; an identity function stored on an attribute is listed unresolved;
+    two calls on one line are two sites."""
+    module = tmp_path / "m.py"
+    module.write_text(
+        "from scripts.memory_api import main_repo_root\n\n\n"
+        "def outer():\n    r = main_repo_root\n\n    def inner():\n        return r()\n    return inner\n\n\n"
+        "class Holder:\n    def __init__(self):\n        self.f = main_repo_root\n\n\n"
+        "def twice():\n    return main_repo_root(), main_repo_root()\n",
+        encoding="utf-8",
+    )
+    sites, unresolved = _identity_call_forms([module])
+    assert sorted((function, line) for _file, function, _callee, line, _end, _column in sites) == [
+        ("inner", 8), ("twice", 18), ("twice", 18),
+    ], sites
+    assert [entry.split(": ", 1)[0] for entry in unresolved] == ["m.py:14"], unresolved
