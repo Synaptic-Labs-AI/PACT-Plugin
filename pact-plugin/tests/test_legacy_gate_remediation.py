@@ -622,7 +622,10 @@ def test_session_evidence_does_not_admit_a_shared_bucket(
 
 def test_an_enclosing_checkout_is_not_a_rival(tmp_path, monkeypatch, scopes_clean):
     """Rule (a): a `.git` above both the row and the root (`$HOME` dotfiles)
-    is this repository's surroundings, so its rows are neutral."""
+    is this repository's surroundings, so its rows are neutral. The
+    enclosing repository is named `home-repo`, unlike the bucket: one named
+    like the bucket is a rival instead, which
+    test_an_enclosing_checkout_named_like_the_bucket_is_a_rival pins."""
     assert_outside_repository(tmp_path)
     home = make_repo(tmp_path / "home-repo")
     root = make_repo(home / "code" / NAME, remote=ORIGIN)
@@ -638,6 +641,25 @@ def test_an_enclosing_checkout_is_not_a_rival(tmp_path, monkeypatch, scopes_clea
     assert memory._legacy_scope_state["detail"]["neutral_outside"] == 1
 
 
+def test_an_enclosing_checkout_named_like_the_bucket_is_a_rival(tmp_path, monkeypatch, scopes_clean):
+    """The enclosing repository of the arm above, named like the bucket: its
+    row outside the root counts as a rival's, so the bucket is not read.
+    RED WHEN every enclosing checkout is taken as neutral surroundings."""
+    assert_outside_repository(tmp_path)
+    home = make_repo(tmp_path / NAME)
+    root = make_repo(home / "code" / NAME, remote=ORIGIN)
+    (home / "notes").mkdir()
+    (home / "notes" / "n.md").write_text("x\n")
+    (root / "src.py").write_text("x\n")
+    store = tmp_path / "store.db"
+    _seed(store, NAME, files=[home / "notes" / "n.md", root / "src.py"])
+    monkeypatch.chdir(root)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    memory = PACTMemory(session_id="s", db_path=store)
+    assert memory._read_project_scopes() == (CANONICAL,)
+    assert memory._legacy_scope_state["detail"]["foreign_rows"] == 1, memory._legacy_scope_state
+
+
 def test_an_unmarked_folder_named_like_the_bucket_is_neutral(basename_env):
     """Rule (b) needs a marker: a bare `~/.config/<B>`-like folder is neutral."""
     repo, other, store = basename_env
@@ -648,8 +670,10 @@ def test_an_unmarked_folder_named_like_the_bucket_is_neutral(basename_env):
 
 
 def test_a_file_named_like_the_bucket_is_never_a_rival_folder(basename_env):
-    """Rule (b) walks strict ancestors only: a tracked FILE named like the
-    bucket, even in a marked folder, is neutral."""
+    """A tracked FILE named like the bucket, even in a marked folder, is
+    neutral: rule (b) needs a folder named like the bucket that holds the
+    marker, and a file holds none. That the walk takes strict ancestors only
+    is pinned by test_a_tracked_directory_named_like_the_bucket_is_not_its_own_rival."""
     repo, other, store = basename_env
     notes = other.parent / "notes"
     (notes / ".claude").mkdir(parents=True)
