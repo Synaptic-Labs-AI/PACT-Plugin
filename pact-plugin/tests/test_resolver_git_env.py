@@ -267,7 +267,10 @@ def _program(node, bindings: dict, seen: frozenset = frozenset()):
     """The program an argv expression runs, or None when it cannot be
     resolved statically.
 
-    A string names its first word (the `shell=True` form). A list or tuple
+    A string (the `shell=True` form) names git when any of its words is
+    git, cannot be resolved when it holds a shell operator or expansion (so
+    `cd D && git status` is checked, not read as `cd`), and otherwise names
+    its first word. A list or tuple
     names its first element, and a starred first element names whatever its
     operand names. A `+` concatenation names what its left operand names, or
     its right operand when the left is an empty literal. A name names what
@@ -278,8 +281,14 @@ def _program(node, bindings: dict, seen: frozenset = frozenset()):
     attribute) cannot be resolved.
     """
     if isinstance(node, ast.Constant):
-        words = node.value.split() if isinstance(node.value, str) else []
-        return words[0] if words else None
+        if not isinstance(node.value, str) or not node.value.split():
+            return None
+        words = node.value.split()
+        if "git" in {word.rsplit("/", 1)[-1] for word in words}:
+            return "git"
+        if any(char in node.value for char in "&;|`$<>()\n"):
+            return None
+        return words[0]
     if isinstance(node, (ast.List, ast.Tuple)):
         if not node.elts:
             return None
@@ -1025,3 +1034,20 @@ def test_the_subprocess_runners_are_read_from_the_module():
     assert {name: keyword for name, keyword in _SUBPROCESS_CALLS.items() if keyword not in command_names} == {}
     # Control: a public callable that runs nothing takes no command, so it would fail.
     assert _argv_keyword(subprocess.list2cmdline) not in command_names
+
+
+@pytest.mark.parametrize(("command", "program"), [
+    ("ls -l", "ls"),
+    ("git status", "git"),
+    ("cd /d && git status", "git"),
+    ("env GIT_DIR=x git status", "git"),
+    ("cd /d && make", None),
+    ("echo $(whoami)", None),
+    ("", None),
+])
+def test_a_shell_string_is_read_fail_closed(command, program):
+    """Control rows for `_program` on a `shell=True` string: one naming git
+    anywhere is git, one holding a shell operator is unresolved, and only a
+    plain command names its first word. RED WHEN `cd D && git status` reads
+    as `cd`."""
+    assert _program(ast.Constant(command), {}) == program
