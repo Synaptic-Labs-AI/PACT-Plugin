@@ -1392,3 +1392,104 @@ def test_oauth_gold_patch_refuses_a_non_ascii_state_with_oauth_error(tmp_path: P
     )
     result = subprocess.run([sys.executable, "-c", probe], cwd=work, capture_output=True, text=True)
     assert result.stdout.strip() == "OAuthError invalid_state", result.stdout + result.stderr
+
+
+# --- a workspace the subject left read-only is still judged (B8-2, C1-4) --------------------
+
+
+def _locked(path: Path) -> None:
+    path.chmod(0o500)
+
+
+def _unlock_all(root: Path) -> None:
+    for directory, dirs, _files in os.walk(root):
+        for name in dirs:
+            try:
+                os.chmod(os.path.join(directory, name), 0o700)
+            except OSError:
+                pass
+    root.chmod(0o700)
+
+
+@pytest.mark.parametrize("shape", ["read-only-hidden-tests", "read-only-workspace"])
+def test_a_read_only_workspace_is_judged_not_a_harness_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """The subject runs as the harness's user and can leave its workspace or a planted
+    hidden_tests read-only. The hidden tests still go in and the run is judged, so the row is
+    a measured outcome, never a retryable error."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    if shape == "read-only-hidden-tests":
+        planted = workspace / "hidden_tests"
+        (planted / "locked").mkdir(parents=True)
+        (planted / "locked" / "f.py").write_text("x\n", encoding="utf-8")
+        _locked(planted / "locked")
+        _locked(planted)
+    else:
+        (workspace / "keep.py").write_text("x\n", encoding="utf-8")
+        _locked(workspace)
+    monkeypatch.setattr(track_b.prepare, "run_process_group", _passing_verifier)
+    try:
+        result = track_b.run_hidden_tests(_hidden_task(tmp_path), workspace, tmp_path / "run")
+    finally:
+        _unlock_all(workspace)
+    assert result["verdict"] == "pass"
+    assert result["replaced_hidden_tests"] == ("directory" if shape == "read-only-hidden-tests" else None)
+    assert result["workspace_made_writable"] is (shape == "read-only-workspace")
+    assert not (workspace / "hidden_tests").exists()
+    row = {"sentinel": True, "hidden": result}
+    assert track_b.classify(row) == "success"
+    assert track_b.classify(row) not in track_b.RETRYABLE_STATUSES
+
+
+def test_a_workspace_the_hidden_tests_cannot_enter_is_a_measured_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When placing the hidden tests still fails on a path inside the workspace, the subject
+    made its workspace unverifiable: verdict fail with the reason, never a harness error."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    def refuse(source: Path, target: Path, *args: object, **kwargs: object) -> None:
+        raise PermissionError(13, "Permission denied", str(target / "test_ok.py"))
+
+    monkeypatch.setattr(track_b.shutil, "copytree", refuse)
+    result = track_b.run_hidden_tests(_hidden_task(tmp_path), workspace, tmp_path / "run")
+    assert result["verdict"] == "fail" and result["attempts"] == 0
+    assert "Permission denied" in result["workspace_unverifiable"]
+    assert track_b.classify({"sentinel": False, "hidden": result}) == "exited_incomplete"
+
+
+def test_a_permission_error_outside_the_workspace_still_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A harness-side failure (here the task's own hidden tests unreadable) is not the
+    subject's outcome: it raises, and run_one records a harness error."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    task = _hidden_task(tmp_path)
+
+    def refuse(source: Path, target: Path, *args: object, **kwargs: object) -> None:
+        raise PermissionError(13, "Permission denied", str(task.hidden_tests / "test_ok.py"))
+
+    monkeypatch.setattr(track_b.shutil, "copytree", refuse)
+    with pytest.raises(PermissionError):
+        track_b.run_hidden_tests(task, workspace, tmp_path / "run")
+
+
+def test_hidden_tests_are_removed_when_verifier_setup_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy and the verifier setup sit inside one try/finally: a raise from _verifier_env
+    or the ini write never leaves the hidden tests in the workspace for archive_live to keep."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    def broken(*args: object, **kwargs: object) -> dict[str, str]:
+        raise RuntimeError("refusing a symlinked verifier directory")
+
+    monkeypatch.setattr(track_b, "_verifier_env", broken)
+    with pytest.raises(RuntimeError):
+        track_b.run_hidden_tests(_hidden_task(tmp_path), workspace, tmp_path / "run")
+    assert not (workspace / "hidden_tests").exists()

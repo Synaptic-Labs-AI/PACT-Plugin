@@ -610,34 +610,98 @@ _junit_report_has_dtd = verdict.junit_report_has_dtd
 _junit_counts = verdict.junit_counts
 
 
+def _make_dir_writable(path: Path) -> bool:
+    """Give the owner rwx on path (never through a link) when it lacks any of them; True when
+    the mode had to change. The subject runs as the same user and can leave its workspace
+    read-only, which would otherwise stop the hidden tests being copied in."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False  # copytree creates it
+    if stat.S_ISLNK(info.st_mode) or (info.st_mode & stat.S_IRWXU) == stat.S_IRWXU:
+        return False
+    os.chmod(path, info.st_mode | stat.S_IRWXU)
+    return True
+
+
+def _clear_hidden_tests_path(hidden: Path) -> str | None:
+    """Remove whatever the subject left at workspace/hidden_tests and say what it was
+    ("symlink", "file", "directory"), or None. Checked with lstat, so a link is unlinked and
+    never followed; a directory goes through _remove_tree, which also removes one the subject
+    made read-only."""
+    if not os.path.lexists(hidden):
+        return None
+    if hidden.is_symlink() or not hidden.is_dir():
+        kind = "symlink" if hidden.is_symlink() else "file"
+        hidden.unlink()
+        return kind
+    _remove_tree(hidden)
+    return "directory"
+
+
+def _names_path_inside(filename: Any, root: Path) -> bool:
+    """True when an OSError's filename is root or a path inside it."""
+    if not filename:
+        return False
+    path = Path(os.fsdecode(filename))
+    return path == root or root in path.parents
+
+
+def _discard_tree(path: Path) -> None:
+    """Best-effort removal of a tree the runner put in place (links unlinked, never followed)."""
+    try:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.exists():
+            _remove_tree(path)
+    except OSError:
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def run_hidden_tests(
     task: Task, workspace: Path, run_dir: Path, attempts: int = 2, marker: str | None = None
 ) -> dict[str, Any]:
     """Run the task's hidden tests against the subject's workspace.
 
     The verdict rule is verdict.is_pass: rc == 0 AND a parsed JUnit report with at least one
-    passed and no skipped test, so collect-only, an empty suite and skip-all runs cannot pass.
-    Only a verifier timeout is retried, and every attempt keeps its own rc, counts, report
-    status and output tail. "verdict" is "pass", "fail", or "no_verdict" when every attempt
-    timed out (the verifier never judged the subject).
+    passed and no skipped, xfailed or failed test, so collect-only, an empty suite and skip-all
+    runs cannot pass. Only a verifier timeout is retried, and every attempt keeps its own rc,
+    counts, report status and output tail. "verdict" is "pass", "fail", or "no_verdict" when
+    every attempt timed out (the verifier never judged the subject).
+
+    A workspace the subject left so that the hidden tests cannot be put in place (a permission
+    error on a path inside the workspace, after the runner has made what it can writable) is
+    the subject's outcome: verdict "fail" with workspace_unverifiable naming the error, never a
+    raise that would turn a finished run into a retryable harness error. Any other failure
+    still raises. Whatever this function copied into the workspace is removed on every path.
     """
     hidden = workspace / "hidden_tests"
-    # Whatever the subject left at this path is replaced, and what it was is recorded. Checked
-    # with lstat: rmtree refuses a symlink and a dangling link makes copytree raise, and either
-    # would turn a measured run into a retryable harness error.
-    replaced_hidden_tests = None
-    if os.path.lexists(hidden):
-        if hidden.is_symlink() or not hidden.is_dir():
-            replaced_hidden_tests = "symlink" if hidden.is_symlink() else "file"
-            hidden.unlink()
-        else:
-            replaced_hidden_tests = "directory"
-            shutil.rmtree(hidden)
-    shutil.copytree(task.hidden_tests, hidden)
-    env = _verifier_env(run_dir, marker)
-    ini = _write_verifier_ini(run_dir)
     records: list[dict[str, Any]] = []
+    replaced_hidden_tests = None
+    workspace_made_writable = False
     try:
+        try:
+            workspace_made_writable = _make_dir_writable(workspace)
+            replaced_hidden_tests = _clear_hidden_tests_path(hidden)
+            shutil.copytree(task.hidden_tests, hidden)
+        except PermissionError as exc:
+            if not _names_path_inside(exc.filename, workspace):
+                raise
+            return {
+                "rc": None,
+                "passed": False,
+                "verdict": "fail",
+                "replaced_hidden_tests": replaced_hidden_tests,
+                "workspace_made_writable": workspace_made_writable,
+                "workspace_unverifiable": f"{type(exc).__name__}: {exc}",
+                "attempts": 0,
+                "timed_out": False,
+                "counts": verdict.empty_counts(),
+                "attempt_records": [],
+                "output_tail": f"hidden tests could not be placed in the workspace: {exc}",
+            }
+        env = _verifier_env(run_dir, marker)
+        ini = _write_verifier_ini(run_dir)
         for attempt in range(1, attempts + 1):
             # Re-checked per attempt: the directory must not have been swapped for a link.
             report = _verifier_dir(run_dir) / f"junit-attempt-{attempt}.xml"
@@ -690,7 +754,7 @@ def run_hidden_tests(
             # and retrying it would add a verifier_reruns record with no timeout to explain.
             break
     finally:
-        shutil.rmtree(hidden, ignore_errors=True)
+        _discard_tree(hidden)
     last = records[-1]
     passed = any(record["passed"] for record in records)
     judged = any(not record["timed_out"] for record in records)
@@ -699,6 +763,7 @@ def run_hidden_tests(
         "passed": passed,
         "verdict": "pass" if passed else "fail" if judged else "no_verdict",
         "replaced_hidden_tests": replaced_hidden_tests,
+        "workspace_made_writable": workspace_made_writable,
         "attempts": len(records),
         "timed_out": any(record["timed_out"] for record in records),
         "counts": last["counts"],
@@ -1875,6 +1940,8 @@ def run_one(
             or swept
             or swept_after
             or (result["hidden"] or {}).get("replaced_hidden_tests") is not None
+            or (result["hidden"] or {}).get("workspace_made_writable")
+            or (result["hidden"] or {}).get("workspace_unverifiable")
         ):
             scan["clean"] = False
         result["isolation"] = scan

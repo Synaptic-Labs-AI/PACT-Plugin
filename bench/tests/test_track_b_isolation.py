@@ -1413,6 +1413,8 @@ class _Child:
         (False, True, "swept-before"),
         (False, True, "swept-after"),
         (False, True, "replaced-hidden"),
+        (False, True, "made-writable"),
+        (False, True, "unverifiable"),
     ],
     ids=[
         "plugin-untouched",
@@ -1430,6 +1432,8 @@ class _Child:
         "swept-before-dirties",
         "swept-after-dirties",
         "replaced-hidden-tests-dirties",
+        "made-writable-workspace-dirties",
+        "unverifiable-workspace-dirties",
     ],
 )
 def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_verifying(
@@ -1511,6 +1515,8 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         return {
             "passed": True, "verdict": "pass", "attempts": 1, "rc": 0, "counts": {}, "output_tail": TOKEN,
             "replaced_hidden_tests": replaced,
+            "workspace_made_writable": plant == "made-writable",
+            "workspace_unverifiable": "PermissionError: x" if plant == "unverifiable" else None,
         }
 
     monkeypatch.setattr(track_b, "run_hidden_tests", hidden)
@@ -1524,11 +1530,12 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         assert result["isolation"]["ancestor_memory_files"] == []
         assert result["isolation"]["clean"] is False
         return
-    if plant in ("swept-before", "swept-after", "replaced-hidden"):
-        # A process left to kill, or hidden tests the subject replaced, is recorded: not clean.
+    if plant in ("swept-before", "swept-after", "replaced-hidden", "made-writable", "unverifiable"):
+        # A process left to kill, hidden tests the subject replaced, or a workspace the runner
+        # had to make writable (or could not enter) is recorded: not clean.
         if plant == "replaced-hidden":
             assert result["hidden"]["replaced_hidden_tests"] == "directory"
-        else:
+        elif plant in ("swept-before", "swept-after"):
             key = "before_verify" if plant == "swept-before" else "after_verify"
             assert result["isolation"]["swept_pids"][key] == [4242]
         assert result["isolation"]["clean"] is False

@@ -113,9 +113,15 @@ verdict rule itself lives in `bench/runner/verdict.py`, shared with
 
 The hidden-test verifier runs the bench venv's pytest against a fresh copy of
 the task's hidden tests inside the subject's workspace. Whatever the subject left
-at `workspace/hidden_tests` (file, directory or symlink) is replaced first and
-recorded as `hidden.replaced_hidden_tests`. It isolates the child
-as follows:
+at `workspace/hidden_tests` (file, directory or symlink, a read-only directory
+included) is replaced first and recorded as `hidden.replaced_hidden_tests`; a
+workspace root the subject left read-only is made writable for the copy and
+recorded as `hidden.workspace_made_writable`. If the hidden tests still cannot be
+placed because of a permission error inside the workspace, the run is the
+subject's measured fail with `hidden.workspace_unverifiable` naming the error,
+never a retryable harness error. Each of these makes the row not clean, and the
+copied hidden tests are removed on every path, including a raise during verifier
+setup. It isolates the child as follows:
 
 - The child environment is an allowlist: only PATH, LANG, TERM and LC_* from the
   host, plus scratch HOME/TMPDIR and PYTHONDONTWRITEBYTECODE=1. Host
