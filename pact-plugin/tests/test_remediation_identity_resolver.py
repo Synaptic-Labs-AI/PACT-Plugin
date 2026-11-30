@@ -3050,7 +3050,7 @@ class TestAWithheldPinPathStillReportsItsReason:
         self._assert_reported(identity, victim / ".git", caplog)
 
     def test_show_status_and_the_save_refusal_carry_the_reason(
-        self, identity_env, monkeypatch, caplog
+        self, identity_env, monkeypatch, caplog, capfd
     ):
         """End to end, on a redirect: the envelope field `show` and `status`
         print, and the save refusal's sentence, carry the reason and no path."""
@@ -3069,6 +3069,21 @@ class TestAWithheldPinPathStillReportsItsReason:
         message = str(refused.value)
         assert "present but unusable (not_canonical)" in message, message
         assert "pact-project-id" not in message and str(victim) not in message
+        from scripts.cli import main
+        from scripts.database import db_connection, ensure_initialized
+
+        with db_connection(identity_env / "store.db") as conn:
+            ensure_initialized(conn)
+            conn.commit()
+        for argv in (["project-id", "show"], ["status"]):
+            capfd.readouterr()
+            with pytest.raises(SystemExit) as exited:
+                main([*argv, "--db-path", str(identity_env / "store.db")])
+            captured = capfd.readouterr()
+            printed = captured.out + captured.err
+            assert exited.value.code == 0, (argv, printed)
+            assert "not_canonical" in printed, (argv, printed)
+            assert "pact-project-id" not in printed and str(victim) not in printed, (argv, printed)
 
 
 class TestTheGateTrustsOnlyLinkedWorktrees:
