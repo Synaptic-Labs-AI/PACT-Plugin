@@ -317,3 +317,37 @@ def test_archive_live_removes_a_read_only_tree_on_the_copy_path(tmp_path: Path, 
     assert record["error"] is None
     assert not (live / "workspace").exists()
     assert (run_dir / "workspace" / "locked" / "f").is_file() and not (run_dir / "workspace" / "old").exists()
+
+
+
+# --- bounded verifier output --------------------------------------------------------------
+
+
+def test_verifier_output_is_not_held_in_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import resource
+    import sys
+
+    monkeypatch.setattr(track_b, "BENCH_PYTHON", Path(sys.executable))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    # 150 MiB of subject output in a failing test, which pytest prints back in its report.
+    (workspace / "noisy.py").write_text("import sys\nfor _ in range(150):\n    sys.stdout.write('x' * (1 << 20))\n")
+    hidden = tmp_path / "task" / "hidden_tests"
+    hidden.mkdir(parents=True)
+    (hidden / "test_noisy.py").write_text("def test_noisy():\n    import noisy\n    assert False, 'END-MARK'\n")
+    task = track_b.Task("t", tmp_path / "task", workspace, hidden, tmp_path / "p", 60)
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    result = track_b.run_hidden_tests(task, workspace, tmp_path / "run")
+    grown_mib = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
+    assert result["verdict"] == "fail"
+    assert grown_mib < 64, f"the runner grew {grown_mib:.0f} MiB holding verifier output"
+    tail = result["attempt_records"][0]["output_tail"]
+    assert len(tail) <= track_b.OUTPUT_TAIL_CHARS and "failed" in tail
+
+
+def test_output_tail_reads_the_end_of_the_file_and_any_captured_text(tmp_path: Path) -> None:
+    path = tmp_path / "out.log"
+    path.write_bytes(b"a" * 100_000 + b"THE END")
+    assert track_b._output_tail(path).endswith("THE END")
+    assert len(track_b._output_tail(path)) == track_b.OUTPUT_TAIL_CHARS
+    assert track_b._output_tail(tmp_path / "absent", "captured", None) == "captured"

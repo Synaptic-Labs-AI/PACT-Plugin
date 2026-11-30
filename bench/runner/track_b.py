@@ -761,16 +761,22 @@ def run_hidden_tests(
             report.unlink(missing_ok=True)
             started = time.time()
             command = verifier_command(BENCH_PYTHON, workspace, ini, hidden, report)
+            # The verifier's output goes to a file, never a pipe held in memory: subject code
+            # controls how much it prints, and only the tail is kept.
+            output = _verifier_dir(run_dir) / f"output-attempt-{attempt}.log"
+            output.unlink(missing_ok=True)
+            output_fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             try:
-                proc = prepare.run_process_group(
-                    command,
-                    VERIFIER_TIMEOUT,
-                    cwd=str(workspace),
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
+                with os.fdopen(output_fd, "wb") as sink:
+                    proc = prepare.run_process_group(
+                        command,
+                        VERIFIER_TIMEOUT,
+                        cwd=str(workspace),
+                        env=env,
+                        stdout=sink,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                    )
             except subprocess.TimeoutExpired as exc:
                 counts, report_status = verdict.read_junit(report)
                 records.append(
@@ -784,7 +790,7 @@ def run_hidden_tests(
                         "report_status": report_status,
                         # Kept on this path too: the partial report the counts came from.
                         "report": str(report),
-                        "output_tail": ((exc.stdout or "") + (exc.stderr or ""))[-2000:]
+                        "output_tail": _output_tail(output, exc.stdout, exc.stderr)
                         or f"verifier timeout after {VERIFIER_TIMEOUT}s",
                     }
                 )
@@ -801,7 +807,7 @@ def run_hidden_tests(
                     "counts": counts,
                     "report_status": report_status,
                     "report": str(report),
-                    "output_tail": (proc.stdout + proc.stderr)[-2000:],
+                    "output_tail": _output_tail(output, proc.stdout, proc.stderr),
                 }
             )
             # A completed attempt ends the loop whether it passed or not: only the timeout
@@ -825,6 +831,27 @@ def run_hidden_tests(
         "attempt_records": records,
         "output_tail": last["output_tail"],
     }
+
+
+OUTPUT_TAIL_CHARS = 2000
+
+
+def _output_tail(path: Path, *extra: Any) -> str:
+    """The last OUTPUT_TAIL_CHARS characters of a verifier attempt's output file (read from its
+    end, so its size never matters), followed by any captured text a caller passed."""
+    data = b""
+    try:
+        fd = verdict.open_regular(path)
+    except (OSError, ValueError):
+        fd = None
+    if fd is not None:
+        try:
+            size = os.fstat(fd).st_size
+            data = os.pread(fd, OUTPUT_TAIL_CHARS * 4, max(0, size - OUTPUT_TAIL_CHARS * 4))
+        finally:
+            os.close(fd)
+    text = data.decode("utf-8", errors="replace") + "".join(item for item in extra if isinstance(item, str))
+    return text[-OUTPUT_TAIL_CHARS:]
 
 
 def _kill_session(pid: int) -> None:

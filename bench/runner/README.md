@@ -168,6 +168,10 @@ verdict rule itself lives in `bench/runner/verdict.py`, shared with
   `verifier_reruns`), so an absorbed first-attempt timeout stays visible. A
   completed attempt that did not pass — failing suite, skip-all rc 0, refused
   report — is the subject's result and is not retried.
+- Each attempt's output (stdout and stderr) goes to
+  `verifier/output-attempt-N.log` in the run directory, never to a pipe held in
+  memory, and the row keeps only its last 2,000 characters: subject code decides
+  how much it prints, so the runner never holds that output whole.
 
 ## Verifier isolation
 
