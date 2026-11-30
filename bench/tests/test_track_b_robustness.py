@@ -396,11 +396,9 @@ def test_archive_live_removes_a_read_only_tree_on_the_copy_path(tmp_path: Path, 
 # --- bounded verifier output --------------------------------------------------------------
 
 
-def test_verifier_output_is_not_held_in_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import resource
+def test_verifier_output_is_not_held_in_memory(tmp_path: Path) -> None:
     import sys
 
-    monkeypatch.setattr(track_b, "BENCH_PYTHON", Path(sys.executable))
     workspace = tmp_path / "ws"
     workspace.mkdir()
     # 150 MiB of subject output in a failing test, which pytest prints back in its report.
@@ -408,13 +406,30 @@ def test_verifier_output_is_not_held_in_memory(tmp_path: Path, monkeypatch: pyte
     hidden = tmp_path / "task" / "hidden_tests"
     hidden.mkdir(parents=True)
     (hidden / "test_noisy.py").write_text("def test_noisy():\n    import noisy\n    assert False, 'END-MARK'\n")
-    task = track_b.Task("t", tmp_path / "task", workspace, hidden, tmp_path / "p", 60)
-    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    result = track_b.run_hidden_tests(task, workspace, tmp_path / "run")
-    grown_mib = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
-    assert result["verdict"] == "fail"
-    assert grown_mib < 64, f"the runner grew {grown_mib:.0f} MiB holding verifier output"
-    tail = result["attempt_records"][0]["output_tail"]
+    # Measured in a fresh child: ru_maxrss is a high-water mark, so in a worker an earlier test
+    # had already pushed up, a runner holding the output in memory could show no growth.
+    probe = (
+        "import json, resource, sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from runner import track_b\n"
+        "track_b.BENCH_PYTHON = Path(sys.executable)\n"
+        "root = Path(sys.argv[2])\n"
+        "task = track_b.Task('t', root / 'task', root / 'ws', root / 'task' / 'hidden_tests', root / 'p', 60)\n"
+        "before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
+        "result = track_b.run_hidden_tests(task, root / 'ws', root / 'run')\n"
+        "grown = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before\n"
+        "unit = 1 if sys.platform == 'darwin' else 1024\n"  # bytes on macOS, KiB on Linux
+        "print(json.dumps({'grown_mib': grown * unit / (1 << 20), 'verdict': result['verdict'],\n"
+        "                  'tail': result['attempt_records'][0]['output_tail']}))\n"
+    )
+    child = subprocess.run([sys.executable, "-c", probe, str(track_b.BENCH), str(tmp_path)],
+                           capture_output=True, text=True, timeout=300)
+    assert child.returncode == 0, child.stderr[-2000:]
+    measured = json.loads(child.stdout.strip().splitlines()[-1])
+    assert measured["verdict"] == "fail"
+    assert measured["grown_mib"] < 64, f"the runner grew {measured['grown_mib']:.0f} MiB holding verifier output"
+    tail = measured["tail"]
     assert len(tail) <= track_b.OUTPUT_TAIL_CHARS and "failed" in tail
 
 
