@@ -236,12 +236,12 @@ def gitfile_target(text: str) -> Optional[str]:
     """The git dir a `.git` file names, read as git reads it
     (`read_gitfile_gently`): the whole file must start with `gitdir: `,
     exactly one space included; every trailing newline and carriage return
-    is dropped; the rest is the path, verbatim. None when the file does not
-    start with `gitdir: `, names no path, or is larger than the 1 MiB git
-    reads."""
+    is dropped; the rest is the path, verbatim up to a NUL, where git's C
+    string ends it. None when the file does not start with `gitdir: `, names
+    no path, or is larger than the 1 MiB git reads."""
     if len(os.fsencode(text)) > GIT_FILE_LIMIT or not text.startswith("gitdir: "):
         return None
-    return text.rstrip("\r\n")[len("gitdir: "):] or None
+    return text.rstrip("\r\n")[len("gitdir: "):].split("\0", 1)[0] or None
 
 
 _GIT_BOOL_TRUE = frozenset({"true", "yes", "on"})
