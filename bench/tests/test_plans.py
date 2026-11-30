@@ -47,12 +47,23 @@ def test_track_b_plan_values_are_the_runner_defaults(monkeypatch) -> None:
     assert flags in plan["note"]
 
 
-@pytest.mark.parametrize(
-    "doc", ["runner/README.md", "track-b/results/4.8.38/track-b-n3-2026-11-26b/report.md", "../CHANGELOG.md"]
-)
+def _shown(text: str) -> list[tuple[str, str, str]]:
+    return re.findall(r"--samples (\d+) --jobs (\d+) --timeout (\d+)", re.sub(r"\\\n\s*", " ", text))
+
+
+@pytest.mark.parametrize("doc", ["runner/README.md", "../CHANGELOG.md"])
 def test_documented_default_commands_use_the_runner_defaults(monkeypatch, doc: str) -> None:
+    # The live documents state today's defaults; another example command may sit beside them.
     defaults = _runner_defaults(monkeypatch)
-    text = (BENCH / doc).read_text(encoding="utf-8")
-    shown = re.findall(r"--samples (\d+) --jobs (\d+) --timeout (\d+)", re.sub(r"\\\n\s*", " ", text))
-    assert shown, f"{doc}: no default runner command found"
-    assert set(shown) == {(str(defaults.samples), str(defaults.jobs), str(defaults.timeout))}, doc
+    shown = _shown((BENCH / doc).read_text(encoding="utf-8"))
+    assert (str(defaults.samples), str(defaults.jobs), str(defaults.timeout)) in shown, doc
+
+
+def test_a_committed_report_names_the_samples_its_run_recorded() -> None:
+    # A committed report is history: its commands are checked against its own scorecard, never
+    # against the runner's current defaults, which may change after it is published.
+    for scorecard_path in sorted((BENCH / "track-b" / "results").glob("*/*/scorecard.json")):
+        scorecard = json.loads(scorecard_path.read_text(encoding="utf-8"))
+        text = re.sub(r"\\\n\s*", " ", (scorecard_path.parent / "report.md").read_text(encoding="utf-8"))
+        samples = set(re.findall(r"--samples (\d+)", text))
+        assert samples == {str(scorecard["samples"])}, scorecard_path.parent
