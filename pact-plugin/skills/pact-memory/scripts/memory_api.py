@@ -5943,20 +5943,28 @@ class PACTMemory:
             # `_read_project_scopes` records the legacy candidate, whether it
             # was admitted, and the canonical bucket's prior count.
             self._read_project_scopes(conn)
+            from .database import count_project_memories
+
+            filed_into = memory.get("project_id")
             # A PAYLOAD-SUPPLIED ID ELSEWHERE IS ITS OWN BUCKET: the instance's
             # legacy reconciliation says nothing about it, so the record
             # carries only that bucket's prior count.
-            if (
-                payload_supplied_project
-                and memory.get("project_id") != self._project_scope()
-            ):
-                from .database import count_project_memories
-
+            if payload_supplied_project and filed_into != self._project_scope():
                 self._legacy_scope_state = _legacy_scope_record(
-                    canonical_count=count_project_memories(
-                        conn, memory.get("project_id")
-                    ),
+                    canonical_count=count_project_memories(conn, filed_into),
                 )
+            elif isinstance(filed_into, str) and (
+                self._legacy_scope_state is None
+                or self._legacy_scope_state["canonical_count"] is None
+            ):
+                # The scope read returns before counting for a folder-name id,
+                # an id with no old name, a suppressed candidate and a
+                # degraded probe; the save counts its bucket itself. A copy,
+                # since the recorded state may be the pass cache's.
+                self._legacy_scope_state = {
+                    **(self._legacy_scope_state or _legacy_scope_record()),
+                    "canonical_count": count_project_memories(conn, filed_into),
+                }
 
             # Create the memory record
             memory_id = create_memory(conn, memory)

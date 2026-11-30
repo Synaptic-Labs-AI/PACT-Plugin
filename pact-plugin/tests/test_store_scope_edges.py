@@ -79,6 +79,39 @@ def test_a_supplied_id_reports_its_own_buckets_prior_count(tmp_path, monkeypatch
         assert count_project_memories(conn, "github.com/acme/other") == 4
 
 
+def test_a_folder_name_save_reports_its_buckets_prior_count(tmp_path, monkeypatch):
+    """A folder-name id has no legacy candidate, so the scope read returns
+    before counting; the save still reports the count it found in its
+    bucket, never None. RED WHEN the save leaves an early return's None."""
+    assert_outside_repository(tmp_path)
+    folder = tmp_path / "myproj"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    store = tmp_path / "store.db"
+    monkeypatch.setattr(memory_api, "_ensure_ready", lambda: None)
+    monkeypatch.setattr(PACTMemory, "_store_embedding", lambda self, *a, **k: None)
+    memory = PACTMemory(session_id="s", db_path=store)
+    folder_id = memory.project_id
+    assert folder_id and "/" not in folder_id, folder_id
+    with db_connection(store) as conn:
+        ensure_initialized(conn)
+        for index in range(2):
+            conn.execute(
+                "INSERT INTO memories (id, context, project_id, session_id, created_at, updated_at) "
+                "VALUES (?, 'row', ?, 's', ?, ?)",
+                (f"mine-{index}", folder_id, CREATED_AT, CREATED_AT),
+            )
+        conn.commit()
+
+    counts = []
+    for _ in range(2):
+        memory.save({"context": "here"}, sync_to_claude=False)
+        counts.append(memory.last_project_scope["legacy_scope"]["canonical_count"])
+
+    assert counts == [2, 3]
+
+
 @pytest.mark.parametrize(
     "row, expected",
     [("/srv/project/a.py", True), ("/a.py", True)],
