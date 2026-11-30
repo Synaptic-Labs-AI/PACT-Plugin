@@ -5100,6 +5100,25 @@ class _RecordingMonkeyPatch(pytest.MonkeyPatch):
         self.driven.add(("cwd",))
         super().chdir(path)
 
+    def setitem(self, dic, name, value):
+        import os
+
+        if dic is os.environ:
+            self.driven.add(("env", name))
+        super().setitem(dic, name, value)
+
+    def delitem(self, dic, name, raising=True):
+        import os
+
+        if dic is os.environ:
+            self.driven.add(("env", name))
+        super().delitem(dic, name, raising)
+
+    def delattr(self, target, name=None, raising=True):
+        attribute = target.rpartition(".")[2] if isinstance(target, str) and name is None else name
+        self.driven.add(("call", attribute))
+        super().delattr(target, name, raising) if name is not None else super().delattr(target, raising=raising)
+
 
 @pytest.fixture(scope="module")
 def route_driven_conditions(tmp_path_factory):
@@ -9563,6 +9582,30 @@ def test_route_inputs_reads_home_through_a_path_s_expanduser(tmp_path, monkeypat
 
     monkeypatch.setattr(module, "_pass_openings", no_openings)
     assert ("home",) in route_inputs()
+
+
+def test_the_recording_monkeypatch_records_each_input_it_changes():
+    """`_RecordingMonkeyPatch` records an environment variable a route
+    deletes (`delenv` deletes through `delitem`) or sets or deletes on
+    `os.environ` as an item, and an attribute it deletes, as it records
+    `setenv`, `setattr` and `chdir`; each change is undone."""
+    import os
+    import types
+
+    holder = types.SimpleNamespace(found=1)
+    patch = _RecordingMonkeyPatch()
+    try:
+        patch.delenv("PACT_TEST_RECORDED_ABSENT", raising=False)
+        patch.setitem(os.environ, "PACT_TEST_RECORDED_ITEM", "1")
+        patch.delitem(os.environ, "PACT_TEST_RECORDED_DELETED", raising=False)
+        patch.delattr(holder, "found")
+        assert patch.driven == {
+            ("env", "PACT_TEST_RECORDED_ABSENT"), ("env", "PACT_TEST_RECORDED_ITEM"),
+            ("env", "PACT_TEST_RECORDED_DELETED"), ("call", "found"),
+        }, patch.driven
+    finally:
+        patch.undo()
+    assert holder.found == 1 and "PACT_TEST_RECORDED_ITEM" not in os.environ
 
 
 def test_a_held_value_proof_does_not_reuse_a_freed_node(tmp_path, monkeypatch):
