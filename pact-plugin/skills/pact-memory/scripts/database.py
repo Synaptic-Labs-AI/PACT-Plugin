@@ -1313,7 +1313,8 @@ def normalise_project_scopes(
 
     Elements that are not non-empty strings are dropped: no row can carry
     them, and `IN (NULL)` never matches. A value that is neither None, a
-    string nor iterable (an int) raises ValueError naming its type. A repeated id is kept once, in
+    string nor iterable (an int), or that is bytes, raises ValueError naming
+    its type. A repeated id is kept once, in
     first-seen order, because a per-scope loop (one KNN per scope) would
     otherwise return the same memory twice.
     """
@@ -1321,6 +1322,13 @@ def normalise_project_scopes(
         return None
     if isinstance(project_ids, str):
         return (project_ids,) if project_ids else ()
+    if isinstance(project_ids, (bytes, bytearray, memoryview)):
+        # Iterating bytes yields ints, which the element filter drops, so
+        # an encoded id would read as the empty scope with no error.
+        raise ValueError(
+            "a read scope is None, a project id, or a sequence of project ids; "
+            f"got {type(project_ids).__name__}"
+        )
     try:
         scopes = iter(project_ids)
     except TypeError:

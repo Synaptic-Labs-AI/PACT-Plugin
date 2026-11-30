@@ -414,7 +414,9 @@ class TestEmptyScopeNeverSelectsTheStore:
         assert normalise_project_scopes(()) == ()
         assert project_scope_predicate("project_id", ()) == ("0", ())
 
-    @pytest.mark.parametrize("value", [5, 3.5, object()])
+    @pytest.mark.parametrize(
+        "value", [5, 3.5, object(), b"abc", bytearray(b"abc"), memoryview(b"abc")]
+    )
     def test_a_value_that_is_no_scope_is_refused_by_name(self, value):
         """A non-string, non-iterable value is refused with a ValueError that
         names its type, not a TypeError from inside the read. RED WHEN the
