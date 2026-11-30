@@ -2798,11 +2798,12 @@ def test_a_raised_error_keeps_the_carried_roots(tmp_path, monkeypatch, error):
 
 
 def test_without_git_no_recorded_root_is_carried(tmp_path, monkeypatch):
-    """With no common dir (git is absent, or no repository holds the root)
-    there is nothing to check a recorded root against, so none is carried:
-    the roots are the project folder alone. The control runs from a
-    checkout of the repository with git, where the same recorded root is
-    carried, so the bare answer below comes from the missing common dir.
+    """With no common dir (a folder no repository holds, here with git
+    absent) there is nothing to check a recorded root against, so none is
+    carried: the roots are the project folder alone. The control runs from
+    a checkout of the repository with git, where the same recorded root is
+    carried; the same checkout with git absent refuses instead of carrying
+    it, since its `.git` marker has no git to answer for it.
 
     Real folders; git's absence is real (an empty PATH)."""
     import os
@@ -2818,12 +2819,17 @@ def test_without_git_no_recorded_root_is_carried(tmp_path, monkeypatch):
     assert str(main.resolve()) in backlog.checkout_roots([str(main)]), (
         "control: with git, a checkout of the repository carries the recorded root"
     )
-    monkeypatch.chdir(tmp_path)
     empty = tmp_path / "no-git"
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setattr(backlog, "_PROJECT_NAMES", {})
+    # The same checkout with git absent: its `.git` marker has no git to
+    # answer for it, so the root check refuses rather than carry anything.
+    with pytest.raises(backlog.BacklogWriteError, match="Check that git is installed"):
+        backlog.checkout_roots([str(main)])
+    # A folder no repository holds, with git absent.
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(folder))
-
     assert backlog.checkout_roots([str(main)]) == [str(folder.resolve())]
 
 
