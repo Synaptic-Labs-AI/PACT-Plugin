@@ -2027,12 +2027,8 @@ class TestBug1ContentNoopSuppressesUpdatedAt:
     (bumping updated_at) because the short-circuit only skipped the empty
     incoming list, not the empty-merge-diff case.
 
-    This test expresses the DESIRED behavior after task #10's fix: when
-    the additive merge produces no new content, skip the UPDATE entirely
-    so updated_at stays stable.
-
-    If task #10 has not yet landed, this test WILL fail. That's expected —
-    it's the red-before-green for the content no-op short-circuit.
+    This test pins that short-circuit: when the additive merge produces no
+    new content, the UPDATE is skipped entirely, so updated_at stays stable.
     """
 
     def _get_updated_at(self, db_conn, mem_id):
