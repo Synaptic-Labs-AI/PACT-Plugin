@@ -1528,6 +1528,25 @@ class TestReviewDbGateWorktreeRoots:
         assert legacy_state["memory_count"] == 1
         assert legacy_state["file_paths"] == 1
 
+    def test_the_read_verifies_a_row_written_from_a_real_linked_worktree(self, union_env):
+        """End to end through the caller: a row written from a real `git
+        worktree add` checkout, read from the main checkout, places the
+        bucket here, because the read builds its roots from git's worktree
+        listing at the identity root (`verified_worktree_roots`). RED WHEN
+        the read verifies against the main root alone."""
+        from fixtures.identity_git import make_worktree
+
+        worktree = make_worktree(union_env.repo, union_env.tmp_path / "feature-wt")
+        (worktree / "src").mkdir(parents=True, exist_ok=True)
+        (worktree / "src" / "x.py").touch()
+        _seed(union_env, [("l1", "legacy", LEGACY, "2026-01-01T00:00:00+00:00")])
+        self._seed_row(union_env, "f-wt", str(worktree / "src" / "x.py"), LEGACY)
+        memory = _memory(union_env)
+        assert LEGACY in memory._read_project_scopes()
+        state = memory._legacy_scope_state
+        assert state["verified"] is True, state
+        assert state["detail"]["roots"] == 2, state
+
     def test_the_gate_accepts_every_checkout_and_nothing_else(self, union_env):
         main_root = union_env.repo
         worktree = union_env.tmp_path / "feature-wt"
