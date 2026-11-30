@@ -1980,8 +1980,7 @@ def test_a_legacy_row_is_scored_from_its_own_evidence() -> None:
 def test_reverify_rows_carry_the_harness_and_the_source_retries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     source = tmp_path / "src"
     source.mkdir()
-    session_harness = {"repo_head": "session-head"}
-    raw = {"task": "t", "condition": "pact", "sample": 1, "harness": session_harness}
+    raw = {"task": "t", "condition": "pact", "sample": 1}
     (source / "results.jsonl").write_text(json.dumps(raw) + "\n", encoding="utf-8")
     replaced = {"task": "t", "condition": "pact", "sample": 1, "status": "error", "error": "OSError: boom", "retried_at": "then"}
     (source / "retried.jsonl").write_text(json.dumps(replaced) + "\n", encoding="utf-8")
@@ -2005,7 +2004,7 @@ def test_reverify_rows_carry_the_harness_and_the_source_retries(tmp_path: Path, 
     scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert scorecard["harness_rows"] == [expected]
     [row] = [json.loads(line) for line in (out / "results.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert row["harness"] == expected and row["original"]["harness"] == session_harness
+    assert row["harness"] == expected and row["original"]["harness"] is None
     assert [(item["task"], item["error_type"], item["retried_at"]) for item in scorecard["retried_attempts"]] == [("t", "OSError", "then")]
     assert json.loads((out / "summary.json").read_text(encoding="utf-8"))["retried_attempts"] == scorecard["retried_attempts"]
 

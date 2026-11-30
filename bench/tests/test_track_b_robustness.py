@@ -213,6 +213,20 @@ def test_reverify_refuses_an_out_that_overlaps_the_source(tmp_path: Path, shape:
     assert not (source / "reverify").exists() and not (source / "scorecard.json").exists()
 
 
+@pytest.mark.parametrize("field", ["harness", "isolation", "plugin", "model"])
+def test_reverify_refuses_a_row_the_shipped_runner_wrote_by_name(tmp_path: Path, field: str) -> None:
+    """A row carrying a record only the shipped runner writes is out of reverify's scope: it is
+    refused by name before --out is created, never re-verified with those records dropped."""
+    source = tmp_path / "run"
+    source.mkdir()
+    legacy = {"task": "t", "condition": "solo", "sample": 1, "status": "success"}
+    shipped = {"task": "t", "condition": "pact", "sample": 2, "status": "success", field: {"x": 1}}
+    (source / "results.jsonl").write_text(json.dumps(legacy) + "\n" + json.dumps(shipped) + "\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match=f"t/pact/sample-2 carries {field}, so the shipped runner wrote it"):
+        reverify.main(_reverify_args(source, tmp_path / "out", tmp_path, _probe_manifest(tmp_path / "probe"), samples=2))
+    assert not (tmp_path / "out").exists()
+
+
 def test_reverify_exit_code_needs_rows_integrity_and_a_judgement() -> None:
     good = {"integrity": {"passed": True}, "error": None}
     assert reverify.reverify_exit_code([good]) == 0

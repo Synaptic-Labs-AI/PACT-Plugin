@@ -24,6 +24,13 @@ WHAT THIS OWNS
 A row that fails integrity is status "error" (no verdict produced) and leaves n; the original
 verdict is never reused for it.
 
+SCOPE
+  Runs recorded before the shipped runner only: rows with no harness, isolation, plugin or model
+  record. The derivation states that earlier runner's scorer and elapsed span as fact and the
+  re-verified row keeps none of those records, so a source row carrying any of them (a row the
+  shipped runner wrote, which its own verifier already scored) is refused by name before
+  anything is written.
+
 USED BY
   The committed bench/track-b/results/4.8.38/track-b-n3-2026-11-26b artifacts. Run:
     bench/.venv/bin/python bench/runner/reverify.py \
@@ -70,6 +77,23 @@ INTEGRITY_RULE = (
 )
 # Untracked files are not a failure: they are copied and scored with the workspace and listed
 # per row (derivation.integrity.untracked_by_row).
+
+
+# The records only the shipped runner writes on a row: their presence marks a source reverify
+# must refuse (SCOPE above).
+SHIPPED_RUNNER_FIELDS = ("harness", "isolation", "plugin", "model")
+
+
+def refuse_shipped_runner_rows(rows: list[dict[str, Any]], path: Path) -> None:
+    """SystemExit naming the first row that carries a SHIPPED_RUNNER_FIELDS record."""
+    for row in rows:
+        found = [field for field in SHIPPED_RUNNER_FIELDS if field in row]
+        if found:
+            raise SystemExit(
+                f"{path}: the row for {row.get('task')}/{row.get('condition')}/sample-{row.get('sample')} carries "
+                f"{', '.join(found)}, so the shipped runner wrote it; reverify re-verifies only runs recorded "
+                "before the shipped runner"
+            )
 
 
 def _run_dir(source: Path, row: dict[str, Any]) -> Path:
@@ -553,6 +577,11 @@ def _reverify(argv: list[str] | None) -> int:
     # A typo'd --source must not read as an empty population and exit 0.
     if not (source / "results.jsonl").is_file():
         raise SystemExit(f"--source {source} has no results.jsonl")
+    # The runner's own reader: a non-JSON line, a row without a usable key or a duplicated key
+    # is refused by name, never re-verified twice or skipped. Read, and refused if out of scope,
+    # before anything is written.
+    raw = track_b.read_result_rows(source / "results.jsonl")
+    refuse_shipped_runner_rows(raw, source / "results.jsonl")
     tasks_root = Path(args.tasks_root).expanduser()
     probe = Path(args.probe).expanduser()
     plugin = _checked_plugin(probe, args.plugin_sha)
@@ -564,8 +593,9 @@ def _reverify(argv: list[str] | None) -> int:
         raise SystemExit(f"--derived-session-cap must be at least 1, got {args.derived_session_cap}")
     caveats = _file_caveats(args.caveats_file)
     # The runner's own reader: a non-JSON line, a row without a usable key or a duplicated key
-    # is refused by name, never re-verified twice or skipped.
+    # is refused by name, never re-verified twice or skipped, and rows out of scope are refused.
     raw = track_b.read_result_rows(source / "results.jsonl")
+    refuse_shipped_runner_rows(raw, source / "results.jsonl")
     recorded_samples = track_b.population(raw)["samples"]
     if raw and args.samples != recorded_samples:
         raise SystemExit(
@@ -608,8 +638,8 @@ def _write_reverification(
     token = track_b.provider_token(probe)
     for row in rows:
         # Each re-verified verdict was produced by this harness, so each row records it (the
-        # scorecard's harness_rows is read from the rows); the session's own record, when the
-        # source row has one, stays under original.harness.
+        # scorecard's harness_rows is read from the rows). A source row carries none (one that does
+        # is refused), so original.harness is always None.
         row["harness"] = harness
         track_b.redact_row(row, token)
     # The per-row verify/ trees hold what subject code wrote during verification (JUnit output,

@@ -127,8 +127,12 @@ processes swept, before verification: it includes the startup screens, up to
 15 s of quiet wait, the Ctrl-C and `/exit`, and the post-session process sweep.
 `session_seconds` runs from the prompt being sent to the end of the wait.
 
-`bench/runner/reverify.py` re-scores a retained run's workspaces under the
-shipped verifier, after integrity checks (recorded HEAD, no modified tracked
+`bench/runner/reverify.py` re-scores the workspaces of a run recorded before
+this runner (the 4.8.38 baseline's) under the shipped verifier. A source row
+that carries a `harness`, `isolation`, `plugin` or `model` record was written
+by this runner, which already scored it with the shipped verifier; reverify
+refuses such a source, naming the row, because its derivation states the
+earlier runner's scorer and elapsed span as fact. It scores after integrity checks (recorded HEAD, no modified tracked
 file, nothing newer than `pty.log`), and writes a scorecard through the same
 producer with a `derivation` block. It reads each row's workspace and `pty.log`
 from the run directory inside `--source`, never from the absolute path the row
@@ -153,8 +157,8 @@ manifest names another commit. Its outputs are private (files 0600,
 directories 0700) and have the provider token redacted, as the runner's are. Its
 `harness` names the re-verifying host's CLI as `verifier_claude_version` and has
 no `claude_version`: the version the sessions ran under was not recorded. Each
-re-verified row carries that harness record (a source row's own stays under
-`original.harness`), and the source run's `retried.jsonl` becomes the derived
+re-verified row carries that harness record (a source row carries none: such a
+row is refused), and the source run's `retried.jsonl` becomes the derived
 scorecard's `retried_attempts`. The
 verdict rule itself lives in `bench/runner/verdict.py`, shared with
 `bench/tasks/validate.py`.
