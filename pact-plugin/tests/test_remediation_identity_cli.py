@@ -2391,7 +2391,10 @@ class TestADeclineCausePrintsOneRemedyOnEveryVerb:
                         token, warning,
                     )
                 head = refusal.rsplit(" Run the `project-id show`", 1)[0]
-                assert head.endswith(printed), (token, override, printed, refusal)
+                # With no remedy, nothing follows the cause: an empty remedy
+                # would make `endswith` hold for any refusal.
+                tail = printed or f"declined: {memory_api._DECLINE_CAUSES[token]}."
+                assert head.endswith(tail), (token, override, printed, refusal)
                 assert fallback not in refusal, (token, override, refusal)
                 cells += 1
         assert cells == 2 * len(memory_api._DECLINE_CAUSES)
@@ -2825,7 +2828,7 @@ def test_a_declined_identity_names_its_folder_name_bucket_and_the_pin(
     assert (rows["repoL"]["relation"], rows["repoL"]["rekey"]) == ("legacy_candidate", None), rows
     warned = " ".join(record.getMessage() for record in caplog.records)
     assert "this checkout's folder-name bucket 'repoL' holds 1 memory" in warned, warned
-    assert "pact-project-id" in warned and "another project root" not in warned, warned
+    assert "pact-project-id" in warned and "CLAUDE_PROJECT_DIR" not in warned, warned
 
 
 @pytest.mark.parametrize("verb", [["list"], ["search", "old"], ["status"]])
