@@ -212,6 +212,28 @@ def test_failed_git_archive_is_a_clear_failure(tmp_path: Path) -> None:
     assert not (out / ".plugin-src").exists()
 
 
+def test_every_prepare_git_call_is_bounded_when_config_includes_a_fifo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # git reads [include] paths from a repository's config; one at a FIFO blocks until a writer
+    # opens it. Every prepare git call times out into a clear refusal instead of hanging.
+    repo = _plugin_repo(tmp_path)
+    sha = prepare._git(repo, "rev-parse", "HEAD").strip()
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    with (repo / ".git" / "config").open("a", encoding="utf-8") as fh:
+        fh.write(f"[include]\n\tpath = {fifo}\n")
+    monkeypatch.setattr(prepare, "GIT_TIMEOUT", 2)
+    started = time.monotonic()
+    with pytest.raises(SystemExit, match="timed out"):
+        prepare.check_source(repo, None, None, allow_dirty=False)
+    out = tmp_path / "out"
+    out.mkdir()
+    with pytest.raises(SystemExit, match="git archive .* timed out"):
+        prepare.materialize_plugin(repo, out, "HEAD", None, {"sha": sha})
+    assert time.monotonic() - started < 60
+
+
 def test_dirty_tree_is_refused_before_any_write(tmp_path: Path) -> None:
     repo = _plugin_repo(tmp_path)
     (repo / "pact-plugin" / "keep.txt").write_text("changed", encoding="utf-8")

@@ -134,6 +134,9 @@ def sha256_file(path: Path) -> str:
 # core.excludesFile=/dev/null also turns off git's default per-user ignore file
 # ($XDG_CONFIG_HOME/git/ignore or ~/.config/git/ignore), which config isolation leaves on.
 GIT = ["git", "-c", f"core.excludesFile={os.devnull}"]
+# Every git call here is bounded: git reads a repository's config, including an [include] path
+# that can name a FIFO, and that read blocks until a writer opens it.
+GIT_TIMEOUT = 60
 
 
 def _git_env() -> dict[str, str]:
@@ -155,9 +158,12 @@ def _git(repo: Path, *args: str) -> str:
             capture_output=True,
             text=True,
             env=_git_env(),
+            timeout=GIT_TIMEOUT,
         )
     except subprocess.CalledProcessError as exc:
         raise SystemExit(f"git {' '.join(args)} failed in {repo}: {exc.stderr.strip()}") from exc
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"git {' '.join(args)} timed out after {GIT_TIMEOUT}s in {repo}") from None
     return proc.stdout
 
 
@@ -489,13 +495,17 @@ def materialize_plugin(
         try:
             archive = staging / "plugin.tar"
             with archive.open("wb") as fh:
-                proc = subprocess.run(
-                    [*GIT, "-C", str(repo), "archive", "--format=tar", prov["sha"], "pact-plugin"],
-                    stdout=fh,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    env=_git_env(),
-                )
+                try:
+                    proc = subprocess.run(
+                        [*GIT, "-C", str(repo), "archive", "--format=tar", prov["sha"], "pact-plugin"],
+                        stdout=fh,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        env=_git_env(),
+                        timeout=GIT_TIMEOUT,
+                    )
+                except subprocess.TimeoutExpired:
+                    raise SystemExit(f"git archive {prov['sha']} pact-plugin timed out after {GIT_TIMEOUT}s in {repo}") from None
             if proc.returncode != 0:
                 raise SystemExit(f"git archive {prov['sha']} pact-plugin failed in {repo}: {proc.stderr.strip()}")
             try:
