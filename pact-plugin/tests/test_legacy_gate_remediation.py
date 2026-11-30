@@ -91,7 +91,7 @@ def test_first_read_on_absent_derived_store_answers_empty_with_schema(
 
 
 # ---------------------------------------------------------------------------
-# A folder-name id applies the gate's exclusion arm
+# A folder-name id's own bucket is read without judgement
 # ---------------------------------------------------------------------------
 
 
@@ -129,23 +129,43 @@ def _basename_memory(store: Path) -> PACTMemory:
     return memory
 
 
-def test_folder_name_read_keeps_a_bucket_placed_here(basename_env):
-    """Control: a row under this repository keeps the bucket."""
+def _verdicts(monkeypatch) -> list:
+    """The buckets `_bucket_verdict` judges from here on."""
+    judged = []
+    real = PACTMemory._bucket_verdict
+
+    def spy(self, connection, store, candidate, *args, **kwargs):
+        judged.append(candidate)
+        return real(self, connection, store, candidate, *args, **kwargs)
+
+    monkeypatch.setattr(PACTMemory, "_bucket_verdict", spy)
+    return judged
+
+
+def test_folder_name_read_keeps_a_bucket_placed_here(basename_env, monkeypatch):
+    """A folder-name id's own bucket is read without judgement: with a row
+    under this repository, no verdict is taken and the bucket is the scope."""
     repo, other, store = basename_env
     _seed(store, NAME, files=[repo / "src.py"])
-    assert _basename_memory(store)._read_project_scopes() == (NAME,)
+    memory = _basename_memory(store)
+    judged = _verdicts(monkeypatch)
+    assert memory._read_project_scopes() == (NAME,)
+    assert judged == [] and memory._legacy_scope_state is None, (judged, memory._legacy_scope_state)
 
 
-def test_folder_name_read_keeps_a_bucket_whose_paths_are_gone(basename_env):
-    """A row naming a path that no longer exists is no evidence: a moved
-    no-origin repository keeps its own bucket."""
+def test_folder_name_read_keeps_a_bucket_whose_paths_are_gone(basename_env, monkeypatch):
+    """A moved no-origin repository keeps its own bucket: its rows name paths
+    that no longer exist, and the own bucket is read without judgement."""
     repo, other, store = basename_env
     _seed(store, NAME, files=[other.parent / "moved-away" / "src.py"])
-    assert _basename_memory(store)._read_project_scopes() == (NAME,)
+    memory = _basename_memory(store)
+    judged = _verdicts(monkeypatch)
+    assert memory._read_project_scopes() == (NAME,)
+    assert judged == [] and memory._legacy_scope_state is None, (judged, memory._legacy_scope_state)
 
 
 def test_folder_name_save_into_its_own_bucket_is_not_refused(basename_env):
-    """Control: the write arm refuses only the excluded bucket."""
+    """A folder-name id writes into its own bucket without judgement."""
     repo, other, store = basename_env
     _seed(store, NAME, files=[repo / "src.py"])
     assert _basename_memory(store)._project_id_for_write() == NAME
