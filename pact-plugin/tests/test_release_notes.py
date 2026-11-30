@@ -110,10 +110,16 @@ def test_every_changelog_version_section_is_valid():
         assert code == 0, f"CHANGELOG.md v{version}: {reason}"
 
 
-# A bullet that lost its line break: "- " straight after text (not after a
-# space or another dash), opening as a bullet does here, with a letter, a
-# digit, a backtick, a link's [, an _, a parenthesis, a double quote or bold.
-_GLUED_BULLET = re.compile(r"(?<=[^\s-])- (?:[A-Za-z0-9`\[_(\"]|\*\*)")
+# A bullet that lost its line break: "- " straight after text. After the end
+# of a sentence or a closing mark (. : ) ] " *) it opens as a bullet does here,
+# with a letter, a digit, a backtick, a link's [, an _, a parenthesis, a double
+# quote or bold. After a word or a backtick it must open with a capital, bold,
+# a link or a backtick, so a suspended hyphen ("pre- and post-change", "x86- and
+# arm64", "`--flag`- b") is not one.
+_GLUED_BULLET = re.compile(
+    r"(?:(?<=[.:)\]\"*])- (?:[A-Za-z0-9`\[_(\"]|\*\*))"
+    r"|(?:(?<=[A-Za-z0-9`])- (?:[A-Z\[`]|\*\*))"
+)
 
 
 @pytest.mark.parametrize("line", [
@@ -140,16 +146,37 @@ def test_a_glued_bullet_is_caught(line):
     "a range - Not a bullet, a spaced dash",
     "the --flag-- Name",
     "well-known names",
+    "pre- and post-change reads",
+    "x86- and arm64 builds",
+    "a `--flag`- b option",
 ])
 def test_an_ordinary_line_is_not_a_glued_bullet(line):
     assert not _GLUED_BULLET.search(line), line
+
+
+def _prose_lines(lines):
+    """(number, line) for each line outside a fenced code block."""
+    fenced = False
+    for number, line in enumerate(lines, 1):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        if not fenced:
+            yield number, line
+
+
+def test_a_fenced_line_is_not_scanned():
+    """Control: a line inside a code fence is not prose, so a dash in code
+    there is never read as a glued bullet."""
+    lines = ["text", "```", "echo a.- B", "```", "after.- B"]
+    assert [n for n, _line in _prose_lines(lines)] == [1, 5]
 
 
 def test_no_changelog_bullet_is_glued_to_the_line_before():
     """A list item that lost its line break renders inside the previous one."""
     root = _require_checkout()
     lines = (root / _CHANGELOG_REL).read_text(encoding="utf-8").splitlines()
-    glued = [n for n, line in enumerate(lines, 1) if _GLUED_BULLET.search(line)]
+    glued = [n for n, line in _prose_lines(lines) if _GLUED_BULLET.search(line)]
     assert glued == [], f"CHANGELOG.md lines with a bullet glued mid-line: {glued}"
 
 
