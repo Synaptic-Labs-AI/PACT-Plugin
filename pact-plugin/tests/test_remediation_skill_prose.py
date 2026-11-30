@@ -4481,18 +4481,47 @@ def _function_table(graph, owner: str, node) -> bool:
     )
 
 
+class _LOOP_ITEM:
+    """A loop or comprehension variable, as `_computed_callee_calls` binds it."""
+
+
 def _computed_callee_calls(graph) -> list:
     """`module.py:line` and source for each call with a positional argument
     whose callee is computed: a subscript (`KINDS[k](x)`), the result of
     another call (`getattr(m, "Found")(x)`), or a local the same function
-    binds to either (`maker = KINDS[k]; maker(x)`), in any def or
+    binds to either (`maker = KINDS[k]; maker(x)`), a conditional or boolean
+    choice (`(A if c else B)(x)`, `(T.get(k) or A)(x)`), or a loop or
+    comprehension variable (`for f in T.values(): f(x)`), in any def or
     module-level code of the loaded graph. `_field_values` cannot see which
     class such a call builds, so a field it fills by position is not read.
     A lookup in a function table (`_function_table`) is not counted, through
     a subscript or `.get`: it holds no class."""
     import ast
 
+    methods = {name.rpartition(".")[2] for _owner, name in graph.defs if "." in name}
+
+    def chosen(owner, part) -> bool:
+        # A branch of a choice that can build a project class: a computed
+        # callee, a name that is not one of the module's functions, or an
+        # attribute of a project module's name that names no project method.
+        # A method of a local or parameter (`budget.spend`) builds none.
+        if isinstance(part, ast.Lambda):
+            return False
+        if isinstance(part, ast.Name):
+            return (owner, part.id) not in graph.defs or part.id in graph.classes.get(owner, {})
+        if isinstance(part, ast.Attribute):
+            return part.attr not in methods and isinstance(part.value, ast.Name) and (
+                graph.project_name(part.value.id, owner) is not None)
+        return computed(owner, part)
+
     def computed(owner, value) -> bool:
+        if isinstance(value, (ast.IfExp, ast.BoolOp)):
+            # `(A if c else B)(x)`, `(T.get(k) or A)(x)`: the callee is chosen
+            # where it is called, so a choice that can be a class is counted.
+            return any(chosen(owner, part) for part in (
+                [value.body, value.orelse] if isinstance(value, ast.IfExp) else value.values))
+        if isinstance(value, _LOOP_ITEM):
+            return True
         if isinstance(value, ast.Subscript):
             return not _function_table(graph, owner, value.value)
         if isinstance(value, ast.Call):
@@ -4514,6 +4543,11 @@ def _computed_callee_calls(graph) -> list:
             for target in targets:
                 if isinstance(target, ast.Name) and getattr(statement, "value", None) is not None:
                     locals_.setdefault(target.id, []).append(statement.value)
+            if isinstance(statement, (ast.For, ast.AsyncFor, ast.comprehension)):
+                # `for f in T.values(): f(x)`: an item of a container.
+                for target in ast.walk(statement.target):
+                    if isinstance(target, ast.Name):
+                        locals_.setdefault(target.id, []).append(_LOOP_ITEM())
         for call in ast.walk(node):
             if not (isinstance(call, ast.Call) and call.args):
                 continue
@@ -4551,7 +4585,9 @@ def test_a_computed_callee_call_is_found(tmp_path, monkeypatch):
     directly or through a local; a call of a name, a parameter, a method or
     a lookup in a table of the module's own functions is not, and a table
     that also holds a class, or that a function writes into later, is not a
-    function table."""
+    function table. A choice of callee (`(A if c else B)(x)`, `(T.get(k) or
+    A)(x)`) and a loop variable called (`for make in T.values()`) are found;
+    a choice between a parameter's method and a lambda is not."""
     import sys
 
     package = tmp_path / "pkg"
@@ -4573,7 +4609,13 @@ def test_a_computed_callee_call_is_found(tmp_path, monkeypatch):
         "def by_mixed(name, args):\n    return MIXED[name](args)\n\n"
         "LATER = {'run': run}\n\n"
         "def fill():\n    LATER.update(found=Found)\n\n"
-        "def by_later(name, args):\n    return LATER[name](args)\n"
+        "def by_later(name, args):\n    return LATER[name](args)\n\n"
+        "class Other:\n    pass\n\n"
+        "def by_choice(flag, args):\n    return (Found if flag else Other)(args)\n\n"
+        "def by_or(name, args):\n    return (KINDS.get(name) or Other)(args)\n\n"
+        "def by_loop(args):\n    for make in KINDS.values():\n        make(args)\n\n"
+        "def method_or_lambda(budget, args):\n    spend = budget.spend if budget else (lambda n: None)\n"
+        "    return spend(args)\n"
     )
     monkeypatch.setattr(sys.modules[__name__], "_PROJECT_ROOTS", (tmp_path,))
     graph = _DetectionGraph()
@@ -4581,6 +4623,7 @@ def test_a_computed_callee_call_is_found(tmp_path, monkeypatch):
     found = _computed_callee_calls(graph)
     assert {site.split(" ", 1)[0] for site in found} == {
         "pkg.m.py:9", "pkg.m.py:12", "pkg.m.py:21", "pkg.m.py:25", "pkg.m.py:40", "pkg.m.py:48",
+        "pkg.m.py:54", "pkg.m.py:57", "pkg.m.py:61",
     }, found
 
 
