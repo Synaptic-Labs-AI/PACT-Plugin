@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 import pytest
+from fifo_watchdog import fifo_watchdog
 
 from runner import reverify, track_b, verdict
 
@@ -74,7 +75,8 @@ def test_read_junit_refuses_a_link_a_fifo_and_an_oversized_report(tmp_path: Path
     assert verdict.read_junit(link) == (verdict.empty_counts(), verdict.REPORT_UNREADABLE)
     fifo = tmp_path / "fifo.xml"
     os.mkfifo(fifo)
-    assert verdict.read_junit(fifo) == (verdict.empty_counts(), verdict.REPORT_UNREADABLE)
+    with fifo_watchdog(fifo):
+        assert verdict.read_junit(fifo) == (verdict.empty_counts(), verdict.REPORT_UNREADABLE)
     monkeypatch.setattr(verdict, "REPORT_READ_LIMIT", len(GOOD) - 1)
     assert verdict.read_junit(good) == (verdict.empty_counts(), verdict.REPORT_UNREADABLE)
     monkeypatch.setattr(verdict, "REPORT_READ_LIMIT", len(GOOD))
@@ -2036,15 +2038,18 @@ def test_every_runner_git_read_is_bounded_when_config_includes_a_fifo(
         fh.write(f"[include]\n\tpath = {fifo}\n")
     monkeypatch.setattr(track_b, "GIT_TIMEOUT", 2)
     started = time.monotonic()
+    # Each call under its own watchdog: one with no timeout fails by name instead of hanging.
     for args in (("rev-parse", "HEAD"), ("branch", "--show-current")):
-        with pytest.raises(subprocess.TimeoutExpired):
+        with fifo_watchdog(fifo), pytest.raises(subprocess.TimeoutExpired):
             track_b._git(repo, *args)
-    with pytest.raises(subprocess.TimeoutExpired):
+    with fifo_watchdog(fifo), pytest.raises(subprocess.TimeoutExpired):
         track_b._info_attributes(repo)  # never None: None would let a trusted verb run
-    with pytest.raises(subprocess.TimeoutExpired):
+    with fifo_watchdog(fifo), pytest.raises(subprocess.TimeoutExpired):
         track_b._git(repo, "status", "--porcelain", trusted=True)
-    assert track_b._changed_paths(repo, "bench") is None
-    assert track_b._git_text("rev-parse", "HEAD", repo=repo) is None
+    with fifo_watchdog(fifo):
+        assert track_b._changed_paths(repo, "bench") is None
+    with fifo_watchdog(fifo):
+        assert track_b._git_text("rev-parse", "HEAD", repo=repo) is None
     assert time.monotonic() - started < 60
 
 

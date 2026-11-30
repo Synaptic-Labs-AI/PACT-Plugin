@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from fifo_watchdog import fifo_watchdog
 
 from external.runner import prepare
 
@@ -216,7 +217,9 @@ def test_every_prepare_git_call_is_bounded_when_config_includes_a_fifo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # git reads [include] paths from a repository's config; one at a FIFO blocks until a writer
-    # opens it. Every prepare git call times out into a clear refusal instead of hanging.
+    # opens it. Every prepare git call times out into a clear refusal instead of hanging: the
+    # worktree and --plugin-ref provenance reads, the plugin.json show, the worktree ls-files
+    # and the ref archive. Each runs under its own watchdog, so an unbounded one fails by name.
     repo = _plugin_repo(tmp_path)
     sha = prepare._git(repo, "rev-parse", "HEAD").strip()
     fifo = tmp_path / "fifo"
@@ -225,11 +228,18 @@ def test_every_prepare_git_call_is_bounded_when_config_includes_a_fifo(
         fh.write(f"[include]\n\tpath = {fifo}\n")
     monkeypatch.setattr(prepare, "GIT_TIMEOUT", 2)
     started = time.monotonic()
-    with pytest.raises(SystemExit, match="timed out"):
+    with fifo_watchdog(fifo), pytest.raises(SystemExit, match="git rev-parse HEAD timed out"):
         prepare.check_source(repo, None, None, allow_dirty=False)
+    with fifo_watchdog(fifo), pytest.raises(SystemExit, match=r"git rev-parse HEAD\^\{commit\} timed out"):
+        prepare.check_source(repo, "HEAD", None, allow_dirty=False)
+    with fifo_watchdog(fifo):
+        # The version read refuses into "unknown", the same as any other show failure.
+        assert prepare.plugin_version(repo, sha, None) == "unknown"
     out = tmp_path / "out"
     out.mkdir()
-    with pytest.raises(SystemExit, match="git archive .* timed out"):
+    with fifo_watchdog(fifo), pytest.raises(SystemExit, match="git ls-files .* timed out"):
+        prepare.materialize_plugin(repo, out, None, None, {"sha": sha})
+    with fifo_watchdog(fifo), pytest.raises(SystemExit, match="git archive .* timed out"):
         prepare.materialize_plugin(repo, out, "HEAD", None, {"sha": sha})
     assert time.monotonic() - started < 60
 

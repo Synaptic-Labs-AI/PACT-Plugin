@@ -21,6 +21,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from fifo_watchdog import fifo_watchdog
 
 from runner import track_b
 
@@ -189,7 +190,8 @@ def test_read_evidence_refuses_links_fifos_and_oversize_files(tmp_path: Path) ->
     assert track_b._read_evidence(regular, limit=2) is None
     # Neither of these may block or read forever.
     assert track_b._read_evidence(link) is None
-    assert track_b._read_evidence(fifo) is None
+    with fifo_watchdog(fifo):
+        assert track_b._read_evidence(fifo) is None
 
 
 def test_a_planted_link_in_the_transcript_tree_makes_its_values_missing(tmp_path: Path) -> None:
@@ -221,7 +223,8 @@ def test_an_unreadable_transcript_is_missing_never_an_undercount(
         os.mkfifo(other)
     else:
         other.write_text(json.dumps(_assistant("m2", "r2", 7)) + "\n{not json\n" + json.dumps(_assistant("m3", "r3", 7)) + "\n", encoding="utf-8")
-    evidence, errors = track_b.collect_evidence(tmp_path)
+    with fifo_watchdog(other):
+        evidence, errors = track_b.collect_evidence(tmp_path)
     assert evidence["tokens"] is None
     assert [note.split(": ", 2)[:2] for note in errors] == [["EvidenceUnreadable", "tokens"]]
 
@@ -659,7 +662,8 @@ def test_isolation_scan_fails_closed_on_a_file_it_cannot_read(tmp_path: Path) ->
     try:
         if os.access(locked, os.R_OK):
             pytest.skip("running as a user that can read a mode-000 file")
-        scan = track_b.isolation_scan([run_dir, live], live, tmp_path / "temp", [TOKEN], harness_root=run_dir)
+        with fifo_watchdog(run_dir / "workspace" / "pipe"):
+            scan = track_b.isolation_scan([run_dir, live], live, tmp_path / "temp", [TOKEN], harness_root=run_dir)
     finally:
         if locked.exists():
             locked.chmod(0o600)

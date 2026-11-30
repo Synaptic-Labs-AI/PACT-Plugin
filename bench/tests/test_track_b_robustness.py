@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 import pytest
+from fifo_watchdog import fifo_watchdog
 
 from runner import track_b
 
@@ -172,7 +173,7 @@ def test_result_writes_never_follow_a_planted_link(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         track_b.open_result_append(run_dir, "log.jsonl")
     os.mkfifo(run_dir / "fifo.jsonl")
-    with pytest.raises(OSError):  # refused, never blocked on
+    with fifo_watchdog(run_dir / "fifo.jsonl"), pytest.raises(OSError):  # refused, never blocked on
         track_b.open_result_append(run_dir, "fifo.jsonl")
     (run_dir / ".lock").symlink_to(tmp_path / "operator-lock")  # a link to a missing path is not created
     with pytest.raises(OSError):
