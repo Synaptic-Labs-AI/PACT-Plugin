@@ -406,23 +406,29 @@ def test_the_remote_and_the_pin_share_one_unreserved_set():
     assert pi._UNRESERVED_CHARS == UNRESERVED_CHARS
 
 
-def test_a_mixed_case_pin_and_its_lower_case_origin_are_one_owner(tmp_path):
+def test_a_mixed_case_pin_and_its_lower_case_origin_are_one_owner(tmp_path, monkeypatch):
     """The cold review's layout: clone B pinned to github.com/Acme/Widget and
     clone A on origin github.com/acme/widget have one id. Judged from A, B
-    is the same owner. Judged from B the answer is one-way on purpose: a
-    pinned session has no origin url to compare (`_own_identity` gives
-    None), so A stays a rival, which fails closed."""
+    is the same owner. Judged from B the answer is one-way on purpose: B's
+    session asks `_own_identity`, which gives no origin url for a pinned
+    session, so A stays a rival, which fails closed. RED WHEN a pinned
+    session's `_own_identity` carries its origin url."""
     from scripts import project_identity as pi
+    from scripts.memory_api import PACTMemory
 
     assert_outside_repository(tmp_path)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     a = make_repo(tmp_path / "a" / "widget", remote="https://github.com/acme/widget.git")
     b = make_repo(tmp_path / "b" / "widget", remote="https://github.com/acme/widget.git")
     (b / ".git" / "pact-project-id").write_text("github.com/Acme/Widget\n", encoding="utf-8")
     assert pi.read_override(b / ".git").value == "github.com/acme/widget"
     assert pi.detect_id_for_root(a, a / ".git", asked_root=a).project_id == "github.com/acme/widget"
     assert checkout_is_same_owner(str(b), "github.com/acme/widget", "https://github.com/acme/widget.git") is True
-    # From B: the pinned session's own url is None, so A is judged a rival.
-    assert checkout_is_same_owner(str(a), "github.com/acme/widget", None) is False
+    # From B: the pinned session's own identity, as the gate reads it.
+    monkeypatch.chdir(b)
+    own = PACTMemory(session_id="s", db_path=tmp_path / "m.db")._own_identity(b / ".git")
+    assert own == ("github.com/acme/widget", None), own
+    assert checkout_is_same_owner(str(a), *own) is False
 
 
 @pytest.mark.parametrize("pin, expected", [
