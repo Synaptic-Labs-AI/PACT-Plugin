@@ -752,6 +752,40 @@ def check_report(run: Path) -> None:
         assert line in report, f"{run}: report does not state {line!r}"
 
 
+def check_reproduction(run: Path, report: str, derivation: dict) -> None:
+    """A re-derivation's Reproduction section names both inputs the re-verification reads (the
+    retained run and a probe prepared at the named plugin commit) and says which counts depend
+    on the host, so a reader can repeat it and knows which differences are host noise."""
+    match = re.search(r"^## Reproduction\n(.*?)(?=^## |\Z)", report, re.M | re.S)
+    assert match, f"{run}: report has no Reproduction section"
+    section = " ".join(re.sub(r"\\\n", " ", match.group(1)).split())
+    expected_sha = (derivation.get("plugin") or {}).get("expected_sha") or ""
+    for needed in (
+        "--probe",
+        f"--plugin-ref {expected_sha}",
+        "Put the copy inside the repository",
+        "reproduce only on a host where no other work by the same OS user leaves an orphaned process",
+    ):
+        assert needed in section, f"{run}: Reproduction section does not state {needed!r}"
+    assert "every input is read from `--source`" not in section, f"{run}: Reproduction claims --source is the only input"
+
+
+def test_a_re_derived_report_names_every_reproduction_input() -> None:
+    derived = [run for run in _runs() if _scorecard(run).get("derivation")]
+    assert derived, "no committed re-derived Track B run found"
+    for run in derived:
+        check_reproduction(run, (run / "report.md").read_text(encoding="utf-8"), _scorecard(run)["derivation"])
+
+
+def test_the_reproduction_check_refuses_a_source_only_section(tmp_path: Path) -> None:
+    report = (
+        "## Reproduction\n\nAnyone can repeat it from wherever the run directory is copied (every input is read\n"
+        "from `--source`):\n\n    reverify.py --source run --plugin-sha 1befafb3\n\n## Interpretation\n"
+    )
+    with pytest.raises(AssertionError, match="does not state '--probe'"):
+        check_reproduction(tmp_path, report, {"plugin": {"expected_sha": "1befafb3"}})
+
+
 def test_report_carries_the_committed_numbers() -> None:
     for run in _runs():
         check_report(run)

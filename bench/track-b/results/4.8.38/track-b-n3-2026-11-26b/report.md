@@ -199,17 +199,35 @@ does and does not isolate.
 
 The sessions cannot be re-run by the shipped runner: these rows came from an
 earlier revision, and a live run needs a provider and PTYs. Anyone holding the
-retained run can repeat the re-verification and the aggregation, from wherever
-the run directory is copied (every input is read from `--source`), provided the
-copy keeps file modification times (`cp -a` or `rsync -a`; a plain copy makes
-workspace files newer than `pty.log` and fails integrity):
+retained run can repeat the re-verification and the aggregation. It reads two
+inputs:
+
+- The retained run directory, given as `--source`. Copy it with its file
+  modification times kept (`cp -a` or `rsync -a`); a plain copy makes
+  workspace files newer than `pty.log` and fails integrity. Put the copy inside
+  the repository: from a copy outside it, `derivation.source` records an
+  absolute host path, which the committed-results test refuses.
+- A probe prepared at the plugin commit the sessions ran, given as `--probe`.
+  The re-verification refuses a probe whose manifest names any other commit, and
+  redacts the provider token the probe holds. Prepare it with
+  `bench/pact-bench prepare --plugin-ref 1befafb314dd8124ad9225b87d0d5b064f0a6af6 --out bench/.runs/external/probe`,
+  which also reads the provider settings and token files that `prepare` names.
+
+Then run:
 
     bench/.venv/bin/python bench/runner/reverify.py \
       --source bench/.runs/track-b/n3-2026-11-26b --run-id track-b-n3-2026-11-26b \
       --model 'deepseek-flash[1m]' --samples 3 --derived-session-cap 1800 \
       --plugin-sha 1befafb314dd8124ad9225b87d0d5b064f0a6af6 \
+      --probe bench/.runs/external/probe \
       --caveats-file bench/track-b/results/4.8.38/track-b-n3-2026-11-26b/reverify-caveats.json \
       --out bench/.runs/track-b/n3-2026-11-26b-reverify
+
+The verdicts, rates, means, tokens and caps reproduce exactly. The `unclean`,
+`unclean_outcome_passes` and `isolation_unrecorded` counts reproduce only on a
+host where no other work by the same OS user leaves an orphaned process during
+the run: the leftover-process check lists every such process of that user, so
+another tool's orphan marks a row not clean and moves those counts.
 
 To produce a NEW dataset with the shipped runner and its defaults:
 
