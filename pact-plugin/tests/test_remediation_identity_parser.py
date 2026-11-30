@@ -579,8 +579,8 @@ class TestAWorktreeOfASubmodule:
 class TestAnUnparseableScpRemoteStillDeclines:
     """A value git reads as scp but our grammar cannot split (more than one
     `@`, or a backslash) is a present network remote: it must DECLINE, never
-    fall through to the folder name. The shared corpus is the set both
-    remote parsers refuse."""
+    fall through to the folder name. The shared corpus is the set the backlog
+    slug refuses through the memory parser (`SHARED_REFUSALS`)."""
 
     @pytest.mark.parametrize("os_name", ["posix", "nt"])
     def test_every_shared_refusal_declines(self, monkeypatch, os_name):
