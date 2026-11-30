@@ -518,11 +518,10 @@ class TestCwdRungDisclosesAnOperatorPin:
             _process_repo_must_not_answer,
         )
 
-        # POSITIVE PROOF OF THE RUNG: the walk lands on this repo, and the
-        # explicit cwd-root lookup resolves the REAL `.git`, so the source
-        # assertion cannot be satisfied by a higher rung or by a mocked
-        # common dir.
-        assert PACTMemory._find_project_root(Path.cwd()) == repo.resolve()
+        # POSITIVE PROOF OF THE RUNG: the explicit cwd-root lookup resolves
+        # the REAL `.git`, so the source assertion cannot be satisfied by a
+        # mocked common dir. (The walk itself is stubbed above to land on this
+        # repo, so it is not checked here.)
         assert memory_api.main_repo_common_dir(str(repo)) == common.resolve()
 
         detected = PACTMemory._detect_project_identity_with_legacy()
