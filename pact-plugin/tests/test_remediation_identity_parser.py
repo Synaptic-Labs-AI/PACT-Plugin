@@ -2254,9 +2254,17 @@ def _wait_until_waiting_in_open(proc):
         time.sleep(1)
         return
     deadline = time.monotonic() + 30
+    named = False
     while True:
         assert proc.poll() is None, "the writer exited before its open waited"
-        if wchan.read_text() == "wait_for_partner":
+        state = wchan.read_text()
+        if state == "wait_for_partner":
+            return
+        # A kernel that hides the wait channel answers "0" for good: after
+        # two seconds of nothing else, wait as where /proc is absent.
+        named = named or state != "0"
+        if not named and time.monotonic() > deadline - 28:
+            time.sleep(1)
             return
         assert time.monotonic() < deadline, "the writer never waited in its open"
         time.sleep(0.01)
