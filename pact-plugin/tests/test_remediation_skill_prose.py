@@ -4809,11 +4809,13 @@ def _env_from_call_sites(graph, scanned, parameter_keys: dict) -> list:
     """(condition, site, target) for every call in `scanned` of a function
     in `parameter_keys`, once for each parameter of it that names an
     environment key: the constant or module-constant argument there, or a
-    report naming the call. A method called on an attribute binds its first
+    report naming the call; and a report for each such function no scanned
+    call passes a key to (one reached as a value, through `partial` or
+    `map`). A method called on an attribute binds its first
     parameter (`_binds_its_first`), so its arguments start at the next."""
     import ast
 
-    found = []
+    found, passed = [], set()
     for key, scope in scanned:
         constants = graph.constants[key[0]]
         for node in ast.walk(scope):
@@ -4823,6 +4825,7 @@ def _env_from_call_sites(graph, scanned, parameter_keys: dict) -> list:
             if target not in parameter_keys:
                 continue
             site = f"{key[0]}.py:{node.lineno}"
+            passed.add(target)
             shift = _call_shift(target, graph.defs[target], node)
             for position in sorted(parameter_keys[target]):
                 index = position - shift
@@ -4835,6 +4838,11 @@ def _env_from_call_sites(graph, scanned, parameter_keys: dict) -> list:
                     found.append((("env", constants[argument.id]), site, target))
                 else:
                     found.append((("env", f"<{target[0]}.{target[1]}: argument at {site}>"), site, target))
+    # A reader reached with no call the scan can see (handed to `partial`,
+    # `map` or another function as a value) reads keys nobody here names.
+    for target in sorted(set(parameter_keys) - passed):
+        found.append((("env", f"<{target[0]}.{target[1]}: a key parameter no call site passes>"),
+                      f"{target[0]}.py", target))
     return found
 
 
@@ -9435,3 +9443,32 @@ def test_a_table_written_after_its_display_is_listed_unresolved(tmp_path, monkey
     )
     sources, unresolved = _traced_rows(tmp_path, monkeypatch, source)
     assert unresolved, (sources, unresolved)
+
+
+def test_a_key_parameter_with_no_call_site_is_reported(tmp_path, monkeypatch):
+    """A function reading the environment through a parameter, reached only
+    as a value handed to `functools.partial`, has no call site the scan can
+    read the key from, so the read is reported rather than dropped."""
+    import sys
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "m.py").write_text(
+        "import functools\nimport os\n\n\n"
+        "def reader(key):\n    return os.environ.get(key)\n\n\n"
+        "def caller():\n    return functools.partial(reader, 'HIDDEN')()\n"
+    )
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "_PROJECT_ROOTS", (tmp_path,))
+    monkeypatch.setattr(module, "DETECTION_MODULES", ("pkg.m",))
+    monkeypatch.setattr(module, "DETECTION_ENTRY", ("pkg.m", "caller"))
+    monkeypatch.setattr(module, "PASS_SETUPS", ())
+
+    def no_openings(graph):
+        graph.opening_classes, graph.opening_locals = {}, {}
+        return {}
+
+    monkeypatch.setattr(module, "_pass_openings", no_openings)
+    envs = sorted(condition[1] for condition in route_inputs() if condition[0] == "env")
+    assert envs == ["<pkg.m.reader: a key parameter no call site passes>"], envs
