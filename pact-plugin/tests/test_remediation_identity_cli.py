@@ -2693,7 +2693,10 @@ class TestEachCliCommandAsksGitEachQuestionOnce:
             return done, questions
 
         documents = {p: p.read_bytes() for p in identity_env.rglob("CLAUDE.md")}
-        assert run(["setup"])[0].returncode == 0
+        made, setup_questions = run(["setup"])
+        assert made.returncode == 0, made.stderr
+        # `setup` asks git too; it repeats no question either.
+        assert sorted({q for q in setup_questions if setup_questions.count(q) > 1}) == [], setup_questions
         # `search --current-file` is given a tracked file of the checkout, as a user passes it.
         tracked = root / "README"
         assert tracked.is_file()  # control
@@ -2716,6 +2719,26 @@ class TestEachCliCommandAsksGitEachQuestionOnce:
         assert repeated == {name: [] for name, _, _ in _EVERY_CLI_COMMAND}, (asked, repeated)
         # Control: no command wrote a CLAUDE.md under the test's tree.
         assert {p: p.read_bytes() for p in identity_env.rglob("CLAUDE.md")} == documents
+
+
+def test_every_cli_command_is_in_the_git_question_census():
+    """`_EVERY_CLI_COMMAND` (with `setup`, run first) covers every command the
+    parser takes, and every `project-id` action. RED WHEN a subcommand is
+    added to the parser and not to the census."""
+    import argparse
+
+    from scripts.cli import build_parser
+
+    def actions(parser):
+        return next(
+            action.choices for action in parser._actions if isinstance(action, argparse._SubParsersAction)
+        )
+
+    commands = actions(build_parser())
+    covered = {argv[0] for _name, argv, _document in _EVERY_CLI_COMMAND} | {"setup"}
+    assert set(commands) == covered, (sorted(commands), sorted(covered))
+    project_id = {argv[1] for _name, argv, _document in _EVERY_CLI_COMMAND if argv[0] == "project-id"}
+    assert set(actions(commands["project-id"])) == project_id, sorted(project_id)
 
 
 def test_the_legacy_write_refusal_says_the_printed_rekey_is_a_preview(identity_env, monkeypatch):
