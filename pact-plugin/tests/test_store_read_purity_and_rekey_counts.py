@@ -941,7 +941,7 @@ class TestAPreCtStoreIsReadableWithoutAMigration:
         conn = sqlite3.connect(str(path))
         columns = {r[1] for r in conn.execute("PRAGMA table_info(memories)")}
         conn.close()
-        assert "reasoning_chains" not in columns
+        assert not columns & {"reasoning_chains", "agreements_reached", "disagreements_resolved"}, columns
 
 
 class TestAReadDefersTheEmbeddingMigration:
