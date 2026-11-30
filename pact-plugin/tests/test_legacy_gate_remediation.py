@@ -2385,6 +2385,7 @@ def test_a_refused_project_id_or_to_value_is_never_echoed_or_stored(tmp_path):
     for cwd, args in cases:
         result = subprocess.run(
             cli + args + ["--db-path", str(store)], cwd=cwd, env=env, capture_output=True, text=True,
+            timeout=120,
         )
         assert result.returncode != 0, (args, result.stdout)
         assert CANARY not in result.stdout + result.stderr, (args, result.stdout + result.stderr)
@@ -2455,7 +2456,7 @@ def test_a_remote_helper_origin_shows_the_helper_detail_and_no_command(tmp_path,
     cli = [sys.executable, str(Path(__file__).resolve().parents[1] / "skills/pact-memory/scripts/cli.py")]
     result = subprocess.run(
         cli + ["project-id", "show", "--db-path", str(store)],
-        cwd=repo, env=env, capture_output=True, text=True,
+        cwd=repo, env=env, capture_output=True, text=True, timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     shown = json.loads(result.stdout)["result"]
@@ -2465,7 +2466,7 @@ def test_a_remote_helper_origin_shows_the_helper_detail_and_no_command(tmp_path,
     assert token not in result.stdout + result.stderr
     saved = subprocess.run(
         cli + ["save", "--no-sync", json.dumps({"context": "c"}), "--db-path", str(store)],
-        cwd=repo, env=env, capture_output=True, text=True,
+        cwd=repo, env=env, capture_output=True, text=True, timeout=120,
     )
     assert saved.returncode == 0, saved.stdout + saved.stderr
     assert token not in saved.stdout + saved.stderr
