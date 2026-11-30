@@ -1237,13 +1237,20 @@ def _callee_readers(paths) -> list:
     for path in paths:
         text = Path(path).read_text(encoding="utf-8")
         parsed.append((path, ast.parse(text), compile(text, str(path), "exec")))
-    imported = {}
-    for path, tree, code in parsed:
-        reader = _CalleeReader(tree, code)
-        imported[Path(path).stem] = {
-            name for (key, name), sources in reader.sources.items()
-            if key is None and any(reader.source_may_be(s) for s in sources)
-        }
+    # To a fixed point, so a name re-exported through any number of modules
+    # (`from origin import X` in a module another imports X from) is read.
+    imported: dict = {}
+    while True:
+        found = {}
+        for path, tree, code in parsed:
+            reader = _CalleeReader(tree, code, imported)
+            found[Path(path).stem] = {
+                name for (key, name), sources in reader.sources.items()
+                if key is None and any(reader.source_may_be(s) for s in sources)
+            }
+        if found == imported:
+            break
+        imported = found
     return [(path, tree, _CalleeReader(tree, code, imported)) for path, tree, code in parsed]
 
 

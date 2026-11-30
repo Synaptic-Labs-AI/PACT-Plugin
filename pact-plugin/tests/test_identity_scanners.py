@@ -69,6 +69,25 @@ def test_a_spread_mapping_s_elements_are_read(tmp_path, source, flagged):
     path = tmp_path / "m.py"
     path.write_text(source, encoding="utf-8")
     assert bool(call_result_callees([path])) is flagged
+
+
+def _modules(tmp_path, modules):
+    for stem, source in modules.items():
+        (tmp_path / f"{stem}.py").write_text(source, encoding="utf-8")
+    return sorted(tmp_path.glob("*.py"))
+
+
+def test_a_call_result_re_exported_through_a_module_is_read(tmp_path):
+    """A module-level call result imported through a module that only
+    re-exports it is a call-result callee where it is called. RED WHEN
+    imports are followed one step only."""
+    paths = _modules(tmp_path, {
+        "origin": "def make():\n    return print\n\nRESULT = make()\n",
+        "middle": "from origin import RESULT\n",
+        "user": "from middle import RESULT\n\ndef f():\n    RESULT()\n",
+    })
+    assert [site[:2] for site in call_result_callees(paths)] == [("user.py", 4)]
+
     def test_the_callee_reader_reads_every_binding_in_the_identity_scope(self):
         """The ban above is only as wide as its reader: every name the
         compiled identity-scope modules bind is read by some binding form."""
