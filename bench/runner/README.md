@@ -285,7 +285,8 @@ is closable by environment-only isolation:
   recorded, so nothing under `quarantine/` holds the token. The scan creates
   that store itself: a quarantine entry already in the run directory is scanned
   like any other entry, and a file is never moved into a store the scan did not
-  create or through a link (it is deleted, with its size recorded).- The archive renames workspace/, config/ and plugin/ into the run directory when both
+  create or through a link (it is deleted, with its size recorded).
+- The archive renames workspace/, config/ and plugin/ into the run directory when both
   are on one filesystem; otherwise it copies them, keeping links as links and
   skipping FIFOs and sockets. home/ and tmp/ are not archived.
 - Limit: the subject runs as the operator's OS user, so it can still open any
