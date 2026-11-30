@@ -2329,11 +2329,18 @@ def git_refuses_ownership(start) -> bool:
         line = line.lstrip()
         if not line.startswith(prefix):
             continue
+        raw = os.fsdecode(line[len(prefix):])
+        # git 2.56 shell-quotes the path only when it must (measured); an
+        # older git printed it as written, so a path with a space arrives
+        # unquoted. Both readings are tried; each must name `start`.
+        readings = [raw]
         try:
-            named = shlex.split(os.fsdecode(line[len(prefix):]))
+            named = shlex.split(raw)
         except ValueError:
-            continue
-        if len(named) == 1 and os.path.realpath(named[0]) == asked:
+            named = []
+        if len(named) == 1:
+            readings.append(named[0])
+        if any(os.path.realpath(reading) == asked for reading in readings):
             return True
     return False
 

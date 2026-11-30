@@ -4049,3 +4049,26 @@ def test_a_failure_to_start_git_is_not_kept_by_the_git_dir_memo(tmp_path, monkey
     finally:
         pi.DETECTION_GIT_DIRS.reset(token)
     assert len(calls) == 2, calls
+
+
+@pytest.mark.parametrize("quoted", [True, False])
+def test_the_ownership_hint_is_read_quoted_or_as_written(tmp_path, monkeypatch, quoted):
+    """git 2.56 shell-quotes the safe.directory path only when it must; an
+    older git printed it as written. A path with a space is read either way,
+    and still must name the asked directory. RED WHEN only the shell-quoted
+    form is understood."""
+    start = tmp_path / "own dir"
+    start.mkdir()
+    path = f"'{start}'" if quoted else str(start)
+    stderr = (
+        "fatal: detected dubious ownership in repository at '" + str(start) + "'\n"
+        "To add an exception for this directory, call:\n\n"
+        "\tgit config --global --add safe.directory " + path + "\n"
+    ).encode()
+
+    def run(command, *args, **kwargs):
+        return subprocess.CompletedProcess(command, 128, b"", stderr)
+
+    monkeypatch.setattr(pi.subprocess, "run", run)
+    assert pi.git_refuses_ownership(str(start)) is True
+    assert pi.git_refuses_ownership(str(tmp_path)) is False
