@@ -2478,7 +2478,7 @@ class TestEveryRouteEntryConditionIsARoute:
         by another method, and no memory script sets an attribute by
         `setattr` or its kin or touches an object's `__dict__`. So the detected identity a command's store work reads is
         the one `__init__` detected. An identity attribute set anywhere else
-        in the memory scripts, on any object, fails here too."""
+        in the memory scripts or the hooks, on any object, fails here too."""
         import ast
 
         tree = ast.parse((SCRIPTS / "memory_api.py").read_text(encoding="utf-8"))
@@ -2527,11 +2527,17 @@ class TestEveryRouteEntryConditionIsARoute:
                                         "d.update(a=1)\n"))) == sorted([
             "setattr(memory, '_project_id', x)", "object.__setattr__(m, 'a', 1)", "m.__dict__", "self.__dict__",
         ])  # control: each form is found, a plain dict update is not
-        found = [f"{path.name}: {call}" for path in sorted(SCRIPTS.rglob("*.py"))
+        # The memory scripts and every hook, which import memory_api too (the
+        # backlog writer builds a PACTMemory).
+        files = sorted(SCRIPTS.rglob("*.py")) + sorted(
+            path for path in (PLUGIN_ROOT / "hooks").rglob("*.py") if "__pycache__" not in path.parts
+        )
+        assert PLUGIN_ROOT / "hooks" / "shared" / "backlog.py" in files  # control: the hooks are read
+        found = [f"{path.name}: {call}" for path in files
                  for call in setters(tree if path == SCRIPTS / "memory_api.py" else ast.parse(path.read_text()))]
         assert found == [], found
         elsewhere = []
-        for path in sorted(SCRIPTS.rglob("*.py")):
+        for path in files:
             module = tree if path == SCRIPTS / "memory_api.py" else ast.parse(path.read_text())
             skip = {id(part) for part in assigned(init)} if module is tree else set()
             elsewhere += [f"{path.name}:{part.lineno} {ast.unparse(part)}" for part in assigned(module)
