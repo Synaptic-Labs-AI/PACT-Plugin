@@ -592,10 +592,13 @@ class TestGetRelatedFilesViaMemories:
         assert get_related_files_via_memories(
             db_conn, "/src/a.py", "ours"
         ) == ["/src/b.py"], "the in-scope memory's pair disappeared"
-        # `None` keeps `get_file_ids`' meaning at the START: the NULL-project
-        # row, not "no filter". A NULL-project pair still resolves — and,
-        # because neither scope clause is emitted, so does every other file
-        # the same memory links anywhere in the store.
+        # `None` is the module's unscoped seam, by design: at the START it
+        # keeps `get_file_ids`' meaning (the NULL-project row), and the join
+        # takes no scope clause, so every file the same memory links anywhere
+        # in the store is returned, including another bucket's. PACTMemory
+        # never calls with None (it passes its read scopes), and
+        # test_memory_database's test_an_unscoped_call_still_returns_the_whole_store
+        # pins that breadth for the read seams.
         null_start = track_file(db_conn, "/src/c.py", None)
         null_other = track_file(db_conn, "/src/d.py", None)
         link_memory_to_file(db_conn, "m-scope", null_start)
