@@ -513,6 +513,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_backlog_replay_once.py",
         "tests/test_backlog_shared_git_dir_roots.py",
         "tests/test_backlog_slug_from_remote.py",
+        "tests/test_backlog_store_resolved_loop.py",
         "tests/test_bare_repo_marker.py",
         "tests/test_bucket_evidence_reused_folder.py",
         "tests/test_bucket_row_counts_raise_store_faults.py",
