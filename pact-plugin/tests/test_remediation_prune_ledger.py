@@ -141,7 +141,20 @@ class TestTheReaperRecordsBeforeItDeletes:
         assert pact_context.persist_context(target, context)
         entry = target.parent
         _age(entry)
-        monkeypatch.setattr(session_end.shutil, "rmtree", lambda *args, **kwargs: None)
+        import shutil
+
+        class _KeepFolders:
+            """session_end's `shutil` with only `rmtree` stubbed, so no other
+            code in the process loses `shutil.rmtree` for this test."""
+
+            def __getattr__(self, name):
+                return getattr(shutil, name)
+
+            @staticmethod
+            def rmtree(*args, **kwargs):
+                return None
+
+        monkeypatch.setattr(session_end, "shutil", _KeepFolders())
         session_end.cleanup_old_sessions(pact_context.project_slug(str(project)), OTHER)
         assert entry.exists() and _ids(entry.parent) == [SID]
 
@@ -222,10 +235,12 @@ class TestNoLineWithoutATrustworthyRecord:
         record = json.loads((entry / "pact-session-context.json").read_text())
         record["started_at"] = started_at
         _write_context(entry, record)
+        first = json.loads((entry / "session-journal.jsonl").read_text().splitlines()[0])["ts"]
         _reap(slug_dir)
         line = {line["session_id"]: line for line in _lines(slug_dir)}[SID]
-        start = line.get("started_at")
-        assert start is None or datetime.datetime.fromisoformat(start).tzinfo is not None, line
+        # The journal's time stands in for a start the record cannot give.
+        assert line.get("started_at") == first, line
+        assert datetime.datetime.fromisoformat(first).tzinfo is not None, first
 
     @pytest.mark.parametrize("body", ["{not json", "[]", '"a string"'])
     def test_a_malformed_context_is_skipped_and_still_reaped(self, world, body):
