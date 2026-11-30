@@ -1795,6 +1795,7 @@ class _Child:
         (False, False, "rotated-token"),
         (False, True, "no-secret"),
         (False, True, "split-secret"),
+        (False, True, "no-workspace"),
     ],
     ids=[
         "plugin-untouched",
@@ -1818,6 +1819,7 @@ class _Child:
         "token-file-changed-after-setup",
         "no-secret-dirties",
         "split-secret-dirties",
+        "unarchived-workspace-dirties",
     ],
 )
 def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_verifying(
@@ -1843,7 +1845,7 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     child = _Child(clock)
     child.edit_plugin = edit_plugin
     child.leak_token = not quiet
-    child.plant = plant if plant is not None and not plant.startswith(("flag:", "unreadable", "rotated", "no-secret", "split-secret")) else None
+    child.plant = plant if plant is not None and not plant.startswith(("flag:", "unreadable", "rotated", "no-secret", "split-secret", "no-workspace")) else None
     if plant == "flag:plugin":
         child.edit_plugin = True
     if plant == "flag:venv":
@@ -1899,6 +1901,11 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         monkeypatch.setattr(track_b, "provider_token", lambda probe: "sk-rotated-after-setup-0000")
     if plant == "split-secret":
         monkeypatch.setattr(track_b, "redact_split_secrets", lambda path, secrets: path.name == "pty.log")
+    if plant == "no-workspace":
+        real_archive = track_b.archive_live
+        monkeypatch.setattr(
+            track_b, "archive_live", lambda live, run_dir: {**real_archive(live, run_dir), "workspace": None},
+        )
     if plant == "no-secret":
         real_env = track_b.build_env
         monkeypatch.setattr(
@@ -1944,6 +1951,9 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
         return
     if plant == "split-secret":
         assert result["isolation"]["split_secret_pty_log"] is True and result["isolation"]["clean"] is False
+        return
+    if plant == "no-workspace":
+        assert result["isolation"]["workspace_archived"] is False and result["isolation"]["clean"] is False
         return
     if plant in ("swept-before", "swept-after", "replaced-hidden", "made-writable", "unverifiable", "left-behind"):
         # A process left to kill or left behind, hidden tests the subject replaced, or a workspace

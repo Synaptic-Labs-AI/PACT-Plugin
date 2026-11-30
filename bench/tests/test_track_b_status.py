@@ -630,6 +630,24 @@ def test_subject_left_hidden_tests_is_replaced_and_the_run_stays_measured(
     assert track_b.classify({"sentinel": True, "hidden": result}) == "success"
 
 
+@pytest.mark.parametrize("shape", ["link", "file"])
+def test_a_workspace_that_is_not_a_real_directory_is_never_followed_or_graded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    solved = tmp_path / "solved"
+    (solved / "hidden_tests").mkdir(parents=True)
+    (solved / "hidden_tests" / "keep.txt").write_text("keep\n", encoding="utf-8")
+    workspace = tmp_path / "ws"
+    if shape == "link":
+        workspace.symlink_to(solved, target_is_directory=True)
+    elif shape == "file":
+        workspace.write_text("not a tree\n", encoding="utf-8")
+    monkeypatch.setattr(track_b.prepare, "run_process_group", lambda *a, **k: pytest.fail("the verifier ran"))
+    result = track_b.run_hidden_tests(_hidden_task(tmp_path), workspace, tmp_path / "run")
+    assert result["verdict"] == "fail" and result["workspace_unverifiable"].startswith("the workspace is")
+    assert (solved / "hidden_tests" / "keep.txt").exists()  # nothing was followed into the target
+
+
 def test_no_hidden_tests_in_the_workspace_records_nothing_replaced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

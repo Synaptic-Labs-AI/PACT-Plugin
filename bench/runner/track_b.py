@@ -780,6 +780,28 @@ def run_hidden_tests(
     records: list[dict[str, Any]] = []
     replaced_hidden_tests = None
     workspace_made_writable = False
+    # The subject may have replaced its workspace with a link (to a solved tree, say): it is
+    # graded on nothing it did not leave in place, so a link or non-directory is the
+    # subject's unverifiable outcome, decided before anything follows it.
+    try:
+        info = os.lstat(workspace)
+        unusable = None if stat.S_ISDIR(info.st_mode) else ("a link" if stat.S_ISLNK(info.st_mode) else "not a directory")
+    except FileNotFoundError:
+        unusable = None  # nothing to follow: copytree creates it
+    if unusable is not None:
+        return {
+            "rc": None,
+            "passed": False,
+            "verdict": "fail",
+            "replaced_hidden_tests": None,
+            "workspace_made_writable": False,
+            "workspace_unverifiable": f"the workspace is {unusable}",
+            "attempts": 0,
+            "timed_out": False,
+            "counts": verdict.empty_counts(),
+            "attempt_records": [],
+            "output_tail": f"hidden tests were not run: the workspace is {unusable}",
+        }
     try:
         try:
             workspace_made_writable = _make_dir_writable(workspace)
@@ -2359,6 +2381,7 @@ def run_one(
         scan["swept_pids"] = {"before_verify": swept, "after_verify": swept_after}
         scan["surviving_processes"] = left_behind
         scan["archive_error"] = archive["error"]
+        scan["workspace_archived"] = archive["workspace"] is not None
         scan["verifier_python_changed"] = venv_before != tree_fingerprint(BENCH_PYTHON.parent.parent)
         scan["verifier_python_window_overlap"] = _venv_window_close(window)
         scan["plugin_copy_changed"] = None if plugin_before is None else plugin_before != plugin_after
@@ -2379,6 +2402,9 @@ def run_one(
             or swept
             or swept_after
             or left_behind
+            # The workspace was not archived (it was gone, a link or not a directory): nothing of
+            # the work is retained, so nothing vouches for the row.
+            or archive["workspace"] is None
             or not secrets
             or split
             or (result["hidden"] or {}).get("replaced_hidden_tests") is not None
