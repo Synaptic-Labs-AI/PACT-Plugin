@@ -25,6 +25,7 @@ from tests.test_worktree_git_failure_skip import (
     _display_doc,
     _hide_git,
     _managed_doc,
+    SESSION_ID,
     _run,
     _session_with_session_start,
     _stale_capable_pin,
@@ -116,9 +117,13 @@ def test_the_session_start_writers_write_the_worktree_copy(sep_worktree, monkeyp
     _context, system_message = _run(monkeypatch, wt)
 
     assert "Project CLAUDE.md skipped" not in system_message, system_message[:300]
-    assert wt_md.read_bytes() != before, (
+    written = wt_md.read_text(encoding="utf-8")
+    assert written != before.decode("utf-8"), (
         "the session-start writers did not write the worktree's own copy"
     )
+    # Each writer's own text: the session block and the stale-pin marker.
+    assert f"--resume {SESSION_ID}" in written, written
+    assert "<!-- STALE: Last relevant 2020-01-05 -->" in written, written
 
 
 def test_the_pin_marker_writer_writes(sep_worktree, monkeypatch):
@@ -138,9 +143,13 @@ def test_the_pin_marker_writer_writes(sep_worktree, monkeypatch):
     assert outcome == "written", (
         f"the pin writer did not write the worktree's own copy: {outcome}"
     )
-    assert wt_md.read_text(encoding="utf-8") != original, (
+    written = wt_md.read_text(encoding="utf-8")
+    assert written != original, (
         "the pin writer reported a write but the worktree's own copy is unchanged"
     )
+    # The writer's own text: the pinned section's two markers.
+    assert "<!-- PACT_MEMORY_PINNED_START -->\n## Pinned Context" in written, written
+    assert "<!-- PACT_MEMORY_PINNED_END -->\n## Working Memory" in written, written
 
 
 def test_the_realign_team_line_writes_the_worktree_copy(sep_worktree, monkeypatch, capsys):
@@ -156,9 +165,11 @@ def test_the_realign_team_line_writes_the_worktree_copy(sep_worktree, monkeypatc
 
     err = capsys.readouterr().err
     assert "project CLAUDE.md skipped" not in err, err
-    assert wt_md.read_text(encoding="utf-8") != original, (
+    written = wt_md.read_text(encoding="utf-8")
+    assert written != original, (
         "the realign line was not written to the worktree's own copy"
     )
+    assert "- Team: `session-new`" in written, written
 
 
 def test_the_sync_writers_write_the_worktree_copy(sep_worktree, monkeypatch):
