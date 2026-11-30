@@ -2115,7 +2115,9 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     child = _Child(clock)
     child.edit_plugin = edit_plugin
     child.leak_token = not quiet
-    child.plant = plant if plant is not None and not plant.startswith(("flag:", "unreadable", "rotated", "no-secret", "split-secret", "no-workspace", "git-timeout", "git-error", "pty-link")) else None
+    # Only a memory-file arm plants a file (a path under the job directory); a flag arm plants
+    # nothing, so no stray file sits beside the clause it tests.
+    child.plant = plant if plant is not None and "/" in plant else None
     if plant == "flag:plugin":
         child.edit_plugin = True
     if plant == "flag:venv":
