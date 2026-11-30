@@ -112,8 +112,8 @@ def test_every_changelog_version_section_is_valid():
 
 # A bullet that lost its line break: "- " straight after text (not after a
 # space or another dash), opening as a bullet does here, with a letter, a
-# digit, a backtick, a link's [, an _ or bold.
-_GLUED_BULLET = re.compile(r"(?<=[^\s-])- (?:[A-Za-z0-9`\[_]|\*\*)")
+# digit, a backtick, a link's [, an _, a parenthesis, a double quote or bold.
+_GLUED_BULLET = re.compile(r"(?<=[^\s-])- (?:[A-Za-z0-9`\[_(\"]|\*\*)")
 
 
 @pytest.mark.parametrize("line", [
@@ -127,6 +127,8 @@ _GLUED_BULLET = re.compile(r"(?<=[^\s-])- (?:[A-Za-z0-9`\[_]|\*\*)")
     "text ends here.- 3 digits first",
     "text ends here.- [a link](x) first",
     "text ends here.- _italic_ first",
+    "text ends here.- (a parenthesis) first",
+    'text ends here.- "quoted" first',
 ])
 def test_a_glued_bullet_is_caught(line):
     assert _GLUED_BULLET.search(line), line
