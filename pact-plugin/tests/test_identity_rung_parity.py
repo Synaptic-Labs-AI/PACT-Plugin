@@ -1658,7 +1658,7 @@ NAMED_LAYOUT_FORMS = {
     ('find_git_marker', 'binds', 'a call to _git_env_bool'): (1, 'assigns a call to `_git_env_bool` (predicate) to a local in `find_git_marker` (not a predicate)'),
     ('_is_git_directory', 'binds', 'a call to read_git_file'): (1, 'assigns a call to `read_git_file` (not a predicate) to a local in `_is_git_directory` (predicate)'),
     ('_is_git_directory', 'uses', 'an `if` or `elif` test: a call to _valid_head'): (1, 'uses a call to `_valid_head` (predicate) in an `if` or `elif` test in `_is_git_directory` (predicate)'),
-    ('find_git_marker', 'uses', 'an `if` or `elif` test: a call to _is_git_directory'): (1, 'uses a call to `_is_git_directory` (predicate) in an `if` or `elif` test in `find_git_marker` (not a predicate)'),
+    ('find_git_marker', 'uses', 'an `if` or `elif` test: a call to _is_git_directory'): (2, 'uses a call to `_is_git_directory` (predicate) in an `if` or `elif` test in `find_git_marker` (not a predicate)'),
     ('git_dir_answer', 'calls', 'DETECTION_GIT_DIRS.get'): (1, 'calls a method on `DETECTION_GIT_DIRS`, a module-level assignment of a `contextvars.ContextVar(...)` call, in `git_dir_answer` (not a predicate)'),
     ('_redirect_target_refusal', 'uses', 'an `if` or `elif` test: a call to _submodule_admin_dir'): (1, 'uses a call to `_submodule_admin_dir` (predicate) in an `if` or `elif` test in `_redirect_target_refusal` (refusal)'),
     ('_submodule_checkout', 'uses', 'an `if` or `elif` test: a call to _submodule_admin_dir'): (1, 'uses a call to `_submodule_admin_dir` (predicate) in an `if` or `elif` test in `_submodule_checkout` (predicate)'),
@@ -2781,7 +2781,7 @@ class TestAnUnresolvableMarkerIsNotTheIdentityRoot:
             def resolve(self, strict=False):
                 raise OSError("will not resolve")
 
-        marker = types.SimpleNamespace(parent=Unresolvable(home))
+        marker = types.SimpleNamespace(parent=Unresolvable(home), name=".git")
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setattr(memory_api, "find_git_marker", lambda start: marker)
         elsewhere = tmp_path / "elsewhere"

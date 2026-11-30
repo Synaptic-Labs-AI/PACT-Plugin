@@ -94,6 +94,7 @@ from .project_identity import (
     decline_record,
     detect_id_for_root,
     find_git_marker,
+    marker_folder,
     is_canonical,
     read_user_setting,
 )
@@ -751,7 +752,7 @@ def _legacy_session_census(
             # makes its own subfolders "elsewhere", and neither does a gate
             # root inside another (a linked worktree at `<main>/.worktrees/`).
             marker = find_git_marker(project_dir)
-            owner = os.path.realpath(marker.parent) if marker is not None else None
+            owner = os.path.realpath(marker_folder(marker)) if marker is not None else None
             nested = owner is not None and owner not in roots and any(
                 owner.startswith(root if root.endswith(os.sep) else root + os.sep)
                 for root in roots
@@ -770,7 +771,7 @@ def _legacy_session_census(
         if own is not None:
             marker = find_git_marker(project_dir)
             if marker is not None and checkout_is_same_owner(
-                os.path.realpath(marker.parent), *own
+                os.path.realpath(marker_folder(marker)), *own
             ):
                 return None
         return "elsewhere"
@@ -1594,9 +1595,9 @@ def _decline(
         reason == "broken_git_marker"
         and broken_marker is not None
         and cause_detail is None
-        and project_identity.git_refuses_ownership(broken_marker.parent)
+        and project_identity.git_refuses_ownership(marker_folder(broken_marker))
     ):
-        cause_detail = _dubious_ownership_detail(broken_marker.parent)
+        cause_detail = _dubious_ownership_detail(marker_folder(broken_marker))
     record = decline_record(reason, override_path, source)
     _warn_declined(record, root, detail, cause_detail)
     return _DetectedIdentity(
@@ -1853,9 +1854,9 @@ def _home_checkout(
     marker = find_git_marker(asked_root) if asked_root is not None else None
     if marker is not None:
         try:
-            candidates.append(_resolved(marker.parent))
+            candidates.append(_resolved(marker_folder(marker)))
         except (OSError, RuntimeError):
-            candidates.append(Path(os.path.abspath(marker.parent)))
+            candidates.append(Path(os.path.abspath(marker_folder(marker))))
     if toplevel:
         candidates.append(Path(toplevel))
     for candidate in candidates or [root]:

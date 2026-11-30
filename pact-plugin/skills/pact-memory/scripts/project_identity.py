@@ -508,8 +508,16 @@ def _is_git_directory(path: Path) -> bool:
         return False
 
 
+def marker_folder(marker: Path) -> Path:
+    """The folder a `find_git_marker` marker belongs to: the parent of a
+    `.git`, or the marker itself when it is a bare repository's own
+    directory."""
+    return marker.parent if marker.name == ".git" else marker
+
+
 def find_git_marker(start) -> Optional[Path]:
-    """The `.git` marker (file or directory) git's discovery would reach, or None.
+    """The `.git` marker (file or directory) git's discovery would reach, or
+    a level that is itself a git directory (a bare repository), or None.
 
     Walks up from `start` with git's own boundaries:
 
@@ -564,6 +572,11 @@ def find_git_marker(start) -> Optional[Path]:
             return marker
         except ValueError:
             return skipped
+        # A LEVEL THAT IS ITSELF A GIT DIRECTORY (a bare repository) is the
+        # marker, as git's discovery accepts it after `.git`
+        # (`marker_folder` gives its folder).
+        if _is_git_directory(level):
+            return level
         parent = level.parent
         if parent == level or str(parent) in ceilings:
             return skipped
