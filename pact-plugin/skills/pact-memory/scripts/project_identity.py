@@ -2783,11 +2783,15 @@ def _submodule_checkout(
         return False
     if not _submodule_admin_dir(common_dir):
         return False
+    # `Path.is_file` reads every stat failure as "not a file", so a looped or
+    # unsearchable `.git` would be shown false. Only an absent `.git` (no
+    # entry at all) is: a dangling link or any other failure cannot be checked.
+    marker = Path(root) / ".git"
     try:
-        if not (Path(root) / ".git").is_file():
+        if not stat.S_ISREG(os.stat(marker).st_mode):
             return False
-    except (OSError, RuntimeError, ValueError):
-        return True
+    except (OSError, RuntimeError, ValueError) as exc:
+        return not (isinstance(exc, FileNotFoundError) and not os.path.lexists(marker))
     asked = Path(asked_root) if asked_root is not None else Path(root)
     git_dir = _resolved_git_dir(asked)
     if git_dir is None:

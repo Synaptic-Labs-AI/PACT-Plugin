@@ -1258,15 +1258,15 @@ def _bool_shaped(value) -> bool:
 
 
 def _fault_dot_git_check_raises(monkeypatch, target):
-    """The root's `.git` cannot be examined: its `is_file` raises."""
-    real = Path.is_file
+    """The root's `.git` cannot be examined: its `stat` raises."""
+    real = pi.os.stat
 
-    def is_file(self):
-        if self == target / ".git":
+    def stat(path, *args, **kwargs):
+        if Path(path) == target / ".git" and not args and not kwargs:
             raise OSError("probe")
-        return real(self)
+        return real(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "is_file", is_file)
+    monkeypatch.setattr(pi.os, "stat", stat)
     return None
 
 
