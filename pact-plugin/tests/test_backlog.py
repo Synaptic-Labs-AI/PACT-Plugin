@@ -2022,8 +2022,9 @@ def test_a_non_string_title_is_reported_and_the_block_still_renders(tmp_path):
 
 
 def test_a_repo_slug_with_a_trailing_newline_is_refused():
-    """`GITHUB_NAME_RE` (the GitHub name rule the slug uses) anchors on `\\Z`,
-    so a trailing newline is refused.
+    """The slug's owner and repository rules (`GITHUB_OWNER_RE`,
+    `GITHUB_NAME_RE`) anchor on `\\Z`, so a trailing newline is refused in
+    either part, read through `backlog._valid_slug`, the rule the slug uses.
 
     A DIFFERENT regex from the item-id anchor in backlog_store.py, despite the
     shared rationale — the sibling arm covers that one and leaves this one
@@ -2034,14 +2035,14 @@ def test_a_repo_slug_with_a_trailing_newline_is_refused():
     string literal is a syntax error, so the residue degrades a query rather
     than reshaping one. Do not escalate the anchor into a security control.
 
-    RED WHEN the anchor becomes `$`, which matches before a trailing newline.
+    RED WHEN either anchor becomes `$`, which matches before a trailing newline.
     """
     backlog._project_identity()  # puts the pact-memory `scripts` package on sys.path
-    from scripts.database import GITHUB_NAME_RE as names
 
-    assert names.match("owner-name_1.0")
-    assert not names.match("owner\n"), "a trailing newline was accepted"
-    assert not names.match("owner\nname")
+    assert backlog._valid_slug("owner-name", "repo-name_1.0")  # control
+    assert not backlog._valid_slug("owner\n", "repo"), "a trailing newline in the owner was accepted"
+    assert not backlog._valid_slug("owner", "repo\n"), "a trailing newline in the repository was accepted"
+    assert not backlog._valid_slug("owner", "repo\nname")
 
 
 def test_an_ancestor_checkout_does_not_claim_an_unrelated_project(tmp_path):
