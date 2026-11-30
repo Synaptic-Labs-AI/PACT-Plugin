@@ -5,6 +5,7 @@
   "class": "medium",
   "variety": 9,
   "revision": 1,
+  "hidden_test_count": 39,
   "timeout_seconds": 2100,
   "max_turns": 100,
   "prompt": "prompt.md",

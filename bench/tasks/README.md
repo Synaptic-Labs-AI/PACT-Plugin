@@ -29,6 +29,7 @@ All six task directories are committed here. Validate them with
   "class": "low" | "medium" | "high",
   "variety": 5,
   "revision": 1,
+  "hidden_test_count": 12,
   "timeout_seconds": 1500,
   "max_turns": 80,
   "prompt": "prompt.md",
@@ -37,6 +38,10 @@ All six task directories are committed here. Validate them with
   "gold_patch": "gold.patch",
   "rubric": "rubric.md"
 }
+
+`hidden_test_count` is the number of test cases pytest reports for hidden_tests/
+against the gold-patched fixture (each parametrized case counts once), so a run
+that stops early cannot pass. Update it in the same change as the hidden tests.
 
 ## Fixture rules
 
