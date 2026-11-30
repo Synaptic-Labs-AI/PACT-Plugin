@@ -610,7 +610,9 @@ def _write_reverification(
     verify_redacted, verify_failed = track_b.redact_tree([out / "verify"], [token] if token else [])
     (out / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     integrity_passed = sum(1 for row in rows if row["integrity"]["passed"])
-    session_recorded = any(row.get("session_timeout_seconds") for row in rows)
+    # Recorded only when every row records its cap: one row's record says nothing of the rest.
+    caps_recorded = sum(1 for row in rows if row.get("session_timeout_seconds"))
+    session_recorded = bool(rows) and caps_recorded == len(rows)
     derivation = {
         "source": _source_label(source, args.source) + "/results.jsonl",
         "producer": "bench/runner/reverify.py through track_b.build_documents",
@@ -634,7 +636,12 @@ def _write_reverification(
                 {"recorded": True}
                 if session_recorded
                 else {"recorded": False, "derived_seconds": args.derived_session_cap,
-                      "evidence": "no raw row records the cap; derived from the elapsed times of the timed-out runs"}
+                      "evidence": (
+                          "no raw row records the cap; derived from the elapsed times of the timed-out runs"
+                          if not caps_recorded
+                          else f"{caps_recorded} of {len(rows)} raw rows record a cap; the cap of the others is "
+                          "derived from the elapsed times of the timed-out runs"
+                      )}
             ),
         },
         "integrity": {

@@ -634,3 +634,27 @@ def test_reverify_checks_every_argument_before_out_exists(
     with pytest.raises(SystemExit, match=message):
         reverify.main(_reverify_args(source, out, tasks, _probe_manifest(tmp_path / "probe")) + extra)
     assert not out.exists() and ran == []
+
+
+
+@pytest.mark.parametrize(("capped", "recorded"), [(0, False), (1, False), (2, True)])
+def test_reverify_says_the_session_cap_is_recorded_only_when_every_row_records_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capped: int, recorded: bool
+) -> None:
+    row, source, tasks = _reverify_fixture(tmp_path)
+    rows = [{**row, "sample": 1}, {**row, "sample": 2}]
+    for item in rows[:capped]:
+        item["session_timeout_seconds"] = 1800
+    (source / "results.jsonl").write_text("".join(json.dumps(item) + "\n" for item in rows), encoding="utf-8")
+    monkeypatch.setattr(reverify, "reverify_row", lambda item, *args: {
+        **item, "original": {"status": item["status"], "hidden_rc": 0, "hidden_passed": True, "harness": None},
+        "integrity": {"passed": True, "failures": [], "untracked": []}, "hidden": {"passed": True}, "error": None})
+    monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {})
+    out = tmp_path / "out"
+    reverify.main(_reverify_args(source, out, tasks, _probe_manifest(tmp_path / "probe"), samples=2)
+                  + ["--derived-session-cap", "1800"])
+    session = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))["derivation"]["caps"]["session"]
+    assert session["recorded"] is recorded
+    if not recorded:
+        assert session["derived_seconds"] == 1800
+        assert session["evidence"].startswith("no raw row" if capped == 0 else f"{capped} of 2 raw rows")
