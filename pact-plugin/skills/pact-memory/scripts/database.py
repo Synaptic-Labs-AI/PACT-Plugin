@@ -2966,8 +2966,8 @@ def rekey_project(
     links follow the file id unchanged. A CONFLICTING path keeps the target
     row: its memory links and its file relations are re-pointed and the old
     row is then deleted (in a partial move, a relation whose other end is a
-    `from` row that stays is dropped instead, so no staying row gains an edge
-    into the target bucket). `relations_repointed` counts each re-pointed
+    `from` row that is copied is dropped instead: the copy carries it, so the
+    staying original gains no edge into the target bucket). `relations_repointed` counts each re-pointed
     relation with at least one end on such a row ONCE, taken before the move, so an edge whose
     two ends both merge is one edge and so is a SELF-relation. A re-pointed
     edge that already exists under the target is dropped as an exact
@@ -3164,18 +3164,15 @@ def rekey_project(
         # counted an edge twice when both of its ends merged; an orphan
         # relation is dropped with its row, and an edge a copy creates
         # (`_copy_shared_file_rows`) did not exist before the move.
-        # A PARTIAL MOVE'S STAYING ROWS (`from` rows no moved memory takes
-        # whole) keep no edge into or out of a merged target row: their
-        # relations reach the target through a copy (`_copy_shared_file_rows`)
-        # or not at all, so no row outside the target bucket gains an edge to
-        # one inside it.
+        # A PARTIAL MOVE'S COPIED ROWS (`from` rows a staying memory also
+        # links) keep no edge into or out of a merged target row: their copy
+        # (`_copy_shared_file_rows`) carries that relation into the target
+        # bucket, so the staying original does not. A staying row with no copy
+        # keeps its edge, re-pointed onto the merged row, as a row moved in
+        # place keeps its edges to rows that stay.
         staying: set = set()
         if memory_ids is not None:
-            staying = {
-                row[0] for row in conn.execute(
-                    "SELECT id FROM files WHERE project_id = ?", (from_id,)
-                ).fetchall()
-            } - {old_id for old_id, _path in old_files}
+            staying = {old_id for old_id, _path in copy_plan[0]}
         merging = {
             row[0] for row in conn.execute(
                 "SELECT o.id FROM files o JOIN files t "

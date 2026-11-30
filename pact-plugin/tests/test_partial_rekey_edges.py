@@ -55,6 +55,28 @@ def test_links_repointed_counts_merged_and_copied_links(store):
     assert result["files_copied"] == 1 and result["files_conflicted"] == 1, result
 
 
+def test_a_staying_row_with_no_copy_keeps_its_edge(store):
+    """T is linked only by the staying memory B, so it gets no copy; its
+    relation to E, which merges into the target's row, is re-pointed there
+    and kept, as a row moved in place keeps its edges. RED WHEN that edge is
+    dropped and lost for good."""
+    conn, a = store
+    b = conn.execute("SELECT id FROM memories WHERE context = 'B'").fetchone()[0]
+    t = _file(conn, "/p/t", SRC)
+    conn.execute(
+        "INSERT INTO memory_files (memory_id, file_id, relationship) VALUES (?, ?, 'r')", (b, t),
+    )
+    e = conn.execute("SELECT id FROM files WHERE path = '/p/e' AND project_id = ?", (SRC,)).fetchone()[0]
+    et = conn.execute("SELECT id FROM files WHERE path = '/p/e' AND project_id = ?", (DST,)).fetchone()[0]
+    conn.execute("INSERT INTO file_relations VALUES (?, ?, 'calls')", (t, e))
+    conn.commit()
+    d.rekey_project(conn, SRC, DST, dry_run=False, memory_ids=[a])
+    assert conn.execute(
+        "SELECT COUNT(*) FROM file_relations WHERE source_file = ? AND target_file = ? AND relationship = 'calls'",
+        (t, et),
+    ).fetchone()[0] == 1
+
+
 def _crossing(conn):
     bucket = dict(conn.execute("SELECT id, project_id FROM files").fetchall())
     return [
