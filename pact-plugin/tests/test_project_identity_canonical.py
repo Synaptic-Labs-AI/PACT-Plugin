@@ -401,8 +401,9 @@ class TestClassifierOutcomes:
     def test_a_present_network_remote_that_cannot_be_represented_declines(
         self, url, rule
     ):
-        """Catches each refusal collapsing into a basename. Each row names the
-        rule; the override is the operator's remedy."""
+        """Catches each refusal collapsing into a basename. Each row's rule
+        names the reason for the reader; the arm checks the decline only,
+        not which rule gave it. The override is the operator's remedy."""
         assert pi.classify_remote_origin(url) == (DECLINE, None), rule
 
     @pytest.mark.parametrize(
@@ -486,7 +487,11 @@ class TestCanonicalGrammar:
         from scripts.project_identity import normalize_remote_url
 
         assert is_canonical_id(value) is False
-        assert normalize_remote_url("https://" + value + ".git") != value
+        # A remote spelled with the escape gives the decoded id (or a decline
+        # for the `..` segment), never the escaped spelling.
+        decoded = {"gitlab.com/%41/r": "gitlab.com/A/r", "gitlab.com/o/%7Er": "gitlab.com/o/~r",
+                   "gitlab.com/o/r%2D1": "gitlab.com/o/r-1"}.get(value)
+        assert normalize_remote_url("https://" + value + ".git") == decoded
 
     def test_a_max_length_id_is_accepted_and_one_character_more_is_not(self):
         """The boundary, not just 'long values fail'."""
