@@ -2625,13 +2625,28 @@ class TestOneConstructionAsksGitEachQuestionOnce:
         assert [call for call in calls if "worktree" in call[0]] == listings, calls
 
     def test_a_later_construction_asks_again(self, identity_env, monkeypatch):
-        """The detection pass's answers belong to one construction."""
+        """The detection pass's answers belong to one construction: a second
+        construction asks git the same questions again. RED WHEN a memo
+        outlives its pass and serves the second construction."""
         assert memory_api._DETECTION_COMMON_DIRS.get() is None
         _fresh_scope_state()
         repo = make_repo(identity_env / "proj", remote=REMOTE)
         monkeypatch.chdir(repo)
+        calls = []
+        real = subprocess.run
+
+        def counting(argv, *args, **kwargs):
+            if argv and Path(str(argv[0])).name == "git":
+                calls.append(tuple(map(str, argv)))
+            return real(argv, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", counting)
         PACTMemory(session_id="s", db_path=identity_env / "store.db")
+        first = list(calls)
         assert memory_api._DETECTION_COMMON_DIRS.get() is None
+        calls.clear()
+        PACTMemory(session_id="s", db_path=identity_env / "store.db")
+        assert first and calls == first, (first, calls)
 
     def test_a_construction_takes_its_answers_from_detection_pass(self, identity_env, monkeypatch):
         """A construction detects inside one `detection_pass`, the only setup
