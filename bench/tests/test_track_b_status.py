@@ -176,6 +176,25 @@ def test_unmeasured_rows_leave_n_rates_and_means() -> None:
     assert row["verifier_timeout_seconds_missing"] == 1
 
 
+def test_unclean_rows_are_counted_beside_unchanged_rates() -> None:
+    rows = [
+        {"status": "success", "outcome_pass": True, "isolation": {"clean": True}},
+        {"status": "success", "outcome_pass": True, "isolation": {"clean": False}},
+        {"status": "hidden_fail", "outcome_pass": False, "isolation": {"clean": False}},
+        {"status": "success", "outcome_pass": True},
+        {"status": "error", "isolation": {"clean": False}},
+    ]
+    row = track_b._summary_row("t", "pact", rows)
+    assert (row["n"], row["outcome_passes"], row["outcome_pass_rate"]) == (4, 3, 0.75)
+    assert (row["unclean"], row["unclean_outcome_passes"], row["isolation_unrecorded"]) == (2, 1, 1)
+    keyed = [{"task": "t", "condition": "pact", "sample": i, **item} for i, item in enumerate(rows, 1)]
+    scorecard, summary = track_b.build_documents(
+        keyed, run_id="r", provenance=_plugin("1"), model="m", this_invocation={"samples": 1}, harness=None, caveats=[],
+    )
+    for document in (scorecard, summary):
+        assert document["rows"][0]["unclean"] == 2 and document["overall"][0]["unclean_outcome_passes"] == 1
+
+
 def test_a_value_a_row_did_not_record_never_enters_a_mean_as_zero() -> None:
     rows = [
         {"status": "success", "tokens": 30, "journal": {"handoffs": 4}},

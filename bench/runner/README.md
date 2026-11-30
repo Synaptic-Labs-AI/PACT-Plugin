@@ -55,7 +55,12 @@ Each run gets one status, decided in this order:
 
 `n`, the rates and the means in the scorecard cover measured rows only. `error`
 and `no_verdict` rows are counted apart per row (`errors`, `no_verdict`) and
-listed under `unmeasured`. A value a row did not record (a cap, elapsed time or
+listed under `unmeasured`. Beside the rates, which they do not change, each
+aggregate row counts the measured rows the isolation scan marked not clean
+(`unclean`), how many of those still count as outcome passes
+(`unclean_outcome_passes`), and the measured rows with no scan at all
+(`isolation_unrecorded`), so a contaminated pass is visible in the published
+documents, not only in its run.json. A value a row did not record (a cap, elapsed time or
 tokens) is counted as missing, never filled in. That includes a value whose
 evidence file the bounded reader refused (a link, a FIFO or device, or a file
 over 64 MiB) or that holds a line that is not JSON: the value is missing with an

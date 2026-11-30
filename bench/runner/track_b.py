@@ -2491,6 +2491,13 @@ def _completed(item: dict[str, Any]) -> bool:
     return item.get("status") == "success"
 
 
+def _isolation_clean(item: dict[str, Any]) -> bool | None:
+    """The row's isolation.clean, or None when the row carries no isolation scan."""
+    isolation = item.get("isolation")
+    clean = isolation.get("clean") if isinstance(isolation, dict) else None
+    return clean if isinstance(clean, bool) else None
+
+
 def _summary_row(task: str, condition: str, items: list[dict[str, Any]]) -> dict[str, Any]:
     """One aggregate row. n, the rates and the means are over MEASURED rows only; harness
     errors and no-verdict rows are counted apart (errors, no_verdict), so a crash or an
@@ -2512,6 +2519,12 @@ def _summary_row(task: str, condition: str, items: list[dict[str, Any]]) -> dict
         "exited_incomplete": sum(1 for item in measured if item.get("status") == "exited_incomplete"),
         "outcome_passes": outcome_passes,
         "outcome_pass_rate": outcome_passes / n if n else None,
+        # The isolation verdict beside the rates, which it does not change: measured rows the scan
+        # marked not clean, how many of those still count as outcome passes, and measured rows
+        # that carry no scan at all (so a 0 above is never read as "scanned and clean").
+        "unclean": sum(1 for item in measured if _isolation_clean(item) is False),
+        "unclean_outcome_passes": sum(1 for item in measured if _isolation_clean(item) is False and _outcome_pass(item)),
+        "isolation_unrecorded": sum(1 for item in measured if _isolation_clean(item) is None),
         "completed": completed,
         "completion_rate": completed / n if n else None,
         "timeouts": sum(1 for item in measured if item.get("timed_out")),
