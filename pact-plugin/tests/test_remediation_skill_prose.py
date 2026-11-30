@@ -1969,10 +1969,13 @@ def override_read_matrix(tmp_path_factory):
         mp.chdir(base / "elsewhere")
         mp.setenv("CLAUDE_PROJECT_DIR", str(base / "missing"))
         detected = routes._detect()
+        home = os.environ["HOME"]
+    # Its properties are measured on the declared target as every other
+    # cell's are, not assumed.
     cells[("declaration_unresolved", "CLAUDE_PROJECT_DIR")] = {
         "error": None, "reached": True, "placeable": False,
         "read": routes._override(detected) is not None,
-        "bare": False, "unlinked_admin": False, "home_root": False,
+        **properties(base / "missing", home),
     }
     return cells
 
