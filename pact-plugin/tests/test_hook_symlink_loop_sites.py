@@ -12,39 +12,8 @@ import os
 from pathlib import Path
 
 import pytest
-
-
-def _resolve_as_python_3_13(monkeypatch):
-    """Path.resolve as Python 3.13 runs it on a symlink loop: the path comes
-    back unresolved instead of raising RuntimeError (measured, 3.13.18)."""
-    real = Path.resolve
-
-    def resolve(self, strict=False):
-        try:
-            return real(self, strict=strict)
-        except RuntimeError:
-            return Path(os.path.abspath(self))
-
-    monkeypatch.setattr(Path, "resolve", resolve)
-
-
-def _resolve_as_python_3_12(monkeypatch):
-    """Path.resolve as Python 3.12 runs it on a symlink loop: RuntimeError,
-    on any interpreter (a later Python returns the looped path instead)."""
-    import errno
-
-    real = Path.resolve
-
-    def resolve(self, strict=False):
-        found = real(self, strict=strict)
-        try:
-            os.stat(found)
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                raise RuntimeError(f"Symlink loop from {str(self)!r}") from exc
-        return found
-
-    monkeypatch.setattr(Path, "resolve", resolve)
+from fixtures.python_resolve import resolve_as_python_3_12 as _resolve_as_python_3_12
+from fixtures.python_resolve import resolve_as_python_3_13 as _resolve_as_python_3_13
 
 
 def _loop(folder):

@@ -8,27 +8,12 @@ of a directory the spelled path never named.
 Used by: the test suite; no production code imports it.
 """
 
-import os
-from pathlib import Path
-
 import pytest
-from test_hook_symlink_loop_sites import _loop, _resolve_as_python_3_12
+from fixtures.python_resolve import resolve_as_python_3_12 as _resolve_as_python_3_12
+from fixtures.python_resolve import resolve_as_python_3_13 as _resolve_as_python_3_13
+from test_hook_symlink_loop_sites import _loop
 
 from scripts.database import common_dir_parent_name, submodule_admin_path
-
-
-def _resolve_as_python_3_13(monkeypatch):
-    """Path.resolve as 3.13 runs it on a loop: no raise, and every link
-    before the loop resolved (`os.path.realpath`'s answer)."""
-    real = Path.resolve
-
-    def resolve(self, strict=False):
-        try:
-            return real(self, strict=strict)
-        except RuntimeError:
-            return Path(os.path.realpath(self))
-
-    monkeypatch.setattr(Path, "resolve", resolve)
 
 
 @pytest.fixture(params=["3.12", "3.13"])
@@ -44,6 +29,18 @@ def _linked_loop(tmp_path, target):
     _loop(target)
     (tmp_path / "link").symlink_to(target)
     return tmp_path / "link" / "loop-a"
+
+
+def test_the_3_13_stand_in_resolves_the_links_before_a_loop(tmp_path, monkeypatch):
+    """Control for the shared 3.13 stand-in: a loop behind a link comes back
+    with the link resolved and the loop as spelled, as CPython 3.13 answers
+    (`os.path.realpath`), not as spelled whole."""
+    import os
+
+    _resolve_as_python_3_13(monkeypatch)
+    looped = _linked_loop(tmp_path, tmp_path / "real" / "target")
+    assert looped.resolve() == (tmp_path / "real" / "target" / "loop-a").resolve(strict=False).parent / "loop-a"
+    assert str(looped.resolve()) == os.path.realpath(looped)
 
 
 def test_a_looped_path_through_a_link_is_no_submodule_admin_dir(tmp_path, python):

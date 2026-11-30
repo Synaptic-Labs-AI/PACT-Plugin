@@ -30,6 +30,7 @@ from fixtures.identity_git import (
     unread_reason_keys,
     write_common_dir_override,
 )
+from fixtures.python_resolve import resolve_as_python_3_13 as _resolve_as_python_3_13
 from scripts.memory_api import PACTMemory
 from shared import backlog
 
@@ -4595,23 +4596,6 @@ class TestNoRouteBindsWithoutAGitDir:
         assert memory_api._worktree_redirect_cause(
             worktree, common, toplevel=tmp_path / "loop-a"
         ) == memory_api.REDIRECT_UNRESOLVABLE
-
-
-def _resolve_as_python_3_13(monkeypatch):
-    """Path.resolve as Python 3.13 runs it on a symlink loop: the path comes
-    back unresolved instead of raising RuntimeError (measured, 3.13.18)."""
-    import os
-    from pathlib import Path
-
-    real = Path.resolve
-
-    def resolve(self, strict=False):
-        try:
-            return real(self, strict=strict)
-        except RuntimeError:
-            return Path(os.path.abspath(self))
-
-    monkeypatch.setattr(Path, "resolve", resolve)
 
 
 class TestAnUnreadableCoreWorktreeIsNamed:
