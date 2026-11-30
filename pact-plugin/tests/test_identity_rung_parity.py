@@ -1320,7 +1320,11 @@ def _bool_shaped(value) -> bool:
 
 
 def _fault_dot_git_check_raises(monkeypatch, target):
-    """The root's `.git` cannot be examined: its `stat` raises."""
+    """The root's `.git` cannot be examined: its `stat` raises. `pi.os` is
+    the process-wide `os`, so every `os.stat` of that path given no other
+    argument raises, from any module. On Python 3.13 that can include
+    pathlib's own checks of it, which go through `os.path` helpers; on
+    3.12 `Path.stat` passes `follow_symlinks` and is not faulted."""
     real = pi.os.stat
 
     def stat(path, *args, **kwargs):
