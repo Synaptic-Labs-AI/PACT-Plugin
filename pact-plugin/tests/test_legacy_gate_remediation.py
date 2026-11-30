@@ -1100,10 +1100,18 @@ def test_only_the_old_bucket_moves_into_the_own_folder_name_id(separate_git_dir,
 # ---------------------------------------------------------------------------
 
 
-def test_the_scope_docstring_claims_no_wal_creation():
+def test_the_scope_docstring_claims_no_wal_creation(canonical_session):
+    """The scope read's docstring says a read-only open is immutable and no
+    longer that it creates a -wal; the read itself leaves none beside a
+    settled store, so the wording and the behaviour are checked together."""
     doc = PACTMemory._read_project_scopes.__doc__
     assert "create it before stamping" not in doc
     assert "a read-only open is immutable" in doc
+    _repo, store = canonical_session
+    _seed(store, CANONICAL)
+    assert not (store.parent / (store.name + "-wal")).exists()  # control: a settled store
+    PACTMemory(session_id="s", db_path=store)._read_project_scopes()
+    assert sorted(path.name for path in store.parent.glob(store.name + "*")) == [store.name]
 
 
 @pytest.fixture
