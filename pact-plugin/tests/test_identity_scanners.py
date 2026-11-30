@@ -88,6 +88,16 @@ def test_a_call_result_re_exported_through_a_module_is_read(tmp_path):
     })
     assert [site[:2] for site in call_result_callees(paths)] == [("user.py", 4)]
 
+
+def test_a_parameter_a_caller_in_another_file_fills_is_read(tmp_path):
+    """A parameter filled only by a caller in another file is not one the
+    reader can list, so it is read as possibly a call result (fail closed),
+    as it is when the caller is in the same file."""
+    paths = _modules(tmp_path, {
+        "callee": "def call(fn):\n    return fn()\n",
+        "caller": "from callee import call\n\ndef make():\n    return print\n\ncall(make())\n",
+    })
+    assert [site[:2] for site in call_result_callees(paths)] == [("callee.py", 2)]
     def test_the_callee_reader_reads_every_binding_in_the_identity_scope(self):
         """The ban above is only as wide as its reader: every name the
         compiled identity-scope modules bind is read by some binding form."""
