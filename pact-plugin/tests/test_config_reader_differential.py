@@ -28,7 +28,7 @@ FILES = 2000
 # Whole lines and fragments the files are built from: the grammar's pieces,
 # the blanks git does and does not take, and the characters a reader can
 # misread (quotes, backslashes, comment marks, brackets, NUL, BOM). The
-# -2^31 spellings are what the installed git 2.43 refuses and a newer git
+# -2^31 spellings are what git 2.43 refuses and a newer git
 # accepts; the file reader answers as git 2.43 does.
 LINES = [
     '[remote "origin"]', '[core]', '[remote "upstream"]', '[remote.origin]', '[include]',

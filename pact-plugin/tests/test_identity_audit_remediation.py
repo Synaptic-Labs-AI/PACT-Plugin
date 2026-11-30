@@ -468,7 +468,7 @@ class TestCwdRungDisclosesAnOperatorPin:
     ):
         repo = tmp_path / "repo"
         repo.mkdir()
-        # A REAL repository with a REAL override file, per the lead's ruling:
+        # A REAL repository with a REAL override file:
         # the arm's value is that a reviewer can read why the cwd rung won.
         subprocess.run(
             ["git", "init", "-q", "."],

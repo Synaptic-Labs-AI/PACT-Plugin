@@ -3,7 +3,8 @@ Location: pact-plugin/tests/test_backlog_shared_git_dir_roots.py
 Summary: A folder whose `.git` file names another folder's `.git` directory
 (`git init --separate-git-dir=<A>/.git <B>`, or a hand-written file of that
 shape) shares that git dir, so a backlog write from it keeps the worktrees
-git lists for the repository, and no write from either checkout drops them.
+git lists for the repository, and a later write from the other checkout
+does not drop them.
 Used by: pytest. Real repos, real git, `backlog.py` run as its own process.
 """
 
