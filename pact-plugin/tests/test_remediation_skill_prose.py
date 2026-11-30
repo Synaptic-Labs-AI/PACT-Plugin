@@ -3869,6 +3869,11 @@ def _traced_rows(tmp_path, monkeypatch, source):
 
 
 @pytest.mark.parametrize("source, reaches", [
+    # A node whose proof failed is not proved when it is met again.
+    ("class Memory:\n    def me(self, other):\n        return other\n\n    def save(self):\n        return read_row()\n\n"
+     "def ask():\n    x = Memory()\n    y = x.me(x)\n    return run(['git', '-C', y.save()])\n", True),
+    ("class Memory:\n    def me(self, other):\n        return other\n\n    def save(self):\n        return read_row()\n\n"
+     "def ask():\n    x = Memory()\n    y = x.me(Memory())\n    return run(['git', '-C', y.save()])\n", True),
     ("def ask(directory):\n    return run(['git', '-C', directory])\n\n"
      "def entry():\n    value = read_row()\n    return ask(value)\n", True),
     ("def ask(directory):\n    command = ['git', '-C', directory]\n    return run(command)\n\n"
@@ -3925,6 +3930,7 @@ def _traced_rows(tmp_path, monkeypatch, source):
      "    def search(self):\n        self.status = read_row()\n        return ask(self)\n\n"
      "def ask(memory):\n    return run(['git', '-C', memory.status])\n", True),
 ], ids=[
+    "a value whose proof failed met again", "control: the same call on another object",
     "through a caller's local", "through the callee's own local", "through a self attribute",
     "through a keyword argument", "a read beside the question", "an attribute bound to a constant",
     "through a helper's return", "a helper that returns a constant", "a helper called elsewhere with a read",
@@ -6149,12 +6155,19 @@ def _holds(graph, module: str, function, value, level: int, deep, seen) -> bool:
         return True
     seen.add(key)
     if not _enter_proof(graph):
+        seen.discard(key)
         return False
     try:
-        return _foreign(graph, module, function, value, deep=deep) or _holds_by_form(
+        held = _foreign(graph, module, function, value, deep=deep) or _holds_by_form(
             graph, module, function, value, level, deep, seen)
     finally:
         graph._active_proofs -= 1
+    if not held:
+        # A node is in `seen` only while its proof runs, so that a cycle
+        # back to it adds nothing; one whose proof failed is not a cycle, and
+        # a later visit must not read it as proved.
+        seen.discard(key)
+    return held
 
 
 def _holds_by_form(graph, module: str, function, value, level: int, deep, seen) -> bool:
