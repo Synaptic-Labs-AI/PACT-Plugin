@@ -4517,7 +4517,7 @@ class TestTheListingAnswerWalkFollowsEveryForm:
         tree = ast.parse(source)
         function = next(n for n in tree.body if isinstance(n, ast.FunctionDef))
         returned = next(n.value for n in ast.walk(function) if isinstance(n, ast.Return))
-        found, unresolved = _detail_values(returned, function, tree)
+        found, unresolved = _detail_values(returned, tree)
         # A resolved name yields exactly its texts; an unresolved one may
         # yield a subset, since what it holds is left to `unresolved`.
         assert (found == texts if resolved else found <= texts), (found, unresolved)
@@ -4991,9 +4991,8 @@ _PASSED_THROUGH_DETAILS = {
 }
 
 
-def _detail_values(expression, function, module_tree, seen=frozenset()) -> tuple:
-    """(texts, unresolved) for a detail expression in `function` of
-    `module_tree`: every string it can hold, followed through conditional
+def _detail_values(expression, module_tree, seen=frozenset()) -> tuple:
+    """(texts, unresolved) for a detail expression in `module_tree`: every string it can hold, followed through conditional
     expressions, f-strings, calls to the module's own functions (their
     returns), and names and dict lookups whose every binding, by each
     binding form the compiler defines (the rung parity `_CalleeReader`), is
@@ -5012,11 +5011,11 @@ def _detail_values(expression, function, module_tree, seen=frozenset()) -> tuple
         node.name: node for node in module_tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
 
-    def values(node, scope, seen):
+    def values(node, seen):
         if isinstance(node, ast.Constant):
             return ({node.value} - {None}, []) if node.value is None or isinstance(node.value, str) else (set(), [ast.unparse(node)])
         if isinstance(node, ast.IfExp):
-            parts = [values(node.body, scope, seen), values(node.orelse, scope, seen)]
+            parts = [values(node.body, seen), values(node.orelse, seen)]
             return set().union(*(p[0] for p in parts)), [u for p in parts for u in p[1]]
         if isinstance(node, ast.JoinedStr):
             texts, unresolved = {""}, []
@@ -5024,7 +5023,7 @@ def _detail_values(expression, function, module_tree, seen=frozenset()) -> tuple
                 if isinstance(part, ast.Constant):
                     texts = {text + part.value for text in texts}
                     continue
-                inner, more = values(part.value, scope, seen)
+                inner, more = values(part.value, seen)
                 unresolved += more
                 texts = {text + value for text in texts for value in inner}
             return texts, unresolved
@@ -5033,14 +5032,14 @@ def _detail_values(expression, function, module_tree, seen=frozenset()) -> tuple
             if tables and all(kind == "value" and isinstance(table, ast.Dict) for kind, table in tables) and not (
                 reader.changes(node.value.id, reader.scope.get(id(node.value)))  # filled after its literal
             ):
-                parts = [values(value, scope, seen) for _kind, table in tables for value in table.values]
+                parts = [values(value, seen) for _kind, table in tables for value in table.values]
                 return set().union(*(p[0] for p in parts)), [u for p in parts for u in p[1]]
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in functions:
             if node.func.id in seen:
                 return set(), []
             called = functions[node.func.id]
             parts = [
-                values(ret.value, called, seen | {node.func.id})
+                values(ret.value, seen | {node.func.id})
                 for ret in ast.walk(called) if isinstance(ret, ast.Return) and ret.value is not None
             ]
             return set().union(set(), *(p[0] for p in parts)), [u for p in parts for u in p[1]]
@@ -5050,11 +5049,11 @@ def _detail_values(expression, function, module_tree, seen=frozenset()) -> tuple
                 return set(), []
             sources = held(node)
             if sources and all(kind == "value" for kind, _value in sources):
-                parts = [values(value, reader.scope.get(id(value)), seen | {token}) for _kind, value in sources]
+                parts = [values(value, seen | {token}) for _kind, value in sources]
                 return set().union(*(p[0] for p in parts)), [u for p in parts for u in p[1]]
         return set(), [ast.unparse(node)]
 
-    return values(expression, function, seen)
+    return values(expression, seen)
 
 
 # The fields and parameters that carry a decline's detail to the warning and
@@ -5093,7 +5092,7 @@ def _printer_details() -> tuple:
     texts, unresolved = set(), []
 
     def take(module, expression, function):
-        found, more = _detail_values(expression, function, trees[module])
+        found, more = _detail_values(expression, trees[module])
         texts.update(found)
         unresolved.extend((module, source) for source in more)
 
