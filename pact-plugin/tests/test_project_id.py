@@ -997,7 +997,7 @@ class TestCwdSubdirectoryDetection:
         assert result == "deep-project"
 
     def test_cwd_from_project_root_with_git_absent_declines(
-        self, clean_env_no_claude_project_dir, tmp_path
+        self, clean_env_no_claude_project_dir, tmp_path, monkeypatch
     ):
         """From the root, with git absent (every git launch raises
         FileNotFoundError), a `.git` marker DECLINES.
@@ -1009,6 +1009,16 @@ class TestCwdSubdirectoryDetection:
         project = tmp_path / "root-project"
         project.mkdir()
         (project / ".git").mkdir()
+        # The rungs that could answer before the cwd walk are neutralised, as
+        # in the subdirectory sibling, so the decline is the walk's own.
+        monkeypatch.setattr(
+            "scripts.memory_api.get_project_dir_from_session_record", lambda: ""
+        )
+        monkeypatch.setattr(
+            "scripts.memory_api.read_user_setting", lambda *a, **k: None
+        )
+        monkeypatch.delenv("GIT_CEILING_DIRECTORIES", raising=False)
+        monkeypatch.delenv("GIT_DISCOVERY_ACROSS_FILESYSTEM", raising=False)
 
         with patch("subprocess.run", side_effect=FileNotFoundError()), \
              patch("pathlib.Path.cwd", return_value=project):
