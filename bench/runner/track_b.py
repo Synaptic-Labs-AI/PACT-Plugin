@@ -1232,15 +1232,23 @@ def _redact_file(path: Path, values: list[bytes], limit: int = SCAN_FILE_CAP) ->
         os.close(parent)
 
 
-# Escape sequences and line breaks a terminal stream interleaves with printed text: CSI, OSC
-# (ended by BEL or ST), two-byte escapes, CR and LF. A secret echoed across a wrap or recoloured
-# mid-way is contiguous only once these are removed.
-_TERMINAL_NOISE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|[\r\n]")
+# Escape sequences a terminal stream interleaves with printed text: CSI, OSC (ended by BEL or
+# ST) and two-byte escapes. Then a line break together with the padding a TUI puts around it:
+# trailing and continuation spaces or tabs and box-drawing borders (| and U+2502, U+2503, U+2551).
+# A secret echoed across a wrap, inside a bordered box or recoloured mid-way is contiguous only
+# once both are removed. One pattern, so each match is a segment the masking maps back past.
+_WRAP_PADDING = rb"(?:[ \t|]|\xe2\x94[\x82\x83]|\xe2\x95\x91)*"
+_TERMINAL_NOISE = re.compile(
+    rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]"
+    # The lookbehind starts a padding match only at the start of its run, so a long run of
+    # spaces with no line break is scanned once, not once per position.
+    rb"|(?<![ \t|\x82\x83\x91])" + _WRAP_PADDING + rb"[\r\n]+" + _WRAP_PADDING
+)
 
 
 def redact_split_secrets(path: Path, secrets: list[str]) -> bool:
     """For a terminal stream (pty.log): when a secret appears only once escape sequences and
-    line breaks are removed, overwrite each of its characters with "*" where it sits in the
+    line-break padding are removed, overwrite each of its characters with "*" where it sits in the
     original bytes, and return True; the raw redaction cannot see such an occurrence. Only the
     secret's own bytes change: line breaks, escape sequences and the file's times are kept.
     False when there is none, or the file is absent or past SCAN_FILE_CAP (the scan

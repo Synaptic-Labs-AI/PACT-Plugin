@@ -314,7 +314,9 @@ is closable by environment-only isolation:
   redaction and in-place mask keeps the file's modification time, so a later
   re-verification's "newer than `pty.log`" check still reads the session's times. The pty.log rewrite goes
   through the directory's file descriptor, refusing links, and a rewrite that
-  fails deletes pty.log rather than leave the split secret in it. The scan
+  fails deletes pty.log rather than leave the split secret in it. The check also
+  removes the padding a terminal puts around a line break (trailing and
+  continuation spaces, and box-drawing borders). The scan
   reads every file in overlapping chunks, whatever its size, and redacts the
   token, raw and JSON-escaped, in files and in run.json, even across chunk
   boundaries, and also when the reference check is off or the scan fails

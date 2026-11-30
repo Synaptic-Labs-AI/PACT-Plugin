@@ -1400,6 +1400,21 @@ def test_a_secret_the_terminal_split_is_redacted_from_pty_log(tmp_path: Path) ->
     assert clean.read_bytes() == b"\x1b[31mnothing here\r\n"
 
 
+@pytest.mark.parametrize(
+    "joint",
+    [b"\r\n     ", b" \xe2\x94\x82\r\n\xe2\x94\x82 ", b"|\n| "],
+    ids=["continuation-indent", "box-border", "ascii-border"],
+)
+def test_a_secret_split_by_wrap_padding_is_redacted_from_pty_log(tmp_path: Path, joint: bytes) -> None:
+    log = tmp_path / "pty.log"
+    half = len(TOKEN) // 2
+    log.write_bytes(b"key: " + TOKEN[:half].encode() + joint + TOKEN[half:].encode() + b" end\n")
+    assert track_b.redact_split_secrets(log, [TOKEN]) is True
+    text = log.read_bytes()
+    assert TOKEN[:half].encode() not in text and TOKEN[half:].encode() not in text
+    assert joint in text  # only the secret's bytes are masked; the padding stays where it was
+
+
 def test_the_split_secret_rewrite_goes_through_the_directory_fd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run = tmp_path / "run"
     run.mkdir()
