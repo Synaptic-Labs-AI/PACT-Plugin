@@ -2526,7 +2526,9 @@ class _DetectionGraph:
         return self._method_index.get((module, method), [])
 
     def refers_to(self, func, module: str):
-        """The (module, def) the expression `func` names, as `target`."""
+        """The (module, def) the expression `func` names, as `target`. A
+        method on `self` or `cls` is named only when one class of the
+        module defines it."""
         import ast
 
         from fixtures.identity_git import qualified_name
@@ -2537,9 +2539,16 @@ class _DetectionGraph:
             return self.follow(self.aliases[module].get(func.id, ""))
         if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
             base = func.value.id
-            for owner, qualified, cls in self._methods_named(module, func.attr):
-                if base in (cls, "self", "cls"):
+            methods = self._methods_named(module, func.attr)
+            for owner, qualified, cls in methods:
+                if base == cls:
                     return owner, qualified
+            # `self.m()` names the method of the class it is called in, which
+            # this lookup cannot see: it resolves only when one class here
+            # defines `m`, and is left to the callers' untyped-method reading
+            # when several do.
+            if base in ("self", "cls") and len({cls for _owner, _qualified, cls in methods}) == 1:
+                return methods[0][0], methods[0][1]
             other = self.aliases[module].get(base, "")
             if other:
                 return self.follow(f"{other}.{func.attr}")
@@ -9276,3 +9285,32 @@ def test_a_standard_library_annotation_is_read_at_every_depth(annotation, stdlib
     import ast
 
     assert _DetectionGraph()._stdlib_annotation(ast.parse(annotation, mode="eval").body) is stdlib
+
+
+def test_a_self_method_names_no_other_class_s_method(tmp_path, monkeypatch):
+    """`refers_to` cannot see the class a `self.m()` call sits in, so with
+    two classes defining `m` it names neither, instead of the first one
+    (callers then read every method of that name); with one class defining
+    `m` it names that method."""
+    import ast
+    import sys
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "m.py").write_text(
+        "from subprocess import run\n\n\ndef read_row():\n    return 'row'\n\n\n"
+        "class A:\n    def m(self):\n        return 'x'\n\n\n"
+        "class B:\n    def m(self):\n        return read_row()\n\n    def ask(self):\n        return self.m()\n\n\n"
+        "class C:\n    def only(self):\n        return 'c'\n\n    def ask(self):\n        return self.only()\n"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "_PROJECT_ROOTS", (tmp_path,))
+    graph = _DetectionGraph()
+    assert graph.load("pkg.m")
+
+    def named(method):
+        call = next(node for node in ast.walk(graph.defs[("pkg.m", method)]) if isinstance(node, ast.Call))
+        return graph.refers_to(call.func, "pkg.m")
+
+    assert named("C.ask") == ("pkg.m", "C.only")  # control: one class defines it
+    assert named("B.ask") is None
