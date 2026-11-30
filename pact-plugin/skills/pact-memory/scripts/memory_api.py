@@ -894,6 +894,12 @@ def _warn_legacy_excluded(
     )
 
 
+def _starts_a_log_line(text: str) -> bool:
+    """Whether `text` holds a control or format character, which printed in a
+    log line could start a forged one."""
+    return any(unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp") for char in text)
+
+
 def _printed_rekey_remedy(commands: list) -> str:
     """The remedy text a warning prints: the commands as they run, or why not.
 
@@ -909,11 +915,7 @@ def _printed_rekey_remedy(commands: list) -> str:
             "no command: `project-id rekey` refuses this bucket id (a control "
             "character, a lone surrogate or an over-long id)"
         )
-    if any(
-        unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp")
-        for command in commands
-        for char in command
-    ):
+    if any(_starts_a_log_line(command) for command in commands):
         return (
             "the command printed by the `project-id show` verb (its bucket id "
             "or store path holds a control character, so it is not printed "
@@ -1721,11 +1723,19 @@ class _OwnershipDetail(str):
 def _dubious_ownership_detail(repository: Path) -> str:
     """The cause and fix for a repository git refuses for its owner. The fix
     is the user's to run: safe.directory is git's guard against acting on a
-    repository another user owns."""
+    repository another user owns. A path holding a control character is
+    not printed (`_starts_a_log_line`); the command names it instead."""
+    path = str(repository)
+    target = (
+        "<this repository's path>` (the path holds a control character, so it "
+        "is not printed in this line)"
+        if _starts_a_log_line(path)
+        else f"{shlex.quote(path)}`"
+    )
     return _OwnershipDetail(
         "git refuses it as owned by another user (dubious ownership); if the "
         "user trusts this repository, the user, not an agent, runs "
-        f"`git config --global --add safe.directory {shlex.quote(str(repository))}`"
+        f"`git config --global --add safe.directory {target}"
     )
 
 

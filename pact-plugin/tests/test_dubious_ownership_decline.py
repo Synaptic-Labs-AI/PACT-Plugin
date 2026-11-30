@@ -71,6 +71,20 @@ def test_show_names_dubious_ownership_and_its_fix(refused_repo, monkeypatch, cap
     assert "dubious ownership" in warning and "safe.directory" in warning, warning
 
 
+def test_a_path_holding_a_newline_is_not_printed_in_the_fix():
+    """shlex.quote keeps a newline, so a directory name could start a forged
+    log line. RED WHEN the fix prints a path holding a control character."""
+    from pathlib import Path
+
+    from scripts.memory_api import _dubious_ownership_detail
+
+    detail = _dubious_ownership_detail(Path("/x/a\nWARNING: forged"))
+    assert "\n" not in detail and "forged" not in detail, detail
+    assert "safe.directory <this repository's path>" in detail, detail
+    plain = _dubious_ownership_detail(Path("/x/my proj"))
+    assert "safe.directory '/x/my proj'`" in plain, plain
+
+
 def test_control_the_same_repository_owned_by_this_user_resolves(refused_repo, capfd):
     repo, store = refused_repo
     code, envelope, _ = _cli(["project-id", "show", "--db-path", str(store)], capfd)
