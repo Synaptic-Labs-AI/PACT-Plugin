@@ -3691,7 +3691,7 @@ def _named_apart_layout(tmp_path, layout):
     "separate-git-dir linked worktree",
     "submodule with no origin",
 ])
-def test_the_file_key_and_project_path_name_different_folders_by_design(tmp_path, monkeypatch, layout):
+def test_the_file_key_and_project_path_name_different_folders_by_design(tmp_path, layout):
     """The backlog file is keyed by the pre-change folder name and
     project_path is the identity root; on these layouts they name different
     folders. The write succeeds, prints nothing on stderr (a decline of the
@@ -3704,11 +3704,17 @@ def test_the_file_key_and_project_path_name_different_folders_by_design(tmp_path
     store.mkdir()
     run = _cli_write(start, store)
 
-    _project_dir_is(monkeypatch, start)
-    key = backlog._project_name()
-    root = backlog._memory_api().main_repo_root(str(start))
-    assert key and root is not None, "control: both the key and the root resolve"
-    assert key != Path(root).name, "control: the key and the root name different folders"
+    # Written out, not asked of the code under test: the key is the
+    # pre-change folder name (the parent of the git dir), the root the
+    # identity root.
+    key, root = {
+        "linked worktree of a bare repository": (tmp_path.name, "hubwt"),
+        "separate-git-dir main checkout": (tmp_path.name, "main"),
+        "separate-git-dir linked worktree": (tmp_path.name, "wt"),
+        "submodule with no origin": ("modules", "super/mod"),
+    }[layout]
+    root = (tmp_path / root).resolve()
+    assert key != root.name, "control: the key and the root name different folders"
     files = sorted(p.name for p in store.glob("*.json"))
     path = json.loads((store / files[0]).read_text(encoding="utf-8"))["project_path"] if files else None
     assert (run.returncode, files, path, run.stderr) == (0, [f"{key}.json"], str(root), "")
