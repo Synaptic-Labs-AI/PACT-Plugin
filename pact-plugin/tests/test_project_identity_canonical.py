@@ -666,12 +666,14 @@ class TestDetectIdForRoot:
 
 class TestUserinfoNeverAppearsInLogs:
     def test_classification_logs_nothing(self, caplog):
-        """Catches a debug line that prints the raw remote (a CI token)."""
+        """Catches a log line from classification, which could print the raw
+        remote (a CI token). The module has no logger today, so the arm
+        holds that: no record at all, at any level, from any logger."""
         with caplog.at_level(logging.DEBUG):
             pi.classify_remote_origin(
                 "https://x-access-token:SECRET-TOKEN@github.com/o/r.git"
             )
-        assert "SECRET-TOKEN" not in caplog.text
+        assert caplog.records == [], caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -688,18 +690,26 @@ class TestEveryAcceptedSchemeIsPinned:
     @pytest.mark.parametrize(
         "url",
         [
+            "https://host/owner/repo",
             "http://host/owner/repo",
+            "ssh://git@host/owner/repo",
             "git://host/owner/repo",
             "git+ssh://git@host/owner/repo",
+            "ssh+git://git@host/owner/repo",
         ],
     )
     def test_each_accepted_scheme_canonicalises(self, url):
-        """RED WHEN its entry is removed from `_ACCEPTED_SCHEMES`.
+        """One row per entry of `_ACCEPTED_SCHEMES` (the control below keeps
+        the rows whole). RED WHEN its entry is removed from `_ACCEPTED_SCHEMES`.
 
         A dropped scheme turns a present network remote into a DECLINE, so a
         repository cloned over that transport silently stops resolving.
         """
         assert pi.normalize_remote_url(url) == "host/owner/repo"
+
+    def test_control_every_accepted_scheme_has_a_row(self):
+        rows = {"https", "http", "ssh", "git", "git+ssh", "ssh+git"}
+        assert rows == set(pi._ACCEPTED_SCHEMES), set(pi._ACCEPTED_SCHEMES) ^ rows
 
 
 _DEFAULT_PORT_URLS = (
