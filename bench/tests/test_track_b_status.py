@@ -2181,3 +2181,13 @@ def test_other_entry_points_use_only_public_runner_names(consumer: str) -> None:
         and node.value.id in {"track_b", "verdict", "prepare"} and node.attr.startswith("_")
     })
     assert private == [], f"{consumer} reaches into private runner names: {private}"
+
+
+
+def test_git_reads_info_attributes_once_per_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[Path] = []
+    planted = tmp_path / ".git" / "info" / "attributes"
+    monkeypatch.setattr(track_b, "_info_attributes", lambda work: calls.append(work) or planted)
+    with pytest.raises(ValueError, match=f"{planted} exists"):
+        track_b._git_argv(tmp_path, ("add", "-A"), trusted=True)
+    assert calls == [tmp_path]

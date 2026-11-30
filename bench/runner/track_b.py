@@ -236,8 +236,8 @@ def _git_argv(work: Path, args: tuple[str, ...], trusted: bool = False) -> list[
     needs_trust = GIT_VERBS[verb]
     if needs_trust and not trusted:
         raise ValueError(f"git {verb} reads worktree content and runs only on a tree no subject has touched")
-    if needs_trust and _info_attributes(work) is not None:
-        raise ValueError(f"git {verb} refused: {_info_attributes(work)} exists, and no option stops it selecting a filter")
+    if needs_trust and (attributes := _info_attributes(work)) is not None:
+        raise ValueError(f"git {verb} refused: {attributes} exists, and no option stops it selecting a filter")
     return [*GIT, *(_NO_ATTRIBUTES if needs_trust else ()), "-C", str(work), *args]
 
 
@@ -2161,11 +2161,11 @@ def run_one(
         _venv_window_open(window)
         if condition == "pact":
             # A copy, so the plugin root the subject sees is not a path inside the repository.
-            plugin = live / "plugin"
-            shutil.copytree(probe / "pact-plugin", plugin, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            plugin_copy = live / "plugin"
+            shutil.copytree(probe / "pact-plugin", plugin_copy, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             # The copy is subject-writable during the run; a changed fingerprint is recorded.
-            plugin_before = tree_fingerprint(plugin)
-            args += ["--plugin-dir", str(plugin), "--agent", "PACT:pact-orchestrator"]
+            plugin_before = tree_fingerprint(plugin_copy)
+            args += ["--plugin-dir", str(plugin_copy), "--agent", "PACT:pact-orchestrator"]
     except (Exception, SystemExit) as exc:
         _venv_window_close(window)
         # SystemExit too: prepare.build_child_env exits on an empty token file (its CLI contract
