@@ -27,8 +27,10 @@ _SCRIPTS = Path(__file__).resolve().parent.parent / "skills" / "pact-memory" / "
 def imported_modules(source: str) -> set:
     """Every module name `source` imports, at any depth, as the last dotted
     part: `from .project_identity import x`, `from scripts.project_identity
-    import x`, `import project_identity` and `from . import project_identity`
-    all give `project_identity`."""
+    import x`, `import project_identity`, `from . import project_identity`
+    and `from scripts import project_identity` all give `project_identity`.
+    A from-import's imported names are kept too, since any of them may be a
+    submodule; that can only add names."""
     names = set()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
@@ -36,8 +38,7 @@ def imported_modules(source: str) -> set:
         elif isinstance(node, ast.ImportFrom):
             if node.module:
                 names.add(node.module.rsplit(".", 1)[-1])
-            else:
-                names.update(alias.name for alias in node.names)
+            names.update(alias.name for alias in node.names)
     return names
 
 
@@ -69,6 +70,8 @@ def test_module_does_not_import_across_its_boundary(importer, forbidden):
         "import project_identity\n",
         "from . import project_identity\n",
         "def f():\n    import scripts.project_identity as p\n",
+        "from scripts import project_identity\n",
+        "def f():\n    from scripts import config, project_identity as p\n",
     ],
 )
 def test_scanner_finds_every_import_form(source):
