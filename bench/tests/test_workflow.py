@@ -24,6 +24,7 @@ PATHS = [
     "constraints-ci.txt",
     "scripts/verify_ci_environment.py",
     "BENCHMARKS.md",
+    "CHANGELOG.md",
     "pyproject.toml",
     ".gitignore",
 ]

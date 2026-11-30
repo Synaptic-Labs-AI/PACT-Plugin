@@ -869,6 +869,67 @@ def test_track_b_artifacts_carry_no_token_or_host_path() -> None:
             assert match is None, f"{path}: {pattern.pattern} matched {match.group(0)[:12]!r}..."
 
 
+# --- the changelog's headline numbers are the scorecard's -----------------------------------
+
+CHANGELOG = ROOT / "CHANGELOG.md"
+_NUMBER_WORDS = {1: "One", 2: "Two", 3: "Three"}
+
+
+def _changelog_section_for(run: Path) -> str | None:
+    """The CHANGELOG release section that names run's results directory, whitespace folded."""
+    relative = run.relative_to(ROOT).as_posix()
+    for section in re.split(r"\n(?=## )", CHANGELOG.read_text(encoding="utf-8")):
+        if section.startswith("## ") and relative in section:
+            return " ".join(section.split())
+    return None
+
+
+def _changelog_headlines(scorecard: dict) -> list[str]:
+    """The sentences a release entry states about its baseline, from the scorecard's numbers."""
+    overall = {item["condition"]: item for item in scorecard["overall"]}
+    pact, solo = overall["pact"], overall["solo"]
+    changed = scorecard["derivation"]["changed_verdicts"]
+    headlines = [
+        f"n={scorecard['samples']} matrix of {scorecard['n_runs']} sessions",
+        f"PACT passed {pact['outcome_passes']}/{pact['n']} hidden-test outcomes and solo "
+        f"{solo['outcome_passes']}/{solo['n']}",
+        f"PACT took a mean {pact['mean_elapsed_seconds']:,.0f} s and {pact['mean_tokens'] / 1e6:.1f}M tokens "
+        f"against solo's {solo['mean_elapsed_seconds']:,.0f} s and {solo['mean_tokens'] / 1e6:.1f}M",
+        f"PACT completion was {pact['completed']}/{pact['n']}",
+        f"{_NUMBER_WORDS.get(len(changed), str(len(changed)))} verdict{'s' if len(changed) != 1 else ''} "
+        "changed under re-verification",
+    ]
+    for item in changed:
+        headlines.append(f"{item['task']}, {item['condition']}, sample {item['sample']}")
+        if item["reverified_hidden_passed"]:
+            headlines.append(f"it passes {item['reverified_counts']['passed']} tests with none skipped")
+    return headlines
+
+
+def check_changelog(section: str, scorecard: dict) -> None:
+    missing = [line for line in _changelog_headlines(scorecard) if line not in section]
+    assert missing == [], f"{scorecard['run_id']}: the CHANGELOG entry does not state {missing}"
+
+
+def test_the_changelog_states_the_numbers_of_each_baseline_it_names() -> None:
+    named = [(run, section) for run in _runs() if (section := _changelog_section_for(run)) is not None]
+    assert named, "no CHANGELOG entry names a committed Track B run"
+    for run, section in named:
+        check_changelog(section, _scorecard(run))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("1,103 s", "1,903 s"), ("18/18 hidden-test", "17/18 hidden-test"), ("completion was 15/18", "completion was 16/18"),
+     ("passes 17 tests", "passes 16 tests"), ("32.4M tokens", "32.5M tokens"), ("of 36 sessions", "of 35 sessions")],
+)
+def test_a_changed_changelog_number_is_refused(old: str, new: str) -> None:
+    run, section = next((run, section) for run in _runs() if (section := _changelog_section_for(run)) is not None)
+    assert section.count(old) == 1, old
+    with pytest.raises(AssertionError, match="does not state"):
+        check_changelog(section.replace(old, new), _scorecard(run))
+
+
 # --- the published integrity checks are the ones reverify runs ------------------------------
 
 
