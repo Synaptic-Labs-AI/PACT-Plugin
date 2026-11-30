@@ -40,6 +40,10 @@ ALLOWED = {
         "its standard-library connections are to private database files the store "
         "code never opens"
     ),
+    "test_create_ingress_guard.py": (
+        "shred_detect opens the standard module on the store file only after the "
+        "arm has closed its store-code connection to it"
+    ),
     "test_earlier_canonical_bucket.py": (
         "Connection.setlimit, which pysqlite3 lacks, runs on a standard-library "
         "connection opened after the last store-code connection to that file "

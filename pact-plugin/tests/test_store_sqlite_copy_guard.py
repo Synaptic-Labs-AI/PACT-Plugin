@@ -12,8 +12,9 @@ process holds on it, so a standard-library connection held open beside the
 store's can reset the WAL under it and leave the store reading as "database
 disk image is malformed". A test module that imports the memory scripts
 therefore imports `sqlite3` from `scripts.database`, never the standard
-library, unless ALLOWED (tests/fixtures/sqlite_copy_probe.py) names why it is
-safe there; the suite's conftest then runs that module's tests under
+library, nor a plugin module that opens it itself (`STDLIB_SQLITE3_USERS`),
+unless ALLOWED (tests/fixtures/sqlite_copy_probe.py) names why it is safe
+there; the suite's conftest then runs that module's tests under
 `CopyProbe`, which fails any test that breaks the stated condition.
 """
 
@@ -84,8 +85,17 @@ def _reads_the_store(tree, store_fixtures=None):
     return False
 
 
+# Plugin modules that open the standard sqlite3 themselves, so a test that
+# imports one brings that copy in as surely as `import sqlite3` does.
+STDLIB_SQLITE3_USERS = frozenset({"memory_repair.shred_detect"})
+
+
 def _imports_stdlib_sqlite3(tree):
-    return any(module.split(".")[0] == "sqlite3" for module, _ in _imports(tree))
+    return any(
+        module.split(".")[0] == "sqlite3" or module in STDLIB_SQLITE3_USERS
+        or (name is not None and f"{module}.{name}" in STDLIB_SQLITE3_USERS)
+        for module, name in _imports(tree)
+    )
 
 
 def _offenders():
@@ -447,3 +457,16 @@ def test_the_probe_sees_a_hard_link_as_the_same_file(tmp_path, monkeypatch):
     store_driver.connect(str(tmp_path / "linked.db")).close()
     held.close()
     assert len(probe.overlaps) == 2, probe.overlaps
+
+
+def test_a_plugin_module_that_opens_the_standard_sqlite3_counts():
+    """Control: importing a plugin module that opens the standard sqlite3
+    itself counts as importing it, and each such module listed still does.
+    RED WHEN `from memory_repair import shred_detect` beside the store reads
+    as safe."""
+    source = "from scripts.database import db_connection\nfrom memory_repair import shred_detect\n"
+    assert _imports_stdlib_sqlite3(ast.parse(source))
+    plugin = TESTS.parent
+    for dotted in STDLIB_SQLITE3_USERS:
+        path = plugin / "scripts" / (dotted.replace(".", "/") + ".py")
+        assert _imports_stdlib_sqlite3(ast.parse(path.read_text(encoding="utf-8"))), dotted

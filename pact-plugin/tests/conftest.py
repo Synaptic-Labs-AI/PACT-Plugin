@@ -1069,9 +1069,11 @@ def _probe_sqlite_copies(_sqlite_copy_probe_for_module):
     while a store-code connection to the same file opened or closed, or the
     reverse. Those modules import the standard module beside the memory
     scripts; where pysqlite3 links SQLite statically that is a second SQLite
-    copy, and an overlap corrupts the store's WAL. Every other module keeps
-    the standard module out (tests/test_store_sqlite_copy_guard.py), so only
-    these are wrapped.
+    copy, and an overlap corrupts the store's WAL. Every other test module
+    keeps the standard module, and the plugin modules that open it
+    (`STDLIB_SQLITE3_USERS`), out of its own imports
+    (tests/test_store_sqlite_copy_guard.py), so only these are wrapped. A
+    standard-library connection reached any other way is not seen.
     """
     probe = _sqlite_copy_probe_for_module
     yield
