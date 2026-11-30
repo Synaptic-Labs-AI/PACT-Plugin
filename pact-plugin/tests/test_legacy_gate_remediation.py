@@ -2398,23 +2398,32 @@ def test_a_refused_project_id_or_to_value_is_never_echoed_or_stored(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "GIT_"))}
     env.update(HOME=str(home), HF_HUB_OFFLINE="1", GIT_CEILING_DIRECTORIES=str(tmp_path))
     cli = [sys.executable, str(Path(__file__).resolve().parents[1] / "skills/pact-memory/scripts/cli.py")]
+    # Each case with the refusal it must reach, so a crash before the code
+    # under test (which also exits non-zero and prints no canary) is red.
+    semicolon, refused = ("INVALID_INPUT", "holds a ';'"), ("LEGACY_BUCKET_WRITE_REFUSED", "folder-name bucket")
     cases = [
-        (folder, ["save", json.dumps({"context": "c", "project_id": f"h.example;{CANARY}/o/r"})]),
-        (folder, ["save", json.dumps({"context": "c", "project_id": f"h.example:22;{CANARY}/o/r"})]),
-        (folder, ["save", json.dumps({"context": "c", "project_id": f"github.com/{CANARY}"})]),
-        (repo, ["save", json.dumps({"context": "c", "project_id": f"{CANARY}folder"})]),
-        (repo, ["update", own_row, json.dumps({"project_id": f"{CANARY}folder"})]),
-        (repo, ["project-id", "rekey", f"--from={NAME}", f"--to={CANARY}folder"]),
-        (repo, ["project-id", "rekey", f"--from={NAME}", f"--to=h.example/{CANARY}/r", "--only-placed-here"]),
-        (repo, ["project-id", "rekey", f"--from={NAME}", f"--to=h.example/{CANARY}/r", "--apply"]),
-        (repo, ["project-id", "rekey", f"--from={NAME}", f"--to=h.example;{CANARY}/o/r"]),
+        (folder, ["save", json.dumps({"context": "c", "project_id": f"h.example;{CANARY}/o/r"})], semicolon),
+        (folder, ["save", json.dumps({"context": "c", "project_id": f"h.example:22;{CANARY}/o/r"})], semicolon),
+        (folder, ["save", json.dumps({"context": "c", "project_id": f"github.com/{CANARY}"})],
+         ("INVALID_INPUT", "names no GitHub repository")),
+        (repo, ["save", json.dumps({"context": "c", "project_id": f"{CANARY}folder"})], refused),
+        (repo, ["update", own_row, json.dumps({"project_id": f"{CANARY}folder"})], refused),
+        (repo, ["project-id", "rekey", f"--from={NAME}", f"--to={CANARY}folder"],
+         ("INVALID_INPUT", "--to is not a canonical id")),
+        (repo, ["project-id", "rekey", f"--from={NAME}", f"--to=h.example/{CANARY}/r", "--only-placed-here"],
+         ("REKEY_REFUSED", "--only-placed-here moves memories into this checkout's own id only")),
+        (repo, ["project-id", "rekey", f"--from={NAME}", f"--to=h.example/{CANARY}/r", "--apply"],
+         ("REKEY_REFUSED", "--to is not this checkout's id")),
+        (repo, ["project-id", "rekey", f"--from={NAME}", f"--to=h.example;{CANARY}/o/r"], semicolon),
     ]
-    for cwd, args in cases:
+    for cwd, args, (error, words) in cases:
         result = subprocess.run(
             cli + args + ["--db-path", str(store)], cwd=cwd, env=env, capture_output=True, text=True,
             timeout=120,
         )
         assert result.returncode != 0, (args, result.stdout)
+        envelope = json.loads(result.stdout or result.stderr)
+        assert envelope["error"] == error and words in envelope["message"], (args, envelope)
         assert CANARY not in result.stdout + result.stderr, (args, result.stdout + result.stderr)
         if args[0] == "update":
             # Control: the update reached the project_id check it is here for,
