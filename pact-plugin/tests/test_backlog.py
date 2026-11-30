@@ -3711,8 +3711,10 @@ def _named_apart_layout(tmp_path, layout):
         subprocess.run(["git", "-C", str(sup), "-c", "protocol.file.allow=always", "submodule", "add", "-q",
                         str(lib), "mod"], check=True, capture_output=True)
         return (sup / "mod").resolve()
-    main, _store, wt = _separate_git_dir_repo(tmp_path)
-    return main if layout == "separate-git-dir main checkout" else wt
+    if layout in ("separate-git-dir main checkout", "separate-git-dir linked worktree"):
+        main, _store, wt = _separate_git_dir_repo(tmp_path)
+        return main if layout == "separate-git-dir main checkout" else wt
+    raise ValueError(f"no such named-apart layout: {layout!r}")
 
 
 @pytest.mark.parametrize("layout", [
