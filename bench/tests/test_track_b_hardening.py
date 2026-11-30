@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 import pytest
+from test_validate import _dead
 
 from runner import track_b
 
@@ -189,22 +190,22 @@ def test_kill_session_kills_a_grandchild(tmp_path: Path) -> None:
         "time.sleep(60)\n"
     )
     parent = subprocess.Popen([sys.executable, "-c", script], start_new_session=True)
+    grandchild = None
     try:
         _wait_for(pid_file)
         grandchild = int(pid_file.read_text(encoding="utf-8"))
         track_b._kill_session(parent.pid)
         parent.wait(timeout=5)
-        deadline = time.time() + 5
-        while time.time() < deadline:
-            try:
-                os.kill(grandchild, 0)
-            except ProcessLookupError:
-                return
-            time.sleep(0.05)
-        raise AssertionError("grandchild survived the session kill")
+        # A killed grandchild that nobody reaps stays a zombie, which os.kill(pid, 0) still sees.
+        assert _dead(grandchild), "grandchild survived the session kill"
     finally:
         parent.kill()
         parent.wait(timeout=5)
+        if grandchild is not None:
+            try:
+                os.kill(grandchild, 9)
+            except ProcessLookupError:
+                pass
 
 
 def test_dry_run_retry_errors_does_not_rewrite_the_raw_file(tmp_path: Path) -> None:
