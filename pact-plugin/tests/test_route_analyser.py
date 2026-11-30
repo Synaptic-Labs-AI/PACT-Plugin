@@ -1407,13 +1407,13 @@ class TestEveryRouteEntryConditionIsARoute:
         ("call", "<call to no function memory_api: logger.debug>"): (
             "a logger method; every project object built on the path is a named build"
         ),
-        ('call', '<call to no function memory_api: _PROJECT_ID_SHOW.get>'): (
+        ("call", "<call to no function memory_api: _PROJECT_ID_SHOW.get>"): (
             "the flag that marks a read as project-id show's; it only drops a warning's run-project-id-show remedy"
         ),
-        ('call', '<call to no function memory_api: _PROJECT_ID_SHOW.set>'): (
+        ("call", "<call to no function memory_api: _PROJECT_ID_SHOW.set>"): (
             "project_id_show marks the reads inside as project-id show's"
         ),
-        ('call', '<call to no function memory_api: _PROJECT_ID_SHOW.reset>'): (
+        ("call", "<call to no function memory_api: _PROJECT_ID_SHOW.reset>"): (
             "project_id_show clears the mark when show's reads end"
         ),
         ("call", "<call to no function memory_api: logger.warning>"): (
@@ -1707,7 +1707,7 @@ class TestEveryRouteEntryConditionIsARoute:
         ("call", "<call to no function project_identity: DETECTION_LISTINGS.get>"): (
             "the per-pass worktree-listing memo, set only by detection_pass"
         ),
-        ('call', '<call to no function project_identity: back.is_absolute>'): (
+        ("call", "<call to no function project_identity: back.is_absolute>"): (
             "a method of the path a worktree's gitdir file names, which the census cannot type; it checks that a listed worktree points back at its marker, for the read scope" + _AFTER_DETECTION
         ),
         ("call", "<call to no function project_identity: resolved.is_absolute>"): (
@@ -1905,13 +1905,13 @@ class TestEveryRouteEntryConditionIsARoute:
         # (`test_only_pact_memory_init_sets_the_identity_store_work_reads`), and no git
         # command that work runs takes a value one of these reads
         # (`test_no_git_question_takes_a_store_work_value`).
-        ('call', 'bucket_session_counts'): (
+        ("call", "bucket_session_counts"): (
             "counts a legacy bucket's rows by the session id they carry, as evidence for the read scope; it reads the store, not git or the identity" + _AFTER_DETECTION
         ),
-        ('call', 'count_project_file_paths'): (
+        ("call", "count_project_file_paths"): (
             "counts a bucket's tracked file paths in the store for the bucket census" + _AFTER_DETECTION
         ),
-        ('call', 'read_session_record'): (
+        ("call", "read_session_record"): (
             "reads a session folder's recorded project directory and start, as evidence for the read scope; "
             "it reads the session file, not git or the identity" + _AFTER_DETECTION
         ),
@@ -1924,64 +1924,64 @@ class TestEveryRouteEntryConditionIsARoute:
             "session's first start; it reads the session folder, not git or the identity"
             + _AFTER_DETECTION
         ),
-        ('call', 'count_project_memories'): (
+        ("call", "count_project_memories"): (
             "counts a bucket's rows in the store for the bucket census" + _AFTER_DETECTION
         ),
-        ('call', 'create_memory'): (
+        ("call", "create_memory"): (
             "writes a saved memory's row to the store" + _AFTER_DETECTION
         ),
-        ('call', 'db_connection'): (
+        ("call", "db_connection"): (
             'opens a connection to the store' + _AFTER_DETECTION
         ),
-        ('call', 'delete_memory'): (
+        ("call", "delete_memory"): (
             "deletes a memory's row from the store" + _AFTER_DETECTION
         ),
-        ('call', 'ensure_initialized'): (
+        ("call", "ensure_initialized"): (
             "creates the store's schema if it is missing" + _AFTER_DETECTION
         ),
-        ('call', 'ensure_memory_ready'): (
+        ("call", "ensure_memory_ready"): (
             'prepares the memory system (dependencies, migration, embedding catch-up) before the store is used' + _AFTER_DETECTION
         ),
-        ('call', 'load_sqlite_vec'): (
+        ("call", "load_sqlite_vec"): (
             'loads the vector extension into a store connection' + _AFTER_DETECTION
         ),
-        ('call', 'env_record_project_dir_disagreement'): (
+        ("call", "env_record_project_dir_disagreement"): (
             "compares CLAUDE_PROJECT_DIR with the session record's project directory so a write can refuse when they disagree; it changes no answer the identity reads" + _AFTER_DETECTION_ASKS
         ),
-        ('call', 'format_project_dir_disagreement'): (
+        ("call", "format_project_dir_disagreement"): (
             'formats that disagreement for the refusal' + _AFTER_DETECTION_ASKS
         ),
-        ('call', 'generate_embedding'): (
+        ("call", "generate_embedding"): (
             "computes a memory's embedding vector" + _AFTER_DETECTION
         ),
-        ('call', 'generate_embedding_text'): (
+        ("call", "generate_embedding_text"): (
             "builds the text a memory's embedding is computed from" + _AFTER_DETECTION
         ),
-        ('call', 'get_db_path'): (
+        ("call", "get_db_path"): (
             "names the store's database file" + _AFTER_DETECTION
         ),
-        ('call', 'get_embedding_catchup_status'): (
+        ("call", "get_embedding_catchup_status"): (
             "reports the embedding catch-up's state for the status command" + _AFTER_DETECTION
         ),
-        ('call', 'get_files_for_memory'): (
+        ("call", "get_files_for_memory"): (
             'reads the file paths linked to a memory from the store' + _AFTER_DETECTION
         ),
-        ('call', 'get_graph_stats'): (
+        ("call", "get_graph_stats"): (
             "counts the store's file-graph rows for the status command" + _AFTER_DETECTION
         ),
-        ('call', 'get_memory'): (
+        ("call", "get_memory"): (
             "reads a memory's row from the store" + _AFTER_DETECTION
         ),
-        ('call', 'get_memory_count'): (
+        ("call", "get_memory_count"): (
             "counts the store's rows in the read scope for the status command" + _AFTER_DETECTION
         ),
-        ('call', 'get_search_capabilities'): (
+        ("call", "get_search_capabilities"): (
             'reports which search modes the installed extensions allow' + _AFTER_DETECTION
         ),
-        ('call', 'graph_enhanced_search'): (
+        ("call", "graph_enhanced_search"): (
             "searches the store's rows" + _AFTER_DETECTION
         ),
-        ('call', 'bucket_evidence'): (
+        ("call", "bucket_evidence"): (
             "counts from the store's rows what a legacy bucket's file rows show about its owner, for the read scope; it asks git nothing" + _AFTER_DETECTION
         ),
         ("call", "<name imported from a project module cli: _LOCKED_READS_ONLY>"): (
@@ -1996,7 +1996,7 @@ class TestEveryRouteEntryConditionIsARoute:
             "the set of legacy notices this process already printed, read so a rekey "
             "says its unattributed count once" + _AFTER_DETECTION
         ),
-        ('call', 'entry_memory_id'): (
+        ("call", "entry_memory_id"): (
             "reads the Memory ID a Working Memory entry names, to decide whether a stale section is emptied"
             + _AFTER_DETECTION
         ),
@@ -2005,306 +2005,306 @@ class TestEveryRouteEntryConditionIsARoute:
             "status-change time, reading a whole-second time as its whole second; pure, it asks "
             "git nothing" + _AFTER_DETECTION
         ),
-        ('call', '_linked_after_description'): (
+        ("call", "_linked_after_description"): (
             "reads from the store whether a memory linked to a file row was saved after the repository's description changed, for the earlier-id notice; it asks git nothing" + _AFTER_DETECTION
         ),
         ("call", "<name imported from a project module memory_api: BUCKET_EVIDENCE_KEYS>"): (
             "database's tuple of the evidence count names a verdict carries"
         ),
-        ('call', 'pre_change_name'): (
+        ("call", "pre_change_name"): (
             "reads the folder name the pre-change resolver gave a recorded session folder from its "
             "`.git` files, for the session census; it asks git nothing" + _AFTER_DETECTION
         ),
         ("call", "<name imported from a project module memory_api: UNKNOWN_NAME>"): (
             "database's marker for a pre-change name that could not be read"
         ),
-        ('call', 'link_memory_to_paths'): (
+        ("call", "link_memory_to_paths"): (
             'links a saved memory to its file paths in the store' + _AFTER_DETECTION
         ),
-        ('call', 'list_memories'): (
+        ("call", "list_memories"): (
             "lists the store's rows in the read scope" + _AFTER_DETECTION
         ),
-        ('call', 'memory_from_db_row'): (
+        ("call", "memory_from_db_row"): (
             'builds a memory object from a store row' + _AFTER_DETECTION
         ),
-        ('call', 'project_memories_to_claude_md'): (
+        ("call", "project_memories_to_claude_md"): (
             "writes the project's memories to the session's CLAUDE.md" + _AFTER_DETECTION
         ),
-        ('call', 'read_only_scope'): (
+        ("call", "read_only_scope"): (
             'declares a block that must not write the store' + _AFTER_DETECTION
         ),
-        ('call', 'reconstruct_session_dir'): (
+        ("call", "reconstruct_session_dir"): (
             "rebuilds a session's directory path from the config directory, to read the session's context record" + _AFTER_DETECTION
         ),
-        ('call', 'resolve_db_path'): (
+        ("call", "resolve_db_path"): (
             "names the store's database file" + _AFTER_DETECTION
         ),
-        ('call', 'resolve_memory_id_prefix'): (
+        ("call", "resolve_memory_id_prefix"): (
             "resolves a memory id prefix against the store's rows" + _AFTER_DETECTION
         ),
-        ('call', 'store_path_origin'): (
+        ("call", "store_path_origin"): (
             "names where the store's path came from (an override, the environment, the home)" + _AFTER_DETECTION
         ),
-        ('call', 'sync_retrieved_to_claude_md'): (
+        ("call", "sync_retrieved_to_claude_md"): (
             "writes retrieved memories to the session's CLAUDE.md" + _AFTER_DETECTION
         ),
-        ('call', 'sync_to_claude_md'): (
+        ("call", "sync_to_claude_md"): (
             "writes a saved memory to the session's CLAUDE.md" + _AFTER_DETECTION
         ),
-        ('call', 'track_file'): (
+        ("call", "track_file"): (
             "records a file path in the store's file graph" + _AFTER_DETECTION
         ),
-        ('call', 'update_memory'): (
+        ("call", "update_memory"): (
             "updates a memory's row in the store" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function database: a method of what _serialize_json_fields returns>'): (
+        ("call", "<call to no function database: a method of what _serialize_json_fields returns>"): (
             'reads the fields of the row dict _serialize_json_fields builds for an insert' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function database: current.get>'): (
+        ("call", "<call to no function database: current.get>"): (
             "reads an update's current list fields, to merge new items into them" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function database: normalized.items>'): (
+        ("call", "<call to no function database: normalized.items>"): (
             "iterates an update's normalized fields" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function database: normalized.keys>'): (
+        ("call", "<call to no function database: normalized.keys>"): (
             "lists an update's normalized fields" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function database: working.items>'): (
+        ("call", "<call to no function database: working.items>"): (
             "iterates an update's fields to normalize them" + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module database: Decision>'): (
+        ("call", "<name imported from a project module database: Decision>"): (
             "models' record class, registered as the class of a decisions field" + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module database: Entity>'): (
+        ("call", "<name imported from a project module database: Entity>"): (
             "models' record class, registered as the class of an entities field" + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module database: TaskItem>'): (
+        ("call", "<name imported from a project module database: TaskItem>"): (
             "models' record class, registered as the class of an active_tasks field" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function embedding_catchup: a method of what get_memory returns>'): (
+        ("call", "<call to no function embedding_catchup: a method of what get_memory returns>"): (
             'reads a field of a memory row the store returned, to re-embed it' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function embedding_catchup: store_sqlite3.connect>'): (
+        ("call", "<call to no function embedding_catchup: store_sqlite3.connect>"): (
             'opens a read-only connection to the store for its integrity check' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function embedding_catchup: a method of what store_sqlite3.connect returns>'): (
+        ("call", "<call to no function embedding_catchup: a method of what store_sqlite3.connect returns>"): (
             "runs the store's integrity check on that connection and closes it" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function embedding_catchup: logger.debug>'): (
+        ("call", "<call to no function embedding_catchup: logger.debug>"): (
             "embedding_catchup's module logger" + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module embedding_catchup: MIN_CATCHUP_RAM_MB>'): (
+        ("call", "<name imported from a project module embedding_catchup: MIN_CATCHUP_RAM_MB>"): (
             'the memory floor below which the embedding catch-up does not run, a constant' + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module embedding_catchup: SQLITE_EXTENSIONS_ENABLED>'): (
+        ("call", "<name imported from a project module embedding_catchup: SQLITE_EXTENSIONS_ENABLED>"): (
             "whether this Python's sqlite3 can load extensions, a constant" + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module embedding_catchup: store_sqlite3>'): (
+        ("call", "<name imported from a project module embedding_catchup: store_sqlite3>"): (
             "database's sqlite3 module, used to open the store and catch its errors" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function embeddings: MemoryObject.from_dict>'): (
+        ("call", "<call to no function embeddings: MemoryObject.from_dict>"): (
             'builds a memory object from a memory dict, to read its searchable text' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function embeddings: a method of what MemoryObject.from_dict returns>'): (
+        ("call", "<call to no function embeddings: a method of what MemoryObject.from_dict returns>"): (
             "reads a memory object's searchable text" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function embeddings: get_embedding_service().generate>'): (
+        ("call", "<call to no function embeddings: get_embedding_service().generate>"): (
             'computes an embedding vector with the embedding service' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function embeddings: a method of what get_embedding_service returns>'): (
+        ("call", "<call to no function embeddings: a method of what get_embedding_service returns>"): (
             'asks the embedding service whether it is available' + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module embeddings: MemoryObject>'): (
+        ("call", "<name imported from a project module embeddings: MemoryObject>"): (
             "models' memory class, whose from_dict builds the object a memory dict describes" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function graph: logger.debug>'): (
+        ("call", "<call to no function graph: logger.debug>"): (
             "graph's module logger" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_api: a method of what get_memory returns>'): (
+        ("call", "<call to no function memory_api: a method of what get_memory returns>"): (
             'reads a field of a memory row the store returned' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_api: a method of what get_search_capabilities returns>'): (
+        ("call", "<call to no function memory_api: a method of what get_search_capabilities returns>"): (
             'reads the search mode the extensions allow' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_api: a method of what project_bucket_counts returns>'): (
+        ("call", "<call to no function memory_api: a method of what project_bucket_counts returns>"): (
             "reads a bucket's row count from the bucket census" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_api: before_snapshot.get>'): (
+        ("call", "<call to no function memory_api: before_snapshot.get>"): (
             "reads a field of a memory's row from before an update" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_api: bucket.casefold>'): (
+        ("call", "<call to no function memory_api: bucket.casefold>"): (
             'compares a bucket name with the legacy name, ignoring case' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_api: _UNPROVEN_CAUSES[reason].format>'): (
+        ("call", "<call to no function memory_api: _UNPROVEN_CAUSES[reason].format>"): (
             "fills the clause an unproven bucket's warning prints with the bucket's session counts" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_api: _HELD_NOTICES.set>'): (
+        ("call", "<call to no function memory_api: _HELD_NOTICES.set>"): (
             "_stable_read_only holds the notices of a first read it may throw away; it decides what is printed, not what is read"
         ),
-        ('call', '<call to no function memory_api: _HELD_NOTICES.reset>'): (
+        ("call", "<call to no function memory_api: _HELD_NOTICES.reset>"): (
             "_stable_read_only stops holding notices once the attempt ends"
         ),
-        ('call', '<call to no function memory_api: logger.handle>'): (
+        ("call", "<call to no function memory_api: logger.handle>"): (
             "a logger method; it prints the held notices of the attempt the retry keeps"
         ),
-        ('call', '<call to no function memory_api: logger.addFilter>'): (
+        ("call", "<call to no function memory_api: logger.addFilter>"): (
             "a logger method; the module installs the filter that holds a read's notices"
         ),
-        ('call', '<call to no function memory_api: _HoldNotices>'): (
+        ("call", "<call to no function memory_api: _HoldNotices>"): (
             "the logging filter that holds a read's notices while _HELD_NOTICES is a list; it decides what is printed, not what is read"
         ),
-        ('call', '<call to no function memory_api: _LOCKED_READS_ONLY.get>'): (
+        ("call", "<call to no function memory_api: _LOCKED_READS_ONLY.get>"): (
             "the flag that makes a read-only open of the store use SQLite's locking; it chooses how the store is opened, not what is read"
         ),
-        ('call', '<call to no function memory_api: _LOCKED_READS_ONLY.set>'): (
+        ("call", "<call to no function memory_api: _LOCKED_READS_ONLY.set>"): (
             "_stable_read_only sets the locking flag while it repeats a read the store moved under"
         ),
-        ('call', '<call to no function memory_api: _LOCKED_READS_ONLY.reset>'): (
+        ("call", "<call to no function memory_api: _LOCKED_READS_ONLY.reset>"): (
             "_stable_read_only clears the locking flag after the repeated read"
         ),
-        ('call', '<call to no function memory_api: _STABLE_READ_ACTIVE.get>'): (
+        ("call", "<call to no function memory_api: _STABLE_READ_ACTIVE.get>"): (
             "the flag that tells a self-wrapping read it already runs inside _stable_read_only"
         ),
-        ('call', '<call to no function memory_api: _STABLE_READ_ACTIVE.set>'): (
+        ("call", "<call to no function memory_api: _STABLE_READ_ACTIVE.set>"): (
             "_stable_read_only marks that a read runs inside it"
         ),
-        ('call', '<call to no function memory_api: _STABLE_READ_ACTIVE.reset>'): (
+        ("call", "<call to no function memory_api: _STABLE_READ_ACTIVE.reset>"): (
             "_stable_read_only clears its mark after the read"
         ),
-        ('call', '<call to no function memory_api: logger.info>'): (
+        ("call", "<call to no function memory_api: logger.info>"): (
             "memory_api's module logger" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_api: memory_dict.get>'): (
+        ("call", "<call to no function memory_api: memory_dict.get>"): (
             'reads a field of a memory row the store listed' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_api: memory.get>'): (
+        ("call", "<call to no function memory_api: memory.get>"): (
             "reads a field of the payload save() was given, with a github.com project_id spelled as a pin is" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_api: updates.get>'): (
+        ("call", "<call to no function memory_api: updates.get>"): (
             "reads a field of the payload update() was given, with a github.com project_id spelled as a pin is" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_api: read_project_bucket_census(...).get>'): (
+        ("call", "<call to no function memory_api: read_project_bucket_census(...).get>"): (
             "reads a bucket's row count from the bucket census" + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module memory_api: AmbientSyncRefused>'): (
+        ("call", "<name imported from a project module memory_api: AmbientSyncRefused>"): (
             "working_memory's error class, caught when a CLAUDE.md sync is refused" + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module memory_api: DERIVED_STORE_ORIGINS>'): (
+        ("call", "<name imported from a project module memory_api: DERIVED_STORE_ORIGINS>"): (
             'the store-path origins config derives, a constant set' + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module memory_api: MAX_WORKING_MEMORIES>'): (
+        ("call", "<name imported from a project module memory_api: MAX_WORKING_MEMORIES>"): (
             'how many memories the Working Memory section holds, a constant' + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module memory_api: MEMORY_ID_LENGTH>'): (
+        ("call", "<name imported from a project module memory_api: MEMORY_ID_LENGTH>"): (
             'the length of a full memory id, a constant' + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module memory_api: PRUNE_LEDGER_NAME>'): (
+        ("call", "<name imported from a project module memory_api: PRUNE_LEDGER_NAME>"): (
             "the prune ledger's file name, a constant" + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module memory_api: SQLITE_EXTENSIONS_ENABLED>'): (
+        ("call", "<name imported from a project module memory_api: SQLITE_EXTENSIONS_ENABLED>"): (
             "whether this Python's sqlite3 can load extensions, a constant" + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module memory_api: SyncResult>'): (
+        ("call", "<name imported from a project module memory_api: SyncResult>"): (
             "working_memory's sync-result class, whose status constants a save records" + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module memory_api: _UNSAFE_SLUG_CHARS_RE>'): (
+        ("call", "<name imported from a project module memory_api: _UNSAFE_SLUG_CHARS_RE>"): (
             "pact_context's compiled literal pattern for unsafe slug characters" + _AFTER_DETECTION
         ),
-        ('env', 'CI'): (
+        ("env", "CI"): (
             "memory_init's CI check, which skips installing dependencies in CI; it changes no answer the identity reads" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_init: a method of what _UNSAFE_SLUG_CHARS_RE.sub returns>'): (
+        ("call", "<call to no function memory_init: a method of what _UNSAFE_SLUG_CHARS_RE.sub returns>"): (
             "encodes the slug that pattern's substitution returns, to hash it" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_init: a method of what get_embedding_service returns>'): (
+        ("call", "<call to no function memory_init: a method of what get_embedding_service returns>"): (
             'computes an embedding vector with the embedding service, to re-embed a memory' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_init: logger.debug>'): (
+        ("call", "<call to no function memory_init: logger.debug>"): (
             "memory_init's module logger" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_init: logger.info>'): (
+        ("call", "<call to no function memory_init: logger.info>"): (
             "memory_init's module logger" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function memory_init: logger.warning>'): (
+        ("call", "<call to no function memory_init: logger.warning>"): (
             "memory_init's module logger" + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module memory_init: EMBEDDING_DIM>'): (
+        ("call", "<name imported from a project module memory_init: EMBEDDING_DIM>"): (
             "the embedding vector's dimension, a constant" + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module memory_init: _UNSAFE_SLUG_CHARS_RE>'): (
+        ("call", "<name imported from a project module memory_init: _UNSAFE_SLUG_CHARS_RE>"): (
             "pact_context's compiled literal pattern for unsafe slug characters" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function models: a method of what _validate_from_dict_keys returns>'): (
+        ("call", "<call to no function models: a method of what _validate_from_dict_keys returns>"): (
             'reads a field of the dict _validate_from_dict_keys checked' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function models: logger.warning>'): (
+        ("call", "<call to no function models: logger.warning>"): (
             "models' module logger" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function search: a method of what check_embedding_availability returns>'): (
+        ("call", "<call to no function search: a method of what check_embedding_availability returns>"): (
             "reads the embedding backend's status for the search capabilities" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function search: a method of what get_memory returns>'): (
+        ("call", "<call to no function search: a method of what get_memory returns>"): (
             'reads a field of a memory row the store returned' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function search: logger.debug>'): (
+        ("call", "<call to no function search: logger.debug>"): (
             "search's module logger" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function search: logger.warning>'): (
+        ("call", "<call to no function search: logger.warning>"): (
             "search's module logger" + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module search: SQLITE_EXTENSIONS_ENABLED>'): (
+        ("call", "<name imported from a project module search: SQLITE_EXTENSIONS_ENABLED>"): (
             "whether this Python's sqlite3 can load extensions, a constant" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function shared.claude_md_markers: _COMMENT_START_RE.match>'): (
+        ("call", "<call to no function shared.claude_md_markers: _COMMENT_START_RE.match>"): (
             'a method of the HTML comment start pattern, a compiled literal taken from the _HTML_BLOCKS '
             'table, matched against a CLAUDE.md line' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function shared.claude_md_markers: a method of what _LINE_RE.finditer returns>'): (
+        ("call", "<call to no function shared.claude_md_markers: a method of what _LINE_RE.finditer returns>"): (
             "a method of that pattern's match" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function shared.claude_md_markers: a method of what _OPENER_RE.fullmatch returns>'): (
+        ("call", "<call to no function shared.claude_md_markers: a method of what _OPENER_RE.fullmatch returns>"): (
             "a method of that pattern's match" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function shared.claude_md_markers: content.startswith>'): (
+        ("call", "<call to no function shared.claude_md_markers: content.startswith>"): (
             "tests a CLAUDE.md line's text for a byte-order mark" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function shared.claude_md_markers: end_re.search>'): (
+        ("call", "<call to no function shared.claude_md_markers: end_re.search>"): (
             "a method of a CLAUDE.md fence's end pattern, built from the fence it closes" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function shared.claude_md_markers: html_end.search>'): (
+        ("call", "<call to no function shared.claude_md_markers: html_end.search>"): (
             'a method of the HTML comment end pattern, built for the line scan' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function shared.claude_md_markers: start_re.match>'): (
+        ("call", "<call to no function shared.claude_md_markers: start_re.match>"): (
             "a method of a CLAUDE.md fence's start pattern" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function working_memory: a method of what _resolve_display_claude_md_with_base returns>'): (
+        ("call", "<call to no function working_memory: a method of what _resolve_display_claude_md_with_base returns>"): (
             'a method of the CLAUDE.md path a sync writes to, which the census cannot type' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function working_memory: a method of what parse returns>'): (
+        ("call", "<call to no function working_memory: a method of what parse returns>"): (
             'a method of the parsed CLAUDE.md document a sync edits' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function working_memory: after_section.startswith>'): (
+        ("call", "<call to no function working_memory: after_section.startswith>"): (
             'tests the CLAUDE.md text after a section for a leading newline' + _AFTER_DETECTION
         ),
-        ('call', '<call to no function working_memory: content.endswith>'): (
+        ("call", "<call to no function working_memory: content.endswith>"): (
             "tests a section's text for a final newline" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function working_memory: logger.debug>'): (
+        ("call", "<call to no function working_memory: logger.debug>"): (
             "working_memory's module logger" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function working_memory: logger.info>'): (
+        ("call", "<call to no function working_memory: logger.info>"): (
             "working_memory's module logger" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function working_memory: logger.warning>'): (
+        ("call", "<call to no function working_memory: logger.warning>"): (
             "working_memory's module logger" + _AFTER_DETECTION
         ),
-        ('call', '<call to no function working_memory: trimmed_entries.pop>'): (
+        ("call", "<call to no function working_memory: trimmed_entries.pop>"): (
             'drops the last retrieved-context entry to keep the section under its token budget' + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module working_memory: STORE_ORIGIN_HOME>'): (
+        ("call", "<name imported from a project module working_memory: STORE_ORIGIN_HOME>"): (
             'the store-path origin that names the home directory, a constant' + _AFTER_DETECTION
         ),
-        ('call', '<name imported from a project module working_memory: State>'): (
+        ("call", "<name imported from a project module working_memory: State>"): (
             "claude_md_markers' section-state constants, compared with a found section's state" + _AFTER_DETECTION
         ),
     }
