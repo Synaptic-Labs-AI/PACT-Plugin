@@ -53,7 +53,8 @@ passed/skipped check), and capped the verifier at 120 s with no retry.
 Every outcome here comes instead from `bench/runner/reverify.py`, which scores a
 scratch copy of each retained workspace with the shipped verifier: an
 allowlisted environment, the runner's own pytest config, and a pass only on
-exit 0 with a JUnit report showing at least one passed and no skipped test. The
+exit 0 with a JUnit report showing at least one passed and no skipped, xfailed,
+failed or errored test. The
 retained workspace itself is never written. Before scoring, each workspace had
 to pass integrity checks under this rule: integrity = HEAD equals the recorded
 commit AND no tracked file modified; untracked session output is allowed because
@@ -101,9 +102,8 @@ verdicts are unchanged. The scorecard lists the change under
 - `harness` in the scorecard names the code the re-verification ran by git
   object id, which still resolves after a squash merge: `bench/runner` tree
   8764326c, `bench/external/runner/prepare.py` blob cf570ff5 (with its package
-  `__init__` blobs ce3f99ae and f5539129), and the `bench/tasks` tree e31be294
-  (it differs from the tree the previous re-verification ran, 58353447, only in
-  `bench/tasks/validate.py` and its README), all unmodified in the working tree (`runner_dirty` and
+  `__init__` blobs ce3f99ae and f5539129), and the `bench/tasks` tree e31be294,
+  all unmodified in the working tree (`runner_dirty` and
   `tasks_dirty` false), and the verifier's pytest 9.2.0. Its
   `verifier_claude_version`, Claude Code 2.1.332, is the re-verifying host's; the
   version the sessions themselves ran under was not recorded. Since the sessions
@@ -115,10 +115,15 @@ verdicts are unchanged. The scorecard lists the change under
   hidden tests also gained two tests, so its rows now run 28 tests where the
   sessions' suite had 26. Re-verified under the edited hidden tests, every
   verdict is identical.
-- The discount-strategy-refactor and jwt-auth fixtures carry a `.gitignore` that
-  was seeded into the baseline's workspaces (byte-identical in every workspace
-  checked) but was kept out of git by a global ignore rule until this release
-  committed them; the committed fixtures now match what was measured.
+- The discount-strategy-refactor and jwt-auth fixtures carry a `.gitignore`. The
+  baseline copied it onto disk in every workspace of those two tasks, but the
+  operator's global git ignore rule left it out of every seed commit, so the
+  subject started with it untracked. At the end of the sessions it still matches
+  the committed fixture byte for byte in the six discount-strategy-refactor
+  workspaces and the three jwt-auth solo ones; the three jwt-auth solo sessions
+  also committed it, and the three jwt-auth PACT sessions edited it. The
+  committed fixtures now match the file's seeded content; the shipped runner
+  ignores global git config, so a new run commits it in the seed.
 
 ## Per-task results
 
