@@ -606,6 +606,13 @@ class TestIdentityFilesCarryNoPlanningLabels:
         # is not flagged either: it is listed in NOT_FLAGGED.
         (re.compile(r"(?<=[a-z])(?<!\\[a-z])(?!V\d)[A-Z]-?\d{1,2}(?=[A-Z_]|\b)(?![+])"),
          "finding, corpus-row or design id"),
+        # A review-finding id: two or three capitals, a hyphen and a number,
+        # or one capital, a hyphen, a capital and a number; not a standard's
+        # name (`UTF-8`, `SHA-1`) and not a regex class range after `[`.
+        (re.compile(r"(?<![%+\w\[-])(?!UTF-8\b|SHA-1\b)(?:[A-Z]{2,3}-[A-Z]?|[A-Z]-[A-Z])\d{1,2}(?![\w+])"),
+         "review finding id"),
+        # The review bot's name, which marks a row as a review finding.
+        (re.compile(r"\bBugbot\b"), "review tool name"),
         # Review-process labels: a remediation cycle, a bare cycle and a
         # review round, each followed by its number. The bare-cycle pattern
         # skips the remediation prefix so each label has one owning pattern.
@@ -661,6 +668,10 @@ class TestIdentityFilesCarryNoPlanningLabels:
         ("# Remediation " + "cyc" + "le 3: update ordering", "remediation cycle label"),
         ("# fixed in " + "cyc" + "le 2 of the review", "cycle label"),
         ("# see verify " + "rou" + "nd 4 synthesis", "review round label"),
+        ("# " + "C" + "B" + "-1: a bucket shared with another checkout", "review finding id"),
+        ("# " + "C" + "S" + "-10 / " + "C" + "S" + "-11: the save refusal", "review finding id"),
+        ('"""' + "N" + "-" + "S" + "5: a rival checkout", "review finding id"),
+        ("# the " + "Bug" + "bot finding this closes", "review tool name"),
     )
     CLEAN = (
         "# Reject C0, DEL and C1 controls and lone surrogates",
@@ -679,6 +690,8 @@ class TestIdentityFilesCarryNoPlanningLabels:
         're.compile(r"\\bP0\\b|\\bC1\\b")',
         "the surface of the store, resurfaced 3 times",
         "DEL plus the full C1 block, and the non-line-breaking C1 characters",
+        're.compile(r"O_[A-Z0-9_]+").fullmatch',
+        "a SHA-1 digest of the UTF-8 text",
     )
 
     # ADVERSARIAL-ONLY, and so not flagged: an id whose letter is V inside a
