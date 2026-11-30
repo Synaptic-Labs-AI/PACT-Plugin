@@ -420,9 +420,20 @@ def _broken_repo(path: Path) -> Path:
     return path
 
 
+def _neutral_higher_rungs(monkeypatch) -> None:
+    """Order-robust: no session record and no `GIT_CEILING_DIRECTORIES`
+    inherited from whatever ran before, either of which would change the cwd
+    rung's answer."""
+    import scripts.memory_api as memory_api
+
+    monkeypatch.setattr(memory_api, "get_project_dir_from_session_record", lambda: None)
+    monkeypatch.delenv("GIT_CEILING_DIRECTORIES", raising=False)
+
+
 class TestBrokenRepositoryDeclines:
     def test_a_cwd_inside_a_broken_repository_declines(self, tmp_path, monkeypatch):
         broken = _broken_repo(tmp_path / "broken")
+        _neutral_higher_rungs(monkeypatch)
         monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
         monkeypatch.chdir(broken)
         from scripts.memory_api import PACTMemory
@@ -459,6 +470,7 @@ class TestBrokenRepositoryDeclines:
         umbrella = tmp_path / "my-workspace"
         umbrella.mkdir()
         (umbrella / "CLAUDE.md").write_text("x", encoding="utf-8")
+        _neutral_higher_rungs(monkeypatch)
         monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
         monkeypatch.chdir(umbrella)
         from scripts.memory_api import PACTMemory
@@ -1392,6 +1404,7 @@ class TestUserSettingRungCarriesTheLegacyCandidate:
         umbrella.mkdir()
         (umbrella / "CLAUDE.md").write_text("x", encoding="utf-8")
         monkeypatch.setenv("PACT_TEST_MEMORY_DIR", str(memory_dir))
+        _neutral_higher_rungs(monkeypatch)
         monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
         monkeypatch.chdir(umbrella)
 
