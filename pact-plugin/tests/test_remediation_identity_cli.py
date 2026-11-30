@@ -3583,9 +3583,6 @@ def test_project_id_show_does_not_tell_the_user_to_run_itself(identity_env, stor
     where = make_repo(identity_env / "proj", remote=UNREPRESENTABLE)
     monkeypatch.chdir(where)
     remedy = "Run the `project-id show` verb"
-    logging.getLogger().setLevel(logging.WARNING)
-    code, _shown = _cli(["project-id", "show", "--db-path", str(store)], capfd)
-    assert code == 0
     from scripts import memory_api
 
     shown_warnings = []
@@ -3594,9 +3591,15 @@ def test_project_id_show_does_not_tell_the_user_to_run_itself(identity_env, stor
         def emit(self, record):
             shown_warnings.append(record.getMessage())
 
-    handler = Keep()
+    handler = Keep(level=logging.WARNING)
+    monkeypatch.setattr(logging.getLogger(), "level", logging.WARNING)
     logging.getLogger("scripts.memory_api").addHandler(handler)
     try:
+        # What the CLI's own project-id show logs, captured as it runs.
+        code, _shown = _cli(["project-id", "show", "--db-path", str(store)], capfd)
+        assert code == 0
+        cli_show = list(shown_warnings)
+        shown_warnings.clear()
         token = memory_api._PROJECT_ID_SHOW.set(True)
         try:
             memory_api.PACTMemory(db_path=store)._read_project_scopes()
@@ -3607,7 +3610,8 @@ def test_project_id_show_does_not_tell_the_user_to_run_itself(identity_env, stor
         memory_api.PACTMemory(db_path=store)._read_project_scopes()
     finally:
         logging.getLogger("scripts.memory_api").removeHandler(handler)
-    assert during_show, during_show
+    assert cli_show and during_show, (cli_show, during_show)
+    assert not any(remedy in w for w in cli_show), cli_show
     assert not any(remedy in w for w in during_show), during_show
     assert any(remedy in w for w in shown_warnings), shown_warnings
 
