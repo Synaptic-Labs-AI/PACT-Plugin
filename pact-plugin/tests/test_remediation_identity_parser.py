@@ -1600,13 +1600,17 @@ class TestPercentEscapesFollowGitsParse:
         fake_ssh.write_text(f'#!/bin/sh\necho "$@" >> {log}\nexit 1\n', encoding="utf-8")
         fake_ssh.chmod(0o755)
         env = dict(os.environ, GIT_SSH_COMMAND=str(fake_ssh))
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
+            env.pop(name, None)
         sent = {}
         for url in self.SPELLINGS:
             log.write_text("", encoding="utf-8")
             subprocess.run(["git", "ls-remote", url], capture_output=True,
                            timeout=30, env=env, cwd=tmp_path)
             text = log.read_text(encoding="utf-8")
-            sent[url] = text.split("git-upload-pack '", 1)[1].split("'", 1)[0].lstrip("/")
+            marker = "git-upload-pack '"
+            assert marker in text, (url, text)
+            sent[url] = text.split(marker, 1)[1].split("'", 1)[0].lstrip("/")
         ids = {url: pi.normalize_remote_url(url) for url in self.SPELLINGS}
         assert None not in ids.values(), ids
         # Four directories: srv/%41bc, srv/Abc, caf\u00e9/r and a literal caf%C3%A9/r.
