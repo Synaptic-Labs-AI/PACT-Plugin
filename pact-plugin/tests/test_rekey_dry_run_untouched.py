@@ -120,6 +120,7 @@ def test_the_rekey_help_says_the_dry_run_uses_a_copy():
             for inner in project_id._actions:
                 if isinstance(inner, argparse._SubParsersAction):
                     rekey = inner.choices["rekey"]
+    assert rekey is not None, "the parser has no project-id rekey subcommand"
     text = " ".join(rekey.format_help().split())
     assert "on a temporary copy of the store, which is then deleted" in text
     assert "savepoint" not in text
