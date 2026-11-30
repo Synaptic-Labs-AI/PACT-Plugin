@@ -163,10 +163,12 @@ earlier `verify/` tree the same way (the whole `verify/` tree is cleared before
 any row runs), and a failure there is that row's error.
 It refuses a `--source` with no `results.jsonl`, an `--out` that is, holds or
 sits inside `--source`, and a second re-verification into one `--out` (locked
-by `.lock`). It exits 0 only when the source held rows, every row passed
-integrity, the re-verification judged every one (no `VerifierError` row and no
-`no_verdict` row), every scratch copy was removed and every `verify/` file was
-redacted. Its rows name
+by `.lock`). It exits 0 only when the source held rows, no row failed
+integrity (a row integrity could not check, an unusable workspace, is a measured
+fail and does not by itself make the exit code 1), the re-verification judged
+every one (no `VerifierError` row and no `no_verdict` row), every scratch copy
+was removed, every `verify/` file was redacted, and the verifier interpreter
+did not change during the run (`derivation.verifier_python_changed`). Its rows name
 no plugin, so it takes a required `--plugin-sha` and refuses a probe whose
 manifest names another commit. Its outputs are private (files 0600,
 directories 0700) and have the provider token redacted, as the runner's are. Its

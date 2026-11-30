@@ -97,3 +97,20 @@ def test_a_committed_report_names_the_samples_its_run_recorded() -> None:
         text = re.sub(r"\\\n\s*", " ", (scorecard_path.parent / "report.md").read_text(encoding="utf-8"))
         samples = set(re.findall(r"--samples (\d+)", text))
         assert samples == {str(scorecard["samples"])}, scorecard_path.parent
+
+
+# Every condition reverify_exit_code (bench/runner/reverify.py) makes a non-zero exit of, as the two
+# documents that list them must name it: a reader who sees exit 1 can then find the reason.
+REVERIFY_EXIT_CONDITIONS = ("no row failed integrity", "verifier interpreter")
+
+
+@pytest.mark.parametrize("doc", ["runner/README.md", "../CHANGELOG.md"])
+def test_documented_reverify_exit_conditions_match_the_code(doc: str) -> None:
+    text = " ".join((BENCH / doc).read_text(encoding="utf-8").split())
+    start = text.find("It exits 0 only when the source held rows")
+    assert start >= 0, f"{doc}: no reverify exit-0 sentence"
+    passage = text[start:start + 900]
+    missing = [phrase for phrase in REVERIFY_EXIT_CONDITIONS if phrase not in passage]
+    assert not missing, f"{doc}: reverify exit conditions not stated: {missing}"
+    # A row integrity could not check is accepted (passed is None), so "every row passed" overstates.
+    assert "every row passed integrity" not in passage, f"{doc}: claims every row must pass integrity"
