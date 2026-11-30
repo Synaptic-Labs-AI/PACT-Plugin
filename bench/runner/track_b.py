@@ -165,7 +165,7 @@ def discover_tasks(root: Path = TASKS, only: list[str] | None = None) -> list[Ta
     return tasks
 
 
-def _git_env() -> dict[str, str]:
+def git_env() -> dict[str, str]:
     """The host environment minus every GIT_* key, global/system git config neutralised, and
     the fixed pact-bench identity. Deliberately not prepare._git: that raises SystemExit,
     which would escape run_one's and run_matrix's `except Exception` handlers."""
@@ -208,7 +208,7 @@ def _git(work: Path, *args: str, trusted: bool = False) -> str:
         check=True,
         capture_output=True,
         text=True,
-        env=_git_env(),
+        env=git_env(),
     )
     return proc.stdout.strip()
 
@@ -381,7 +381,7 @@ def write_scrubbed_shell(live: Path) -> Path:
     return wrapper
 
 
-def _provider_token(probe: Path) -> str | None:
+def provider_token(probe: Path) -> str | None:
     """The provider token the probe names, for redaction; None when it cannot be read."""
     try:
         manifest = json.loads((probe / "manifest.json").read_text(encoding="utf-8"))
@@ -962,7 +962,7 @@ def tree_fingerprint(root: Path, byte_cap: int | None = None) -> str | None:
                     os.close(fd)
     return digest.hexdigest()
 
-def _special_files(directory: str, names: list[str]) -> list[str]:
+def special_files(directory: str, names: list[str]) -> list[str]:
     """copytree ignore: anything that is not a regular file, directory or symlink (a FIFO or
     socket would make copy2 raise or block)."""
     skipped = []
@@ -998,7 +998,7 @@ def archive_live(live: Path, run_dir: Path) -> dict[str, Any]:
                 skipped: list[str] = []
 
                 def ignore(directory: str, names: list[str]) -> list[str]:
-                    found = _special_files(directory, names)
+                    found = special_files(directory, names)
                     skipped.extend(found)
                     return found
 
@@ -1036,7 +1036,7 @@ def _secret_forms(secrets: list[str]) -> list[bytes]:
     return forms
 
 
-def _redact_row(result: dict[str, Any], token: str | None) -> bool:
+def redact_row(result: dict[str, Any], token: str | None) -> bool:
     """Replace the token in every string of result, in place, by redacting the serialised row
     in both raw and JSON-escaped forms. True when anything was replaced."""
     if not token:
@@ -1052,7 +1052,7 @@ def _redact_row(result: dict[str, Any], token: str | None) -> bool:
     return True
 
 
-def _cleanup_error(path: Path) -> str | None:
+def cleanup_error(path: Path) -> str | None:
     """Remove path with _remove_tree; None on success, else the error text (the path may be
     gone already, which is success)."""
     try:
@@ -1869,7 +1869,7 @@ def run_one(
         # for Track A), which must not escape the job, leak the job dir or abort the matrix.
         # Setup failed before any session started: remove the private job directory (it holds
         # the seeded fixture) and leave an error row with its run.json, never an empty run_dir.
-        cleanup_error = _cleanup_error(live) if live is not None else None
+        setup_cleanup = cleanup_error(live) if live is not None else None
         row: dict[str, Any] = {
             "schema": "pact-bench/track-b-run/1",
             "task": task.id,
@@ -1881,7 +1881,7 @@ def run_one(
             "replaced_attempt": replaced,
             "temp_root": str(temp_root),
             "error": f"setup: {type(exc).__name__}: {exc}",
-            "cleanup_error": cleanup_error,
+            "cleanup_error": setup_cleanup,
             "session_exception": True,
             "hidden": None,
             "sentinel": False,
@@ -2114,7 +2114,7 @@ def run_one(
         # goes too; a removal that still fails is recorded and dirties the row.
         scan["cleanup_error"] = None
         if archive["error"] is None:
-            scan["cleanup_error"] = _cleanup_error(live)
+            scan["cleanup_error"] = cleanup_error(live)
         if (
             memory_after
             or archive["error"]
@@ -2133,7 +2133,7 @@ def run_one(
             scan["clean"] = False
         result["isolation"] = scan
         for secret in secrets:
-            _redact_row(result, secret)
+            redact_row(result, secret)
         result["outcome_pass"] = bool(result["hidden"] and result["hidden"].get("passed"))
         result["completed"] = bool(result["sentinel"])
         result["status"] = classify(result)
@@ -2241,7 +2241,7 @@ def aggregate_overall(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return overall
 
 
-def _probe_provenance(probe: Path) -> dict[str, Any]:
+def probe_provenance(probe: Path) -> dict[str, Any]:
     """Plugin version and shas from the prepared probe's manifest; None values when the probe
     is absent (tests and dry runs), so the producer never invents provenance."""
     try:
@@ -2359,7 +2359,7 @@ def _error_parts(error: Any) -> tuple[str | None, str | None]:
     return match.group("type"), match.group("stage") or stage
 
 
-def _retried_attempts(path: Path) -> list[dict[str, Any]]:
+def retried_attempts(path: Path) -> list[dict[str, Any]]:
     """The committed view of retried.jsonl: one record per replaced error row."""
     rows = []
     # The resume reader: a bad line is refused by name (run_matrix reads this file before it
@@ -2446,7 +2446,7 @@ def _changed_paths(repo: Path, *pathspec: str) -> list[str] | None:
             check=True,
             capture_output=True,
             text=True,
-            env=_git_env(),
+            env=git_env(),
         )
     except (OSError, subprocess.CalledProcessError):
         return None
@@ -2488,7 +2488,7 @@ def _bench_pytest_version(python: Path | None = None) -> str | None:
     try:
         proc = subprocess.run(
             [str(python or BENCH_PYTHON), "-I", "-c", "import pytest; print(pytest.__version__)"],
-            capture_output=True, text=True, timeout=60, env=_git_env(),
+            capture_output=True, text=True, timeout=60, env=git_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -2509,7 +2509,7 @@ def harness_provenance(claude: Path | None = None, repo: Path | None = None) -> 
     binary = claude or CLAUDE
     try:
         proc = subprocess.run(
-            [str(binary), "--version"], capture_output=True, text=True, timeout=30, env=_git_env()
+            [str(binary), "--version"], capture_output=True, text=True, timeout=30, env=git_env()
         )
         if proc.returncode == 0:
             version = proc.stdout.strip() or None
@@ -2878,7 +2878,7 @@ def _run_matrix_locked(
     this_run: list[dict[str, Any]] = []
     # The plugin under test, recorded on every row this invocation writes: a later resume may run
     # against a re-prepared probe, and the scorecard must not relabel these rows with it.
-    plugin = _probe_provenance(probe)
+    plugin = probe_provenance(probe)
     with results_path.open("a", encoding="utf-8") as fh:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures = {
@@ -2938,12 +2938,12 @@ def _run_matrix_locked(
     scorecard, summary = build_documents(
         results,
         run_id=run_id,
-        provenance=_probe_provenance(probe),
+        provenance=probe_provenance(probe),
         model=args.model,
         this_invocation={"tasks": [task.id for task in tasks], "conditions": list(conditions), "samples": args.samples},
         harness=harness,
         caveats=list(RUN_CAVEATS),
-        retried_attempts=_retried_attempts(retried_path),
+        retried_attempts=retried_attempts(retried_path),
     )
     (out_dir / "scorecard.json").write_text(json.dumps(scorecard, indent=2) + "\n", encoding="utf-8")
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

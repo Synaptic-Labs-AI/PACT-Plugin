@@ -323,7 +323,7 @@ def test_runner_objects_still_resolve_after_a_squash_merge(tmp_path: Path) -> No
 
     def git(*args: str) -> str:
         # Plain git, not track_b._git: the runner's helper only has to run the verbs it uses.
-        return subprocess.run([*track_b.GIT, "-C", str(repo), *args], env=track_b._git_env(), check=True,
+        return subprocess.run([*track_b.GIT, "-C", str(repo), *args], env=track_b.git_env(), check=True,
                               capture_output=True, text=True).stdout.strip()
 
     git("init", "-q", "-b", "main")
@@ -339,7 +339,7 @@ def test_runner_objects_still_resolve_after_a_squash_merge(tmp_path: Path) -> No
     git("reflog", "expire", "--expire=now", "--all")
     git("gc", "-q", "--prune=now")
     assert subprocess.run([*track_b.GIT, "-C", str(repo), "cat-file", "-e", f"{record['repo_head']}^{{commit}}"],
-                          env=track_b._git_env(), capture_output=True).returncode != 0
+                          env=track_b.git_env(), capture_output=True).returncode != 0
     assert record["runner_objects"] == {path: git("rev-parse", f"HEAD:{path}") for path in track_b.RUNNER_PATHS}
     assert record["tasks_tree"] == git("rev-parse", "HEAD:bench/tasks")
 
@@ -357,9 +357,9 @@ def _retained(tmp_path: Path) -> tuple[dict, Path]:
     workspace = run_dir / "workspace"
     workspace.mkdir(parents=True)
     (workspace / "a.py").write_text("x = 1\n", encoding="utf-8")
-    subprocess.run([*track_b.GIT, "init", "-q", "-b", "main"], cwd=workspace, env=track_b._git_env(), check=True)
-    subprocess.run([*track_b.GIT, "add", "-A"], cwd=workspace, env=track_b._git_env(), check=True)
-    subprocess.run([*track_b.GIT, "commit", "-q", "--no-gpg-sign", "-m", "s"], cwd=workspace, env=track_b._git_env(), check=True)
+    subprocess.run([*track_b.GIT, "init", "-q", "-b", "main"], cwd=workspace, env=track_b.git_env(), check=True)
+    subprocess.run([*track_b.GIT, "add", "-A"], cwd=workspace, env=track_b.git_env(), check=True)
+    subprocess.run([*track_b.GIT, "commit", "-q", "--no-gpg-sign", "-m", "s"], cwd=workspace, env=track_b.git_env(), check=True)
     (workspace / "untracked.txt").write_text("session output\n", encoding="utf-8")
     log = run_dir / "pty.log"
     log.write_text("log\n", encoding="utf-8")
@@ -381,7 +381,7 @@ def test_integrity_refuses_each_kind_of_change(tmp_path: Path) -> None:
     later = time.time() - 60
     os.utime(workspace / "a.py", (later, later))
     assert any("tracked tree" in item for item in reverify.check_integrity(row, run_dir)[0])
-    subprocess.run([*track_b.GIT, "checkout", "-q", "--", "a.py"], cwd=workspace, env=track_b._git_env(), check=True)
+    subprocess.run([*track_b.GIT, "checkout", "-q", "--", "a.py"], cwd=workspace, env=track_b.git_env(), check=True)
     (workspace / "late.txt").write_text("written after the session\n", encoding="utf-8")
     future = time.time() + 60
     os.utime(workspace / "late.txt", (future, future))
@@ -659,8 +659,8 @@ def test_reverify_expands_every_path_argument(tmp_path: Path, monkeypatch: pytes
     _probe_manifest(home / "probe")
     monkeypatch.setenv("HOME", str(home))
     seen: dict[str, object] = {}
-    real = reverify.track_b._probe_provenance
-    monkeypatch.setattr(reverify.track_b, "_probe_provenance", lambda probe: seen.setdefault("probe", probe) and real(probe))
+    real = reverify.track_b.probe_provenance
+    monkeypatch.setattr(reverify.track_b, "probe_provenance", lambda probe: seen.setdefault("probe", probe) and real(probe))
     monkeypatch.setattr(reverify.track_b, "harness_provenance", lambda *args, **kwargs: {})
     assert reverify.main([
         "--source", "~/src", "--out", "~/out", "--run-id", "r", "--model", "m", "--samples", "1",
@@ -693,7 +693,7 @@ def _bench_repo(tmp_path: Path) -> Path:
     for relative in ("bench/runner/x.py", "bench/runner/y.py", "bench/tasks/t/task.json", "other.txt"):
         (repo / relative).parent.mkdir(parents=True, exist_ok=True)
         (repo / relative).write_text("v1\n", encoding="utf-8")
-    env = track_b._git_env()
+    env = track_b.git_env()
     for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "--no-gpg-sign", "-m", "s"]):
         subprocess.run([*track_b.GIT, *args], cwd=repo, env=env, check=True)
     return repo
@@ -729,7 +729,7 @@ def test_dirty_flags_see_an_unstaged_edit_on_the_first_porcelain_line(tmp_path: 
 )
 def test_dirty_flags_cover_untracked_staged_and_renamed_paths(tmp_path: Path, change: str, flags: tuple) -> None:
     repo = _bench_repo(tmp_path)
-    env = track_b._git_env()
+    env = track_b.git_env()
     if change == "untracked-runner":
         (repo / "bench/runner/new.py").write_text("x\n", encoding="utf-8")
     elif change == "untracked-tasks":
@@ -748,7 +748,7 @@ def test_dirty_flags_cover_untracked_staged_and_renamed_paths(tmp_path: Path, ch
 
 def test_changed_paths_lists_both_sides_of_a_rename(tmp_path: Path) -> None:
     repo = _bench_repo(tmp_path)
-    env = track_b._git_env()
+    env = track_b.git_env()
     subprocess.run([*track_b.GIT, "mv", "bench/runner/y.py", "bench/runner/z.py"], cwd=repo, env=env, check=True)
     (repo / "bench/runner/x.py").write_text("v2\n", encoding="utf-8")
     assert sorted(track_b._changed_paths(repo, "bench/runner")) == [
@@ -817,7 +817,7 @@ def test_unmeasured_and_retried_records_carry_type_and_stage(tmp_path: Path) -> 
     assert (record["error_type"], record["error_stage"]) == ("OSError", "setup")
     retried = tmp_path / "retried.jsonl"
     retried.write_text(json.dumps({**rows[0], "retried_at": "now"}) + "\n", encoding="utf-8")
-    [record] = track_b._retried_attempts(retried)
+    [record] = track_b.retried_attempts(retried)
     assert (record["error_type"], record["error_stage"]) == ("OSError", "setup")
     assert "/home/x" not in json.dumps(record)
 
@@ -1041,7 +1041,7 @@ def _evil_config(workspace: Path, marker: Path) -> None:
     script = workspace.parent / "evil.sh"
     script.write_text(f"#!/bin/sh\necho ran >> {marker}\ncat\n", encoding="utf-8")
     script.chmod(0o755)
-    env = track_b._git_env()
+    env = track_b.git_env()
     for key, value in (("core.fsmonitor", str(script)), ("filter.evil.clean", str(script)),
                        ("filter.evil.required", "true")):
         subprocess.run(["git", "config", "--file", str(workspace / ".git" / "config"), key, value],
@@ -1064,7 +1064,7 @@ def test_integrity_check_runs_nothing_from_the_subject_s_git_config(tmp_path: Pa
     assert not marker.exists()
     # Control: the same repository read with its own config does run the script.
     subprocess.run(["git", "-C", str(workspace), "status", "--porcelain"], capture_output=True,
-                   env={**track_b._git_env(), "GIT_OPTIONAL_LOCKS": "0"})
+                   env={**track_b.git_env(), "GIT_OPTIONAL_LOCKS": "0"})
     assert marker.exists()
 
 
@@ -1096,7 +1096,7 @@ def _script(tmp_path: Path, marker: Path) -> Path:
 def _plain_status(workspace: Path) -> None:
     """The positive control: the subject's repository read with its own config."""
     subprocess.run(["git", "-C", str(workspace), "status", "--porcelain"], capture_output=True,
-                   env={**track_b._git_env(), "GIT_OPTIONAL_LOCKS": "0"})
+                   env={**track_b.git_env(), "GIT_OPTIONAL_LOCKS": "0"})
 
 
 def test_a_worktree_config_fsmonitor_is_refused_and_never_runs(tmp_path: Path) -> None:
@@ -1104,7 +1104,7 @@ def test_a_worktree_config_fsmonitor_is_refused_and_never_runs(tmp_path: Path) -
     workspace = Path(row["workspace"])
     marker = tmp_path / "worktree-config.txt"
     git = workspace / ".git"
-    env = track_b._git_env()
+    env = track_b.git_env()
     for key, value in (("core.repositoryformatversion", "1"), ("extensions.worktreeConfig", "true")):
         subprocess.run(["git", "config", "--file", str(git / "config"), key, value], check=True, env=env)
     subprocess.run(["git", "config", "--file", str(git / "config.worktree"), "core.fsmonitor",
@@ -1123,7 +1123,7 @@ def test_a_commondir_is_refused_and_its_config_never_runs(tmp_path: Path) -> Non
     common = tmp_path / "common"
     shutil.copytree(workspace / ".git", common)
     subprocess.run(["git", "config", "--file", str(common / "config"), "core.fsmonitor",
-                    str(_script(tmp_path, marker))], check=True, env=track_b._git_env())
+                    str(_script(tmp_path, marker))], check=True, env=track_b.git_env())
     (workspace / ".git" / "commondir").write_text(f"{common}\n", encoding="utf-8")
     failures, _ = reverify.check_integrity(row, run_dir)
     assert failures and "commondir" in failures[0]
@@ -1135,7 +1135,7 @@ def test_a_commondir_is_refused_and_its_config_never_runs(tmp_path: Path) -> Non
 def test_alternates_are_refused_so_no_object_is_read_from_outside(tmp_path: Path) -> None:
     row, run_dir = _retained(tmp_path)
     workspace = Path(row["workspace"])
-    env = track_b._git_env()
+    env = track_b.git_env()
     outside = tmp_path / "outside"
     outside.mkdir()
     subprocess.run([*track_b.GIT, "init", "-q"], cwd=outside, env=env, check=True)
@@ -1165,7 +1165,7 @@ def test_a_symlink_in_the_read_set_is_refused(tmp_path: Path) -> None:
 def test_an_unlisted_extension_is_refused(tmp_path: Path) -> None:
     row, run_dir = _retained(tmp_path)
     workspace = Path(row["workspace"])
-    env = track_b._git_env()
+    env = track_b.git_env()
     for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin")):
         subprocess.run(["git", "config", "--file", str(workspace / ".git" / "config"), key, value],
                        check=True, env=env)
@@ -1197,9 +1197,9 @@ def test_a_value_smuggling_a_config_line_is_refused_and_never_runs(tmp_path: Pat
     (control / "config").write_text("[core]\n\tbare = false\n", encoding="utf-8")
     key, _, value = smuggled[0]
     subprocess.run(["git", "config", "--file", str(control / "config"), key, value], check=True,
-                   env=track_b._git_env())
+                   env=track_b.git_env())
     subprocess.run(["git", f"--git-dir={control}", f"--work-tree={workspace}", "status", "--porcelain"],
-                   capture_output=True, env={**track_b._git_env(), "GIT_OPTIONAL_LOCKS": "0"})
+                   capture_output=True, env={**track_b.git_env(), "GIT_OPTIONAL_LOCKS": "0"})
     assert marker.exists()
 
 
@@ -1218,7 +1218,7 @@ def test_rebuilt_config_values_are_matched_whole(tmp_path: Path, key: str, value
     row, _ = _retained(tmp_path)
     workspace = Path(row["workspace"])
     config = workspace / ".git" / "config"
-    env = track_b._git_env()
+    env = track_b.git_env()
     subprocess.run(["git", "config", "--file", str(config), key, value], check=True, env=env)
     scratch = tmp_path / "scratch"
     scratch.mkdir()
@@ -1237,7 +1237,7 @@ def _with_submodule(tmp_path: Path, marker: Path) -> tuple[dict, Path, Path]:
     sets core.fsmonitor to a script that leaves marker."""
     row, run_dir = _retained(tmp_path)
     workspace = Path(row["workspace"])
-    env = track_b._git_env()
+    env = track_b.git_env()
     sub = workspace / "sub"
     sub.mkdir()
     (sub / "s.py").write_text("y = 1\n", encoding="utf-8")
@@ -1303,7 +1303,7 @@ def test_the_reader_runs_no_system_or_global_config(tmp_path: Path, monkeypatch:
     # In-tree attributes name the filters; only a config defines what a filter runs.
     (workspace / ".gitattributes").write_text("a.py filter=g\nb.py filter=s\n", encoding="utf-8")
     for args in (["add", "b.py", ".gitattributes"], ["commit", "-q", "--no-gpg-sign", "-m", "b"]):
-        subprocess.run([*track_b.GIT, *args], cwd=workspace, env=track_b._git_env(), check=True)
+        subprocess.run([*track_b.GIT, *args], cwd=workspace, env=track_b.git_env(), check=True)
     row["commit"] = _git(workspace, "rev-parse", "HEAD")
     stale = time.time() - 120  # stat-dirty against the index, still older than pty.log
     for name in ("a.py", "b.py", ".gitattributes"):
@@ -1317,7 +1317,7 @@ def test_the_reader_runs_no_system_or_global_config(tmp_path: Path, monkeypatch:
     system.write_text(f'[filter "s"]\n\tclean = {system_filter}\n', encoding="utf-8")
     hostile = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     hostile.update(track_b.SEED_IDENTITY, HOME=str(home), GIT_CONFIG_SYSTEM=str(system))
-    monkeypatch.setattr(track_b, "_git_env", lambda: dict(hostile))
+    monkeypatch.setattr(track_b, "git_env", lambda: dict(hostile))
     assert reverify.check_integrity(row, run_dir) == ([], ["untracked.txt"])
     assert not global_marker.exists() and not system_marker.exists()
     # Control: plain git under the same env runs both filters.
@@ -1343,7 +1343,7 @@ def _repo_running_config(tmp_path: Path, git: list[str], tag: str) -> dict[str, 
 
     workspace = tmp_path / f"ws-{tag}"
     workspace.mkdir()
-    env = track_b._git_env()
+    env = track_b.git_env()
     subprocess.run([*track_b.GIT, "init", "-q", "-b", "main"], cwd=workspace, env=env, check=True)
     markers: dict[str, Path] = {}
     for key in ("fsmonitor", "sshCommand", "pager"):
@@ -1385,7 +1385,7 @@ def _hostile_repo(tmp_path: Path, tag: str, where: str) -> tuple[Path, dict[str,
     .git/info/attributes. Both files have two commits, a stash and an uncommitted change."""
     workspace = tmp_path / f"ws-{tag}"
     workspace.mkdir()
-    env = track_b._git_env()
+    env = track_b.git_env()
 
     def git(*args: str) -> None:
         subprocess.run(["git", *args], cwd=workspace, env=env, check=True, capture_output=True)
@@ -1452,7 +1452,7 @@ def test_git_refuses_every_verb_the_runner_does_not_run(tmp_path: Path, where: s
     # Control: through the bare GIT prefix the same commands run every planted driver and filter.
     control, control_markers = _hostile_repo(tmp_path, "prefix", where)
     for args in REFUSED_GIT:
-        subprocess.run([*track_b.GIT, "-C", str(control), *args], env=track_b._git_env(), capture_output=True,
+        subprocess.run([*track_b.GIT, "-C", str(control), *args], env=track_b.git_env(), capture_output=True,
                        stdin=subprocess.DEVNULL, timeout=60)
     assert _fired(control_markers) == set(control_markers)
 
@@ -1473,7 +1473,7 @@ def test_trusted_worktree_verbs_select_no_attributes(tmp_path: Path) -> None:
         track_b._git(workspace, *args, trusted=True)
     assert _fired(markers) == set()
     control, control_markers = _hostile_repo(tmp_path, "prefix", "worktree")
-    subprocess.run([*track_b.GIT, "-C", str(control), "add", "-A"], env=track_b._git_env(), capture_output=True)
+    subprocess.run([*track_b.GIT, "-C", str(control), "add", "-A"], env=track_b.git_env(), capture_output=True)
     assert "clean" in _fired(control_markers)
 
 
@@ -1482,7 +1482,7 @@ def test_dirty_flags_cover_prepare_py(tmp_path: Path) -> None:
     prepare = repo / "bench" / "external" / "runner" / "prepare.py"
     prepare.parent.mkdir(parents=True)
     prepare.write_text("v1\n", encoding="utf-8")
-    env = track_b._git_env()
+    env = track_b.git_env()
     subprocess.run([*track_b.GIT, "add", "-A"], cwd=repo, env=env, check=True)
     subprocess.run([*track_b.GIT, "commit", "-q", "--no-gpg-sign", "-m", "p"], cwd=repo, env=env, check=True)
     assert _flags(repo) == (False, False)
@@ -1538,7 +1538,7 @@ def test_oauth_gold_patch_refuses_a_non_ascii_state_with_oauth_error(tmp_path: P
     task = track_b.TASKS / "oauth-pkce-flow"
     work = tmp_path / "work"
     shutil.copytree(task / "fixture", work)
-    env = track_b._git_env()
+    env = track_b.git_env()
     subprocess.run([*track_b.GIT, "init", "-q"], cwd=work, env=env, check=True)
     subprocess.run([*track_b.GIT, "apply", str(task / "gold.patch")], cwd=work, env=env, check=True)
     probe = (
@@ -2020,3 +2020,19 @@ def test_a_summary_alone_tells_a_re_derivation_from_a_live_run() -> None:
     assert derived["derived_from"] == {"method": "re-verification", "source": "bench/.runs/x/results.jsonl"}
     assert derived["harness_rows"] == scorecard["harness_rows"] == [{"repo_head": "h"}]
     assert derived["plugin_rows"] == scorecard["plugin_rows"] == [_plugin("1")]
+
+
+@pytest.mark.parametrize("consumer", ["runner/reverify.py", "tasks/validate.py"])
+def test_other_entry_points_use_only_public_runner_names(consumer: str) -> None:
+    # reverify and the task validator are published producers built on the runner's modules;
+    # what they call is the runner's contract, so it must be public, never a private helper.
+    import ast
+
+    tree = ast.parse((Path(track_b.__file__).resolve().parents[1] / consumer).read_text(encoding="utf-8"))
+    private = sorted({
+        f"{node.value.id}.{node.attr}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+        and node.value.id in {"track_b", "verdict", "prepare"} and node.attr.startswith("_")
+    })
+    assert private == [], f"{consumer} reaches into private runner names: {private}"

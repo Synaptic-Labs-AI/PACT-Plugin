@@ -102,9 +102,9 @@ def _read_only_git_raw(work: Path, *args: str, git_dir: Path) -> str:
         capture_output=True,
         text=True,
         env={
-            **track_b._git_env(),
+            **track_b.git_env(),
             "GIT_OPTIONAL_LOCKS": "0",
-            # No system or global config or attributes either (_git_env sets the config pair;
+            # No system or global config or attributes either (git_env sets the config pair;
             # restated so this reader does not depend on it).
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
@@ -200,7 +200,7 @@ def _sanitised_git_dir(workspace: Path, scratch: Path) -> Path:
              r"^(core\.repositoryformatversion|extensions\..+)$"],
             capture_output=True,
             text=True,
-            env=track_b._git_env(),
+            env=track_b.git_env(),
         )
         if listed.returncode not in (0, 1):
             raise UnsafeRepository(f".git/config could not be read: {listed.stderr.strip()[:200]}")
@@ -222,7 +222,7 @@ def _sanitised_git_dir(workspace: Path, scratch: Path) -> Path:
     for key, value in kept.items():
         subprocess.run(
             ["git", "config", "--file", str(config), key, value],
-            check=True, capture_output=True, text=True, env=track_b._git_env(),
+            check=True, capture_output=True, text=True, env=track_b.git_env(),
         )
     return target
 
@@ -233,7 +233,7 @@ def _copy_workspace(source: Path, target: Path) -> list[str]:
     skipped: list[str] = []
 
     def ignore(directory: str, names: list[str]) -> list[str]:
-        found = track_b._special_files(directory, names)
+        found = track_b.special_files(directory, names)
         skipped.extend(Path(directory, name).relative_to(source).as_posix() for name in found)
         return found
 
@@ -409,7 +409,7 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
             new["swept_pids"] = track_b.sweep_run_processes(marker, [scratch])
             # _remove_tree makes read-only directories the copy kept writable first; a removal
             # that still fails is recorded on the row, never left behind silently.
-            new["scratch_cleanup_error"] = track_b._cleanup_error(scratch)
+            new["scratch_cleanup_error"] = track_b.cleanup_error(scratch)
     new["outcome_pass"] = bool(new["hidden"].get("passed"))
     new["completed"] = bool(new["sentinel"])
     new["status"] = track_b.classify(new)
@@ -494,7 +494,7 @@ def _checked_plugin(probe: Path, expected: str) -> dict[str, Any]:
     manifest only when it is the commit the caller says the sessions ran; anything else refuses."""
     if not re.fullmatch(r"[0-9a-f]{7,64}", expected):
         raise SystemExit(f"--plugin-sha {expected!r}: expected at least 7 lowercase hex digits")
-    plugin = track_b._probe_provenance(probe)
+    plugin = track_b.probe_provenance(probe)
     if not str(plugin.get("plugin_sha") or "").startswith(expected):
         raise SystemExit(
             f"--plugin-sha {expected} does not match the probe manifest's plugin sha {plugin.get('plugin_sha')} "
@@ -560,13 +560,13 @@ def _reverify(argv: list[str] | None) -> int:
     # The CLI on this host did not run the sessions; the version the sessions ran under was
     # not recorded. Named for the verifier so it is never read as the sessions' version.
     harness["verifier_claude_version"] = harness.pop("claude_version", None)
-    token = track_b._provider_token(probe)
+    token = track_b.provider_token(probe)
     for row in rows:
         # Each re-verified verdict was produced by this harness, so each row records it (the
         # scorecard's harness_rows is read from the rows); the session's own record, when the
         # source row has one, stays under original.harness.
         row["harness"] = harness
-        track_b._redact_row(row, token)
+        track_b.redact_row(row, token)
     # The per-row verify/ trees hold what subject code wrote during verification (JUnit output,
     # verifier-home/, verifier-tmp/): they are redacted like the runner's run directories.
     verify_redacted, verify_failed = track_b.redact_tree([out / "verify"], [token] if token else [])
@@ -641,11 +641,11 @@ def _reverify(argv: list[str] | None) -> int:
         harness=harness,
         caveats=caveats,
         # The source run's own record of replaced attempts, carried into the derived scorecard.
-        retried_attempts=track_b._retried_attempts(source / "retried.jsonl"),
+        retried_attempts=track_b.retried_attempts(source / "retried.jsonl"),
         derivation=derivation,
     )
-    track_b._redact_row(scorecard, token)
-    track_b._redact_row(summary, token)
+    track_b.redact_row(scorecard, token)
+    track_b.redact_row(summary, token)
     (out / "scorecard.json").write_text(json.dumps(scorecard, indent=2) + "\n", encoding="utf-8")
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"rows": len(rows), "integrity_passed": integrity_passed,

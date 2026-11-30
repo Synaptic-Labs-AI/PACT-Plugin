@@ -272,7 +272,7 @@ def test_shell_prefix_strips_the_credentials_and_keeps_the_command(tmp_path: Pat
 
 def test_git_discovery_from_the_subject_home_stops_at_the_job_directory(tmp_path: Path) -> None:
     # An enclosing repository stands in for the operator worktree around the job directory.
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=track_b._git_env())
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=track_b.git_env())
     live = tmp_path / "pb-job"
     env = track_b.build_env(_probe(tmp_path / "p"), live)
     proc = subprocess.run(
@@ -1416,7 +1416,7 @@ def test_an_overlong_unfinished_token_is_not_judged_at_the_default_chunk(tmp_pat
 
 
 def test_git_run_from_the_verifier_scratch_cannot_find_the_repository(tmp_path: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=track_b._git_env())
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=track_b.git_env())
     run_dir = tmp_path / "bench" / ".runs" / "r" / "t" / "solo" / "sample-1"
     run_dir.mkdir(parents=True)
     env = track_b._verifier_env(run_dir)
@@ -1441,7 +1441,7 @@ def test_a_token_with_a_quote_or_backslash_is_redacted_from_jsonl_and_the_row(tm
     assert scan["redacted"] == ["run/t.jsonl"]
     assert json.loads(transcript.read_text(encoding="utf-8")) == {"text": "env: [REDACTED]"}
     row = {"hidden": {"output_tail": f"leak {QUOTED_TOKEN}"}, "n": 1}
-    assert track_b._redact_row(row, QUOTED_TOKEN) is True
+    assert track_b.redact_row(row, QUOTED_TOKEN) is True
     assert row == {"hidden": {"output_tail": "leak [REDACTED]"}, "n": 1}
     assert QUOTED_TOKEN not in json.dumps(row) and json.dumps(QUOTED_TOKEN)[1:-1] not in json.dumps(row)
 
@@ -1685,7 +1685,7 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     monkeypatch.setattr(track_b, "processes_left_behind", lambda before: list(left))
     if plant == "rotated-token":
         # The token file now names another secret: redaction must still use the one handed out.
-        monkeypatch.setattr(track_b, "_provider_token", lambda probe: "sk-rotated-after-setup-0000")
+        monkeypatch.setattr(track_b, "provider_token", lambda probe: "sk-rotated-after-setup-0000")
     if plant == "split-secret":
         monkeypatch.setattr(track_b, "redact_split_secrets", lambda path, secrets: path.name == "pty.log")
     if plant == "no-secret":
@@ -1848,7 +1848,7 @@ def test_remove_tree_refuses_a_symlinked_top_and_touches_nothing(tmp_path: Path)
     with pytest.raises(OSError):
         track_b._remove_tree(link)
     assert stat.S_IMODE((operator / "sub").stat().st_mode) == 0o755 and link.is_symlink()
-    assert track_b._cleanup_error(link) is not None  # recorded, never silently skipped
+    assert track_b.cleanup_error(link) is not None  # recorded, never silently skipped
 
 
 def test_a_setup_cleanup_failure_is_recorded_on_the_error_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

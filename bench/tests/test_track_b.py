@@ -189,7 +189,7 @@ def test_verifier_env_is_an_allowlist(tmp_path: Path, monkeypatch: pytest.Monkey
 def test_git_env_strips_host_git_state_and_uses_fixed_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIT_DIR", "/tmp/not-a-repo/.git")
     monkeypatch.setenv("GIT_AUTHOR_NAME", "operator")
-    env = track_b._git_env()
+    env = track_b.git_env()
     assert "GIT_DIR" not in env
     assert env["GIT_CONFIG_GLOBAL"] == os.devnull
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
@@ -200,12 +200,12 @@ def test_git_env_strips_host_git_state_and_uses_fixed_identity(monkeypatch: pyte
 def test_seed_workspace_ignores_a_host_git_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = tmp_path / "real"
     real.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=real, check=True, env=track_b._git_env())
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=real, check=True, env=track_b.git_env())
     (real / "keep.txt").write_text("keep\n", encoding="utf-8")
-    subprocess.run(["git", "add", "keep.txt"], cwd=real, check=True, env=track_b._git_env())
-    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=real, check=True, env=track_b._git_env())
+    subprocess.run(["git", "add", "keep.txt"], cwd=real, check=True, env=track_b.git_env())
+    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=real, check=True, env=track_b.git_env())
     base = subprocess.run(
-        ["git", "-C", str(real), "rev-parse", "HEAD"], capture_output=True, text=True, env=track_b._git_env()
+        ["git", "-C", str(real), "rev-parse", "HEAD"], capture_output=True, text=True, env=track_b.git_env()
     ).stdout.strip()
     fixture = tmp_path / "fixture"
     fixture.mkdir()
@@ -216,7 +216,7 @@ def test_seed_workspace_ignores_a_host_git_dir(tmp_path: Path, monkeypatch: pyte
     track_b.seed_workspace(fixture, workspace)
     assert (workspace / ".git").is_dir()
     head = subprocess.run(
-        ["git", "-C", str(real), "rev-parse", "HEAD"], capture_output=True, text=True, env=track_b._git_env()
+        ["git", "-C", str(real), "rev-parse", "HEAD"], capture_output=True, text=True, env=track_b.git_env()
     ).stdout.strip()
     assert head == base
 
