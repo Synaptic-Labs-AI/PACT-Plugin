@@ -936,7 +936,10 @@ class TestTheSyncHelpMatchesWhatSyncReports:
             assert "an old folder-name memory" not in text and "Keyed by folder name" not in text
             assert WORKING_MEMORY_COMMENT in text
         else:
-            assert envelope["result"]["sync_status"] == "empty", envelope
+            # A section with entries this sync may not clear is kept ('kept');
+            # every other shape had nothing to write ('empty').
+            expected = "kept" if shape in ("unrelated", "mixed") else "empty"
+            assert envelope["result"]["sync_status"] == expected, envelope
             assert text == original
 
     def _sync_stale(self, where, store, capfd, memory_id="row000001"):
@@ -972,7 +975,7 @@ class TestTheSyncHelpMatchesWhatSyncReports:
         _code, shown = _cli(["project-id", "show", "--db-path", str(store)], capfd)
         assert shown["result"]["legacy_scope"]["ambiguous"] == ["PROJ", "Proj"], shown
         if foreign:
-            assert result["sync_status"] == "empty" and text == original, result
+            assert result["sync_status"] == "kept" and text == original, result
         else:
             assert result["sync_status"] == "wrote", result
             assert "an old folder-name memory" not in text and WORKING_MEMORY_COMMENT in text
@@ -1002,7 +1005,7 @@ class TestTheSyncHelpMatchesWhatSyncReports:
         _code, shown = _cli(["project-id", "show", "--db-path", str(store)], capfd)
         assert shown["result"]["legacy_scope"]["suppressed_candidate"] == "modules", shown
         if foreign:
-            assert result["sync_status"] == "empty" and text == original, result
+            assert result["sync_status"] == "kept" and text == original, result
         else:
             assert result["sync_status"] == "wrote", result
             assert "an old folder-name memory" not in text and WORKING_MEMORY_COMMENT in text

@@ -1831,6 +1831,7 @@ class SyncResult:
     MISSING = "missing"          # resolved a path that does not exist
     FAILED = "failed"            # the write itself raised
     EMPTY = "empty"              # nothing to write; caller passed no entries
+    KEPT = "kept"                # no entries passed, and `clear_if` kept the section's
     # A NEW REASON RATHER THAN `REFUSED`, AND THE CAUSE IS THE SIGNAL AND NOT
     # THE ENUM SIZE. A new CLASS of document stops being written here, and a
     # reader must be able to see WHICH class. `REFUSED` is the ambient-target
@@ -2456,11 +2457,12 @@ def sync_to_claude_md(
                 # an empty replacement writes nothing for a section that holds
                 # no entry (it would only add or rewrite a bare section), or
                 # whose entries `clear_if` does not accept.
-                if not entries and (
-                    not existing_entries
-                    or (clear_if is not None and not clear_if(existing_entries))
-                ):
+                if not entries and not existing_entries:
                     return SyncResult(SyncResult.EMPTY)
+                if not entries and clear_if is not None and not clear_if(existing_entries):
+                    # The section holds entries this rewrite may not clear: it
+                    # is kept, which is not the same answer as "nothing to write".
+                    return SyncResult(SyncResult.KEPT)
                 all_entries = list(entries)
             trimmed_entries = all_entries[:MAX_WORKING_MEMORIES]
 

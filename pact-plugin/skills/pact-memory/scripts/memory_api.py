@@ -7505,8 +7505,8 @@ class PACTMemory:
                 logger.warning(f"Failed to clear CLAUDE.md Working Memory: {e}")
                 cleared = None
             self._last_sync_status = (
-                SyncResult.WROTE
-                if cleared is not None and cleared.reason == SyncResult.WROTE
+                cleared.reason
+                if cleared is not None and cleared.reason in (SyncResult.WROTE, SyncResult.KEPT)
                 else SyncResult.EMPTY
             )
             return []

@@ -191,7 +191,7 @@ class TestProjectionReplacesTheSection:
             None, target=target, entries=[],
             clear_if=lambda existing: seen.extend(existing) or False,
         )
-        assert refused.reason == SyncResult.EMPTY and target.read_text(encoding="utf-8") == body
+        assert refused.reason == SyncResult.KEPT and target.read_text(encoding="utf-8") == body
         assert [wm.entry_memory_id(e) for e in seen] == ["abc"]
         cleared = wm.sync_to_claude_md(None, target=target, entries=[], clear_if=lambda existing: True)
         assert cleared.reason == SyncResult.WROTE
