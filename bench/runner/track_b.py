@@ -17,8 +17,10 @@ ISOLATION (see README for what is NOT isolated)
   The agent child and the verifier child get only PATH/LANG/TERM/LC_* from the
   host. CLAUDE.md loading is on in both arms; a workspace with a memory file in
   it or any parent is refused before the session, and a memory file that appears
-  outside the workspace during it marks the row not clean. Git always runs with
-  every GIT_* variable stripped. Everything the subject is given lives in a
+  outside the workspace during it marks the row not clean. Git never inherits a
+  GIT_* variable from the host: git_env() strips them and sets only its own (global
+  and system config off, the fixed identity), and the status read adds
+  GIT_OPTIONAL_LOCKS. Everything the subject is given lives in a
   private 0700 job directory under the temp root, git discovery stops there, its
   Bash and hook subprocesses run without the provider credential, and every
   process carrying the job's marker is killed before verification; the finished
@@ -214,8 +216,8 @@ def git_env() -> dict[str, str]:
 # runner itself uses. Diff and filter drivers cannot be switched off from the GIT prefix (they
 # are named per repository, .git/info/attributes selects them, and "-c diff.external=" is not
 # read as unset), so the guard is the verb: rev-parse, branch --show-current and init run no
-# driver or filter in any repository; add, commit and status read worktree content, which a
-# clean filter can intercept, so they run only on a tree no subject has touched (trusted=True:
+# driver or filter in any repository; add, commit, status and ls-files read worktree content,
+# which a clean filter can intercept, so they run only on a tree no subject has touched (trusted=True:
 # the fixture copy being seeded, the repository's own status) and with attributes taken from
 # the empty tree and no attributes file. Neither option reaches $GIT_DIR/info/attributes, which
 # git always reads and which can still select a filter its config defines, so a trusted verb
@@ -1170,6 +1172,7 @@ def tree_fingerprint(root: Path, byte_cap: int | None = None) -> str | None:
                     os.close(fd)
     return digest.hexdigest()
 
+
 def special_files(directory: str, names: list[str]) -> list[str]:
     """copytree ignore: anything that is not a regular file, directory or symlink (a FIFO or
     socket would make copy2 raise or block)."""
@@ -1672,6 +1675,7 @@ def redact_tree(roots: list[Path], secrets: list[str]) -> tuple[list[str], list[
                     # pass: it is dropped and recorded, and the next entry is still redacted.
                     drop(path, root, label, f"redaction error: {type(exc).__name__}: {exc}")
     return done, failed
+
 
 def isolation_scan(
     roots: list[Path], live: Path, temp_root: Path, secrets: list[str], harness_root: Path | None = None
@@ -2186,7 +2190,7 @@ _VENV_WINDOWS: dict[str, set[str]] = {}
 def _venv_window_open(label: str) -> None:
     """Start label's fingerprint window; every window already open overlaps it, both ways."""
     with _VENV_WINDOWS_LOCK:
-        for other, seen in _VENV_WINDOWS.items():
+        for seen in _VENV_WINDOWS.values():
             seen.add(label)
         _VENV_WINDOWS[label] = set(_VENV_WINDOWS)
 
