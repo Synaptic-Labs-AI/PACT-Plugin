@@ -219,7 +219,8 @@ setup. It isolates the child as follows:
 - The child environment is an allowlist: only PATH (with entries inside the
   repository dropped), LANG, TERM and LC_* from the host, plus scratch
   HOME/TMPDIR, PYTHONDONTWRITEBYTECODE=1, PYTEST_DISABLE_PLUGIN_AUTOLOAD=1,
-  GIT_CEILING_DIRECTORIES at the run directory and the job's run marker. Host
+  GIT_CEILING_DIRECTORIES at the run directory and at the directory holding the
+  workspace (the verifier's cwd), and the job's run marker. Host
   PYTEST_ADDOPTS, PYTHONPATH, PYTHONHOME, PYTEST_PLUGINS, GIT_* and provider
   tokens never reach it.
 - pytest runs with the runner's own ini (`-c`), `-o addopts=`, a `--confcutdir`

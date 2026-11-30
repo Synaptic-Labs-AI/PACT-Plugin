@@ -672,7 +672,7 @@ def collect_evidence(config_dir: Path, journal_expected: bool = False) -> tuple[
     return evidence, errors
 
 
-def _verifier_env(run_dir: Path, marker: str | None = None) -> dict[str, str]:
+def _verifier_env(run_dir: Path, marker: str | None = None, live: Path | None = None) -> dict[str, str]:
     """An allowlist, not a copy: the verifier imports subject-written code, so host secrets,
     PYTEST_ADDOPTS, PYTHONPATH and GIT_DIR must not reach it. HOME and TMPDIR are scratch.
     marker, when given, is the job's run marker: subject code the hidden tests import can
@@ -694,9 +694,10 @@ def _verifier_env(run_dir: Path, marker: str | None = None) -> dict[str, str]:
         PYTHONDONTWRITEBYTECODE="1",
         PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
         # run_dir sits inside the repository by default: git run by subject code from HOME or
-        # TMPDIR must stop there, never resolving the operator's checkout. GIT_DIR and
-        # GIT_WORK_TREE never reach this env (it is an allowlist).
-        GIT_CEILING_DIRECTORIES=str(run_dir),
+        # TMPDIR must stop there, never resolving the operator's checkout; and from the verifier's
+        # cwd (the workspace) it stops at live, the directory holding it, even with .git deleted.
+        # GIT_DIR and GIT_WORK_TREE never reach this env (it is an allowlist).
+        GIT_CEILING_DIRECTORIES=os.pathsep.join(str(path) for path in (run_dir, live) if path is not None),
     )
     if "PATH" in env:
         env["PATH"] = _path_outside_repo(env["PATH"])
@@ -876,7 +877,7 @@ def run_hidden_tests(
                 "attempt_records": [],
                 "output_tail": f"hidden tests could not be placed in the workspace: {exc}",
             }
-        env = _verifier_env(run_dir, marker)
+        env = _verifier_env(run_dir, marker, workspace.parent)
         ini = _write_verifier_ini(run_dir)
         for attempt in range(1, attempts + 1):
             # Re-checked per attempt: the directory must not have been swapped for a link.

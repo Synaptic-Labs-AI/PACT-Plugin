@@ -1870,6 +1870,43 @@ def test_dirty_flags_read_nothing_written_to_the_git_dir_after_the_copy(
     assert "clean" in _fired(markers)  # control: the planted filter is live
 
 
+def test_verifier_git_stops_at_the_directory_holding_the_workspace(tmp_path: Path) -> None:
+    # The verifier's cwd is the workspace; with .git deleted, git run by subject code searches
+    # upward from it, so the ceiling must cover the directory holding it, not only run_dir.
+    outer = tmp_path / "outer"
+    workspace = outer / "live" / "workspace"
+    workspace.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=outer, env=track_b.git_env(), check=True)
+    env = track_b._verifier_env(tmp_path / "run", None, workspace.parent)
+    assert env["GIT_CEILING_DIRECTORIES"].split(os.pathsep) == [str(tmp_path / "run"), str(workspace.parent)]
+    found = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=workspace, env=env, capture_output=True, text=True)
+    assert found.returncode != 0, found.stdout
+    # Control: without the live ceiling the outer repository is found.
+    control = {**env, "GIT_CEILING_DIRECTORIES": str(tmp_path / "run")}
+    found = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=workspace, env=control, capture_output=True, text=True)
+    assert found.stdout.strip() == str(outer)
+
+
+def test_run_hidden_tests_ceilings_git_at_the_directory_holding_the_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    task = track_b.Task("t", tmp_path, tmp_path, hidden, tmp_path, 60)
+    workspace = tmp_path / "live" / "workspace"
+    workspace.mkdir(parents=True)
+    seen: dict[str, object] = {}
+
+    def stop(command: object, timeout: object, **kwargs: object) -> object:
+        seen.update(kwargs)
+        raise RuntimeError("stop after the env is built")
+
+    monkeypatch.setattr(track_b.prepare, "run_process_group", stop)
+    with pytest.raises(RuntimeError, match="stop after"):
+        track_b.run_hidden_tests(task, workspace, tmp_path / "run")
+    assert str(workspace.parent) in seen["env"]["GIT_CEILING_DIRECTORIES"].split(os.pathsep)
+
+
 def test_seeding_refuses_a_fixture_that_ships_info_attributes(tmp_path: Path) -> None:
     fixture = tmp_path / "fixture"
     fixture.mkdir()
