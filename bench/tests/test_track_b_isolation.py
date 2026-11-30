@@ -1467,6 +1467,22 @@ def test_redact_tree_fails_closed_on_what_it_cannot_redact(tmp_path: Path, monke
     assert not locked.exists() and not stuck.exists() and not (run_dir / "named").is_symlink()
 
 
+def test_a_link_that_vanishes_mid_fingerprint_is_recorded_not_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = tmp_path / "venv"
+    tree.mkdir()
+    (tree / "python").symlink_to("/usr/bin/python3")
+    before = track_b.tree_fingerprint(tree)
+
+    def vanished(path: object) -> str:
+        raise FileNotFoundError(2, "No such file or directory", str(path))
+
+    monkeypatch.setattr(track_b.os, "readlink", vanished)
+    after = track_b.tree_fingerprint(tree)
+    assert isinstance(after, str) and after != before
+
+
 def test_redact_tree_fails_closed_on_a_directory_it_cannot_list(tmp_path: Path) -> None:
     run_dir = tmp_path / "run"
     hidden = run_dir / "workspace" / "hidden"

@@ -1146,7 +1146,12 @@ def tree_fingerprint(root: Path, byte_cap: int | None = None) -> str | None:
                 continue
             digest.update(f"{info.st_mode} {info.st_size}\0".encode())
             if stat.S_ISLNK(info.st_mode):
-                digest.update(os.fsencode(os.readlink(full)) + b"\0")
+                # Like the lstat above: a link removed between the two (another job's subject can
+                # change the shared bench interpreter) is recorded, never raised out of the run.
+                try:
+                    digest.update(os.fsencode(os.readlink(full)) + b"\0")
+                except OSError as exc:
+                    digest.update(f"readlink-error {exc.errno}\0".encode())
             elif stat.S_ISREG(info.st_mode):
                 if hashed + info.st_size > cap:
                     digest.update(f"unhashed {info.st_mtime_ns}\0".encode())
