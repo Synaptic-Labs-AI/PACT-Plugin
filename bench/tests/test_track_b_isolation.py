@@ -1022,19 +1022,27 @@ def test_an_orphan_that_dropped_the_marker_survives_the_sweep_and_is_found(tmp_p
 
     deadline = time.monotonic() + 30
     kept = escaped = None
-    while time.monotonic() < deadline and not (kept and escaped):
-        kept, escaped = kept or pid_of("61"), escaped or pid_of("62")
-        if not (kept and escaped):
-            time.sleep(0.05)
     try:
+        while time.monotonic() < deadline and not (kept and escaped):
+            kept, escaped = kept or pid_of("61"), escaped or pid_of("62")
+            if not (kept and escaped):
+                time.sleep(0.05)
         assert kept and escaped, "the two detached sleeps never appeared"
         killed = track_b.sweep_run_processes(marker, [tmp_path])
         left = [item["pid"] for item in track_b.processes_left_behind(before)]
         assert kept in killed
-        # The sweep may or may not reach the escape; whichever it does, nothing is missed.
-        assert escaped in killed or escaped in left
+        # Once it runs sleep, the escape has neither the marker nor a cwd under the roots, so
+        # the sweep cannot reach it: it survives, and only the census finds it.
+        assert escaped not in killed, "the sweep reached the escape; this test no longer exercises the census"
+        assert escaped in left
     finally:
-        for pid in (kept, escaped):
+        # Kill whatever started, including a sleep that appeared only after the deadline.
+        for seconds, pid in (("61", kept), ("62", escaped)):
+            for _ in range(20):
+                pid = pid or pid_of(seconds)
+                if pid:
+                    break
+                time.sleep(0.1)
             if pid:
                 try:
                     os.kill(pid, signal.SIGKILL)
