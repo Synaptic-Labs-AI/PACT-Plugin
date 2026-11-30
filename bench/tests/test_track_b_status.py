@@ -2124,6 +2124,43 @@ def test_a_workspace_link_to_an_outside_tree_is_never_graded(tmp_path: Path, mon
     assert not (workspace / "hidden_tests").exists()
 
 
+@pytest.mark.parametrize("hide", ["root-000", "subdir-100"])
+def test_a_link_in_an_unlistable_directory_is_never_graded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hide: str
+) -> None:
+    # The walk must fail closed: a root the subject left mode 000 lists nothing, and the later
+    # chmod would hand the verifier a link the check never saw; a subdirectory with execute but
+    # no read hides its links the same way.
+    if os.geteuid() == 0:
+        pytest.skip("root lists any directory")
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    task = track_b.Task("t", tmp_path, tmp_path, hidden, tmp_path, 60, hidden_test_count=1)
+    workspace = tmp_path / "live" / "workspace"
+    workspace.mkdir(parents=True)
+    (tmp_path / "solved").mkdir()
+    if hide == "root-000":
+        (workspace / "pricing").symlink_to(tmp_path / "solved")
+        locked, mode, where = workspace, 0, "."
+    else:
+        (workspace / "pkg" / "hid").mkdir(parents=True)
+        (workspace / "pkg" / "hid" / "impl.py").symlink_to(tmp_path / "solved")
+        locked, mode, where = workspace / "pkg" / "hid", 0o100, "pkg/hid"
+
+    def never(*args: object, **kwargs: object) -> object:
+        raise AssertionError("the verifier ran")
+
+    monkeypatch.setattr(track_b.prepare, "run_process_group", never)
+    os.chmod(locked, mode)
+    try:
+        assert track_b.unusable_workspace(workspace) == f"not listable: {where}"
+        result = track_b.run_hidden_tests(task, workspace, tmp_path / "run")
+    finally:
+        os.chmod(locked, 0o700)
+    assert result["verdict"] == "fail" and result["passed"] is False and result["attempts"] == 0
+    assert result["workspace_unverifiable"] == f"the workspace is not listable: {where}"
+
+
 def test_reverify_scores_a_workspace_linked_outside_itself_as_the_runner_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

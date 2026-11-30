@@ -809,10 +809,15 @@ def links_leaving(workspace: Path) -> list[str]:
     verifier replaces) whose target resolves outside the workspace, sorted. The hidden tests would
     import through such a link, grading code the run never retained. A virtualenv's bin/python*
     links are allowed: a venv the subject made points its interpreter at the host's. The walk
-    never follows a link."""
+    never follows a link, and a directory it cannot list raises (OSError) rather than being skipped:
+    a link inside an unlistable directory would otherwise pass unseen."""
     root = os.path.realpath(workspace)
     leaving = []
-    for directory, dirs, names in os.walk(workspace, followlinks=False):
+
+    def refuse(exc: OSError) -> None:
+        raise exc
+
+    for directory, dirs, names in os.walk(workspace, followlinks=False, onerror=refuse):
         here = Path(directory)
         if here == workspace:
             dirs[:] = [name for name in dirs if name not in (".git", "hidden_tests")]
@@ -843,7 +848,13 @@ def unusable_workspace(workspace: Path) -> str | None:
         return "a link" if stat.S_ISLNK(info.st_mode) else "not a directory"
     # The same rule one level down: a link inside the workspace that resolves outside it would
     # have the hidden tests grade a tree the run never retained.
-    leaving = links_leaving(workspace)
+    try:
+        leaving = links_leaving(workspace)
+    except OSError as exc:
+        # Fail closed: an unlistable directory (a root the subject left mode 000, say) could hide
+        # a link that the later chmod and the verifier would follow.
+        where = os.path.relpath(exc.filename, workspace) if exc.filename else "."
+        return f"not listable: {where}"
     return f"linked outside itself: {leaving[:5]}" if leaving else None
 
 
