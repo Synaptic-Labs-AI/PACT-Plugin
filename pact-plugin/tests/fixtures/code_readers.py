@@ -1370,7 +1370,15 @@ def _names_a_python_file(node, python_paths) -> bool:
     module's `__file__` (`m.__file__`), the bare `__file__` of the module
     the code sits in when it is the file itself (`Path(__file__)`, its
     `.resolve()`, `str(...)`, not a folder derived from it), or a
-    module-level name bound to any of these."""
+    module-level name bound to any of these. A path that ends in a literal
+    naming another kind of file (`Path(m.__file__).parent / "SKILL.md"`)
+    is that file, not the module's source."""
+    if any(
+        isinstance(part, ast.Constant) and isinstance(part.value, str)
+        and "." in part.value.rsplit("/", 1)[-1] and not part.value.endswith(".py")
+        for part in ast.walk(node)
+    ):
+        return False
     return _module_file(node) or any(
         (isinstance(part, ast.Constant) and isinstance(part.value, str) and part.value.endswith(".py"))
         or (isinstance(part, ast.Attribute) and part.attr == "__file__")

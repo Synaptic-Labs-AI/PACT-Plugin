@@ -906,6 +906,9 @@ class TestSourceTextPinsAreFound:
     ("import inspect\nimport re as regex\n\n\ndef f():\n    assert regex.search('x', inspect.getsource(f))\n", True),
     ("from pathlib import Path\nROOT = Path(__file__).resolve().parent\n\n\n"
      "def f():\n    assert 'x' in (ROOT / 'doc.md').read_text()\n", False),
+    ("from pathlib import Path\nimport m\n\n\n"
+     "def f():\n    assert 'x' in (Path(m.__file__).parent / 'SKILL.md').read_text()\n", False),
+    ("import m\n\n\ndef f():\n    assert 'x' in open(m.__file__).read()\n", True),
 ])
 def test_source_text_pins_reads_the_own_file_and_an_re_alias(body, pinned):
     """Control rows for `source_text_pins`: a lookup in the module's own
