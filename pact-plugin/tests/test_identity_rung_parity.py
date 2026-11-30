@@ -276,6 +276,18 @@ def _git_looked_past(walk: Path, top: str, common: str) -> bool:
     )
 
 
+# The variables that move or narrow git's repository lookup. A probe that
+# asks git about a fixture runs without them, so an ambient one (a git hook
+# that exports GIT_DIR, say) cannot make git answer for another repository.
+_GIT_LOCATION_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES",
+                      "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+                      "GIT_NAMESPACE", "GIT_PREFIX")
+
+
+def _probe_env() -> dict:
+    return {key: value for key, value in os.environ.items() if key not in _GIT_LOCATION_VARS}
+
+
 def _home_facts(shape: str, target: Path) -> None:
     """Record, once per home shape, where the cwd marker walk lands and
     whether git's toplevel for the target, or the target itself, is HOME.
@@ -286,7 +298,7 @@ def _home_facts(shape: str, target: Path) -> None:
     def ask(where, *flags):
         return subprocess.run(
             ["git", "-C", str(where), "rev-parse", *flags],
-            capture_output=True, text=True, timeout=30, check=False,
+            capture_output=True, text=True, timeout=30, check=False, env=_probe_env(),
         ).stdout.strip()
 
     home = home_for(shape, target)
@@ -409,9 +421,11 @@ def matrix(tmp_path_factory):
             plant_unusable_pin(target)
             elsewhere = base / "elsewhere"
             elsewhere.mkdir()
-            _home_facts(shape, target)
             with pytest.MonkeyPatch.context() as cell_patch:
                 _clear(cell_patch)
+                # After the clear, so the walk it records runs in the cell's
+                # environment and not an ambient one.
+                _home_facts(shape, target)
                 _set_home(cell_patch, shape, target)
                 previous = sys.getprofile()
                 sys.setprofile(tracer)
@@ -650,7 +664,7 @@ class TestEveryRungGivesAShapeTheSameAnswer:
                 continue
             common = subprocess.run(
                 ["git", "-C", str(target), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                capture_output=True, text=True, timeout=10, check=False,
+                capture_output=True, text=True, timeout=10, check=False, env=_probe_env(),
             )
             if common.returncode != 0:
                 continue
