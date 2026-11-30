@@ -201,6 +201,42 @@ class TestNoLineWithoutATrustworthyRecord:
         assert lines[SID] == {"session_id": SID, "project_dir": str(project)}, lines
         assert lines[GOOD]["started_at"] == STARTED, lines
 
+    @pytest.mark.parametrize(
+        "started_at",
+        ["", "yesterday", "2026-09-06T10:00:00", 1757152800],
+        ids=["empty", "unparseable", "naive", "not-a-string"],
+    )
+    def test_the_writer_drops_a_start_the_record_gives_it_unchecked(self, world, monkeypatch, started_at):
+        """The writer's own check, past the record reader: a record that
+        hands it a start it cannot compare (empty, unparseable, naive, not a
+        string) still gets a line without started_at. The reader is stubbed
+        to hand the value on, as a journal that confirmed it would. RED WHEN
+        the writer copies a start without checking it carries its zone."""
+        from session_end import _pruned_session_line
+
+        import session_end
+
+        project, slug_dir = world
+        entry = _session(slug_dir, project)
+        monkeypatch.setattr(session_end, "read_session_record", lambda _entry: {
+            "session_id": SID, "project_dir": str(project), "started_at": started_at,
+        })
+        line = json.loads(_pruned_session_line(entry))
+        assert line == {"session_id": SID, "project_dir": str(project)}, line
+
+    def test_the_writer_keeps_a_zoned_start(self, world, monkeypatch):
+        """Control: a start with its zone is copied."""
+        from session_end import _pruned_session_line
+
+        import session_end
+
+        project, slug_dir = world
+        entry = _session(slug_dir, project)
+        monkeypatch.setattr(session_end, "read_session_record", lambda _entry: {
+            "session_id": SID, "project_dir": str(project), "started_at": STARTED,
+        })
+        assert json.loads(_pruned_session_line(entry))["started_at"] == STARTED
+
     @pytest.mark.parametrize("body", ["{not json", "[]", '"a string"'])
     def test_a_malformed_context_is_skipped_and_still_reaped(self, world, body):
         """Catches a malformed context that raises out of the reaper, stops the
