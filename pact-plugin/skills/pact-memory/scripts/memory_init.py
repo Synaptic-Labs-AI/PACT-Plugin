@@ -465,7 +465,9 @@ _READ_DIGEST_LENGTH = 16
 def _read_attempt_path(marker_path: Path, scope) -> Path:
     """The marker a read's catch-up writes for this session and `scope` (its
     project ids), beside the session marker, which only a store-wide sweep
-    writes."""
+    writes. It keeps that marker's predictable name under /tmp on purpose:
+    the name holds no secret, and a planted or missing marker only skips or
+    repeats one catch-up attempt, as it does for the session marker."""
     digest = hashlib.sha256("\0".join(sorted(scope)).encode("utf-8")).hexdigest()[:_READ_DIGEST_LENGTH]
     return marker_path.with_name(f"{marker_path.name}_read_{digest}")
 
