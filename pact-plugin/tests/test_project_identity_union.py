@@ -559,6 +559,9 @@ class TestDisclosure:
         assert state["excluded"] is False
         assert state["session_evidence"] is True
         assert str(state["candidate"]) == LEGACY
+        # Every row came from a session recorded here, so the read is silent:
+        # the unattributed-rows warning is for rows no session record places.
+        assert "legacy project bucket" not in caplog.text, caplog.text
 
     def test_an_ambiguous_folded_match_is_not_guessed(
         self, union_env, caplog, monkeypatch
