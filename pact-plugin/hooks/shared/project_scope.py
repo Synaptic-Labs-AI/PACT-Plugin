@@ -774,7 +774,10 @@ def _worktree_paths_from_admin_gitdirs(checkout: Path) -> Optional[list[str]]:
         return None
     if common_dir is None:
         return []
-    paths = [str(common_dir.parent)]
+    # THE MAIN WORKTREE WHERE GIT LISTS IT: the folder of a git dir named
+    # `.git`, and the git dir itself otherwise (a `--separate-git-dir`
+    # repository: measured, git 2.56.1 lists it there).
+    paths = [str(common_dir.parent if common_dir.name == ".git" else common_dir)]
     try:
         admins = sorted((common_dir / "worktrees").iterdir())
     except OSError:
