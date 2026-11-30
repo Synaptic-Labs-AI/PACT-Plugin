@@ -1869,7 +1869,10 @@ def classify_remote_origin(url: Optional[str]) -> "tuple[str, Optional[str]]":
       or a docker service name holds one), does not start and end with a letter
       or digit, or has an empty label (`a..b`); an empty
       path or an empty, `.` or `..` segment (including `%2E%2E`); whitespace,
-      `@`, `?`, `#` or a control character in a path segment; a `%` not followed by two hex digits; an
+      `@`, `?`, `#` or a control character in a path segment as written (an
+      ssh, scp or git:// path is sent as written and re-escaped first, so its
+      space is kept as `%20`: `ssh://h/o/r ` names `h/o/r%20`, never
+      `h/o/r`); a `%` not followed by two hex digits; an
       undecodable byte; or an id over the length cap. A
       non-ASCII character or a sub-delimiter in a path segment does NOT
       decline: it is kept in
