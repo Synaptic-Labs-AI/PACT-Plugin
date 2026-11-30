@@ -206,36 +206,26 @@ class TestNoLineWithoutATrustworthyRecord:
         ["", "yesterday", "2026-09-06T10:00:00", 1757152800],
         ids=["empty", "unparseable", "naive", "not-a-string"],
     )
-    def test_the_writer_drops_a_start_the_record_gives_it_unchecked(self, world, monkeypatch, started_at):
-        """The writer's own check, past the record reader: a record that
-        hands it a start it cannot compare (empty, unparseable, naive, not a
-        string) still gets a line without started_at. The reader is stubbed
-        to hand the value on, as a journal that confirmed it would. RED WHEN
-        the writer copies a start without checking it carries its zone."""
-        from session_end import _pruned_session_line
-
-        import session_end
-
-        project, slug_dir = world
-        entry = _session(slug_dir, project)
-        monkeypatch.setattr(session_end, "read_session_record", lambda _entry: {
-            "session_id": SID, "project_dir": str(project), "started_at": started_at,
-        })
-        line = json.loads(_pruned_session_line(entry))
-        assert line == {"session_id": SID, "project_dir": str(project)}, line
-
-    def test_the_writer_keeps_a_zoned_start(self, world, monkeypatch):
-        """Control: a start with its zone is copied."""
-        from session_end import _pruned_session_line
-
-        import session_end
+    def test_a_journalled_session_s_bad_start_never_reaches_the_line(self, world, started_at):
+        """The writer copies the start the record reader gives it, unchecked,
+        so the reader alone keeps a start the ledger cannot compare (empty,
+        unparseable, naive, not a string) out of the line, even when the
+        session's journal is there to confirm a start. The line's start is
+        then absent or carries its zone. RED WHEN the reader hands such a
+        record start on."""
+        import datetime
 
         project, slug_dir = world
+        _with_control(slug_dir, project)
         entry = _session(slug_dir, project)
-        monkeypatch.setattr(session_end, "read_session_record", lambda _entry: {
-            "session_id": SID, "project_dir": str(project), "started_at": STARTED,
-        })
-        assert json.loads(_pruned_session_line(entry))["started_at"] == STARTED
+        assert (entry / "session-journal.jsonl").exists()  # control: a journal is there
+        record = json.loads((entry / "pact-session-context.json").read_text())
+        record["started_at"] = started_at
+        _write_context(entry, record)
+        _reap(slug_dir)
+        line = {line["session_id"]: line for line in _lines(slug_dir)}[SID]
+        start = line.get("started_at")
+        assert start is None or datetime.datetime.fromisoformat(start).tzinfo is not None, line
 
     @pytest.mark.parametrize("body", ["{not json", "[]", '"a string"'])
     def test_a_malformed_context_is_skipped_and_still_reaped(self, world, body):
