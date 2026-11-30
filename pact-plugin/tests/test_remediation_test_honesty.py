@@ -566,6 +566,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_notice_dedup_and_write_invalidation.py",
         "tests/test_old_git_listing_main_entry.py",
         "tests/test_partial_rekey_edges.py",
+        "tests/test_pin_escaped_git_suffix.py",
         "tests/test_pre_change_name_dangling.py",
         "tests/test_project_identity_canonical.py",
         "tests/test_project_identity_name_provenance.py",

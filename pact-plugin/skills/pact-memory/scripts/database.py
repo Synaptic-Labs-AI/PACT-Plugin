@@ -2163,7 +2163,8 @@ def github_repo_path(path: str) -> Optional[str]:
     if parts[1].lower().endswith(".git"):
         # GitHub removes a trailing `.git` from a name when the repository is
         # created, so no repository there has one: `r.git.git`, `r.GIT` and
-        # an https or scp `r%2Egit` reach nothing (an `ssh://` path arrives
+        # an https or scp `r%2Egit` reach nothing, and `pin_file_value`
+        # refuses such a pin (an `ssh://` path arrives
         # here decoded, with its one `.git` already dropped).
         return None
     return "/".join(part.lower() for part in parts)
@@ -2298,6 +2299,13 @@ PATH_PARAMETER_RULE = (
 PIN_FILE_MAX_BYTES = 4096
 
 
+# A port-less github.com pin whose path ends in `.git` with at least one of
+# those characters escaped.
+_ESCAPED_GITHUB_GIT_SUFFIX_RE = re.compile(
+    r"(?is)\Agithub\.com/(?!.*\.git\Z).*(?:%2e|\.)(?:%67|g)(?:%69|i)(?:%74|t)\Z"
+)
+
+
 def pin_file_value(raw: bytes) -> Tuple[Optional[str], Optional[str]]:
     """`(value, reason)` for the bytes of a `pact-project-id` pin file: THE
     ONE COPY of the pin's text rule, used by `project_identity.read_override`
@@ -2349,11 +2357,17 @@ def pin_file_value(raw: bytes) -> Tuple[Optional[str], Optional[str]]:
             return None, "not_canonical"
         if ";" in candidate:
             return None, "path_parameter"
+        escaped_github_suffix = _ESCAPED_GITHUB_GIT_SUFFIX_RE.match(candidate)
         candidate = hostport.lower() + slash + _unreserved_escapes_decoded(path)
         if not is_canonical_id(candidate):
             return None, "not_canonical"
         folded = _github_folded_pin(_pin_path_escapes(candidate))
         if folded is None or not is_canonical_id(folded):
+            return None, "not_canonical"
+        # A `.git` SUFFIX WRITTEN WITH AN ESCAPE (`r%2Egit`) names nothing on
+        # github.com, as its https or scp remote does (GitHub drops only a
+        # literal `.git`), so the pin and that remote agree.
+        if escaped_github_suffix:
             return None, "not_canonical"
         return folded, None
     return None, "empty"
