@@ -511,12 +511,14 @@ class TestGetRelatedFiles:
         RED WHEN: the result is returned as accumulated rather than sorted.
         """
         from scripts.graph import add_file_relation, get_related_files
-        add_file_relation(db_conn, "/a.py", "/d.py", "imports")
-        add_file_relation(db_conn, "/a.py", "/b.py", "imports")
-        add_file_relation(db_conn, "/d.py", "/c.py", "imports")
-        add_file_relation(db_conn, "/b.py", "/e.py", "imports")
+        # Eight neighbours, added in reverse order, so an unsorted result is
+        # sorted by chance far more rarely than with the four it had.
+        neighbours = [f"/n{index}.py" for index in range(8)]
+        for neighbour in reversed(neighbours):
+            add_file_relation(db_conn, "/a.py", neighbour, "imports")
+        add_file_relation(db_conn, "/n3.py", "/c.py", "imports")
         result = get_related_files(db_conn, "/a.py", max_depth=2)
-        assert sorted(result) == ["/b.py", "/c.py", "/d.py", "/e.py"], (
+        assert sorted(result) == sorted(neighbours + ["/c.py"]), (
             f"the traversal did not reach the expected neighbours: {result}"
         )
         assert result == sorted(result), f"visit-ordered result: {result}"
