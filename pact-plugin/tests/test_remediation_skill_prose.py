@@ -5195,13 +5195,14 @@ _GIT_OPTIONS_WITH_A_VALUE = frozenset({"-C", "--git-dir", "--work-tree", "-c"})
 
 
 def _question_signature(argv, function):
-    """The literal git words of `argv` after its leading option pairs (`-C
-    <dir>`, `--git-dir <dir>`, `-c <name=value>`), up to the first word that
-    is not a string constant: `("rev-parse", "--git-dir")` for `["git", "-C",
-    str(root), "rev-parse", "--git-dir"]`. Two calls whose signatures differ
-    ask different questions. None when the census cannot tell: an argv
-    that is not a list display, or a local of `function` bound other than
-    once to one."""
+    """The literal git words of `argv` after its leading global options
+    (`-C <dir>`, `--git-dir <dir>`, `-c <name=value>`, and value-less ones
+    such as `--no-pager`), up to the first word that is not a string
+    constant: `("rev-parse", "--git-dir")` for `["git", "-C", str(root),
+    "rev-parse", "--git-dir"]`. A signature cut short by such a word ends in
+    `_OPEN`: it may be any question its words begin (`_same_question`).
+    None when the census cannot tell: an argv that is not a list display, a
+    local of `function` bound other than once to one, or no literal word."""
     import ast
 
     if isinstance(argv, ast.Name) and function is not None:
@@ -5212,17 +5213,35 @@ def _question_signature(argv, function):
     words = list(argv.elts)
     if words and isinstance(words[0], ast.Constant) and words[0].value == "git":
         words = words[1:]
-    while len(words) >= 2 and isinstance(words[0], ast.Constant) and words[0].value in _GIT_OPTIONS_WITH_A_VALUE:
-        words = words[2:]
     while words and isinstance(words[0], ast.Constant) and isinstance(words[0].value, str) and (
-            words[0].value.startswith("--git-dir=")):
-        words = words[1:]
+            words[0].value.startswith("-")):
+        # A global option before the subcommand, with its value when it takes one.
+        words = words[2:] if words[0].value in _GIT_OPTIONS_WITH_A_VALUE else words[1:]
     signature = []
     for word in words:
         if not (isinstance(word, ast.Constant) and isinstance(word.value, str)):
+            signature.append(_OPEN)
             break
         signature.append(word.value)
-    return tuple(signature) or None
+    return tuple(signature) if signature and signature[0] is not _OPEN else None
+
+
+_OPEN = "<any further words>"
+
+
+def _same_question(first, second) -> bool:
+    """Whether two signatures can name one question: equal, or one cut short
+    (`_OPEN`) where the other begins with its words."""
+    def opened(signature):
+        return signature[:-1] if signature and signature[-1] == _OPEN else None
+
+    if first == second:
+        return True
+    for short, other in ((first, second), (second, first)):
+        head = opened(short)
+        if head is not None and tuple(other[:len(head)]) == head:
+            return True
+    return False
 
 
 def _module_number(tree, name):
@@ -5372,7 +5391,8 @@ def _one_runner_problems(trees: dict) -> tuple:
                 problems.append(f"{path}:{call.lineno}: the timeout is neither a constant nor a parameter")
     known = sorted({signature for _site, signature, _extras, _timeout in asked if signature is not None})
     unknown = [entry for entry in asked if entry[1] is None]
-    for group in [*([entry for entry in asked if entry[1] == signature] + unknown for signature in known), unknown]:
+    for group in [*([entry for entry in asked if entry[1] is not None and _same_question(entry[1], signature)]
+                    + unknown for signature in known), unknown]:
         ways = {(extras, timeout) for _site, _signature, extras, timeout in group}
         if len(ways) > 1:
             problems.append(
@@ -5486,11 +5506,17 @@ _WORKTREE = "['git', 'config', '--get', 'core.worktree']"
     (_two_askers((_GIT_DIR, "", 5), ("list(_GIT_DIR_ARGV)", "", 10), "_GIT_DIR_ARGV = ['git']\n\n"), False),
     (_two_askers((_GIT_DIR, "", "_TIMEOUT"), (_GIT_DIR, "", 5), "_TIMEOUT = 5\nif True:\n    _TIMEOUT = 10\n\n"),
      False),
+    (_two_askers(("['git', '--no-pager', 'rev-parse', '--git-dir']", "", 5), (_GIT_DIR, "", 10)), False),
+    (_two_askers(("['git', 'rev-parse', str(1)]", "", 5), (_GIT_DIR, "", 10)), False),
+    (_two_askers(("['git', 'config', str(1)]", "", 5), (_GIT_DIR, "", 10)), True),
 ], ids=[
     "stdin on every site of one question", "check=False on every site of one question",
     "a module-constant timeout", "two questions with two timeouts", "two questions behind one -C",
     "stdin on one site of a question", "two timeouts for one question",
     "a site whose question cannot be told, with another timeout", "a name bound to two timeouts",
+    "a value-less global option before one site's question",
+    "a question cut short by a computed word, with another timeout",
+    "a question cut short where another question's words differ",
 ])
 def test_runners_are_compared_per_question(source, honest):
     """Rows for `_one_runner_problems`' per-question comparison: further
@@ -5498,8 +5524,10 @@ def test_runners_are_compared_per_question(source, honest):
     timeout constant, and two different questions with two timeouts are
     honest. A keyword one site of a question carries and another does not,
     two timeouts for one question, a site whose question the census cannot
-    tell (compared with every other site) with another timeout, and a
-    timeout name bound to two values each fail."""
+    tell (compared with every other site) with another timeout, a timeout
+    name bound to two values, one question spelled with a value-less global
+    option (`--no-pager`) at one site, and a question cut short by a computed
+    word that another site's question begins with, each fail."""
     import ast
 
     sites, problems, _timeouts, _forms = _one_runner_problems({"m.py": ast.parse(source)})
