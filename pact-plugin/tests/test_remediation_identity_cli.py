@@ -3004,8 +3004,7 @@ def _placed_rows(store):
 def shared_app(identity_env, store, monkeypatch):
     """x/app (origin a/app) and y/app (origin b/app) both wrote into 'app':
     x's memory links only x's file; y's only y's; 'both' links one of each;
-    'bare' links none; 'paired' links x's file and y's (so it stays and
-    shares x's file row with 'mine')."""
+    'bare' links none."""
     from scripts import memory_api
 
     for memo in (memory_api._LEGACY_SCOPE_CACHE, memory_api._UNPROVEN_WARNED):
@@ -3220,18 +3219,21 @@ def test_only_placed_here_moves_a_memory_placed_in_a_linked_worktree(identity_en
 
 
 @pytest.mark.parametrize(("path", "inside"), [
-    ("/a/app/f.py", True),
-    ("/a/app", True),
-    ("/a/app2/f.py", False),
-    ("/a/app-old/f.py", False),
-    ("/a/ap", False),
+    ("a/app/f.py", True),
+    ("a/app", True),
+    ("a/app2/f.py", False),
+    ("a/app-old/f.py", False),
+    ("a/ap", False),
 ])
-def test_containment_is_separator_aware(path, inside):
-    """/a/app2 shares a string prefix with /a/app but is not inside it. RED
-    WHEN containment is a plain string startswith."""
+def test_containment_is_separator_aware(tmp_path, path, inside):
+    """a/app2 shares a string prefix with a/app but is not inside it. RED
+    WHEN containment is a plain string startswith. The paths sit under the
+    test's own folder: the check looks for nested checkouts on disk, so a
+    fixed host path could find one."""
     from scripts.database import _contained_by_root
 
-    assert _contained_by_root(path, "/a/app", {}, None) is inside
+    root = str(tmp_path / "a" / "app")
+    assert _contained_by_root(str(tmp_path / path), root, {}, None) is inside
 
 
 def test_only_placed_here_from_another_repositorys_canonical_id_needs_the_flag(
