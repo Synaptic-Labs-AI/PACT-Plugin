@@ -220,7 +220,8 @@ workspace root the subject left read-only is made writable for the copy and
 recorded as `hidden.workspace_made_writable`. If the hidden tests still cannot be
 placed because of a permission error inside the workspace, the run is the
 subject's measured fail with `hidden.workspace_unverifiable` naming the error,
-never a retryable harness error. A workspace holding a symlink (outside .git)
+never a retryable harness error. A workspace holding a symlink (outside .git, or
+a .git that is itself a link)
 that resolves outside it, or a directory the check cannot list, is graded the
 same way, before anything runs: the hidden tests would import through it from a
 tree the run never retained. A

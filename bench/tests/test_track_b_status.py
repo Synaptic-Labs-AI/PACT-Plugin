@@ -2144,6 +2144,14 @@ def test_links_leaving_names_every_link_that_resolves_outside_the_workspace(tmp_
     assert track_b.links_leaving(workspace) == ["fake/bin/python", "inner/up", "pricing"]
 
 
+def test_links_leaving_names_a_git_directory_link_that_leaves_the_workspace(tmp_path: Path) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (tmp_path / "outside-git").mkdir()
+    (workspace / ".git").symlink_to(tmp_path / "outside-git")
+    assert track_b.links_leaving(workspace) == [".git"]
+
+
 def test_a_workspace_link_to_an_outside_tree_is_never_graded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     hidden = tmp_path / "hidden"
     hidden.mkdir()

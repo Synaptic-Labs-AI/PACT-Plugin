@@ -808,7 +808,8 @@ _VENV_INTERPRETER = re.compile(r"python(\d+(\.\d+)?)?")
 
 def links_leaving(workspace: Path) -> list[str]:
     """Workspace-relative paths of every symlink outside .git and hidden_tests (which the
-    verifier replaces) whose target resolves outside the workspace, sorted. The hidden tests would
+    verifier replaces) whose target resolves outside the workspace, sorted; a .git that is itself
+    such a link is listed too. The hidden tests would
     import through such a link, grading code the run never retained. A virtualenv's bin/python*
     links are allowed: a venv the subject made points its interpreter at the host's. The walk
     never follows a link, and a directory it cannot list raises (OSError) rather than being skipped:
@@ -822,7 +823,9 @@ def links_leaving(workspace: Path) -> list[str]:
     for directory, dirs, names in os.walk(workspace, followlinks=False, onerror=refuse):
         here = Path(directory)
         if here == workspace:
-            dirs[:] = [name for name in dirs if name not in (".git", "hidden_tests")]
+            # .git's own tree is not graded, but a .git that is itself a link is checked like any other
+            # (os.walk never descends into a link, so keeping it in dirs only tests the link).
+            dirs[:] = [name for name in dirs if name != "hidden_tests" and (name != ".git" or (here / name).is_symlink())]
             names = [name for name in names if name != "hidden_tests"]
         for name in [*dirs, *names]:
             path = here / name
