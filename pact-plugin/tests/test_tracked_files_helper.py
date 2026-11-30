@@ -487,7 +487,19 @@ _SKIP_REASON = "ships no 'templates'"
 _CHILD_RUN = "PACT_CENSUS_CHILD_RUN"
 _SUMMARY_LINE = re.compile(
     r"^(?:(\d+) failed, )?(?:(\d+) skipped, )?(\d+) passed"
-    r"(?:, (\d+) skipped)? in [\d.]+s$", re.M)
+    r"(?:, (\d+) skipped)?(?:, (\d+) warnings?)? in [\d.]+s$", re.M)
+
+
+def _outcomes(output):
+    """``(failed count, passed count)`` from the child's one summary line.
+
+    A child that printed no summary line, or more than one, reported no
+    outcome: that is refused here and never read as a pass.
+    """
+    summaries = _SUMMARY_LINE.findall(output)
+    assert len(summaries) == 1, f"expected one pytest summary line:\n{output[-3000:]}"
+    failed, _, passed, _, _ = summaries[0]
+    return int(failed or 0), int(passed)
 
 
 def _skipped_arms(report):
@@ -532,9 +544,7 @@ def test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path):
     output = child.stdout + child.stderr
     reported = output[-3000:]
 
-    summaries = _SUMMARY_LINE.findall(output)
-    assert len(summaries) == 1, f"expected one pytest summary line:\n{reported}"
-    failed, _, passed, _ = summaries[0]
+    failed, passed = _outcomes(output)
     assert child.returncode == 0 and not failed, (
         f"the nested run did not pass (rc {child.returncode}):\n{reported}")
     # The floor was set with 534 arms passing in this layout, 372 of them in
@@ -542,7 +552,7 @@ def test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path):
     # error that loses either of those whole takes the count under it; a
     # lost or extra skip in the three modules below shows in the set
     # comparison.
-    assert int(passed) >= 500, f"the nested run passed only {passed}:\n{reported}"
+    assert passed >= 500, f"the nested run passed only {passed}:\n{reported}"
 
     # The report is the child's own output, written in this arm's directory.
     skipped = _skipped_arms(ElementTree.parse(report).getroot())
@@ -555,3 +565,35 @@ def test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path):
         f"  newly skipping: {sorted(templates_arms - _TEMPLATE_ARMS)}")
     assert all(_SKIP_REASON in skipped[arm] for arm in templates_arms), {
         arm: skipped[arm] for arm in templates_arms if _SKIP_REASON not in skipped[arm]}
+
+
+@pytest.mark.parametrize("line,failed,passed", [
+    ("535 passed in 7.2s", 0, 535),
+    ("1 failed, 535 passed in 7s", 1, 535),
+    ("535 passed, 18 skipped in 7.2s", 0, 535),
+    ("3 failed, 535 passed, 18 skipped in 7s", 3, 535),
+    ("535 passed, 18 skipped, 1 warning in 7.2s", 0, 535),
+    ("3 failed, 535 passed, 18 skipped, 2 warnings in 7s", 3, 535),
+    ("535 passed, 1 warning in 7.2s", 0, 535),
+], ids=["passed", "failed-passed", "passed-skipped", "failed-passed-skipped",
+        "passed-skipped-warning", "failed-passed-skipped-warnings",
+        "passed-warning"])
+def test_each_summary_line_shape_is_read(line, failed, passed):
+    """The summary line pytest prints, with each count it may leave out.
+
+    pytest prints the outcomes in one fixed order: failed, passed, skipped,
+    then deselected, xfailed, xpassed, warnings and error. Each count it does
+    not have is left out, so a warnings count follows the skipped one. A
+    warning raised in the nested run changes no outcome and must not read as
+    a missing summary line.
+    """
+    assert _outcomes(f"....\n{line}\n") == (failed, passed)
+
+
+@pytest.mark.parametrize("output", [
+    "", "535 passed in 7.2s\n535 passed in 7.2s\n"],
+    ids=["no-summary-line", "two-summary-lines"])
+def test_an_output_without_exactly_one_summary_line_is_refused(output):
+    """No outcome is read from a child that printed no summary line, or two."""
+    with pytest.raises(AssertionError, match="expected one pytest summary line"):
+        _outcomes(output)
