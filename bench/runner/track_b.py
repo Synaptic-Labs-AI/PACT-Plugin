@@ -729,6 +729,8 @@ def run_hidden_tests(
                         "elapsed_seconds": round(time.time() - started, 1),
                         "counts": counts,
                         "report_status": report_status,
+                        # Kept on this path too: the partial report the counts came from.
+                        "report": str(report),
                         "output_tail": ((exc.stdout or "") + (exc.stderr or ""))[-2000:]
                         or f"verifier timeout after {VERIFIER_TIMEOUT}s",
                     }

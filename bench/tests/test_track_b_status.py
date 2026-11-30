@@ -103,6 +103,11 @@ def test_every_attempt_timing_out_is_no_verdict(tmp_path: Path, monkeypatch: pyt
     result = track_b.run_hidden_tests(_hidden_task(tmp_path), workspace, tmp_path / "run")
     assert result["verdict"] == "no_verdict"
     assert result["attempts"] == 2 and result["passed"] is False
+    # A timed-out attempt names the report its counts were read from, as a completed one does.
+    assert [Path(record["report"]).name for record in result["attempt_records"]] == [
+        "junit-attempt-1.xml",
+        "junit-attempt-2.xml",
+    ]
 
 
 def test_unparseable_report_keeps_the_attempt_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
