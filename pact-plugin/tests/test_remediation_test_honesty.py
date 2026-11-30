@@ -329,14 +329,28 @@ class TestTheReadScopeCacheServesTheSecondRead:
         )
         assert len(decisions) == seen + 1
 
-    def test_a_commit_and_close_inside_one_tick_is_the_named_limit(self, repo_env, monkeypatch):
-        """THE NAMED LIMIT of `_store_stat_key`: with no `-wal` before or
-        after, a commit and close that leaves the main file's
-        `(mtime_ns, size)` unchanged (one timestamp tick, no growth) is not
-        seen by the second scope read of the same command. The arm holds the
-        main leg with `os.utime`, standing in for that tick. RED WHEN the
-        limit changes, in either direction, without this pin and the
-        docstring paragraph that names it changing too."""
+    def test_the_one_tick_limit_is_named_in_the_key_docstring(self):
+        """THE NAMED LIMIT of `_store_stat_key` is stated where a reader of the
+        key finds it; the arm below shows it. RED WHEN the paragraph that
+        names it is dropped while the limit stands."""
+        doc = " ".join(memory_api._store_stat_key.__doc__.split())
+        assert (
+            "two scope reads in one command, with another process's commit and close "
+            "between them, inside one timestamp tick and with no change in the main "
+            "file's size"
+        ) in doc, doc
+
+    @pytest.mark.xfail(strict=True, reason=(
+        "KNOWN STALE READ, the limit _store_stat_key's docstring names: a commit and "
+        "close inside one timestamp tick, with no change in the main file's size, is "
+        "not seen by the next scope read of the same command. If this now passes, the "
+        "limit is fixed: remove this marker, and the docstring paragraph and its pin "
+        "(test_the_one_tick_limit_is_named_in_the_key_docstring)."
+    ))
+    def test_a_commit_and_close_inside_one_tick_is_read(self, repo_env, monkeypatch):
+        """The read after another process's commit and close inside one tick
+        (the arm holds the main leg with `os.utime`) sees the new bucket, as
+        it does when the stamp moves. Expected to fail while the limit stands."""
         repo, store = repo_env
         _seed_canonical(store)
         memory = PACTMemory(session_id="s", db_path=store)
@@ -348,14 +362,8 @@ class TestTheReadScopeCacheServesTheSecondRead:
         assert store.stat().st_size == main_before.st_size, "the commit resized the main file"
         os.utime(store, ns=(store.stat().st_atime_ns, main_before.st_mtime_ns))
         seen = len(decisions)
-        assert memory._read_project_scopes() == (CANONICAL,)
-        assert len(decisions) == seen, "the read inside the tick decided again"
-        doc = " ".join(memory_api._store_stat_key.__doc__.split())
-        assert (
-            "two scope reads in one command, with another process's commit and close "
-            "between them, inside one timestamp tick and with no change in the main "
-            "file's size"
-        ) in doc, doc
+        assert memory._read_project_scopes() == (CANONICAL, LEGACY)
+        assert len(decisions) == seen + 1
 
     def test_a_write_landing_during_the_read_is_not_served_from_the_cache(
         self, repo_env, monkeypatch
@@ -809,9 +817,9 @@ class TestIdentityFilesCarryNoPlanningLabels:
 # source or a docstring and looks a literal up in it must be listed with why
 # a behaviour check cannot stand in for it.
 _KEPT_TEXT_PINS = {
-    "TestTheReadScopeCacheServesTheSecondRead.test_a_commit_and_close_inside_one_tick_is_the_named_limit": (
-        "`_store_stat_key`'s docstring names a limit; the anchor is read only to tie that paragraph to the "
-        "behaviour the same test measures (a write inside one tick is not seen)"
+    "TestTheReadScopeCacheServesTheSecondRead.test_the_one_tick_limit_is_named_in_the_key_docstring": (
+        "`_store_stat_key`'s docstring names a limit; the anchor ties that paragraph to the strict xfail "
+        "beside it, which passes, and so turns red, the day the limit is fixed"
     ),
 }
 
