@@ -188,11 +188,40 @@ def test_a_hint_line_naming_another_path_is_not_this_refusal(tmp_path, monkeypat
 
 
 def test_a_quoted_hint_path_still_names_this_repository(tmp_path, monkeypatch):
-    """git single-quotes a path holding a space in its hint."""
+    """git single-quotes a path holding a space in its hint. Skipped where
+    the installed git does not quote it, so a pass here always ran the
+    quoted branch; the stubbed arm below runs it on every git."""
+    import subprocess
+
     from scripts import project_identity
 
     assert_outside_repository(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     repo = make_repo(tmp_path / "my proj", remote="https://github.com/me/proj.git")
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    hint = subprocess.run(["git", "-C", str(repo), "rev-parse", "--git-dir"], capture_output=True).stderr
+    if b"safe.directory '" not in hint:
+        pytest.skip(f"this git does not quote the hint path: {hint[-120:]!r}")
     assert project_identity.git_refuses_ownership(repo) is True
+
+
+def test_a_quoted_hint_path_is_read_on_any_git(tmp_path, monkeypatch):
+    """The quoted branch, driven by git's quoted hint line for this path:
+    the path is unquoted before it is compared. RED WHEN the quotes are
+    compared as part of the path. Control: the same line unquoted names it
+    too."""
+    import shlex
+    import subprocess
+
+    from scripts import project_identity
+
+    asked = tmp_path / "my proj"
+    asked.mkdir()
+    for spelled in (shlex.quote(str(asked.resolve())), str(asked.resolve())):
+        line = f"\tgit config --global --add safe.directory {spelled}\n".encode()
+
+        def refused(command, _line=line, **kwargs):
+            return subprocess.CompletedProcess(command, 128, b"", b"fatal: detected dubious ownership\n" + _line)
+
+        monkeypatch.setattr(project_identity.subprocess, "run", refused)
+        assert project_identity.git_refuses_ownership(asked) is True, spelled
