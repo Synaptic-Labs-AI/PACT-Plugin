@@ -961,6 +961,9 @@ def test_a_core_bare_decline_names_the_core_bare_read_from_every_checkout(
     text = " ".join(r.getMessage() for r in caplog.records if pi.BARE_UNREAD_DETAIL in r.getMessage())
     assert "`git config --local --get core.bare`" in text, text
     pin = (memory._decline_reason or {}).get("override_path")
+    # The main checkout's decline names no pin; the linked worktree's names
+    # one, after the core.bare read.
+    assert (pin is not None) is (checkout == "wt"), pin
     if pin is not None:
         assert text.index("core.bare` run here") < text.index(str(pin)), text
 
