@@ -2314,7 +2314,7 @@ def test_a_write_from_a_worktree_keeps_the_recorded_separate_git_dir_checkout(tm
     main, store, wt = _separate_git_dir_repo(tmp_path)
     _root_is(monkeypatch, wt)
 
-    assert backlog.checkout_roots() == [str(wt)], "control: git alone names the main checkout"
+    assert backlog.checkout_roots() == [str(wt)], "control: git alone does not name the main checkout"
     roots = backlog.checkout_roots([str(main), str(wt)])
 
     assert set(roots) == {str(main), str(wt)}, roots
@@ -2786,7 +2786,7 @@ def test_a_raised_error_keeps_the_carried_roots(tmp_path, monkeypatch, error):
     Real repos, real git; the raise is the stand-in."""
     main, store, wt = _separate_git_dir_repo(tmp_path)
     _root_is(monkeypatch, wt)
-    assert backlog.checkout_roots() == [str(wt)], "control: git alone names the main checkout"
+    assert backlog.checkout_roots() == [str(wt)], "control: git alone does not name the main checkout"
 
     def unresolvable(*_args):
         raise error("a path that will not resolve")
