@@ -289,10 +289,15 @@ class TestTheLedgerIsNeverWrittenThroughALink:
         assert SID in _ids(slug_dir) and GOOD in _ids(slug_dir), _ids(slug_dir)
 
     def test_a_fifo_ledger_never_hangs_the_reaper(self, world):
-        """Catches a blocking open on a planted FIFO. RED WHEN the open lacks
-        O_NONBLOCK and the regular-file check: the reap then blocks, and the
-        arm fails by assertion after a bounded wait instead of hanging. Also
-        RED WHEN the writer records nothing once the FIFO is gone."""
+        """A planted FIFO ledger is refused and the reaper returns. Two type
+        checks refuse it, the lstat before the open and the descriptor's
+        after it, and either alone does: RED WHEN both are dropped (the line
+        goes into the FIFO and the folder is deleted), or when the writer
+        records nothing once the FIFO is gone. The arm below pins the
+        descriptor's check alone. The open's O_NONBLOCK is not pinned: on
+        Linux an O_RDWR open of a FIFO does not block, so its absence cannot
+        hang this arm; the bounded wait keeps a platform where it would block
+        from hanging the run."""
         project, slug_dir = world
         fifo = slug_dir / LEDGER
         os.mkfifo(fifo)
@@ -325,6 +330,30 @@ class TestTheLedgerIsNeverWrittenThroughALink:
         _reap(slug_dir)
         assert not entry.exists()
         assert SID in _ids(slug_dir) and GOOD in _ids(slug_dir), _ids(slug_dir)
+
+    def test_a_fifo_planted_after_the_lstat_is_refused_by_the_descriptor(self, world, monkeypatch):
+        """The FIFO appears between the lstat and the open: the lstat is
+        answered as a regular file, so only the check on the opened
+        descriptor can refuse it. RED WHEN that check is dropped."""
+        import session_end
+
+        project, slug_dir = world
+        fifo = slug_dir / LEDGER
+        os.mkfifo(fifo)
+        entry = _session(slug_dir, project)
+        import stat
+
+        real_lstat = os.lstat
+        planted = real_lstat(fifo)
+        # The FIFO's own identity with a regular file's type, so the check
+        # after the lock that the path still names the open file passes.
+        regular = os.stat_result((stat.S_IFREG | 0o600, *tuple(planted)[1:]))
+
+        def lstat(path, *args, **kwargs):
+            return regular if str(path) == str(fifo) else real_lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(session_end.os, "lstat", lstat)
+        assert session_end._append_ledger_line(slug_dir, "{}\n") is False
 
 
 class TestTheContextFileGainsNoField:
