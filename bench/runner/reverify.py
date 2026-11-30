@@ -10,7 +10,9 @@ WHAT THIS OWNS
     (the shipped verifier: allowlisted env, runner-owned ini, verdict.is_pass). The retained
     workspace itself is never written: integrity git runs with GIT_OPTIONAL_LOCKS=0, the copy
     skips special files (listed per row), a copy failure becomes that row's integrity error,
-    and processes the verification starts are swept by a per-row marker.
+    a verifier raise becomes that row's harness error (never an abort of the run), processes
+    the verification starts are swept by a per-row marker, and the scratch copy is removed
+    even when it holds read-only directories (a failure is the row's scratch_cleanup_error).
   - Evidence recomputed from each retained run directory by the runner's own reader
     (track_b.collect_evidence): a value the run did not record stays None, never 0.
   - results.jsonl, scorecard.json and summary.json in --out, produced by track_b.build_documents
@@ -382,10 +384,19 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
                 new["hidden"] = {"rc": None, "passed": False, "verdict": "error", "output_tail": failure}
                 new["error"] = "IntegrityError: " + failure
             else:
-                new["hidden"] = track_b.run_hidden_tests(task, copy, verify_dir, marker=marker)
+                try:
+                    new["hidden"] = track_b.run_hidden_tests(task, copy, verify_dir, marker=marker)
+                except Exception as exc:
+                    # As run_one does: a verifier raise is this row's harness error, never an
+                    # abort of the whole re-verification.
+                    failure = f"{type(exc).__name__}: {exc}"
+                    new["hidden"] = {"rc": None, "passed": False, "verdict": "error", "output_tail": failure}
+                    new["error"] = f"VerifierError: {failure}"
         finally:
             new["swept_pids"] = track_b.sweep_run_processes(marker, [scratch])
-            shutil.rmtree(scratch, ignore_errors=True)
+            # _remove_tree makes read-only directories the copy kept writable first; a removal
+            # that still fails is recorded on the row, never left behind silently.
+            new["scratch_cleanup_error"] = track_b._cleanup_error(scratch)
     new["outcome_pass"] = bool(new["hidden"].get("passed"))
     new["completed"] = bool(new["sentinel"])
     new["status"] = track_b.classify(new)

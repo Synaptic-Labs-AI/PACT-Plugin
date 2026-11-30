@@ -1493,3 +1493,58 @@ def test_hidden_tests_are_removed_when_verifier_setup_raises(
     with pytest.raises(RuntimeError):
         track_b.run_hidden_tests(_hidden_task(tmp_path), workspace, tmp_path / "run")
     assert not (workspace / "hidden_tests").exists()
+
+
+# --- re-verification survives a verifier raise and cleans a read-only copy (B8-3) ----------
+
+
+def test_reverify_turns_a_verifier_raise_into_that_rows_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A raise from the verifier is this row's harness error, as run_one records it; it never
+    escapes pool.map and aborts the whole re-verification."""
+    row, source, tasks = _reverify_fixture(tmp_path)
+
+    def boom(task, workspace, run_dir, attempts=2, marker=None):
+        raise RuntimeError("verifier setup failed")
+
+    monkeypatch.setattr(reverify.track_b, "run_hidden_tests", boom)
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    new = reverify.reverify_row(row, source, tmp_path / "out", tasks)
+    assert new["status"] == "error"
+    assert new["hidden"]["verdict"] == "error"
+    assert new["error"] == "VerifierError: RuntimeError: verifier setup failed"
+
+
+def test_reverify_removes_a_scratch_copy_left_read_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Subject code the hidden tests import can leave read-only directories in the scratch
+    copy; the copy is still removed from the temp root, and a removal failure is recorded."""
+    row, source, tasks = _reverify_fixture(tmp_path)
+    scratches: list[Path] = []
+
+    def lock_up(task, workspace, run_dir, attempts=2, marker=None):
+        scratches.append(workspace.parent)
+        locked = workspace / "locked"
+        locked.mkdir()
+        (locked / "f.txt").write_text("x\n", encoding="utf-8")
+        locked.chmod(0o500)
+        return _pass_hidden(task, workspace, run_dir)
+
+    monkeypatch.setattr(reverify.track_b, "run_hidden_tests", lock_up)
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    try:
+        new = reverify.reverify_row(row, source, tmp_path / "out", tasks)
+    finally:
+        for scratch in scratches:
+            if scratch.exists():
+                _unlock_all(scratch)
+                shutil.rmtree(scratch, ignore_errors=True)
+    assert new["status"] == "success"
+    assert not scratches[0].exists()
+    assert new["scratch_cleanup_error"] is None
+
+    def refuse(path: Path) -> None:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(reverify.track_b, "run_hidden_tests", _pass_hidden)
+    monkeypatch.setattr(reverify.track_b, "_remove_tree", refuse)
+    new = reverify.reverify_row(row, source, tmp_path / "out2", tasks)
+    assert "PermissionError" in new["scratch_cleanup_error"]
