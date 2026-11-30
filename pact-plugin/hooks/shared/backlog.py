@@ -2036,10 +2036,12 @@ def _branch_and_worktree_names(project_path: Any = None) -> Optional[List[str]]:
         return None
     branches = _run_capture(["git", *at, "branch", "--format=%(refname:short)"])
     memory_api = _memory_api()
-    # The worktrees are this project's only by the roots' rule: a folder
-    # whose `.git` names another repository's `.git` directory reads that
-    # repository's listing, and its worktree folders are not this project's.
-    # A listing read that raises gives no listing, as a git that failed does.
+    # The worktrees are this project's only by the roots' rule
+    # (`_lists_first`): git lists them first under this folder, under the
+    # git dir, or under the folder whose `.git` is the git dir. So a folder
+    # whose `.git` file names another folder's `.git` directory shares that
+    # git dir, and its worktree folders are this project's too. A listing
+    # read that raises gives no listing, as a git that failed does.
     try:
         worktrees = memory_api.project_identity.worktree_records(at)
         ours = isinstance(worktrees, list) and _lists_first(
