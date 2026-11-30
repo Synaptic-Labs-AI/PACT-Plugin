@@ -1629,11 +1629,29 @@ class TestNullOverridePathIsMeasured:
         """A route whose rung does not answer measures nothing here."""
         assert routed_matrix["unreached"] == {}
 
+    # The reached cells that bind instead of declining, each with why: a
+    # bind anywhere else is a dropped decline, whether or not git can see a
+    # repository there.
+    EXPECTED_BINDS = {
+        ("no_working_tree", "own", "cwd marker"):
+            "a bare repository holds no .git marker, so the walk under the ceiling finds none",
+        ("no_working_tree", "own", "cwd marker (ceiling one level down)"):
+            "a bare repository holds no .git marker, so the walk under the ceiling finds none",
+        ("no_working_tree", "own", "user setting over a cwd marker (forced)"):
+            "the walk finds no marker in the bare repository, so the user setting answers",
+        ("declaration_unresolved", "own", "worktree identity record (forced)"):
+            "the forced record check names the plain folder the declaration missed",
+    }
+
     def test_a_route_binds_only_where_git_finds_no_repository(self, routed_matrix):
         """A reached route that binds instead of declining is judged only
-        where the route cannot see the repository it was pointed at."""
+        where the route cannot see the repository it was pointed at, and only
+        at the cells `EXPECTED_BINDS` names: a cause whose layout git never
+        finds (a broken `.git`, an unresolved declaration) would otherwise
+        excuse any bind there."""
         seen = {cell for cell, hidden in routed_matrix["bound"].items() if not hidden}
         assert seen == set(), f"bound although git finds the repository: {seen}"
+        assert set(routed_matrix["bound"]) == set(self.EXPECTED_BINDS), sorted(routed_matrix["bound"])
 
     def test_every_route_and_every_cell_is_measured(self, null_rig, null_cells):
         from fixtures import identity_routes as routes
