@@ -6584,7 +6584,7 @@ class PACTMemory:
         # as for an absent one, and the prefix refusal below then applies to
         # both. The full-id return above happens FIRST, which is what keeps
         # get/update/delete identity-independent under a malformed directory
-        # name (the Bugbot finding this closes).
+        # name.
         project_scope = self._project_scope()
         if project_scope is None:
             raise ProjectIdentityUnresolvedError(
