@@ -54,6 +54,11 @@ _migration_deferred: "set[str]" = set()
 # does not touch the session marker, so the marker is not spent.
 _catchup_deferred: "set[str]" = set()
 
+# (store, read scope) pairs whose read-time catch-up already ran in this
+# process: a later read with another scope (after a by-id `get`, whose scope
+# is empty, for one) still runs its own.
+_read_caught_up: "set[tuple]" = set()
+
 # Outcome of this session's embedding catch-up, kept so a STATUS READER can see
 # it. `_ensure_ready()` discards `ensure_memory_ready()`'s return value, and an
 # ignored return is syntactically indistinguishable from a call made for its
@@ -596,7 +601,7 @@ def ensure_memory_ready() -> dict:
     if _initialized and not (
         _migration_deferred and not read_only_scope_active()
         and _store_key() in _migration_deferred
-    ):
+    ) and not _read_catchup_due():
         return {"already_initialized": True}
 
     with _init_lock:
@@ -615,6 +620,8 @@ def ensure_memory_ready() -> dict:
                     _last_catchup_result = maybe_embed_pending()
                     deferred["embedding"] = _last_catchup_result
                 return deferred
+            if _read_catchup_due():
+                return {"already_initialized": True, "embedding": _read_catchup()}
             return {"already_initialized": True}
 
         result = {
@@ -658,11 +665,8 @@ def ensure_memory_ready() -> dict:
         # matters because search falls back to keywords only when vector search
         # returns nothing, so an unembedded memory beside embedded ones would
         # not be found.
-        if read_only_scope_active() and not _read_can_catch_up():
-            _catchup_deferred.add(_store_key())
-            embedding_result = {"status": "deferred", "message": None}
-            # A STATUS READER SEES THE POSTPONEMENT, not an older outcome.
-            _last_catchup_result = embedding_result
+        if read_only_scope_active():
+            embedding_result = _read_catchup()
         else:
             embedding_result = maybe_embed_pending()
             # Record it for `get_embedding_catchup_status()`. Assigned here
@@ -682,6 +686,35 @@ def ensure_memory_ready() -> dict:
         logger.debug("Memory system initialized")
 
         return result
+
+
+def _read_catchup_due() -> bool:
+    """Whether this read's scope has a catch-up this process has not run."""
+    if not read_only_scope_active():
+        return False
+    scope = catchup_projects_bound()
+    return bool(scope) and (_store_key(), scope) not in _read_caught_up
+
+
+def _read_catchup() -> dict:
+    """The catch-up a read runs for its own scope, or postpones when it
+    cannot work in a read (`_read_can_catch_up`). Caller holds `_init_lock`."""
+    global _last_catchup_result
+    if not _read_can_catch_up():
+        _catchup_deferred.add(_store_key())
+        # A STATUS READER SEES THE POSTPONEMENT, not an older outcome.
+        postponed = {"status": "deferred", "message": None}
+        _last_catchup_result = postponed
+        return postponed
+    swept = maybe_embed_pending()
+    _last_catchup_result = swept
+    scope = catchup_projects_bound()
+    if scope is not None:
+        # A read's scoped catch-up leaves the store-wide sweep due.
+        _catchup_deferred.add(_store_key())
+    if scope:
+        _read_caught_up.add((_store_key(), scope))
+    return swept
 
 
 def get_embedding_catchup_status() -> "dict | None":
@@ -717,6 +750,7 @@ def reset_initialization() -> None:
         _initialized = False
         _migration_deferred.clear()
         _catchup_deferred.clear()
+        _read_caught_up.clear()
 
 
 def clear_embedding_marker() -> None:
