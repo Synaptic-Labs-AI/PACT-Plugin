@@ -3872,6 +3872,7 @@ def _traced_rows(tmp_path, monkeypatch, source):
 
 
 @pytest.mark.parametrize("source, reaches", [
+    ("def ask():\n    def inner(p=read_row()):\n        return p\n    return run(['git', '-C', inner()])\n", True),
     ("def src():\n    return read_row()\n\nclass Store:\n    def __init__(self):\n        self.fn = src\n\n"
      "    def ask(self):\n        return run(['git', '-C', self.fn()])\n", True),
     ("def src():\n    return read_row()\n\nclass Store:\n    def __init__(self):\n        self.fn = src\n\n"
@@ -3943,6 +3944,7 @@ def _traced_rows(tmp_path, monkeypatch, source):
      "    def search(self):\n        self.status = read_row()\n        return ask(self)\n\n"
      "def ask(memory):\n    return run(['git', '-C', memory.status])\n", True),
 ], ids=[
+    "through a nested function's default",
     "through a function stored on an attribute and called there",
     "through a function stored on an attribute and called from a local",
     "through an attribute handed to a writer", "through a local bound to the attribute",
@@ -6737,7 +6739,9 @@ def _passed(graph, function, name: str, call) -> list:
 
 def _nested_arguments(module: str, function, name: str) -> list:
     """(module, def, value) for a parameter `name` of a function or lambda
-    nested in `function` (`_arguments_for`)."""
+    nested in `function` (`_arguments_for`): its default, each argument a
+    call of the nested def by its name passes, and each other argument of a
+    call the lambda is handed to."""
     import ast
 
     found, holders = [], []
@@ -6749,6 +6753,16 @@ def _nested_arguments(module: str, function, name: str) -> list:
                 *every.posonlyargs, *every.args, *every.kwonlyargs,
                 *(extra for extra in (every.vararg, every.kwarg) if extra))):
             holders.append(node)
+    for holder in holders:
+        # The parameter's default, evaluated where the nested def stands.
+        every = holder.args
+        positional = [*every.posonlyargs, *every.args]
+        defaults = dict(zip([argument.arg for argument in positional[len(positional) - len(every.defaults):]],
+                            every.defaults))
+        defaults.update({argument.arg: value for argument, value in zip(every.kwonlyargs, every.kw_defaults)
+                         if value is not None})
+        if name in defaults:
+            found.append((module, function, defaults[name]))
     for call in (node for node in ast.walk(function) if isinstance(node, ast.Call)):
         passed = [*call.args, *(item.value for item in call.keywords)]
         for holder in holders:
