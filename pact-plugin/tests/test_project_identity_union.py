@@ -109,11 +109,14 @@ class _WriteSpy:
         {"INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "REPLACE"}
     )
 
-    def __init__(self, inner, writes):
+    def __init__(self, inner, writes, seen=None):
         self._inner = inner
         self._writes = writes
+        self._seen = seen
 
     def _record(self, sql):
+        if self._seen is not None:
+            self._seen.append(sql)
         head = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ""
         if head in self._WRITE_HEADS:
             self._writes.append(sql)
@@ -627,7 +630,7 @@ class TestReadsNeverWrite:
             union_env,
             [("c1", "canonical", CANONICAL, "2026-01-01T00:00:00+00:00")],
         )
-        writes = []
+        writes, seen = [], []
         real_get_connection = db.get_connection
         memory = _memory(union_env)
         with pytest.MonkeyPatch.context() as patcher:
@@ -635,7 +638,7 @@ class TestReadsNeverWrite:
             patcher.setattr(
                 db,
                 "get_connection",
-                lambda *a, **k: _WriteSpy(real_get_connection(*a, **k), writes),
+                lambda *a, **k: _WriteSpy(real_get_connection(*a, **k), writes, seen),
             )
             memory.list(limit=5)
             memory.get_status()
@@ -643,6 +646,9 @@ class TestReadsNeverWrite:
             memory.search_by_file("src/x.py", limit=5)
             memory.get("c" * 8)
             memory.sync()
+        # Control: the reads ran their SQL through the spy, so an empty
+        # write list is a measurement.
+        assert any(sql.lstrip().upper().startswith("SELECT") for sql in seen), seen
         assert writes == [], f"a read path wrote: {writes}"
 
     def test_the_write_spy_observes_executemany(self, union_env):
