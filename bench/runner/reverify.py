@@ -100,6 +100,17 @@ def refuse_shipped_runner_rows(rows: list[dict[str, Any]], path: Path) -> None:
             )
 
 
+def snapshot_tasks_root(tasks_root: Path, names: list[str], dest: Path) -> Path:
+    """dest, made fresh, holding a copy of each task directory in names that tasks_root holds
+    (link targets copied as content, byte caches skipped). A name tasks_root lacks is left out,
+    so its row fails to load its task exactly as it would from tasks_root."""
+    track_b.fresh_dir(dest)
+    for name in sorted(set(names)):
+        if (tasks_root / name).is_dir():
+            shutil.copytree(tasks_root / name, dest / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    return dest
+
+
 def _run_dir(source: Path, row: dict[str, Any]) -> Path:
     return source / str(row["task"]) / str(row["condition"]) / f"sample-{int(row['sample'])}"
 
@@ -683,11 +694,14 @@ def _write_reverification(
     # whole re-verification, as the runner does around each job.
     venv = track_b.BENCH_PYTHON.parent.parent
     venv_before = track_b.tree_fingerprint(venv)
+    # Provenance is read now, and every row reads its task from a copy taken beside it, so an edit
+    # to --tasks-root during the re-verification never reaches a row that names this tree.
+    harness = track_b.harness_provenance()
+    snapshot = snapshot_tasks_root(tasks_root, [str(row["task"]) for row in raw], out / track_b.TASKS_SNAPSHOT)
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        rows = list(pool.map(lambda row: reverify_row(row, source, out, tasks_root), raw))
+        rows = list(pool.map(lambda row: reverify_row(row, source, out, snapshot), raw))
     verifier_python_changed = venv_before != track_b.tree_fingerprint(venv)
     rows.sort(key=lambda row: (row["task"], row["condition"], int(row["sample"])))
-    harness = track_b.harness_provenance()
     # The CLI on this host did not run the sessions; the version the sessions ran under was
     # not recorded. Named for the verifier so it is never read as the sessions' version.
     harness["verifier_claude_version"] = harness.pop("claude_version", None)

@@ -118,7 +118,10 @@ package `__init__` files) or `bench/tasks` differ from it, the pytest version of
 verifier's interpreter (`bench_pytest_version`), the committed `bench/tasks` tree,
 the git object id of each of those runner paths (`runner_objects`: the `bench/runner`
 tree and each file's blob, which a squash merge keeps while the branch commit in
-`repo_head` may stop resolving), and the Claude Code version. Each run row carries the same record, and the
+`repo_head` may stop resolving), and the Claude Code version. The record is read once per invocation, and every
+job then runs from a copy of the tasks taken at that moment (`.tasks-snapshot`
+in the run-id directory, or in `--out` for reverify), so an edit to `bench/tasks`
+during the run never reaches a row that names the recorded tree. Each run row carries the same record, and the
 scorecard's `harness_rows` lists each distinct one, so a resumed run-id shows a
 mix; a row that records no harness (a crashed job's row records the
 invocation's) is listed as `null` beside rows that do. Each row also records the plugin under test (`plugin`); the scorecard's

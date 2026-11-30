@@ -288,6 +288,45 @@ def _seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: dict) -> tuple[P
     return out, calls
 
 
+def test_every_job_runs_from_the_tasks_as_they_were_when_provenance_was_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The provenance is read once; an edit to bench/tasks after it (an operator's, a checkout's)
+    # must not reach a later job, which would be graded by tests the published tree never held.
+    source = tmp_path / "tasks" / "probe"
+    for relative, text in (("fixture/a.py", "fixture v1\n"), ("hidden_tests/test_a.py", "hidden v1\n"), ("prompt.md", "prompt v1\n")):
+        (source / relative).parent.mkdir(parents=True, exist_ok=True)
+        (source / relative).write_text(text, encoding="utf-8")
+    task = track_b.Task("probe", source, source / "fixture", source / "hidden_tests", source / "prompt.md", 60, hidden_test_count=1)
+    monkeypatch.setattr(track_b, "discover_tasks", lambda *args, **kwargs: [task])
+    monkeypatch.setattr(track_b, "harness_provenance", lambda *args, **kwargs: {"repo_head": "h"})
+    seen: list[tuple[str, str, str]] = []
+
+    def run_one(job_task: track_b.Task, condition: str, sample: int, *args: object, **kwargs: object) -> dict:
+        # Each job edits the source tree before reading its own task, as a mid-matrix edit would.
+        for path in (source / "fixture/a.py", source / "hidden_tests/test_a.py", source / "prompt.md"):
+            path.write_text("edited\n", encoding="utf-8")
+        seen.append(tuple(
+            path.read_text(encoding="utf-8")
+            for path in (job_task.fixture / "a.py", job_task.hidden_tests / "test_a.py", job_task.prompt)
+        ))
+        return {"task": "probe", "condition": condition, "sample": sample, "status": "success", "outcome_pass": True}
+
+    monkeypatch.setattr(track_b, "run_one", run_one)
+    args = _args(tmp_path, retry=False)
+    args.samples = 2
+    assert track_b.run_matrix(args) == 0
+    assert seen == [("fixture v1\n", "hidden v1\n", "prompt v1\n")] * 2
+
+
+def test_a_task_path_outside_its_directory_is_not_snapshotted(tmp_path: Path) -> None:
+    (tmp_path / "t").mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    task = track_b.Task("t", tmp_path / "t", tmp_path / "elsewhere", tmp_path / "t", tmp_path / "t", 60, hidden_test_count=1)
+    with pytest.raises(SystemExit, match="outside the task directory"):
+        track_b.snapshot_tasks([task], tmp_path / "snap")
+
+
 def test_retry_errors_does_not_rerun_an_incomplete_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     row = {"task": "probe", "condition": "pact", "sample": 1, "status": "exited_incomplete", "outcome_pass": False}
     out, calls = _seed(tmp_path, monkeypatch, row)

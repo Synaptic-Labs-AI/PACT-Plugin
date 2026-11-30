@@ -20,7 +20,8 @@ def test_reverify_expands_tasks_root_for_the_rows_it_scores(tmp_path: Path, monk
     # One row, so reverify_row is actually called and receives the tasks root it will load from.
     home = tmp_path / "home"
     (home / "src").mkdir(parents=True)
-    (home / "tasks").mkdir()
+    (home / "tasks" / "t").mkdir(parents=True)
+    (home / "tasks" / "t" / "marker").write_text("from ~/tasks\n", encoding="utf-8")
     sha = "1befafb314dd8124ad9225b87d0d5b064f0a6af6"
     (home / "probe").mkdir()
     (home / "probe" / "manifest.json").write_text(json.dumps({"plugin": {"sha": sha}}), encoding="utf-8")
@@ -39,7 +40,43 @@ def test_reverify_expands_tasks_root_for_the_rows_it_scores(tmp_path: Path, monk
             "--source", "~/src", "--out", "~/out", "--run-id", "r", "--model", "m", "--samples", "1",
             "--probe", "~/probe", "--tasks-root", "~/tasks", "--plugin-sha", sha,
         ])
-    assert seen == [home / "tasks"]
+    # Rows read their task from the copy of the expanded root taken before the pool.
+    assert seen == [home / "out" / track_b.TASKS_SNAPSHOT]
+    assert (seen[0] / "t" / "marker").read_text(encoding="utf-8") == "from ~/tasks\n"
+
+
+def test_reverify_reads_provenance_first_and_every_row_from_one_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # An edit to --tasks-root while rows re-verify must not reach a later row, and the provenance
+    # the rows publish is read before any row, from the same moment as the copy.
+    (tmp_path / "src").mkdir()
+    (tmp_path / "tasks" / "t").mkdir(parents=True)
+    hidden = tmp_path / "tasks" / "t" / "test_hidden.py"
+    hidden.write_text("v1\n", encoding="utf-8")
+    sha = "1befafb314dd8124ad9225b87d0d5b064f0a6af6"
+    (tmp_path / "probe").mkdir()
+    (tmp_path / "probe" / "manifest.json").write_text(json.dumps({"plugin": {"sha": sha}}), encoding="utf-8")
+    rows = [{"task": "t", "condition": "solo", "sample": sample, "status": "success"} for sample in (1, 2)]
+    (tmp_path / "src" / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    events: list[str] = []
+    monkeypatch.setattr(track_b, "harness_provenance", lambda *args, **kwargs: events.append("provenance") or {})
+    calls: list[int] = []
+
+    def capture(row: dict, source: Path, out: Path, tasks_root: Path) -> dict:
+        events.append((tasks_root / "t" / "test_hidden.py").read_text(encoding="utf-8"))
+        hidden.write_text("edited\n", encoding="utf-8")
+        calls.append(1)
+        if len(calls) == 2:
+            raise _Stop
+        return row
+
+    monkeypatch.setattr(reverify, "reverify_row", capture)
+    with pytest.raises(_Stop):
+        reverify.main([
+            "--source", str(tmp_path / "src"), "--out", str(tmp_path / "out"), "--run-id", "r", "--model", "m",
+            "--samples", "2", "--probe", str(tmp_path / "probe"), "--tasks-root", str(tmp_path / "tasks"),
+            "--plugin-sha", sha, "--jobs", "1",
+        ])
+    assert events == ["provenance", "v1\n", "v1\n"]
 
 
 def _job(tmp_path: Path) -> Path:

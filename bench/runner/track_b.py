@@ -58,6 +58,7 @@ import sys
 import tempfile
 import threading
 import time
+import dataclasses
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -138,7 +139,8 @@ class TaskDefinitionError(Exception):
 # re-verification, so change both together. bench/tests/test_track_b_results.py checks reverify
 # uses nothing outside this list.
 REVERIFY_API = (
-    "BENCH_PYTHON", "DEFAULT_PROBE", "GIT", "GIT_TIMEOUT", "REPO", "RUN_CAVEATS", "TASKS", "VERIFIER_TIMEOUT",
+    "BENCH_PYTHON", "DEFAULT_PROBE", "GIT", "GIT_TIMEOUT", "REPO", "RUN_CAVEATS", "TASKS", "TASKS_SNAPSHOT",
+    "VERIFIER_TIMEOUT",
     "build_documents", "classify", "cleanup_error", "collect_evidence", "fresh_dir", "git_env",
     "harness_provenance", "load_task", "lock_dir", "population", "probe_provenance", "provider_token",
     "read_result_rows", "redact_row", "redact_tree", "retried_attempts", "run_hidden_tests",
@@ -3173,6 +3175,38 @@ def _bench_pytest_version(python: Path | None = None) -> str | None:
     return proc.stdout.strip() or None if proc.returncode == 0 else None
 
 
+# Where run_matrix keeps the copy of the tasks its jobs run from (inside the run-id directory,
+# replaced by each invocation), and reverify the copy of its --tasks-root.
+TASKS_SNAPSHOT = ".tasks-snapshot"
+
+
+def snapshot_tasks(tasks: list[Task], dest: Path) -> list[Task]:
+    """Each task's directory copied whole (link targets copied as content, byte caches and dest
+    itself skipped) into a fresh dest/<task id>, and the task with its fixture, hidden tests and
+    prompt read from the copy, in order. Jobs that run from the copy are graded by the tests as
+    they were when it was taken, whatever later happens to the source tree. A task path outside
+    its own directory cannot be copied with it and is refused."""
+    fresh_dir(dest)
+
+    def skipped(directory: str, names: list[str]) -> list[str]:
+        return [name for name in names if name in ("__pycache__",) or name.endswith(".pyc") or Path(directory, name) == dest]
+
+    copies = []
+    for task in tasks:
+        target = dest / task.id
+        shutil.copytree(task.directory, target, ignore=skipped)
+
+        def moved(path: Path) -> Path:
+            if path != task.directory and task.directory not in path.parents:
+                raise SystemExit(f"{task.id}: {path} is outside the task directory {task.directory}")
+            return target / path.relative_to(task.directory)
+
+        copies.append(dataclasses.replace(
+            task, directory=target, fixture=moved(task.fixture), hidden_tests=moved(task.hidden_tests), prompt=moved(task.prompt)
+        ))
+    return copies
+
+
 def harness_provenance(claude: Path | None = None, repo: Path | None = None) -> dict[str, Any]:
     """The harness revision a run used: repo HEAD, whether the runner's paths (RUNNER_PATHS)
     or bench/tasks differ from it (tracked or untracked), the committed git tree of bench/tasks,
@@ -3603,6 +3637,10 @@ def _run_matrix_locked(
             _replace_jsonl(retried_path, retired_rows + [{**item, "retried_at": retried_at} for item in replaced_rows])
         _replace_jsonl(results_path, results)
     harness = harness_provenance()
+    # Every job seeds and verifies from one copy of the tasks taken now, beside the provenance
+    # read: an edit to bench/tasks during the matrix never reaches a row that names this tree.
+    copies = {task.id: task for task in snapshot_tasks(tasks, out_dir / TASKS_SNAPSHOT)}
+    jobs = [(copies[task.id], condition, sample) for task, condition, sample in jobs]
     this_run: list[dict[str, Any]] = []
     # The plugin under test, recorded on every row this invocation writes: a later resume may run
     # against a re-prepared probe, and the scorecard must not relabel these rows with it.
