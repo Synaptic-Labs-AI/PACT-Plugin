@@ -982,10 +982,12 @@ def _identifier(host: str, port: str, segments: list) -> str:
     `.git` is removed here: `_strip_path_suffixes` drops the one literal
     `.git`, so a `.GIT` spelling stays part of the name on every host.
     On `github.com`, `www.github.com` and `ssh.github.com` a port some
-    scheme takes as its default is dropped on every scheme, and a port-less
-    `ssh.github.com` is github.com, as a pin naming it is
-    (`database._github_folded_pin`): an id holds no scheme, so the two share
-    one rule."""
+    scheme takes as its default is dropped, and a port-less `ssh.github.com`
+    is github.com, as a pin naming it is (`database._github_folded_pin`). A
+    remote reaches this only on an endpoint GitHub serves
+    (`_github_endpoint_unserved` declines the rest), so for a remote the
+    dropped port is its own scheme's default (`https://github.com:443`), or
+    443 on ssh.github.com."""
     from .database import (
         github_default_port,
         github_folded_host,
@@ -996,8 +998,12 @@ def _identifier(host: str, port: str, segments: list) -> str:
         # GitHub's SSH-over-443 endpoint is github.com itself.
         host, port = "github.com", ""
     if port and github_default_port(host, ":", port):
-        # A github.com or www.github.com remote on any scheme's default port
-        # (`ssh://git@github.com:443`) drops it, as a pin naming it does.
+        # A github.com or www.github.com remote on its scheme's default port
+        # (`https://github.com:443`, `ssh://git@github.com:22`) drops it, as a
+        # pin naming it does. A remote on a port GitHub serves nothing on
+        # (`ssh://git@github.com:443`) has already declined
+        # (`_github_endpoint_unserved`); a pin, which holds no scheme, still
+        # drops any scheme's default port.
         port = ""
 
     # GitHub redirects www.github.com to github.com: one repository. The
