@@ -2357,10 +2357,12 @@ def _measure_git_calls(tmp_path_factory, shapes: dict, refuse_z: bool) -> tuple:
             # The operands are compiled from project_identity's own source and
             # re-evaluated on the returning frame's values, to tell which side
             # of a returned `or` made it true; no outside text is evaluated.
-            for index, operand in operands[key].items():
+            # Only the first truthy operand: `or` never evaluates the rest.
+            for index, operand in sorted(operands[key].items()):
                 if eval(operand, frame.f_globals, dict(frame.f_locals)):
                     if current[0] is not None:
                         reached[(*key, index)].add(current[0])
+                    break
         elif (*key, None) in outcomes:
             if current[0] is not None:
                 reached[(*key, None)].add(current[0])
