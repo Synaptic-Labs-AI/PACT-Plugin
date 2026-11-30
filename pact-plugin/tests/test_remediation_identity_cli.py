@@ -2338,9 +2338,12 @@ class TestTheRekeyRefusalOffersOnlyAWorkablePin:
 
 
 def _remedy_after(text: str, marker: str) -> str:
-    """The sentence(s) between `marker` and the closing show-verb pointer."""
+    """The sentence(s) between `marker` and the closing show-verb pointer.
+    A text without the marker fails: an empty remedy read from a warning
+    that was never logged would match an empty expectation."""
     head = text.rsplit(" Run the `project-id show`", 1)[0]
-    return head.split(marker, 1)[1].strip() if marker in head else ""
+    assert marker in head, (marker, text)
+    return head.split(marker, 1)[1].strip()
 
 
 def _refusing_instance(record):
