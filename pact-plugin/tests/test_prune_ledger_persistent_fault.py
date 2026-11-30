@@ -127,3 +127,43 @@ def test_control_a_writable_ledger_reaps_silently(slug, capsys):
     assert not any(entry.exists() for entry in entries)
     assert _warnings(capsys) == []
     assert len((slug_dir / LEDGER).read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_a_fault_is_recorded_for_session_start_and_cleared_once_fixed(slug, tmp_path, monkeypatch):
+    """The fault lands where SessionStart reads it, with the cause and how to
+    clear it; once the ledger is fixed, the next sweep reaps and removes the
+    record, and no notice follows. A sweep that tries no line leaves the
+    record. RED WHEN the only signal is SessionEnd's stderr, or the record
+    outlives the fault."""
+    import session_init
+
+    slug_dir, entries = slug
+    (slug_dir / LEDGER).mkdir()
+    _reap(slug_dir)
+    assert all(entry.exists() for entry in entries)
+    assert pact_context.read_prune_ledger_fault(tmp_path, "slug") == "it is not a regular file"
+    monkeypatch.setattr(session_init, "get_claude_config_dir", lambda: tmp_path / "config")
+    root = tmp_path / "config" / "pact-sessions"
+    root.mkdir(parents=True)
+    os.replace(pact_context.prune_ledger_fault_path(tmp_path, "slug"),
+               pact_context.prune_ledger_fault_path(root, "proj"))
+    notice = session_init._prune_ledger_fault_notice(str(tmp_path / "proj"))
+    assert notice and "not a regular file" in notice and "To clear it" in notice, notice
+    assert str(root / "proj" / LEDGER) in notice, notice
+    os.replace(pact_context.prune_ledger_fault_path(root, "proj"),
+               pact_context.prune_ledger_fault_path(tmp_path, "slug"))
+
+    (slug_dir / LEDGER).rmdir()
+    _reap(slug_dir)
+    assert not any(entry.exists() for entry in entries)
+    assert not pact_context.prune_ledger_fault_path(tmp_path, "slug").exists()
+    pact_context.prune_ledger_fault_path(tmp_path, "slug").write_text("kept\n", encoding="utf-8")
+    _reap(slug_dir)  # nothing left to reap: the record is left as it is
+    assert pact_context.read_prune_ledger_fault(tmp_path, "slug") == "kept"
+
+
+def test_control_no_record_gives_no_notice(tmp_path, monkeypatch):
+    import session_init
+
+    monkeypatch.setattr(session_init, "get_claude_config_dir", lambda: tmp_path)
+    assert session_init._prune_ledger_fault_notice(str(tmp_path / "proj")) is None

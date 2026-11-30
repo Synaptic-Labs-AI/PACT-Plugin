@@ -1583,6 +1583,38 @@ def get_session_dir() -> str:
 # both name the file through this constant.
 PRUNE_LEDGER_NAME = "pruned-sessions.jsonl"
 
+# A slug whose prune ledger cannot be written keeps every session folder past
+# its age, since each is kept until its evidence line lands. The reaper then
+# records the cause in `<config root>/pact-sessions/PRUNE_LEDGER_FAULT_PREFIX
+# <slug>` (beside the slug folders, which may be the unwritable part), and
+# removes it once a line lands; SessionStart reads it (`read_prune_ledger_fault`)
+# and tells the user.
+PRUNE_LEDGER_FAULT_PREFIX = ".prune-ledger-fault-"
+_PRUNE_LEDGER_FAULT_MAX_BYTES = 1024
+
+
+def prune_ledger_fault_path(sessions_root: Path, slug: str) -> Path:
+    """The fault record of `slug`'s prune ledger under `sessions_root`."""
+    return Path(sessions_root) / (PRUNE_LEDGER_FAULT_PREFIX + slug)
+
+
+def read_prune_ledger_fault(sessions_root: Path, slug: str) -> str | None:
+    """The cause recorded for `slug`'s unwritable prune ledger, or None when
+    no record is there or it is not one: a regular file of at most 1 KiB whose
+    first line is printable text. Never raises."""
+    path = prune_ledger_fault_path(sessions_root, slug)
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        with open(path, "rb") as handle:
+            data = handle.read(_PRUNE_LEDGER_FAULT_MAX_BYTES + 1)
+    except (OSError, ValueError):
+        return None
+    if len(data) > _PRUNE_LEDGER_FAULT_MAX_BYTES:
+        return None
+    cause = data.decode("utf-8", "replace").split("\n", 1)[0].strip()
+    return cause if cause and cause.isprintable() else None
+
 # A session context file is a few hundred bytes; anything larger is not one.
 SESSION_CONTEXT_MAX_BYTES = 64 * 1024
 

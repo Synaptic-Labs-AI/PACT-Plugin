@@ -23,6 +23,7 @@ import contextlib
 import fcntl
 import json
 import os
+import tempfile
 import re
 import shutil
 import stat
@@ -41,6 +42,7 @@ import shared.pact_context as pact_context
 from shared.pact_context import (
     PRUNE_LEDGER_NAME,
     _UNSAFE_SLUG_CHARS_RE,
+    prune_ledger_fault_path,
     get_project_dir,
     get_session_id,
     get_team_name,
@@ -538,6 +540,7 @@ def _reap_slug_dir(
 
     ledger_wait = True
     faults: list = []
+    recorded = False
     try:
         for entry in slug_dir.iterdir():
             # Skip symlinks (live or dangling) — is_symlink uses lstat
@@ -597,6 +600,7 @@ def _reap_slug_dir(
                         ):
                             ledger_wait = False
                             continue
+                        recorded = True
                         shutil.rmtree(entry, ignore_errors=True)
             except Exception:
                 # Wider than OSError, and the width is load-bearing HERE
@@ -612,6 +616,29 @@ def _reap_slug_dir(
     except OSError:
         pass
     _warn_ledger_fault(slug_dir, faults)
+    _keep_ledger_fault_record(slug_dir, faults, recorded)
+
+
+def _keep_ledger_fault_record(slug_dir: Path, faults: list, recorded: bool) -> None:
+    """Record the first fault for SessionStart to show
+    (`pact_context.prune_ledger_fault_path`), or remove the record once a
+    line lands with no fault. A sweep that tried no line leaves it as it is.
+    Never raises."""
+    record = prune_ledger_fault_path(slug_dir.parent, slug_dir.name)
+    with contextlib.suppress(Exception):
+        if faults:
+            fd, temporary = tempfile.mkstemp(dir=str(slug_dir.parent), prefix=record.name + ".")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(f"{faults[0]}\n")
+                os.replace(temporary, record)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(temporary)
+                raise
+        elif recorded:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(record)
 
 
 def _warn_ledger_fault(slug_dir: Path, faults: list) -> None:
