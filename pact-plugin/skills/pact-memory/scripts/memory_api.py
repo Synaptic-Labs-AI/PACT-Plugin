@@ -1591,12 +1591,7 @@ def _decline(
     when git refuses that repository for its owner, the decline says so and
     names the fix (`_dubious_ownership_detail`).
     """
-    if (
-        reason == "broken_git_marker"
-        and broken_marker is not None
-        and cause_detail is None
-        and project_identity.git_refuses_ownership(marker_folder(broken_marker))
-    ):
+    if cause_detail is None and _owner_refused(reason, broken_marker):
         cause_detail = _dubious_ownership_detail(marker_folder(broken_marker))
     record = decline_record(reason, override_path, source)
     _warn_declined(record, root, detail, cause_detail)
@@ -1784,6 +1779,18 @@ def _root_guard_arm(
     return None
 
 
+def _owner_refused(reason: str, marker: Optional[Path]) -> bool:
+    """Whether a `broken_git_marker` decline rests on a repository git refuses
+    for its owner, so the decline names the safe.directory fix
+    (`_dubious_ownership_detail`). THE ONE RULE `_decline` and
+    `root_check_refusal` share."""
+    return (
+        reason == "broken_git_marker"
+        and marker is not None
+        and project_identity.git_refuses_ownership(marker_folder(marker))
+    )
+
+
 def root_check_refusal(
     asked_root: Path, common_dir: Optional[Path], *, listing: Any = _LISTING_UNASKED,
 ) -> Optional[Tuple[str, Optional[str]]]:
@@ -1798,11 +1805,17 @@ def root_check_refusal(
     if arm is None:
         return None
     cause_detail = _REDIRECT_CAUSE_DETAILS[arm[1]] if arm[1] is not None else None
+    # A repository git refuses for its owner: the cause names the fix, and
+    # there is no other remedy (`_decline_remedy` of an ownership detail).
+    owner = cause_detail is None and _owner_refused(arm[0], arm[2])
+    shown = _dubious_ownership_detail(marker_folder(arm[2])) if owner else cause_detail
     cause = _DECLINE_CAUSES[arm[0]]
-    if cause_detail:
-        cause = f"{cause}; {cause_detail}"
+    if shown:
+        cause = f"{cause}; {shown}"
     if arm[2] is not None:
         cause = f"{cause} ({_MARKER_CLAUSE}{str(arm[2])!r})"
+    if owner:
+        return cause, None
     return cause, _decline_remedy(decline_record(arm[0], None, None), cause_detail)
 
 
