@@ -82,3 +82,15 @@ def test_a_module_form_joins_only_when_the_files_import_its_module(tmp_path):
     assert "importlib.import_module" in with_import
     assert "importlib.import_module" not in without
     assert {"builtins.getattr", ".__dict__"} <= set(without)
+
+
+def test_bytes_handed_to_exec_are_read_as_source(tmp_path):
+    """`exec` runs bytes as source, so a bytes literal naming the anchor is
+    a reach, as a str one is. RED WHEN a bytes value is compared undecoded."""
+    _forms, found = _reaches(tmp_path, (
+        "def lookups():\n"
+        "    exec(b'ANCHOR')\n"
+        "    exec('ANCHOR')\n"
+        "    exec(b'other')\n"
+    ))
+    assert found == {"exec(b'ANCHOR')", "exec('ANCHOR')"}, found

@@ -203,7 +203,7 @@ def module_string_constants(tree) -> dict:
 
 def name_values(node, tree, seen=frozenset()):
     """The strings `node` can hold, or None when they cannot be read from
-    the code: a constant; or a name each of whose bindings, by every
+    the code: a constant (bytes as the text they decode to); or a name each of whose bindings, by every
     binding form the compiler defines (`_CalleeReader`), holds only such
     values: an assignment of one, an element of a literal container of
     them that nothing changes after its literal (a `for` target, an
@@ -213,6 +213,9 @@ def name_values(node, tree, seen=frozenset()):
     assignment, an import, an unread binding) makes the name unreadable.
     The reader finds the scope the name is read in."""
     if isinstance(node, ast.Constant):
+        if isinstance(node.value, bytes):
+            # `exec(b"...")` runs bytes as source: read as the text they hold.
+            return {node.value.decode("utf-8", "replace")}
         return {node.value} if isinstance(node.value, str) else set()
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
         return _element_values(node, tree, seen)
