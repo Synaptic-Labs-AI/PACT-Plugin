@@ -2796,8 +2796,8 @@ class TestEveryOpenFlagReadInTheClaimingModulesIsPortable:
     optional flag deleted, and each module imports with them deleted.
 
     The population is those four modules. state_file.py, working_memory.py,
-    session_resume.py, the merge_guard hooks and session_init.py read
-    optional flags directly, but they make no such promise and their readers
+    session_resume.py, wait_target.py, actor_identity.py and
+    claude_md_manager.py read optional flags directly, but they make no such promise and their readers
     are not changed alongside these, so they sit outside this census, not
     exempt from it."""
 
@@ -2956,7 +2956,7 @@ class TestEveryOpenFlagReadInTheClaimingModulesIsPortable:
 
         def profile(frame, event, _arg):
             code = frame.f_code
-            if event == "call" and code.co_name == name and os.path.realpath(code.co_filename) == path:
+            if event == "call" and code.co_qualname == name and os.path.realpath(code.co_filename) == path:
                 called.append(name)
 
         kwargs = {param: request.getfixturevalue(param) for param in params}
@@ -3562,10 +3562,10 @@ def test_any_scheme_git_hands_to_a_helper_is_a_remote_helper(url, outcome):
     digit (git 2.43 hands 1x:// to git-remote-1x), and text before :// that
     is no scheme (a_b, -x, git@host:x, or anything after a leading space,
     tab, U+00A0, U+3000, BOM or control character) is a url git refuses
-    ("protocol ... is not supported"): both fall back to the folder name. An
-    id scheme with a bad port, and an scp form (which git hands to ssh) with
-    a control character, still decline; after leading whitespace or a BOM an
-    scp form keeps its id. RED WHEN an
+    ("protocol ... is not supported"): both fall back to the folder name, as
+    does an id scheme with a port git cannot use (`:0`). A control character
+    still declines, in a scheme url or in an scp form (which git hands to
+    ssh); after leading whitespace or a BOM an scp form keeps its id. RED WHEN an
     origin git cannot use, or a digit-first helper scheme, declines, refusing
     every save, or when one leading whitespace is treated unlike another."""
     assert pi.classify_remote_origin(url)[0] == outcome

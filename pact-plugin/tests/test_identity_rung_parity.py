@@ -318,8 +318,9 @@ def test_a_git_dir_whose_common_dir_is_elsewhere_is_not_looked_past(tmp_path):
     as a marker. The home shapes do not build this layout, so it is the one
     place the walk's top-level comparison decides.
 
-    RED WHEN the walk's judgement drops the top-level comparison, or either
-    rule stops reading the git dir git names."""
+    RED WHEN the walk's judgement drops the top-level comparison, or
+    `_git_skips_marker` stops reading the git dir git names (the walk's
+    judgement is not handed it)."""
     import shutil
 
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -1044,7 +1045,10 @@ def identity_callers(matrix, tmp_path_factory):
 
 
 def _unexecuted_sites(executed) -> list:
-    """The call sites no traced call landed in."""
+    """The call sites no traced call landed in. A traced call records its
+    caller's line and not its column, so two calls of one callee on one line
+    would count as one; test_no_two_calls_of_one_identity_function_share_a_line
+    keeps the population free of such a pair."""
     return [
         site for site in _identity_call_sites()
         if not any(
@@ -1052,6 +1056,32 @@ def _unexecuted_sites(executed) -> list:
             for file, line, callee in executed
         )
     ]
+
+
+def _sites_sharing_a_line(sites) -> list:
+    """Pairs of call sites of one callee in one file whose line spans overlap."""
+    groups = collections.defaultdict(list)
+    for site in sites:
+        groups[(site[0], site[2])].append(site)
+    return [
+        (first, second)
+        for group in groups.values()
+        for index, first in enumerate(sorted(group))
+        for second in sorted(group)[index + 1:]
+        if first[3] <= second[4] and second[3] <= first[4]
+    ]
+
+
+def test_no_two_calls_of_one_identity_function_share_a_line(tmp_path):
+    """`_unexecuted_sites` matches a traced call to its site by file, callee
+    and line, so two calls of one identity function on one line could not be
+    told apart: one executed would mark both. RED WHEN such a pair is added
+    to the memory scripts or the backlog writer."""
+    source = tmp_path / "pair.py"
+    source.write_text("def f():\n    return main_repo_root(1) or main_repo_root(2)\n", encoding="utf-8")
+    # control: a pair on one line is found
+    assert len(_sites_sharing_a_line(_identity_call_forms([source])[0])) == 1
+    assert _sites_sharing_a_line(_identity_call_sites()) == []
 
 
 def _excused_counts() -> collections.Counter:
@@ -1228,8 +1258,9 @@ NOT_A_FLOOR_LAYOUT = {
         "proven to be the asked one. Reached by a shape: `os.path.samefile` "
         "says the recorded checkout is another one, a forgery (the "
         "forged_submodule_admin and symlinked_submodule_admin shapes decline "
-        "`gitfile_redirect`). Reached by no fixture shape, and declining at "
-        "the same redirect check when reached: `git config core.worktree` "
+        "`gitfile_redirect`). Reached by no fixture shape, so read from the "
+        "code and not run, and by that reading declining at the same "
+        "redirect check: `git config core.worktree` "
         "cannot run, or exits non-zero with output (a git failure); "
         "`core.worktree` is unset and git, asked at the checkout, does not "
         "name it as its top level (`_git_names_toplevel`); or the recorded or "
@@ -1340,7 +1371,11 @@ def _outcome_keys(predicates: set) -> dict:
             seen[guard] += 1
             for outcome in outcomes:
                 if outcome[0] == function.name and outcome[1] == node.lineno:
-                    keys[outcome] = (function.name, guard, ordinal)
+                    # An `or` return's operands share a guard and ordinal.
+                    keys[outcome] = (function.name, guard, ordinal) + (
+                        () if outcome[2] is None else (outcome[2],)
+                    )
+    assert len(set(keys.values())) == len(keys), keys
     return keys
 
 # The typing generics an annotation may be built from and still be read as a
@@ -2087,9 +2122,10 @@ def _schema_inputs() -> tuple:
 def _seed_bucket(store: Path, bucket: str) -> None:
     """One memory and one file row in `bucket`, in a new store at `store`.
     The empty initialized store is built once per process for each set of
-    schema inputs (`_schema_inputs`, `_initialized_store`) and copied; its
-    schema, rows and pragmas equal a store `ensure_initialized` creates in
-    place with the same inputs."""
+    schema inputs (`_schema_inputs`, `_initialized_store`) and copied;
+    test_a_seeded_store_has_the_schema_an_in_place_store_has compares its
+    schema with a store `ensure_initialized` creates in place, and not its
+    rows or pragmas."""
     from scripts.database import db_connection
 
     assert not store.exists(), store
@@ -2365,7 +2401,7 @@ class TestTheDocumentedGitCallFloor:
         else:
             assert retried, "a git older than 2.36 made no retry"
 
-    def test_the_first_read_adds_at_most_the_documented_count(self, git_calls):
+    def test_the_first_read_adds_the_documented_count(self, git_calls):
         measured_calls, _reached = git_calls
         _table, read = _documented_floor()
         assert max(
@@ -2603,7 +2639,8 @@ class TestTheDocumentedGitCallFloor:
             for _count, reason in [NAMED_LAYOUT_FORMS.get(_layout_form_key(function, kind, form), (0, None))]
             if reason != derived(function, kind, form)
         }
-        assert len(sites) >= len(NAMED_LAYOUT_FORMS), sites  # control: every named key has a site
+        # control: every named key has a site
+        assert set(NAMED_LAYOUT_FORMS) <= {_layout_form_key(*site) for site in sites}, sites
         assert wrong == {}, f"(stated, derived) for a named reason that is not its site's code: {wrong}"
 
 # --- the git-call floor with an override pin --------------------------------
@@ -2954,9 +2991,14 @@ def _worktree_named_elsewhere(main: Path, worktree: Path, elsewhere: Path) -> No
 
 class TestTheGitDirAnswerIsNeverSplitAtALineSeparator:
     """`_ask_git_dir_and_toplevel` reads git's two answers without splitting
-    at a line separator, one arm per branch its docstring lists, each asking
-    real git. LINE_SEPARATOR_NAME holds every character `str.splitlines()`
-    splits at."""
+    at a line separator, one arm per branch `_parse_git_dir_and_toplevel`'s
+    docstring lists. Each arm asks real git, except the first branch's (an
+    answer not ending in a newline), which git never prints and is handed to
+    the parser directly. LINE_SEPARATOR_NAME holds every character
+    `str.splitlines()` splits at."""
+
+    def test_an_answer_not_ending_in_a_newline_is_no_answer(self):
+        assert memory_api._parse_git_dir_and_toplevel(b"/r/.git\n/r", 0, "/r") == (None, None)
 
     def test_the_own_git_dir_is_read_by_its_known_start(self, tmp_path):
         from fixtures.identity_routes import LINE_SEPARATOR_NAME
@@ -3068,7 +3110,7 @@ class TestAGitPathAnswerIsNeverStripped:
 
     def test_a_recorded_worktree_keeps_a_trailing_space(self, tmp_path):
         """A submodule admin dir whose `core.worktree` names the checkout
-        asked about, a folder ending in a space, records that checkout."""
+        asked about, a folder ending in a space, is not refused for it."""
         assert_outside_repository(tmp_path)
         admin = tmp_path / "admin"
         run_git("init", "-q", "--bare", str(admin), cwd=tmp_path)
