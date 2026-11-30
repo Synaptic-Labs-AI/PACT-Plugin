@@ -547,6 +547,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_gitfile_target_nul.py",
         "tests/test_healed_session_undated.py",
         "tests/test_hidden_bucket_on_stdout.py",
+        "tests/test_home_landing_warning_text.py",
         "tests/test_hook_symlink_loop_sites.py",
         "tests/test_identity_audit_remediation.py",
         "tests/test_identity_rung_parity.py",

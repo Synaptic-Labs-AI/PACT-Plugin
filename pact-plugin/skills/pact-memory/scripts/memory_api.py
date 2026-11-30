@@ -1884,7 +1884,7 @@ def _warn_home_landing(root: Path) -> None:
         "project_id resolved to the HOME directory (%r); memories "
         "will be scoped to user scope %r, not a project. Run from "
         "the project directory or set CLAUDE_PROJECT_DIR.",
-        root,
+        str(root),
         root.name,
         extra=_IDENTITY_RECORD,
     )
