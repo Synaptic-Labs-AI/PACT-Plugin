@@ -621,7 +621,8 @@ def test_s1_every_consumer_takes_the_one_verdict(module, qualified):
 
 def test_s2_the_census_runs_at_most_once_per_command(tmp_path, monkeypatch, capfd):
     """Row 6 needs the session census; list and save each run it at most
-    once. Row 3's foreign file row decides first, so the census never runs."""
+    once, and the first command does run it. Row 3's foreign file row
+    decides first, so the census never runs."""
     from shared.pact_context import reconstruct_session_dir
 
     assert_outside_repository(tmp_path)
@@ -646,6 +647,10 @@ def test_s2_the_census_runs_at_most_once_per_command(tmp_path, monkeypatch, capf
         code, envelope = _cli([*argv, "--db-path", str(layout.store)], capfd)
         assert code == 0, envelope
         assert len(listings) <= 1, (argv, len(listings), listings)
+        if argv == ["list"]:
+            # Control: the first command does run the census row 6 needs, so
+            # an empty count is not read as "at most once".
+            assert len(listings) == 1, listings
 
 
 def test_s2_the_census_is_skipped_when_file_rows_decide_foreign(tmp_path, monkeypatch, capfd):
