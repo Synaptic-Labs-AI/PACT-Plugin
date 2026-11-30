@@ -6,25 +6,15 @@ it refuses `save`; the dry run and a no-op apply still run.
 Used by: the test suite; no production code imports it.
 """
 
-import json
 import pytest
 from fixtures.identity_git import assert_outside_repository, make_repo
+from helpers import cli_envelope as _cli
 from helpers import create_test_schema
 
 from scripts.database import sqlite3
 
 CANONICAL = "github.com/acme/widget"
 STAMP = "2026-01-01T00:00:00+00:00"
-
-
-def _cli(argv, capfd):
-    from scripts.cli import main
-
-    with pytest.raises(SystemExit) as exit_info:
-        main(argv)
-    captured = capfd.readouterr()
-    stream = captured.out if exit_info.value.code == 0 else captured.err
-    return exit_info.value.code, json.loads(stream)
 
 
 @pytest.fixture
@@ -69,3 +59,12 @@ def test_an_apply_is_refused_on_a_disagreement(disagreeing, capfd):
 def test_the_dry_run_still_plans(disagreeing, capfd):
     code, envelope = _cli(_argv(disagreeing), capfd)
     assert code == 0 and envelope["result"]["dry_run"] is True, envelope
+
+
+def test_a_no_op_apply_still_runs(disagreeing, capfd):
+    """An --apply that moves nothing (--from equals --to) writes nothing, so
+    the disagreement does not refuse it. RED WHEN every --apply is refused."""
+    argv = ["project-id", "rekey", f"--from={CANONICAL}", f"--to={CANONICAL}", "--apply",
+            "--db-path", str(disagreeing)]
+    code, envelope = _cli(argv, capfd)
+    assert code == 0 and envelope["result"]["noop"] is True, envelope
