@@ -994,6 +994,10 @@ def test_reverify_outputs_are_private_and_redacted(tmp_path: Path, monkeypatch: 
     caveats.write_text(json.dumps([f"a caveat naming {token}"]), encoding="utf-8")
 
     def fake_row(row, src, out, tasks_root):
+        # Subject code the hidden tests imported wrote the token into the verify tree.
+        leak = out / "verify" / "t" / "pact" / "sample-1" / "verifier-tmp" / "leak.txt"
+        leak.parent.mkdir(parents=True)
+        leak.write_text(f"token={token}\n", encoding="utf-8")
         return {
             **row, "status": "success", "outcome_pass": True, "completed": True, "sentinel": True,
             "timed_out": False, "hidden": {"passed": True, "counts": _counts(passed=1)}, "error": f"saw {token}",
@@ -1019,6 +1023,8 @@ def test_reverify_outputs_are_private_and_redacted(tmp_path: Path, monkeypatch: 
         assert stat.S_IMODE((out / name).stat().st_mode) == 0o600, name
         assert token not in (out / name).read_text(encoding="utf-8"), name
     assert "saw [REDACTED]" in (out / "results.jsonl").read_text(encoding="utf-8")
+    leak = out / "verify" / "t" / "pact" / "sample-1" / "verifier-tmp" / "leak.txt"
+    assert leak.read_text(encoding="utf-8") == "token=[REDACTED]\n"
     assert "a caveat naming [REDACTED]" in (out / "scorecard.json").read_text(encoding="utf-8")
     assert json.loads((out / "scorecard.json").read_text(encoding="utf-8"))["derivation"]["redaction"].startswith("the provider token")
     # The re-verifying host's CLI version is the verifier's, never published as the sessions'.

@@ -567,6 +567,9 @@ def _reverify(argv: list[str] | None) -> int:
         # source row has one, stays under original.harness.
         row["harness"] = harness
         track_b._redact_row(row, token)
+    # The per-row verify/ trees hold what subject code wrote during verification (JUnit output,
+    # verifier-home/, verifier-tmp/): they are redacted like the runner's run directories.
+    verify_redacted, verify_failed = track_b.redact_tree([out / "verify"], [token] if token else [])
     (out / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     integrity_passed = sum(1 for row in rows if row["integrity"]["passed"])
     session_recorded = any(row.get("session_timeout_seconds") for row in rows)
@@ -620,6 +623,7 @@ def _reverify(argv: list[str] | None) -> int:
             "the provider token the --probe manifest names" if token
             else "none: the --probe manifest names no readable token, so nothing was redacted"
         ),
+        "verify_redaction": {"redacted": len(verify_redacted), "failed": verify_failed},
     }
     # The runner's elapsed_seconds caveat defines what the SHIPPED runner records; these rows
     # were recorded by the original runner, so that caveat is replaced, not repeated.
