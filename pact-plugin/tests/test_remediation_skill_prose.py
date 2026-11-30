@@ -3872,6 +3872,10 @@ def _traced_rows(tmp_path, monkeypatch, source):
 
 
 @pytest.mark.parametrize("source, reaches", [
+    ("def src():\n    return read_row()\n\nclass Store:\n    def __init__(self):\n        self.fn = src\n\n"
+     "    def ask(self):\n        return run(['git', '-C', self.fn()])\n", True),
+    ("def src():\n    return read_row()\n\nclass Store:\n    def __init__(self):\n        self.fn = src\n\n"
+     "    def ask(self):\n        runner = self.fn\n        return run(['git', '-C', runner()])\n", True),
     ("def fill(lst):\n    lst.append(read_row())\n\n"
      "def ask(obj):\n    fill(obj.items)\n    return run(['git', '-C', obj.items[0]])\n", True),
     ("def ask(obj):\n    alias = obj.items\n    alias.append(read_row())\n    return run(['git', '-C', obj.items[0]])\n",
@@ -3939,6 +3943,8 @@ def _traced_rows(tmp_path, monkeypatch, source):
      "    def search(self):\n        self.status = read_row()\n        return ask(self)\n\n"
      "def ask(memory):\n    return run(['git', '-C', memory.status])\n", True),
 ], ids=[
+    "through a function stored on an attribute and called there",
+    "through a function stored on an attribute and called from a local",
     "through an attribute handed to a writer", "through a local bound to the attribute",
     "through a positional argument after a starred one",
     "a value whose proof failed met again", "control: the same call on another object",
@@ -5637,9 +5643,38 @@ def _call_results(graph, module: str, function, call, unresolved: list, returns_
         found = []
         for method in _untyped_methods(graph, func.attr):
             found += returns_of(method)
+        # A function stored on an attribute (`self.fn = src`) and called
+        # through it runs that function too.
+        for owner, scope, runner in _attribute_callables(graph, func.attr, where, unresolved):
+            found += returns_of(runner) if isinstance(runner, tuple) else [(owner, scope, runner)]
         return found
     unresolved.append((where, f"a call of a computed callee: {_callee_text(func)}"))
     return []
+
+
+def _attribute_callables(graph, attr: str, where, unresolved):
+    """(module, def, body expression or def key) for each callable stored on
+    an attribute named `attr` (`self.fn = src`, `self.fn = lambda: ...`):
+    the callables (`_callables`) of each value the attribute can hold
+    (`_field_values`) that is a function or a lambda. A value that is not
+    callable (a stored string, a built object) is data, not a callee. When
+    the attribute's values cannot be listed, it appends to `unresolved`
+    (None when there is no list to append to, so the caller fails closed)."""
+    import ast
+
+    held = _field_values(graph, attr)
+    if held is None:
+        if unresolved is None:
+            return None
+        unresolved.append((where, f"a call of an attribute whose values cannot be listed: {attr}"))
+        return []
+    found = []
+    for owner, scope, value in held:
+        if not isinstance(value, (ast.Name, ast.Attribute, ast.Lambda)):
+            continue
+        runners = _callables(graph, owner, scope, value, set())
+        found += [runner for runner in runners or () if isinstance(runner[2], tuple) or isinstance(value, ast.Lambda)]
+    return found
 
 
 def _callable_results(graph, module: str, function, runner, where: str, unresolved: list, returns_of) -> list:
@@ -5714,7 +5749,10 @@ def _callables(graph, module: str, function, runner, seen: set):
             head = head.value
         if _builtin_receiver(graph, module, function, runner.value):
             return []  # a standard-library callable (`os.path.join`, `text.strip`)
-        return [(module, function, key) for key in _untyped_methods(graph, runner.attr)] or (
+        stored = _attribute_callables(graph, runner.attr, None, None)
+        if stored is None:
+            return None
+        return [(module, function, key) for key in _untyped_methods(graph, runner.attr)] + stored or (
             [] if not isinstance(head, ast.Name) or graph.project_name(head.id, module) is None else None)
     if not isinstance(runner, ast.Name):
         return None
