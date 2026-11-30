@@ -4935,3 +4935,34 @@ def test_init_schema_inside_a_transaction_leaves_wal_to_the_next_open(tmp_path):
         assert again.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     finally:
         again.close()
+
+
+def test_init_schema_never_issues_the_wal_switch_inside_a_transaction(tmp_path):
+    """The guard itself, pinned without relying on SQLite's silent no-op: on
+    a connection that reports an open transaction, init_schema issues no
+    journal_mode pragma; on one that does not, it does. RED WHEN the guard
+    is dropped (the pragma is sent mid-transaction) or inverted."""
+    from scripts.database import sqlite3 as db_sqlite3
+
+    class Recording:
+        def __init__(self, conn, in_transaction):
+            self._conn = conn
+            self.in_transaction = in_transaction
+            self.sent = []
+
+        def execute(self, sql, *args):
+            self.sent.append(sql)
+            return self._conn.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    for in_transaction in (True, False):
+        conn = db_sqlite3.connect(str(tmp_path / f"m{int(in_transaction)}.db"))
+        try:
+            recording = Recording(conn, in_transaction)
+            init_schema(recording)
+            switched = any("journal_mode" in sql.lower() for sql in recording.sent)
+            assert switched is (not in_transaction), (in_transaction, recording.sent[-3:])
+        finally:
+            conn.close()
