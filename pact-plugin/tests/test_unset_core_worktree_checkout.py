@@ -5,10 +5,10 @@ git names as its top level, and only that checkout: the comparison is with
 the asked checkout itself, not "git named some top level".
 Used by: the test suite; no production code imports it.
 
-The resolver asks this only at a `.git` marker's own directory, and for every
-layout git makes there (the checkout root, a nested `.git` file, a forged
-pointer, a symlinked path, a linked worktree) git names that directory as its
-top level, so the two readings agree on production routes. They differ when
+The resolver asks this only at a `.git` marker's own directory, and for each
+layout the test below builds there (the submodule checkout, whose `.git` is a
+file; a forged pointer; a symlinked path; a linked worktree) git names that
+directory as its top level, so the two readings agree on production routes. They differ when
 the asked directory is not the checkout git names, which the helper's
 contract covers.
 """
