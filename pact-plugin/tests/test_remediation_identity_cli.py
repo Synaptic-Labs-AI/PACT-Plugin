@@ -881,7 +881,12 @@ class TestTheSyncHelpMatchesWhatSyncReports:
         with no section: untouched. RED WHEN the upgrade section keeps its
         entry, or any other shape is rewritten (any-entry instead of
         every-entry reds [mixed])."""
+        from scripts import project_identity
         from scripts.working_memory import WORKING_MEMORY_COMMENT
+
+        # The case-variant shape is a case-sensitive filesystem's: pinned, so a
+        # case-insensitive one (APFS) does not fold 'Proj' into the candidate.
+        monkeypatch.setattr(project_identity, "filesystem_case_insensitive", lambda root: False)
 
         skill = (Path(__file__).resolve().parents[1] / "skills" / "pact-memory" / "SKILL.md")
         assert (
