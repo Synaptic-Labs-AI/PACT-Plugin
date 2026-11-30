@@ -119,6 +119,25 @@ def _resolver_call_sites() -> dict:
 RUNGS = ("_root_guard", "_identity_at_root")
 
 
+def _rung_sites_sharing_a_line(sites) -> list:
+    """Pairs of rung call sites of one callee whose line spans overlap: the
+    tracer keys a call by its caller's line, so it could not tell them apart."""
+    ordered = sorted(sites)
+    return [
+        (first, second) for index, first in enumerate(ordered) for second in ordered[index + 1:]
+        if first[0] == second[0] and first[1] <= second[2] and second[1] <= first[2]
+    ]
+
+
+def test_no_two_rung_calls_share_a_line():
+    """A run of either of two rung calls on one line would mark both
+    covered. RED WHEN memory_api gains such a pair."""
+    assert _rung_sites_sharing_a_line({("_root_guard", 3, 3), ("_root_guard", 3, 4), ("_identity_at_root", 3, 3)}) == [
+        (("_root_guard", 3, 3), ("_root_guard", 3, 4)),
+    ]  # control: a same-callee pair is found, another callee on the line is not
+    assert _rung_sites_sharing_a_line(_resolver_call_sites()) == []
+
+
 def _unresolved_rung_references() -> list:
     """Every reference to a rung in memory_api other than as a called name or
     attribute. FAIL CLOSED: a rung bound to a variable, passed as a value or
