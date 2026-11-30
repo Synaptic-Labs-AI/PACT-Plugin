@@ -4873,8 +4873,10 @@ def route_inputs() -> dict:
     its own module used as a value ...>")`, marked when the use is an
     annotation, as another module's classes are; a name two classes share
     is reported for both.
-    Nothing classifies any of these unless NOT_A_ROUTE names it, so the
-    census fails closed. A project
+    Nothing classifies any of these unless NOT_A_ROUTE names it: for the
+    forms listed here, the census reports what it cannot read rather than
+    passing it; a form outside the lists (its NOT COVERED and ADVERSARIAL-ONLY
+    paragraphs, and `_traced_sources`') is a limit, not a guarantee. A project
     function used as a value (passed, stored, returned) counts as a call
     where it is named, so the function it reaches is read even when the call
     is elsewhere.
@@ -5837,8 +5839,9 @@ def _traced_sources(graph, starts, unresolved=None, parents=None, barriers=froze
     - each module-level name it reads that is not a function or class:
       every module-level binding, and every write into it in the loaded
       modules (`_module_values`).
-    Each place the trace cannot follow is appended to `unresolved` as
-    (site, why, start index), and the pin fails on it: a call of a project
+    The trace covers exactly the forms listed above. Each of these places it
+    meets and cannot follow is appended to `unresolved` as (site, why, start
+    index), and the pin fails on it: a call of a project
     object that is not a function, a call of a computed callee, a callable a
     local or parameter holds that is neither a lambda nor a project function
     (`_callables`), and a parameter of a function the loaded code uses as a
@@ -7780,8 +7783,8 @@ class TestEveryRouteEntryConditionIsARoute:
     measure.
 
     `route_inputs` reads the inputs from the detection path's code, helper
-    modules included, and fails closed on any use of the environment it
-    cannot resolve to a variable; `route_driven_conditions` measures what
+    modules included, by the forms its docstring lists, and reports a use of
+    the environment of those forms it cannot resolve to a variable; `route_driven_conditions` measures what
     each route in `identity_routes.ROUTES` sets. A call into a helper counts
     as driven only when a route replaces it: an input a route drives that is
     read inside a helper does not drive the helper's other inputs.
@@ -9105,7 +9108,8 @@ class TestEveryRouteEntryConditionIsARoute:
         `_AFTER_DETECTION` or `_AFTER_DETECTION_ASKS`, and the trace back
         from each argument (`_traced_sources`: locals, writes into
         containers, attributes, parameters, project functions' returns,
-        module-level names) meets no form it cannot follow. The one flow
+        module-level names) meets none of the places it lists as unfollowable;
+        forms outside its lists are its NOT COVERED limits. The one flow
         allowed, and measured here, is `_AFTER_DETECTION_ASKS`': the
         disagreement a write refuses on is handed to
         `format_project_dir_disagreement`, whose kind check asks git two
