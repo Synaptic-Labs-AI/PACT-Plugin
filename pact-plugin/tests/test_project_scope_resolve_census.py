@@ -85,14 +85,26 @@ REALPATH_SITES = {
 }
 
 
+def _own_nodes(function):
+    """Every node in `function`'s body, not descending into a function
+    defined inside it, which is counted as its own."""
+    stack = list(ast.iter_child_nodes(function))
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            stack.extend(ast.iter_child_nodes(node))
+
+
 def _realpath_calls(tree) -> dict:
-    """{function: os.path.realpath calls in it}."""
+    """{function: os.path.realpath calls in it}, a nested function's calls
+    counted for it alone."""
     found: dict = {}
     for function in ast.walk(tree):
         if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
             count = sum(
                 isinstance(node, ast.Call) and ast.unparse(node.func) == "os.path.realpath"
-                for node in ast.walk(function)
+                for node in _own_nodes(function)
             )
             if count:
                 found[function.name] = count
@@ -112,6 +124,17 @@ def test_the_realpath_census_sees_a_call():
     """Control: a call by its full name, nested in a function, is counted."""
     tree = ast.parse("import os\ndef f(p):\n    return [os.path.realpath(p), os.path.realpath(p)]\n")
     assert _realpath_calls(tree) == {"f": 2}
+
+
+def test_a_nested_functions_realpath_is_counted_once():
+    """Control: a call in a function defined inside another is the inner
+    function's alone. RED WHEN the census walks the nested body for the
+    outer function too."""
+    tree = ast.parse(
+        "import os\ndef outer(p):\n    def inner(q):\n        return os.path.realpath(q)\n"
+        "    return inner(p), os.path.realpath(p)\n"
+    )
+    assert _realpath_calls(tree) == {"outer": 1, "inner": 1}
 
 
 def test_every_resolve_call_is_caught_for_a_symlink_loop():
