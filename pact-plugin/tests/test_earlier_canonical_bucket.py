@@ -647,8 +647,10 @@ def test_a_row_that_climbs_out_of_the_checkout_is_no_row_here(renamed, capfd):
 # ---------------------------------------------------------------------------
 
 
-def _session_store(tmp_path, rows):
-    """A store holding (memory id, bucket, session id) memories, no file rows."""
+def _session_store(tmp_path, rows, stamp=None):
+    """A store holding (memory id, bucket, session id) memories, no file rows,
+    dated `stamp` (OLD_STAMP when omitted)."""
+    stamp = stamp or OLD_STAMP
     store = tmp_path / "m.db"
     with db_connection(store) as conn:
         ensure_initialized(conn)
@@ -656,7 +658,7 @@ def _session_store(tmp_path, rows):
             conn.execute(
                 "INSERT INTO memories (id, context, project_id, session_id, created_at, updated_at) "
                 "VALUES (?, 'c', ?, ?, ?, ?)",
-                (memory_id, bucket, session, OLD_STAMP, OLD_STAMP),
+                (memory_id, bucket, session, stamp, stamp),
             )
         conn.commit()
     return store
@@ -678,8 +680,12 @@ def test_an_earlier_name_written_by_sessions_here_is_named(tmp_path, monkeypatch
 
     assert_outside_repository(tmp_path)
     repo = make_repo(tmp_path / "widget", remote=f"https://{new}.git")
-    store = _session_store(tmp_path, [("m1", old, "s-here"), ("m2", old, "s-here")])
-    seed_session_evidence(tmp_path / "home" / ".claude", repo, "s-here")
+    record = seed_session_evidence(tmp_path / "home" / ".claude", repo, "s-here")
+    # The memories are dated after the session's start, as a session's own
+    # writes are.
+    started = datetime.fromisoformat(json.loads(record.read_text(encoding="utf-8"))["started_at"])
+    written = (started + timedelta(seconds=1)).isoformat()
+    store = _session_store(tmp_path, [("m1", old, "s-here"), ("m2", old, "s-here")], stamp=written)
     _fresh(monkeypatch, repo)
     with caplog.at_level(logging.WARNING):
         memory = PACTMemory(session_id="s", db_path=store)
