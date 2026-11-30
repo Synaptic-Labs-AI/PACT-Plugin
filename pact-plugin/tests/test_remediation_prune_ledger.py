@@ -355,7 +355,7 @@ class TestTheLedgerIsNeverWrittenThroughALink:
         project, slug_dir = world
         fifo = slug_dir / LEDGER
         os.mkfifo(fifo)
-        entry = _session(slug_dir, project)
+        _session(slug_dir, project)
         import stat
 
         real_lstat = os.lstat
@@ -367,6 +367,8 @@ class TestTheLedgerIsNeverWrittenThroughALink:
         def lstat(path, *args, **kwargs):
             return regular if str(path) == str(fifo) else real_lstat(path, *args, **kwargs)
 
+        # session_end.os is the process-wide os module: every lstat in the
+        # process goes through this stand-in, which changes only the FIFO's.
         monkeypatch.setattr(session_end.os, "lstat", lstat)
         assert session_end._append_ledger_line(slug_dir, "{}\n") is False
 
@@ -412,10 +414,9 @@ class TestEndToEndOverTheRealSeam:
         root = get_claude_config_dir()
         project = root.parent / "work" / "proj"
         project.mkdir(parents=True)
-        from datetime import datetime
+        from datetime import datetime, timedelta, timezone
 
         from shared.session_journal import append_event, make_event
-        from datetime import timedelta, timezone
 
         target, context = pact_context.build_context_cache("session-x", SID, str(project))
         context["started_at"] = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
@@ -437,7 +438,6 @@ class TestEndToEndOverTheRealSeam:
             "project_dir": str(project),
             "started_at": context["started_at"],
         }]
-
 
 
 class TestAHeldLedgerLockIsWaitedOnOnce:
