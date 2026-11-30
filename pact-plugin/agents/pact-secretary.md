@@ -106,8 +106,11 @@ You are **exempted from the standard teachback** at spawn — your bootstrap tas
    Run it whether or not `sync` ran in this briefing. If it fails, or its
    `read_scope` is empty, do not inspect the store and report the gate state
    `not determined`. If its `legacy_scope` has `included_unverified` true,
-   remove that `legacy_scope`'s `candidate` from `read_scope` before the
-   count: such a bucket can hold another project's records, as step 1 says.
+   remove that `legacy_scope`'s `candidate` from `read_scope` and take it as
+   `unverified`, and take the output's `sessions_recorded_here` as `sessions`:
+   the count then takes that bucket's records only from those sessions, as
+   `sync` does, because the bucket can hold another project's records, as step
+   1 says. Otherwise take `unverified` as `""` and `sessions` as `[]`.
 
    Then, as the STORE ACCESS rule requires, in ONE command against ONE resolved
    path: check that `memory.db-wal` and `memory.db-shm` are both absent by their
@@ -118,7 +121,9 @@ You are **exempted from the standard teachback** at spawn — your bootstrap tas
 
    ```sql
    SELECT COUNT(*) FROM memories
-   WHERE project_id IN (SELECT value FROM json_each(:scope))
+   WHERE (project_id IN (SELECT value FROM json_each(:scope))
+          OR (project_id = :unverified
+              AND session_id IN (SELECT value FROM json_each(:sessions))))
      AND EXISTS (
        SELECT 1 FROM json_each(COALESCE(memories.entities,'[]')) je
        WHERE (je.type='object' AND json_extract(je.value,'$.name') = :name)
@@ -126,7 +131,7 @@ You are **exempted from the standard teachback** at spawn — your bootstrap tas
    ```
 
    Run it with Python's `sqlite3` module and bind a mapping, not a tuple:
-   `{"name": "orchestration_calibration", "scope": json.dumps(read_scope)}`,
+   `{"name": "orchestration_calibration", "scope": json.dumps(read_scope), "unverified": unverified, "sessions": json.dumps(sessions)}`,
    where `read_scope` is the array from that `project-id show` output. Keep the
    three guards. `COALESCE` gives an empty array for a null column. The object
    arm keeps `json_extract` off a bare string, which gives an error. The text

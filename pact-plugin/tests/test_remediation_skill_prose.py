@@ -1045,7 +1045,11 @@ class TestCalibrationCountReadsTheWholeScope:
 
     def test_the_count_binds_the_scope_array(self):
         assert (
-            "WHERE project_id IN (SELECT value FROM json_each(:scope))"
+            "project_id IN (SELECT value FROM json_each(:scope))"
+        ) in self._sql_block()
+        assert (
+            "OR (project_id = :unverified AND session_id IN "
+            "(SELECT value FROM json_each(:sessions))))"
         ) in self._sql_block()
 
     def test_the_single_id_binding_is_gone(self):
@@ -1064,16 +1068,19 @@ class TestCalibrationCountReadsTheWholeScope:
         return literal.group(1)
 
     @staticmethod
-    def _build_binding(literal: str, read_scope: list) -> dict:
+    def _build_binding(
+        literal: str, read_scope: list, unverified: str = "", sessions: tuple = ()
+    ) -> dict:
         """The prose's mapping, built from its AST without evaluating code.
 
-        Each value must be a string constant or `json.dumps(read_scope)`;
-        any other shape fails the arm, so the binding the prose shows is the
-        binding executed.
+        Each value must be a string constant, the name `unverified`, or
+        `json.dumps` of `read_scope` or `sessions`; any other shape fails
+        the arm, so the binding the prose shows is the binding executed.
         """
         import ast
         import json
 
+        dumped = {"read_scope": list(read_scope), "sessions": list(sessions)}
         node = ast.parse(literal, mode="eval").body
         assert isinstance(node, ast.Dict), "the binding is not a mapping"
         binding = {}
@@ -1081,13 +1088,16 @@ class TestCalibrationCountReadsTheWholeScope:
             assert isinstance(key, ast.Constant) and isinstance(key.value, str)
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
                 binding[key.value] = value.value
+            elif isinstance(value, ast.Name) and value.id == "unverified":
+                binding[key.value] = unverified
             elif (
                 isinstance(value, ast.Call)
                 and ast.unparse(value.func) == "json.dumps"
-                and [ast.unparse(arg) for arg in value.args] == ["read_scope"]
+                and len(value.args) == 1
+                and ast.unparse(value.args[0]) in dumped
                 and not value.keywords
             ):
-                binding[key.value] = json.dumps(read_scope)
+                binding[key.value] = json.dumps(dumped[ast.unparse(value.args[0])])
             else:
                 raise AssertionError(
                     f"unsupported binding value {ast.unparse(value)!r}"
@@ -1098,7 +1108,8 @@ class TestCalibrationCountReadsTheWholeScope:
         assert (
             "Run it with Python's sqlite3 module and bind a mapping, not a "
             "tuple: {\"name\": \"orchestration_calibration\", \"scope\": "
-            "json.dumps(read_scope)}, where read_scope is the array from that "
+            "json.dumps(read_scope), \"unverified\": unverified, \"sessions\": "
+            "json.dumps(sessions)}, where read_scope is the array from that "
             "project-id show output."
         ) in _body(SECRETARY)
 
@@ -1149,6 +1160,47 @@ class TestCalibrationCountReadsTheWholeScope:
             ro.close()
         assert counted == 2
 
+    def test_an_unverified_bucket_counts_only_its_sessions_recorded_here(self, tmp_path):
+        """Executes the prose's SQL with an included_unverified bucket bound
+        as `unverified`: its records count only from the listed sessions, as
+        `sync` projects them. RED WHEN the bucket counts whole or not at all."""
+        import json
+        from scripts.database import db_connection, ensure_initialized, sqlite3
+
+        store = tmp_path / "memory.db"
+        with db_connection(store) as conn:
+            ensure_initialized(conn)
+            conn.commit()
+        conn = sqlite3.connect(store)
+        entity = json.dumps([{"name": "orchestration_calibration"}])
+        conn.executemany(
+            "INSERT INTO memories (id, project_id, session_id, entities, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+            [
+                ("a", "github.com/o/r", "s0", entity),
+                ("b", "legacy", "here", entity),
+                ("c", "legacy", "elsewhere", entity),
+            ],
+        )
+        conn.commit()
+        conn.close()
+        binding = self._build_binding(
+            self._binding_literal(), ["github.com/o/r"], unverified="legacy", sessions=("here",)
+        )
+        sql = [
+            block
+            for block in re.findall(
+                r"```sql\n(.*?)```", SECRETARY.read_text(encoding="utf-8"), flags=re.S,
+            )
+            if "json_each(COALESCE" in block
+        ][0]
+        ro = sqlite3.connect(f"file:{store}?mode=ro&immutable=1", uri=True)
+        try:
+            counted = ro.execute(sql, binding).fetchone()[0]
+        finally:
+            ro.close()
+        assert counted == 2
+
     def test_the_count_step_obeys_the_store_access_bar(self):
         """The show call is named as the bar's one exception, and the sidecar
         check and the open are one command against one path, as the bar
@@ -1175,7 +1227,8 @@ class TestCalibrationCountReadsTheWholeScope:
         body = _body(SECRETARY)
         assert (
             "If its legacy_scope has included_unverified true, remove that "
-            "legacy_scope's candidate from read_scope before the count"
+            "legacy_scope's candidate from read_scope and take it as unverified, "
+            "and take the output's sessions_recorded_here as sessions"
         ) in body
 
     def test_no_scope_means_not_determined(self):

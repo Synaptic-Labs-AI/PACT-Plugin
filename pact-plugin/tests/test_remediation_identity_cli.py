@@ -1977,7 +1977,10 @@ class TestSyncReportsItsReadScope:
         try:
             counted = conn.execute(
                 _secretary_calibration_sql(),
-                {"name": "orchestration_calibration", "scope": json.dumps(read_scope)},
+                {
+                    "name": "orchestration_calibration", "scope": json.dumps(read_scope),
+                    "unverified": "", "sessions": "[]",
+                },
             ).fetchone()[0]
             single = conn.execute(
                 SINGLE_ID_SQL,

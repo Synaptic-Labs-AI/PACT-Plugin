@@ -1187,6 +1187,9 @@ def cmd_project_id(args, db_path=None) -> NoReturn:
                     ),
                     "read_scope": list(read_scope),
                     "legacy_scope": memory._legacy_scope_state,
+                    # The sessions whose rows of an `included_unverified` bucket
+                    # `sync` projects; [] for any other bucket state.
+                    "sessions_recorded_here": _unverified_sessions_here(memory),
                     "candidates": _project_candidates(memory, db_path),
                 })
             except db_sqlite3.DatabaseError as exc:
@@ -1350,6 +1353,16 @@ def _no_files_table(exc: Exception) -> bool:
     one error a row count reads as zero rows; a disk I/O or lock error is
     not, and is raised."""
     return str(exc).startswith("no such table")
+
+
+def _unverified_sessions_here(memory) -> list:
+    """The sorted ids of the sessions recorded at this checkout that wrote the
+    `included_unverified` legacy bucket (`PACTMemory._sessions_recorded_here`,
+    as `sync` reads them), or [] when the bucket is in any other state."""
+    state = memory._legacy_scope_state or {}
+    if not state.get("included_unverified") or not state.get("candidate"):
+        return []
+    return sorted(memory._sessions_recorded_here(state["candidate"]))
 
 
 def _bucket_file_rows(store: Path, bucket: str) -> int:
