@@ -2476,9 +2476,12 @@ class _DetectionGraph:
 
         if depth > 3:
             return None
-        if getattr(self, "_callers_size", None) != len(self.defs):
+        while getattr(self, "_callers_size", None) != len(self.defs):
             # {def key: [(caller module, caller def, call)]} and {id(def): key},
-            # rebuilt whenever a load adds a def.
+            # rebuilt whenever a load adds a def. Resolving a call below can
+            # load a module, so the size is the one read before the walk, and
+            # a walk that added defs is followed by another.
+            size = len(self.defs)
             self._callers, self._keys, self._parameter_classes = {}, {}, {}
             for (owner, qualified), node in list(self.defs.items()):
                 self._keys[id(node)] = (owner, qualified)
@@ -2487,7 +2490,7 @@ class _DetectionGraph:
                         found = self.target(call, owner)
                         if found is not None:
                             self._callers.setdefault(found, []).append((owner, node, call))
-            self._callers_size = len(self.defs)
+            self._callers_size = size
         key = self._keys.get(id(function))
         if key is None or "." in key[1]:
             return None
@@ -9087,3 +9090,29 @@ def test_a_field_answer_is_read_again_once_more_modules_load(tmp_path, monkeypat
     assert held() == ["a"]  # control: one writer loaded
     assert graph.load("pkg.m2")
     assert held() == ["a", "b"]
+
+
+def test_a_parameter_is_typed_by_callers_a_load_during_indexing_adds(tmp_path, monkeypatch):
+    """`parameter_class` indexes the callers of every loaded def; resolving
+    a call while indexing can load another module, whose calls are callers
+    too, so the index is rebuilt until no load adds a def, and the answer
+    does not depend on which module was loaded first."""
+    import sys
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "m.py").write_text(
+        "from pkg import m2\n\n\ndef f(p):\n    return p\n\n\ndef g():\n    return m2.h()\n"
+    )
+    (package / "m2.py").write_text(
+        "from pkg import m\n\n\nclass B:\n    pass\n\n\ndef h():\n    return m.f(B())\n"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "_PROJECT_ROOTS", (tmp_path,))
+    answers = []
+    for first in ("pkg.m2", "pkg.m"):
+        graph = _DetectionGraph()
+        assert graph.load(first) and graph.load("pkg.m")
+        answers.append(graph.parameter_class(graph.defs[("pkg.m", "f")], "p"))
+    assert answers[0] is not None, answers  # control: the caller types it
+    assert answers[0] == answers[1], answers
