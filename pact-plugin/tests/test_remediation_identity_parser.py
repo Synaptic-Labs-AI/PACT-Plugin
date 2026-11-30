@@ -3703,8 +3703,9 @@ def test_a_url_holding_a_control_character_declines_with_that_reason(url):
 
 def test_git_drops_an_unquoted_trailing_space_and_ends_a_value_at_its_line_break(tmp_path):
     """A normal config is unaffected: git's parser drops an unquoted trailing
-    space, and a line break ends an unquoted value, so only a quoted value
-    can carry either (measured, git 2.43)."""
+    space, so only a quoted value can carry one (measured, git 2.43). The
+    value here ends at its line break, as every unquoted value does; a value
+    holding a line break is not written."""
 
     repo = tmp_path / "r"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
