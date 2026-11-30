@@ -1403,6 +1403,13 @@ def _github_endpoint_unserved(scheme: str, host: str, port: str) -> bool:
     if scheme in ("http", "https"):
         return host == _GITHUB_SSH_443_HOST or bool(port)
     if scheme == "git":
+        # This declines, while `git://x@github.com/o/r` has no portable
+        # origin (`_git_cannot_use`): that url names no host git can look
+        # up, so it is an origin git cannot use, like none at all. This one
+        # names a real host and repository, `github.com/o/r`, on a transport
+        # GitHub does not serve; the folder name would split it silently
+        # from the repository it names, and github.com's id would claim a
+        # transport that reaches nothing, so it declines and names the pin.
         return True
     if host == _GITHUB_SSH_443_HOST:
         return port not in ("", "443")
@@ -1564,6 +1571,9 @@ def _git_cannot_use(url: str) -> bool:
         return True
     # A git:// AUTHORITY HOLDING AN '@': git's daemon client looks the whole
     # authority up as a host name (`x@github.com`), which no resolver answers.
+    # It names no host, so unlike a port-less `git://github.com/o/r`, which
+    # names one GitHub does not serve and declines (`_github_endpoint_unserved`),
+    # it has no portable origin.
     if scheme.group("scheme").lower() == "git" and "@" in value[scheme.end():].partition("/")[0]:
         return True
     port = _url_port(scheme.group("scheme"), value[scheme.end():])
