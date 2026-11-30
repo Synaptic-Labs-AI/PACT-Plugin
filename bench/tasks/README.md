@@ -36,8 +36,7 @@ All six task directories are committed here. Validate them with
   "fixture": "fixture",
   "hidden_tests": "hidden_tests",
   "gold_patch": "gold.patch",
-  "rubric": "rubric.md",
-  "hidden_test_count": 30
+  "rubric": "rubric.md"
 }
 
 `hidden_test_count` is the number of test cases pytest reports for hidden_tests/
@@ -138,9 +137,12 @@ before the gold patch is applied, and any change to them (an edit, a deletion,
 a rename in or out, non-ASCII names included) rejects the task. A gold patch
 that only adds files is accepted, and the seed tests after the patch run with
 `--ignore=hidden_tests`. After the patch, the hidden tests must have at least one
-test passed and none skipped, xfailed or failed (the runner's verdict rule), and
+test passed and none skipped, xfailed or failed, and exactly task.json's
+`hidden_test_count` tests in the report (the runner's verdict rule; a missing or
+non-positive count fails the task), and
 the seed tests no fewer passed and no more skipped than before, counted from
-pytest's JUnit report; a pytest run that writes no JUnit report fails the task; a patch whose conftest
+pytest's JUnit report; a pytest run that writes no JUnit report fails the task, and
+so does a seed report that cannot be read (unparseable, refused or unreadable); a patch whose conftest
 rewrites that report can still fool the check, which targets accidental skips.
 Every path in task.json must be a string that resolves inside the task directory
 (`../`, absolute paths and symlinks pointing out fail the task), and every
