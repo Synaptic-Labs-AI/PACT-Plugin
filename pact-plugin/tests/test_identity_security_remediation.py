@@ -192,8 +192,22 @@ class TestOverrideContract:
         assert read.reason == "not_regular"
 
     def test_the_reason_token_is_documented(self):
-        """Catches a reason token that no consumer can anticipate."""
-        assert "not_regular" in (pi.OverrideRead.__doc__ or "")
+        """Catches a reason token that no consumer can anticipate: every
+        reason read_override itself returns is named in OverrideRead's
+        docstring, not_regular among them, so a docstring that keeps a token
+        the reader no longer returns, or one the reader adds, fails."""
+        import ast
+        import inspect
+
+        tree = ast.parse(inspect.getsource(pi.read_override).lstrip())
+        returned = {
+            node.args[2].value for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "OverrideRead"
+            and len(node.args) == 3 and isinstance(node.args[2], ast.Constant) and isinstance(node.args[2].value, str)
+        }
+        assert "not_regular" in returned, returned  # control: the reader returns the token
+        doc = pi.OverrideRead.__doc__ or ""
+        assert [token for token in sorted(returned) if token not in doc] == [], returned
 
 
 # ---------------------------------------------------------------------------
