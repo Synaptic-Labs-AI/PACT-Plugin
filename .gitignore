@@ -33,3 +33,8 @@ CLAUDE.md
 .full-run-record.json
 .full-collection-record.json
 .full-suite-results.xml
+
+# PACT benchmark scratch state and raw runs
+bench/.runs/
+# bench/bootstrap.sh's build dir (bench/.venv itself is covered by .venv/ above)
+bench/.venv-new.*/
