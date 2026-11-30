@@ -350,7 +350,12 @@ def test_a_repository_on_an_underscore_http_host_saves_under_its_id(tmp_path, mo
     store = tmp_path / "store.db"
     memory = PACTMemory(session_id="s", db_path=store)
     assert memory.project_id == "gitea_server:3000/o/r"
-    memory.save({"context": "c"})
+    from scripts import memory_api
+
+    # No embedding work and no CLAUDE.md sync: the save's id is the subject.
+    monkeypatch.setattr(memory_api, "_ensure_ready", lambda: None)
+    monkeypatch.setattr(PACTMemory, "_store_embedding", lambda self, *a, **k: None)
+    memory.save({"context": "c"}, sync_to_claude=False)
     with sqlite3.connect(str(store)) as conn:
         assert [row[0] for row in conn.execute("SELECT project_id FROM memories")] == ["gitea_server:3000/o/r"]
 
