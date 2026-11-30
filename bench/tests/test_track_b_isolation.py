@@ -1422,6 +1422,22 @@ def test_a_secret_split_by_wrap_padding_is_redacted_from_pty_log(tmp_path: Path,
     assert joint in text  # only the secret's bytes are masked; the padding stays where it was
 
 
+def test_the_terminal_noise_pattern_stays_linear_on_long_space_runs() -> None:
+    # Padding around a line break is matched only from the start of its run, so a long run of
+    # spaces with no line break is scanned once; a pattern that retried from every position
+    # took minutes on this input. Run in a child so a regression times out instead of hanging.
+    probe = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(track_b.BENCH)!r})\n"
+        "from runner import track_b\n"
+        "data = b' ' * 400_000 + b'x' + b'ab  \\r\\n  cd' * 1000\n"
+        "print(sum(1 for _ in track_b._TERMINAL_NOISE.finditer(data)))\n"
+    )
+    result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "1000"
+
+
 def test_the_split_secret_rewrite_goes_through_the_directory_fd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run = tmp_path / "run"
     run.mkdir()
