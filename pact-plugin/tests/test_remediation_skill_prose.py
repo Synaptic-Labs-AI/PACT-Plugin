@@ -1313,6 +1313,7 @@ def null_rig(tmp_path_factory):
             "PATH": (str(shim) + os.pathsep + plain_path) if shimmed else plain_path,
             "HOME": str(home),
             "PACT_TEST_MEMORY_DIR": str(mem),
+            "GIT_CONFIG_NOSYSTEM": "1",
         }
         if declared is not None:
             env["CLAUDE_PROJECT_DIR"] = str(declared)
@@ -2018,7 +2019,8 @@ def override_cli_anchors(tmp_path_factory):
     mem = base_root / "mem"
     mem.mkdir()
     store = mem / "memory.db"
-    env0 = {"PATH": os.environ["PATH"], "HOME": str(base_root), "PACT_TEST_MEMORY_DIR": str(mem)}
+    env0 = {"PATH": os.environ["PATH"], "HOME": str(base_root), "PACT_TEST_MEMORY_DIR": str(mem),
+            "GIT_CONFIG_NOSYSTEM": "1"}
     setup = subprocess.run([sys.executable, str(SCRIPTS / "cli.py"), "setup", "--db-path", str(store)],
                            cwd=base_root, env=env0, capture_output=True, text=True, timeout=60)
     assert setup.returncode == 0, setup.stderr
