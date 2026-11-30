@@ -197,7 +197,7 @@ def _sanitised_git_dir(workspace: Path, scratch: Path) -> Path:
         # -z: each record is "key\nvalue\0", so a value holding a newline cannot pose as a
         # second record; it fails the whole-value match below instead.
         listed = subprocess.run(
-            ["git", "config", "--file", str(config_file), "--no-includes", "-z", "--get-regexp",
+            [*track_b.GIT, "config", "--file", str(config_file), "--no-includes", "-z", "--get-regexp",
              r"^(core\.repositoryformatversion|extensions\..+)$"],
             capture_output=True,
             text=True,
@@ -222,7 +222,7 @@ def _sanitised_git_dir(workspace: Path, scratch: Path) -> Path:
     config.write_text("[core]\n\tbare = false\n", encoding="utf-8")
     for key, value in kept.items():
         subprocess.run(
-            ["git", "config", "--file", str(config), key, value],
+            [*track_b.GIT, "config", "--file", str(config), key, value],
             check=True, capture_output=True, text=True, env=track_b.git_env(),
         )
     return target

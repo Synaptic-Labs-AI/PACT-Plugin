@@ -373,6 +373,24 @@ def test_integrity_accepts_the_untouched_tree_and_lists_untracked(tmp_path: Path
     assert reverify.check_integrity(row, run_dir) == ([], ["untracked.txt"])
 
 
+def test_every_git_call_the_integrity_check_makes_uses_the_runner_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row, run_dir = _retained(tmp_path)
+    calls: list[list[str]] = []
+    real = reverify.subprocess.run
+
+    def spy(argv: list[str], *args: object, **kwargs: object) -> object:
+        calls.append(list(argv))
+        return real(argv, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(reverify.subprocess, "run", spy)
+    assert reverify.check_integrity(row, run_dir) == ([], ["untracked.txt"])
+    git_calls = [argv for argv in calls if argv and argv[0] == "git"]
+    assert git_calls and all(argv[: len(track_b.GIT)] == track_b.GIT for argv in git_calls), git_calls
+    assert any("config" in argv for argv in git_calls)  # the config reads are among them
+
+
 def test_integrity_refuses_each_kind_of_change(tmp_path: Path) -> None:
     row, run_dir = _retained(tmp_path)
     workspace = Path(row["workspace"])
