@@ -552,6 +552,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_remote_url_edges.py",
         "tests/test_same_owner_checkout.py",
         "tests/test_settled_store_reads_leave_no_sidecars.py",
+        "tests/test_store_loop_safe_names.py",
         "tests/test_store_read_purity_and_rekey_counts.py",
         "tests/test_store_scope_edges.py",
         "tests/test_store_sqlite_copy_guard.py",
