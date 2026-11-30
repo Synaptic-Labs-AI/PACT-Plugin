@@ -1256,11 +1256,14 @@ def test_untracked_bulk_directories_are_summarised() -> None:
     ]
 
 
-def test_derivation_source_is_the_path_actually_given(tmp_path: Path) -> None:
+def test_derivation_source_names_no_host_path(tmp_path: Path) -> None:
     inside = track_b.REPO.resolve() / "bench" / ".runs" / "track-b" / "some-run"
     assert reverify._source_label(inside, str(inside)) == "bench/.runs/track-b/some-run"
-    outside = tmp_path / "elsewhere"
-    assert reverify._source_label(outside, "~/elsewhere/") == "~/elsewhere"
+    # A copy outside the repository is named by its last component only, so the derived
+    # artifact stays one the committed-results check accepts (no /home or /Users path).
+    outside = Path("/home/someone/runs/elsewhere")
+    for given in ("~/runs/elsewhere/", str(outside)):
+        assert reverify._source_label(outside, given) == "<outside the repository>/elsewhere"
 
 
 def test_reverify_caveats_do_not_restate_the_shipped_runner_s_elapsed_definition(
@@ -1280,7 +1283,7 @@ def test_reverify_caveats_do_not_restate_the_shipped_runner_s_elapsed_definition
     scorecard = json.loads((home / "out" / "scorecard.json").read_text(encoding="utf-8"))
     elapsed = [caveat for caveat in scorecard["caveats"] if caveat.startswith("elapsed_seconds")]
     assert elapsed == [reverify.ELAPSED_CAVEAT]
-    assert scorecard["derivation"]["source"] == "~/src/results.jsonl"
+    assert scorecard["derivation"]["source"] == "<outside the repository>/src/results.jsonl"
 
 
 def test_reverify_main_writes_the_untracked_summary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

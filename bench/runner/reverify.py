@@ -555,13 +555,17 @@ def _summarise_untracked(paths: list[str]) -> dict[str, Any]:
     }
 
 
+OUTSIDE_REPO = "<outside the repository>"
+
+
 def _source_label(source: Path, given: str) -> str:
     """The --source actually used: repository-relative when it is inside the repository (the
-    committed form), else the argument as given."""
+    committed form), else its last component under OUTSIDE_REPO, so a re-derivation from a copy
+    elsewhere still yields an artifact that names no host path."""
     try:
         return source.relative_to(track_b.REPO.resolve()).as_posix()
     except ValueError:
-        return given.rstrip("/")
+        return f"{OUTSIDE_REPO}/{source.name}"
 
 
 def _checked_plugin(probe: Path, expected: str) -> dict[str, Any]:

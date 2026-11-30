@@ -293,7 +293,7 @@ def test_a_tasks_root_outside_the_repository_publishes_its_tasks_tree_as_unknown
     scorecard = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert scorecard["harness"]["tasks_tree"] is None and scorecard["harness"]["tasks_dirty"] is None
     assert scorecard["harness"]["repo_head"] == "0" * 40
-    assert scorecard["derivation"]["tasks_root"] == str(tasks)
+    assert scorecard["derivation"]["tasks_root"] == f"<outside the repository>/{tasks.name}"
 
 
 @pytest.mark.parametrize("tamper", [False, True])
