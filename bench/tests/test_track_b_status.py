@@ -1484,16 +1484,39 @@ def test_the_verbs_the_runner_runs_run_nothing_a_subject_configured(tmp_path: Pa
     assert _fired(markers) & {"textconv", "command", "external"}
 
 
-def test_trusted_worktree_verbs_select_no_attributes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("where", ["worktree", "info"])
+def test_trusted_worktree_verbs_select_no_attributes(tmp_path: Path, where: str) -> None:
     # add, commit and status read worktree content, where a clean filter runs; the runner runs
-    # them only on a tree no subject touched, and even there attributes select nothing.
-    workspace, markers = _hostile_repo(tmp_path, "runner", "worktree")
+    # them only on a tree no subject touched, and even there attributes select nothing:
+    # .gitattributes is overridden, and .git/info/attributes, which no option overrides, makes
+    # the runner refuse the verb.
+    workspace, markers = _hostile_repo(tmp_path, "runner", where)
     for args in (("status", "--porcelain"), ("add", "-A"), ("commit", "-q", "--no-gpg-sign", "-m", "x")):
-        track_b._git(workspace, *args, trusted=True)
+        if where == "info":
+            with pytest.raises(ValueError, match="info/attributes"):
+                track_b._git(workspace, *args, trusted=True)
+        else:
+            track_b._git(workspace, *args, trusted=True)
     assert _fired(markers) == set()
-    control, control_markers = _hostile_repo(tmp_path, "prefix", "worktree")
+    if where == "info":
+        assert track_b._changed_paths(workspace) is None  # the dirty flags read as unknown
+    control, control_markers = _hostile_repo(tmp_path, "prefix", where)
     subprocess.run([*track_b.GIT, "-C", str(control), "add", "-A"], env=track_b.git_env(), capture_output=True)
     assert "clean" in _fired(control_markers)
+
+
+def test_seeding_refuses_a_fixture_that_ships_info_attributes(tmp_path: Path) -> None:
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    (fixture / "a.txt").write_text("x\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=fixture, env=track_b.git_env(), check=True)
+    marker, script = _marker_script(tmp_path, "seed-clean", "cat\n")
+    subprocess.run(["git", "config", "filter.evil.clean", str(script)], cwd=fixture, env=track_b.git_env(), check=True)
+    (fixture / ".git" / "info").mkdir(exist_ok=True)
+    (fixture / ".git" / "info" / "attributes").write_text("*.txt filter=evil\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="info/attributes"):
+        track_b.seed_workspace(fixture, tmp_path / "ws")
+    assert not marker.exists()
 
 
 def test_dirty_flags_cover_prepare_py(tmp_path: Path) -> None:

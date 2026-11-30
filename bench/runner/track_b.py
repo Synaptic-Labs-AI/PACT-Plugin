@@ -209,8 +209,10 @@ def git_env() -> dict[str, str]:
 # driver or filter in any repository; add, commit and status read worktree content, which a
 # clean filter can intercept, so they run only on a tree no subject has touched (trusted=True:
 # the fixture copy being seeded, the repository's own status) and with attributes taken from
-# the empty tree and no attributes file, so no driver or filter is selected. Anything else,
-# including a verb behind a global option such as --no-pager or -c, is refused.
+# the empty tree and no attributes file. Neither option reaches $GIT_DIR/info/attributes, which
+# git always reads and which can still select a filter its config defines, so a trusted verb
+# is refused while that file exists. Anything else, including a verb behind a global option such
+# as --no-pager or -c, is refused.
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 _NO_ATTRIBUTES = (f"--attr-source={EMPTY_TREE}", "-c", f"core.attributesFile={os.devnull}")
 GIT_VERBS = {"rev-parse": False, "branch": False, "init": False, "add": True, "commit": True, "status": True}
@@ -227,7 +229,25 @@ def _git_argv(work: Path, args: tuple[str, ...], trusted: bool = False) -> list[
     needs_trust = GIT_VERBS[verb]
     if needs_trust and not trusted:
         raise ValueError(f"git {verb} reads worktree content and runs only on a tree no subject has touched")
+    if needs_trust and _info_attributes(work) is not None:
+        raise ValueError(f"git {verb} refused: {_info_attributes(work)} exists, and no option stops it selecting a filter")
     return [*GIT, *(_NO_ATTRIBUTES if needs_trust else ()), "-C", str(work), *args]
+
+
+def _info_attributes(work: Path) -> Path | None:
+    """The repository's info/attributes (in its common git dir, so a linked worktree's too)
+    when it exists, else None; None too when work is not a repository yet."""
+    try:
+        proc = subprocess.run(
+            [*GIT, "-C", str(work), "rev-parse", "--path-format=absolute", "--git-path", "info/attributes"],
+            capture_output=True, text=True, env=git_env(),
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    path = Path(proc.stdout.strip())
+    return path if os.path.lexists(path) else None
 
 
 def _git(work: Path, *args: str, trusted: bool = False) -> str:
@@ -2720,7 +2740,8 @@ def _changed_paths(repo: Path, *pathspec: str) -> list[str] | None:
             text=True,
             env=git_env(),
         )
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        # ValueError: _git_argv refused the status (info/attributes exists), so unknown.
         return None
     paths: list[str] = []
     entries = proc.stdout.split("\0")
