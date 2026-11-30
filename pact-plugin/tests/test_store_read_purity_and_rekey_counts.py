@@ -855,6 +855,13 @@ class TestTheStoredVectorDimension:
                "embedding float[384])")
         assert self._dimension(ddl) == (True, 384)
 
+    def test_a_declared_dimension_wins_over_a_stored_vector_of_another_size(self):
+        import struct
+
+        ddl = ("CREATE TABLE vec_memories (memory_id TEXT, project_id TEXT, "
+               "embedding float[384])")
+        assert self._dimension(ddl, struct.pack("128f", *[0.5] * 128)) == (True, 384)
+
     def test_an_undeclared_dimension_is_read_from_a_stored_vector(self):
         import struct
 
