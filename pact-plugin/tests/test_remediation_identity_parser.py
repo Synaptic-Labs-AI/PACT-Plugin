@@ -910,10 +910,19 @@ class TestGitDiscoveryHonoursACeilingAsGitDoes:
         never opens it: the folder is not a git directory. RED WHEN a
         non-regular commondir is skipped (the folder then passes on its own
         objects/ and refs/) or read without the bound."""
+        import threading
+
         git_dir = tmp_path / ".git"
         _git_directory(git_dir)
         os.mkfifo(git_dir / "commondir")
-        assert pi._is_git_directory(git_dir) is False
+        # Read on a daemon thread with a bounded wait, so a reader that blocks
+        # on the FIFO fails here instead of hanging the run.
+        answers = []
+        worker = threading.Thread(target=lambda: answers.append(pi._is_git_directory(git_dir)), daemon=True)
+        worker.start()
+        worker.join(timeout=10)
+        assert not worker.is_alive(), "the commondir FIFO was opened and blocked"
+        assert answers == [False]
 
     def test_an_oversized_commondir_refuses(self, tmp_path):
         """A commondir past GIT_FILE_LIMIT is refused, not read whole."""
