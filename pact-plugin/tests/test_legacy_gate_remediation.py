@@ -2342,14 +2342,17 @@ def test_a_refused_project_id_or_to_value_is_never_echoed_or_stored(tmp_path):
     folder.mkdir()
     repo = make_repo(tmp_path / NAME, remote=ORIGIN)
     store = tmp_path / "store.db"
-    row = "d" * 32
+    row, own_row = "d" * 32, "e" * 32
     with db_connection(store) as conn:
         ensure_initialized(conn)
-        conn.execute(
-            "INSERT INTO memories (id, context, project_id, session_id, created_at, updated_at) "
-            "VALUES (?, 'ctx', ?, 'old', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
-            (row, NAME),
-        )
+        # `own_row` is in the bucket this checkout reads, so an update of it
+        # reaches the project_id check rather than the hidden-bucket guard.
+        for memory_id, bucket in ((row, NAME), (own_row, CANONICAL)):
+            conn.execute(
+                "INSERT INTO memories (id, context, project_id, session_id, created_at, updated_at) "
+                "VALUES (?, 'ctx', ?, 'old', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+                (memory_id, bucket),
+            )
         conn.commit()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "GIT_"))}
     env.update(HOME=str(home), HF_HUB_OFFLINE="1", GIT_CEILING_DIRECTORIES=str(tmp_path))
@@ -2359,7 +2362,7 @@ def test_a_refused_project_id_or_to_value_is_never_echoed_or_stored(tmp_path):
         (folder, ["save", json.dumps({"context": "c", "project_id": f"h.example:22;{CANARY}/o/r"})]),
         (folder, ["save", json.dumps({"context": "c", "project_id": f"github.com/{CANARY}"})]),
         (repo, ["save", json.dumps({"context": "c", "project_id": f"{CANARY}folder"})]),
-        (repo, ["update", row, json.dumps({"project_id": f"{CANARY}folder"})]),
+        (repo, ["update", own_row, json.dumps({"project_id": f"{CANARY}folder"})]),
         (repo, ["project-id", "rekey", f"--from={NAME}", f"--to={CANARY}folder"]),
         (repo, ["project-id", "rekey", f"--from={NAME}", f"--to=h.example/{CANARY}/r", "--only-placed-here"]),
         (repo, ["project-id", "rekey", f"--from={NAME}", f"--to=h.example/{CANARY}/r", "--apply"]),
@@ -2371,6 +2374,10 @@ def test_a_refused_project_id_or_to_value_is_never_echoed_or_stored(tmp_path):
         )
         assert result.returncode != 0, (args, result.stdout)
         assert CANARY not in result.stdout + result.stderr, (args, result.stdout + result.stderr)
+        if args[0] == "update":
+            # Control: the update reached the project_id check it is here for,
+            # not the hidden-bucket guard ("which this checkout's reads hide").
+            assert "does not write into a folder-name bucket" in result.stdout + result.stderr, result
     stored = b"".join(path.read_bytes() for path in tmp_path.glob("store.db*"))
     assert CANARY.encode() not in stored
 
