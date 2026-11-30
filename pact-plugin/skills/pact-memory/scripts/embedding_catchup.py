@@ -26,7 +26,7 @@ from typing import Any, List, Optional
 # Configure logging
 logger = logging.getLogger(__name__)
 
-from .config import catchup_projects_bound, read_only_scope
+from .config import catchup_projects_bound, read_only_scope, read_only_scope_active
 from .database import (
     db_connection,
     ensure_initialized,
@@ -422,6 +422,17 @@ def _store_integrity_fault() -> Optional[str]:
 _INTEGRITY_PASSED: set = set()
 
 
+def _vector_table_ready() -> bool:
+    """Whether the store has its vector table, creating it first when it can
+    (`ensure_initialized`, outside a read)."""
+    query = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='vec_memories'"
+    with db_connection() as conn:
+        if conn.execute(query).fetchone() is not None:
+            return True
+        ensure_initialized(conn)
+        return conn.execute(query).fetchone() is not None
+
+
 def embed_pending_memories(
     project_id: Optional[str] = None,
     limit: int = 20,
@@ -492,6 +503,14 @@ def embed_pending_memories(
     if fault is not None:
         result["failed"] = True
         result["error"] = fault
+        return result
+
+    # A STORE WITH NO VECTOR TABLE gets one here, past the integrity check,
+    # as `ensure_initialized` creates it outside a read. When it still has
+    # none the extension cannot make one, so the model is not run for inserts
+    # that would fail. A read runs this sweep only into an existing table.
+    if not read_only_scope_active() and not _vector_table_ready():
+        result["unembedded_unknown"] = UnembeddedResult.NO_VECTOR_TABLE
         return result
 
     logger.debug(f"Found {len(unembedded)} unembedded memories to process")
