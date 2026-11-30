@@ -584,7 +584,7 @@ class TestAnUnparseableScpRemoteStillDeclines:
 
     @pytest.mark.parametrize("os_name", ["posix", "nt"])
     def test_every_shared_refusal_declines(self, monkeypatch, os_name):
-        from test_remote_parser_agreement import SHARED_REFUSALS
+        from test_backlog_slug_from_remote import SHARED_REFUSALS
 
         monkeypatch.setattr(pi.os, "name", os_name)
         outcomes = {url: pi.classify_remote_origin(url) for url, _rule in SHARED_REFUSALS}
