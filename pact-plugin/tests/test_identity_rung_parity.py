@@ -2700,7 +2700,9 @@ class TestTheDocumentedGitCallFloor:
         wrong = {
             (function, kind, form): (reason, derived(function, kind, form))
             for function, kind, form in sites
-            for _count, reason in [NAMED_LAYOUT_FORMS.get(_layout_form_key(function, kind, form), (0, None))]
+            # A form with no row gets a reason no derivation gives, so it is
+            # wrong here whatever its shape, not passed for a matching None.
+            for _count, reason in [NAMED_LAYOUT_FORMS.get(_layout_form_key(function, kind, form), (0, "<no row>"))]
             if reason != derived(function, kind, form)
         }
         # control: every named key has a site
