@@ -53,10 +53,15 @@ def _add_old_row(store):
 
 
 @pytest.mark.parametrize("verb", [["list"], ["search", "old"]])
-def test_a_hidden_bucket_is_named_on_stdout(repo_store, capfd, verb):
-    """RED WHEN the hidden bucket reaches only stderr."""
+def test_a_hidden_bucket_is_named_on_stdout(repo_store, capfd, caplog, verb):
+    """RED WHEN the hidden bucket reaches only stderr, or the stderr notice
+    (a logged warning, which reaches stderr outside pytest) is dropped."""
+    import logging
+
     _add_old_row(repo_store)
-    code, envelope = _cli([*verb, "--db-path", str(repo_store)], capfd)
+    with caplog.at_level(logging.WARNING):
+        code, envelope = _cli([*verb, "--db-path", str(repo_store)], capfd)
+    assert any("'proj'" in record.getMessage() for record in caplog.records), caplog.text
     assert code == 0 and envelope["ok"] is True, envelope
     assert envelope["result"] == [], envelope
     scope = envelope["legacy_scope"]
