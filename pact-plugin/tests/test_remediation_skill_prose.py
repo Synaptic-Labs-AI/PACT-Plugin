@@ -3620,9 +3620,11 @@ def _pass_with_statements(tree, setups) -> list:
 
 def _table_written(graph, module: str, name: str) -> bool:
     """Whether code of `module`, at import or in any of its functions, writes
-    into its module-level table `name` after the display that binds it: an
-    item assignment or deletion, an augmented assignment, or a writer method
-    (`_CONTAINER_WRITERS`, `update` and `setdefault` among them)."""
+    into its module-level table `name` after the display that binds it, or
+    could: an item assignment or deletion, an augmented assignment, or a
+    writer method (`_CONTAINER_WRITERS`, `update` and `setdefault` among
+    them); and, failing closed, the table handed to any call
+    (`dict.update(T, ...)`, a helper) or bound to another name (an alias)."""
     import ast
 
     scopes = [graph.import_time.get(module)] + [node for (owner, _qualified), node in graph.defs.items()
@@ -3640,6 +3642,13 @@ def _table_written(graph, module: str, name: str) -> bool:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (
                     node.func.attr in _CONTAINER_WRITERS or node.func.attr in ("update", "setdefault")) and (
                     isinstance(node.func.value, ast.Name) and node.func.value.id == name):
+                return True
+            if isinstance(node, ast.Call) and any(
+                    isinstance(item, ast.Name) and item.id == name
+                    for item in [*node.args, *(keyword.value for keyword in node.keywords)]):
+                return True
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and isinstance(
+                    node.value, ast.Name) and node.value.id == name:
                 return True
     return False
 
@@ -4155,7 +4164,20 @@ def test_a_git_argument_is_traced_to_every_value_that_reaches_it(tmp_path, monke
     ("def ask(path):\n    return run(['git', '-C', path])\n\n"
      "def entry():\n    return sorted(['a'], key=ask)\n",
      "a parameter of a function used as a value whose calls cannot be seen"),
-], ids=["a computed callee", "a callable from a call no trace can name", "a function handed to the standard library"])
+    ("def safe():\n    return 'x'\n\ndef reads():\n    return read_row()\n\n_TABLE = {'a': safe}\n\n"
+     "def fill(t):\n    t['a'] = reads\n\ndef setup():\n    fill(_TABLE)\n\n"
+     "def ask(k):\n    handler = _TABLE[k]\n    return run(['git', '-C', handler()])\n",
+     "a callable that is neither a lambda nor a project function"),
+    ("def safe():\n    return 'x'\n\ndef reads():\n    return read_row()\n\n_TABLE = {'a': safe}\n\n"
+     "def setup():\n    dict.update(_TABLE, a=reads)\n\n"
+     "def ask(k):\n    handler = _TABLE[k]\n    return run(['git', '-C', handler()])\n",
+     "a callable that is neither a lambda nor a project function"),
+    ("def safe():\n    return 'x'\n\ndef reads():\n    return read_row()\n\n_TABLE = {'a': safe}\n\n"
+     "def setup():\n    other = _TABLE\n    other['a'] = reads\n\n"
+     "def ask(k):\n    handler = _TABLE[k]\n    return run(['git', '-C', handler()])\n",
+     "a callable that is neither a lambda nor a project function"),
+], ids=["a computed callee", "a callable from a call no trace can name", "a function handed to the standard library",
+        "a table a helper writes into", "a table dict.update writes into", "a table written through an alias"])
 def test_a_git_argument_the_trace_cannot_follow_fails_closed(tmp_path, monkeypatch, source, why):
     """Rows for `_traced_sources`' fail-closed forms: a value the trace cannot
     follow is reported in `unresolved`, which fails the pin, rather than
