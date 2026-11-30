@@ -9,12 +9,12 @@
     "source": "bench/.runs/track-b/n3-2026-11-26b/results.jsonl"
   },
   "harness": {
-    "repo_head": "d4906ae1a7cefedea39abb0f0812a7e1ad091dbc",
+    "repo_head": "b146276d0d2da7e02df61a46828b23cf727f5872",
     "runner_dirty": false,
     "tasks_dirty": false,
     "tasks_tree": "288d39708ea0471053277c12801a67b2feab1f56",
     "runner_objects": {
-      "bench/runner": "b41a8bfee30ad46003a9f8af46cf780cdc833169",
+      "bench/runner": "0ade5abd2b843f22244c4f542d6c5126d4c256de",
       "bench/external/__init__.py": "f5539129edcd3a769837e7bee1f010ec0375be46",
       "bench/external/runner/__init__.py": "ce3f99ae2d1688a02a8a9940a8691772402024ae",
       "bench/external/runner/prepare.py": "ffa25c92ec5d1c7385a24af5f204a79e0811e685"
@@ -24,12 +24,12 @@
   },
   "harness_rows": [
     {
-      "repo_head": "d4906ae1a7cefedea39abb0f0812a7e1ad091dbc",
+      "repo_head": "b146276d0d2da7e02df61a46828b23cf727f5872",
       "runner_dirty": false,
       "tasks_dirty": false,
       "tasks_tree": "288d39708ea0471053277c12801a67b2feab1f56",
       "runner_objects": {
-        "bench/runner": "b41a8bfee30ad46003a9f8af46cf780cdc833169",
+        "bench/runner": "0ade5abd2b843f22244c4f542d6c5126d4c256de",
         "bench/external/__init__.py": "f5539129edcd3a769837e7bee1f010ec0375be46",
         "bench/external/runner/__init__.py": "ce3f99ae2d1688a02a8a9940a8691772402024ae",
         "bench/external/runner/prepare.py": "ffa25c92ec5d1c7385a24af5f204a79e0811e685"
