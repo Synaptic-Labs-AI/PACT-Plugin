@@ -337,9 +337,20 @@ def test_an_integrity_check_the_store_moved_under_decides_nothing(tmp_path, monk
     monkeypatch.setattr(
         cli, "_read_only_connection", lambda path: _TornFirstCheck(real_open(path), False)
     )
-    stamps = iter([(0, 0, 0, False), (1, 0, 0, False)])
     real_stamp = cli._store_stamp
-    monkeypatch.setattr(cli, "_store_stamp", lambda path: next(stamps, None) or real_stamp(path))
+    after_check = []
+
+    def cli_stamp(path):
+        # Keyed on the check, not on how many stamps were read: every read
+        # before the first check sees one stamp, the first after it another.
+        if not checks:
+            return (0, 0, 0, False)
+        if len(checks) == 1 and not after_check:
+            after_check.append(path)
+            return (1, 0, 0, False)
+        return real_stamp(path)
+
+    monkeypatch.setattr(cli, "_store_stamp", cli_stamp)
     # The writer moved the store, as the repeat's own stamp check sees.
     from scripts import memory_api
 
