@@ -153,7 +153,14 @@ def test_project_scopes_walk_reads_the_variable_as_git_does(tmp_path, value, cro
         result = real_stat(path, *args, **kwargs)
         return _Moved(result) if os_module.path.realpath(path) == start_real else result
 
-    monkeypatch.setattr(project_scope.os, "stat", stat)
+    class _OsWithStat:
+        """project_scope's own `os`, with `stat` swapped: the global
+        `os.stat` every other caller uses is left alone."""
+
+        def __getattr__(self, name):
+            return stat if name == "stat" else getattr(os_module, name)
+
+    monkeypatch.setattr(project_scope, "os", _OsWithStat())
     monkeypatch.setenv("GIT_DISCOVERY_ACROSS_FILESYSTEM", value)
     monkeypatch.delenv("GIT_CEILING_DIRECTORIES", raising=False)
     assert project_scope._git_metadata_at_or_above(start) is crosses
