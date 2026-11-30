@@ -1553,6 +1553,14 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             exit_code=2,
         )
 
+    if args.to_id is not None and not args.to_id.strip(" "):
+        # `--to=` given empty (an unset shell variable) is not an omitted
+        # `--to`: it never becomes the defaulted target.
+        _error(
+            "INVALID_INPUT",
+            "--to is empty, so it names no bucket. Nothing was moved.",
+            exit_code=2,
+        )
     if args.only_placed_here and not args.to_id:
         _error(
             "INVALID_INPUT",
