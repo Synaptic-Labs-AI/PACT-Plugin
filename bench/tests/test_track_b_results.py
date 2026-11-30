@@ -128,6 +128,13 @@ def _by_task_condition(rows: list[dict]) -> dict[tuple[str, str], dict]:
     return {(row["task"], row["condition"]): row for row in rows}
 
 
+def _is_sha_prefix(full: object, prefix: object) -> bool:
+    """True when prefix is an abbreviated sha (7 to 40 lowercase hex digits) that full starts
+    with; an empty or short prefix would match every sha."""
+    return (isinstance(full, str) and isinstance(prefix, str)
+            and re.fullmatch(r"[0-9a-f]{7,40}", prefix) is not None and full.startswith(prefix))
+
+
 def check_run_shape(run: Path) -> None:
     """The per-run shape contract, callable on a synthetic run directory so each arm can fail."""
     scorecard = _scorecard(run)
@@ -139,7 +146,7 @@ def check_run_shape(run: Path) -> None:
     assert summary["schema"] == "pact-bench/track-b-result/1"
     assert scorecard["run_id"] == summary["run_id"] == run.name
     assert run.parent.name == scorecard["plugin_version"] == summary["plugin_version"]
-    assert scorecard["plugin_sha"].startswith(summary["plugin_sha"])
+    assert _is_sha_prefix(scorecard["plugin_sha"], summary["plugin_sha"]), f"{run}: summary plugin_sha"
     assert isinstance(scorecard["session_timeout_seconds"], list)
     assert isinstance(scorecard["verifier_timeout_seconds"], list)
     # The pointer must RESOLVE, not merely be present: a string nobody follows still strands
@@ -187,7 +194,7 @@ def check_run_shape(run: Path) -> None:
     # Rows that predate the plugin field: the published plugin is the one the caller named.
     if not scorecard["plugin_rows"]:
         plugin = derivation.get("plugin") or {}
-        assert plugin.get("expected_sha") and str(scorecard["plugin_sha"]).startswith(plugin["expected_sha"]), (
+        assert _is_sha_prefix(scorecard["plugin_sha"], plugin.get("expected_sha")), (
             f"{run}: a re-derivation must name the plugin it was checked against"
         )
 
@@ -636,7 +643,7 @@ def check_benchmarks(rows: list[dict[str, str]], scorecards: list[dict]) -> None
         matches = [
             row
             for row in unmatched
-            if scorecard["plugin_sha"].startswith(row["Plugin SHA"])
+            if _is_sha_prefix(scorecard["plugin_sha"], row["Plugin SHA"])
             and tuple(row[cell] for cell in BENCHMARK_CELLS) == expected
         ]
         assert matches, f"{scorecard['run_id']}: no BENCHMARKS.md row carries its version, SHA and numbers"
@@ -753,6 +760,21 @@ def test_ledger_pairs_two_runs_of_one_version_and_sha() -> None:
         check_benchmarks(rows[:1], [first, second])
     with pytest.raises(AssertionError, match="no committed run"):
         check_benchmarks(rows, [first])
+
+
+@pytest.mark.parametrize("sha", ["", "abc"], ids=["empty", "short"])
+def test_a_ledger_row_needs_a_real_sha_prefix(sha: str) -> None:
+    scorecard = _report_scorecard()
+    with pytest.raises(AssertionError, match="no BENCHMARKS.md row"):
+        check_benchmarks([_ledger_row(scorecard, sha)], [scorecard])
+
+
+@pytest.mark.parametrize("sha", ["", "abc"], ids=["empty", "short"])
+def test_a_summary_needs_a_real_sha_prefix(tmp_path: Path, sha: str) -> None:
+    scorecard, summary = _documents(_results())
+    summary["plugin_sha"] = sha
+    with pytest.raises(AssertionError, match="summary plugin_sha"):
+        check_run_shape(_synthetic_run(tmp_path, scorecard, summary))
 
 
 LEAK_PATTERNS = (
