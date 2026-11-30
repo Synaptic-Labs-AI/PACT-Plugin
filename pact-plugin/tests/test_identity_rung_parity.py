@@ -2158,11 +2158,15 @@ def _layout_predicate_forms() -> tuple:
     values its module globals hold, so it runs once per process for each
     text and each set of those values (`_layout_predicate_forms_of`), and
     each caller gets its own copy of the result."""
-    predicates, unresolved = _layout_predicate_forms_of(
-        Path(pi.__file__).read_text(encoding="utf-8"),
-        tuple(sorted((name, id(value)) for name, value in vars(pi).items())),
-    )
+    key = tuple(sorted((name, id(value)) for name, value in vars(pi).items()))
+    # The key names each global by id(), so the objects are kept alive with
+    # it: a freed global's id could otherwise be reused and serve a stale walk.
+    _LAYOUT_KEY_OBJECTS.setdefault(key, tuple(vars(pi).values()))
+    predicates, unresolved = _layout_predicate_forms_of(Path(pi.__file__).read_text(encoding="utf-8"), key)
     return set(predicates), collections.Counter(unresolved)
+
+
+_LAYOUT_KEY_OBJECTS: dict = {}
 
 
 @functools.lru_cache(maxsize=None)
@@ -3041,7 +3045,7 @@ class TestTheGitCallFloorWithAPin:
     def test_every_pinned_layout_runs_the_documented_counts(self, pinned_git_calls):
         pinned, _unpinned = pinned_git_calls
         ranges = collections.defaultdict(list)
-        for (layout, route), (calls, _answer) in pinned.items():
+        for (layout, route), (calls, _bound_id) in pinned.items():
             ranges[(layout, _rung_family(route))].append(calls)
         measured = collections.defaultdict(dict)
         for (layout, rung), values in ranges.items():
