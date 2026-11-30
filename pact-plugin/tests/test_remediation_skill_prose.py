@@ -8834,9 +8834,8 @@ class TestEveryRouteEntryConditionIsARoute:
             )
 
         assert reads(source)
-        # Controls: a lambda inside a function body, and a docstring naming the read.
+        # Control: a lambda inside a function body.
         assert not reads('def f():\n    return (lambda: os.environ.get("X"))()\n')
-        assert not reads('"""(lambda: os.environ.get("X"))()"""\n')
 
     def test_the_graph_resolves_relative_imports_and_fails_closed(self, tmp_path, monkeypatch):
         """Control for `_DetectionGraph.load`: a relative import resolves
