@@ -9018,7 +9018,7 @@ def test_route_inputs_reads_both_key_parameters_and_a_self_call(tmp_path, monkey
 def test_a_held_value_proof_does_not_reuse_a_freed_node(tmp_path, monkeypatch):
     """`_holds` remembers what it has proved by node identity. The name
     node it builds for `module.NAME` must stay alive for the proof, or the
-    next one built can take its address and read as already proved: here
+    next one built can take its address and read as already proved: then
     `m2.GOOD + m2.BAD` would hold because `m2.GOOD` does."""
     import ast
     import sys
@@ -9043,4 +9043,21 @@ def test_a_held_value_proof_does_not_reuse_a_freed_node(tmp_path, monkeypatch):
         return _holds(graph, "pkg.m", function, returned, 0, True, set())
 
     assert (holds("good"), holds("bad")) == (True, False)  # control
-    assert all(holds("both") is False for _ in range(50))
+    assert holds("both") is False
+    # Whether a freed node's address is reused is up to the allocator, so
+    # pin the cause instead: every proof of `m2.GOOD` is handed one node,
+    # kept alive, so no later node can share its address. The spy keeps a
+    # reference to each node it sees, so two distinct nodes stay distinct.
+    module = sys.modules[__name__]
+    real = module._holds
+    handed = []
+
+    def spy(graph, where, scope, value, *rest):
+        if isinstance(value, ast.Name) and value.id == "GOOD" and where == "pkg.m2":
+            handed.append(value)
+        return real(graph, where, scope, value, *rest)
+
+    monkeypatch.setattr(module, "_holds", spy)
+    for _ in range(3):
+        holds("good")
+    assert len(handed) >= 3 and len({id(node) for node in handed}) == 1, handed
