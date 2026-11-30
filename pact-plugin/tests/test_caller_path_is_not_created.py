@@ -294,7 +294,6 @@ class TestTheCreatingRouteKeepsItsHardening:
                 "a brand-new store created through the schema factory is not "
                 "0600"
             )
-            hardened = 0
             for suffix in ("-wal", "-shm"):
                 sidecar = Path(str(store) + suffix)
                 assert sidecar.exists(), (
@@ -305,8 +304,6 @@ class TestTheCreatingRouteKeepsItsHardening:
                 assert stat.S_IMODE(sidecar.stat().st_mode) == 0o600, (
                     f"the {suffix} sidecar is not 0600"
                 )
-                hardened += 1
-            assert hardened == 2, "both WAL sidecars must be asserted"
 
 
 class TestAPresentButUnreadableStoreIsAnError:
