@@ -339,10 +339,11 @@ def _session_exception(row: dict[str, Any]) -> bool:
     return bool(error.split("; evidence:", 1)[0].strip())
 
 
-def _evidence(run_dir: Path) -> dict[str, Any]:
+def _evidence(run_dir: Path, condition: str) -> dict[str, Any]:
     """The runner's own evidence reader (track_b.collect_evidence): a value the retained run did
-    not record stays None, never 0. Parser errors are kept on the row under evidence_errors."""
-    evidence, errors = track_b.collect_evidence(run_dir / "config")
+    not record stays None, never 0, and a PACT run with no session journal has unrecorded
+    handoffs. Parser errors are kept on the row under evidence_errors."""
+    evidence, errors = track_b.collect_evidence(run_dir / "config", journal_expected=condition == "pact")
     return {**evidence, "evidence_errors": errors}
 
 
@@ -369,7 +370,7 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
         session_exception=_session_exception(row),
         error=row.get("error"),
     )
-    new.update(_evidence(run_dir))
+    new.update(_evidence(run_dir, str(row["condition"])))
     # The paths this row was scored from (inside --source); the recorded absolute path is kept
     # as data only, because it names where the session ran, not where the retained run is now.
     new.update(workspace=str(_workspace(run_dir)), log=str(run_dir / "pty.log"),

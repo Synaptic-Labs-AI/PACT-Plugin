@@ -116,10 +116,46 @@ def test_reverify_reads_evidence_through_the_runner_rule(tmp_path: Path) -> None
 
     run_dir = tmp_path / "run"
     _journal(run_dir / "config", 0)
-    evidence = reverify._evidence(run_dir)
+    evidence = reverify._evidence(run_dir, "solo")
     assert evidence["tokens"] is None and evidence["journal"]["handoffs"] == 0 and evidence["evidence_errors"] == []
-    gone = reverify._evidence(tmp_path / "no-run")
+    gone = reverify._evidence(tmp_path / "no-run", "solo")
     assert gone["tokens"] is None and gone["journal"] is None and gone["evidence_errors"] == ["FileNotFoundError: config tree missing: config"]
+
+
+def test_an_unlistable_evidence_directory_leaves_the_value_unrecorded(tmp_path: Path) -> None:
+    """A transcript directory the reader cannot list would drop its files from the total, which
+    would then be published as measured: the value is None with a note instead."""
+    config = tmp_path / "config"
+    _write_transcript(config, [{"type": "assistant", "requestId": "r1",
+                                "message": {"id": "m1", "usage": {"input_tokens": 100, "output_tokens": 5}}}])
+    locked = config / "projects" / "locked"
+    locked.mkdir(parents=True)
+    (locked / "s.jsonl").write_text(json.dumps({"type": "assistant", "requestId": "r2", "message": {
+        "id": "m2", "usage": {"input_tokens": 100, "output_tokens": 5}}}) + "\n", encoding="utf-8")
+    assert track_b.collect_evidence(config)[0]["tokens"] == 210
+    locked.chmod(0)
+    try:
+        evidence, errors = track_b.collect_evidence(config)
+    finally:
+        locked.chmod(0o700)
+    assert evidence["tokens"] is None and evidence["subagents"] is None
+    assert any(note.startswith("EvidenceUnreadable: tokens: unlistable directory") for note in errors), errors
+
+
+def test_a_pact_run_without_a_session_journal_has_unrecorded_handoffs(tmp_path: Path) -> None:
+    """The PACT arm's plugin writes a session journal: none at all is a missing value, never zero
+    handoffs. The solo arm has no plugin, so its zero is measured."""
+    from runner import reverify
+
+    config = tmp_path / "run" / "config"
+    _write_transcript(config, [])
+    solo, solo_errors = track_b.collect_evidence(config)
+    assert solo["journal"]["handoffs"] == 0 and solo_errors == []
+    pact, pact_errors = track_b.collect_evidence(config, journal_expected=True)
+    assert pact["journal"] is None and pact["tokens"] == 0
+    assert pact_errors == ["EvidenceUnreadable: journal: no session journal in a run whose plugin writes one"]
+    assert reverify._evidence(tmp_path / "run", "pact")["journal"] is None
+    assert reverify._evidence(tmp_path / "run", "solo")["journal"]["handoffs"] == 0
 
 
 def test_an_evidence_note_publishes_the_exception_type(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

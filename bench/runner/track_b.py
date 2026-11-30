@@ -508,7 +508,13 @@ def _evidence_files(root: Path, name: str | None = None, parent: str | None = No
     found: list[Path] = []
     if root.is_symlink() or not root.is_dir():
         return found
-    for directory, _dirs, files in os.walk(root, followlinks=False):
+
+    def refuse(exc: OSError) -> None:
+        # A directory that cannot be listed would drop its files silently, and a total over the
+        # rest would read as measured: the value is unrecorded instead.
+        raise EvidenceUnreadable(f"unlistable directory: {os.path.relpath(exc.filename or root, root)}")
+
+    for directory, _dirs, files in os.walk(root, followlinks=False, onerror=refuse):
         if parent is not None and Path(directory).name != parent:
             continue
         for item in files:
@@ -552,10 +558,13 @@ def _transcript_root(config_dir: Path) -> Path:
     return projects if projects.is_dir() and not projects.is_symlink() else config_dir
 
 
-def parse_journal(config_dir: Path) -> dict[str, Any]:
+def parse_journal(config_dir: Path, expected: bool = False) -> dict[str, Any]:
     """Merge EVERY session journal under the child's config tree. Reading one file by mtime
-    undercounts when in-process teammates write their own journals."""
+    undercounts when in-process teammates write their own journals. expected (the PACT arm,
+    whose plugin writes one) makes a tree with no journal unrecorded, never zero handoffs."""
     files = _evidence_files(config_dir, name="session-journal.jsonl")
+    if expected and not files:
+        raise EvidenceUnreadable("no session journal in a run whose plugin writes one")
     rows = [row for path in files for row in _jsonl_rows(path) if isinstance(row, dict)]
     commits = [row for row in rows if row.get("type") == "commit"]
     return {
@@ -617,7 +626,7 @@ def parse_tokens(config_dir: Path) -> int:
     return total + sum(sum(kept.values()) for kept in responses.values())
 
 
-def collect_evidence(config_dir: Path) -> tuple[dict[str, Any], list[str]]:
+def collect_evidence(config_dir: Path, journal_expected: bool = False) -> tuple[dict[str, Any], list[str]]:
     """({journal, subagents, tokens}, errors) for one run's config tree. Each value is None when
     it was not recorded: the tree is absent (a failed archive), its parser raised, or, for
     tokens, no transcript file exists (an empty tree is missing usage, not zero usage). The
@@ -626,17 +635,26 @@ def collect_evidence(config_dir: Path) -> tuple[dict[str, Any], list[str]]:
     if config_dir.is_symlink() or not config_dir.is_dir():
         return evidence, [f"FileNotFoundError: config tree missing: {config_dir.name}"]
     errors: list[str] = []
-    for key, parser in (("journal", parse_journal), ("subagents", parse_subagents), ("tokens", parse_tokens)):
+    parsers = (
+        ("journal", lambda tree: parse_journal(tree, expected=True) if journal_expected else parse_journal(tree)),
+        ("subagents", parse_subagents),
+        ("tokens", parse_tokens),
+    )
+    for key, parser in parsers:
         try:
             evidence[key] = parser(config_dir)
         except Exception as exc:
             # Type first: _error_parts reads the exception type from the head of an evidence note.
             errors.append(f"{type(exc).__name__}: {key}: {exc}")
-    transcripts = [
-        path for path in _evidence_files(_transcript_root(config_dir)) if path.name != "session-journal.jsonl"
-    ]
-    if evidence["tokens"] is not None and not transcripts:
-        evidence["tokens"] = None
+    if evidence["tokens"] is not None:
+        try:
+            transcripts = [
+                path for path in _evidence_files(_transcript_root(config_dir)) if path.name != "session-journal.jsonl"
+            ]
+        except EvidenceUnreadable:
+            transcripts = []  # parse_tokens walked the same tree, so this cannot differ; fail closed
+        if not transcripts:
+            evidence["tokens"] = None
     return evidence, errors
 
 
@@ -1100,8 +1118,9 @@ def archive_live(live: Path, run_dir: Path) -> dict[str, Any]:
     from the private job directory into run_dir (workspace/, config/, plugin/), so finished work is no longer reachable
     under the shared temp root. A rename when both sit on one filesystem; otherwise a copy that
     keeps links as links and skips special files, then removal of the source. Returns
-    {"workspace": path or None, "skipped_special": n, "error": text or None}."""
-    record: dict[str, Any] = {"workspace": None, "skipped_special": 0, "error": None}
+    {"workspace": path or None, "skipped_special": n, "error": text or None, "archived": the
+    names moved or copied whole}."""
+    record: dict[str, Any] = {"workspace": None, "skipped_special": 0, "error": None, "archived": []}
     try:
         for name in ("config", "workspace", "plugin"):
             source = live / name
@@ -1124,6 +1143,7 @@ def archive_live(live: Path, run_dir: Path) -> dict[str, Any]:
                 # The subject's tree: it may hold read-only directories.
                 _remove_tree(source)
                 record["skipped_special"] += len(skipped)
+            record["archived"].append(name)
         if (run_dir / "workspace").is_dir():
             record["workspace"] = str(run_dir / "workspace")
     except (OSError, shutil.Error) as exc:
@@ -2378,7 +2398,13 @@ def run_one(
         archive = archive_live(live, run_dir)
         result["live_workspace"] = str(workspace)
         result["workspace"] = archive["workspace"] or str(workspace)
-        evidence, evidence_errors = collect_evidence(run_dir / "config")
+        if archive["error"] is not None and "config" not in archive.get("archived", []):
+            # The config move failed part way: run_dir/config, if it exists, is a partial copy,
+            # and a total read from it would be published as measured.
+            evidence = {"journal": None, "subagents": None, "tokens": None}
+            evidence_errors = ["ArchiveError: config tree not archived whole; evidence not read"]
+        else:
+            evidence, evidence_errors = collect_evidence(run_dir / "config", journal_expected=condition == "pact")
         result.update(evidence)
         for note in evidence_errors:
             result["error"] = (result["error"] or "") + f"; evidence: {note}"

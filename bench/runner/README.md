@@ -66,7 +66,10 @@ evidence file the bounded reader refused (a link, a FIFO or device, or a file
 over 64 MiB) or that holds a line that is not JSON: the value is missing with an
 `EvidenceUnreadable` note, never a total over the files that could be read. Only
 a final line cut off mid-write (no newline after it) is skipped, because the
-session group is killed.
+session group is killed. A directory in the evidence tree that cannot be listed
+makes its values missing the same way, a PACT run with no session journal has
+missing handoffs (its plugin writes one; a solo run's zero is measured), and no
+evidence is read from a config tree whose archive move failed part way.
 
 `--retry-errors` re-runs only `error` rows in an existing run-id, and only those
 inside this invocation's `--tasks`, `--conditions` and `--samples` (an error row

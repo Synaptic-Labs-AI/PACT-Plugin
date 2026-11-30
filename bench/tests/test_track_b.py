@@ -689,9 +689,44 @@ def test_a_verifier_raise_publishes_its_own_error_type(
     if evidence_note:
         monkeypatch.setattr(
             track_b, "collect_evidence",
-            lambda config: ({"journal": None, "subagents": None, "tokens": None}, ["EvidenceUnreadable: tokens: x"]),
+            lambda config, **kwargs: ({"journal": None, "subagents": None, "tokens": None}, ["EvidenceUnreadable: tokens: x"]),
         )
     result = track_b.run_one(task, "solo", 1, "run-1", probe, out_root, tmp_path / "temp", 60)
     assert result["status"] == "error"
     [unmeasured] = track_b._unmeasured_rows([result])
     assert (unmeasured["error_type"], unmeasured["error_stage"]) == ("VerifierError", None)
+
+
+
+def test_evidence_is_not_read_from_a_partly_archived_config_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An archive that failed before the config tree was moved whole leaves, at most, a partial
+    copy in run_dir: totals read from it would be published as measured, so nothing is read."""
+    task, probe = _run_one_fixture(tmp_path)
+    clock = _Clock()
+    _install_fake_pexpect(monkeypatch, _FakeChild(tmp_path / "DONE", "sentinel", clock))
+    monkeypatch.setattr(track_b, "time", clock)
+    monkeypatch.setattr(track_b, "run_hidden_tests",
+                        lambda *args, **kwargs: {"passed": True, "verdict": "pass", "rc": 0, "counts": {}, "output_tail": ""})
+    monkeypatch.setattr(track_b, "archive_live", lambda live, run_dir: {
+        "workspace": None, "skipped_special": 0, "error": "OSError: disk full", "archived": []})
+    read: list[Path] = []
+    monkeypatch.setattr(track_b, "collect_evidence", lambda config, **kwargs: read.append(config) or (
+        {"journal": None, "subagents": None, "tokens": 999}, []))
+    result = track_b.run_one(task, "solo", 1, "run-1", probe, tmp_path / "out", tmp_path / "temp", 60)
+    assert read == [] and result["tokens"] is None
+    assert "ArchiveError: config tree not archived whole" in result["error"]
+    # A config tree that was archived whole is still read, even when a later item failed.
+    monkeypatch.setattr(track_b, "archive_live", lambda live, run_dir: {
+        "workspace": None, "skipped_special": 0, "error": "OSError: disk full", "archived": ["config"]})
+    result = track_b.run_one(task, "solo", 2, "run-1", probe, tmp_path / "out", tmp_path / "temp", 60)
+    assert len(read) == 1 and result["tokens"] == 999
+    # Only the PACT arm, whose plugin writes a session journal, expects one.
+    expected: list[object] = []
+    monkeypatch.setattr(track_b, "collect_evidence", lambda config, **kwargs: expected.append(kwargs.get("journal_expected")) or (
+        {"journal": None, "subagents": None, "tokens": None}, []))
+    (probe / "pact-plugin").mkdir()
+    for condition in ("solo", "pact"):
+        track_b.run_one(task, condition, 3, "run-1", probe, tmp_path / "out", tmp_path / "temp", 60)
+    assert expected == [False, True]
