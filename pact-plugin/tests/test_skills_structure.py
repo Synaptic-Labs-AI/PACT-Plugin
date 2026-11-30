@@ -82,8 +82,10 @@ def _collection_population(relative_dir, pattern):
             raise
         if PLUGIN_ROOT.name == "pact-plugin":
             raise
+        # The refusal names the one directory that answered nothing; the
+        # request may name six.
         pytest.skip(
-            f"installed layout {PLUGIN_ROOT} ships no {relative_dir!r}; "
+            f"installed layout {PLUGIN_ROOT}: {exc}; "
             "the structural claims are about the dev checkout",
             allow_module_level=True,
         )
@@ -509,6 +511,32 @@ class TestTrackedSkillPopulation:
             ) from exc
         else:
             raise AssertionError("the refusal did not surface at all")
+
+    def test_layout_skip_names_the_directory_that_is_missing(
+            self, tmp_path, monkeypatch):
+        """Five of the six instruction directories are tracked and one is not:
+        the skip names that one, as the helper's refusal does, and no other.
+
+        It printed the whole list, so a reader was told that agents, commands,
+        protocols, reference, skills and templates were all missing.
+        """
+        install = tmp_path / "PACT" / "installed"
+        for name in ("agents", "commands", "protocols", "reference", "skills"):
+            (install / name).mkdir(parents=True)
+            (install / name / "a.md").write_text("a\n", encoding="utf-8")
+        self._git(tmp_path, "init", "-q")
+        self._git(tmp_path, "add", "-A")
+        # The population asks for "<plugin directory name>/<directory>", a path
+        # under the repository root, so the root is the plugin's parent.
+        monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path / "PACT")
+        monkeypatch.setitem(globals(), "PLUGIN_ROOT", install)
+
+        with pytest.raises(pytest.skip.Exception) as skipped:
+            _instruction_surface_population()
+        reason = str(skipped.value)
+        assert "installed/templates" in reason, reason
+        for name in ("agents", "commands", "protocols", "reference", "skills"):
+            assert f"installed/{name}" not in reason, reason
 
     def test_tracked_incomplete_skill_directory_still_fails(self, tmp_path):
         skills = tmp_path / "pact-plugin" / "skills"
