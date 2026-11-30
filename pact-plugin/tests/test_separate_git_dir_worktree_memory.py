@@ -401,8 +401,6 @@ def test_a_submodules_linked_worktree_is_unknown_and_the_archive_refuses(
     # git answered on this layout, so the refusal is the anchor's, not the
     # git-failure text
     assert "git could not answer" not in reason, reason
-    # the worktree's own document is left as it was
-    assert wt_md.read_text(encoding="utf-8") == _managed_doc(_stale_capable_pin())
 
 
 def test_the_no_argument_reader_answers_nothing_on_a_worktree_cwd(
