@@ -141,6 +141,7 @@ REVERIFY_API = (
     "harness_provenance", "load_task", "lock_dir", "population", "probe_provenance", "provider_token",
     "read_result_rows", "redact_row", "redact_tree", "retried_attempts", "run_hidden_tests",
     "special_files", "sweep_run_processes", "tree_fingerprint",
+    "unusable_workspace", "unusable_workspace_result",
 )
 
 
@@ -783,6 +784,38 @@ def _discard_tree(path: Path) -> None:
         shutil.rmtree(path, ignore_errors=True)
 
 
+def unusable_workspace(workspace: Path) -> str | None:
+    """"a link" or "not a directory" when the subject left its workspace so, else None (a
+    directory, or nothing there). Decided with lstat, before anything follows the path. The one
+    check run_hidden_tests and the re-verification share: the subject is graded on nothing it
+    did not leave in place, so such a workspace is the subject's measured fail."""
+    try:
+        info = os.lstat(workspace)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISDIR(info.st_mode):
+        return None
+    return "a link" if stat.S_ISLNK(info.st_mode) else "not a directory"
+
+
+def unusable_workspace_result(unusable: str) -> dict[str, Any]:
+    """run_hidden_tests' result for a workspace unusable_workspace refused: verdict fail, never
+    run, with workspace_unverifiable naming why."""
+    return {
+        "rc": None,
+        "passed": False,
+        "verdict": "fail",
+        "replaced_hidden_tests": None,
+        "workspace_made_writable": False,
+        "workspace_unverifiable": f"the workspace is {unusable}",
+        "attempts": 0,
+        "timed_out": False,
+        "counts": verdict.empty_counts(),
+        "attempt_records": [],
+        "output_tail": f"hidden tests were not run: the workspace is {unusable}",
+    }
+
+
 def run_hidden_tests(
     task: Task, workspace: Path, run_dir: Path, attempts: int = 2, marker: str | None = None
 ) -> dict[str, Any]:
@@ -805,27 +838,10 @@ def run_hidden_tests(
     replaced_hidden_tests = None
     workspace_made_writable = False
     # The subject may have replaced its workspace with a link (to a solved tree, say): it is
-    # graded on nothing it did not leave in place, so a link or non-directory is the
-    # subject's unverifiable outcome, decided before anything follows it.
-    try:
-        info = os.lstat(workspace)
-        unusable = None if stat.S_ISDIR(info.st_mode) else ("a link" if stat.S_ISLNK(info.st_mode) else "not a directory")
-    except FileNotFoundError:
-        unusable = None  # nothing to follow: copytree creates it
+    # graded on nothing it did not leave in place. Nothing there is fine: copytree creates it.
+    unusable = unusable_workspace(workspace)
     if unusable is not None:
-        return {
-            "rc": None,
-            "passed": False,
-            "verdict": "fail",
-            "replaced_hidden_tests": None,
-            "workspace_made_writable": False,
-            "workspace_unverifiable": f"the workspace is {unusable}",
-            "attempts": 0,
-            "timed_out": False,
-            "counts": verdict.empty_counts(),
-            "attempt_records": [],
-            "output_tail": f"hidden tests were not run: the workspace is {unusable}",
-        }
+        return unusable_workspace_result(unusable)
     try:
         try:
             workspace_made_writable = _make_dir_writable(workspace)

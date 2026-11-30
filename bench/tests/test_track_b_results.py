@@ -189,7 +189,8 @@ def check_run_shape(run: Path) -> None:
     integrity = derivation["integrity"]
     assert integrity["checks"], f"{run}: integrity names no checks"
     assert integrity["rows"] == scorecard["n_runs"], f"{run}: integrity did not cover every row"
-    failed = integrity["rows"] - integrity["passed"]
+    # A row integrity could not check (an unusable workspace) is a measured fail, not a failure.
+    failed = integrity["rows"] - integrity["passed"] - integrity.get("not_checked", 0)
     assert 0 <= failed <= len(scorecard["unmeasured"]), f"{run}: a row that failed integrity is counted as measured"
     # Rows that predate the plugin field: the published plugin is the one the caller named.
     if not scorecard["plugin_rows"]:
@@ -402,6 +403,9 @@ def test_integrity_must_cover_every_row_and_failures_must_be_unmeasured(tmp_path
     failed = {"checks": ["HEAD"], "rows": 6, "passed": 5, "rows_with_untracked_files": 0}
     with pytest.raises(AssertionError, match="failed integrity"):
         check_run_shape(_derived_run(tmp_path / "failed", _derivation(integrity=failed)))
+    # A measured row whose workspace was a link: integrity not checked, not failed.
+    linked = {"checks": ["HEAD"], "rows": 6, "passed": 5, "not_checked": 1, "rows_with_untracked_files": 0}
+    check_run_shape(_derived_run(tmp_path / "linked", _derivation(integrity=linked)))
     unchecked = {"checks": [], "rows": 6, "passed": 6, "rows_with_untracked_files": 0}
     with pytest.raises(AssertionError, match="no checks"):
         check_run_shape(_derived_run(tmp_path / "unchecked", _derivation(integrity=unchecked)))

@@ -22,7 +22,9 @@ WHAT THIS OWNS
     harness names this host's CLI as verifier_claude_version, never as the sessions' version.
 
 A row that fails integrity is status "error" (no verdict produced) and leaves n; the original
-verdict is never reused for it.
+verdict is never reused for it. A workspace the subject left as a link or a non-directory is
+scored as the runner scores it (track_b.unusable_workspace): a measured fail, with integrity
+recorded as not checked rather than failed, and it does not by itself make the exit code 1.
 
 SCOPE
   Runs recorded before the shipped runner only: rows with no harness, isolation, plugin or model
@@ -272,7 +274,9 @@ def check_integrity(row: dict[str, Any], run_dir: Path) -> tuple[list[str], list
     failures: list[str] = []
     workspace = _workspace(run_dir)
     log = run_dir / "pty.log"
-    if not workspace.is_dir() or workspace.is_symlink():
+    if workspace.is_symlink():
+        return [f"workspace is a link: {workspace}"], []
+    if not workspace.is_dir():
         return [f"workspace missing: {workspace}"], []
     if not log.is_file():
         return [f"pty.log missing: {log}"], []
@@ -399,9 +403,16 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
     # as data only, because it names where the session ran, not where the retained run is now.
     new.update(workspace=str(_workspace(run_dir)), log=str(run_dir / "pty.log"),
                recorded_workspace=row.get("workspace"))
-    failures, untracked = check_integrity(row, run_dir)
+    # A workspace the subject left as a link or a non-directory is the runner's measured fail
+    # (track_b.unusable_workspace), never an integrity error: there is no tree to check, so
+    # integrity is recorded as not checked rather than failed.
+    unusable = track_b.unusable_workspace(_workspace(run_dir))
+    failures, untracked = ([], []) if unusable is not None else check_integrity(row, run_dir)
     new["integrity"] = {"passed": not failures, "failures": failures, "untracked": untracked}
-    if failures:
+    if unusable is not None:
+        new["integrity"].update(passed=None, not_checked=f"the workspace is {unusable}")
+        new["hidden"] = track_b.unusable_workspace_result(unusable)
+    elif failures:
         new["hidden"] = {"rc": None, "passed": False, "verdict": "error", "output_tail": "; ".join(failures)}
         new["error"] = "IntegrityError: " + "; ".join(failures)
     else:
@@ -658,6 +669,7 @@ def _write_reverification(
     verify_redacted, verify_failed = track_b.redact_tree([out / "verify"], [token] if token else [])
     (out / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     integrity_passed = sum(1 for row in rows if row["integrity"]["passed"])
+    integrity_not_checked = sum(1 for row in rows if row["integrity"]["passed"] is None)
     # Recorded only when every row records its cap: one row's record says nothing of the rest.
     caps_recorded = sum(1 for row in rows if row.get("session_timeout_seconds"))
     session_recorded = bool(rows) and caps_recorded == len(rows)
@@ -699,6 +711,9 @@ def _write_reverification(
             "checks": INTEGRITY_CHECKS,
             "rows": len(rows),
             "passed": integrity_passed,
+            # Rows whose workspace the subject left as a link or a non-directory: measured fails
+            # with no tree to check, so neither passed nor failed.
+            "not_checked": integrity_not_checked,
             # Untracked session output was copied with the workspace and scored, as originally.
             "rows_with_untracked_files": sum(1 for row in rows if row["integrity"]["untracked"]),
             # Workspace-relative paths only, one record per row that had untracked files.
@@ -769,7 +784,8 @@ def reverify_exit_code(
         not str(row.get("error") or "").startswith("VerifierError") and row.get("status") != "no_verdict" for row in rows
     )
     cleaned = all(not row.get("scratch_cleanup_error") for row in rows) and not verify_redaction_failed
-    return 0 if rows and judged and cleaned and all(row["integrity"]["passed"] for row in rows) else 1
+    # A row integrity could not check (an unusable workspace) is a measured fail, not a failure.
+    return 0 if rows and judged and cleaned and all(row["integrity"]["passed"] is not False for row in rows) else 1
 
 
 if __name__ == "__main__":

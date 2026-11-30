@@ -450,7 +450,30 @@ def test_integrity_refuses_a_linked_workspace(tmp_path: Path) -> None:
     other = tmp_path / "elsewhere"
     (run_dir / "workspace").rename(other)
     (run_dir / "workspace").symlink_to(other)
-    assert reverify.check_integrity(row, run_dir)[0] == [f"workspace missing: {run_dir / 'workspace'}"]
+    assert reverify.check_integrity(row, run_dir)[0] == [f"workspace is a link: {run_dir / 'workspace'}"]
+
+
+@pytest.mark.parametrize("shape", ["link", "file"])
+def test_reverify_scores_an_unusable_workspace_as_the_runner_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """A workspace the subject left as a link or a non-directory is the runner's measured fail
+    (run_hidden_tests), never an integrity error out of n, and it does not fail the exit code."""
+    row, source, tasks = _reverify_fixture(tmp_path)
+    workspace = Path(row["workspace"])
+    other = tmp_path / "elsewhere"
+    workspace.rename(other)
+    if shape == "link":
+        workspace.symlink_to(other)
+    else:
+        workspace.write_text("not a tree\n", encoding="utf-8")
+    monkeypatch.setattr(reverify.track_b, "sweep_run_processes", lambda marker, roots: [])
+    new = reverify.reverify_row(row, source, tmp_path / "out", tasks)
+    task = track_b.load_task(tasks / "t")
+    assert new["hidden"] == track_b.run_hidden_tests(task, workspace, tmp_path / "live-run")
+    assert new["status"] == "hidden_fail" and not new.get("error")
+    assert new["integrity"]["passed"] is None and new["integrity"]["not_checked"].startswith("the workspace is ")
+    assert reverify.reverify_exit_code([new]) == 0
 
 
 def test_reverify_scores_the_copy_in_the_source_it_was_given(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
