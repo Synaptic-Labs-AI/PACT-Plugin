@@ -28,7 +28,6 @@ import shutil
 import stat
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
 
 # Add hooks directory to path for shared package imports
@@ -630,20 +629,6 @@ def _warn_ledger_fault(slug_dir: Path, faults: list) -> None:
         )
 
 
-def _aware_iso_timestamp(value: object) -> bool:
-    """Whether `value` is an ISO-8601 timestamp that carries its time zone.
-
-    The prune ledger's `started_at` is compared with a file's ctime, so a
-    naive timestamp (no zone) would have to be guessed at, and is refused.
-    """
-    if not isinstance(value, str) or not value:
-        return False
-    try:
-        return datetime.fromisoformat(value).tzinfo is not None
-    except ValueError:
-        return False
-
-
 def _pruned_session_line(entry: Path) -> str | None:
     """The prune-ledger line for the session folder `entry`, or None.
 
@@ -673,7 +658,8 @@ def _pruned_session_line(entry: Path) -> str | None:
             return None
         os.stat(project_dir)
         line = {"session_id": session_id, "project_dir": project_dir}
-        if _aware_iso_timestamp(started_at):
+        # `read_session_record` gives a zone-aware ISO start or none at all.
+        if started_at is not None:
             line["started_at"] = started_at
         return json.dumps(line) + "\n"
     except Exception:
