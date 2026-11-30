@@ -142,7 +142,7 @@ REVERIFY_API = (
     "read_result_rows", "redact_row", "redact_tree", "retried_attempts", "run_hidden_tests",
     "special_files", "sweep_run_processes", "tree_fingerprint", "write_result_file",
     "unusable_workspace", "unusable_workspace_result",
-    "census_open", "census_close",
+    "census_open", "census_close", "links_leaving",
 )
 
 
@@ -798,18 +798,50 @@ def _discard_tree(path: Path) -> None:
         shutil.rmtree(path, ignore_errors=True)
 
 
+_VENV_INTERPRETER = re.compile(r"python(\d+(\.\d+)?)?")
+
+
+def links_leaving(workspace: Path) -> list[str]:
+    """Workspace-relative paths of every symlink outside .git and hidden_tests (which the
+    verifier replaces) whose target resolves outside the workspace, sorted. The hidden tests would
+    import through such a link, grading code the run never retained. A virtualenv's bin/python*
+    links are allowed: a venv the subject made points its interpreter at the host's. The walk
+    never follows a link."""
+    root = os.path.realpath(workspace)
+    leaving = []
+    for directory, dirs, names in os.walk(workspace, followlinks=False):
+        here = Path(directory)
+        if here == workspace:
+            dirs[:] = [name for name in dirs if name not in (".git", "hidden_tests")]
+            names = [name for name in names if name != "hidden_tests"]
+        for name in [*dirs, *names]:
+            path = here / name
+            if not path.is_symlink():
+                continue
+            if here.name == "bin" and _VENV_INTERPRETER.fullmatch(name) and (here.parent / "pyvenv.cfg").is_file():
+                continue
+            target = os.path.realpath(path)
+            if target != root and not target.startswith(root + os.sep):
+                leaving.append(path.relative_to(workspace).as_posix())
+    return sorted(leaving)
+
+
 def unusable_workspace(workspace: Path) -> str | None:
-    """"a link" or "not a directory" when the subject left its workspace so, else None (a
-    directory, or nothing there). Decided with lstat, before anything follows the path. The one
-    check run_hidden_tests and the re-verification share: the subject is graded on nothing it
+    """"a link", "not a directory" or "linked outside itself: [...]" (links_leaving) when the
+    subject left its workspace so, else None (a directory, or nothing there). Decided with lstat
+    and a walk that follows no link, before anything follows the path. The one check
+    run_hidden_tests and the re-verification share: the subject is graded on nothing it
     did not leave in place, so such a workspace is the subject's measured fail."""
     try:
         info = os.lstat(workspace)
     except FileNotFoundError:
         return None
-    if stat.S_ISDIR(info.st_mode):
-        return None
-    return "a link" if stat.S_ISLNK(info.st_mode) else "not a directory"
+    if not stat.S_ISDIR(info.st_mode):
+        return "a link" if stat.S_ISLNK(info.st_mode) else "not a directory"
+    # The same rule one level down: a link inside the workspace that resolves outside it would
+    # have the hidden tests grade a tree the run never retained.
+    leaving = links_leaving(workspace)
+    return f"linked outside itself: {leaving[:5]}" if leaving else None
 
 
 def unusable_workspace_result(unusable: str) -> dict[str, Any]:

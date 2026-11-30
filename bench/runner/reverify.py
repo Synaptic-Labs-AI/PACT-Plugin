@@ -23,8 +23,9 @@ WHAT THIS OWNS
     harness names this host's CLI as verifier_claude_version, never as the sessions' version.
 
 A row that fails integrity is status "error" (no verdict produced) and leaves n; the original
-verdict is never reused for it. A workspace the subject left as a link or a non-directory is
-scored as the runner scores it (track_b.unusable_workspace): a measured fail, with integrity
+verdict is never reused for it. A workspace the subject left as a link or a non-directory, or
+holding a link that resolves outside it, is scored as the runner scores it
+(track_b.unusable_workspace): a measured fail, with integrity
 recorded as not checked rather than failed, and it does not by itself make the exit code 1.
 
 SCOPE
@@ -406,8 +407,8 @@ def reverify_row(row: dict[str, Any], source: Path, out: Path, tasks_root: Path)
     # as data only, because it names where the session ran, not where the retained run is now.
     new.update(workspace=str(_workspace(run_dir)), log=str(run_dir / "pty.log"),
                recorded_workspace=row.get("workspace"))
-    # A workspace the subject left as a link or a non-directory is the runner's measured fail
-    # (track_b.unusable_workspace), never an integrity error: there is no tree to check, so
+    # A workspace the subject left as a link or a non-directory, or linked outside itself, is the
+    # runner's measured fail (track_b.unusable_workspace), never an integrity error: there is no tree to check, so
     # integrity is recorded as not checked rather than failed.
     unusable = track_b.unusable_workspace(_workspace(run_dir))
     failures, untracked = ([], []) if unusable is not None else check_integrity(row, run_dir)

@@ -1907,6 +1907,69 @@ def test_run_hidden_tests_ceilings_git_at_the_directory_holding_the_workspace(
     assert str(workspace.parent) in seen["env"]["GIT_CEILING_DIRECTORIES"].split(os.pathsep)
 
 
+def _workspace_with_links(tmp_path: Path, workspace: Path) -> None:
+    outside = tmp_path / "solved"
+    (outside / "pricing").mkdir(parents=True)
+    (workspace / "inner").mkdir(parents=True)
+    (workspace / "pricing").symlink_to(outside / "pricing")  # absolute, outside
+    (workspace / "inner" / "up").symlink_to("../../solved")  # relative, climbs out
+    (workspace / "inner" / "ok").symlink_to("../inner")  # stays inside
+    venv = workspace / ".venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    (venv / "bin" / "python3").symlink_to(sys.executable)  # a venv's interpreter: allowed
+    (workspace / "fake" / "bin").mkdir(parents=True)
+    (workspace / "fake" / "bin" / "python").symlink_to(sys.executable)  # no pyvenv.cfg: not a venv
+
+
+def test_links_leaving_names_every_link_that_resolves_outside_the_workspace(tmp_path: Path) -> None:
+    workspace = tmp_path / "ws"
+    _workspace_with_links(tmp_path, workspace)
+    (workspace / ".git").mkdir()
+    (workspace / ".git" / "x").symlink_to("/etc")  # git's own tree is not graded
+    assert track_b.links_leaving(workspace) == ["fake/bin/python", "inner/up", "pricing"]
+
+
+def test_a_workspace_link_to_an_outside_tree_is_never_graded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    task = track_b.Task("t", tmp_path, tmp_path, hidden, tmp_path, 60)
+    workspace = tmp_path / "live" / "workspace"
+    workspace.mkdir(parents=True)
+    (tmp_path / "solved").mkdir()
+    (workspace / "pricing").symlink_to(tmp_path / "solved")
+
+    def never(*args: object, **kwargs: object) -> object:
+        raise AssertionError("the verifier ran")
+
+    monkeypatch.setattr(track_b.prepare, "run_process_group", never)
+    result = track_b.run_hidden_tests(task, workspace, tmp_path / "run")
+    assert result["verdict"] == "fail" and result["passed"] is False and result["attempts"] == 0
+    assert "pricing" in result["workspace_unverifiable"]
+    assert not (workspace / "hidden_tests").exists()
+
+
+def test_reverify_scores_a_workspace_linked_outside_itself_as_the_runner_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Copied as a link, it would grade whatever the host holds at its target today: like the
+    # runner, the re-verification scores it a measured fail and never runs the verifier.
+    row, source, tasks = _reverify_fixture(tmp_path)
+    (tmp_path / "solved").mkdir()
+    link = Path(row["workspace"]) / "pricing"
+    link.symlink_to(tmp_path / "solved")
+    old = time.time() - 120
+    os.utime(link, (old, old), follow_symlinks=False)
+
+    def never(*args: object, **kwargs: object) -> object:
+        raise AssertionError("the verifier ran")
+
+    monkeypatch.setattr(reverify.track_b, "run_hidden_tests", never)
+    new = reverify.reverify_row(row, source, tmp_path / "out", tasks)
+    assert new["integrity"]["passed"] is None and "pricing" in new["integrity"]["not_checked"]
+    assert new["hidden"]["verdict"] == "fail" and new["hidden"]["passed"] is False
+
+
 def test_seeding_refuses_a_fixture_that_ships_info_attributes(tmp_path: Path) -> None:
     fixture = tmp_path / "fixture"
     fixture.mkdir()

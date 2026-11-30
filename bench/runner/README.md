@@ -212,7 +212,12 @@ workspace root the subject left read-only is made writable for the copy and
 recorded as `hidden.workspace_made_writable`. If the hidden tests still cannot be
 placed because of a permission error inside the workspace, the run is the
 subject's measured fail with `hidden.workspace_unverifiable` naming the error,
-never a retryable harness error. Each of these makes the row not clean, and the
+never a retryable harness error. A workspace holding a symlink (outside .git)
+that resolves outside it is graded the same way, before anything runs: the
+hidden tests would import through it from a tree the run never retained. A
+virtualenv's bin/python* links are allowed; reverify scores such a workspace
+the same way (integrity not checked) rather than copy the link and grade
+whatever the host holds at its target. Each of these makes the row not clean, and the
 copied hidden tests are removed on every path, including a raise during verifier
 setup. It isolates the child as follows:
 
