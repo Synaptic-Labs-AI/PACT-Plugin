@@ -418,7 +418,7 @@ class TestIdentityReadPrimitivesNeverInitialise:
             pytest.param(project_bucket_counts, id="project_bucket_counts"),
             pytest.param(lambda conn: bucket_session_counts(conn, LEGACY), id="bucket_session_counts"),
             pytest.param(
-                lambda conn: bucket_evidence(conn, LEGACY, "/tmp"),
+                lambda conn: bucket_evidence(conn, LEGACY, ["/tmp"]),
                 id="bucket_evidence",
             ),
             pytest.param(lambda conn: count_project_file_paths(conn, LEGACY), id="count_project_file_paths"),
