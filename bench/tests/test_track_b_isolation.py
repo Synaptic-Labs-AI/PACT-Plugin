@@ -1996,6 +1996,7 @@ class _Child:
         (False, True, "split-secret"),
         (False, True, "no-workspace"),
         (False, True, "git-timeout"),
+        (False, True, "git-error"),
         (False, True, "pty-link"),
     ],
     ids=[
@@ -2022,6 +2023,7 @@ class _Child:
         "split-secret-dirties",
         "unarchived-workspace-dirties",
         "git-read-timeout-dirties",
+        "git-read-error-is-recorded-and-dirties",
         "planted-pty-log-link-is-never-written",
     ],
 )
@@ -2048,7 +2050,7 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     child = _Child(clock)
     child.edit_plugin = edit_plugin
     child.leak_token = not quiet
-    child.plant = plant if plant is not None and not plant.startswith(("flag:", "unreadable", "rotated", "no-secret", "split-secret", "no-workspace", "git-timeout", "pty-link")) else None
+    child.plant = plant if plant is not None and not plant.startswith(("flag:", "unreadable", "rotated", "no-secret", "split-secret", "no-workspace", "git-timeout", "git-error", "pty-link")) else None
     if plant == "flag:plugin":
         child.edit_plugin = True
     if plant == "flag:venv":
@@ -2132,6 +2134,16 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
             return real_git(work, *args, **kwargs)
 
         monkeypatch.setattr(track_b, "_git", stalled)
+    if plant == "git-error":
+        # Any other failure (an unborn HEAD, a deleted .git) is recorded with its reason.
+        real_git_ = track_b._git
+
+        def failing(work: Path, *args: str, **kwargs: object) -> str:
+            if args == ("rev-parse", "HEAD"):
+                raise subprocess.CalledProcessError(128, ["git", *args])
+            return real_git_(work, *args, **kwargs)
+
+        monkeypatch.setattr(track_b, "_git", failing)
     if plant == "no-secret":
         real_env = track_b.build_env
         monkeypatch.setattr(
@@ -2188,6 +2200,11 @@ def test_run_one_keeps_the_subject_out_of_the_repository_and_archives_after_veri
     if plant == "git-timeout":
         assert result["branch"] is None and result["commit"] is None and "hidden" in order
         assert result["isolation"]["git_read_timed_out"] is True and result["isolation"]["clean"] is False
+        return
+    if plant == "git-error":
+        assert result["commit"] is None and "hidden" in order
+        assert result["isolation"]["git_read_error"].startswith("CalledProcessError")
+        assert result["isolation"]["clean"] is False
         return
     if plant in ("swept-before", "swept-after", "replaced-hidden", "made-writable", "unverifiable", "left-behind"):
         # A process left to kill or left behind, hidden tests the subject replaced, or a workspace

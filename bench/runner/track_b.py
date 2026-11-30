@@ -2478,6 +2478,7 @@ def run_one(
         memory_after = memory_outside_workspace(live)
         result["elapsed_seconds"] = round(time.time() - started, 1)
         git_timed_out = False
+        git_read_error = None
         try:
             result["branch"] = _git(workspace, "branch", "--show-current")
             result["commit"] = _git(workspace, "rev-parse", "HEAD")
@@ -2485,8 +2486,10 @@ def run_one(
             # Unknown, not guessed: the row still verifies, and the stalled read dirties it.
             result["branch"] = result["commit"] = None
             git_timed_out = True
-        except Exception:
-            pass
+        except Exception as exc:
+            # Any other failure is recorded with its reason and dirties the row as a stalled read
+            # does: a commit published as None must say why.
+            git_read_error = f"{type(exc).__name__}: {exc}"[:500]
         try:
             result["hidden"] = run_hidden_tests(task, workspace, run_dir, marker=live.name)
         except Exception as exc:
@@ -2539,6 +2542,7 @@ def run_one(
         scan["swept_pids"] = {"before_verify": swept, "after_verify": swept_after}
         scan["surviving_processes"] = left_behind
         scan["git_read_timed_out"] = git_timed_out
+        scan["git_read_error"] = git_read_error
         scan["archive_error"] = archive["error"]
         scan["workspace_archived"] = archive["workspace"] is not None
         scan["verifier_python_changed"] = venv_before != tree_fingerprint(BENCH_PYTHON.parent.parent)
@@ -2566,6 +2570,7 @@ def run_one(
             or swept_after
             or left_behind
             or git_timed_out
+            or git_read_error
             # The workspace was not archived (it was gone, a link or not a directory): nothing of
             # the work is retained, so nothing vouches for the row.
             or archive["workspace"] is None
