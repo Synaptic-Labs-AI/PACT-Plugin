@@ -114,3 +114,14 @@ def test_documented_reverify_exit_conditions_match_the_code(doc: str) -> None:
     assert not missing, f"{doc}: reverify exit conditions not stated: {missing}"
     # A row integrity could not check is accepted (passed is None), so "every row passed" overstates.
     assert "every row passed integrity" not in passage, f"{doc}: claims every row must pass integrity"
+
+
+def test_changelog_summary_names_every_place_outside_bench_the_change_touches() -> None:
+    """The 4.8.40 summary bounds where the change lives; it must name the root ledger and the
+    ignore file, which fit none of bench/, CI or lint configuration, or the version strings."""
+    text = " ".join((BENCH / "../CHANGELOG.md").read_text(encoding="utf-8").split())
+    start = text.find("Nothing here changes plugin runtime behavior")
+    assert start >= 0, "no runtime-behaviour bound in the changelog summary"
+    sentence = text[start:text.find(".", text.find("this changelog", start)) + 1]
+    for place in ("`BENCHMARKS.md`", "`.gitignore`"):
+        assert place in sentence, f"changelog summary bound omits {place}"
