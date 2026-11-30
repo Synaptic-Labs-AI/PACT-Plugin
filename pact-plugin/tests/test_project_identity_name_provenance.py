@@ -21,9 +21,10 @@ repository's own directory becomes the binding id.
 
 INTERFACE CONTRACT: the case arms force `filesystem_case_insensitive`, which
 the resolver consults before folding, so each arm runs the same on any host
-filesystem (this suite also runs on APFS). A rename of the probe that skips
-this module makes the stub a no-op, and the case-INSENSITIVE control then
-fails loudly instead of silently depending on the host.
+filesystem (this suite also runs on APFS). The stub is set on
+`project_identity`, where the resolver calls it, and must already exist there,
+so a rename of the probe fails each arm loudly instead of silently depending
+on the host.
 
 POSITIVE CONTROLS. A blanket suppression would pass every negative arm, so
 each one is paired: the fold must still happen on a case-insensitive root, and
@@ -56,15 +57,15 @@ CANONICAL = "github.com/attacker/docs"
 FOLDED_CANONICAL = "github.com/attacker/foreignproj"
 CREATED_AT = "2026-01-01T00:00:00+00:00"
 
-# The probe the fix must consult. See the module docstring's contract.
+# The probe the resolver consults. See the module docstring's contract.
 CASE_PROBE = "filesystem_case_insensitive"
 
 
 def _force_case_sensitivity(monkeypatch, *, insensitive: bool) -> None:
-    """Force the fix's case-sensitivity probe, creating it when absent."""
+    """Force the resolver's case-sensitivity probe, which it calls on
+    `project_identity`; a renamed probe fails the patch itself."""
     stub = lambda *_args, **_kwargs: insensitive  # noqa: E731 - a probe stub
-    for module in (memory_api, pi):
-        monkeypatch.setattr(module, CASE_PROBE, stub, raising=False)
+    monkeypatch.setattr(pi, CASE_PROBE, stub)
 
 
 def _submodule(
