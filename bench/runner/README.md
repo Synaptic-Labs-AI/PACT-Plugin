@@ -84,7 +84,9 @@ The scorecard and summary carry `harness`: the repository HEAD, whether
 the runner's code (`bench/runner`, plus `bench/external/runner/prepare.py` and its
 package `__init__` files) or `bench/tasks` differ from it, the pytest version of the
 verifier's interpreter (`bench_pytest_version`), the committed `bench/tasks` tree,
-and the Claude Code version. Each run row carries the same record, and the
+the git object id of each of those runner paths (`runner_objects`: the `bench/runner`
+tree and each file's blob, which a squash merge keeps while the branch commit in
+`repo_head` may stop resolving), and the Claude Code version. Each run row carries the same record, and the
 scorecard's `harness_rows` lists each distinct one, so a resumed run-id shows a
 mix. `elapsed_seconds` runs from spawn until the session is closed and its
 processes swept, before verification: it includes the startup screens, up to

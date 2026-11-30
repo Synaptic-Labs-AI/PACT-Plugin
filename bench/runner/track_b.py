@@ -2352,8 +2352,11 @@ def _bench_pytest_version(python: Path | None = None) -> str | None:
 def harness_provenance(claude: Path | None = None, repo: Path | None = None) -> dict[str, Any]:
     """The harness revision a run used: repo HEAD, whether the runner's paths (RUNNER_PATHS)
     or bench/tasks differ from it (tracked or untracked), the committed git tree of bench/tasks,
-    the Claude Code CLI version and the verifier interpreter's pytest version. None marks a
-    value that could not be read, never a guess."""
+    the git object id of every runner path (runner_objects: a tree for bench/runner, a blob
+    for each file), the Claude Code CLI version and the verifier interpreter's pytest version.
+    The object ids are what a squash merge keeps: repo_head can stop resolving once a branch is
+    squashed, a tree or blob with the same content cannot. None marks a value that could not be
+    read, never a guess."""
     root = repo or REPO
     changed = _changed_paths(root, *RUNNER_PATHS, *TASK_PATHS)
     version = None
@@ -2371,6 +2374,7 @@ def harness_provenance(claude: Path | None = None, repo: Path | None = None) -> 
         "runner_dirty": None if changed is None else any(_under(path, RUNNER_PATHS) for path in changed),
         "tasks_dirty": None if changed is None else any(_under(path, TASK_PATHS) for path in changed),
         "tasks_tree": _git_text("rev-parse", "HEAD:bench/tasks", repo=root),
+        "runner_objects": {path: _git_text("rev-parse", f"HEAD:{path}", repo=root) for path in RUNNER_PATHS},
         "claude_version": version,
         "bench_pytest_version": _bench_pytest_version(),
     }

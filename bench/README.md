@@ -134,8 +134,10 @@ the original scorer's (`changed_verdicts`); a live run's scorecard has no deriva
 block, and the validator checks derivation keys only when the block is present.
 A live run's scorecard and summary must carry `harness` (repository HEAD,
 dirty flags for the runner's code and `bench/tasks`, the `bench/tasks` tree, the
-Claude Code version and the verifier's pytest version); the validator requires it when there is no derivation
-block.
+git object id of every runner path (`runner_objects`), the Claude Code version and
+the verifier's pytest version); the validator requires it when there is no derivation
+block. The tree and object ids are what identifies the code after a squash merge,
+which discards the branch commit `repo_head` names.
 `scorecard.json` and `summary.json` share `run_id`, `overall`, `rows`,
 `timeouts` and `verifier_reruns`; the run id is the directory name and the
 parent directory is the plugin version.

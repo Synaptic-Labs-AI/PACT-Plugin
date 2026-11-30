@@ -304,10 +304,45 @@ def test_retry_errors_records_the_replaced_row(tmp_path: Path, monkeypatch: pyte
 def test_harness_provenance_names_every_field(tmp_path: Path) -> None:
     record = track_b.harness_provenance(claude=tmp_path / "no-claude")
     assert set(record) == {
-        "repo_head", "runner_dirty", "tasks_dirty", "tasks_tree", "claude_version", "bench_pytest_version"
+        "repo_head", "runner_dirty", "tasks_dirty", "tasks_tree", "runner_objects", "claude_version",
+        "bench_pytest_version",
     }
     assert record["claude_version"] is None
     assert record["repo_head"] and record["tasks_tree"]
+    assert set(record["runner_objects"]) == set(track_b.RUNNER_PATHS)
+    assert all(record["runner_objects"].values())
+
+
+def test_runner_objects_still_resolve_after_a_squash_merge(tmp_path: Path) -> None:
+    # The branch that produced a result is squashed into main: its commits are gone from main,
+    # but the trees and blobs it recorded are the same objects main now holds.
+    repo = tmp_path / "repo"
+    for path in (*track_b.RUNNER_PATHS, "bench/tasks/t/task.json"):
+        target = repo / path / "track_b.py" if path == "bench/runner" else repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"# {path}\n", encoding="utf-8")
+
+    def git(*args: str) -> str:
+        # Plain git, not track_b._git: the runner's helper only has to run the verbs it uses.
+        return subprocess.run([*track_b.GIT, "-C", str(repo), *args], env=track_b._git_env(), check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "base")
+    git("checkout", "-q", "-b", "feature")
+    git("add", "-A")
+    git("commit", "-q", "--no-gpg-sign", "-m", "runner")
+    record = track_b.harness_provenance(claude=tmp_path / "no-claude", repo=repo)
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--squash", "feature")
+    git("commit", "-q", "--no-gpg-sign", "-m", "squashed")
+    git("branch", "-q", "-D", "feature")
+    git("reflog", "expire", "--expire=now", "--all")
+    git("gc", "-q", "--prune=now")
+    assert subprocess.run([*track_b.GIT, "-C", str(repo), "cat-file", "-e", f"{record['repo_head']}^{{commit}}"],
+                          env=track_b._git_env(), capture_output=True).returncode != 0
+    assert record["runner_objects"] == {path: git("rev-parse", f"HEAD:{path}") for path in track_b.RUNNER_PATHS}
+    assert record["tasks_tree"] == git("rev-parse", "HEAD:bench/tasks")
 
 
 # --- re-verification integrity ------------------------------------------------------------

@@ -110,8 +110,8 @@ verdicts are unchanged. The scorecard lists the change under
   verdict is identical.
 - The discount-strategy-refactor and jwt-auth fixtures carry a `.gitignore` that
   was seeded into the baseline's workspaces (byte-identical in every workspace
-  checked) but was kept out of git by a global ignore rule until ae11e4af; the
-  committed fixtures now match what was measured.
+  checked) but was kept out of git by a global ignore rule until this release
+  committed them; the committed fixtures now match what was measured.
 
 ## Per-task results
 

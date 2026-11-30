@@ -68,10 +68,16 @@ SUMMARY_KEYS = (
     "verifier_reruns",
     "caveats",
 )
-HARNESS_KEYS = ("repo_head", "runner_dirty", "tasks_dirty", "tasks_tree", "claude_version", "bench_pytest_version")
+HARNESS_KEYS = (
+    "repo_head", "runner_dirty", "tasks_dirty", "tasks_tree", "runner_objects", "claude_version", "bench_pytest_version"
+)
 # A re-verification's harness: the CLI on the re-verifying host did not run the sessions, so its
 # version is named for the verifier and claude_version (the sessions' CLI) is absent.
-REVERIFY_HARNESS_KEYS = tuple(key for key in HARNESS_KEYS if key != "claude_version") + ("verifier_claude_version",)
+# runner_objects is not yet required of a re-verification: the committed baseline predates it
+# until it is regenerated, and that regeneration drops this exclusion.
+REVERIFY_HARNESS_KEYS = tuple(
+    key for key in HARNESS_KEYS if key not in ("claude_version", "runner_objects")
+) + ("verifier_claude_version",)
 DERIVATION_KEYS = (
     "source",
     "producer",
@@ -154,6 +160,10 @@ def check_run_shape(run: Path) -> None:
         assert isinstance(harness, dict), f"{run}: a live run must record its harness"
         assert not [key for key in HARNESS_KEYS if key not in harness], f"{run}: missing harness keys"
         assert harness["repo_head"], f"{run}: harness has no repo_head"
+        # The ids that survive a squash merge: one for every runner path, each actually read.
+        objects = harness["runner_objects"]
+        assert isinstance(objects, dict) and set(objects) == set(track_b.RUNNER_PATHS), f"{run}: runner_objects"
+        assert all(objects.values()), f"{run}: runner_objects has an unread path"
         return
     assert not [key for key in DERIVATION_KEYS if key not in derivation], f"{run}: missing derivation keys"
     harness = scorecard["harness"] or {}
@@ -187,6 +197,7 @@ HARNESS = {
     "runner_dirty": False,
     "tasks_dirty": False,
     "tasks_tree": "1" * 40,
+    "runner_objects": {path: "2" * 40 for path in track_b.RUNNER_PATHS},
     "claude_version": "2.1.332 (Claude Code)",
     "bench_pytest_version": "9.2.0",
 }
@@ -263,10 +274,19 @@ def test_a_live_run_must_record_its_harness(tmp_path: Path) -> None:
     scorecard, summary = _documents(_results(), harness=None)
     with pytest.raises(AssertionError, match="harness"):
         check_run_shape(_synthetic_run(tmp_path / "none", scorecard, summary))
-    partial = {key: value for key, value in HARNESS.items() if key != "tasks_tree"}
-    scorecard, summary = _documents(_results(), harness=partial)
-    with pytest.raises(AssertionError, match="missing harness keys"):
-        check_run_shape(_synthetic_run(tmp_path / "partial", scorecard, summary))
+    for dropped in ("tasks_tree", "runner_objects"):
+        partial = {key: value for key, value in HARNESS.items() if key != dropped}
+        scorecard, summary = _documents(_results(), harness=partial)
+        with pytest.raises(AssertionError, match="missing harness keys"):
+            check_run_shape(_synthetic_run(tmp_path / f"partial-{dropped}", scorecard, summary))
+    unread = {**HARNESS, "runner_objects": {**HARNESS["runner_objects"], "bench/runner": None}}
+    scorecard, summary = _documents(_results(), harness=unread)
+    with pytest.raises(AssertionError, match="unread path"):
+        check_run_shape(_synthetic_run(tmp_path / "unread", scorecard, summary))
+    short = {**HARNESS, "runner_objects": {"bench/runner": "2" * 40}}
+    scorecard, summary = _documents(_results(), harness=short)
+    with pytest.raises(AssertionError, match="runner_objects"):
+        check_run_shape(_synthetic_run(tmp_path / "short", scorecard, summary))
 
 
 def test_summary_pointer_must_resolve_to_a_sibling(tmp_path: Path) -> None:
