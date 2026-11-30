@@ -1225,7 +1225,9 @@ class TestUpdateCascadeQuarantineIsDocumented:
         ) in _body(SKILL)
 
     def test_the_field_is_on_the_update_envelope(self, monkeypatch, capsys):
-        """`update` reports the count the store left behind, whatever it is."""
+        """`update` puts the memory's `last_cascade_skipped` on its envelope,
+        whatever the value; the memory here is a stand-in, so what the store
+        leaves behind is not measured."""
         import json
         from types import SimpleNamespace
 
