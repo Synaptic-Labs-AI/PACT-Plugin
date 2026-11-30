@@ -276,6 +276,24 @@ def _count_git_calls(monkeypatch):
     return git_calls
 
 
+def test_the_git_call_counter_records_a_call_that_reaches_git(tmp_path, monkeypatch):
+    """The control for every arm below that asserts git was not asked.
+
+    Those arms read one list. If the counter recorded nothing, each would
+    pass while git is asked. So: a populated repository, a call that must
+    reach git, and that git call in the counter.
+    """
+    root = _plugin_repo(tmp_path / "repo")
+    git_calls = _count_git_calls(monkeypatch)
+
+    found = tracked_files(root, "pact-plugin/agents")
+
+    assert found == [root / "pact-plugin" / "agents" / "a.md"]
+    assert len(git_calls) == 1, git_calls
+    assert git_calls[0][:3] == ["git", "ls-files", "-z"], git_calls[0]
+    assert git_calls[0][-1].endswith("pact-plugin/agents"), git_calls[0]
+
+
 def test_files_answers_a_file_path_and_refuses_a_pattern_it_cannot_answer(
         tmp_path):
     """An entry may name a file. ``tracked_files`` returns it, and refuses a
