@@ -2772,20 +2772,27 @@ class TestAnUnresolvableMarkerIsNotTheIdentityRoot:
     the home directory still lands home."""
 
     def test_the_spelled_marker_directory_is_tested(self, tmp_path, monkeypatch):
-        import types
-
+        """RED WHEN the fallback for a marker folder that will not resolve
+        is dropped, or tests the identity root instead."""
         home = tmp_path / "home"
-        home.mkdir()
+        (home / ".git").mkdir(parents=True)
+        (home / "sub").mkdir()
+        real = memory_api._resolved
+        refused = []
 
-        class Unresolvable(type(Path())):
-            def resolve(self, strict=False):
+        def resolved(path):
+            # The marker's folder will not resolve, the first time it is
+            # asked; anything else, HOME's own check included, does.
+            if Path(path) == home and not refused:
+                refused.append(path)
                 raise OSError("will not resolve")
+            return real(path)
 
-        marker = types.SimpleNamespace(parent=Unresolvable(home), name=".git")
         monkeypatch.setenv("HOME", str(home))
-        monkeypatch.setattr(memory_api, "find_git_marker", lambda start: marker)
+        monkeypatch.setattr(memory_api, "_resolved", resolved)
         elsewhere = tmp_path / "elsewhere"
         assert memory_api._home_checkout(elsewhere, home / "sub", None) == home
+        assert refused, "control: the marker folder's resolve was the one refused"
 
     def test_a_marker_at_home_lands_home_with_no_toplevel(self, tmp_path, monkeypatch):
         """The nearest `.git` marker's own directory is the checkout, with no
