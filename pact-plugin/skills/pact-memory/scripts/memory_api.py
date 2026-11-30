@@ -178,12 +178,9 @@ class _DetectedIdentity(NamedTuple):
     when the checkout the session is in is the user's home directory
     (inside a repository, a stray `.git` that git looks past, such as an
     empty directory or a dangling symlink, does not make its folder a
-    checkout).
-    `path` is None (the reason is
-    kept) when
-    the checkout's `.git` is a redirect, or points at a git directory outside
-    the checkout that is neither a linked worktree's nor a submodule's admin
-    dir.
+    checkout). `path` is None (the reason is kept) when the checkout's
+    `.git` is a redirect, or points at a git directory outside the checkout
+    that is neither a linked worktree's nor a submodule's admin dir.
     """
 
     project_id: Optional[str]
@@ -7351,12 +7348,13 @@ class PACTMemory:
         first, when the file was written; [] otherwise. `last_sync_status`
         carries the outcome as for save(); `empty` means nothing was
         projected -- no project id resolved, or the project has no records --
-        and the file was not touched. A resolved id with no records whose old
-        folder-name bucket this read hides (unproven, excluded, a case
-        variant, an ambiguous match or a submodule's suppressed name) gets a
-        section whose every entry's Memory ID names a row of a bucket this
-        read hides rewritten with none (`wrote`), so it never shows what reads no
-        longer return.
+        and the file was not touched. One exception: when a resolved id has no
+        records and this read hides a bucket of this checkout (an old
+        folder-name bucket that is unproven, excluded, a case variant, an
+        ambiguous match or a submodule's suppressed name, or an earlier
+        canonical id), a section whose every entry's Memory ID names a row of
+        a hidden bucket is rewritten with no entries (`wrote`), so it never
+        shows what reads no longer return.
 
         Refuses (raises ProjectScopeDisagreementError, status `refused`) when
         CLAUDE_PROJECT_DIR and the session record disagree — UNLESS the caller
