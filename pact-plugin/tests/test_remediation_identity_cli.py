@@ -3232,10 +3232,14 @@ def test_a_partial_move_prints_no_bucket_wide_unattributed_note(identity_env, st
     monkeypatch.chdir(x)
 
     def output(argv):
-        with pytest.raises(SystemExit):
+        with pytest.raises(SystemExit) as exited:
             main(argv)
         captured = capfd.readouterr()
-        return captured.out + captured.err
+        # Each move must succeed, or a note missing for another reason reads
+        # as the note being withheld.
+        assert exited.value.code == 0, captured
+        result = json.loads(captured.out)["result"]
+        return captured.out + captured.err, result
 
     import shutil
 
@@ -3243,10 +3247,14 @@ def test_a_partial_move_prints_no_bucket_wide_unattributed_note(identity_env, st
     shutil.copy(store, twin)
     # --apply: the read's own disclosure is quiet then, so the rekey states it.
     base = ["project-id", "rekey", "--from=app", "--to=github.com/a/app", "--apply"]
-    assert "came from no recorded session" in output([*base, "--db-path", str(twin)])
+    text, whole = output([*base, "--db-path", str(twin)])
+    assert "came from no recorded session" in text
+    assert whole["memories"] == 2, whole
     memory_api._LEGACY_SCOPE_CACHE.clear()
     memory_api._UNPROVEN_WARNED.clear()
-    assert "came from no recorded session" not in output([*base, "--only-placed-here", "--db-path", str(store)])
+    text, partial = output([*base, "--only-placed-here", "--db-path", str(store)])
+    assert "came from no recorded session" not in text
+    assert partial["memories"] == 1, partial
 
 
 @pytest.mark.parametrize(("remote", "source", "detail"), [
