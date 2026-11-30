@@ -665,3 +665,31 @@ def test_run_matrix_retry_errors_reruns_and_replaces_the_error_row(
     assert calls == [1]
     rows = [json.loads(line) for line in (out / "results.jsonl").read_text(encoding="utf-8").splitlines()]
     assert rows == [new]
+
+
+
+@pytest.mark.parametrize("evidence_note", [False, True])
+def test_a_verifier_raise_publishes_its_own_error_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, evidence_note: bool
+) -> None:
+    """A row is an error because its verifier raised: the published error_type names that, not
+    nothing and not an evidence note that happens to sit on the same row."""
+    task, probe = _run_one_fixture(tmp_path)
+    clock = _Clock()
+    out_root = tmp_path / "out"
+    _install_fake_pexpect(monkeypatch, _FakeChild(tmp_path / "DONE", "sentinel", clock))
+    monkeypatch.setattr(track_b, "time", clock)
+
+    def boom(*args: object, **kwargs: object) -> dict:
+        raise RuntimeError("refusing a symlinked verifier directory")
+
+    monkeypatch.setattr(track_b, "run_hidden_tests", boom)
+    if evidence_note:
+        monkeypatch.setattr(
+            track_b, "collect_evidence",
+            lambda config: ({"journal": None, "subagents": None, "tokens": None}, ["EvidenceUnreadable: tokens: x"]),
+        )
+    result = track_b.run_one(task, "solo", 1, "run-1", probe, out_root, tmp_path / "temp", 60)
+    assert result["status"] == "error"
+    [unmeasured] = track_b._unmeasured_rows([result])
+    assert (unmeasured["error_type"], unmeasured["error_stage"]) == ("VerifierError", None)

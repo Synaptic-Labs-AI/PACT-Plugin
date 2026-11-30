@@ -2362,6 +2362,10 @@ def run_one(
                 "verdict": "error",
                 "output_tail": f"{type(exc).__name__}: {exc}",
             }
+            # The row is an error because the verifier raised: say so in error, which every
+            # published error_type is read from (reverify records the same head). A session
+            # exception already recorded keeps its place as the row's first cause.
+            result["error"] = result["error"] or f"VerifierError: {type(exc).__name__}: {exc}"
         # Again after verification: subject code the hidden tests imported runs with the marker
         # and may have left children, which must not touch the archive or the scan. Roots are
         # the job directory alone: run_dir is the operator's side and is never given to the
