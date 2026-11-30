@@ -4372,8 +4372,12 @@ class PACTMemory:
             return store_path_origin() in DERIVED_STORE_ORIGINS
         return _store_schema_present(str(store))
 
-    def _ensure_ready_for_read(self) -> None:
+    def _ensure_ready_for_read(self, judge_scope: bool = True) -> None:
         """Run `_ensure_ready()` for a READ verb.
+
+        `judge_scope` False is for a read that never uses the read scope (a
+        by-id `get` of a full id): the scope is not computed, so no git call,
+        census or legacy warning runs, and the catch-up embeds nothing.
 
         A store that exists is only read, so the initialization runs inside
         the read scope: no schema DDL, no column migration and no embedding
@@ -4392,7 +4396,10 @@ class PACTMemory:
             store = get_db_path()
         except (OSError, RuntimeError, ValueError):
             store = self._db_path or resolve_db_path()
-        if Path(store).exists():
+        if Path(store).exists() and not judge_scope:
+            with read_only_scope(), catchup_projects(()):
+                _ensure_ready()
+        elif Path(store).exists():
             with read_only_scope():
                 # The catch-up embeds only the rows this read covers.
                 try:
@@ -6606,8 +6613,9 @@ class PACTMemory:
         # store has no row to return, so it answers None without creating one.
         if not self._schema_present():
             return None
-        # Ensure memory system is ready (lazy initialization).
-        self._ensure_ready_for_read()
+        # Ensure memory system is ready (lazy initialization). A full id is
+        # looked up without the read scope, so the scope is not judged.
+        self._ensure_ready_for_read(judge_scope=len(memory_id) < MEMORY_ID_LENGTH)
 
         # NO SCHEMA DDL ON A READ: see `config.read_only_scope`.
         with read_only_scope(), db_connection() as conn:

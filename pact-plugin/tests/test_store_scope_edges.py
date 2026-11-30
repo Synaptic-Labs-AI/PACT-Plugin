@@ -112,6 +112,35 @@ def test_a_folder_name_save_reports_its_buckets_prior_count(tmp_path, monkeypatc
     assert counts == [2, 3]
 
 
+def test_a_full_id_get_does_not_judge_the_read_scope(tmp_path, monkeypatch):
+    """A full-id `get` never reads the scope, so it pays no git call and
+    prints no legacy warning for it; a prefix still judges it. RED WHEN a
+    full-id lookup computes the read scope."""
+    assert_outside_repository(tmp_path)
+    folder = tmp_path / "myproj"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    store = tmp_path / "store.db"
+    monkeypatch.setattr(memory_api, "_ensure_ready", lambda: None)
+    monkeypatch.setattr(PACTMemory, "_store_embedding", lambda self, *a, **k: None)
+    memory = PACTMemory(session_id="s", db_path=store)
+    memory_id = memory.save({"context": "here"}, sync_to_claude=False)
+    judged = []
+    real = PACTMemory._read_project_scopes
+
+    def counting(self, *args, **kwargs):
+        judged.append(args)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(PACTMemory, "_read_project_scopes", counting)
+
+    assert memory.get(memory_id) is not None
+    assert judged == []
+    assert memory.get(memory_id[:12]) is not None
+    assert judged
+
+
 @pytest.mark.parametrize(
     "row, expected",
     [("/srv/project/a.py", True), ("/a.py", True)],
