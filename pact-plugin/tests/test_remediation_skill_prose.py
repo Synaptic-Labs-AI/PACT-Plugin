@@ -4508,6 +4508,11 @@ _LIMIT_ROWS = {
 
 
 _NOT_COVERED_ROWS = {
+    "import made inside another function": (
+        "def safe():\n    return 'x'\n\ndef helper():\n    return read_row()\n\n"
+        "def other():\n    from pkg.m import safe as getter\n    return getter()\n\n"
+        "def ask():\n    getter = helper\n    return run(['git', '-C', getter()])\n"
+    ),
     "self.fn = make()": "def src():\n    return read_row()\n\ndef make():\n    return src\n\nclass Store:\n"
                         "    def __init__(self):\n        self.fn = make()\n\n"
                         "    def ask(self):\n        return run(['git', '-C', self.fn()])\n",
@@ -5844,7 +5849,14 @@ def _traced_sources(graph, starts, unresolved=None, parents=None, barriers=froze
     callable an attribute holds as a call's result (`self.fn = make()`, then
     `self.fn()`) is not followed to what that call returns, since the values
     the attribute listing gives a name include what a method of that name
-    returns, which is data, not a callee.
+    returns, which is data, not a callee; and a local that shares its name
+    with an import made inside another function of the module (`getter =
+    helper` where `other()` does `from m import safe as getter`) is read
+    through the module's one alias table, as that import, not through its own
+    binding. Reading the local instead (a scope-aware table) also follows a
+    callable unpacked from a call's tuple (`is_canonical_id, _ =
+    _server_identity_impl()` in project_identity) into both of the tuple's
+    functions, which adds 91 unresolvable flows to the store-work census.
 
     ADVERSARIAL-ONLY, and so not followed: a write into an object through
     `setattr`, `vars()`, `__dict__`, `globals()` or `locals()`; a
