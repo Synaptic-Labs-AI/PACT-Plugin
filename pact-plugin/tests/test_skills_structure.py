@@ -846,7 +846,7 @@ def seeded_plugin(tmp_path, monkeypatch, _seeded_repository):
 
 
 class TestMemorySavedRetiredFromInstructionSurfaces:
-    """The memory_saved flag was retired in v4.8.40: zero code readers,
+    """The memory_saved flag was retired in v4.8.41: zero code readers,
     self-reported, unenforced — the "Confirm Memory Saved" checklist step
     in pact-agent-teams/SKILL.md and the emitter docstring caveat naming
     the flag were both deleted. Nothing else asserted that retirement, so
@@ -1876,7 +1876,7 @@ class TestMemorySavedRetiredFromInstructionSurfaces:
                 f"{lead} the retired memory_saved flag:\n"
                 + "\n".join(found)
                 + "\nThe flag was removed "
-                "in v4.8.40 (zero code readers, unenforced — a task could "
+                "in v4.8.41 (zero code readers, unenforced — a task could "
                 "attest a save no mechanism verified); reintroducing the token "
                 "in an LLM-loaded surface revives a write-only signal. This "
                 "pin enforces a strict token ban: after normalization a "

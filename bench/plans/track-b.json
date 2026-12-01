@@ -1,0 +1,24 @@
+{
+  "schema": "pact-bench/plan/1",
+  "id": "track-b",
+  "description": "Interactive PTY PACT-vs-solo outcome matrix.",
+  "note": "Documentation only: the runner does not read bench/plans/. These values mirror the shipped runner defaults (--samples 3 --jobs 2 --timeout 2700); the runner then takes the smaller of --timeout and each task's own timeout_seconds. The published 4.8.38 baseline used a session cap derived at about 1,800 s, which its raw rows do not record.",
+  "external": [
+    "track-b"
+  ],
+  "tasks": [
+    "notes-api-crud",
+    "invoice-rounding-bug",
+    "jwt-auth",
+    "discount-strategy-refactor",
+    "oauth-pkce-flow",
+    "job-queue-retries"
+  ],
+  "conditions": [
+    "pact",
+    "solo"
+  ],
+  "samples": 3,
+  "jobs": 2,
+  "timeout_seconds": 2700
+}

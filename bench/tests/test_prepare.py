@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from fifo_watchdog import fifo_watchdog
 
 from external.runner import prepare
 
@@ -212,6 +213,37 @@ def test_failed_git_archive_is_a_clear_failure(tmp_path: Path) -> None:
     assert not (out / ".plugin-src").exists()
 
 
+def test_every_prepare_git_call_is_bounded_when_config_includes_a_fifo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # git reads [include] paths from a repository's config; one at a FIFO blocks until a writer
+    # opens it. Every prepare git call times out into a clear refusal instead of hanging: the
+    # worktree and --plugin-ref provenance reads, the plugin.json show, the worktree ls-files
+    # and the ref archive. Each runs under its own watchdog, so an unbounded one fails by name.
+    repo = _plugin_repo(tmp_path)
+    sha = prepare._git(repo, "rev-parse", "HEAD").strip()
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    with (repo / ".git" / "config").open("a", encoding="utf-8") as fh:
+        fh.write(f"[include]\n\tpath = {fifo}\n")
+    monkeypatch.setattr(prepare, "GIT_TIMEOUT", 2)
+    started = time.monotonic()
+    with fifo_watchdog(fifo), pytest.raises(SystemExit, match="git rev-parse HEAD timed out"):
+        prepare.check_source(repo, None, None, allow_dirty=False)
+    with fifo_watchdog(fifo), pytest.raises(SystemExit, match=r"git rev-parse HEAD\^\{commit\} timed out"):
+        prepare.check_source(repo, "HEAD", None, allow_dirty=False)
+    with fifo_watchdog(fifo):
+        # The version read refuses into "unknown", the same as any other show failure.
+        assert prepare.plugin_version(repo, sha, None) == "unknown"
+    out = tmp_path / "out"
+    out.mkdir()
+    with fifo_watchdog(fifo), pytest.raises(SystemExit, match="git ls-files .* timed out"):
+        prepare.materialize_plugin(repo, out, None, None, {"sha": sha})
+    with fifo_watchdog(fifo), pytest.raises(SystemExit, match="git archive .* timed out"):
+        prepare.materialize_plugin(repo, out, "HEAD", None, {"sha": sha})
+    assert time.monotonic() - started < 60
+
+
 def test_dirty_tree_is_refused_before_any_write(tmp_path: Path) -> None:
     repo = _plugin_repo(tmp_path)
     (repo / "pact-plugin" / "keep.txt").write_text("changed", encoding="utf-8")
@@ -284,13 +316,23 @@ def test_force_replaces_previous_output(tmp_path: Path) -> None:
     assert manifest["schema"] == prepare.MANIFEST_SCHEMA
 
 
-@pytest.mark.parametrize("missing", ["--settings-source", "--token-file", "--plugin-dir", "--claude-bin"])
-def test_prepare_checks_inputs_before_writing(missing: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("missing", "message"),
+    [
+        ("--settings-source", "--settings-source is not a file"),
+        ("--token-file", "--token-file is not a file"),
+        ("--plugin-dir", "--plugin-dir is not a directory"),
+        ("--claude-bin", "claude binary not found"),
+    ],
+)
+def test_prepare_checks_inputs_before_writing(missing: str, message: str, tmp_path: Path) -> None:
     out = tmp_path / "out"
     args = _prepare_args(tmp_path, out, "--verify", "--claude-bin", str(tmp_path / "no-claude"))
     if missing != "--claude-bin":
         args[args.index(missing) + 1] = str(tmp_path / "does-not-exist")
-    with pytest.raises(SystemExit):
+    # Matched: the missing claude binary is in every case, so a bare SystemExit would pass
+    # with any other input check removed.
+    with pytest.raises(SystemExit, match=message):
         prepare.main(args)
     assert not out.exists()
 
@@ -382,7 +424,8 @@ def test_verify_provider_failures_write_the_check(body: str, message: str, tmp_p
     fake = _fake_claude(tmp_path / "claude", body)
     out = _out(tmp_path)
     with pytest.raises(SystemExit, match=message):
-        prepare.verify_provider(out, out, str(fake), dict(os.environ), timeout=1)
+        # Only the sleeping fake may time out; the others get time to answer under load.
+        prepare.verify_provider(out, out, str(fake), dict(os.environ), timeout=1 if "sleep" in body else 30)
     assert json.loads((out / "provider-check.json").read_text(encoding="utf-8"))["checked_at"]
 
 
@@ -393,7 +436,6 @@ def test_verify_provider_missing_binary_is_a_clear_failure(tmp_path: Path) -> No
     assert "error" in json.loads((out / "provider-check.json").read_text(encoding="utf-8"))
 
 
-
 def _dead(pid: int, wait: float = 5.0) -> bool:
     """True once pid is gone or a zombie (reaped by nobody yet but no longer running)."""
     if not Path("/proc/self/stat").exists():
@@ -402,13 +444,27 @@ def _dead(pid: int, wait: float = 5.0) -> bool:
     while True:
         try:
             state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):  # gone before, or while, the read
             return True
         if state == "Z":
             return True
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.05)
+
+
+def test_dead_reads_a_pid_vanishing_mid_read_as_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The pid can exit between opening /proc/<pid>/stat and reading it; the read then raises
+    # ProcessLookupError (ESRCH), which means the process is gone, not a test error.
+    real = Path.read_text
+
+    def read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if str(self) == "/proc/424242/stat":
+            raise ProcessLookupError(3, "No such process")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert _dead(424242, wait=0) is True
 
 
 def _kill(pid: int) -> None:
@@ -446,7 +502,8 @@ def test_token_count_tuning_keys_are_kept_and_dropped_keys_are_recorded(tmp_path
     assert manifest["settings"]["dropped_env_keys"] == ["ANTHROPIC_AUTH_TOKEN", "MY_API_KEY"]
     # The provider token (from --token-file) is never written anywhere under --out.
     token = (tmp_path / "live-token").read_bytes().strip()
-    assert all(token not in path.read_bytes() for path in out.rglob("*") if path.is_file())
+    written = [path for path in out.rglob("*") if path.is_file()]
+    assert written and all(token not in path.read_bytes() for path in written)
     assert "secret" not in (out / "manifest.json").read_text(encoding="utf-8")
 
 
@@ -551,8 +608,9 @@ def test_timeout_carries_the_drained_output(tmp_path: Path) -> None:
     child = [sys.executable, "-c", "import sys, time; print('before'); sys.stdout.flush(); time.sleep(30)"]
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired) as exc:
-        prepare.run_process_group(child, 1, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    assert time.monotonic() - started < 15
+        # 5 s: the child must print before the timeout fires, even under heavy load.
+        prepare.run_process_group(child, 5, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert time.monotonic() - started < 25
     assert exc.value.stdout == "before\n"
     assert exc.value.output_complete is True
 
@@ -569,8 +627,10 @@ def test_post_kill_drain_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     started = time.monotonic()
     try:
         with pytest.raises(subprocess.TimeoutExpired) as exc:
-            prepare.run_process_group([sys.executable, "-c", script], 1, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        assert time.monotonic() - started < 15
+            # 5 s: the escaped grandchild must exist before the timeout fires, even under load;
+            # its 60 s sleep is what an unbounded drain would wait for.
+            prepare.run_process_group([sys.executable, "-c", script], 5, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert time.monotonic() - started < 25
         assert exc.value.output_complete is False
     finally:
         _kill(int(_wait_for(pid_file)))
@@ -606,6 +666,7 @@ def test_a_signal_to_the_harness_kills_the_child_group(tmp_path: Path, signum: i
     finally:
         proc.kill()
         proc.wait()
+        proc.stderr.close()
         _kill(grandchild)
 
 
@@ -704,7 +765,6 @@ def test_out_that_is_a_file_is_refused(tmp_path: Path) -> None:
     assert out.read_text(encoding="utf-8") == "not a dir"
 
 
-
 def test_verify_failure_messages_hold_no_child_strings(tmp_path: Path) -> None:
     out = _out(tmp_path)
     leaky = _json_claude(tmp_path / "claude", {"is_error": False, "modelUsage": {"LEAK-usage-key": {}}})
@@ -770,7 +830,6 @@ def test_clean_root_refuses_project_settings_in_parents(tmp_path: Path, name: st
         prepare.check_clean_root(tmp_path / "a")
 
 
-
 def test_leftovers_in_the_group_die_after_a_normal_exit(tmp_path: Path) -> None:
     pid_file = tmp_path / "leftover.pid"
     script = (
@@ -792,8 +851,8 @@ def test_leftovers_in_the_group_die_after_a_normal_exit(tmp_path: Path) -> None:
 def test_a_held_pipe_reports_the_childs_own_exit_code(tmp_path: Path) -> None:
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired) as exc:
-        prepare.run_process_group(["sh", "-c", "sleep 30 & echo hi; exit 0"], 2, stdout=subprocess.PIPE, text=True)
-    assert time.monotonic() - started < 15
+        prepare.run_process_group(["sh", "-c", "sleep 30 & echo hi; exit 0"], 5, stdout=subprocess.PIPE, text=True)
+    assert time.monotonic() - started < 25
     assert exc.value.child_exit_code == 0
     assert exc.value.stdout == "hi\n"
 
@@ -804,7 +863,7 @@ def test_verify_timeout_records_the_child_exit_code(tmp_path: Path) -> None:
     fake.chmod(0o755)
     out = _out(tmp_path)
     with pytest.raises(SystemExit, match="did not answer"):
-        prepare.verify_provider(out, out, str(fake), dict(os.environ), timeout=2)
+        prepare.verify_provider(out, out, str(fake), dict(os.environ), timeout=5)
     assert json.loads((out / "provider-check.json").read_text(encoding="utf-8"))["child_exit_code"] == 0
 
 
@@ -914,10 +973,11 @@ def test_live_env_outside_the_allowlist_or_with_url_credentials_is_dropped(tmp_p
     assert env["CLAUDE_CODE_EFFORT_LEVEL"] == "max" and env["DISABLE_AUTO_COMPACT"] == "1"
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["settings"]["dropped_env_keys"] == ["ANTHROPIC_CUSTOM_URL", "DEEPSEEK_AUTH", "HTTPS_PROXY"]
-    blob = b"".join(p.read_bytes() for p in out.rglob("*") if p.is_file())
+    written = [p for p in out.rglob("*") if p.is_file()]
+    assert written
+    blob = b"".join(p.read_bytes() for p in written)
     for value in (b"PROXYPASS", b"SECRET-AUTH", b"URLPASS"):
         assert value not in blob
-
 
 
 @pytest.mark.parametrize(
@@ -933,7 +993,6 @@ def test_live_env_outside_the_allowlist_or_with_url_credentials_is_dropped(tmp_p
 )
 def test_url_userinfo_values_are_not_kept(value: str, kept: bool) -> None:
     assert prepare.keeps_live_env("ANTHROPIC_CUSTOM_URL", value) is kept
-
 
 
 PREFIXED_SECRETS = {
@@ -1043,7 +1102,6 @@ def test_positive_int_refuses_non_positive(text: str) -> None:
         prepare.positive_int(text)
 
 
-
 # The env names in today's live DeepSeek settings (names only): none may be dropped.
 LIVE_SETTINGS_NAMES = (
     "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
@@ -1114,7 +1172,6 @@ def test_live_teammate_mode_is_preserved(tmp_path: Path) -> None:
     source.write_text(json.dumps({"env": {}, "teammateMode": "tmux"}), encoding="utf-8")
     settings, _env = prepare.build_scratch_settings(source, tmp_path / "config", tmp_path, "m")
     assert settings["teammateMode"] == "tmux"
-
 
 
 # One case per alternative of each name filter, each hitting only that alternative.
