@@ -144,9 +144,17 @@ from pathlib import Path
 
 import pytest
 
+from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES, SURFACE_GLOBS
 from fixtures.tracked_files import tracked_glob as _shared_tracked_glob
 
 PLUGIN = Path(__file__).resolve().parents[1]
+
+# The six instruction directories as this census holds them: a literal, not
+# the shared constant. An arm that compared the constant, or a list derived
+# from it, with another such list would hold whatever the constant said.
+SIX_LOADED_DIRECTORIES = (
+    "agents", "commands", "protocols", "reference", "skills", "templates",
+)
 
 
 def _tracked_glob(repo: Path, pattern: str, known_member: str, *,
@@ -162,24 +170,6 @@ def _tracked_glob(repo: Path, pattern: str, known_member: str, *,
         repo, pattern, known_member, keep_deleted=keep_deleted
     )
 
-
-SURFACE_GLOBS = (
-    "commands/*.md",
-    "agents/*.md",
-    "skills/*/SKILL.md",
-    # A skill's references/ files are opened on demand rather than auto-loaded,
-    # but they still instruct the agent that opens them, so an unscoped demand
-    # there is the same defect one hop later.
-    "skills/*/references/*.md",
-    # Every other markdown a skill dir carries (pattern catalogs, function
-    # tables, per-skill READMEs) is one opened-file hop from its SKILL.md,
-    # and the plugin-root reference/ and templates/ files are opened the same
-    # way — an unscoped demand there instructs the same reader.
-    "skills/*/*.md",
-    "reference/*.md",
-    "templates/*.md",
-    "protocols/*.md",
-)
 
 SURFACE_KNOWN_MEMBERS = {
     "commands/*.md": "commands/refresh.md",
@@ -923,6 +913,28 @@ def test_the_surface_enumeration_is_not_empty():
         "skills/n8n-code-javascript/BUILTIN_FUNCTIONS.md",
     ):
         assert rel in present, f"{rel} is missing — a surface glob family was dropped"
+
+
+def test_the_surface_census_covers_each_loaded_directory():
+    """The glob list covers the six instruction directories and no other,
+    and the shared census still names all six.
+
+    SURFACE_GLOBS is the shared census in glob form. The enumeration arm
+    above counts files and names representative members, so it sees a
+    dropped glob only through a file it happens to name. This arm holds the
+    glob list and the shared census each to a literal. Comparing the two
+    with each other would hold whatever the census said, and a narrowed
+    census would leave this module green.
+    """
+    assert LLM_LOADED_DIRECTORY_NAMES == SIX_LOADED_DIRECTORIES, (
+        f"the shared census names {LLM_LOADED_DIRECTORY_NAMES!r}, not the "
+        f"six instruction directories"
+    )
+    census = {pattern.split("/")[0] for pattern in SURFACE_GLOBS}
+    assert census == set(SIX_LOADED_DIRECTORIES), (
+        f"the surface census covers {sorted(census)}; the six instruction "
+        f"directories are {list(SIX_LOADED_DIRECTORIES)}"
+    )
 
 
 def test_the_candidate_baseline_holds():

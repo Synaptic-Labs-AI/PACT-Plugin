@@ -3,19 +3,28 @@ Tests for planning-artifact scrub discipline in LLM-loaded markdown.
 
 Background: Planning-artifact patterns (PR/issue refs, SHAs, version markers,
 in-session task IDs, letter-cycle labels) are forbidden in files that load
-into the LLM's context at runtime — agents/*.md, skills/*/SKILL.md,
-protocols/*.md, commands/*.md — per the LLM-load distinction pin in
-user CLAUDE.md.
+into the LLM's context at runtime — per the LLM-load distinction pin in user
+CLAUDE.md, which names four session-loaded directories: agents/*.md,
+skills/*/SKILL.md, protocols/*.md and commands/*.md.
+
+This test scans those four plus the two on-demand instruction surfaces,
+reference/*.md and templates/*.md. An agent opens them one hop from an
+instruction (session_init's in-process-mode notice tells agents to read
+reference/unattended-runs.md, the protocols SSOT links
+reference/vsm-glossary.md, and an opened template instructs the reader who
+opened it), so an unscoped demand there misleads the same way a
+session-loaded one does.
 
 Rationale (from the pin): these files load every session; planning artifacts
 become dead pointers (no tracker access), consume context, and undermine
 project-agnostic posture. The repo must self-describe through behavioral
 language; provenance refs belong in commit messages and PR descriptions.
 
-This test walks the four LLM-loaded directories and scans each .md file
-for planning-artifact regex patterns. Legitimate retentions (fictional
-example data, external-tracker refs, markdown anchor links, operational
-IDs, behavioral provenance via memory IDs) are exempt via either:
+This test walks the LLM-loaded directories enumerated below and scans each
+.md file for planning-artifact regex patterns. Legitimate retentions
+(fictional example data, external-tracker refs, markdown anchor links,
+operational IDs, behavioral provenance via memory IDs) are exempt via
+either:
 
   1. Same-line trailing `<!-- planning-artifact-exempt: <reason> -->` marker.
   2. Preceding-line `<!-- planning-artifact-exempt: <reason> -->` marker.
@@ -65,6 +74,7 @@ from pathlib import Path
 
 import pytest
 
+from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES, census_directory
 from fixtures.tracked_files import tracked_glob as _tracked_glob
 
 
@@ -72,11 +82,9 @@ from fixtures.tracked_files import tracked_glob as _tracked_glob
 
 PACT_PLUGIN_ROOT = Path(__file__).parent.parent
 
-LLM_LOADED_DIRECTORIES = (
-    PACT_PLUGIN_ROOT / "agents",
-    PACT_PLUGIN_ROOT / "skills",
-    PACT_PLUGIN_ROOT / "protocols",
-    PACT_PLUGIN_ROOT / "commands",
+# The shared census (tests/fixtures/tracked_files.py), as paths.
+LLM_LOADED_DIRECTORIES = tuple(
+    PACT_PLUGIN_ROOT / name for name in LLM_LOADED_DIRECTORY_NAMES
 )
 
 
@@ -364,14 +372,55 @@ def _population(directory: Path) -> list[Path]:
     return sorted(_tracked_glob(directory, "**/*.md", allow_empty=True))
 
 
+def _census_population(directory: Path) -> list[Path]:
+    """The population of one directory of the shared census.
+
+    A layout that does not ship the directory skips or raises here, by the
+    shared rule in the fixture, so no caller scans nothing and passes.
+    """
+    return _population(census_directory(PACT_PLUGIN_ROOT, directory.name))
+
+
 def _scan_directory(directory: Path) -> list[Violation]:
-    """Scan every tracked .md file under a directory."""
-    if not directory.is_dir():
-        return []
+    """Scan every tracked .md file under a directory of the shared census."""
     violations: list[Violation] = []
-    for md_path in _population(directory):
+    for md_path in _census_population(directory):
         violations.extend(_scan_file(md_path))
     return violations
+
+
+# The six instruction directories as this scrub holds them: a literal, not
+# the shared census. Parametrizing over the census would remove a narrowed
+# directory's case instead of failing it.
+SIX_LOADED_DIRECTORIES = (
+    "agents", "commands", "protocols", "reference", "skills", "templates",
+)
+
+
+@pytest.mark.parametrize("name", SIX_LOADED_DIRECTORIES)
+def test_census_reaches_each_loaded_directory(name):
+    """One case for each of the six directories, held here as a literal.
+
+    The per-directory tests below are parametrized over this module's own
+    tuple, so narrowing that tuple removes their cases instead of failing
+    them. Each of the six cases must find its directory in the shared census
+    and in the tuple the census builds, with Markdown under it. A layout
+    that does not ship the directory skips or raises at
+    ``_census_population``, the way the per-directory tests do.
+    """
+    assert name in LLM_LOADED_DIRECTORY_NAMES, (
+        f"{name}/ is one of the six instruction directories but the shared "
+        f"census no longer names it; the scrub silently stopped checking it"
+    )
+    directory = PACT_PLUGIN_ROOT / name
+    assert directory in LLM_LOADED_DIRECTORIES, (
+        f"{name}/ is in the shared census but not in LLM_LOADED_DIRECTORIES; "
+        f"the scrub silently stopped checking it"
+    )
+    assert _census_population(directory), (
+        f"{name}/ is in the shared census but holds no tracked Markdown; "
+        f"either the surface moved or the census is stale"
+    )
 
 
 # ─── Tests ───────────────────────────────────────────────────────────────────
@@ -379,7 +428,7 @@ def _scan_directory(directory: Path) -> list[Violation]:
 
 class TestPlanningArtifactScrub:
     """Structural enforcement of the planning-artifact scrub discipline
-    across the four LLM-loaded directories.
+    across the LLM-loaded directories enumerated in LLM_LOADED_DIRECTORIES.
 
     Per-directory tests give a focused failure surface (one failing
     directory does not mask violations in others). The detailed assertion
@@ -404,16 +453,14 @@ class TestPlanningArtifactScrub:
         silently disable ALL planning-artifact enforcement below it,
         without any same-PR signal.
 
-        This additive lint walks the same four LLM-loaded directories as
+        This additive lint walks the same LLM-loaded directories as
         `test_directory_is_clean` and fails when any .md file contains
         an unmatched block-start. Intentional matched start+end pairs
         remain silent. Whole-file exempt markers do NOT silence this
         lint — an unmatched block-start inside a whole-file-exempt file
         is still a structural defect worth surfacing."""
-        if not directory.is_dir():
-            return
         offenders: list[tuple[Path, list[int]]] = []
-        for md_path in _population(directory):
+        for md_path in _census_population(directory):
             try:
                 text = md_path.read_text(encoding="utf-8")
             except OSError:

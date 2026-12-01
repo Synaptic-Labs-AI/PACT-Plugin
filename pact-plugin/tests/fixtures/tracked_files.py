@@ -25,6 +25,60 @@ import os
 import subprocess
 from pathlib import Path, PurePosixPath
 
+import pytest
+
+# The six plugin directories whose tracked Markdown an LLM loads as shipped
+# instruction. Four load with the session (agents, commands, protocols,
+# skills); reference and templates are opened on demand, one hop from an
+# instruction. Five censuses derive from this tuple: the retirement pin's,
+# the scrub pin's, the leaf pin's, the prose-root gate's and the test-run
+# scope census's glob list. Other tests keep lists of their own.
+LLM_LOADED_DIRECTORY_NAMES = (
+    "agents", "commands", "protocols", "reference", "skills", "templates",
+)
+
+# Where each surface's Markdown sits. Every surface but skills/ is a flat
+# directory.
+_SURFACE_GLOB_TAILS = {
+    "skills": (
+        "*/SKILL.md",
+        # A skill's references/ files are opened on demand rather than
+        # auto-loaded, but they still instruct the agent that opens them, so
+        # an unscoped demand there is the same defect one hop later.
+        "*/references/*.md",
+        # Every other markdown a skill dir carries (pattern catalogs,
+        # function tables, per-skill READMEs) is one opened-file hop from its
+        # SKILL.md, and the plugin-root reference/ and templates/ files are
+        # opened the same way — an unscoped demand there instructs the same
+        # reader.
+        "*/*.md",
+    )
+}
+SURFACE_GLOBS = tuple(
+    f"{directory}/{tail}"
+    for directory in LLM_LOADED_DIRECTORY_NAMES
+    for tail in _SURFACE_GLOB_TAILS.get(directory, ("*.md",))
+)
+
+
+def census_directory(plugin_root, name):
+    """One of the six census directories, or the layout's answer to its absence.
+
+    An installed cache places the plugin under a version directory, and a
+    copy of it may leave a directory out: the arm that needs the directory
+    skips, naming it. The dev checkout's plugin directory is named
+    ``pact-plugin`` and holds all six, so a directory absent there raises.
+    """
+    directory = plugin_root / name
+    if not directory.is_dir():
+        if plugin_root.name == "pact-plugin":
+            raise AssertionError(
+                f"the dev checkout ships no {name}/ directory: {directory}")
+        pytest.skip(
+            f"installed layout {plugin_root} ships no {name!r}; "
+            "the census claims are about the dev checkout")
+    return directory
+
 
 def _git(repo_root, *args):
     try:
@@ -75,6 +129,17 @@ def _glob_literal(text):
     for token in ("\\", "*", "?", "["):
         text = text.replace(token, "\\" + token)
     return text
+
+
+def _nonblank(value, kind):
+    """Refuse a directory or pattern that is blank or not a string.
+
+    The refusal comes before git is asked: a default for such a value would
+    answer for the whole repository.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise AssertionError(
+            f"empty tracked population: {value!r} names no {kind}")
 
 
 def _pathspec(relative, pattern):
@@ -178,14 +243,19 @@ def tracked_files(repo_root, relative_dir, pattern=None, *, known_member=None,
     """Return one nonempty, sorted tracked population or raise AssertionError.
 
     ``relative_dir`` and ``pattern`` are repository-relative and may not escape
-    the root. With no pattern, the whole directory is recursive. Git-index
-    entries are retained after deletion only when ``keep_deleted`` is true;
-    fallback always enumerates files that currently exist.
+    the root. ``relative_dir`` must be a non-blank string and ``pattern`` a
+    non-blank string or None; anything else is refused before git is asked,
+    because a default for it would answer for the whole repository. With no
+    pattern, the whole directory is recursive. Git-index entries are retained
+    after deletion only when ``keep_deleted`` is true; fallback always
+    enumerates files that currently exist.
     """
-    relative = PurePosixPath(relative_dir or ".")
+    _nonblank(relative_dir, "directory")
+    relative = PurePosixPath(relative_dir)
     if relative.is_absolute() or ".." in relative.parts:
         raise ValueError(f"relative_dir escapes the repository: {relative_dir!r}")
     if pattern is not None:
+        _nonblank(pattern, "pattern")
         glob = PurePosixPath(pattern)
         if glob.is_absolute() or ".." in glob.parts:
             raise ValueError(f"pattern escapes the repository: {pattern!r}")
@@ -216,7 +286,12 @@ def tracked_files(repo_root, relative_dir, pattern=None, *, known_member=None,
 
 def tracked_glob(repo, pattern, known_member=None, *, keep_deleted=False,
                  allow_empty=False):
-    """Split a repository-relative glob at its first wildcard segment."""
+    """Split a repository-relative glob at its first wildcard segment.
+
+    A pattern that is blank or not a string names no path: it is refused
+    before git is asked, as a blank directory is in ``tracked_files``.
+    """
+    _nonblank(pattern, "pattern")
     parts = PurePosixPath(pattern).parts
     split = next(
         (index for index, part in enumerate(parts)
