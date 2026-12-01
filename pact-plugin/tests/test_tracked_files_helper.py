@@ -633,6 +633,32 @@ def test_an_output_without_exactly_one_summary_line_is_refused(output):
         _outcomes(output)
 
 
+@pytest.mark.parametrize("quoted", [
+    "E       535 passed, 18 skipped in 7.2s",
+    "535 passed, 18 skipped in 7.2s, then it crashed",
+], ids=["text-before", "text-after"])
+def test_a_summary_quoted_inside_another_line_is_not_read(quoted):
+    """The summary line is a whole line: with text before it or after it, the
+    line is a quote and no outcome is read from it.
+
+    pytest prints a failing arm's message line by line behind an ``E``
+    prefix. An arm that puts a child's output in its message prints that
+    child's summary line there, so a run's output can hold the summary line of
+    a run an arm started. Read there, it stands in for a summary line the
+    child never printed of its own.
+    """
+    with pytest.raises(AssertionError, match="expected one pytest summary line"):
+        _outcomes(f"....\n{quoted}\n")
+
+
+def test_a_summary_quoted_above_the_childs_line_leaves_that_line_read():
+    """The reader still reads: with the quote above the child's own summary
+    line, that one is the outcome and the quote is not a second summary line.
+    """
+    line = "1 failed, 535 passed, 18 skipped in 7.2s"
+    assert _outcomes(f"E       {line}\n{line}\n") == (1, 535)
+
+
 def test_a_timed_out_nested_run_reports_what_the_child_printed(tmp_path, monkeypatch):
     """The child is killed at the timeout. What it printed reaches the parent
     as bytes, although the pipes were text, and the failure carries it decoded.
