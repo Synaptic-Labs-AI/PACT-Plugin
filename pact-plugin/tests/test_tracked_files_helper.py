@@ -680,7 +680,8 @@ def test_a_timed_out_nested_run_reports_what_the_child_printed(tmp_path, monkeyp
     monkeypatch.setattr(module, "_CHILD_TIMEOUT", 3)
 
     with pytest.raises(AssertionError, match="did not finish in 3 s") as exc_info:
-        test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path)
+        _answering(lambda: test_census_modules_pass_in_an_installed_layout_without_templates(
+            tmp_path))
 
     message = str(exc_info.value)
     assert "caf\xe9 TIMEOUT-MARKER" in message
@@ -703,7 +704,8 @@ def _nested_failure(monkeypatch, tmp_path, fake_run):
     is ``fake_run``. The nested arm passing is itself the failure."""
     monkeypatch.setattr(subprocess, "run", fake_run)
     with pytest.raises(AssertionError) as exc_info:
-        test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path)
+        _answering(lambda: test_census_modules_pass_in_an_installed_layout_without_templates(
+            tmp_path))
     return str(exc_info.value)
 
 
@@ -786,3 +788,43 @@ def test_a_child_that_collects_this_module_does_not_start_a_grandchild(tmp_path)
         if case.find("skipped") is not None}
     assert skipped == {_NESTED_ARM: "this arm is already the child of its own module"}, (
         f"the child did not skip the nested arm:\n{output[-3000:]}")
+
+
+# The three arms that call the nested arm for the failure it raises.
+_FAILURE_ARMS = (
+    test_a_timed_out_nested_run_reports_what_the_child_printed.__name__,
+    test_a_nested_run_that_wrote_no_report_reports_what_the_child_printed.__name__,
+    test_a_report_that_is_not_xml_reports_what_the_child_printed.__name__)
+
+
+def test_the_failure_arms_fail_rather_than_skip_in_a_child_of_this_module(tmp_path):
+    """The three failure arms where the nested arm's marker is set: each one
+    fails and none of them skips.
+
+    This process starts a child pytest on the three arms with the environment
+    the nested arm gives its own child, so the child's parent is this process
+    and the marker is its PID. There the nested arm skips before it starts a
+    child of its own: that is its guard, and it stays. The three arms call the
+    nested arm for the failure it raises, and when that skip reached them
+    pytest recorded each one as skipped, a green run without the three arms.
+    Their calls go through ``_answering``, which reports a skip as the failure
+    it hides.
+
+    The report is read by test name, as in the arm above.
+    """
+    report = tmp_path / "child-report.xml"
+    child = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
+         "-p", "no:randomly", f"--junitxml={report}",
+         *[f"tests/{Path(__file__).name}::{arm}" for arm in _FAILURE_ARMS]],
+        cwd=_PLUGIN_ROOT, env=_child_env(), capture_output=True, text=True,
+        timeout=_CHILD_TIMEOUT)
+    output = child.stdout + child.stderr
+    assert child.returncode == 1 and report.is_file(), (
+        f"the child did not finish with the three failures (rc {child.returncode}):"
+        f"\n{output[-3000:]}")
+    outcomes = {
+        case.get("name"): [outcome.tag for outcome in case]
+        for case in ElementTree.parse(report).getroot().iter("testcase")}
+    assert outcomes == {arm: ["failure"] for arm in _FAILURE_ARMS}, (
+        f"the three arms did not each fail:\n{outcomes}\n{output[-3000:]}")
