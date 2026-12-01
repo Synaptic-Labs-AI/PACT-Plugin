@@ -541,6 +541,45 @@ def _child_of_this_arm():
     return os.environ.get(_CHILD_RUN) == str(os.getppid())
 
 
+def _copy_without_templates(source, destination):
+    """Copy the plugin at ``source`` to ``destination`` without its
+    ``templates/`` directory.
+
+    The directory is left out as the copy is made, and only at the plugin's
+    root: a directory of that name deeper in the plugin is copied. A source
+    that ships no ``templates/`` is copied as it is.
+    """
+    source = Path(source)
+
+    def leave_out(directory, names):
+        ignored = shutil.ignore_patterns("__pycache__", ".pytest_cache")(directory, names)
+        if Path(directory) == source:
+            ignored.add("templates")
+        return ignored
+
+    shutil.copytree(source, destination, ignore=leave_out)
+
+
+@pytest.mark.parametrize("shipped", [False, True], ids=["absent", "shipped"])
+def test_the_copy_without_templates_is_built_without_removing(tmp_path, shipped):
+    """The copy leaves ``templates/`` out as it is made.
+
+    An installed layout ships no ``templates/``. A copy that removed the
+    directory after it was made raised there, in the nested arm and in every
+    arm that calls it. Only the plugin root's directory is left out: one of
+    that name deeper in the plugin is copied.
+    """
+    source = tmp_path / "pact-plugin"
+    for directory in ("agents", "skills/demo/templates", "templates"):
+        if directory != "templates" or shipped:
+            (source / directory).mkdir(parents=True)
+            (source / directory / "file.md").write_text("content\n", encoding="utf-8")
+    copy = tmp_path / "copy"
+    _copy_without_templates(source, copy)
+    copied = sorted(path.relative_to(copy).as_posix() for path in copy.rglob("*.md"))
+    assert copied == ["agents/file.md", "skills/demo/templates/file.md"], copied
+
+
 def test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path):
     """No failures across the five census modules in a copy of the plugin that
     ships no templates/, and the arms that need the directory skip, each
@@ -561,9 +600,7 @@ def test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path):
     if _child_of_this_arm():
         pytest.skip("this arm is already the child of its own module")
     install = tmp_path / "PACT" / "installed"
-    shutil.copytree(_PLUGIN_ROOT, install, ignore=shutil.ignore_patterns(
-        "__pycache__", ".pytest_cache"))
-    shutil.rmtree(install / "templates")
+    _copy_without_templates(_PLUGIN_ROOT, install)
     report = tmp_path / "child-report.xml"
     env = _child_env()
     try:
