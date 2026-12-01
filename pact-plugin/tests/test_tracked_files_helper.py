@@ -488,7 +488,7 @@ _CHILD_RUN = "PACT_CENSUS_CHILD_RUN"
 # Seconds the nested run may take before it is killed.
 _CHILD_TIMEOUT = 60
 _SUMMARY_LINE = re.compile(
-    r"^(?:(\d+) failed, )?(?:(\d+) skipped, )?(\d+) passed"
+    r"^(?:(\d+) failed, )?(\d+) passed"
     r"(?:, (\d+) skipped)?(?:, (\d+) warnings?)? in [\d.]+s$", re.M)
 
 
@@ -500,7 +500,7 @@ def _outcomes(output):
     """
     summaries = _SUMMARY_LINE.findall(output)
     assert len(summaries) == 1, f"expected one pytest summary line:\n{output[-3000:]}"
-    failed, _, passed, _, _ = summaries[0]
+    failed, passed, _, _ = summaries[0]
     return int(failed or 0), int(passed)
 
 
