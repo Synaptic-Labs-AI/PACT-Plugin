@@ -524,6 +524,16 @@ def _child_env():
     return env
 
 
+def _interpreter():
+    """The interpreter as an absolute path, however this process spells it.
+
+    A process found through a relative PATH entry spells ``sys.executable``
+    relative to the directory it was started in, and a child started by that
+    path from another working directory is not found.
+    """
+    return os.path.abspath(sys.executable)
+
+
 def _child_of_this_arm():
     """True only in a child the nested arm started: there the marker is the PID
     of the child's parent. No value a shell exports equals the shell's own PID
@@ -558,7 +568,7 @@ def test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path):
     env = _child_env()
     try:
         child = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
+            [_interpreter(), "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
              "-p", "no:randomly", f"--junitxml={report}", *_CENSUS_MODULES],
             cwd=install, env=env, capture_output=True, text=True,
             timeout=_CHILD_TIMEOUT)
@@ -773,7 +783,7 @@ def test_a_child_that_collects_this_module_does_not_start_a_grandchild(tmp_path)
     child's parent is this process. The child collects the arm and skips it."""
     report = tmp_path / "child-report.xml"
     child = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
+        [_interpreter(), "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
          "-p", "no:randomly", f"--junitxml={report}",
          f"tests/{Path(__file__).name}::{_NESTED_ARM}"],
         cwd=_PLUGIN_ROOT, env=_child_env(), capture_output=True, text=True,
@@ -814,7 +824,7 @@ def test_the_failure_arms_fail_rather_than_skip_in_a_child_of_this_module(tmp_pa
     """
     report = tmp_path / "child-report.xml"
     child = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
+        [_interpreter(), "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
          "-p", "no:randomly", f"--junitxml={report}",
          *[f"tests/{Path(__file__).name}::{arm}" for arm in _FAILURE_ARMS]],
         cwd=_PLUGIN_ROOT, env=_child_env(), capture_output=True, text=True,
@@ -828,3 +838,39 @@ def test_the_failure_arms_fail_rather_than_skip_in_a_child_of_this_module(tmp_pa
         for case in ElementTree.parse(report).getroot().iter("testcase")}
     assert outcomes == {arm: ["failure"] for arm in _FAILURE_ARMS}, (
         f"the three arms did not each fail:\n{outcomes}\n{output[-3000:]}")
+
+
+# Every arm of this module that starts a child pytest.
+_CHILD_STARTING_ARMS = (
+    test_census_modules_pass_in_an_installed_layout_without_templates,
+    test_a_child_that_collects_this_module_does_not_start_a_grandchild,
+    test_the_failure_arms_fail_rather_than_skip_in_a_child_of_this_module,
+)
+
+
+@pytest.mark.parametrize("arm", _CHILD_STARTING_ARMS,
+                         ids=["nested-run", "grandchild-guard", "failure-arms"])
+def test_an_arm_that_starts_a_child_survives_a_relative_interpreter_path(
+        tmp_path, monkeypatch, arm):
+    """The arm starts its child by an absolute interpreter path, however this
+    process spells the interpreter.
+
+    A process found through a relative PATH entry spells ``sys.executable``
+    relative to the directory it was started in, and a child started by that
+    path from another working directory is not found. Each of these arms
+    starts its child from another directory: a copy of the plugin, or the
+    plugin root. This process is moved to the arm's own temporary directory
+    first, so that the plugin root is another directory too. Then the
+    interpreter is spelled that way and the arm runs as it is: it reaches its
+    child and reads what the child reported. A skip escaping it is a failure
+    here, as it is in the arms that forbid an export of the marker.
+
+    An absolute path that climbs with ``..`` is not spelled: it is found from
+    every directory.
+    """
+    absolute = os.path.abspath(sys.executable)
+    monkeypatch.chdir(tmp_path)
+    relative = os.path.join(os.curdir, os.path.relpath(absolute))
+    assert not os.path.isabs(relative) and os.path.samefile(relative, absolute)
+    monkeypatch.setattr(sys, "executable", relative)
+    _answering(lambda: arm(tmp_path))
