@@ -628,6 +628,10 @@ class TestReviewScratchLifecycle:
          "the begin failure contract — no round and no JSON on 1/2/3")),
         ("do not dispatch into the round", "the no-dispatch consequence"),
         ("surface the refusal to the user", "the surfacing duty"),
+        ("Exit 1 also covers a creation failure after the retention prune: "
+         "its message names the rounds already pruned as `pruned=<labels>`, "
+         "so treat them as gone before re-running", (
+         "the exit-1 post-prune creation-failure disclosure")),
         ("On exit 1 or 2, fix the flag, root, session or label and re-run", (
          "the exit-1/2 fix-and-rerun route")),
         ('if the re-run cannot proceed, record the round as not started as the '
@@ -745,6 +749,12 @@ class TestReviewScratchLifecycle:
              "the round at that end state", "the round-path refusal recovery"),
             ("A mid-round refusal is never the round-not-started case", (
              "the mid-round versus not-started distinction")),
+            ("When the cold `begin` used an explicit `--min-free-gb` (or the "
+             "round was started under `PACT_REVIEW_MIN_FREE_GB`), carry the "
+             "same threshold to every warm-lane `begin` for the round; without "
+             "one, the default threshold applies and exit 3 stops the remaining "
+             "warm dispatches as described above", (
+             "the warm-lane free-space threshold carry rule")),
             ("The reviewer writes probe copies and clones under that lane "
              "directory", "the reviewer's write-location rule"),
             ("A later `begin` clears a retained round's `tmp/` and, only for a "

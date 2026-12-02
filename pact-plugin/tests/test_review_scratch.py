@@ -165,7 +165,9 @@ def test_missing_root_is_success_for_end_and_prune(tmp_path, capsys):
     assert out == ""
 
 
-def test_free_above_threshold_does_not_prune(tmp_path, capsys, monkeypatch):
+def test_free_above_threshold_does_only_the_retention_prune(
+    tmp_path, capsys, monkeypatch
+):
     root = make_root(tmp_path)
     make_round(root, "r0", mtime=1_000)
     make_round(root, "r1", mtime=2_000)
@@ -2327,3 +2329,23 @@ def test_swapped_intermediate_symlink_is_refused_not_followed(
     assert out == ""
     assert swapped.is_symlink()
     assert list(foreign.iterdir()) == []
+
+
+def test_exit3_manual_sweep_quotes_the_parent_path(tmp_path, capsys, monkeypatch):
+    """The suggested find command shell-quotes a user-controlled parent, so a
+    space cannot break the command; the raw path stays unexecutable prose."""
+    parent = tmp_path / "with space"
+    parent.mkdir(mode=0o700)
+    root = parent / "pact-review-test"
+    monkeypatch.setattr(
+        review_scratch.shutil,
+        "disk_usage",
+        lambda _path: types.SimpleNamespace(free=5 * 1024 ** 3),
+    )
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "15"
+    )
+    assert rc == 3
+    assert out == ""
+    assert f"find '{parent}'" in err
+    assert f"find {parent} " not in err

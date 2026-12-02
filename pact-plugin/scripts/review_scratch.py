@@ -41,6 +41,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import stat
 import sys
@@ -1069,7 +1070,8 @@ def cmd_begin(args):
                 f"(pruned={label_list(pruned)}); override with "
                 f"--min-free-gb or PACT_REVIEW_MIN_FREE_GB; older session roots under "
                 f"{parent}/pact-review-* can be swept manually after listing them "
-                f"(find {parent} -maxdepth 1 -type d -name 'pact-review-*' -mtime +7 -print)",
+                f"(find {shlex.quote(parent)} -maxdepth 1 -type d "
+                f"-name 'pact-review-*' -mtime +7 -print)",
                 warnings,
                 failures,
             )
