@@ -7,6 +7,7 @@ the containment controls (tests 4 and 13) are load-bearing: without them
 
 import json
 import os
+import stat
 import subprocess
 import sys
 import types
@@ -21,13 +22,13 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "review_scratch.py
 
 def make_root(tmp_path, name="pact-review-test"):
     root = tmp_path / name
-    root.mkdir()
+    root.mkdir(mode=0o700)
     return root
 
 
 def make_round(root, label, mtime=None, files=()):
     round_dir = root / label
-    round_dir.mkdir()
+    round_dir.mkdir(mode=0o700)
     for relative in files:
         target = round_dir / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -187,7 +188,7 @@ def test_delete_failure_exits_4_and_names_the_path(tmp_path, capsys, monkeypatch
     real_rmdir = os.rmdir
 
     def failing_rmdir(path, *args, **kwargs):
-        if os.path.abspath(path) == str(round_dir):
+        if path == round_dir.name and kwargs.get("dir_fd") is not None:
             raise OSError(13, "Permission denied", path)
         return real_rmdir(path, *args, **kwargs)
 
@@ -457,3 +458,190 @@ def test_begin_refuses_a_symlinked_tmp(tmp_path, capsys):
     assert "refused" in err
     assert out == ""
     assert (round_dir / "tmp").is_symlink()
+
+
+@pytest.mark.parametrize("suffix", ["/", "/."])
+def test_symlink_root_with_separator_or_dot_is_refused(tmp_path, capsys, suffix):
+    real_root = tmp_path / "pact-review-real"
+    real_root.mkdir(mode=0o700)
+    link_root = tmp_path / "pact-review-link"
+    link_root.symlink_to(real_root, target_is_directory=True)
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(link_root) + suffix,
+        "--label",
+        "r01",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 2
+    assert "refused" in err
+    assert out == ""
+    assert not (real_root / "r01").exists()
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "-1"])
+def test_non_finite_or_negative_thresholds_are_refused(tmp_path, capsys, value):
+    root = make_root(tmp_path)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", f"--min-free-gb={value}"
+    )
+    assert rc == 1
+    assert "review-scratch: error:" in err
+    assert out == ""
+    assert not (root / "r01").exists()
+
+
+def test_nan_threshold_from_environment_is_refused(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    monkeypatch.setenv("PACT_REVIEW_MIN_FREE_GB", "nan")
+    rc, out, err = run(capsys, "begin", "--root", str(root), "--label", "r01")
+    assert rc == 1
+    assert "review-scratch: error:" in err
+    assert out == ""
+    assert not (root / "r01").exists()
+
+
+def test_group_writable_root_is_refused(tmp_path, capsys):
+    root = make_root(tmp_path)
+    os.chmod(root, 0o770)
+    for argv in (
+        ("begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"),
+        ("end", "--root", str(root), "--label", "r01"),
+        ("prune", "--root", str(root), "--keep", "0"),
+    ):
+        rc, out, err = run(capsys, *argv)
+        assert rc == 2
+        assert "refused" in err
+        assert out == ""
+    assert not (root / "r01").exists()
+
+
+def test_group_writable_target_round_is_refused(tmp_path, capsys):
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r1", files=("keep.txt",))
+    os.chmod(round_dir, 0o770)
+    for argv in (
+        ("begin", "--root", str(root), "--label", "r1", "--min-free-gb", "0"),
+        ("end", "--root", str(root), "--label", "r1"),
+    ):
+        rc, out, err = run(capsys, *argv)
+        assert rc == 2
+        assert "refused" in err
+        assert out == ""
+    assert (round_dir / "keep.txt").is_file()
+
+
+def test_unsafe_candidate_round_is_skipped_and_reported(tmp_path, capsys):
+    root = make_root(tmp_path)
+    unsafe = make_round(root, "r0", files=("keep.txt",))
+    make_round(root, "r1", mtime=2_000)
+    os.utime(unsafe, (1_000, 1_000))
+    os.chmod(unsafe, 0o770)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 0
+    assert f"skipped {unsafe}" in err
+    assert (unsafe / "keep.txt").is_file()
+
+
+def test_unsafe_survivor_round_tmp_is_not_cleared(tmp_path, capsys):
+    root = make_root(tmp_path)
+    safe = make_round(root, "r0", mtime=1_000, files=("tmp/old.txt",))
+    unsafe = make_round(root, "r1", mtime=2_000, files=("tmp/keep.txt",))
+    os.chmod(unsafe, 0o770)
+    rc, _out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r2",
+        "--keep",
+        "2",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 0
+    assert f"skipped {unsafe}" in err
+    assert (unsafe / "tmp" / "keep.txt").is_file()
+    assert not safe.exists()
+
+
+def test_mode_000_tree_is_still_deletable(tmp_path, capsys):
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r1", files=("nested/x.txt", "tmp/t.txt"))
+    os.chmod(round_dir / "nested", 0o000)
+    os.chmod(round_dir, 0o000)
+    rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
+    assert rc == 0, err
+    assert not round_dir.exists()
+
+
+def test_created_directories_are_private(tmp_path, capsys):
+    root = tmp_path / "pact-review-private"
+    rc, out, _err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r01",
+        "--lane",
+        "cold",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 0
+    assert json.loads(out)["scratch_dir"] == str(root / "r01")
+    for path in (root, root / "r01", root / "r01" / "tmp", root / "r01" / "cold"):
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o700
+
+
+def test_existing_root_is_tightened_to_private(tmp_path, capsys):
+    root = make_root(tmp_path)
+    os.chmod(root, 0o750)
+    rc, _out, _err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0
+    assert stat.S_IMODE(os.stat(root).st_mode) == 0o700
+
+
+def test_deletion_unlinks_an_in_tree_symlink_without_following_it(tmp_path, capsys):
+    root = make_root(tmp_path)
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "keep.txt").write_text("keep", encoding="utf-8")
+    round_dir = make_round(root, "r1", files=("x.txt", "tmp/tmp.txt"))
+    (round_dir / "link").symlink_to(foreign, target_is_directory=True)
+    (round_dir / "tmp" / "tmp-link").symlink_to(foreign, target_is_directory=True)
+    rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
+    assert rc == 0, err
+    assert not round_dir.exists()
+    assert (foreign / "keep.txt").is_file()
+
+
+def test_deletion_never_re_resolves_a_path_by_name(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    make_round(root, "r1", files=("nested/x.txt",))
+    real_unlink, real_rmdir = os.unlink, os.rmdir
+    unlink_dir_fds = []
+    rmdir_dir_fds = []
+
+    def record_unlink(path, *args, **kwargs):
+        unlink_dir_fds.append(kwargs.get("dir_fd"))
+        return real_unlink(path, *args, **kwargs)
+
+    def record_rmdir(path, *args, **kwargs):
+        rmdir_dir_fds.append(kwargs.get("dir_fd"))
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", record_unlink)
+    monkeypatch.setattr(os, "rmdir", record_rmdir)
+    rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
+    assert rc == 0, err
+    assert unlink_dir_fds and all(fd is not None for fd in unlink_dir_fds)
+    assert rmdir_dir_fds and all(fd is not None for fd in rmdir_dir_fds)
+    assert not (root / "r1").exists()
