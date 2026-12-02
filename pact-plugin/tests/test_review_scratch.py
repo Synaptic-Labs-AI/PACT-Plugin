@@ -346,3 +346,114 @@ def test_begin_without_lane_creates_only_the_round_and_tmp(tmp_path, capsys):
     payload = json.loads(out)
     assert sorted(path.name for path in (root / "r01").iterdir()) == ["tmp"]
     assert payload["scratch_dir"] == payload["round_dir"] == str(root / "r01")
+
+
+def test_end_refuses_a_symlinked_round(tmp_path, capsys):
+    """A round entry that is a symlink is a safety refusal, not a delete.
+
+    The link points at a real directory INSIDE the root, so the parent
+    containment check cannot refuse it; the islink branch is the only guard.
+    Without that branch safe_remove() would walk the link's target and delete
+    the target's contents before failing on the link itself.
+    """
+    root = make_root(tmp_path)
+    foreign = root / "foreign"
+    foreign.mkdir()
+    (foreign / "keep.txt").write_text("keep", encoding="utf-8")
+    link = root / "r1"
+    link.symlink_to(foreign, target_is_directory=True)
+    rc, out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
+    assert rc == 2
+    assert "refused" in err
+    assert out == ""
+    assert link.is_symlink()
+    assert (foreign / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_begin_refuses_a_symlinked_target_round(tmp_path, capsys):
+    """An existing target round that is a symlink is a safety refusal.
+
+    The link points inside the root, so in_root()'s parent test passes; the
+    target is refused by the symlink checks, and neither the link nor its
+    target is written to.
+    """
+    root = make_root(tmp_path)
+    foreign = root / "foreign"
+    foreign.mkdir()
+    (foreign / "keep.txt").write_text("keep", encoding="utf-8")
+    link = root / "r01"
+    link.symlink_to(foreign, target_is_directory=True)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 2
+    assert "refused" in err
+    assert out == ""
+    assert link.is_symlink()
+    assert not (foreign / "tmp").exists()
+
+
+def test_root_without_the_prefix_basename_is_refused(tmp_path, capsys):
+    root = tmp_path / "not-a-review-root"
+    root.mkdir()
+    rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+    assert rc == 2
+    assert "refused" in err
+    assert out == ""
+
+
+def test_relative_root_is_refused(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    rc, out, err = run(
+        capsys, "begin", "--root", "pact-review-relative", "--label", "r01",
+        "--min-free-gb", "0",
+    )
+    assert rc == 2
+    assert "refused" in err
+    assert out == ""
+    assert not (tmp_path / "pact-review-relative").exists()
+
+
+def test_root_with_dotdot_component_is_refused(tmp_path, capsys):
+    root = tmp_path / "pact-review-a" / ".." / "pact-review-b"
+    rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+    assert rc == 2
+    assert "refused" in err
+    assert out == ""
+
+
+def test_root_that_is_a_file_is_refused(tmp_path, capsys):
+    root = tmp_path / "pact-review-file"
+    root.write_text("x", encoding="utf-8")
+    rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+    assert rc == 2
+    assert "refused" in err
+    assert out == ""
+
+
+def test_invalid_lane_is_refused(tmp_path, capsys):
+    root = make_root(tmp_path)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--lane",
+        "Bad_Lane", "--min-free-gb", "0",
+    )
+    assert rc == 2
+    assert "refused" in err
+    assert out == ""
+    assert not (root / "r01").exists()
+
+
+def test_begin_refuses_a_symlinked_tmp(tmp_path, capsys):
+    root = make_root(tmp_path)
+    foreign = tmp_path / "foreign-tmp"
+    foreign.mkdir()
+    round_dir = root / "r01"
+    round_dir.mkdir()
+    (round_dir / "tmp").symlink_to(foreign, target_is_directory=True)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 2
+    assert "refused" in err
+    assert out == ""
+    assert (round_dir / "tmp").is_symlink()
