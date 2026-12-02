@@ -8,9 +8,11 @@ the containment controls (tests 4 and 13) are load-bearing: without them
 import errno
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import types
 from pathlib import Path
 
@@ -44,6 +46,13 @@ def round_names(root):
     return sorted(
         path.name for path in root.iterdir() if path.name != review_scratch.SESSION_MARKER
     )
+
+
+def register_lane(round_dir, lane):
+    """Write the begin-registered lane marker the clear path keys on."""
+    marker = round_dir / (review_scratch.LANE_MARKER_PREFIX + lane)
+    marker.write_text("", encoding="utf-8")
+    return marker
 
 
 def root_argument(argv):
@@ -837,7 +846,12 @@ def test_an_unopenable_root_is_a_usage_error(tmp_path, capsys, monkeypatch):
     assert out == ""
 
 
-def test_an_unstatable_candidate_is_skipped_not_deleted(tmp_path, capsys, monkeypatch):
+def test_candidate_whose_safety_stat_fails_is_skipped_not_deleted(
+    tmp_path, capsys, monkeypatch
+):
+    """The failure is in dir_is_safe's lstat (the safety gate), not scan_rounds'
+    DirEntry.stat (covered by test_unstatable_candidate_is_skipped_and_reported).
+    """
     root = make_root(tmp_path)
     make_round(root, "r0")
     target = str(root / "r0")
@@ -860,18 +874,78 @@ def test_nearest_existing_walks_up_to_an_existing_ancestor(tmp_path):
     assert review_scratch.nearest_existing(str(missing)) == str(tmp_path)
 
 
+def _rmtree_iterative(path):
+    """Remove a deep tree without recursion, so a failed arm leaves no 1500-deep
+    tree for pytest's recursive tmp_path teardown to crash on."""
+    root_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    stack = [{"fd": root_fd, "entries": os.scandir(root_fd), "parent": None, "name": None}]
+    while stack:
+        frame = stack[-1]
+        try:
+            entry = next(frame["entries"])
+        except StopIteration:
+            frame["entries"].close()
+            os.close(frame["fd"])
+            stack.pop()
+            if frame["parent"] is not None:
+                os.rmdir(frame["name"], dir_fd=frame["parent"])
+            continue
+        if entry.is_dir(follow_symlinks=False):
+            child = os.open(
+                entry.name,
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                dir_fd=frame["fd"],
+            )
+            stack.append(
+                {"fd": child, "entries": os.scandir(child), "parent": frame["fd"], "name": entry.name}
+            )
+        else:
+            os.unlink(entry.name, dir_fd=frame["fd"])
+
+
 def test_deep_tree_is_deleted_iteratively(tmp_path, capsys):
-    """The probe round held a 1500-deep tree; a recursive walk would crash."""
+    """1500 levels: a recursive walk hits the recursion limit, so this arm reds
+    under one. The tree is built and cleaned with dir_fd-relative calls because a
+    1500-deep path exceeds macOS PATH_MAX; the soft RLIMIT_NOFILE is raised for
+    the run (clear_dir_fd holds an fd per level and scandir a second) and skipped
+    with the measured hard limit where the platform will not allow it."""
+    depth = 1500
+    needed = 2 * depth + 16
+    resource = pytest.importorskip("resource")
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < needed:
+        pytest.skip(f"hard RLIMIT_NOFILE={hard} < {needed} needed for {depth} levels")
+    raised = soft < needed
+    if raised:
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
+        except (OSError, ValueError) as exc:
+            pytest.skip(f"cannot raise soft RLIMIT_NOFILE to {needed} (hard={hard}): {exc}")
     root = make_root(tmp_path)
     round_dir = make_round(root, "r01")
-    current = round_dir
-    for _ in range(400):
-        current = current / "d"
-        current.mkdir(mode=0o700)
-    (current / "leaf.txt").write_text("x", encoding="utf-8")
-    rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r01")
-    assert rc == 0, err
-    assert not round_dir.exists()
+    try:
+        fd = os.open(round_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for _ in range(depth):
+                os.mkdir("d", dir_fd=fd)
+                child = os.open(
+                    "d", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd
+                )
+                os.close(fd)
+                fd = child
+            leaf = os.open("leaf.txt", os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=fd)
+            os.write(leaf, b"x")
+            os.close(leaf)
+        finally:
+            os.close(fd)
+        rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r01")
+        assert rc == 0, err
+        assert not round_dir.exists()
+    finally:
+        if round_dir.exists():
+            _rmtree_iterative(round_dir)
+        if raised:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
 
 
 def test_refused_begin_does_not_prune_retained_rounds(tmp_path, capsys):
@@ -944,14 +1018,14 @@ def test_begin_writes_the_session_marker(tmp_path, capsys):
         capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
     )
     assert rc == 0
-    assert (root / ".session").read_text(encoding="utf-8").strip() == "test"
+    assert (root / ".pact-review-session").read_text(encoding="utf-8").strip() == "test"
 
 
 @pytest.mark.parametrize("command", ["begin", "end", "prune"])
 def test_mismatched_session_marker_is_refused(tmp_path, capsys, command):
     root = make_root(tmp_path)
     round_dir = make_round(root, "r1", files=("keep.txt",))
-    (root / ".session").write_text("other\n", encoding="utf-8")
+    (root / ".pact-review-session").write_text("other\n", encoding="utf-8")
     if command == "begin":
         argv = (
             "begin", "--root", str(root), "--session", "test", "--label", "r1",
@@ -1066,15 +1140,15 @@ def test_lane_json_and_lane_tmp_are_created(tmp_path, capsys):
     assert (root / "r01" / "cold" / "tmp").is_dir()
 
 
-def test_json_has_no_lane_keys_without_lane(tmp_path, capsys):
+def test_json_has_null_lane_keys_without_lane(tmp_path, capsys):
     root = make_root(tmp_path)
     rc, out, _err = run(
         capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
     )
     assert rc == 0
     payload = json.loads(out)
-    assert "lane" not in payload
-    assert "lane_tmp" not in payload
+    assert payload["lane"] is None
+    assert payload["lane_tmp"] is None
     assert "lane_tmp_len" not in payload
 
 
@@ -1108,7 +1182,7 @@ def test_lane_tmp_length_drives_the_warning(tmp_path, capsys, monkeypatch):
 
 def test_empty_marker_is_treated_as_absent(tmp_path, capsys):
     root = make_root(tmp_path)
-    (root / ".session").write_text("", encoding="utf-8")
+    (root / ".pact-review-session").write_text("", encoding="utf-8")
     rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
     assert rc == 0
     assert "no session marker" in err
@@ -1116,7 +1190,7 @@ def test_empty_marker_is_treated_as_absent(tmp_path, capsys):
         capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
     )
     assert rc == 0
-    assert (root / ".session").read_text(encoding="utf-8").strip() == "test"
+    assert (root / ".pact-review-session").read_text(encoding="utf-8").strip() == "test"
 
 
 def test_marker_write_failure_leaves_no_empty_marker(tmp_path, capsys, monkeypatch):
@@ -1132,7 +1206,7 @@ def test_marker_write_failure_leaves_no_empty_marker(tmp_path, capsys, monkeypat
     assert rc == 2
     assert "cannot write session marker" in err
     assert out == ""
-    assert not (root / ".session").exists()
+    assert not (root / ".pact-review-session").exists()
 
 
 def test_refused_begin_with_a_plain_file_target_tmp_preserves_retained_rounds(
@@ -1163,7 +1237,7 @@ def test_refused_begin_with_a_plain_file_target_tmp_preserves_retained_rounds(
 
 def test_directory_marker_is_refused_not_crashed(tmp_path, capsys):
     root = make_root(tmp_path)
-    (root / ".session").mkdir()
+    (root / ".pact-review-session").mkdir()
     rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     assert rc == 2
     assert "session marker must be a regular file" in err
@@ -1173,7 +1247,7 @@ def test_directory_marker_is_refused_not_crashed(tmp_path, capsys):
 def test_fifo_marker_is_refused_without_blocking(tmp_path):
     root = tmp_path / "pact-review-fifo"
     root.mkdir(mode=0o700)
-    os.mkfifo(root / ".session")
+    os.mkfifo(root / ".pact-review-session")
     result = subprocess.run(
         [
             sys.executable,
@@ -1219,6 +1293,7 @@ def test_begin_clears_retained_lane_tmps(tmp_path, capsys):
     previous = make_round(
         root, "r0", mtime=1_000, files=("tmp/cold.txt", "cold/tmp/warm.txt")
     )
+    register_lane(previous, "cold")
     current = make_round(root, "r01", mtime=2_000, files=("cold/tmp/current.txt",))
     rc, _out, err = run(
         capsys,
@@ -1284,3 +1359,711 @@ def test_reserved_lane_name_is_refused(tmp_path, capsys):
     assert "lane name 'tmp' is reserved" in err
     assert out == ""
     assert not (root / "r01").exists()
+
+
+@pytest.mark.parametrize("session", ["UPPER", "", "a" * 65, "bad_tag"])
+def test_invalid_session_grammar_is_refused(tmp_path, capsys, session):
+    root = tmp_path / "pact-review-test"
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--session",
+        session,
+        "--label",
+        "r01",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 2
+    assert "session must match" in err
+    assert out == ""
+    assert not root.exists()
+
+
+def test_over_long_lane_is_refused_before_any_creation(tmp_path, capsys):
+    root = tmp_path / "pact-review-test"
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r01",
+        "--lane",
+        "a" * (review_scratch.LANE_MAX_BYTES + 1),
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 2
+    assert "lane must be at most" in err
+    assert out == ""
+    assert not root.exists()
+
+
+def test_exit3_reports_deletion_failures(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    make_round(root, "r0", mtime=1_000, files=("x.txt",))
+    make_round(root, "r1", mtime=2_000)
+    monkeypatch.setattr(
+        review_scratch.shutil,
+        "disk_usage",
+        lambda _path: types.SimpleNamespace(free=5 * 1024 ** 3),
+    )
+    real_rmdir = os.rmdir
+
+    def failing_rmdir(path, *args, **kwargs):
+        if path in {"r0", "r1"} and kwargs.get("dir_fd") is not None:
+            raise OSError(13, "Permission denied", path)
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", failing_rmdir)
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r2",
+        "--keep",
+        "2",
+        "--min-free-gb",
+        "15",
+    )
+    assert rc == 3
+    assert out == ""
+    assert "failed=" in err
+    assert str(root / "r0") in err
+    assert str(root / "r1") in err
+    assert (root / "r0").is_dir()
+    assert (root / "r1").is_dir()
+    assert not (root / "r2").exists()
+
+
+def test_exit3_names_unsafe_candidates(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    unsafe = make_round(root, "r0")
+    os.chmod(unsafe, 0o770)
+    monkeypatch.setattr(
+        review_scratch.shutil,
+        "disk_usage",
+        lambda _path: types.SimpleNamespace(free=5 * 1024 ** 3),
+    )
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r1",
+        "--keep",
+        "0",
+        "--min-free-gb",
+        "15",
+    )
+    assert rc == 3
+    assert out == ""
+    assert f"skipped {unsafe}" in err
+    assert not (root / "r1").exists()
+
+
+def test_create_failure_removes_the_round_it_created(tmp_path, capsys, monkeypatch):
+    root = tmp_path / "pact-review-test"
+    real_ensure = review_scratch.ensure_private_dir
+
+    def failing_ensure(path):
+        if os.path.basename(path) == "reviewer":
+            raise OSError(errno.EIO, "I/O error", path)
+        return real_ensure(path)
+
+    monkeypatch.setattr(review_scratch, "ensure_private_dir", failing_ensure)
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r01",
+        "--lane",
+        "reviewer",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 1
+    assert out == ""
+    assert "cannot create scratch directory" in err
+    assert str(root / "r01" / "reviewer") in err
+    assert root.is_dir()
+    assert not (root / "r01").exists()
+
+
+def test_create_failure_preserves_a_preexisting_round(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    retained = make_round(root, "r01", files=("keep.txt",))
+    real_ensure = review_scratch.ensure_private_dir
+
+    def failing_ensure(path):
+        if os.path.basename(path) == "reviewer":
+            raise OSError(errno.EIO, "I/O error", path)
+        return real_ensure(path)
+
+    monkeypatch.setattr(review_scratch, "ensure_private_dir", failing_ensure)
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r01",
+        "--lane",
+        "reviewer",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 1
+    assert out == ""
+    assert (retained / "keep.txt").is_file()
+    assert not (retained / "tmp").exists()
+
+
+def test_retained_tmp_clear_retries_once(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    previous = make_round(root, "r0", mtime=1_000, files=("tmp/old.txt",))
+    make_round(root, "r1", mtime=2_000)
+    real_unlink = os.unlink
+    calls = {"n": 0}
+
+    def flaky_unlink(path, *args, **kwargs):
+        if os.fspath(path) == "old.txt" and kwargs.get("dir_fd") is not None:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError(13, "transient", path)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", flaky_unlink)
+    rc, _out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r1",
+        "--keep",
+        "2",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 0, err
+    assert calls["n"] == 2
+    assert not (previous / "tmp" / "old.txt").exists()
+    assert "failed=" not in err
+
+
+def test_prune_report_carries_skipped_labels(tmp_path, capsys):
+    root = make_root(tmp_path)
+    unsafe = make_round(root, "r0")
+    os.chmod(unsafe, 0o770)
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (root / "r5").symlink_to(foreign, target_is_directory=True)
+    make_round(root, "r6", mtime=2_000)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 0
+    assert "skipped=r5,r0" in err
+    assert (root / "r5").is_symlink()
+    assert unsafe.is_dir()
+
+
+def test_begin_report_line_carries_the_session(tmp_path, capsys):
+    root = make_root(tmp_path)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0
+    assert "session=test" in err
+
+
+def test_tmpdir_warning_names_the_bench_budget(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    monkeypatch.setattr(review_scratch, "TMPDIR_WARN_BYTES", 1)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0
+    assert "51-char budget" in err
+    assert "native_eval.py:58-61" in err
+
+
+def test_cli_help_and_usage_errors_teach_examples():
+    helped = subprocess.run(
+        [sys.executable, str(SCRIPT), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert helped.returncode == 0
+    assert "Examples:" in helped.stdout
+    assert " begin " in helped.stdout
+    assert " end " in helped.stdout
+    assert " prune " in helped.stdout
+
+    wrong = subprocess.run(
+        [sys.executable, str(SCRIPT), "begin", "--session", "test", "--label", "r1"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert wrong.returncode == 1
+    assert "Example:" in wrong.stderr
+    assert " begin --root " in wrong.stderr
+    assert wrong.stdout == ""
+
+
+def test_missing_intermediate_parents_are_created_private(tmp_path, capsys):
+    parent = tmp_path / "a" / "b"
+    root = parent / "pact-review-test"
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    assert stat.S_IMODE(os.stat(tmp_path / "a").st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(parent).st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(root).st_mode) == 0o700
+
+
+def test_read_only_round_and_nested_directory_are_deleted(tmp_path, capsys):
+    """0o500 (read+execute) trees delete only because each open directory fd is
+    fchmodded to 0o700 before its entries are unlinked; deleting either fchmod
+    turns this into exit 4."""
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r1", files=("nested/x.txt",))
+    os.chmod(round_dir / "nested", 0o500)
+    os.chmod(round_dir, 0o500)
+    try:
+        rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
+        assert rc == 0, err
+        assert not round_dir.exists()
+    finally:
+        for path in (round_dir / "nested", round_dir):
+            if path.exists():
+                os.chmod(path, 0o700)
+
+
+def test_begin_exit4_still_creates_a_usable_round(tmp_path, capsys, monkeypatch):
+    """A failed older-round delete is exit 4, not a failed begin: the round is
+    created and stdout is the same single valid JSON line."""
+    root = make_root(tmp_path)
+    old = make_round(root, "r0", mtime=1_000, files=("x.txt",))
+    real_rmdir = os.rmdir
+
+    def failing_rmdir(path, *args, **kwargs):
+        if path == "r0" and kwargs.get("dir_fd") is not None:
+            raise OSError(13, "Permission denied", path)
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", failing_rmdir)
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r1",
+        "--keep",
+        "1",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 4
+    assert len(out.splitlines()) == 1
+    payload = json.loads(out)
+    assert payload["scratch_dir"] == str(root / "r1")
+    assert (root / "r1" / "tmp").is_dir()
+    assert "failed=" in err
+    assert str(old) in err
+
+
+def test_root_lstat_failure_refuses_instead_of_reporting_absent(
+    tmp_path, capsys, monkeypatch
+):
+    """path_state must raise on EACCES: lexists() would report the root absent
+    and end would exit 0 with the round still on disk."""
+    root = make_root(tmp_path)
+    make_round(root, "r1", files=("x.txt",))
+    real_lstat = os.lstat
+
+    def failing_lstat(path, *args, **kwargs):
+        if os.fspath(path) == str(root):
+            raise OSError(errno.EACCES, "Permission denied", path)
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "lstat", failing_lstat)
+    rc, out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
+    assert rc == 2
+    assert "cannot inspect" in err
+    assert "absent=" not in err
+    assert out == ""
+    assert (root / "r1" / "x.txt").is_file()
+
+
+def test_short_marker_write_is_refused_and_marker_removed(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    real_write = os.write
+
+    def short_write(fd, data):
+        real_write(fd, data[:2])
+        return 2
+
+    monkeypatch.setattr(review_scratch.os, "write", short_write)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 2
+    assert "short write" in err
+    assert out == ""
+    assert not (root / review_scratch.SESSION_MARKER).exists()
+
+
+def test_retained_lane_tmp_symlink_is_skipped_and_reported(tmp_path, capsys):
+    root = make_root(tmp_path)
+    previous = make_round(root, "r0", mtime=3_000, files=("cold/x.txt",))
+    register_lane(previous, "cold")
+    make_round(root, "r1", mtime=2_000)
+    foreign = tmp_path / "foreign-lane-tmp"
+    foreign.mkdir()
+    (foreign / "keep.txt").write_text("keep", encoding="utf-8")
+    (previous / "cold" / "tmp").symlink_to(foreign, target_is_directory=True)
+    rc, _out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r2",
+        "--keep",
+        "2",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 0
+    assert f"skipped {previous / 'cold' / 'tmp'}: symlink" in err
+    assert (previous / "cold" / "tmp").is_symlink()
+    assert (foreign / "keep.txt").is_file()
+
+
+def test_symlink_entries_never_reach_open_dir_at(tmp_path, capsys, monkeypatch):
+    """The in-loop is_symlink branch unlinks the link before any open attempt;
+    without it the entry would reach open_dir_at and only ELOOP would stop it."""
+    root = make_root(tmp_path)
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "keep.txt").write_text("keep", encoding="utf-8")
+    round_dir = make_round(root, "r1", files=("x.txt",))
+    (round_dir / "link").symlink_to(foreign, target_is_directory=True)
+    real_open_dir_at = review_scratch.open_dir_at
+    opened = []
+
+    def tracking_open_dir_at(parent_fd, name):
+        opened.append(name)
+        return real_open_dir_at(parent_fd, name)
+
+    monkeypatch.setattr(review_scratch, "open_dir_at", tracking_open_dir_at)
+    rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
+    assert rc == 0, err
+    assert "link" not in opened
+    assert not round_dir.exists()
+    assert (foreign / "keep.txt").is_file()
+
+
+def test_tmpdir_default_boundary_is_100_bytes(capsys):
+    """The real TMPDIR_WARN_BYTES default is 100: a 100-byte tmp path does not
+    warn, 101 does. The default is not monkeypatched; the path is built under a
+    short /tmp base so the boundary is reachable on any runner."""
+    try:
+        base = Path(tempfile.mkdtemp(prefix="pact-pr-", dir="/tmp"))
+    except OSError as exc:
+        pytest.skip(f"cannot create a short /tmp base: {exc}")
+    name = "pact-review-test"
+    try:
+        for target, should_warn in ((100, False), (101, True)):
+            pad_len = target - len(str(base)) - len(name) - len("/r01/tmp") - 2
+            assert pad_len > 0, "the /tmp base is too long to build a 100-byte path"
+            root = base / ("p" * pad_len) / name
+            rc, _out, err = run(
+                capsys,
+                "begin",
+                "--root",
+                str(root),
+                "--label",
+                "r01",
+                "--min-free-gb",
+                "0",
+            )
+            assert rc == 0, err
+            actual = len(os.fsencode(os.path.join(str(root), "r01", "tmp")))
+            assert actual == target
+            assert f"tmpdir_len={target}" in err
+            if should_warn:
+                assert f"TMPDIR path is {target} bytes" in err
+            else:
+                assert "TMPDIR path is" not in err
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def test_unregistered_direct_child_tmp_is_not_cleared(tmp_path, capsys):
+    """A cold reviewer's clone is a direct child of the round with its own tmp;
+    only a begin-written lane marker registers a lane whose tmp is cleared."""
+    root = make_root(tmp_path)
+    previous = make_round(root, "r0", mtime=3_000)
+    clone_tmp = previous / "clone" / "tmp"
+    clone_tmp.mkdir(parents=True)
+    (clone_tmp / "keep.txt").write_text("keep", encoding="utf-8")
+    register_lane(previous, "cold")
+    registered_tmp = previous / "cold" / "tmp"
+    registered_tmp.mkdir(parents=True)
+    (registered_tmp / "drop.txt").write_text("x", encoding="utf-8")
+    make_round(root, "r1", mtime=2_000)
+    rc, _out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r2",
+        "--keep",
+        "2",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 0, err
+    assert (clone_tmp / "keep.txt").is_file()
+    assert not (registered_tmp / "drop.txt").exists()
+    assert registered_tmp.is_dir()
+
+
+def test_symlinked_lane_marker_is_skipped_and_reported(tmp_path, capsys):
+    root = make_root(tmp_path)
+    previous = make_round(root, "r0", mtime=3_000)
+    lane_tmp = previous / "cold" / "tmp"
+    lane_tmp.mkdir(parents=True)
+    (lane_tmp / "keep.txt").write_text("keep", encoding="utf-8")
+    foreign = tmp_path / "foreign-marker"
+    foreign.write_text("x", encoding="utf-8")
+    marker = previous / (review_scratch.LANE_MARKER_PREFIX + "cold")
+    marker.symlink_to(foreign)
+    make_round(root, "r1", mtime=2_000)
+    rc, _out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r2",
+        "--keep",
+        "2",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 0
+    assert f"skipped lane marker {marker}: not a regular file" in err
+    assert (lane_tmp / "keep.txt").is_file()
+    assert marker.is_symlink()
+
+
+def test_prune_safe_candidate_fills_the_slot_an_unsafe_one_cannot(tmp_path, capsys):
+    root = make_root(tmp_path)
+    unsafe = make_round(root, "r3", mtime=3_000, files=("keep.txt",))
+    safe_new = make_round(root, "r2", mtime=2_000)
+    safe_old = make_round(root, "r1", mtime=1_000)
+    os.chmod(unsafe, 0o770)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+    assert rc == 0
+    assert "skipped=r3" in err
+    assert safe_new.is_dir()
+    assert not safe_old.exists()
+    assert unsafe.is_dir()
+    assert (unsafe / "keep.txt").is_file()
+
+
+def test_begin_registers_the_lane_with_a_0600_marker(tmp_path, capsys):
+    root = make_root(tmp_path)
+    rc, _out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r01",
+        "--lane",
+        "cold",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 0, err
+    marker = root / "r01" / (review_scratch.LANE_MARKER_PREFIX + "cold")
+    assert marker.is_file()
+    assert stat.S_IMODE(os.stat(marker).st_mode) == 0o600
+    assert marker.stat().st_size == 0
+
+
+@pytest.mark.parametrize("kind", ["symlink", "directory"])
+def test_begin_refuses_a_non_regular_lane_marker(tmp_path, capsys, kind):
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r01")
+    marker = round_dir / (review_scratch.LANE_MARKER_PREFIX + "cold")
+    if kind == "symlink":
+        foreign = tmp_path / "foreign-marker"
+        foreign.write_text("x", encoding="utf-8")
+        marker.symlink_to(foreign)
+    else:
+        marker.mkdir()
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r01",
+        "--lane",
+        "cold",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 2
+    assert "lane marker must be a regular file" in err
+    assert out == ""
+    if kind == "symlink":
+        assert marker.is_symlink()
+    else:
+        assert marker.is_dir()
+
+
+def test_exit3_refusal_line_names_pruned_labels(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    make_round(root, "r0", mtime=1_000)
+    make_round(root, "r1", mtime=2_000)
+    monkeypatch.setattr(
+        review_scratch.shutil,
+        "disk_usage",
+        lambda _path: types.SimpleNamespace(free=5 * 1024 ** 3),
+    )
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r2",
+        "--keep",
+        "2",
+        "--min-free-gb",
+        "15",
+    )
+    assert rc == 3
+    assert out == ""
+    assert "(pruned=r0,r1)" in err
+    assert not (root / "r2").exists()
+
+
+def test_unsafe_root_message_names_the_private_tmpdir_fix(tmp_path, capsys):
+    root = make_root(tmp_path)
+    os.chmod(root, 0o770)
+    rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 2
+    assert "use a private TMPDIR or a --root under a directory you own" in err
+    assert out == ""
+
+
+def test_unmeasurable_free_space_after_pruning_names_the_labels(
+    tmp_path, capsys, monkeypatch
+):
+    """The first measure fails after retention pruned r0; the exit-3 line still
+    names the pruned label with the unparenthesized `; pruned=` token."""
+    root = make_root(tmp_path)
+    old = make_round(root, "r0", mtime=1_000)
+
+    def failing_disk_usage(_path):
+        raise OSError(5, "I/O error", _path)
+
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", failing_disk_usage)
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r1",
+        "--keep",
+        "1",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 3
+    assert out == ""
+    assert "; pruned=r0" in err
+    assert not old.exists()
+    assert not (root / "r1").exists()
+
+
+def test_unmeasurable_free_space_after_the_extra_prune_names_the_labels(
+    tmp_path, capsys, monkeypatch
+):
+    """The second measure fails after the threshold extra-prune; the exit-3 line
+    names both labels with the unparenthesized `; pruned=` token."""
+    root = make_root(tmp_path)
+    make_round(root, "r0", mtime=1_000)
+    make_round(root, "r1", mtime=2_000)
+    calls = {"n": 0}
+
+    def flaky_disk_usage(_path):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return types.SimpleNamespace(free=5 * 1024 ** 3)
+        raise OSError(5, "I/O error", _path)
+
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", flaky_disk_usage)
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r2",
+        "--keep",
+        "2",
+        "--min-free-gb",
+        "15",
+    )
+    assert rc == 3
+    assert out == ""
+    assert calls["n"] == 2
+    assert "; pruned=r0,r1" in err
+    assert not (root / "r2").exists()
+
+
+def test_invalid_lane_marker_is_skipped_and_reported(tmp_path, capsys):
+    root = make_root(tmp_path)
+    previous = make_round(root, "r0", mtime=3_000)
+    lane_tmp = previous / "Bad_Lane" / "tmp"
+    lane_tmp.mkdir(parents=True)
+    (lane_tmp / "keep.txt").write_text("keep", encoding="utf-8")
+    marker = previous / (review_scratch.LANE_MARKER_PREFIX + "Bad_Lane")
+    marker.write_text("", encoding="utf-8")
+    make_round(root, "r1", mtime=2_000)
+    rc, _out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r2",
+        "--keep",
+        "2",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 0
+    assert f"skipped lane marker {marker}: invalid lane name" in err
+    assert (lane_tmp / "keep.txt").is_file()

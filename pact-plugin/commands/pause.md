@@ -124,7 +124,7 @@ The secretary must have completed consolidation tasks (steps 1 and 3) before it 
 
 EXPECTED post-state: each stop removes that member's roster entry — the config FILE and the team IDENTITY survive; a lead-only roster is the correct post-pause state, not corruption. Do NOT add a synchronous confirmation step — verify by a disk re-read of the team config, or simply proceed. A send to an already-stopped teammate fails hard with a no-agent-reachable error — this is EXPECTED post-stop behavior, not a diagnostic detour. Do NOT delete the team — it will be garbage-collected or reused on resume.
 
-After the teammate loop, prune review scratch to the newest round so a resumed review can continue: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review_scratch.py" prune --session 3f2a9c1e --root "${TMPDIR:-/tmp}/pact-review-3f2a9c1e" --keep 1`, with the 8 characters after `session-` in the team name in place of `3f2a9c1e` (or, when the team name carries no `session-` prefix, the first 8 characters of the session id). Report a non-zero exit and continue the pause; a leftover path on exit 4 is recorded, not retried. <!-- planning-artifact-exempt: example session tag, not a commit SHA -->
+After the teammate loop, prune review scratch to the newest round: `python3 "{plugin_root}/scripts/review_scratch.py" prune --session 3f2a9c1e --root "${TMPDIR:-/tmp}/pact-review-3f2a9c1e" --keep 1`, with the 8 characters after `session-` in the team name in place of `3f2a9c1e` (or, when the team name carries no `session-` prefix, the first 8 characters of the session id). Report a non-zero exit and continue the pause; a leftover path on exit 4 is recorded, not retried. <!-- planning-artifact-exempt: example session tag, not a commit SHA -->
 
 ### 7. Report
 

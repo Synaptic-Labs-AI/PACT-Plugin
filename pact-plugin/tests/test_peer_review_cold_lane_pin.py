@@ -44,6 +44,14 @@ COVERED, and this list is the scope:
   the lane; each step's operative clauses, bound to its own step
   paragraph; the resume paragraph; the quoted re-check message; and the
   division of labour;
+- the review-scratch lifecycle (`TestReviewScratchLifecycle`): the Dispatch
+  paragraph's begin-before-spawn call, the begin failure contract, the
+  whole-round end state and its paired end, and the warm **Review scratch.**
+  paragraph (lane slug and reserved-name fallback, the Task B lane/lane_tmp
+  handoff, the per-lane TMPDIR rule, the reviewer's write location, the lane
+  registry and retained-round clearing rule, and the mid-round begin-failure
+  routing); `TestReviewScratchCrossFile` binds the same root/session expression
+  and the same `{plugin_root}` invocation across all four command files;
 - the copy-paste guard: no warm dispatch-machinery token occurs in the
   section, with task-tool names allowed only inside CHANNELS;
 - satellites: the always-included bullet, the example-tree [Subagent]
@@ -58,7 +66,9 @@ COVERED, and this list is the scope:
   dispatch-mandatory block, the cold row of its Reuse table, the HANDOFF
   exception and its reviewer-list bullet, each bound to its own region;
 - three class guards (see TestClassGuards for what each cannot catch):
-  every placeholder in the section defined and no angle-bracket slots;
+  every prompt placeholder in the section defined (the session `{plugin_root}`
+  placeholder excepted: it is filled from the SessionStart "Plugin root:" line,
+  as the journal blocks in the same files do) and no angle-bracket slots;
   each validity list naming every element its contract requires; and a
   census of reviewer paragraphs naming warm machinery, each qualified or
   inventoried against the sentence that scopes it.
@@ -608,19 +618,35 @@ class TestReviewScratchLifecycle:
         ("or, when the team name carries no `session-` prefix, the first 8 "
          "characters of the session id", "the session-tag fallback"),
         ("a label that rises by one each review round", "the never-reused label rule"),
+        ("never reuse a label", "the explicit label-reuse prohibition"),
         ("fills `{scratch_dir}` with the `scratch_dir` value it prints", (
          "the placeholder fill, from the helper's printed value")),
         ("The cold call omits `--lane`", "the no-lane cold call"),
-        ("`begin` exits 1 (usage), 2 (a refused root or label) or 3 (free space "
-         "below the threshold) without creating a round and prints no JSON", (
+        ("`begin` exits 1 (usage), 2 (a refused root, session or label) or 3 "
+         "(free space below the threshold or unmeasurable) without creating a "
+         "round and prints no JSON", (
          "the begin failure contract — no round and no JSON on 1/2/3")),
         ("do not dispatch into the round", "the no-dispatch consequence"),
-        ('exit 1 or 2 as the "Cold lane did not run" line with the refusal named', (
-         "the exit-1/2 round-not-started route")),
-        ("exit 3 as a user-facing free-space stop", (
-         "the exit-3 user-facing route")),
-        ("`begin` exits 4 only when deleting an older round failed: the round IS "
-         "created and its JSON is valid", "the exit-4 usable-round contract"),
+        ("surface the refusal to the user", "the surfacing duty"),
+        ("On exit 1 or 2, fix the flag, root, session or label and re-run", (
+         "the exit-1/2 fix-and-rerun route")),
+        ('if the re-run cannot proceed, record the round as not started as the '
+         '"Cold lane did not run" line with the refusal named', (
+         "the exit-1/2 round-not-started fallback")),
+        ("Exit 3 is the free-space stop. A refusal can come after `begin` has "
+         "pruned retained rounds to make room, and the exit-3 message names "
+         "every round it removed as `pruned=<labels>` and every leftover path "
+         "as `failed=<path>: <error>`", (
+         "the exit-3 prune disclosure and its reporting")),
+        ("Either retry the same `begin` with an explicit `--min-free-gb` "
+         "override, recording why the override is justified, or record the "
+         '"Cold lane did not run" line and stop the round', (
+         "the exit-3 retry-or-record alternatives")),
+        ("never improvise a scratch path outside the root", (
+         "the no-improvised-scratch bar")),
+        ("`begin` exits 4 only when a deletion failed while beginning the round: "
+         "the round IS created and its JSON is valid", (
+         "the exit-4 usable-round contract")),
         ("dispatch and continue with the leftover path recorded", (
          "the exit-4 dispatch-and-record consequence")),
         ("The cold reviewer deletes nothing", "the cold reviewer's delete bar"),
@@ -705,10 +731,27 @@ class TestReviewScratchLifecycle:
             ("a lane-name refusal caused by the name's shape or its reserved spelling "
              "alone is a naming problem to fix with that fallback, not a safety "
              "failure to stop the round for", "the lane-name naming carve-out"),
-            ("every other non-zero `begin` result follows the exit-code contract "
-             "in **Dispatch**", "the routing of every other begin result"),
-            ("a safety refusal (exit 2) on a warm lane stops the round exactly "
-             "as it does for the cold lane", "the warm safety-exit-2 stop"),
+            ("An exit-4 warm-lane `begin` is usable: dispatch that reviewer and "
+             "record the leftover path it reports", "the warm exit-4 usable case"),
+            ("On exit 1 or 2, fix the lane flag or path and re-run that `begin` "
+             "once", "the warm exit-1/2 fix-and-retry rule"),
+            ("stop the remaining warm dispatches and record the refusal in the "
+             "review doc", "the mid-round stop-and-record rule"),
+            ("leave the reviewers already dispatched to reach their own end state", (
+             "the live-lane disposition")),
+            ("the round's scratch end state then covers every warm reviewer "
+             "actually dispatched", "the mid-round end-state definition"),
+            ("stop the reviewers already running with `TaskStop` first and end "
+             "the round at that end state", "the round-path refusal recovery"),
+            ("A mid-round refusal is never the round-not-started case", (
+             "the mid-round versus not-started distinction")),
+            ("The reviewer writes probe copies and clones under that lane "
+             "directory", "the reviewer's write-location rule"),
+            ("A later `begin` clears a retained round's `tmp/` and, only for a "
+             "lane registered by its `.pact-review-lane-<lane>` marker, that "
+             "lane's `tmp/`; a direct child with no marker — the cold "
+             "reviewer's clone — is never cleared", (
+             "the lane registry and retained-round clearing rule")),
             ("The lead passes `<scratch_dir>/<lane>`, the `lane` path `begin` "
              "prints, in the reviewer's Task B description as its scratch path", (
              "the lane path handoff into Task B")),
@@ -740,6 +783,7 @@ class TestReviewScratchCrossFile:
     FILES = ("peer-review.md", "wrap-up.md", "pause.md", "refresh.md")
     INVOCATION = '--session 3f2a9c1e --root "${TMPDIR:-/tmp}/pact-review-3f2a9c1e"'
     FALLBACK = "the first 8 characters of the session id"
+    PLUGIN_ROOT_INVOCATION = '"{plugin_root}/scripts/review_scratch.py"'
 
     @pytest.mark.parametrize("name", FILES)
     def test_each_site_shares_the_root_and_session_expression(self, name):
@@ -751,6 +795,16 @@ class TestReviewScratchCrossFile:
         assert text.count(self.FALLBACK) == 1, (
             f"commands/{name} must carry the session-tag fallback exactly once; "
             f"found {text.count(self.FALLBACK)}"
+        )
+        assert text.count(self.PLUGIN_ROOT_INVOCATION) == 1, (
+            f"commands/{name} must resolve the helper through the session "
+            f"placeholder {self.PLUGIN_ROOT_INVOCATION} exactly once; found "
+            f"{text.count(self.PLUGIN_ROOT_INVOCATION)} — CLAUDE_PLUGIN_ROOT is "
+            f"not set in the Bash tool"
+        )
+        assert "${CLAUDE_PLUGIN_ROOT}/scripts/review_scratch.py" not in text, (
+            f"commands/{name} still binds the unset CLAUDE_PLUGIN_ROOT for the "
+            f"review-scratch helper"
         )
 
 
@@ -1820,7 +1874,10 @@ class TestClassGuards:
 
     def test_every_placeholder_in_the_section_is_defined(self):
         section = _cold_section().replace(_placeholder_list(), "")
-        used = set(PLACEHOLDER.findall(section))
+        # {plugin_root} is the session-context placeholder the journal blocks in
+        # the same command files use; the lead fills it from the SessionStart
+        # "Plugin root:" line, not from the cold prompt's placeholder list.
+        used = set(PLACEHOLDER.findall(section)) - {"{plugin_root}"}
         defined = set(PLACEHOLDER.findall(_placeholder_list()))
         assert used <= defined, (
             f"the cold lane uses placeholders the lead is never told how to "
