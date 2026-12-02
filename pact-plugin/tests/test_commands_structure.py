@@ -1530,9 +1530,12 @@ class TestRefreshCommandStructure:
         )
 
     def test_review_scratch_prune_present(self, refresh_text):
-        """Detects: removal of the resume-safe prune after the teammate loop,
-        or its migration out of the shutdown section. --keep 1 is held with a
-        digit boundary so --keep 10 cannot satisfy it."""
+        """Detects: removal of the review-scratch prune from its shutdown
+        SECTION, or a move above the loop-close paragraph within it. The arm
+        holds the sentence's section and its position after 'EXPECTED
+        post-state', not its exact line: a move lower inside the section is
+        not detected. --keep 1 is held with a digit boundary so --keep 10
+        cannot satisfy it."""
         region = _command_section(refresh_text, "### 5. SHUTDOWN teammates")
         assert "review_scratch.py" in region, (
             "refresh.md lost its review-scratch sweep — a refreshed session "
@@ -1545,6 +1548,19 @@ class TestRefreshCommandStructure:
         )
         assert "the first 8 characters of the session id" in region, (
             "refresh.md lost the session-tag fallback"
+        )
+        loop_close = "EXPECTED post-state"
+        prune_sentence = "After the teammate loop, prune review scratch"
+        assert loop_close in region, (
+            "refresh.md's shutdown section lost its loop-close paragraph "
+            f"({loop_close!r}) — the vicinity anchor"
+        )
+        assert prune_sentence in region, (
+            "refresh.md lost the review-scratch prune sentence"
+        )
+        assert region.index(prune_sentence) > region.index(loop_close), (
+            "the review-scratch prune moved above the shutdown loop's close "
+            "paragraph — it must run after the loop"
         )
 
     def test_canonical_write_template_present(self, refresh_text):
@@ -1819,9 +1835,12 @@ class TestPauseShutdownStructure:
         assert "already-stopped success" in pause_text
 
     def test_review_scratch_prune_present(self, pause_text):
-        """Detects: removal of the resume-safe prune after the teammate loop,
-        or its migration out of the shutdown section. --keep 1 is held with a
-        digit boundary so --keep 10 cannot satisfy it."""
+        """Detects: removal of the review-scratch prune from its shutdown
+        SECTION, or a move above the loop-close paragraph within it. The arm
+        holds the sentence's section and its position after 'EXPECTED
+        post-state', not its exact line: a move lower inside the section is
+        not detected. --keep 1 is held with a digit boundary so --keep 10
+        cannot satisfy it."""
         region = _command_section(pause_text, "### 6. Shut Down Teammates")
         assert "review_scratch.py" in region, (
             "pause.md lost its review-scratch sweep — a paused session "
@@ -1834,6 +1853,19 @@ class TestPauseShutdownStructure:
         )
         assert "the first 8 characters of the session id" in region, (
             "pause.md lost the session-tag fallback"
+        )
+        loop_close = "EXPECTED post-state"
+        prune_sentence = "After the teammate loop, prune review scratch"
+        assert loop_close in region, (
+            "pause.md's shutdown section lost its loop-close paragraph "
+            f"({loop_close!r}) — the vicinity anchor"
+        )
+        assert prune_sentence in region, (
+            "pause.md lost the review-scratch prune sentence"
+        )
+        assert region.index(prune_sentence) > region.index(loop_close), (
+            "the review-scratch prune moved above the shutdown loop's close "
+            "paragraph — it must run after the loop"
         )
 
 

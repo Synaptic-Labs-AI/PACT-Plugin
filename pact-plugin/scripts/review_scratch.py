@@ -19,7 +19,9 @@ Every deletion is confined to realpath(root): a candidate is removed only when
 it is a real directory whose parent resolves to the root. Symlinked entries are
 unlinked, never followed; a symlinked root leaf is refused; traversal never
 crosses into a child directory on a different device (a mount point is skipped
-and reported).
+and reported). Deletion holds one open descriptor per directory depth, so a
+tree deeper than RLIMIT_NOFILE reports leftovers at exit 4 rather than
+crashing.
 
 Exit codes: 0 ok, 1 usage or environment error, 2 safety refusal (an unsafe
 root, label, lane, or a session marker that does not match; a malformed --label
@@ -121,14 +123,16 @@ def validate_root(root, session):
     expected = f"{ROOT_PREFIX}{session}"
     if os.path.basename(root) != expected:
         raise Refusal(f"root basename must be {expected}: {root}")
-    if os.path.basename(os.path.realpath(root)) != expected:
-        raise Refusal(f"resolved root basename must be {expected}: {root}")
     if os.path.realpath(root) == os.path.realpath(os.path.expanduser("~")):
         raise Refusal("root must not be the home directory")
     if os.path.lexists(root) and os.path.islink(root):
         raise Refusal(f"root must not be a symlink: {root}")
     if os.path.lexists(root) and not os.path.isdir(root):
         raise Refusal(f"root exists and is not a directory: {root}")
+    # Last, so it cannot mask the leaf-symlink refusal above; a legitimate root
+    # under a symlinked parent resolves to a different parent but the same leaf.
+    if os.path.basename(os.path.realpath(root)) != expected:
+        raise Refusal(f"resolved root basename must be {expected}: {root}")
     return root
 
 
@@ -162,33 +166,84 @@ def marker_path(root):
 
 
 def read_session_marker(root):
-    """Return the marker tag, or None when absent; refuse on any read error."""
+    """Return the marker tag, or None when absent or empty.
+
+    A regular-file check comes before any read: a directory marker would raise
+    IsADirectoryError and a FIFO would block os.open without O_NONBLOCK.
+    """
     path = marker_path(root)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return None
     except OSError as exc:
         raise Refusal(f"cannot read session marker {path}: {exc}")
     try:
-        data = os.read(fd, 4096)
+        try:
+            st = os.fstat(fd)
+        except OSError as exc:
+            raise Refusal(f"cannot inspect session marker {path}: {exc}")
+        if not stat.S_ISREG(st.st_mode):
+            raise Refusal(f"session marker must be a regular file: {path}")
+        try:
+            data = os.read(fd, 4096)
+        except OSError as exc:
+            raise Refusal(f"cannot read session marker {path}: {exc}")
     finally:
         os.close(fd)
-    return data.decode("utf-8", "replace").strip()
+    text = data.decode("utf-8", "replace").strip()
+    return text or None
+
+
+def discard_marker(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
 
 
 def write_session_marker(root, session):
+    """Create the marker and verify the write; never leave an empty marker behind.
+
+    An empty marker is the artifact of a failed write, so it is removed and the
+    create is retried once rather than locking the root out forever.
+    """
     path = marker_path(root)
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    except FileExistsError:
-        return
-    except OSError as exc:
-        raise Refusal(f"cannot write session marker {path}: {exc}")
-    try:
-        os.write(fd, (session + "\n").encode("utf-8"))
-    finally:
+    payload = (session + "\n").encode("utf-8")
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            existing = read_session_marker(root)
+            if existing is None:
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    raise Refusal(f"cannot replace empty session marker {path}: {exc}")
+                continue
+            if existing != session:
+                raise Refusal(
+                    f"session marker {existing!r} does not match --session {session!r}: {root}"
+                )
+            return
+        except OSError as exc:
+            raise Refusal(f"cannot write session marker {path}: {exc}")
+        try:
+            written = os.write(fd, payload)
+        except OSError as exc:
+            os.close(fd)
+            discard_marker(path)
+            raise Refusal(f"cannot write session marker {path}: {exc}")
         os.close(fd)
+        if written != len(payload):
+            discard_marker(path)
+            raise Refusal(f"short write to session marker {path}")
+        return
+    raise Refusal(f"cannot replace the empty session marker {path}")
 
 
 def check_session(root, session, warnings, adopt):
@@ -638,14 +693,15 @@ def cmd_begin(args):
             raise Refusal(f"target round is not a plain directory inside the root: {round_dir}")
         check_dir_safety(round_dir, "round")
 
-    # Refuse a symlinked tmp or lane BEFORE any pruning or clearing: a refused
-    # begin must destroy nothing.
+    # Refuse any non-directory tmp or lane BEFORE any pruning or clearing: a
+    # refused begin must destroy nothing, and a plain file named tmp under the
+    # target round is as unusable as a symlink.
     for checked in (tmp_dir, lane_dir, lane_tmp):
         if checked is None:
             continue
         checked_state = path_state(checked)
-        if checked_state is not None and stat.S_ISLNK(checked_state.st_mode):
-            raise Refusal(f"scratch path must not be a symlink: {checked}")
+        if checked_state is not None and not stat.S_ISDIR(checked_state.st_mode):
+            raise Refusal(f"scratch path must be a directory: {checked}")
 
     pruned = []
     failures = []
@@ -715,6 +771,7 @@ def cmd_begin(args):
         raise UsageError(f"cannot create round directory {round_dir}: {exc}")
 
     tmpdir_len = len(tmp_dir)
+    lane_tmp_len = len(lane_tmp) if lane_tmp is not None else None
     present_rounds = {path for path, _, _ in candidates if is_present(path)}
     present_rounds.add(round_dir)
     payload = {
@@ -728,6 +785,7 @@ def cmd_begin(args):
     if lane_dir is not None:
         payload["lane"] = lane_dir
         payload["lane_tmp"] = lane_tmp
+        payload["lane_tmp_len"] = lane_tmp_len
     print(json.dumps(payload))
     lane_report = args.lane if args.lane is not None else "none"
     sys.stderr.write(
@@ -735,9 +793,10 @@ def cmd_begin(args):
         f"kept={len(present_rounds)} pruned={len(pruned)} free={free / GIB:.1f}GiB "
         f"tmpdir_len={tmpdir_len}{format_failures(failures)}\n"
     )
-    if tmpdir_len > TMPDIR_WARN_CHARS:
+    warn_len = max(tmpdir_len, lane_tmp_len) if lane_tmp_len is not None else tmpdir_len
+    if warn_len > TMPDIR_WARN_CHARS:
         sys.stderr.write(
-            f"review-scratch: warning: TMPDIR path is {tmpdir_len} chars; the AF_UNIX "
+            f"review-scratch: warning: TMPDIR path is {warn_len} chars; the AF_UNIX "
             f"sun_path budget is 104 bytes on macOS and 108 on Linux.\n"
         )
     for warning in warnings:

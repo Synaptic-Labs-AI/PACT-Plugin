@@ -389,15 +389,16 @@ def test_begin_without_lane_creates_only_the_round_and_tmp(tmp_path, capsys):
     assert payload["scratch_dir"] == payload["round_dir"] == str(root / "r01")
 
 
-def test_end_refuses_a_symlinked_round(tmp_path, capsys):
+def test_end_refuses_a_symlinked_round(tmp_path, capsys, monkeypatch):
     """A round entry that is a symlink is a safety refusal, not a delete.
 
-    The link points at a real directory INSIDE the root, so the parent
-    containment check alone cannot refuse it; the S_ISDIR test on the lstat is
-    the binding guard. Without it the descriptor-relative delete would still
-    refuse to follow the link (O_NOFOLLOW yields ELOOP), but it would report a
-    delete failure instead of a clean safety refusal.
+    check_dir_safety also refuses the link (its mode carries the
+    group/other-write bits), so this arm no-ops that guard to bind the
+    S_ISDIR-on-lstat branch: without it the message would be different and the
+    descriptor-relative delete would report an ELOOP failure instead of a clean
+    refusal.
     """
+    monkeypatch.setattr(review_scratch, "check_dir_safety", lambda *_a, **_k: None)
     root = make_root(tmp_path)
     foreign = root / "foreign"
     foreign.mkdir()
@@ -406,7 +407,7 @@ def test_end_refuses_a_symlinked_round(tmp_path, capsys):
     link.symlink_to(foreign, target_is_directory=True)
     rc, out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
     assert rc == 2
-    assert "refused" in err
+    assert "round is not a plain directory inside the root" in err
     assert out == ""
     assert link.is_symlink()
     assert (foreign / "keep.txt").read_text(encoding="utf-8") == "keep"
@@ -519,7 +520,10 @@ def test_symlink_root_with_separator_or_dot_is_refused(tmp_path, capsys, suffix)
     )
     assert rc == 2
     assert "refused" in err
-    assert "symlink" in err  # only normalization reaches the islink guard
+    # The exact phrase cannot occur in a fixture path; a bare "symlink" can
+    # (pytest's tmp_path carries the test name), which would bind the fixture
+    # rather than the guard. Only normalization reaches this islink refusal.
+    assert "root must not be a symlink" in err
     assert out == ""
     assert not (real_root / "r01").exists()
 
@@ -1071,3 +1075,122 @@ def test_json_has_no_lane_keys_without_lane(tmp_path, capsys):
     payload = json.loads(out)
     assert "lane" not in payload
     assert "lane_tmp" not in payload
+    assert "lane_tmp_len" not in payload
+
+
+def test_lane_tmp_length_drives_the_warning(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    round_len = len(os.path.join(str(root), "r01", "tmp"))
+    lane = "w" * 40
+    lane_len = len(os.path.join(str(root), "r01", lane, "tmp"))
+    assert lane_len > round_len
+    monkeypatch.setattr(review_scratch, "TMPDIR_WARN_CHARS", round_len)
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r01",
+        "--lane",
+        lane,
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 0
+    payload = json.loads(out)
+    assert payload["lane_tmp_len"] == lane_len
+    assert f"tmpdir_len={round_len}" in err
+    # The warning fires on the longer lane path even though the round tmp is
+    # exactly at the threshold.
+    assert f"TMPDIR path is {lane_len} chars" in err
+
+
+def test_empty_marker_is_treated_as_absent(tmp_path, capsys):
+    root = make_root(tmp_path)
+    (root / ".session").write_text("", encoding="utf-8")
+    rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
+    assert rc == 0
+    assert "no session marker" in err
+    rc, _out, _err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0
+    assert (root / ".session").read_text(encoding="utf-8").strip() == "test"
+
+
+def test_marker_write_failure_leaves_no_empty_marker(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+
+    def failing_write(_fd, _data):
+        raise OSError(5, "I/O error")
+
+    monkeypatch.setattr(review_scratch.os, "write", failing_write)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 2
+    assert "cannot write session marker" in err
+    assert out == ""
+    assert not (root / ".session").exists()
+
+
+def test_refused_begin_with_a_plain_file_target_tmp_preserves_retained_rounds(
+    tmp_path, capsys
+):
+    root = make_root(tmp_path)
+    retained = make_round(root, "r0", files=("keep.txt",))
+    round_dir = make_round(root, "r01", mtime=2_000)
+    (round_dir / "tmp").write_text("not a directory", encoding="utf-8")
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r01",
+        "--keep",
+        "1",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 2
+    assert "scratch path must be a directory" in err
+    assert out == ""
+    assert (retained / "keep.txt").is_file()
+    assert (round_dir / "tmp").is_file()
+
+
+def test_directory_marker_is_refused_not_crashed(tmp_path, capsys):
+    root = make_root(tmp_path)
+    (root / ".session").mkdir()
+    rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 2
+    assert "session marker must be a regular file" in err
+    assert out == ""
+
+
+def test_fifo_marker_is_refused_without_blocking(tmp_path):
+    root = tmp_path / "pact-review-fifo"
+    root.mkdir(mode=0o700)
+    os.mkfifo(root / ".session")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "prune",
+            "--root",
+            str(root),
+            "--session",
+            "fifo",
+            "--keep",
+            "0",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 2
+    assert "session marker must be a regular file" in result.stderr
+    assert result.stdout == ""
