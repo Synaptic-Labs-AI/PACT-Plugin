@@ -396,7 +396,7 @@ def test_begin_refuses_a_symlinked_target_round(tmp_path, capsys):
 
 def test_root_without_the_prefix_basename_is_refused(tmp_path, capsys):
     root = tmp_path / "not-a-review-root"
-    root.mkdir()
+    root.mkdir(mode=0o700)
     rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
     assert rc == 2
     assert "refused" in err
@@ -449,7 +449,7 @@ def test_begin_refuses_a_symlinked_tmp(tmp_path, capsys):
     foreign = tmp_path / "foreign-tmp"
     foreign.mkdir()
     round_dir = root / "r01"
-    round_dir.mkdir()
+    round_dir.mkdir(mode=0o700)
     (round_dir / "tmp").symlink_to(foreign, target_is_directory=True)
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
@@ -645,3 +645,38 @@ def test_deletion_never_re_resolves_a_path_by_name(tmp_path, capsys, monkeypatch
     assert unlink_dir_fds and all(fd is not None for fd in unlink_dir_fds)
     assert rmdir_dir_fds and all(fd is not None for fd in rmdir_dir_fds)
     assert not (root / "r1").exists()
+
+def test_negative_keep_is_a_usage_error(tmp_path, capsys):
+    root = make_root(tmp_path)
+    make_round(root, "r1")
+    rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "-1")
+    assert rc == 1
+    assert "must be >= 0" in err
+    assert out == ""
+    assert (root / "r1").is_dir()
+
+
+def test_non_numeric_environment_threshold_is_a_usage_error(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    monkeypatch.setenv("PACT_REVIEW_MIN_FREE_GB", "not-a-number")
+    rc, out, err = run(capsys, "begin", "--root", str(root), "--label", "r01")
+    assert rc == 1
+    assert "is not a number" in err
+    assert out == ""
+    assert not (root / "r01").exists()
+
+
+def test_disk_measurement_error_is_a_refusal(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+
+    def failing_disk_usage(_path):
+        raise OSError(5, "I/O error", _path)
+
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", failing_disk_usage)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 3
+    assert "cannot measure free space" in err
+    assert out == ""
+    assert not (root / "r01").exists()
