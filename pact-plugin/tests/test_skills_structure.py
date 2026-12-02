@@ -2280,6 +2280,21 @@ class TestRunReceiptAttribution:
             f"the {self.REL_PATH} Step 0 run-receipt bullet lost {lost} ({phrase!r})"
         )
 
+    def test_review_scratch_is_lead_owned(self):
+        """Detects: the session-scratch bullet losing the lead-owned rule.
+        Without it a teammate writes review scratch at the scratchpad root,
+        outside the root the lead's lifecycle can prune, and may delete a
+        round the lead still owns."""
+        bullet = self._bullet()
+        assert "session scratch directory" in bullet, (
+            f"{self.REL_PATH} lost the session-scratch bullet this rule is "
+            f"bound to"
+        )
+        assert "lead-owned" in bullet, (
+            f"{self.REL_PATH} no longer says review-round scratch is "
+            f"lead-owned under the path the lead gives"
+        )
+
     def test_precondition_names_its_one_receipt_exception(self):
         text = (SKILLS_DIR / self.REL_PATH).read_text(encoding="utf-8")
         line = (

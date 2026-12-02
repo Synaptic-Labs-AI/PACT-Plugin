@@ -590,6 +590,101 @@ class TestWarmDispatchScoping:
         )
 
 
+class TestReviewScratchLifecycle:
+    """The lead owns a review round's scratch directory: it creates the round
+    with the helper before the cold spawn and removes it at the round's end
+    state. The rule has ONE home in the Dispatch paragraph — a second copy in
+    a lifecycle step would drift from it — so the absence arm below holds the
+    script name to that paragraph alone."""
+
+    DISPATCH_MARKER = "The cold reviewer is dispatched with"
+
+    @pytest.mark.parametrize("token, lost", [
+        ('review_scratch.py" begin --root', "the begin call before the spawn"),
+        ("--label r01", "the label argument, with its concrete first-round example"),
+        ("the 8 characters after `session-` in the team name in place of `3f2a9c1e`", (
+         "the session-tag derivation for the root")),
+        ("a label that rises by one each review round", "the never-reused label rule"),
+        ("fills `{scratch_dir}` with the `scratch_dir` value it prints", (
+         "the placeholder fill, from the helper's printed value")),
+        ("The cold call omits `--lane`", "the no-lane cold call"),
+        ("The cold reviewer deletes nothing", "the cold reviewer's delete bar"),
+        ("At the round's end state", "the delete timing"),
+        ('a valid cold report or the "Cold lane did not run" line', (
+         "the two end states the delete follows")),
+        ("only after any same-round re-check", "the same-round re-check exception"),
+        ("never at spawn return", "the spawn-return prohibition"),
+        ("the lead runs the same script's `end` with the same root and label", (
+         "the paired end call")),
+        ("If `end` exits 4, record the leftover path it reports in the review doc and continue", (
+         "the exit-4 non-fatal path")),
+        ("The review doc, not the round directory, holds the verbatim cold record", (
+         "the record's durable home")),
+    ])
+    def test_dispatch_lifecycle_clause_present(self, token, lost):
+        assert token in _paragraph(self.DISPATCH_MARKER), (
+            f"the cold lane's Dispatch paragraph lost {lost} ({token!r})"
+        )
+
+    def test_script_named_only_in_the_dispatch_paragraph(self):
+        """Absence arm: the script has one home. A copy in a lifecycle step
+        gives the lead a second, divergent place to read the timing from."""
+        section = _cold_section()
+        assert section.count("review_scratch.py") == 1, (
+            f"review_scratch.py occurs {section.count('review_scratch.py')} "
+            f"times in the cold lane; it must occur exactly once, in the "
+            f"Dispatch paragraph"
+        )
+        for step in LIFECYCLE_STEPS:
+            if step == "Dispatch":
+                continue  # the one home
+            assert "review_scratch.py" not in _step(step), (
+                f"the {step!r} lifecycle step names review_scratch.py — the "
+                f"script's one home is the Dispatch paragraph"
+            )
+
+    def test_scratch_dir_definition_names_the_round_layout(self):
+        lines = [ln for ln in _peer_review_text().splitlines()
+                 if ln.startswith("- `{scratch_dir}`:")]
+        assert len(lines) == 1, (
+            f"peer-review.md must define {{scratch_dir}} on exactly one line, "
+            f"found {len(lines)}"
+        )
+        for token, lost in (
+            ("round", "the round directory"),
+            ("label", "the round label that names it"),
+            ("lane", "the lane directories inside it"),
+            ("tmp", "the tmp/ directory inside it"),
+        ):
+            assert token in lines[0], (
+                f"the {{scratch_dir}} definition lost {lost} ({token!r})"
+            )
+
+    @pytest.mark.parametrize("token, lost", [
+        ("TMPDIR", "the TMPDIR variable name"),
+        ("{scratch_dir}/tmp", "the per-round temp directory"),
+        ("do not pass --basetemp", "the --basetemp prohibition"),
+    ])
+    def test_operational_facts_tmpdir_rule_present(self, token, lost):
+        assert token in _clause("OPERATIONAL FACTS"), (
+            f"the cold prompt's OPERATIONAL FACTS clause lost {lost} ({token!r})"
+        )
+
+    def test_warm_review_scratch_paragraph_present(self):
+        region = _region(
+            _peer_review_text(), "**Review scratch.**", "peer-review.md",
+        )
+        for token, lost in (
+            ("--lane", "the per-reviewer lane argument"),
+            ("a child of the round directory", "the lane's place in the round"),
+            ("never creates a review directory at the scratchpad root", (
+             "the bar on scratchpad-root review directories")),
+            ("The round's end state removes every lane with the round", (
+             "the lane's removal timing")),
+        ):
+            assert token in region, f"the warm **Review scratch.** paragraph lost {lost}"
+
+
 class TestPromptShape:
     """The cold prompt is one fenced block sent verbatim. An ad-hoc prompt
     composed from bullets is unpinned by construction: the text actually

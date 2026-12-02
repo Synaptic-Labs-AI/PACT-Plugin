@@ -137,6 +137,8 @@ Treat a `TaskStop` not-found / already-exited error as already-stopped success a
 
 EXPECTED post-state: each stop removes that member's roster entry — the config FILE and the team IDENTITY survive; a lead-only roster is the correct post-refresh state, not corruption. Do NOT add a synchronous confirmation step — verify by a disk re-read of the team config, or simply proceed. Do NOT delete the team.
 
+After the teammate loop, prune review scratch to the newest round so a resumed review can continue: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review_scratch.py" prune --root "${TMPDIR:-/tmp}/pact-review-3f2a9c1e" --keep 1`, with the 8 characters after `session-` in the team name in place of `3f2a9c1e`. Report a non-zero exit and continue the refresh; a leftover path on exit 4 is recorded, not retried. <!-- planning-artifact-exempt: example session tag, not a commit SHA -->
+
 ### 6. STANDBY
 
 Report to the user:

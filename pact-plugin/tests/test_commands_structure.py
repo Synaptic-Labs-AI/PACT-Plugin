@@ -1517,6 +1517,20 @@ class TestRefreshCommandStructure:
             "teammates, stand by for /compact + /PACT:bootstrap"
         )
 
+    def test_review_scratch_prune_present(self, refresh_text):
+        """Detects: removal of the resume-safe prune after the teammate loop.
+        --keep 1 is held deliberately: --keep 0 would delete the round a
+        resumed review continues from."""
+        assert "review_scratch.py" in refresh_text, (
+            "refresh.md lost its review-scratch sweep — a refreshed session "
+            "keeps every round directory on disk"
+        )
+        assert "prune --root" in refresh_text
+        assert "--keep 1" in refresh_text, (
+            "refresh.md no longer keeps the newest round — a resume would "
+            "find its review scratch deleted"
+        )
+
     def test_canonical_write_template_present(self, refresh_text):
         """The journal write mirrors pause.md byte-conventions: shell-clamped
         case for the conditional session_consolidated pre-emit, quoted-heredoc
@@ -1787,6 +1801,20 @@ class TestPauseShutdownStructure:
         failure and can abort the remaining teammate shutdowns instead of
         continuing the loop."""
         assert "already-stopped success" in pause_text
+
+    def test_review_scratch_prune_present(self, pause_text):
+        """Detects: removal of the resume-safe prune after the teammate loop.
+        --keep 1 is held deliberately: --keep 0 would delete the round a
+        resumed review continues from."""
+        assert "review_scratch.py" in pause_text, (
+            "pause.md lost its review-scratch sweep — a paused session "
+            "keeps every round directory on disk"
+        )
+        assert "prune --root" in pause_text
+        assert "--keep 1" in pause_text, (
+            "pause.md no longer keeps the newest round — a resume would find "
+            "its review scratch deleted"
+        )
 
 
 # The termination skeleton is THREE statements, not one, because they carry

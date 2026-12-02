@@ -104,6 +104,11 @@ def step1(wrapup_content):
 
 
 @pytest.fixture
+def step3(wrapup_content):
+    return _section(wrapup_content, "3. Workspace Cleanup")
+
+
+@pytest.fixture
 def step4(wrapup_content):
     return _section(wrapup_content, "4. Orchestration Retrospective")
 
@@ -136,6 +141,32 @@ def branch_b(branches):
 @pytest.fixture
 def branch_c(branches):
     return branches[2]
+
+
+class TestStep3ReviewScratchSweep:
+    """Step 3 workspace cleanup sweeps the review scratch root. The review
+    scratch is not the data step 5's harvest reads (task files and journals),
+    so the sweep is safe here; the pin holds the helper and its keep-0 bound
+    inside the step-3 region."""
+
+    def test_review_scratch_sweep_present(self, step3):
+        # DESIGN-INTENT: detects removal of the only terminal sweep that
+        # reclaims a review round's scratch directories after the session.
+        assert "review_scratch.py" in step3, (
+            "step 3 lost the review-scratch helper call — nothing then "
+            "reclaims a round directory after the review ends"
+        )
+        assert "prune --root" in step3
+        assert "--keep 0" in step3, (
+            "step 3 no longer prunes the review scratch root to zero rounds"
+        )
+
+    def test_step3_precedes_step4(self, wrapup_content):
+        # DESIGN-INTENT: the sweep stays in workspace cleanup; moving it past
+        # step 4 would reorder the runbook's terminal steps.
+        assert wrapup_content.find("## 3. Workspace Cleanup") < wrapup_content.find(
+            "## 4. Orchestration Retrospective"
+        ), "workspace cleanup (step 3) must precede the retrospective (step 4)"
 
 
 class TestStep6BranchCleanupDataSafety:

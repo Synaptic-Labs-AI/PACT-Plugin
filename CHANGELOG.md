@@ -18,6 +18,24 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.8.42: give review rounds a lead-owned scratch lifecycle
+
+### Summary
+
+A peer-review round now gets its scratch directory from a shipped helper under a deterministic, session-scoped root, and the lead deletes the round once its end state is reached. Before this change the repository defined no scratch lifecycle at all: the cold lane's `{scratch_dir}` was one phrase ("a scratch directory outside the worktree") with no naming rule and no owner, and nothing ever removed what a round left behind. A measured host carried 9.8 GB of session scratch, one cold round alone holding 2.2 GB of repository copies and pytest temp. The new helper also refuses to start a round when free disk is below a 15 GiB threshold, after first pruning old rounds. No hook runs in a consumer session; every call site is command prose the lead executes.
+
+### What landed
+
+- `scripts/review_scratch.py` (new, Python 3 standard library): `begin`, `end` and `prune` subcommands. `begin` prunes to the previous round, empties the retained rounds' `tmp/`, checks free space, and creates `<root>/<label>/{lane,tmp}`; its one stdout line is JSON carrying `root`, `round_dir`, `scratch_dir` (the round directory), `tmp` and `tmpdir_len`. `end` removes the whole round directory and is idempotent. Exit codes are 0 success, 1 usage, 2 safety refusal, 3 below the disk threshold, 4 a deletion failed after one retry. The root is confined to basenames starting `pact-review-`; deletion is symlink-safe, realpath-contained and chmod-first, and a root that is itself a symlink is refused by its leaf, so macOS `/tmp` is not mistaken for an unsafe root.
+- `commands/peer-review.md`: the cold-lane Dispatch paragraph gains the lifecycle's one home — the lead runs `begin` before the spawn, fills `{scratch_dir}` from the printed value, and runs `end` at the round's end state (a valid cold report or the "Cold lane did not run" line), after any same-round re-check and never at spawn return. The `{scratch_dir}` definition now names the round directory with its lane directories and `tmp/` inside it, and OPERATIONAL FACTS tells the reviewer to set TMPDIR to `{scratch_dir}/tmp` for every test and lint command and not to pass `--basetemp`. A new **Review scratch.** paragraph gives warm reviewers a lane directory under the round and bars review directories at the scratchpad root.
+- `commands/wrap-up.md` prunes the scratch root to zero rounds in workspace cleanup; `commands/pause.md` and `commands/refresh.md` prune to one, so a resumed review keeps its newest round.
+- `skills/pact-agent-teams/SKILL.md` says review-round scratch is lead-owned: a teammate writes under the path the lead gives and leaves deletion to the lead.
+- Pins bind each new clause to its own region: the Dispatch clauses, the absence of the script name from every other lifecycle step, the round-directory definition, the TMPDIR rule, the warm paragraph, the two terminal prunes and the lead-owned sentence.
+
+### Why
+
+Cold review rounds are the most scratch-hungry work a session does — repository copies, probe clones and pytest temp can reach roughly 2 GB per round — and they were invisible to every cleanup surface the plugin had. Deletion is the unsafe part, so the mechanism is a tested helper rather than prose: prose pins can only match tokens, while the helper refuses traversal, symlinks and unsafe roots and reports a failed delete instead of silently leaving it. The lifecycle is lead-owned because the lead is the only actor that sees every round boundary, and because a HALTed or crashed cold reviewer cannot clean up after itself — the next round's `begin` reclaims what a dead round left behind. `end` is bound to the round's end state rather than the spawn's return so the same-round re-check, which resumes against the clone inside `{scratch_dir}`, does not lose its tree. Legacy scratch directories already sitting at a scratchpad root are outside the root this change owns; they remain the issue's documented manual sweep.
+
 ## v4.8.41: retire the memory_saved flag
 
 ### Summary
