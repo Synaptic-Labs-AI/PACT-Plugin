@@ -329,7 +329,7 @@ def test_tmpdir_len_warning_boundary(tmp_path, capsys, monkeypatch):
     """
     root_ok = make_root(tmp_path, "pact-review-ok")
     ok_len = len(os.path.join(str(root_ok), "r01", "tmp"))
-    monkeypatch.setattr(review_scratch, "TMPDIR_WARN_CHARS", ok_len)
+    monkeypatch.setattr(review_scratch, "TMPDIR_WARN_BYTES", ok_len)
     rc, _out, err = run(
         capsys, "begin", "--root", str(root_ok), "--label", "r01", "--min-free-gb", "0"
     )
@@ -339,13 +339,13 @@ def test_tmpdir_len_warning_boundary(tmp_path, capsys, monkeypatch):
 
     root_warn = make_root(tmp_path, "pact-review-warn")
     warn_len = len(os.path.join(str(root_warn), "r02", "tmp"))
-    monkeypatch.setattr(review_scratch, "TMPDIR_WARN_CHARS", warn_len - 1)
+    monkeypatch.setattr(review_scratch, "TMPDIR_WARN_BYTES", warn_len - 1)
     rc, _out, err = run(
         capsys, "begin", "--root", str(root_warn), "--label", "r02", "--min-free-gb", "0"
     )
     assert rc == 0
     assert f"tmpdir_len={warn_len}" in err
-    assert f"warning: TMPDIR path is {warn_len} chars" in err
+    assert f"warning: TMPDIR path is {warn_len} bytes" in err
 
 
 def test_prune_does_not_clear_tmp_in_retained_rounds(tmp_path, capsys):
@@ -1084,7 +1084,7 @@ def test_lane_tmp_length_drives_the_warning(tmp_path, capsys, monkeypatch):
     lane = "w" * 40
     lane_len = len(os.path.join(str(root), "r01", lane, "tmp"))
     assert lane_len > round_len
-    monkeypatch.setattr(review_scratch, "TMPDIR_WARN_CHARS", round_len)
+    monkeypatch.setattr(review_scratch, "TMPDIR_WARN_BYTES", round_len)
     rc, out, err = run(
         capsys,
         "begin",
@@ -1103,7 +1103,7 @@ def test_lane_tmp_length_drives_the_warning(tmp_path, capsys, monkeypatch):
     assert f"tmpdir_len={round_len}" in err
     # The warning fires on the longer lane path even though the round tmp is
     # exactly at the threshold.
-    assert f"TMPDIR path is {lane_len} chars" in err
+    assert f"TMPDIR path is {lane_len} bytes" in err
 
 
 def test_empty_marker_is_treated_as_absent(tmp_path, capsys):
@@ -1194,3 +1194,93 @@ def test_fifo_marker_is_refused_without_blocking(tmp_path):
     assert result.returncode == 2
     assert "session marker must be a regular file" in result.stderr
     assert result.stdout == ""
+
+
+def test_tmpdir_length_is_measured_in_bytes(tmp_path, capsys, monkeypatch):
+    base = tmp_path / "é"
+    base.mkdir()
+    root = base / "pact-review-bytes"
+    tmp_dir = os.path.join(str(root), "r01", "tmp")
+    char_len = len(tmp_dir)
+    byte_len = len(os.fsencode(tmp_dir))
+    assert byte_len > char_len  # the non-ASCII parent costs extra bytes
+    monkeypatch.setattr(review_scratch, "TMPDIR_WARN_BYTES", char_len)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0
+    assert json.loads(out)["tmpdir_len"] == byte_len
+    # Character counting would stay at the threshold and under-warn.
+    assert f"TMPDIR path is {byte_len} bytes" in err
+
+
+def test_begin_clears_retained_lane_tmps(tmp_path, capsys):
+    root = make_root(tmp_path)
+    previous = make_round(
+        root, "r0", mtime=1_000, files=("tmp/cold.txt", "cold/tmp/warm.txt")
+    )
+    current = make_round(root, "r01", mtime=2_000, files=("cold/tmp/current.txt",))
+    rc, _out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r01",
+        "--keep",
+        "2",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 0, err
+    assert not (previous / "tmp" / "cold.txt").exists()
+    assert not (previous / "cold" / "tmp" / "warm.txt").exists()
+    assert (previous / "tmp").is_dir()
+    assert (previous / "cold" / "tmp").is_dir()
+    # The current round's lane tmp is not a retained round's temp.
+    assert (current / "cold" / "tmp" / "current.txt").is_file()
+
+
+def test_unreadable_retained_tmp_warns_and_leaves_round_intact(tmp_path, capsys):
+    root = make_root(tmp_path)
+    previous = make_round(root, "r0", mtime=1_000, files=("tmp/keep.txt",))
+    make_round(root, "r01", mtime=2_000)
+    os.chmod(previous, 0o000)
+    try:
+        rc, _out, err = run(
+            capsys,
+            "begin",
+            "--root",
+            str(root),
+            "--label",
+            "r01",
+            "--keep",
+            "2",
+            "--min-free-gb",
+            "0",
+        )
+    finally:
+        os.chmod(previous, 0o700)
+    assert rc == 0
+    assert "cannot inspect" in err
+    assert (previous / "tmp" / "keep.txt").is_file()
+
+
+def test_reserved_lane_name_is_refused(tmp_path, capsys):
+    root = make_root(tmp_path)
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r01",
+        "--lane",
+        "tmp",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 2
+    assert "lane name 'tmp' is reserved" in err
+    assert out == ""
+    assert not (root / "r01").exists()

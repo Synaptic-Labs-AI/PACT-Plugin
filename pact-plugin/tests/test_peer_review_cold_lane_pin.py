@@ -700,8 +700,15 @@ class TestReviewScratchLifecycle:
             ("the lane must match `[a-z0-9][a-z0-9-]*`", "the lane slug shape"),
             ("use `lane-1`, `lane-2`, … in dispatch order instead", (
              "the lane slug fallback")),
-            ("a lane refusal is a naming problem to fix, not a safety failure "
-             "to stop the round for", "the lane-refusal classification"),
+            ("a lane-name refusal caused by the name's shape or its reserved spelling "
+             "alone is a naming problem to fix with that fallback, not a safety "
+             "failure to stop the round for", "the lane-name naming carve-out"),
+            ("must not be `tmp`, which is reserved for the round's own temp "
+             "directory", "the reserved-tmp lane rule"),
+            ("every other non-zero `begin` result follows the exit-code contract "
+             "in **Dispatch**", "the routing of every other begin result"),
+            ("a safety refusal (exit 2) on a warm lane stops the round exactly "
+             "as it does for the cold lane", "the warm safety-exit-2 stop"),
             ("The lead passes `<scratch_dir>/<lane>`, the `lane` path `begin` "
              "prints, in the reviewer's Task B description as its scratch path", (
              "the lane path handoff into Task B")),
@@ -710,9 +717,10 @@ class TestReviewScratchLifecycle:
             ("for every test and lint command and never to pass `--basetemp`", (
              "the per-lane TMPDIR rule and basetemp bar")),
             ("a child of the round directory", "the lane's place in the round"),
-            ("A reviewer reused by `SendMessage` for a verify-only re-review runs "
-             "`begin` again under the new round's session tag, root and label "
-             "with its own lane", "the reused-reviewer begin"),
+            ("For a reviewer reused by `SendMessage` in a verify-only re-review, "
+             "the lead runs `begin` again", "the reused-reviewer lead actor"),
+            ("with that reviewer's lane and gives it the new path", (
+             "the reused reviewer's lane and new path")),
             ("because `SendMessage` is not a dispatch", (
              "why the reused reviewer needs a new begin")),
             ("never creates a review directory at the scratchpad root", (

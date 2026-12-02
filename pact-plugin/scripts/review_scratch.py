@@ -52,7 +52,7 @@ ROUND_RE = re.compile(r"r[0-9]+")
 LANE_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 GIB = 1024 ** 3
 DEFAULT_MIN_FREE_GB = 15.0
-TMPDIR_WARN_CHARS = 100
+TMPDIR_WARN_BYTES = 100
 
 
 class Refusal(Exception):
@@ -323,7 +323,11 @@ def validate_label(label):
 
 
 def validate_lane(lane):
-    if lane is not None and not LANE_RE.fullmatch(lane):
+    if lane is None:
+        return
+    if lane == "tmp":
+        raise Refusal("lane name 'tmp' is reserved")
+    if not LANE_RE.fullmatch(lane):
         raise Refusal(f"lane must match [a-z0-9][a-z0-9-]*: {lane!r}")
 
 
@@ -533,32 +537,133 @@ def safe_remove(path, warnings):
     return failures
 
 
+def inspect_warning(path, exc, warnings):
+    warnings.append(f"review-scratch: warning: cannot inspect {path}: {exc}")
+
+
 def clear_tmp(round_path, failures, warnings):
-    """Empty <round>/tmp without removing tmp itself."""
+    """Empty <round>/tmp without removing tmp itself.
+
+    lstat, not islink/isdir: those return False on EACCES, which would skip a
+    mode-000 retained round's tmp silently. An inspection failure warns and
+    leaves the tree alone; only a delete failure reaches the exit-4 report.
+    """
     tmp = os.path.join(round_path, "tmp")
-    if os.path.islink(tmp):
+    try:
+        st = os.lstat(tmp)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        inspect_warning(tmp, exc, warnings)
+        return
+    if stat.S_ISLNK(st.st_mode):
         warnings.append(f"review-scratch: warning: skipped {tmp}: symlink")
         return
-    if not os.path.isdir(tmp):
+    if not stat.S_ISDIR(st.st_mode):
         return
     try:
         round_fd = os.open(round_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
     except OSError as exc:
-        failures.append((tmp, f"{type(exc).__name__}: {exc}"))
+        inspect_warning(round_path, exc, warnings)
         return
     try:
         try:
             tmp_fd = open_dir_at(round_fd, "tmp")
         except OSError as exc:
-            failures.append((tmp, f"{type(exc).__name__}: {exc}"))
+            inspect_warning(tmp, exc, warnings)
             return
         try:
-            os.fchmod(tmp_fd, 0o700)
+            try:
+                os.fchmod(tmp_fd, 0o700)
+            except OSError as exc:
+                inspect_warning(tmp, exc, warnings)
+                return
             clear_dir_fd(tmp_fd, tmp, failures, warnings)
         except OSError as exc:
-            failures.append((tmp, f"{type(exc).__name__}: {exc}"))
+            inspect_warning(tmp, exc, warnings)
         finally:
             os.close(tmp_fd)
+    finally:
+        os.close(round_fd)
+
+
+def clear_lane_tmps(round_path, failures, warnings):
+    """Empty <round>/<lane>/tmp for every lane directory of a retained round.
+
+    Lane temporary files are the warm reviewers' bulk, so a retained round must
+    release them too. Only real, direct subdirectories are considered; the
+    round's own tmp is handled by clear_tmp and is skipped here.
+    """
+    try:
+        round_fd = os.open(round_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        inspect_warning(round_path, exc, warnings)
+        return
+    try:
+        try:
+            entries = os.scandir(round_fd)
+        except OSError as exc:
+            inspect_warning(round_path, exc, warnings)
+            return
+        with entries:
+            for entry in entries:
+                if entry.name == "tmp":
+                    continue
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                lane_path = os.path.join(round_path, entry.name)
+                try:
+                    lane_fd = open_dir_at(round_fd, entry.name)
+                except OSError as exc:
+                    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                        continue  # swapped for a link or a file after the scan
+                    inspect_warning(lane_path, exc, warnings)
+                    continue
+                try:
+                    try:
+                        lane_tmp_st = os.stat(
+                            "tmp", dir_fd=lane_fd, follow_symlinks=False
+                        )
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        inspect_warning(os.path.join(lane_path, "tmp"), exc, warnings)
+                        continue
+                    if stat.S_ISLNK(lane_tmp_st.st_mode):
+                        warnings.append(
+                            f"review-scratch: warning: skipped "
+                            f"{os.path.join(lane_path, 'tmp')}: symlink"
+                        )
+                        continue
+                    if not stat.S_ISDIR(lane_tmp_st.st_mode):
+                        continue
+                    try:
+                        lane_tmp_fd = open_dir_at(lane_fd, "tmp")
+                    except OSError as exc:
+                        inspect_warning(os.path.join(lane_path, "tmp"), exc, warnings)
+                        continue
+                    try:
+                        try:
+                            os.fchmod(lane_tmp_fd, 0o700)
+                        except OSError as exc:
+                            inspect_warning(
+                                os.path.join(lane_path, "tmp"), exc, warnings
+                            )
+                            continue
+                        clear_dir_fd(
+                            lane_tmp_fd,
+                            os.path.join(lane_path, "tmp"),
+                            failures,
+                            warnings,
+                        )
+                    finally:
+                        os.close(lane_tmp_fd)
+                finally:
+                    os.close(lane_fd)
     finally:
         os.close(round_fd)
 
@@ -725,6 +830,7 @@ def cmd_begin(args):
             pruned.append(path)
     for path, _, _ in survivors:
         clear_tmp(path, failures, warnings)
+        clear_lane_tmps(path, failures, warnings)
 
     extra_prunable = list(survivors)
     try:
@@ -770,8 +876,8 @@ def cmd_begin(args):
     except OSError as exc:
         raise UsageError(f"cannot create round directory {round_dir}: {exc}")
 
-    tmpdir_len = len(tmp_dir)
-    lane_tmp_len = len(lane_tmp) if lane_tmp is not None else None
+    tmpdir_len = len(os.fsencode(tmp_dir))
+    lane_tmp_len = len(os.fsencode(lane_tmp)) if lane_tmp is not None else None
     present_rounds = {path for path, _, _ in candidates if is_present(path)}
     present_rounds.add(round_dir)
     payload = {
@@ -794,9 +900,9 @@ def cmd_begin(args):
         f"tmpdir_len={tmpdir_len}{format_failures(failures)}\n"
     )
     warn_len = max(tmpdir_len, lane_tmp_len) if lane_tmp_len is not None else tmpdir_len
-    if warn_len > TMPDIR_WARN_CHARS:
+    if warn_len > TMPDIR_WARN_BYTES:
         sys.stderr.write(
-            f"review-scratch: warning: TMPDIR path is {warn_len} chars; the AF_UNIX "
+            f"review-scratch: warning: TMPDIR path is {warn_len} bytes; the AF_UNIX "
             f"sun_path budget is 104 bytes on macOS and 108 on Linux.\n"
         )
     for warning in warnings:
