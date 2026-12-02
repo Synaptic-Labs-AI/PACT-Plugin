@@ -5,6 +5,7 @@ the containment controls (tests 4 and 13) are load-bearing: without them
 "nothing was deleted" and "the guard passed" are indistinguishable.
 """
 
+import errno
 import json
 import os
 import stat
@@ -680,3 +681,105 @@ def test_disk_measurement_error_is_a_refusal(tmp_path, capsys, monkeypatch):
     assert "cannot measure free space" in err
     assert out == ""
     assert not (root / "r01").exists()
+
+
+def test_unstatable_candidate_is_skipped_and_reported(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+
+    class Entry:
+        name = "r1"
+        path = str(root / "r1")
+
+        def is_dir(self, follow_symlinks=False):
+            return True
+
+        def stat(self, follow_symlinks=False):
+            raise OSError(5, "I/O error", self.path)
+
+    class Scandir:
+        def __enter__(self):
+            return iter([Entry()])
+
+        def __exit__(self, *exc_info):
+            return False
+
+    monkeypatch.setattr(review_scratch.os, "scandir", lambda _path: Scandir())
+    rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 0
+    assert "warning: skipped" in err
+    assert out == ""
+
+
+def test_retained_round_with_a_symlinked_tmp_is_skipped_and_reported(tmp_path, capsys):
+    root = make_root(tmp_path)
+    previous = root / "r0"
+    previous.mkdir(mode=0o700)
+    foreign = tmp_path / "foreign-tmp"
+    foreign.mkdir()
+    (foreign / "keep.txt").write_text("keep", encoding="utf-8")
+    (previous / "tmp").symlink_to(foreign, target_is_directory=True)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--keep", "2",
+        "--min-free-gb", "0",
+    )
+    assert rc == 0
+    assert "skipped" in err and "symlink" in err
+    assert (foreign / "keep.txt").is_file()
+    assert (previous / "tmp").is_symlink()
+
+
+def test_unverifiable_root_safety_is_a_refusal(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    real_stat = os.stat
+
+    def fake_stat(path, *args, **kwargs):
+        if kwargs.get("follow_symlinks") is False and os.fspath(path) == str(root):
+            raise OSError(5, "I/O error", path)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "stat", fake_stat)
+    rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 2
+    assert "cannot verify" in err
+    assert out == ""
+
+
+def test_an_unopenable_root_is_a_usage_error(tmp_path, capsys, monkeypatch):
+    root = tmp_path / "pact-review-unopenable"
+    real_open = os.open
+
+    def fake_open(path, flags, *args, **kwargs):
+        if os.fspath(path) == str(root):
+            raise OSError(errno.EACCES, "Permission denied", path)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "open", fake_open)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 1
+    assert "cannot create root" in err
+    assert out == ""
+
+
+def test_an_unstatable_candidate_is_skipped_not_deleted(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    make_round(root, "r0")
+    target = str(root / "r0")
+    real_stat = os.stat
+
+    def fake_stat(path, *args, **kwargs):
+        if kwargs.get("follow_symlinks") is False and os.fspath(path) == target:
+            raise OSError(5, "I/O error", path)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "stat", fake_stat)
+    rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 0
+    assert "warning: skipped" in err
+    assert (root / "r0").is_dir()
+
+
+def test_nearest_existing_walks_up_to_an_existing_ancestor(tmp_path):
+    missing = tmp_path / "pact-review-missing" / "r01" / "tmp"
+    assert review_scratch.nearest_existing(str(missing)) == str(tmp_path)
