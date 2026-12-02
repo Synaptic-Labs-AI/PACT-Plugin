@@ -600,22 +600,41 @@ class TestReviewScratchLifecycle:
     DISPATCH_MARKER = "The cold reviewer is dispatched with"
 
     @pytest.mark.parametrize("token, lost", [
-        ('review_scratch.py" begin --root', "the begin call before the spawn"),
+        ('review_scratch.py" begin --session 3f2a9c1e --root', (
+         "the begin call, with the required session tag, before the spawn")),
         ("--label r01", "the label argument, with its concrete first-round example"),
         ("the 8 characters after `session-` in the team name in place of `3f2a9c1e`", (
          "the session-tag derivation for the root")),
+        ("or, when the team name carries no `session-` prefix, the first 8 "
+         "characters of the session id", "the session-tag fallback"),
         ("a label that rises by one each review round", "the never-reused label rule"),
         ("fills `{scratch_dir}` with the `scratch_dir` value it prints", (
          "the placeholder fill, from the helper's printed value")),
         ("The cold call omits `--lane`", "the no-lane cold call"),
+        ("`begin` exits 1 (usage), 2 (a refused root or label) or 3 (free space "
+         "below the threshold) without creating a round and prints no JSON", (
+         "the begin failure contract — no round and no JSON on 1/2/3")),
+        ("do not dispatch into the round", "the no-dispatch consequence"),
+        ('exit 1 or 2 as the "Cold lane did not run" line with the refusal named', (
+         "the exit-1/2 round-not-started route")),
+        ("exit 3 as a user-facing free-space stop", (
+         "the exit-3 user-facing route")),
+        ("`begin` exits 4 only when deleting an older round failed: the round IS "
+         "created and its JSON is valid", "the exit-4 usable-round contract"),
+        ("dispatch and continue with the leftover path recorded", (
+         "the exit-4 dispatch-and-record consequence")),
         ("The cold reviewer deletes nothing", "the cold reviewer's delete bar"),
-        ("At the round's end state", "the delete timing"),
+        ("The round's scratch end state", "the whole-round delete timing"),
         ('a valid cold report or the "Cold lane did not run" line', (
-         "the two end states the delete follows")),
-        ("only after any same-round re-check", "the same-round re-check exception"),
+         "the two cold end states the delete follows")),
+        ("every warm reviewer of that round has been accepted or stopped", (
+         "the warm-release half of the end state")),
+        ("after any same-round re-check", "the same-round re-check exception"),
         ("never at spawn return", "the spawn-return prohibition"),
-        ("the lead runs the same script's `end` with the same root and label", (
-         "the paired end call")),
+        ("never while a warm reviewer of that round still runs probes in its lane", (
+         "the bar on ending while a warm lane is live")),
+        ("the same script's `end` with the same session tag, root and label", (
+         "the paired end call, with the session tag")),
         ("If `end` exits 4, record the leftover path it reports in the review doc and continue", (
          "the exit-4 non-fatal path")),
         ("The review doc, not the round directory, holds the verbatim cold record", (
@@ -676,13 +695,55 @@ class TestReviewScratchLifecycle:
         )
         for token, lost in (
             ("--lane", "the per-reviewer lane argument"),
+            ("lowercased with underscores replaced by dashes", (
+             "the lane slug derivation")),
+            ("the lane must match `[a-z0-9][a-z0-9-]*`", "the lane slug shape"),
+            ("use `lane-1`, `lane-2`, … in dispatch order instead", (
+             "the lane slug fallback")),
+            ("a lane refusal is a naming problem to fix, not a safety failure "
+             "to stop the round for", "the lane-refusal classification"),
+            ("The lead passes `<scratch_dir>/<lane>`, the `lane` path `begin` "
+             "prints, in the reviewer's Task B description as its scratch path", (
+             "the lane path handoff into Task B")),
+            ("set `TMPDIR` to the `lane_tmp` path `begin` prints", (
+             "the per-lane TMPDIR handoff")),
+            ("for every test and lint command and never to pass `--basetemp`", (
+             "the per-lane TMPDIR rule and basetemp bar")),
             ("a child of the round directory", "the lane's place in the round"),
+            ("A reviewer reused by `SendMessage` for a verify-only re-review runs "
+             "`begin` again under the new round's session tag, root and label "
+             "with its own lane", "the reused-reviewer begin"),
+            ("because `SendMessage` is not a dispatch", (
+             "why the reused reviewer needs a new begin")),
             ("never creates a review directory at the scratchpad root", (
              "the bar on scratchpad-root review directories")),
-            ("The round's end state removes every lane with the round", (
-             "the lane's removal timing")),
+            ("The round's scratch end state, defined in **Dispatch**, removes "
+             "every lane with the round.", "the lane's whole-round removal timing"),
         ):
             assert token in region, f"the warm **Review scratch.** paragraph lost {lost}"
+
+
+class TestReviewScratchCrossFile:
+    """Cold #6: one root/session expression across the four call sites.
+
+    The per-file count makes editing a single site's tag derivation red.
+    """
+
+    FILES = ("peer-review.md", "wrap-up.md", "pause.md", "refresh.md")
+    INVOCATION = '--session 3f2a9c1e --root "${TMPDIR:-/tmp}/pact-review-3f2a9c1e"'
+    FALLBACK = "the first 8 characters of the session id"
+
+    @pytest.mark.parametrize("name", FILES)
+    def test_each_site_shares_the_root_and_session_expression(self, name):
+        text = (PLUGIN_ROOT / "commands" / name).read_text(encoding="utf-8")
+        assert text.count(self.INVOCATION) == 1, (
+            f"commands/{name} must carry the shared --session/--root invocation "
+            f"exactly once; found {text.count(self.INVOCATION)}"
+        )
+        assert text.count(self.FALLBACK) == 1, (
+            f"commands/{name} must carry the session-tag fallback exactly once; "
+            f"found {text.count(self.FALLBACK)}"
+        )
 
 
 class TestPromptShape:

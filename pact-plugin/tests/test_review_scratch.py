@@ -39,9 +39,43 @@ def make_round(root, label, mtime=None, files=()):
     return round_dir
 
 
+def round_names(root):
+    """Root entry names excluding the session marker."""
+    return sorted(
+        path.name for path in root.iterdir() if path.name != review_scratch.SESSION_MARKER
+    )
+
+
+def root_argument(argv):
+    for index, token in enumerate(argv):
+        if token == "--root" and index + 1 < len(argv):
+            return argv[index + 1]
+        if token.startswith("--root="):
+            return token.split("=", 1)[1]
+    return None
+
+
+def session_for(root):
+    name = os.path.basename(os.path.normpath(root))
+    if name.startswith(review_scratch.ROOT_PREFIX):
+        return name[len(review_scratch.ROOT_PREFIX):]
+    return "test"
+
+
 def run(capsys, *argv):
-    """Invoke the CLI seam in-process; return (rc, stdout, stderr)."""
-    rc = review_scratch.main(list(argv))
+    """Invoke the CLI seam in-process; return (rc, stdout, stderr).
+
+    --session is required by the CLI. Unless an arm passes its own, derive it
+    from the --root value so each arm exercises the session it names.
+    """
+    argv = list(argv)
+    if "--session" not in argv and not any(
+        token.startswith("--session=") for token in argv
+    ):
+        root = root_argument(argv)
+        if root is not None:
+            argv.extend(["--session", session_for(root)])
+    rc = review_scratch.main(argv)
     captured = capsys.readouterr()
     return rc, captured.out, captured.err
 
@@ -52,7 +86,7 @@ def test_retention_is_numeric_not_lexical(tmp_path, capsys):
         make_round(root, label, mtime=1_700_000_000)
     rc, _out, _err = run(capsys, "prune", "--root", str(root), "--keep", "2")
     assert rc == 0
-    assert sorted(path.name for path in root.iterdir()) == ["r10", "r11"]
+    assert round_names(root) == ["r10", "r11"]
 
 
 @pytest.mark.parametrize(
@@ -70,7 +104,7 @@ def test_retention_boundaries(tmp_path, capsys, keep, expected):
         make_round(root, f"r{index}", mtime=1_700_000_000)
     rc, _out, _err = run(capsys, "prune", "--root", str(root), "--keep", str(keep))
     assert rc == 0
-    assert sorted(path.name for path in root.iterdir()) == sorted(expected)
+    assert round_names(root) == sorted(expected)
 
 
 def test_retention_orders_by_mtime_not_name(tmp_path, capsys):
@@ -80,7 +114,7 @@ def test_retention_orders_by_mtime_not_name(tmp_path, capsys):
     make_round(root, "r2", mtime=3_000)
     rc, _out, _err = run(capsys, "prune", "--root", str(root), "--keep", "2")
     assert rc == 0
-    assert sorted(path.name for path in root.iterdir()) == ["r10", "r2"]
+    assert round_names(root) == ["r10", "r2"]
 
 
 def test_containment_positive_control(tmp_path, capsys):
@@ -132,7 +166,7 @@ def test_free_above_threshold_does_not_prune(tmp_path, capsys, monkeypatch):
     rc, out, _err = run(capsys, "begin", "--root", str(root), "--label", "r2", "--keep", "2")
     assert rc == 0
     payload = json.loads(out)
-    assert sorted(path.name for path in root.iterdir()) == ["r1", "r2"]
+    assert round_names(root) == ["r1", "r2"]
     assert payload["pruned"] == [str(root / "r0")]
 
 
@@ -149,7 +183,7 @@ def test_free_below_threshold_prunes_then_proceeds(tmp_path, capsys, monkeypatch
     rc, out, _err = run(capsys, "begin", "--root", str(root), "--label", "r2", "--keep", "2")
     assert rc == 0
     payload = json.loads(out)
-    assert sorted(path.name for path in root.iterdir()) == ["r2"]
+    assert round_names(root) == ["r2"]
     assert payload["pruned"] == [str(root / "r0"), str(root / "r1")]
 
 
@@ -198,6 +232,8 @@ def test_delete_failure_exits_4_and_names_the_path(tmp_path, capsys, monkeypatch
     assert rc == 4
     assert out == ""
     assert "failed=" in err
+    assert "left=" in err
+    assert "removed=" not in err
     assert str(round_dir) in err
     assert round_dir.is_dir()
 
@@ -211,6 +247,8 @@ def test_cli_subprocess_roundtrip(tmp_path):
             "begin",
             "--root",
             str(root),
+            "--session",
+            "cli",
             "--label",
             "r01",
             "--min-free-gb",
@@ -282,31 +320,32 @@ def test_begin_is_idempotent_for_the_same_label_and_a_new_lane(tmp_path, capsys)
     assert json.loads(out)["scratch_dir"] == str(root / "r01")
 
 
-def sized_root(tmp_path, total_len):
-    name_len = total_len - len(str(tmp_path)) - 1
-    assert name_len >= len("pact-review-"), "tmp_path too long for this boundary test"
-    name = "pact-review-" + "x" * (name_len - len("pact-review-"))
-    root = tmp_path / name
-    assert len(str(root)) == total_len
-    return root
+def test_tmpdir_len_warning_boundary(tmp_path, capsys, monkeypatch):
+    """The threshold is relative to the actual tmp path, not a fixed length.
 
-
-def test_tmpdir_len_warning_boundary(tmp_path, capsys):
-    root_100 = sized_root(tmp_path, 92)
+    A fixed-length root would break under the PR's own TMPDIR convention
+    (TMPDIR=<scratch>/tmp pytest), where pytest's tmp_path sits several
+    directories deeper.
+    """
+    root_ok = make_root(tmp_path, "pact-review-ok")
+    ok_len = len(os.path.join(str(root_ok), "r01", "tmp"))
+    monkeypatch.setattr(review_scratch, "TMPDIR_WARN_CHARS", ok_len)
     rc, _out, err = run(
-        capsys, "begin", "--root", str(root_100), "--label", "r01", "--min-free-gb", "0"
+        capsys, "begin", "--root", str(root_ok), "--label", "r01", "--min-free-gb", "0"
     )
     assert rc == 0
-    assert "tmpdir_len=100" in err
+    assert f"tmpdir_len={ok_len}" in err
     assert "review-scratch: warning:" not in err
 
-    root_101 = sized_root(tmp_path, 93)
+    root_warn = make_root(tmp_path, "pact-review-warn")
+    warn_len = len(os.path.join(str(root_warn), "r02", "tmp"))
+    monkeypatch.setattr(review_scratch, "TMPDIR_WARN_CHARS", warn_len - 1)
     rc, _out, err = run(
-        capsys, "begin", "--root", str(root_101), "--label", "r01", "--min-free-gb", "0"
+        capsys, "begin", "--root", str(root_warn), "--label", "r02", "--min-free-gb", "0"
     )
     assert rc == 0
-    assert "tmpdir_len=101" in err
-    assert "warning: TMPDIR path is 101 chars" in err
+    assert f"tmpdir_len={warn_len}" in err
+    assert f"warning: TMPDIR path is {warn_len} chars" in err
 
 
 def test_prune_does_not_clear_tmp_in_retained_rounds(tmp_path, capsys):
@@ -354,9 +393,10 @@ def test_end_refuses_a_symlinked_round(tmp_path, capsys):
     """A round entry that is a symlink is a safety refusal, not a delete.
 
     The link points at a real directory INSIDE the root, so the parent
-    containment check cannot refuse it; the islink branch is the only guard.
-    Without that branch safe_remove() would walk the link's target and delete
-    the target's contents before failing on the link itself.
+    containment check alone cannot refuse it; the S_ISDIR test on the lstat is
+    the binding guard. Without it the descriptor-relative delete would still
+    refuse to follow the link (O_NOFOLLOW yields ELOOP), but it would report a
+    delete failure instead of a clean safety refusal.
     """
     root = make_root(tmp_path)
     foreign = root / "foreign"
@@ -479,6 +519,7 @@ def test_symlink_root_with_separator_or_dot_is_refused(tmp_path, capsys, suffix)
     )
     assert rc == 2
     assert "refused" in err
+    assert "symlink" in err  # only normalization reaches the islink guard
     assert out == ""
     assert not (real_root / "r01").exists()
 
@@ -548,6 +589,7 @@ def test_unsafe_candidate_round_is_skipped_and_reported(tmp_path, capsys):
 
 
 def test_unsafe_survivor_round_tmp_is_not_cleared(tmp_path, capsys):
+    """An unsafe round is never cleared, even when it fills a retention slot."""
     root = make_root(tmp_path)
     safe = make_round(root, "r0", mtime=1_000, files=("tmp/old.txt",))
     unsafe = make_round(root, "r1", mtime=2_000, files=("tmp/keep.txt",))
@@ -567,7 +609,36 @@ def test_unsafe_survivor_round_tmp_is_not_cleared(tmp_path, capsys):
     assert rc == 0
     assert f"skipped {unsafe}" in err
     assert (unsafe / "tmp" / "keep.txt").is_file()
-    assert not safe.exists()
+    # The one safe candidate fills the surviving slot and has its tmp cleared.
+    assert (safe / "tmp").is_dir()
+    assert not (safe / "tmp" / "old.txt").exists()
+
+
+def test_unsafe_candidate_does_not_consume_a_retention_slot(tmp_path, capsys):
+    """A skipped unsafe round must not displace the safe round that should survive."""
+    root = make_root(tmp_path)
+    unsafe = make_round(root, "r1", mtime=3_000, files=("tmp/keep.txt",))
+    safe_old = make_round(root, "r2", mtime=2_000, files=("tmp/old.txt",))
+    safe_new = make_round(root, "r3", mtime=1_000)
+    os.chmod(unsafe, 0o770)
+    rc, _out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r4",
+        "--keep",
+        "2",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 0
+    assert f"skipped {unsafe}" in err
+    assert (unsafe / "tmp" / "keep.txt").is_file()
+    assert safe_old.is_dir()  # the only safe round in the keep-1 slot
+    assert not safe_new.exists()  # pruned; it must not be displaced by r1
+    assert (root / "r4").is_dir()
 
 
 def test_mode_000_tree_is_still_deletable(tmp_path, capsys):
@@ -783,3 +854,220 @@ def test_an_unstatable_candidate_is_skipped_not_deleted(tmp_path, capsys, monkey
 def test_nearest_existing_walks_up_to_an_existing_ancestor(tmp_path):
     missing = tmp_path / "pact-review-missing" / "r01" / "tmp"
     assert review_scratch.nearest_existing(str(missing)) == str(tmp_path)
+
+
+def test_deep_tree_is_deleted_iteratively(tmp_path, capsys):
+    """The probe round held a 1500-deep tree; a recursive walk would crash."""
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r01")
+    current = round_dir
+    for _ in range(400):
+        current = current / "d"
+        current.mkdir(mode=0o700)
+    (current / "leaf.txt").write_text("x", encoding="utf-8")
+    rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r01")
+    assert rc == 0, err
+    assert not round_dir.exists()
+
+
+def test_refused_begin_does_not_prune_retained_rounds(tmp_path, capsys):
+    """A refused target lane must be detected before any pruning or clearing."""
+    root = make_root(tmp_path)
+    retained = make_round(root, "r0", files=("keep.txt",))
+    round_dir = make_round(root, "r01", mtime=2_000, files=("tmp/t.txt",))
+    foreign = tmp_path / "foreign-begin"
+    foreign.mkdir()
+    (round_dir / "cold").symlink_to(foreign, target_is_directory=True)
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r01",
+        "--lane",
+        "cold",
+        "--keep",
+        "1",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 2
+    assert "refused" in err
+    assert out == ""
+    assert (retained / "keep.txt").is_file()
+    assert not (foreign / "tmp").exists()
+
+
+def test_unsearchable_root_is_refused_not_reported_absent(tmp_path, capsys):
+    """lexists() is False on EACCES; end/prune must refuse, not report absent."""
+    root = make_root(tmp_path)
+    make_round(root, "r1", files=("x.txt",))
+    os.chmod(root, 0o000)
+    try:
+        rc, out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
+        assert rc == 2
+        assert "refused" in err
+        assert "absent=" not in err
+        assert out == ""
+        rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+        assert rc == 2
+        assert "refused" in err
+        assert out == ""
+    finally:
+        os.chmod(root, 0o700)
+
+
+def test_prune_reports_an_unreadable_root(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    real_scandir = os.scandir
+
+    def failing_scandir(path):
+        if os.fspath(path) == str(root):
+            raise PermissionError(13, "Permission denied", path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(review_scratch.os, "scandir", failing_scandir)
+    rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 2
+    assert "cannot read root" in err
+    assert out == ""
+
+
+def test_begin_writes_the_session_marker(tmp_path, capsys):
+    root = make_root(tmp_path)  # pact-review-test, session derived "test"
+    rc, _out, _err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0
+    assert (root / ".session").read_text(encoding="utf-8").strip() == "test"
+
+
+@pytest.mark.parametrize("command", ["begin", "end", "prune"])
+def test_mismatched_session_marker_is_refused(tmp_path, capsys, command):
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r1", files=("keep.txt",))
+    (root / ".session").write_text("other\n", encoding="utf-8")
+    if command == "begin":
+        argv = (
+            "begin", "--root", str(root), "--session", "test", "--label", "r1",
+            "--min-free-gb", "0",
+        )
+    elif command == "end":
+        argv = ("end", "--root", str(root), "--session", "test", "--label", "r1")
+    else:
+        argv = ("prune", "--root", str(root), "--session", "test", "--keep", "0")
+    rc, out, err = run(capsys, *argv)
+    assert rc == 2
+    assert "session marker" in err
+    assert out == ""
+    assert (round_dir / "keep.txt").is_file()
+
+
+def test_markerless_root_is_warned_about_by_end_and_prune(tmp_path, capsys):
+    root = make_root(tmp_path)
+    make_round(root, "r1", files=("x.txt",))
+    rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
+    assert rc == 0
+    assert "no session marker" in err
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+    assert rc == 0
+    assert "no session marker" in err
+
+
+def test_rnn_named_non_directory_is_reported(tmp_path, capsys):
+    root = make_root(tmp_path)
+    foreign = tmp_path / "foreign-nondir"
+    foreign.mkdir()
+    link = root / "r9"
+    link.symlink_to(foreign, target_is_directory=True)
+    plain = root / "r8"
+    plain.write_text("x", encoding="utf-8")
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+    assert rc == 0
+    assert f"skipped {link}: not a directory" in err
+    assert f"skipped {plain}: not a directory" in err
+    assert link.is_symlink()
+    assert plain.is_file()
+
+
+def test_mount_point_child_is_skipped_and_reported(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r1", files=("mnt/x.txt",))
+    real_fstat = os.fstat
+    real_open_dir_at = review_scratch.open_dir_at
+    foreign_fds = set()
+    foreign_dev = os.stat(round_dir).st_dev + 12345
+
+    def tracking_open(parent_fd, name):
+        fd = real_open_dir_at(parent_fd, name)
+        if name == "mnt":
+            foreign_fds.add(fd)
+        return fd
+
+    def fake_fstat(fd):
+        result = real_fstat(fd)
+        if fd in foreign_fds:
+            values = list(result)
+            values[2] = foreign_dev  # st_dev
+            return os.stat_result(values)
+        return result
+
+    monkeypatch.setattr(review_scratch, "open_dir_at", tracking_open)
+    monkeypatch.setattr(review_scratch.os, "fstat", fake_fstat)
+    rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
+    assert rc == 4
+    assert "mount point" in err
+    assert round_dir.is_dir()
+
+
+def test_safe_remove_retries_once_then_succeeds(tmp_path, capsys, monkeypatch):
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r1", files=("x.txt",))
+    real_rmdir = os.rmdir
+    calls = {"round": 0}
+
+    def flaky_rmdir(path, *args, **kwargs):
+        if path == round_dir.name and kwargs.get("dir_fd") is not None:
+            calls["round"] += 1
+            if calls["round"] == 1:
+                raise OSError(13, "transient", path)
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", flaky_rmdir)
+    rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
+    assert rc == 0, err
+    assert calls["round"] == 2
+    assert not round_dir.exists()
+
+
+def test_lane_json_and_lane_tmp_are_created(tmp_path, capsys):
+    root = make_root(tmp_path)
+    rc, out, _err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r01",
+        "--lane",
+        "cold",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 0
+    payload = json.loads(out)
+    assert payload["lane"] == str(root / "r01" / "cold")
+    assert payload["lane_tmp"] == str(root / "r01" / "cold" / "tmp")
+    assert (root / "r01" / "cold" / "tmp").is_dir()
+
+
+def test_json_has_no_lane_keys_without_lane(tmp_path, capsys):
+    root = make_root(tmp_path)
+    rc, out, _err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0
+    payload = json.loads(out)
+    assert "lane" not in payload
+    assert "lane_tmp" not in payload

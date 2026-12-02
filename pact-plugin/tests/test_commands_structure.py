@@ -1497,6 +1497,18 @@ class TestAFirstOrderingDisciplinePresentInPersona:
 # =============================================================================
 
 
+def _command_section(text, heading):
+    """One '### ' section: its heading up to the next top-level or step heading.
+
+    Region-scoping the review-scratch pin makes a moved sentence red: a
+    whole-file search would still find it in the wrong step.
+    """
+    start = text.index(heading)
+    ends = [i for i in (text.find("\n### ", start + len(heading)),
+                        text.find("\n## ", start + len(heading))) if i != -1]
+    return text[start:min(ends) if ends else None]
+
+
 class TestRefreshCommandStructure:
     """Structural pins for commands/refresh.md (LLM-loaded).
 
@@ -1518,17 +1530,21 @@ class TestRefreshCommandStructure:
         )
 
     def test_review_scratch_prune_present(self, refresh_text):
-        """Detects: removal of the resume-safe prune after the teammate loop.
-        --keep 1 is held deliberately: --keep 0 would delete the round a
-        resumed review continues from."""
-        assert "review_scratch.py" in refresh_text, (
+        """Detects: removal of the resume-safe prune after the teammate loop,
+        or its migration out of the shutdown section. --keep 1 is held with a
+        digit boundary so --keep 10 cannot satisfy it."""
+        region = _command_section(refresh_text, "### 5. SHUTDOWN teammates")
+        assert "review_scratch.py" in region, (
             "refresh.md lost its review-scratch sweep — a refreshed session "
             "keeps every round directory on disk"
         )
-        assert "prune --root" in refresh_text
-        assert "--keep 1" in refresh_text, (
-            "refresh.md no longer keeps the newest round — a resume would "
-            "find its review scratch deleted"
+        assert "prune --session 3f2a9c1e --root" in region
+        assert re.search(r"--keep 1(?!\d)", region), (
+            "refresh.md no longer keeps exactly the newest round — a resume "
+            "would find its review scratch deleted, or --keep 10 could pass"
+        )
+        assert "the first 8 characters of the session id" in region, (
+            "refresh.md lost the session-tag fallback"
         )
 
     def test_canonical_write_template_present(self, refresh_text):
@@ -1803,17 +1819,21 @@ class TestPauseShutdownStructure:
         assert "already-stopped success" in pause_text
 
     def test_review_scratch_prune_present(self, pause_text):
-        """Detects: removal of the resume-safe prune after the teammate loop.
-        --keep 1 is held deliberately: --keep 0 would delete the round a
-        resumed review continues from."""
-        assert "review_scratch.py" in pause_text, (
+        """Detects: removal of the resume-safe prune after the teammate loop,
+        or its migration out of the shutdown section. --keep 1 is held with a
+        digit boundary so --keep 10 cannot satisfy it."""
+        region = _command_section(pause_text, "### 6. Shut Down Teammates")
+        assert "review_scratch.py" in region, (
             "pause.md lost its review-scratch sweep — a paused session "
             "keeps every round directory on disk"
         )
-        assert "prune --root" in pause_text
-        assert "--keep 1" in pause_text, (
-            "pause.md no longer keeps the newest round — a resume would find "
-            "its review scratch deleted"
+        assert "prune --session 3f2a9c1e --root" in region
+        assert re.search(r"--keep 1(?!\d)", region), (
+            "pause.md no longer keeps exactly the newest round — a resume "
+            "would find its review scratch deleted, or --keep 10 could pass"
+        )
+        assert "the first 8 characters of the session id" in region, (
+            "pause.md lost the session-tag fallback"
         )
 
 

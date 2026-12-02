@@ -2290,9 +2290,15 @@ class TestRunReceiptAttribution:
             f"{self.REL_PATH} lost the session-scratch bullet this rule is "
             f"bound to"
         )
-        assert "lead-owned" in bullet, (
-            f"{self.REL_PATH} no longer says review-round scratch is "
-            f"lead-owned under the path the lead gives"
+        for phrase, lost in (
+            ("Scratch written for a review round is lead-owned", "the lead-owned rule"),
+            ("write under the path the lead gives you", "the write-under-the-given-path rule"),
+            ("never at the scratchpad root", "the bar on scratchpad-root writes"),
+            ("leave its deletion to the lead", "the deletion-ownership rule"),
+        ):
+            assert phrase in bullet, (
+                f"{self.REL_PATH} lost the operative clause {lost} "
+                f"({phrase!r}) — a bare 'lead-owned' token is not the contract"
         )
 
     def test_precondition_names_its_one_receipt_exception(self):

@@ -156,9 +156,22 @@ class TestStep3ReviewScratchSweep:
             "step 3 lost the review-scratch helper call — nothing then "
             "reclaims a round directory after the review ends"
         )
-        assert "prune --root" in step3
-        assert "--keep 0" in step3, (
+        assert "prune --session 3f2a9c1e --root" in step3
+        assert re.search(r"--keep 0(?!\d)", step3), (
             "step 3 no longer prunes the review scratch root to zero rounds"
+        )
+        assert "the first 8 characters of the session id" in step3, (
+            "step 3 lost the session-tag fallback"
+        )
+        assert (
+            "Run this only after every review round has reached its scratch "
+            "end state as the peer-review command's Cold Reviewer Lane defines it"
+        ) in step3, (
+            "step 3 no longer gates the sweep on every round's scratch end "
+            "state — a live round's clones and temp could be pruned"
+        )
+        assert "if a round is still live, prune with `--keep 1` instead" in step3, (
+            "step 3 lost the live-round keep-1 fallback"
         )
 
     def test_step3_precedes_step4(self, wrapup_content):
