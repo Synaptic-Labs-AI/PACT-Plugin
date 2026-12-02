@@ -1384,24 +1384,46 @@ def test_invalid_session_grammar_is_refused(tmp_path, capsys, session):
     assert not root.exists()
 
 
-def test_over_long_lane_is_refused_before_any_creation(tmp_path, capsys):
-    root = tmp_path / "pact-review-test"
+def test_lane_length_bound_is_behavioral(tmp_path, capsys):
+    """237 bytes is the largest lane whose marker name fits NAME_MAX (255 minus
+    the 18-byte prefix); 238 is refused before anything is created. Literals,
+    not LANE_MAX_BYTES, so a constant regression reds this arm."""
+    lane_ok = "a" * 237
+    root_ok = tmp_path / "pact-review-ok"
+    rc, _out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root_ok),
+        "--label",
+        "r01",
+        "--lane",
+        lane_ok,
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 0, err
+    marker = root_ok / "r01" / (review_scratch.LANE_MARKER_PREFIX + lane_ok)
+    assert marker.is_file()
+    assert len(marker.name.encode()) == 255
+
+    root_bad = tmp_path / "pact-review-bad"
     rc, out, err = run(
         capsys,
         "begin",
         "--root",
-        str(root),
+        str(root_bad),
         "--label",
         "r01",
         "--lane",
-        "a" * (review_scratch.LANE_MAX_BYTES + 1),
+        "a" * 238,
         "--min-free-gb",
         "0",
     )
     assert rc == 2
-    assert "lane must be at most" in err
+    assert "lane must be at most 237 bytes" in err
     assert out == ""
-    assert not root.exists()
+    assert not root_bad.exists()
 
 
 def test_exit3_reports_deletion_failures(tmp_path, capsys, monkeypatch):
@@ -2209,3 +2231,99 @@ def test_unsafe_report_names_a_stat_failure_not_ownership(
     assert f"skipped {root / 'r0'}: unsafe or unreadable" in err
     assert "not owned by the current user" not in err
     assert (root / "r0").is_dir()
+
+
+def test_create_failure_reports_pruned_and_failed_leftovers(
+    tmp_path, capsys, monkeypatch
+):
+    """A creation failure after the retention prune carries both halves: the
+    label it pruned and the leftover whose deletion failed and survived."""
+    root = make_root(tmp_path)
+    failed_round = make_round(root, "r00", mtime=1_000, files=("keep.txt",))
+    pruned_round = make_round(root, "r01", mtime=2_000)
+    real_ensure = review_scratch.ensure_private_dir
+    real_rmdir = os.rmdir
+
+    def failing_ensure(path):
+        if path.endswith(os.path.join("cold", "tmp")):
+            raise OSError(errno.EIO, "I/O error", path)
+        return real_ensure(path)
+
+    def failing_rmdir(path, *args, **kwargs):
+        if path == "r00" and kwargs.get("dir_fd") is not None:
+            raise OSError(13, "Permission denied", path)
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "ensure_private_dir", failing_ensure)
+    monkeypatch.setattr(os, "rmdir", failing_rmdir)
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r02",
+        "--lane",
+        "cold",
+        "--keep",
+        "1",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 1
+    assert out == ""
+    assert "; pruned=r01" in err
+    assert f"; failed={failed_round}" in err
+    assert failed_round.is_dir()
+    assert not pruned_round.exists()
+    assert not (root / "r02").exists()
+
+
+@pytest.mark.parametrize("mask", [0o277, 0])
+def test_missing_intermediates_are_private_under_any_umask(tmp_path, capsys, mask):
+    """mkdir's mode is umask-masked; every created component is fchmodded
+    through its descriptor, so 0o277 and 0 both leave 0o700 dirs."""
+    root = tmp_path / "a" / "b" / "pact-review-test"
+    old_mask = os.umask(mask)
+    try:
+        rc, _out, err = run(
+            capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+        )
+    finally:
+        os.umask(old_mask)
+    assert rc == 0, err
+    for path in (
+        tmp_path / "a",
+        tmp_path / "a" / "b",
+        root,
+        root / "r01",
+        root / "r01" / "tmp",
+    ):
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o700
+
+
+def test_swapped_intermediate_symlink_is_refused_not_followed(
+    tmp_path, capsys, monkeypatch
+):
+    foreign = tmp_path / "foreign"
+    foreign.mkdir(mode=0o700)
+    swapped = tmp_path / "a"
+    root = swapped / "b" / "pact-review-test"
+    real_mkdir = os.mkdir
+
+    def swapping_mkdir(path, mode=0o777, *args, **kwargs):
+        result = real_mkdir(path, mode, *args, **kwargs)
+        if os.fspath(path) == str(swapped):
+            os.rmdir(path)
+            os.symlink(foreign, path)
+        return result
+
+    monkeypatch.setattr(review_scratch.os, "mkdir", swapping_mkdir)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 2
+    assert "scratch path must be a plain directory" in err
+    assert out == ""
+    assert swapped.is_symlink()
+    assert list(foreign.iterdir()) == []

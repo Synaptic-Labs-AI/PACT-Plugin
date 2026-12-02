@@ -381,13 +381,22 @@ def dir_unsafe_reason(path):
     return None
 
 
-def dir_is_safe(path):
-    """A non-target candidate is deletable only when it is ours and not group/other-writable."""
-    return dir_unsafe_reason(path) is None
-
-
 def report_unsafe(path, reason, warnings):
     warnings.append(f"review-scratch: warning: skipped {path}: {reason}")
+
+
+def _fchmod_private_dir(path):
+    """Set an already-created directory 0o700 through its descriptor, never a link."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise Refusal(f"scratch path must be a plain directory: {path}")
+        raise
+    try:
+        os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
 
 
 def ensure_private_dir(path):
@@ -405,17 +414,9 @@ def ensure_private_dir(path):
             os.mkdir(component, 0o700)
         except FileExistsError:
             continue
+        _fchmod_private_dir(component)
     os.makedirs(path, mode=0o700, exist_ok=True)
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-            raise Refusal(f"scratch path must be a plain directory: {path}")
-        raise
-    try:
-        os.fchmod(fd, 0o700)
-    finally:
-        os.close(fd)
+    _fchmod_private_dir(path)
 
 
 def validate_label(label):
