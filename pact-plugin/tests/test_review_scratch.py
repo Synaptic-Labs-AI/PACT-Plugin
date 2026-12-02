@@ -1,8 +1,10 @@
 """Tests for scripts/review_scratch.py — the lead-owned review scratch lifecycle.
 
 Risk tier: CRITICAL. This module deletes directories in consumer sessions, so
-the containment controls (tests 4 and 13) are load-bearing: without them
-"nothing was deleted" and "the guard passed" are indistinguishable.
+the containment controls (test_containment_positive_control and
+test_leaf_symlink_root_is_refused_but_symlinked_parent_is_allowed) are
+load-bearing: without them "nothing was deleted" and "the guard passed" are
+indistinguishable.
 """
 
 import errno
@@ -2067,3 +2069,143 @@ def test_invalid_lane_marker_is_skipped_and_reported(tmp_path, capsys):
     assert rc == 0
     assert f"skipped lane marker {marker}: invalid lane name" in err
     assert (lane_tmp / "keep.txt").is_file()
+
+
+@pytest.mark.parametrize("kind", ["symlink", "directory"])
+def test_begin_validates_the_lane_marker_before_pruning(tmp_path, capsys, kind):
+    """A non-regular marker in an existing target round is refused BEFORE any
+    pruning: the older retained round and its contents survive the exit-2."""
+    root = make_root(tmp_path)
+    retained = make_round(root, "r00", mtime=1_000, files=("keep.txt",))
+    target = make_round(root, "r01", mtime=2_000)
+    marker = target / (review_scratch.LANE_MARKER_PREFIX + "cold")
+    if kind == "symlink":
+        foreign = tmp_path / "foreign-marker"
+        foreign.write_text("x", encoding="utf-8")
+        marker.symlink_to(foreign)
+    else:
+        marker.mkdir()
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r01",
+        "--lane",
+        "cold",
+        "--keep",
+        "1",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 2
+    assert "lane marker must be a regular file" in err
+    assert out == ""
+    assert (retained / "keep.txt").is_file()
+    if kind == "symlink":
+        assert marker.is_symlink()
+    else:
+        assert marker.is_dir()
+
+
+def test_create_failure_after_pruning_names_the_pruned_round(
+    tmp_path, capsys, monkeypatch
+):
+    """A creation failure after the prune still names the round it removed."""
+    root = make_root(tmp_path)
+    old = make_round(root, "r00", mtime=1_000, files=("keep.txt",))
+    make_round(root, "r01", mtime=2_000)
+    real_ensure = review_scratch.ensure_private_dir
+
+    def failing_ensure(path):
+        if path.endswith(os.path.join("cold", "tmp")):
+            raise OSError(errno.EIO, "I/O error", path)
+        return real_ensure(path)
+
+    monkeypatch.setattr(review_scratch, "ensure_private_dir", failing_ensure)
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r01",
+        "--lane",
+        "cold",
+        "--keep",
+        "1",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 1
+    assert out == ""
+    assert "; pruned=r00" in err
+    assert not old.exists()
+
+
+def test_lane_tmp_walk_oserror_is_a_warning_not_a_failure(
+    tmp_path, capsys, monkeypatch
+):
+    """Warning parity with the round tmp clear: an EMFILE in a retained
+    registered lane's tmp walk is reported and skipped, not an exit-4 failure."""
+    root = make_root(tmp_path)
+    previous = make_round(root, "r00", mtime=3_000)
+    register_lane(previous, "cold")
+    lane_tmp = previous / "cold" / "tmp"
+    lane_tmp.mkdir(parents=True)
+    (lane_tmp / "keep.txt").write_text("keep", encoding="utf-8")
+    make_round(root, "r01", mtime=2_000)
+    lane_tmp_ino = os.stat(lane_tmp).st_ino
+    real_scandir = os.scandir
+
+    def failing_scandir(target):
+        try:
+            st = os.fstat(target)
+        except (TypeError, OSError):
+            return real_scandir(target)
+        if st.st_ino == lane_tmp_ino:
+            raise OSError(errno.EMFILE, "Too many open files", target)
+        return real_scandir(target)
+
+    monkeypatch.setattr(review_scratch.os, "scandir", failing_scandir)
+    rc, out, err = run(
+        capsys,
+        "begin",
+        "--root",
+        str(root),
+        "--label",
+        "r02",
+        "--keep",
+        "2",
+        "--min-free-gb",
+        "0",
+    )
+    assert rc == 0
+    assert json.loads(out)["round_dir"] == str(root / "r02")
+    assert f"cannot inspect {lane_tmp}" in err
+    assert err.count(f"cannot inspect {lane_tmp}") == 1
+    assert "failed=" not in err
+    assert "Traceback" not in err
+    assert (lane_tmp / "keep.txt").is_file()
+
+
+def test_unsafe_report_names_a_stat_failure_not_ownership(
+    tmp_path, capsys, monkeypatch
+):
+    root = make_root(tmp_path)
+    make_round(root, "r0")
+    failed = str(root / "r0")
+    real_stat = os.stat
+
+    def fake_stat(path, *args, **kwargs):
+        if kwargs.get("follow_symlinks") is False and os.fspath(path) == failed:
+            raise OSError(5, "I/O error", path)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "stat", fake_stat)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 0
+    assert f"skipped {root / 'r0'}: unsafe or unreadable" in err
+    assert "not owned by the current user" not in err
+    assert (root / "r0").is_dir()

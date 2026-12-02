@@ -57,7 +57,9 @@ LANE_MARKER_PREFIX = ".pact-review-lane-"
 ROUND_RE = re.compile(r"r[0-9]+")
 LANE_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 SESSION_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
-LANE_MAX_BYTES = 255
+# A lane names both its directory and its marker file; the 255-byte NAME_MAX
+# component budget is shared with the marker prefix.
+LANE_MAX_BYTES = 255 - len(LANE_MARKER_PREFIX)
 GIB = 1024 ** 3
 DEFAULT_MIN_FREE_GB = 15.0
 TMPDIR_WARN_BYTES = 100
@@ -306,6 +308,23 @@ def check_session(root, session, warnings, adopt):
         )
 
 
+def lane_marker_state(round_dir, lane):
+    """Return the marker path and its lstat (None when absent); other errors refuse."""
+    path = os.path.join(round_dir, LANE_MARKER_PREFIX + lane)
+    try:
+        return path, os.lstat(path)
+    except FileNotFoundError:
+        return path, None
+    except OSError as exc:
+        raise Refusal(f"cannot verify lane marker {path}: {exc}")
+
+
+def check_lane_marker(path, st):
+    """Refuse an existing lane marker that is not a regular file."""
+    if st is not None and not stat.S_ISREG(st.st_mode):
+        raise Refusal(f"lane marker must be a regular file: {path}")
+
+
 def write_lane_marker(round_dir, lane):
     """Register a lane so a later begin clears only registered lane tmp.
 
@@ -316,14 +335,10 @@ def write_lane_marker(round_dir, lane):
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     except FileExistsError:
-        try:
-            st = os.lstat(path)
-        except FileNotFoundError:
-            raise Refusal(f"cannot verify lane marker {path}: vanished")
-        except OSError as exc:
-            raise Refusal(f"cannot verify lane marker {path}: {exc}")
-        if not stat.S_ISREG(st.st_mode):
-            raise Refusal(f"lane marker must be a regular file: {path}")
+        marker_path, st = lane_marker_state(round_dir, lane)
+        if st is None:
+            raise Refusal(f"cannot verify lane marker {marker_path}: vanished")
+        check_lane_marker(marker_path, st)
         return
     except OSError as exc:
         raise Refusal(f"cannot write lane marker {path}: {exc}")
@@ -349,25 +364,30 @@ def check_dir_safety(path, role):
         )
 
 
-def dir_is_safe(path):
-    """A non-target candidate is deletable only when it is ours and not group/other-writable.
+def dir_unsafe_reason(path):
+    """Return why a non-target candidate is not deletable, or None when it is.
 
-    A vanished path counts as safe: there is nothing left to delete.
+    A vanished path counts as safe: there is nothing left to delete. A stat
+    failure is unsafe but reported as unreadable, not as an ownership problem.
     """
     try:
         st = os.stat(path, follow_symlinks=False)
     except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    return st.st_uid == os.geteuid() and (st.st_mode & 0o022) == 0
+        return None
+    except OSError as exc:
+        return f"unsafe or unreadable: {exc}"
+    if st.st_uid != os.geteuid() or (st.st_mode & 0o022) != 0:
+        return "not owned by the current user or group/other-writable"
+    return None
 
 
-def report_unsafe(path, warnings):
-    warnings.append(
-        f"review-scratch: warning: skipped {path}: not owned by the current user "
-        "or group/other-writable"
-    )
+def dir_is_safe(path):
+    """A non-target candidate is deletable only when it is ours and not group/other-writable."""
+    return dir_unsafe_reason(path) is None
+
+
+def report_unsafe(path, reason, warnings):
+    warnings.append(f"review-scratch: warning: skipped {path}: {reason}")
 
 
 def ensure_private_dir(path):
@@ -385,7 +405,6 @@ def ensure_private_dir(path):
             os.mkdir(component, 0o700)
         except FileExistsError:
             continue
-        os.chmod(component, 0o700)
     os.makedirs(path, mode=0o700, exist_ok=True)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -788,6 +807,8 @@ def _clear_lane_tmps_once(round_path, failures, warnings):
                         failures,
                         warnings,
                     )
+                except OSError as exc:
+                    inspect_warning(os.path.join(lane_path, "tmp"), exc, warnings)
                 finally:
                     os.close(lane_tmp_fd)
             finally:
@@ -902,10 +923,11 @@ def cmd_prune(args):
     # displaces a safe one.
     safe_candidates = []
     for item in candidates:
-        if dir_is_safe(item[0]):
+        reason = dir_unsafe_reason(item[0])
+        if reason is None:
             safe_candidates.append(item)
         else:
-            report_unsafe(item[0], warnings)
+            report_unsafe(item[0], reason, warnings)
             skipped.append(item[1])
     kept = safe_candidates[: args.keep]
     pruned = []
@@ -964,6 +986,11 @@ def cmd_begin(args):
         if not stat.S_ISDIR(target_state.st_mode) or not in_root(round_dir, root_real):
             raise Refusal(f"target round is not a plain directory inside the root: {round_dir}")
         check_dir_safety(round_dir, "round")
+        # Refuse a bad lane marker BEFORE any pruning: a refused begin must
+        # destroy nothing, and write_lane_marker runs only after the prune.
+        if args.lane is not None:
+            marker_path, marker_st = lane_marker_state(round_dir, args.lane)
+            check_lane_marker(marker_path, marker_st)
 
     # Refuse any non-directory tmp or lane BEFORE any pruning or clearing: a
     # refused begin must destroy nothing, and a plain file named tmp under the
@@ -982,10 +1009,11 @@ def cmd_begin(args):
     # accounting keeps a tampered round from displacing a safe one.
     safe_others = []
     for item in others:
-        if dir_is_safe(item[0]):
+        reason = dir_unsafe_reason(item[0])
+        if reason is None:
             safe_others.append(item)
         else:
-            report_unsafe(item[0], warnings)
+            report_unsafe(item[0], reason, warnings)
     survivor_count = max(args.keep - 1, 0)
     survivors = safe_others[:survivor_count]
     doomed = safe_others[survivor_count:]
@@ -996,8 +1024,11 @@ def cmd_begin(args):
         else:
             pruned.append(path)
     for path, _, _ in survivors:
-        clear_tmp(path, failures, warnings)
-        clear_lane_tmps(path, failures, warnings)
+        try:
+            clear_tmp(path, failures, warnings)
+            clear_lane_tmps(path, failures, warnings)
+        except OSError as exc:
+            failures.append((path, f"{type(exc).__name__}: {exc}"))
 
     extra_prunable = list(survivors)
     try:
@@ -1075,6 +1106,8 @@ def cmd_begin(args):
         failing = getattr(exc, "filename", None) or round_dir
         message = (
             f"cannot create scratch directory {failing}: {exc}"
+            f"; pruned={label_list(pruned)}"
+            f"{format_failures(failures)}"
             f"{format_failures(cleanup_failures)}"
         )
         if isinstance(exc, Refusal):
