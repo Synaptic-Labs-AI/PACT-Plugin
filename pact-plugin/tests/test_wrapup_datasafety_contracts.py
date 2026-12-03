@@ -104,6 +104,11 @@ def step1(wrapup_content):
 
 
 @pytest.fixture
+def step3(wrapup_content):
+    return _section(wrapup_content, "3. Workspace Cleanup")
+
+
+@pytest.fixture
 def step4(wrapup_content):
     return _section(wrapup_content, "4. Orchestration Retrospective")
 
@@ -136,6 +141,58 @@ def branch_b(branches):
 @pytest.fixture
 def branch_c(branches):
     return branches[2]
+
+
+class TestStep3ReviewScratchSweep:
+    """Step 3 workspace cleanup sweeps the review scratch root. The review
+    scratch is not the data step 5's harvest reads (task files and journals),
+    so the sweep is safe here; the pin holds the helper and its keep-0 bound
+    inside the step-3 region."""
+
+    def test_review_scratch_sweep_present(self, step3):
+        # DESIGN-INTENT: detects removal of the only terminal sweep that
+        # reclaims a review round's scratch directories after the session.
+        assert "review_scratch.py" in step3, (
+            "step 3 lost the review-scratch helper call — nothing then "
+            "reclaims a round directory after the review ends"
+        )
+        assert "prune --session 3f2a9c1e --root" in step3
+        assert re.search(r"--keep 0(?!\d)", step3), (
+            "step 3 no longer prunes the review scratch root to zero rounds"
+        )
+        assert "the first 8 characters of the session id" in step3, (
+            "step 3 lost the session-tag fallback"
+        )
+        assert (
+            "with the 8 characters after `session-` in the team name in place "
+            "of `3f2a9c1e`"
+        ) in step3, (
+            "step 3 lost the shared session-tag derivation — the literal "
+            "example does not tell the lead how to compute the tag"
+        )
+        assert (
+            "Report a non-zero exit and continue the session; exit 4 names a "
+            "leftover path"
+        ) in step3, (
+            "step 3 lost the post-failure report-and-continue rule"
+        )
+        assert (
+            "Run this only after every review round has reached its scratch "
+            "end state as the peer-review command's Cold Reviewer Lane defines it"
+        ) in step3, (
+            "step 3 no longer gates the sweep on every round's scratch end "
+            "state — a live round's clones and temp could be pruned"
+        )
+        assert "if a round is still live, prune with `--keep 1` instead" in step3, (
+            "step 3 lost the live-round keep-1 fallback"
+        )
+
+    def test_step3_precedes_step4(self, wrapup_content):
+        # DESIGN-INTENT: the sweep stays in workspace cleanup; moving it past
+        # step 4 would reorder the runbook's terminal steps.
+        assert wrapup_content.find("## 3. Workspace Cleanup") < wrapup_content.find(
+            "## 4. Orchestration Retrospective"
+        ), "workspace cleanup (step 3) must precede the retrospective (step 4)"
 
 
 class TestStep6BranchCleanupDataSafety:
