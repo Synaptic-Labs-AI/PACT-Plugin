@@ -4148,7 +4148,7 @@ class TestSummaryReadSettleSeat:
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_")}
         env.update(PYTHONPATH=str(hooks), HOME=str(tmp_path), CLAUDE_CONFIG_DIR=str(tmp_path / ".claude"))
         runs = {
-            mode: subprocess.run([sys.executable, "-c", child, mode], input=frame, capture_output=True,
+            mode: subprocess.run([CHILD_PYTHON, "-c", child, mode], input=frame, capture_output=True,
                                  text=True, timeout=600, env=env)
             for mode in ("intact", "broken")
         }

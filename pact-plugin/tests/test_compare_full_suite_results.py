@@ -12,7 +12,6 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
-import sys
 import types
 import xml.etree.ElementTree as ET
 
@@ -242,7 +241,7 @@ def make_run(root, name, run_id=100, nodes=None, cases=None, dist=None,
 def invoke(tmp_path, first, second, output_name="out"):
     output = tmp_path / output_name
     completed = subprocess.run(
-        [sys.executable, str(SCRIPT), "--expected-sha", SHA,
+        [CHILD_PYTHON, str(SCRIPT), "--expected-sha", SHA,
          "--output-dir", str(output), f"--run=one={first}", f"--run=two={second}"],
         capture_output=True, text=True, check=False)
     comparison = None

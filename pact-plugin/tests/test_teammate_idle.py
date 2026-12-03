@@ -25,6 +25,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from helpers import CHILD_PYTHON
 
 
 def make_task(task_id="1", subject="CODE: auth", status="in_progress",
@@ -838,7 +839,6 @@ class TestIdleInASeparateProcessWithoutContext:
         """One TeammateIdle through the real hook process; returns the systemMessage."""
         import os
         import subprocess
-        import sys
 
         env = {k: v for k, v in os.environ.items()
                if k not in ("CLAUDE_CONFIG_DIR", "CLAUDE_PROJECT_DIR", "CLAUDE_CODE_SESSION_ID")}
@@ -846,7 +846,7 @@ class TestIdleInASeparateProcessWithoutContext:
                    CLAUDE_PROJECT_DIR=FRAME_PROJECT)
         frame = {"hook_event_name": "TeammateIdle", "session_id": session_id,
                  "team_name": FRAME_TEAM, "teammate_name": MEMBER}
-        proc = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(frame),
+        proc = subprocess.run([CHILD_PYTHON, str(HOOK)], input=json.dumps(frame),
                               capture_output=True, text=True, timeout=30, env=env)
         assert proc.returncode == 0, proc.stderr
         out = json.loads(proc.stdout or "{}")

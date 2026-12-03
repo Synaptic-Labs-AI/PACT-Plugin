@@ -563,7 +563,7 @@ class TestNoWriteAndIsolation:
     def test_a_read_only_file_under_a_held_lock_is_only_read(self, world):
         lock = world.repo / ".CLAUDE.md.lock"
         holder = subprocess.Popen(
-            [sys.executable, "-c",
+            [CHILD_PYTHON, "-c",
              "import fcntl, sys\nf = open(sys.argv[1], 'w')\n"
              "fcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\nsys.stdin.read()\n",
              str(lock)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -977,7 +977,7 @@ def test_the_hosts_load_nothing_heavy_at_module_level(module, tmp_path):
              "'shared.pin_growth', 'difflib') if m in sys.modules))")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path),
            "CLAUDE_CONFIG_DIR": str(tmp_path), "PYTHONPATH": str(HOOKS)}
-    result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True,
+    result = subprocess.run([CHILD_PYTHON, "-c", probe], capture_output=True, text=True,
                             env=env, timeout=600)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "[]"

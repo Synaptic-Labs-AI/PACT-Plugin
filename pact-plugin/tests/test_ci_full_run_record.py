@@ -202,7 +202,7 @@ def _verify(root, record_path, collection_count=None, allowlist=None):
     }), encoding="utf-8")
     verifier = ci_contract.require_root("the full-run verifier") / "scripts" / "verify_full_run.py"
     proc = subprocess.run(
-        [sys.executable, str(verifier), "--record", str(record_path),
+        [CHILD_PYTHON, str(verifier), "--record", str(record_path),
          "--collection-record", str(collection),
          "--skip-allowlist", str(allowlist_path)],
         capture_output=True, text=True, timeout=120)

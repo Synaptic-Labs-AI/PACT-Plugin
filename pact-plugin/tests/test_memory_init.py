@@ -3534,7 +3534,7 @@ class TestProcessMarkerDoesNotOutliveItsProcess:
             f"{extra_body}"
         )
         proc = subprocess.run(
-            [sys.executable, "-c", child], capture_output=True, text=True, timeout=60
+            [CHILD_PYTHON, "-c", child], capture_output=True, text=True, timeout=60
         )
         assert proc.returncode == 0, f"child failed: {proc.stderr}"
         return Path(proc.stdout.strip().splitlines()[-1])
@@ -3600,7 +3600,7 @@ class TestProcessMarkerDoesNotOutliveItsProcess:
             "print(str(p))\n"
         )
         proc = subprocess.run(
-            [sys.executable, "-c", child], capture_output=True, text=True,
+            [CHILD_PYTHON, "-c", child], capture_output=True, text=True,
             timeout=60, env=env,
         )
         assert proc.returncode == 0, f"child failed: {proc.stderr}"

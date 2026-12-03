@@ -341,8 +341,11 @@ def test_the_rig_survives_how_the_interpreter_is_spelled(
 
     The rig resolves the interpreter to the import-time ``CHILD_PYTHON``
     constant, so the monkeypatched spelling no longer reaches a launch: this
-    arm now reddens if a rig path reverts to raw ``sys.executable``. The
-    process-start spelling is covered by the relative-PATH canary.
+    arm now reddens if a rig path reverts to raw ``sys.executable`` (measured:
+    reverting ``_run``'s launch reddens 2 of the 8 parametrized arms, not
+    all). No committed test starts this process through a relative PATH
+    entry; that was the one-time local 80-file relative-PATH acceptance run,
+    and ``test_child_python_constant.py`` pins the constant's resolution.
     """
     executable = Path(sys.executable)
     if spelling == "climbing":

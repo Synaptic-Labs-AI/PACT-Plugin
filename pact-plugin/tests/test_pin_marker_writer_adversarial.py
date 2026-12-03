@@ -93,7 +93,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -1589,7 +1588,7 @@ class TestNonDenialOverTheEnvironment:
         denier = tmp_path / "denier.py"
         denier.write_text("import sys\nsys.exit(2)\n")
         proc = subprocess.run(
-            [sys.executable, str(denier)], input="{}", capture_output=True,
+            [CHILD_PYTHON, str(denier)], input="{}", capture_output=True,
             text=True, timeout=600,
         )
         assert proc.returncode == 2, (

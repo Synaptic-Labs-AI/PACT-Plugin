@@ -23,13 +23,13 @@ import json
 import os
 import stat
 import subprocess
-import sys
 import tempfile
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from helpers import CHILD_PYTHON
 
 
 HOOK_PATH = str(Path(__file__).parent.parent / "hooks" / "postcompact_archive.py")
@@ -72,7 +72,7 @@ def run_hook(
     # above stays the sole isolation provider and wins the merge order below
     # only for keys extra_env does not name.
     return subprocess.run(
-        [sys.executable, HOOK_PATH],
+        [CHILD_PYTHON, HOOK_PATH],
         input=stdin_data or "",
         capture_output=True,
         text=True,

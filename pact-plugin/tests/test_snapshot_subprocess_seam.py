@@ -60,7 +60,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 from helpers import CHILD_PYTHON
 
@@ -209,7 +208,7 @@ def _cli_read_snapshots(session_dir: Path, home: Path) -> list[dict]:
     env = os.environ.copy()
     env["HOME"] = str(home)
     result = subprocess.run(
-        [sys.executable,
+        [CHILD_PYTHON,
          str(HOOKS_DIR / "shared" / "session_journal.py"),
          "read", "--session-dir", str(session_dir),
          "--type", "task_metadata_snapshot"],

@@ -35,7 +35,6 @@ import json
 import os
 import subprocess
 import tempfile
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -51,6 +50,7 @@ from fixtures.role_frames import (
 from shared import background_work as bw
 from shared import subagent_meta
 from clock_shift.clock_shift_env import carry_clock_shift
+from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).resolve().parents[1] / "hooks"
 GATE = HOOKS_DIR / "wait_filler_gate.py"
@@ -683,7 +683,7 @@ class TestRegistryUnderConcurrentProcesses:
             env["ADV_NO_FLOCK"] = "1"
         procs = [
             subprocess.Popen(
-                [sys.executable, str(script), str(tmp_path), tag,
+                [CHILD_PYTHON, str(script), str(tmp_path), tag,
                  str(self.PER_PROC), str(rendezvous)],
                 env=carry_clock_shift(env),
             )
@@ -801,7 +801,7 @@ def _gate(command: str, background, frame=_TEAMMATE) -> tuple:
     frame["tool_input"] = tool_input
     with tempfile.TemporaryDirectory() as root:
         proc = subprocess.run(
-            [sys.executable, str(GATE)],
+            [CHILD_PYTHON, str(GATE)],
             input=json.dumps(frame),
             capture_output=True, text=True, timeout=30, env=carry_clock_shift(_gate_seam(Path(root))),
         )

@@ -46,7 +46,6 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -78,7 +77,7 @@ def _run_cli(*args: str) -> subprocess.CompletedProcess:
     only mode where the sys.path bootstrap, exit codes, and stdout contract
     actually exist). Uses the same interpreter the suite runs under."""
     return subprocess.run(
-        [sys.executable, str(_CLI), *args],
+        [CHILD_PYTHON, str(_CLI), *args],
         capture_output=True,
         text=True,
     )
@@ -460,7 +459,7 @@ class TestReadEmitsJsonArrayContract:
             "open_questions": "n"}))
         sj = str(_HOOKS_DIR / "shared" / "session_journal.py")
         r = subprocess.run(
-            [sys.executable, sj, "read", "--session-dir", session_dir,
+            [CHILD_PYTHON, sj, "read", "--session-dir", session_dir,
              "--type", "agent_handoff"],
             capture_output=True, text=True,
         )

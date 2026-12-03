@@ -126,7 +126,7 @@ def _run_child(code: str, env: dict) -> str:
     child_env = dict(os.environ)
     child_env.update(env)
     result = subprocess.run(
-        [sys.executable, "-c", code],
+        [CHILD_PYTHON, "-c", code],
         capture_output=True, text=True, env=child_env, timeout=60,
     )
     assert result.returncode == 0, f"child failed: {result.stderr}"

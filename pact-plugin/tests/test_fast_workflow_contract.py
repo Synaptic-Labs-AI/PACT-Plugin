@@ -648,7 +648,7 @@ class TestHashCheckedInstall:
         if below_floor:
             code = re.sub(r"\(3, \d+\)", "(99, 0)", code)
             assert "(99, 0)" in code, code
-        proc = subprocess.run([sys.executable, "-c", code],
+        proc = subprocess.run([CHILD_PYTHON, "-c", code],
                               env=dict(os.environ, PYTHONOPTIMIZE="1"),
                               capture_output=True, text=True, timeout=30)
         if below_floor:

@@ -45,7 +45,6 @@ import json
 import os
 import stat
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -54,6 +53,7 @@ SCRIPTS_PARENT = Path(__file__).parent.parent / "skills" / "pact-memory"
 
 from scripts import cli  # noqa: E402
 from scripts.database import get_connection  # noqa: E402
+from helpers import CHILD_PYTHON
 
 _CLI = SCRIPTS_PARENT / "scripts" / "cli.py"
 
@@ -88,7 +88,7 @@ _NON_EXEMPT_COMMANDS = sorted(
 def _run(*argv):
     """Run the memory CLI as a real subprocess, the way its own tests do."""
     return subprocess.run(
-        [sys.executable, str(_CLI), *argv],
+        [CHILD_PYTHON, str(_CLI), *argv],
         capture_output=True, text=True, timeout=60,
     )
 
@@ -576,7 +576,7 @@ class TestTheRefusalScrubsTheHomeDirectory:
         env = dict(os.environ)
         env["HOME"] = str(home)
         proc = subprocess.run(
-            [sys.executable, str(_CLI), "list", "--db-path", str(absent)],
+            [CHILD_PYTHON, str(_CLI), "list", "--db-path", str(absent)],
             capture_output=True, text=True, timeout=60, env=env,
         )
 

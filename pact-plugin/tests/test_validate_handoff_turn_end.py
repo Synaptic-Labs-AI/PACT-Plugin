@@ -17,7 +17,6 @@ transcript.
 
 import json
 import subprocess
-import sys
 
 from shared.wait_target import arm_command
 from test_stop_background_gate import (
@@ -31,6 +30,7 @@ from test_stop_background_gate import (
     probe_env,
     valid_wait,
 )
+from helpers import CHILD_PYTHON
 
 HOOK = HOOKS_DIR / "validate_handoff.py"
 MATE_AGENT_ID = "amate-0123456789abcdef"
@@ -81,7 +81,7 @@ def subagent_frame(agent_type: str, agent_id: str, transcript_path: str, jobs=()
 
 def run(world: World, frame: dict) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(HOOK)],
+        [CHILD_PYTHON, str(HOOK)],
         input=json.dumps(frame), capture_output=True, text=True,
         env=world.env(), timeout=60, check=False,
     )
@@ -303,7 +303,7 @@ _MODULE_PROBE = (
 
 def _gate_imported(world: World, frame: dict) -> bool:
     proc = subprocess.run(
-        [sys.executable, "-c", _MODULE_PROBE, str(HOOK)],
+        [CHILD_PYTHON, "-c", _MODULE_PROBE, str(HOOK)],
         input=json.dumps(frame), capture_output=True, text=True,
         env=probe_env(world), timeout=60, check=False,
     )
