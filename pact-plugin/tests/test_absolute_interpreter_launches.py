@@ -260,7 +260,7 @@ def _bindings_for_name(
 def _env_values(
     env: ast.AST | None, call: ast.Call, parents: dict[ast.AST, ast.AST], tree: ast.AST
 ) -> list[ast.AST]:
-    """Expressions that supply a cwd-launch's environment, one level deep."""
+    """Expressions that supply a launch's environment, one level deep."""
     if env is None:
         return []
     if isinstance(env, ast.Dict):
