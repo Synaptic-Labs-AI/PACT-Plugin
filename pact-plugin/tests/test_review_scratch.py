@@ -1496,14 +1496,14 @@ def test_exit3_names_unsafe_candidates(tmp_path, capsys, monkeypatch):
 
 def test_create_failure_removes_the_round_it_created(tmp_path, capsys, monkeypatch):
     root = tmp_path / "pact-review-test"
-    real_ensure = review_scratch.ensure_private_dir
+    real_ensure = review_scratch.ensure_private_child
 
-    def failing_ensure(path):
-        if os.path.basename(path) == "reviewer":
-            raise OSError(errno.EIO, "I/O error", path)
-        return real_ensure(path)
+    def failing_ensure(parent_fd, name, display_path):
+        if name == "reviewer":
+            raise OSError(errno.EIO, "I/O error", display_path)
+        return real_ensure(parent_fd, name, display_path)
 
-    monkeypatch.setattr(review_scratch, "ensure_private_dir", failing_ensure)
+    monkeypatch.setattr(review_scratch, "ensure_private_child", failing_ensure)
     rc, out, err = run(
         capsys,
         "begin",
@@ -1527,14 +1527,14 @@ def test_create_failure_removes_the_round_it_created(tmp_path, capsys, monkeypat
 def test_create_failure_preserves_a_preexisting_round(tmp_path, capsys, monkeypatch):
     root = make_root(tmp_path)
     retained = make_round(root, "r01", files=("keep.txt",))
-    real_ensure = review_scratch.ensure_private_dir
+    real_ensure = review_scratch.ensure_private_child
 
-    def failing_ensure(path):
-        if os.path.basename(path) == "reviewer":
-            raise OSError(errno.EIO, "I/O error", path)
-        return real_ensure(path)
+    def failing_ensure(parent_fd, name, display_path):
+        if name == "reviewer":
+            raise OSError(errno.EIO, "I/O error", display_path)
+        return real_ensure(parent_fd, name, display_path)
 
-    monkeypatch.setattr(review_scratch, "ensure_private_dir", failing_ensure)
+    monkeypatch.setattr(review_scratch, "ensure_private_child", failing_ensure)
     rc, out, err = run(
         capsys,
         "begin",
@@ -2163,14 +2163,14 @@ def test_create_failure_after_pruning_names_the_pruned_round(
     root = make_root(tmp_path)
     old = make_round(root, "r00", mtime=1_000, files=("keep.txt",))
     make_round(root, "r01", mtime=2_000)
-    real_ensure = review_scratch.ensure_private_dir
+    real_ensure = review_scratch.ensure_private_child
 
-    def failing_ensure(path):
-        if path.endswith(os.path.join("cold", "tmp")):
-            raise OSError(errno.EIO, "I/O error", path)
-        return real_ensure(path)
+    def failing_ensure(parent_fd, name, display_path):
+        if display_path.endswith(os.path.join("cold", "tmp")):
+            raise OSError(errno.EIO, "I/O error", display_path)
+        return real_ensure(parent_fd, name, display_path)
 
-    monkeypatch.setattr(review_scratch, "ensure_private_dir", failing_ensure)
+    monkeypatch.setattr(review_scratch, "ensure_private_child", failing_ensure)
     rc, out, err = run(
         capsys,
         "begin",
@@ -2266,20 +2266,20 @@ def test_create_failure_reports_pruned_and_failed_leftovers(
     root = make_root(tmp_path)
     failed_round = make_round(root, "r00", mtime=1_000, files=("keep.txt",))
     pruned_round = make_round(root, "r01", mtime=2_000)
-    real_ensure = review_scratch.ensure_private_dir
+    real_ensure = review_scratch.ensure_private_child
     real_rmdir = os.rmdir
 
-    def failing_ensure(path):
-        if path.endswith(os.path.join("cold", "tmp")):
-            raise OSError(errno.EIO, "I/O error", path)
-        return real_ensure(path)
+    def failing_ensure(parent_fd, name, display_path):
+        if display_path.endswith(os.path.join("cold", "tmp")):
+            raise OSError(errno.EIO, "I/O error", display_path)
+        return real_ensure(parent_fd, name, display_path)
 
     def failing_rmdir(path, *args, **kwargs):
         if path == "r00" and kwargs.get("dir_fd") is not None:
             raise OSError(13, "Permission denied", path)
         return real_rmdir(path, *args, **kwargs)
 
-    monkeypatch.setattr(review_scratch, "ensure_private_dir", failing_ensure)
+    monkeypatch.setattr(review_scratch, "ensure_private_child", failing_ensure)
     monkeypatch.setattr(os, "rmdir", failing_rmdir)
     rc, out, err = run(
         capsys,
@@ -2888,3 +2888,118 @@ def test_prune_delete_failure_exits_4_and_names_the_leftover(
     assert f"failed={round_dir}" in err
     assert "pruned=-" in err
     assert round_dir.is_dir()
+
+
+# ---------------------------------------------------------------------------
+# The creation and 0o700 repair of a round's children stay descriptor-relative:
+# a swapped lane name cannot redirect the repair into another tree.
+# ---------------------------------------------------------------------------
+
+
+def test_lane_tmp_repair_never_opens_the_lane_parent_by_path(
+    tmp_path, capsys, monkeypatch
+):
+    """A swapped lane name must not redirect the lane-tmp 0o700 repair.
+
+    The lane tmp is mode 000, so creation must repair it through the lane
+    descriptor. A recovery that re-opens the lane directory by full path can be
+    retargeted to a victim tree before the chmod; this fake swaps `cold` to the
+    victim exactly on that path-based parent open (the lane-dir ensure open
+    carries O_NOFOLLOW and is not the recovery's parent open). With the
+    descriptor-relative repair the trigger never fires: the real lane tmp
+    becomes 0o700 and the victim's 0o000 tmp is untouched."""
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r01")
+    lane_dir = round_dir / "cold"
+    lane_dir.mkdir(mode=0o700)
+    lane_tmp = lane_dir / "tmp"
+    lane_tmp.mkdir()
+    os.chmod(lane_tmp, 0o000)
+    victim = tmp_path / "victim"
+    victim_tmp = victim / "tmp"
+    victim_tmp.mkdir(parents=True)
+    (victim_tmp / "keep.txt").write_text("keep", encoding="utf-8")
+    os.chmod(victim_tmp, 0o000)
+
+    real_open = review_scratch.os.open
+    lane_path = str(lane_dir)
+    fired = {"n": 0}
+
+    def swapping_open(path, flags, *args, **kwargs):
+        if (
+            kwargs.get("dir_fd") is None
+            and isinstance(path, (str, bytes, os.PathLike))
+            and os.fspath(path) == lane_path
+            and not (flags & os.O_NOFOLLOW)
+        ):
+            fired["n"] += 1
+            if not (round_dir / "cold.real").exists():
+                os.rename(lane_dir, round_dir / "cold.real")
+                os.symlink(victim, lane_dir, target_is_directory=True)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "open", swapping_open)
+    try:
+        rc, out, err = run(
+            capsys, "begin", "--root", str(root), "--label", "r01",
+            "--lane", "cold", "--min-free-gb", "0",
+        )
+        victim_mode = stat.S_IMODE(os.stat(victim_tmp).st_mode)
+        lane_mode = (
+            stat.S_IMODE(os.stat(lane_tmp).st_mode)
+            if lane_tmp.exists()
+            else None
+        )
+    finally:
+        os.chmod(victim_tmp, 0o700)
+        if lane_tmp.exists():
+            os.chmod(lane_tmp, 0o700)
+        moved_tmp = round_dir / "cold.real" / "tmp"
+        if moved_tmp.exists():
+            os.chmod(moved_tmp, 0o700)
+    assert rc == 0, err
+    assert fired["n"] == 0, (
+        "the repair opened the lane parent by path; a swapped name would "
+        "redirect the chmod"
+    )
+    assert lane_mode == 0o700
+    assert victim_mode == 0o000
+    assert (victim_tmp / "keep.txt").is_file()
+    assert json.loads(out)["lane_tmp"] == str(lane_tmp)
+
+
+def test_begin_creates_children_without_full_path_opens(
+    tmp_path, capsys, monkeypatch
+):
+    """With a lane, every child directory is created through a parent fd: the
+    only full-path opens are the root itself and the session marker."""
+    root = make_root(tmp_path)
+    opened = []
+    real_open = review_scratch.os.open
+
+    def recording_open(path, flags, *args, **kwargs):
+        if kwargs.get("dir_fd") is None and isinstance(
+            path, (str, bytes, os.PathLike)
+        ):
+            opened.append(os.fspath(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "open", recording_open)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--lane",
+        "cold", "--min-free-gb", "0",
+    )
+    assert rc == 0, err
+    child_paths = {
+        str(root / "r01"),
+        str(root / "r01" / "tmp"),
+        str(root / "r01" / "cold"),
+        str(root / "r01" / "cold" / "tmp"),
+    }
+    full_path_children = set(opened) & child_paths
+    assert not full_path_children, (
+        f"a child directory was opened by full path: {sorted(full_path_children)}"
+    )
+    assert str(root) in opened, (
+        "the root's own path open is expected (ensure_private_root)"
+    )

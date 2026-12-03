@@ -394,17 +394,39 @@ def check_lane_marker(path, st):
         raise Refusal(f"lane marker must be a regular file: {path}")
 
 
-def write_lane_marker(round_dir, lane):
+def write_lane_marker(round_dir, lane, parent_fd=None):
     """Register a lane so a later begin clears only registered lane tmp.
 
     One zero-length marker per lane: creation is atomic, so no registry file can
-    be left truncated, and the lane name is the file name's suffix.
+    be left truncated, and the lane name is the file name's suffix. With
+    parent_fd the marker name is opened relative to the pinned round descriptor,
+    so a swapped round path cannot redirect it.
     """
-    path = os.path.join(round_dir, LANE_MARKER_PREFIX + lane)
+    marker_name = LANE_MARKER_PREFIX + lane
+    path = os.path.join(round_dir, marker_name)
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        if parent_fd is None:
+            fd = os.open(
+                path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+            )
+        else:
+            fd = os.open(
+                marker_name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=parent_fd,
+            )
     except FileExistsError:
-        marker_path, st = lane_marker_state(round_dir, lane)
+        if parent_fd is None:
+            marker_path, st = lane_marker_state(round_dir, lane)
+        else:
+            marker_path = path
+            try:
+                st = os.stat(marker_name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                st = None
+            except OSError as exc:
+                raise Refusal(f"cannot verify lane marker {marker_path}: {exc}")
         if st is None:
             raise Refusal(f"cannot verify lane marker {marker_path}: vanished")
         check_lane_marker(marker_path, st)
@@ -466,42 +488,34 @@ def report_unsafe(path, reason, warnings):
     warnings.append(f"review-scratch: warning: skipped {path}: {reason}")
 
 
-def _fchmod_private_dir(path, recover=True):
-    """Set an already-created directory 0o700 through its descriptor, never a link.
+def _fchmod_private_dir(path, parent_fd=None):
+    """Open a directory 0o700, repairing a non-readable one through its parent.
 
-    A directory we own but cannot read (mode 000) cannot be opened directly, so
-    with recover=True the name is chmodded through its parent descriptor first
-    -- the same recovery open_dir_at uses -- rather than failing after a prune.
-    The root passes recover=False: an unopenable root is the documented usage
-    error, not a repairable round or lane.
+    Returns the open descriptor; the caller closes it. With parent_fd the name
+    is resolved relative to that pinned descriptor and the EACCES repair uses
+    open_dir_at's stat+chmod-by-name, so no step learns the parent by path.
+    Without one, a PermissionError propagates: opening the parent by path is
+    the re-resolution this helper refuses (the root is the only such caller,
+    and an unopenable root is the documented usage error).
     """
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except PermissionError:
-        if not recover:
-            raise
-        parent = os.path.dirname(path) or os.curdir
-        name = os.path.basename(path)
-        parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-            if not stat.S_ISDIR(st.st_mode):
-                raise
-            os.chmod(name, 0o700, dir_fd=parent_fd)
-        finally:
-            os.close(parent_fd)
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if parent_fd is None:
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        else:
+            fd = open_dir_at(parent_fd, os.path.basename(path))
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.ENOTDIR):
             raise Refusal(f"scratch path must be a plain directory: {path}")
         raise
     try:
         os.fchmod(fd, 0o700)
-    finally:
+    except OSError:
         os.close(fd)
+        raise
+    return fd
 
 
-def _ensure_private_dir(path, recover):
+def _ensure_private_dir(path):
     """Create path and any missing parents 0o700, never following a leaf link."""
     missing = []
     probe = path
@@ -516,19 +530,34 @@ def _ensure_private_dir(path, recover):
             os.mkdir(component, 0o700)
         except FileExistsError:
             continue
-        _fchmod_private_dir(component, recover=recover)
+        os.close(_fchmod_private_dir(component))
     os.makedirs(path, mode=0o700, exist_ok=True)
-    _fchmod_private_dir(path, recover=recover)
-
-
-def ensure_private_dir(path):
-    """Create path and missing parents 0o700, repairing a non-readable target."""
-    _ensure_private_dir(path, recover=True)
+    os.close(_fchmod_private_dir(path))
 
 
 def ensure_private_root(path):
     """Create the root 0o700; a non-readable root stays the documented exit 1."""
-    _ensure_private_dir(path, recover=False)
+    _ensure_private_dir(path)
+
+
+def ensure_private_child(parent_fd, name, display_path):
+    """Create name under parent_fd 0o700 and return its open descriptor.
+
+    mkdir, the EACCES repair and the open all use the parent descriptor, so a
+    swapped path component cannot redirect the chmod or the open into another
+    tree. OSError filenames are rewritten to display_path so the create-failure
+    report keeps naming the full path.
+    """
+    try:
+        os.mkdir(name, 0o700, dir_fd=parent_fd)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        raise OSError(exc.errno, exc.strerror, display_path) from exc
+    try:
+        return _fchmod_private_dir(display_path, parent_fd=parent_fd)
+    except OSError as exc:
+        raise OSError(exc.errno, exc.strerror, display_path) from exc
 
 
 def validate_label(label):
@@ -1231,10 +1260,15 @@ def cmd_begin(args):
     survivor_count = max(args.keep - 1, 0)
     survivors = safe_others[:survivor_count]
     doomed = safe_others[survivor_count:]
+    created_round = target_state is None
+    created_tmp = not os.path.lexists(tmp_dir)
+    created_lane = lane_dir is not None and not os.path.lexists(lane_dir)
+    created_lane_tmp = lane_tmp is not None and not os.path.lexists(lane_tmp)
+    round_fd = tmp_fd = lane_fd = lane_tmp_fd = None
     # Every removal and every retained-tmp clear goes through one descriptor
-    # for the pinned root, held across the low-free-space extra prune, so a
-    # retarget of the --root path cannot redirect it and no post-prune step
-    # re-opens the root.
+    # for the pinned root, held across the low-free-space extra prune and the
+    # creation block, so a retarget of the --root path cannot redirect it and
+    # no post-prune step re-opens the root.
     try:
         root_fd = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as exc:
@@ -1310,48 +1344,50 @@ def cmd_begin(args):
                     failures,
                 )
                 return BELOW_THRESHOLD
+        # Create the round and its children through the still-held root
+        # descriptor: mkdir and the EACCES repair are dir_fd-relative, so a
+        # swapped path component cannot redirect a chmod or an open into
+        # another tree.
+        try:
+            round_fd = ensure_private_child(root_fd, args.label, round_dir)
+            tmp_fd = ensure_private_child(round_fd, "tmp", tmp_dir)
+            if lane_dir is not None:
+                lane_fd = ensure_private_child(round_fd, args.lane, lane_dir)
+                lane_tmp_fd = ensure_private_child(lane_fd, "tmp", lane_tmp)
+                write_lane_marker(round_dir, args.lane, parent_fd=round_fd)
+        except (OSError, Refusal, UsageError) as exc:
+            # Remove only what this invocation created; never the root or marker.
+            if created_round:
+                cleanup = [round_dir]
+            else:
+                cleanup = [
+                    path
+                    for made, path in (
+                        (created_lane_tmp, lane_tmp),
+                        (created_lane, lane_dir),
+                        (created_tmp, tmp_dir),
+                    )
+                    if made and path is not None
+                ]
+            cleanup_failures = []
+            for path in cleanup:
+                if is_present(path):
+                    cleanup_failures.extend(safe_remove(path, []))
+            failing = getattr(exc, "filename", None) or round_dir
+            message = (
+                f"cannot create scratch directory {failing}: {exc}"
+                f"; pruned={label_list(pruned)}"
+                f"{format_failures(failures)}"
+                f"{format_failures(cleanup_failures)}"
+            )
+            if isinstance(exc, Refusal):
+                raise Refusal(message) from exc
+            raise UsageError(message) from exc
     finally:
+        for fd in (lane_tmp_fd, lane_fd, tmp_fd, round_fd):
+            if fd is not None:
+                os.close(fd)
         os.close(root_fd)
-
-    created_round = target_state is None
-    created_tmp = not os.path.lexists(tmp_dir)
-    created_lane = lane_dir is not None and not os.path.lexists(lane_dir)
-    created_lane_tmp = lane_tmp is not None and not os.path.lexists(lane_tmp)
-    try:
-        ensure_private_dir(round_dir)
-        ensure_private_dir(tmp_dir)
-        if lane_dir is not None:
-            ensure_private_dir(lane_dir)
-            ensure_private_dir(lane_tmp)
-            write_lane_marker(round_dir, args.lane)
-    except (OSError, Refusal, UsageError) as exc:
-        # Remove only what this invocation created; never the root or marker.
-        if created_round:
-            cleanup = [round_dir]
-        else:
-            cleanup = [
-                path
-                for made, path in (
-                    (created_lane_tmp, lane_tmp),
-                    (created_lane, lane_dir),
-                    (created_tmp, tmp_dir),
-                )
-                if made and path is not None
-            ]
-        cleanup_failures = []
-        for path in cleanup:
-            if is_present(path):
-                cleanup_failures.extend(safe_remove(path, []))
-        failing = getattr(exc, "filename", None) or round_dir
-        message = (
-            f"cannot create scratch directory {failing}: {exc}"
-            f"; pruned={label_list(pruned)}"
-            f"{format_failures(failures)}"
-            f"{format_failures(cleanup_failures)}"
-        )
-        if isinstance(exc, Refusal):
-            raise Refusal(message) from exc
-        raise UsageError(message) from exc
 
     tmpdir_len = len(os.fsencode(tmp_dir))
     lane_tmp_len = len(os.fsencode(lane_tmp)) if lane_tmp is not None else None
