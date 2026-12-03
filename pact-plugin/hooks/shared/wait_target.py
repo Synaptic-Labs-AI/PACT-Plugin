@@ -55,11 +55,11 @@ import json
 import os
 import re
 import shlex
-import stat
 from typing import Any, Callable, NamedTuple
 
 from shared.task_utils import (
     open_blocker_ids,
+    read_regular_file,
     sanitize_task_id,
     task_dir_for,
 )
@@ -117,7 +117,7 @@ def _read_target_for_diagnostic(
     try:
         if not path.exists():
             return None
-        raw = _read_regular_file(path)
+        raw = read_regular_file(path, team_dir.parent)
         task = json.loads(raw) if raw is not None else None
     except (OSError, ValueError, RecursionError):
         return None
@@ -230,29 +230,6 @@ PREDICATES: dict[str, Callable[[dict[str, Any]], bool]] = {
 }
 
 
-def _read_regular_file(path) -> "str | None":
-    """The file's UTF-8 text, or None when the path is not a regular file.
-
-    Only a regular file is read: a FIFO blocks a reader until a writer
-    appears and a device such as /dev/zero never ends, either of which
-    would hold the watcher past its deadline. The check runs on the opened
-    descriptor (open non-blocking, then fstat), so the file read is the
-    file checked even if the path is replaced in between. Raises OSError
-    and ValueError (UnicodeDecodeError) for the caller to map."""
-    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
-    fd = os.open(path, flags)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        os.set_blocking(fd, True)
-        with os.fdopen(fd, "r", encoding="utf-8") as handle:
-            fd = -1
-            return handle.read()
-    finally:
-        if fd >= 0:
-            os.close(fd)
-
-
 def evaluate_target(
     team_name: str,
     task_id: str,
@@ -308,7 +285,7 @@ def evaluate_target(
     try:
         if not task_file.exists():
             return EVAL_TARGET_MISSING
-        raw = _read_regular_file(task_file)
+        raw = read_regular_file(task_file, team_dir.parent)
     except OSError:
         return EVAL_TARGET_UNREADABLE
     except ValueError:

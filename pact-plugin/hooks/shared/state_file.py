@@ -247,19 +247,27 @@ def _acquire(lock_fd: int, timeout: float | None) -> None:
 
 
 @contextmanager
-def hold_lock_nonblocking(path: Path, root: Path) -> Iterator[None]:
-    """Hold one contained stable-file lock, rejecting a live contender."""
+def hold_lock_nonblocking(
+    path: Path, root: Path, *, create: bool = True
+) -> Iterator[int]:
+    """Hold one contained stable-file lock, yielding its descriptor.
+
+    Containment is resolved before any directory is created. With
+    ``create=False``, a missing file or directory is an error, never created.
+    """
     path = Path(path)
-    path.parent.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
     target = _contained_directory(path, root) / path.name
-    lock_fd = os.open(str(target), _LOCK_FLAGS, FILE_MODE)
+    if create:
+        target.parent.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
+    flags = _LOCK_FLAGS if create else _LOCK_FLAGS & ~os.O_CREAT
+    lock_fd = os.open(str(target), flags, FILE_MODE)
     try:
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise AlreadyLocked(f"held lock is already owned: {target}") from None
         try:
-            yield
+            yield lock_fd
         finally:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
     finally:

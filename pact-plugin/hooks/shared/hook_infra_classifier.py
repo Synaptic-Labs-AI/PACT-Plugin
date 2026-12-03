@@ -256,7 +256,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
     "agent_handoff_emitter": frozenset({
         "agent_handoff_marker", "canonical_json", "constants",
         "pact_context", "paths",
-        "session_journal", "session_registry", "session_state",
+        "session_journal", "session_registry", "session_state", "state_file",
         "task_metadata_snapshot", "task_utils",
     }),  # task_metadata_snapshot reached via the teammate-frame snapshot
          # seam (emit_task_metadata_snapshot); its own transitive edges
@@ -300,7 +300,8 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
          # captured, and a failure to load reads as no marker.
     "session_end": frozenset({
         "constants", "error_output", "gh_helpers", "pact_context", "paths",
-        "session_journal", "session_registry", "session_state", "task_utils",
+        "session_journal", "session_registry", "session_state", "state_file",
+        "task_utils",
     }),  # gh_helpers reached via `from shared import check_pr_state`, a name
          # the package re-exports from it.
     "postcompact_archive": frozenset({

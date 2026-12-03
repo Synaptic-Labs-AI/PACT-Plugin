@@ -34,7 +34,7 @@ if str(_hooks_dir) not in sys.path:
     sys.path.insert(0, str(_hooks_dir))
 
 from shared.error_output import hook_error_json
-from shared import check_pr_state
+from shared import check_pr_state, state_file
 import shared.pact_context as pact_context
 from shared.pact_context import (
     _UNSAFE_SLUG_CHARS_RE,
@@ -889,6 +889,11 @@ def cleanup_old_filler_state(
     - Age probe is the FILE's own mtime: state_file writes replace the
       file atomically on every update, so mtime tracks the last touch
       exactly — no child-mtime walk is needed (unlike the teams reaper).
+    - Watcher locks (`wait-*.lock`) are reaped only while holding their own
+      inode's nonblocking flock. A live holder skips cleanup; after acquiring,
+      the reaper rechecks that the pathname still names the same regular file
+      before checking age and unlinking. This prevents a stale pathname from
+      being removed beneath a live watcher and recreated for a second lock.
 
     Best-effort: never raises. Swallows OSError per-entry and outer.
 
@@ -899,7 +904,8 @@ def cleanup_old_filler_state(
 
     Returns:
         (reaped, skipped) — `reaped` counts attempted unlinks,
-        `skipped` counts entries whose age probe (stat) raised OSError.
+        `skipped` counts live watcher locks and regular files whose lock,
+        identity, or age probe failed.
     """
     if state_base_dir is None:
         state_base_dir = os.path.join(
@@ -918,6 +924,32 @@ def cleanup_old_filler_state(
             if entry.is_symlink():
                 continue
             if not entry.is_file():
+                continue
+            if entry.name.startswith("wait-") and entry.name.endswith(".lock"):
+                try:
+                    with state_file.hold_lock_nonblocking(
+                        entry, base, create=False
+                    ) as lock_fd:
+                        locked = os.fstat(lock_fd)
+                        current = entry.stat(follow_symlinks=False)
+                        if not stat.S_ISREG(locked.st_mode) or not stat.S_ISREG(
+                            current.st_mode
+                        ):
+                            continue
+                        if (locked.st_dev, locked.st_ino) != (
+                            current.st_dev,
+                            current.st_ino,
+                        ):
+                            skipped += 1
+                            continue
+                        age_days = (time.time() - locked.st_mtime) / 86400
+                        if age_days > max_age_days:
+                            entry.unlink()
+                            reaped += 1
+                except state_file.AlreadyLocked:
+                    skipped += 1
+                except OSError:
+                    skipped += 1
                 continue
             try:
                 age_days = (time.time() - entry.stat().st_mtime) / 86400

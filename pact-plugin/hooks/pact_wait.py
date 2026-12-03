@@ -44,6 +44,8 @@ import argparse
 import hashlib
 import json
 import math
+import os
+import stat
 import sys
 import time
 
@@ -146,9 +148,32 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _watcher_lock_path(team_name: str, task_id: str, predicate_name: str):
+def _team_directory_identity(team_name: str, tasks_base_dir: str | None) -> list:
+    """Identify the real store, keeping unstatable paths conservatively apart."""
+    team_dir = task_dir_for(team_name, tasks_base_dir=tasks_base_dir)
+    if team_dir is not None:
+        try:
+            info = team_dir.stat()
+            if stat.S_ISDIR(info.st_mode):
+                return ["inode", info.st_dev, info.st_ino]
+        except OSError:
+            pass
+        return ["path", os.path.abspath(team_dir)]
+    return ["invalid", team_name]
+
+
+def _watcher_lock_path(
+    team_name: str,
+    task_id: str,
+    predicate_name: str,
+    tasks_base_dir: str | None = None,
+):
     identity = json.dumps(
-        [team_name, sanitize_task_id(task_id), predicate_name],
+        [
+            _team_directory_identity(team_name, tasks_base_dir),
+            sanitize_task_id(task_id),
+            predicate_name,
+        ],
         separators=(",", ":"),
     )
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
@@ -253,7 +278,9 @@ def wait_for_deliverable(
             team_name, task_id, predicate_name, tasks_base_dir,
             poll_interval, deadline_at, deadline,
         )
-    path = _watcher_lock_path(team_name, task_id, predicate_name)
+    path = _watcher_lock_path(
+        team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
+    )
     try:
         with state_file.hold_lock_nonblocking(path, get_claude_config_dir()):
             return _poll_deliverable(

@@ -908,3 +908,19 @@ def test_held_lock_refuses_a_containment_escape(tmp_path):
         ):
             pass
     assert list(outside.iterdir()) == []
+
+
+def test_held_lock_nested_escape_writes_no_directory_outside_root(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "linked").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(OSError):
+        with state_file.hold_lock_nonblocking(
+            root / "linked" / "new-child" / "watcher.lock", root
+        ):
+            pass
+
+    assert list(outside.iterdir()) == []

@@ -294,21 +294,27 @@ def test_advance_stall_counts_latches_and_resets():
     assert (repaired["count"], repaired["stopped"], terminal) == (3, True, True)
 
 
-def test_is_resolution_admits_only_pending_decisions_and_well_formed_wakes():
+def test_is_resolution_admits_only_pending_canonical_decisions():
     from acceptance_stall_gate import PendingTeachback, is_resolution
 
-    pending = [PendingTeachback("101", 1, "hash")]
+    pending = [PendingTeachback("101", 1, "hash", "coder")]
     assert is_resolution("TaskUpdate", {"taskId": "101", "status": "completed"}, pending)
+    rejection = {
+        "reason": "revise",
+        "corrections": ["correct the omission"],
+        "since": "2026-12-03T00:00:00+00:00",
+        "revision_number": 1,
+    }
     assert is_resolution(
-        "TaskUpdate",
-        {"taskId": "101", "metadata": {"teachback_rejection": {}}},
-        pending,
+        "TaskUpdate", {"taskId": "101", "metadata": {"teachback_rejection": rejection}}, pending
+    )
+    assert not is_resolution(
+        "TaskUpdate", {"taskId": "101", "metadata": {"teachback_rejection": {}}}, pending
     )
     assert not is_resolution(
         "TaskUpdate", {"taskId": "102", "status": "completed"}, pending
     )
-    assert is_resolution("SendMessage", {"to": "coder", "message": "wake"}, pending)
-    assert not is_resolution("SendMessage", {"to": " ", "message": "wake"}, pending)
+    assert not is_resolution("SendMessage", {"to": "coder", "message": "wake"}, pending)
     assert not is_resolution("TaskGet", {"taskId": "101"}, pending)
 
 
@@ -329,7 +335,12 @@ def test_pending_selection_validates_and_hashes_content(seam, monkeypatch):
     invalid["metadata"]["teachback_submit"]["first_action"] = ""
     seam.write_task(invalid)
     rejected = seam.pending_gates()[1]
-    rejected["metadata"]["teachback_rejection"] = {"revision_number": 1}
+    rejected["metadata"]["teachback_rejection"] = {
+        "reason": "revise",
+        "corrections": ["correct the omission"],
+        "since": "2026-12-03T00:00:00+00:00",
+        "revision_number": 1,
+    }
     seam.write_task(rejected)
     pending = pending_teachbacks(TEAM, TEAM)
     assert [entry.task_id for entry in pending] == ["103", "104", "105"]
@@ -350,6 +361,58 @@ def test_third_non_resolution_call_is_terminal_and_latched(seam):
     assert seam.state_path.read_bytes() == stopped
 
 
+def test_unrelated_and_alternating_messages_reach_terminal(seam):
+    unrelated = {"to": "coder-1", "message": "unrelated status"}
+    _allow(seam.invoke("SendMessage", unrelated))
+    assert seam.stall()["count"] == 1
+    _allow(seam.invoke("TaskList", {}))
+    assert seam.stall()["count"] == 2
+    _terminal(seam.invoke("SendMessage", unrelated))
+    assert seam.stall()["stopped"] is True
+
+
+def test_wake_requires_observed_decision_and_supports_identical_retry(seam):
+    _allow(seam.invoke())
+    assert seam.stall()["count"] == 1
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    assert seam.stall()["count"] == 1
+
+    gate = seam.pending_gates()[0]
+    gate["status"] = "completed"
+    seam.write_task(gate)
+    wrong_recipient = {"to": "coder-2", "message": "resolution wake"}
+    _allow(seam.invoke("SendMessage", wrong_recipient))
+    assert seam.stall()["count"] == 1  # the observed acceptance resets the signature
+
+    wake = seam.wake_input()
+    _allow(seam.invoke("SendMessage", wake))
+    _allow(seam.invoke("SendMessage", wake))  # identical retry after a send failure
+    assert seam.stall()["count"] == 1
+    different = {"to": "coder-1", "message": "different"}
+    _allow(seam.invoke("SendMessage", different))
+    assert seam.stall()["count"] == 2
+    _terminal(seam.invoke("TaskList", {}))
+
+
+def test_empty_rejection_neither_resolves_nor_suppresses_pending(seam, monkeypatch):
+    empty_rejection = {
+        "taskId": "101",
+        "metadata": {"teachback_rejection": {}},
+    }
+    _allow(seam.invoke("TaskUpdate", empty_rejection))
+    assert seam.stall()["count"] == 1
+
+    gate = seam.pending_gates()[0]
+    gate["metadata"]["teachback_rejection"] = {}
+    seam.write_task(gate)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(seam.config))
+    from acceptance_stall_gate import pending_teachbacks
+
+    assert "101" in [entry.task_id for entry in pending_teachbacks(TEAM, TEAM)]
+    _allow(seam.invoke())
+    assert seam.stall()["count"] == 2
+
+
 def test_stopped_role_control_precedes_acceptance_and_preserves_state(seam):
     before = seam.seed_stopped(extra=True)
     _allow(seam.invoke(role="teammate"))
@@ -358,42 +421,42 @@ def test_stopped_role_control_precedes_acceptance_and_preserves_state(seam):
     assert seam.state_path.read_bytes() == before
 
 
-def test_failed_resolution_does_not_release_stopped_latch(seam):
-    before = seam.seed_stopped()
-    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
-    assert seam.state_path.read_bytes() == before
-    _allow(seam.invoke("SendMessage", seam.wake_input()))
-    assert seam.state_path.read_bytes() == before
-    _terminal(seam.invoke())
-    assert seam.state_path.read_bytes() == before
+@pytest.mark.parametrize("decision", ["accept_input", "reject_input"])
+def test_failed_resolution_releases_neither_latch_nor_wake(seam, decision):
+    seam.seed_stopped()
+    before = seam.stall()
+    _allow(seam.invoke("TaskUpdate", getattr(seam, decision)("101")))
+    assert seam.stall() == before
+    _terminal(seam.invoke("SendMessage", seam.wake_input()))
+    assert seam.stall() == before
 
 
 def test_full_accept_reject_wake_and_revision_sequence(seam):
     seam.seed_stopped(extra=True)
-    original = seam.state_path.read_bytes()
+    original = seam.stall()
 
     for task_id in ("101", "102", "103", "104"):
         _allow(seam.invoke("TaskUpdate", seam.accept_input(task_id)))
-        assert seam.state_path.read_bytes() == original
+        assert seam.stall() == original
         gate = json.loads((seam.tasks_dir / f"{task_id}.json").read_text())
         gate["status"] = "completed"
         seam.write_task(gate)
         _allow(seam.invoke("SendMessage", seam.wake_input(f"coder-{int(task_id) - 100}")))
-        assert seam.state_path.read_bytes() == original
+        assert seam.stall() == original
 
         if task_id == "101":
             _allow(seam.invoke())
             assert seam.stall()["count"] == 1
             assert seam.stall()["stopped"] is False
-            original = seam.state_path.read_bytes()
+            original = seam.stall()
 
     _allow(seam.invoke("TaskUpdate", seam.reject_input("105")))
-    assert seam.state_path.read_bytes() == original
+    assert seam.stall() == original
     rejected = json.loads((seam.tasks_dir / "105.json").read_text())
-    rejected["metadata"]["teachback_rejection"] = {"revision_number": 1}
+    rejected["metadata"]["teachback_rejection"] = seam.reject_input("105")["metadata"]["teachback_rejection"]
     seam.write_task(rejected)
     _allow(seam.invoke("SendMessage", seam.wake_input("coder-5")))
-    assert seam.state_path.read_bytes() == original
+    assert seam.stall() == original
 
     rejected["metadata"]["teachback_submit"] = _submission("revision two")
     rejected["metadata"]["revision_number"] = 2
@@ -411,19 +474,20 @@ def test_full_accept_reject_wake_and_revision_sequence(seam):
 
 
 def test_acceptance_state_write_preserves_existing_and_unknown_keys(seam):
-    """The new writer changes only acceptance_stall after observed progress.
+    """Decision/wake bookkeeping preserves the latch and unrelated keys.
 
     The reverse writer direction is covered by test_wait_filler_gate.py's
     version-skew arms, which preserve acceptance_stall through filler writes.
     """
-    original = seam.seed_stopped(extra=True)
+    seam.seed_stopped(extra=True)
+    original = seam.stall()
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
-    assert seam.state_path.read_bytes() == original
+    assert seam.stall() == original
     gate = json.loads((seam.tasks_dir / "101.json").read_text())
     gate["status"] = "completed"
     seam.write_task(gate)
     _allow(seam.invoke("SendMessage", seam.wake_input("coder-1")))
-    assert seam.state_path.read_bytes() == original
+    assert seam.stall() == original
 
     _allow(seam.invoke())
     state = json.loads(seam.state_path.read_text(encoding="utf-8"))

@@ -340,7 +340,12 @@ try:
         validate_variety_acknowledgment,
     )
     from shared.tool_response import extract_tool_response
-    from shared.wait_target import arm_command, revision_number, wait_identity
+    from shared.wait_target import (
+        arm_command,
+        handoff_present,
+        revision_number,
+        wait_identity,
+    )
 except BaseException as _module_load_error:  # noqa: BLE001 — fail-closed catch-all
     _emit_load_failure_advisory("module imports", _module_load_error)
 
@@ -1780,10 +1785,18 @@ def arm_candidates(
             ("handoff_rejection", "handoff"),
             ("teachback_rejection", "teachback_submit"),
         ):
-            if isinstance(metadata.get(rejection_key), dict) and _live(
-                read_task_json(task_id, store_team, base_fallback=False)
+            if not isinstance(metadata.get(rejection_key), dict):
+                continue
+            record = read_task_json(task_id, store_team, base_fallback=False)
+            if not _live(record):
+                continue
+            if (
+                predicate == "handoff"
+                and not handoff_present(record)
+                and _open_blockers(record, store_team)
             ):
-                add(task_id, predicate, "deliverable rejected")
+                continue
+            add(task_id, predicate, "deliverable rejected")
     return out
 
 

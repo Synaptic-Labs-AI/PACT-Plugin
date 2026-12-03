@@ -898,10 +898,8 @@ def test_evaluate_target_never_raises_for_any_census_exception(
             return real_exists(self, *a, **k)
 
         monkeypatch.setattr(Path, "exists", exists)
-    elif stage == "open":
-        monkeypatch.setattr(wait_target.os, "open", boom)
-    elif stage == "read":
-        monkeypatch.setattr(wait_target, "_read_regular_file", boom)
+    elif stage in ("open", "read"):
+        monkeypatch.setattr(wait_target, "read_regular_file", boom)
     elif stage == "loads":
         monkeypatch.setattr(wait_target.json, "loads", boom)
     else:
@@ -953,6 +951,19 @@ def test_non_regular_task_file_ends_the_watch_within_its_deadline(tmp_path, kind
     )
     assert proc.returncode == pact_wait.EXIT_TERMINAL, proc.stderr
     assert "target_unreadable" in proc.stderr
+
+
+def test_symlink_to_valid_regular_task_is_unreadable(tmp_path):
+    """A valid HANDOFF behind a task-file symlink must not fire the watch."""
+    team_dir = tmp_path / "team-a"
+    team_dir.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps(_handoff_task("other store")), encoding="utf-8")
+    (team_dir / "7.json").symlink_to(outside)
+
+    assert wait_target.evaluate_target(
+        "team-a", "7", "handoff", tasks_base_dir=str(tmp_path)
+    ) == wait_target.EVAL_TARGET_UNREADABLE
 
 
 # --- a symlink loop under the tasks base never escapes as a crash ----------
@@ -1095,6 +1106,47 @@ def test_covered_revision_diagnostic_reads_the_raw_store(tmp_path):
     ) == 2
 
 
+def test_same_directory_alias_shares_lock_identity(tmp_path):
+    """Directory aliases share exclusion without case-folding the raw read."""
+    actual = tmp_path / "Team-A"
+    actual.mkdir()
+    (tmp_path / "team-alias").symlink_to(actual, target_is_directory=True)
+
+    first = pact_wait._watcher_lock_path(
+        "Team-A", "7", "handoff", tasks_base_dir=str(tmp_path)
+    )
+    alias = pact_wait._watcher_lock_path(
+        "team-alias", "7", "handoff", tasks_base_dir=str(tmp_path)
+    )
+
+    assert first == alias
+
+
+def test_distinct_case_sensitive_directories_have_independent_locks(tmp_path):
+    (tmp_path / "Team-A").mkdir()
+    (tmp_path / "team-a").mkdir()
+
+    upper = pact_wait._watcher_lock_path(
+        "Team-A", "7", "handoff", tasks_base_dir=str(tmp_path)
+    )
+    lower = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tmp_path)
+    )
+
+    assert upper != lower
+
+
+def test_missing_directory_lock_fallback_preserves_raw_separation(tmp_path):
+    upper = pact_wait._watcher_lock_path(
+        "Team-A", "7", "handoff", tasks_base_dir=str(tmp_path)
+    )
+    lower = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tmp_path)
+    )
+
+    assert upper != lower
+
+
 def test_same_identity_contender_rejects_before_polling_and_revision_two_fires(
     tmp_path, monkeypatch
 ):
@@ -1115,7 +1167,9 @@ def test_same_identity_contender_rejects_before_polling_and_revision_two_fires(
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
     )
     try:
-        lock_path = pact_wait._watcher_lock_path("team-a", "7", "handoff")
+        lock_path = pact_wait._watcher_lock_path(
+            "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+        )
         lock_deadline = time.monotonic() + 5
         while True:
             try:

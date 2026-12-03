@@ -11,9 +11,14 @@ name-pattern gate, skip symlinks, never rmtree non-files.
 
 import os
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
+
+import session_end
 from session_end import cleanup_old_filler_state
+from shared import state_file
 
 
 def _touch(root: Path, name: str, age_days: float) -> Path:
@@ -118,3 +123,45 @@ def test_stale_watcher_lock_uses_the_same_ttl_and_live_watch_cannot_age_out(tmp_
         pact_wait.MAX_DEADLINE_SECONDS
         < session_end._FILLER_STATE_MAX_AGE_DAYS * 86400
     )
+
+
+def test_backdated_live_lock_survives_cleanup_and_rejects_a_contender(tmp_path):
+    root = tmp_path / "pact-filler-state"
+    stale = _touch(root, "wait-live.lock", age_days=40)
+
+    with state_file.hold_lock_nonblocking(stale, root) as incumbent_fd:
+        incumbent = os.fstat(incumbent_fd)
+        reaped, skipped = cleanup_old_filler_state(state_base_dir=str(root))
+        assert (reaped, skipped) == (0, 1)
+        assert stale.exists()
+        with pytest.raises(state_file.AlreadyLocked):
+            with state_file.hold_lock_nonblocking(stale, root):
+                raise AssertionError("a second watcher acquired the same identity")
+        current = stale.stat()
+        assert (current.st_dev, current.st_ino) == (
+            incumbent.st_dev,
+            incumbent.st_ino,
+        )
+
+    assert cleanup_old_filler_state(state_base_dir=str(root)) == (1, 0)
+    assert not stale.exists()
+
+
+def test_replaced_watcher_lock_identity_is_not_unlinked(tmp_path, monkeypatch):
+    root = tmp_path / "pact-filler-state"
+    stale = _touch(root, "wait-replaced.lock", age_days=40)
+    original = state_file.hold_lock_nonblocking
+
+    @contextmanager
+    def replace_after_lock(path, base, **kwargs):
+        with original(path, base, **kwargs) as lock_fd:
+            path.unlink()
+            _touch(root, path.name, age_days=1)
+            yield lock_fd
+
+    monkeypatch.setattr(
+        session_end.state_file, "hold_lock_nonblocking", replace_after_lock
+    )
+    assert cleanup_old_filler_state(state_base_dir=str(root)) == (0, 1)
+    assert stale.exists()
+    assert stale.stat().st_mtime > time.time() - 2 * 86400

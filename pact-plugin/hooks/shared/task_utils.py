@@ -41,6 +41,7 @@ from shared.pact_context import get_session_id, get_team_name
 import shared.pact_context as _pact_context_module
 from shared.session_state import is_safe_path_component
 from shared.paths import get_claude_config_dir
+from shared.state_file import _open_contained_directory
 
 
 def get_task_list(tasks_base_dir: str | None = None) -> list[dict[str, Any]] | None:
@@ -756,29 +757,56 @@ def _blocker_ids(source: object) -> list[str]:
     ))
 
 
+TASK_FILE_MAX_BYTES = 1024 * 1024
+
+
+def read_regular_file(
+    path: Path, root: Path, *, max_bytes: int | None = None
+) -> str | None:
+    """Read a regular file below root without following the final symlink.
+
+    The parent walk and final open share one descriptor-relative operation. A
+    bounded read uses max_bytes + 1 bytes and raises ValueError on overflow.
+    """
+    path = Path(path)
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
+    directory = _open_contained_directory(path, Path(root))
+    try:
+        descriptor = os.open(path.name, flags, dir_fd=directory)
+    finally:
+        os.close(directory)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return None
+        os.set_blocking(descriptor, True)
+        with os.fdopen(descriptor, "rb") as handle:
+            descriptor = -1
+            raw = handle.read() if max_bytes is None else handle.read(max_bytes + 1)
+        if max_bytes is not None and len(raw) > max_bytes:
+            raise ValueError(f"over {max_bytes} bytes")
+        return raw.decode("utf-8")
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+
+
 def _read_blocker_record(path: Path) -> tuple[str, dict]:
     """Read one raw-store blocker without collapsing missing and corrupt."""
-    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
     try:
-        descriptor = os.open(path, flags)
+        raw = read_regular_file(
+            path, path.parent.parent, max_bytes=TASK_FILE_MAX_BYTES
+        )
     except FileNotFoundError:
         return "missing", {}
     except (OSError, ValueError):
         return "unknown", {}
+    if raw is None:
+        return "unknown", {}
     try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            return "unknown", {}
-        os.set_blocking(descriptor, True)
-        with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
-            descriptor = -1
-            raw = handle.read()
         task = json.loads(raw)
         return ("ok", task) if isinstance(task, dict) else ("unknown", {})
-    except (OSError, ValueError, RecursionError):
+    except (ValueError, RecursionError):
         return "unknown", {}
-    finally:
-        if descriptor >= 0:
-            os.close(descriptor)
 
 
 def open_blocker_ids(

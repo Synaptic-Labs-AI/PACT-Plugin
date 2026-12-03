@@ -5285,6 +5285,56 @@ def test_lead_rejection_write_supplies_the_arm_for_the_revision(
     assert "--team test-team" in arms[0]
 
 
+@pytest.mark.parametrize("blocker_state", ["open", "unknown"])
+def test_rejection_arm_with_an_unreachable_handoff_supplies_no_arm(
+    tmp_path, monkeypatch, pact_context, blocker_state
+):
+    """A rejected HANDOFF is absent until revision; an open or unreadable
+    blocker therefore suppresses the arm instead of supplying an exit-4 watch."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    pact_context(team_name="test-team", session_id="test-session")
+    _seed_task_a(
+        tmp_path, "test-team", "A", subject="blocker", status="in_progress"
+    )
+    if blocker_state == "unknown":
+        (tmp_path / ".claude" / "tasks" / "test-team" / "A.json").write_text(
+            "{bad", encoding="utf-8"
+        )
+    _seed_task_a(
+        tmp_path, "test-team", "9", subject="implement hook core",
+        status="in_progress", owner="backend-coder", blockedBy=["A"],
+    )
+    advisories = tlg.evaluate_lifecycle(
+        _rejection_frame("9", {"handoff_rejection": dict(_REJECTION)})
+    )
+    assert not any(rule == "wait_arm_supply" for rule, _msg in advisories)
+
+
+def test_rejection_arm_with_a_present_handoff_wins_over_a_blocker(
+    tmp_path, monkeypatch, pact_context
+):
+    """A revised deliverable already on disk remains immediately watchable even
+    when a blocker is later added; deliverable presence precedes reachability."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    pact_context(team_name="test-team", session_id="test-session")
+    _seed_task_a(
+        tmp_path, "test-team", "A", subject="blocker", status="in_progress"
+    )
+    _seed_task_a(
+        tmp_path, "test-team", "9", subject="implement hook core",
+        status="in_progress", owner="backend-coder", blockedBy=["A"],
+        metadata={
+            "revision_number": 2,
+            "handoff": {"produced": "revision two"},
+            "handoff_rejection": {"revision_number": 1},
+        },
+    )
+    advisories = tlg.evaluate_lifecycle(
+        _rejection_frame("9", {"handoff_rejection": dict(_REJECTION)})
+    )
+    assert any(rule == "wait_arm_supply" for rule, _msg in advisories)
+
+
 def test_rejection_arm_is_lead_only_and_keyed_on_this_write(
     tmp_path, monkeypatch, pact_context
 ):
