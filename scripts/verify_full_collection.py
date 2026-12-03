@@ -48,6 +48,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+# The interpreter that launched this process, made absolute ONCE. Captured at
+# import: a child is launched from `cwd=plugin_root`, where a relative
+# sys.executable (relative PATH entry) would not resolve. An already-absolute
+# spelling passes through untouched.
+_ABSOLUTE_PYTHON = (
+    sys.executable
+    if os.path.isabs(sys.executable)
+    else os.path.abspath(sys.executable)
+)
+
 PLUGIN_DIRNAME = "pact-plugin"
 CHECKOUT_MARKER = Path(".claude-plugin") / "marketplace.json"
 NON_VACUITY_FILE = "tests/test_ci_collection_scope.py"
@@ -199,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     # `-p no:randomly` repeats the root config's block for a checkout that has
     # none: the suite's own tests run this guard in temporary checkouts with
     # no root pyproject.toml, where this flag alone keeps pytest-randomly out.
-    argv = [sys.executable, "-m", "pytest", "--collect-only", "-q",
+    argv = [_ABSOLUTE_PYTHON, "-m", "pytest", "--collect-only", "-q",
             "-p", "no:cacheprovider", "-p", "no:randomly"]
     try:
         completed = subprocess.run(

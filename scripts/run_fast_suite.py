@@ -70,6 +70,16 @@ from fast_suite_selection import (  # noqa: E402  (path must precede import)
     select_for_change,
 )
 
+# The interpreter that launched this process, made absolute ONCE. Captured at
+# import: the child runs with `cwd=plugin_root`, where a relative
+# sys.executable (relative PATH entry) would not resolve. An already-absolute
+# spelling passes through untouched.
+_ABSOLUTE_PYTHON = (
+    sys.executable
+    if os.path.isabs(sys.executable)
+    else os.path.abspath(sys.executable)
+)
+
 SCHEMA_VERSION = 2
 _TAIL_LINES = 400
 _ITEMS_LINE_RE = re.compile(
@@ -204,6 +214,9 @@ def _base_payload(selection, manifest_path: Path, base_sha: str | None,
 def _collect_only(args, selection, manifest_path: Path, plugin_root: Path,
                   repo_root: Path) -> int:
     argv = build_argv(selection, plugin_root, "collect-only")
+    # build_argv stays pure (its output is compared elsewhere); resolve the
+    # interpreter here, at the launch boundary.
+    argv[0] = _ABSOLUTE_PYTHON
     ignore_paths = [argument.split("=", 1)[1] for argument in argv
                     if argument.startswith("--ignore=")]
     missing_ignores = [path for path in ignore_paths
@@ -317,6 +330,9 @@ def _collect_only(args, selection, manifest_path: Path, plugin_root: Path,
 def _run(args, selection, manifest_path: Path, plugin_root: Path,
          repo_root: Path) -> int:
     argv = build_argv(selection, plugin_root, "run", workers=4)
+    # build_argv stays pure (its output is compared elsewhere); resolve the
+    # interpreter here, at the launch boundary.
+    argv[0] = _ABSOLUTE_PYTHON
     # The `collected N items` / `N workers [M items]` header sits at the TOP
     # of a run log of tens of thousands of lines, so a tail-only parse never
     # sees it and the collected count silently falls back to the outcome sum.

@@ -174,7 +174,17 @@ from pathlib import Path
 
 # The interpreter that launched this process, made absolute ONCE. Captured at
 # import: a call-time abspath would resolve a relative sys.executable (relative
-# PATH entry) against whatever directory a chdir'ing caller left behind.
+# PATH entry) against whatever directory a chdir'ing caller left behind. An
+# already-absolute spelling passes through BYTE-IDENTICALLY; only a relative
+# one is absolutized.
+if not isinstance(sys.executable, str) or not sys.executable:
+    raise RuntimeError(
+        "cannot launch the memory CLI: sys.executable is "
+        f"{sys.executable!r}, which has no absolute form. An empty value "
+        "would name the working directory; a non-string value fails inside "
+        "os.path.isabs. Refusing at import rather than launching the wrong "
+        "path."
+    )
 _ABSOLUTE_PYTHON = (
     sys.executable
     if os.path.isabs(sys.executable)
