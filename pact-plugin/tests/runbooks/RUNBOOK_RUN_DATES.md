@@ -257,7 +257,7 @@ Sections-passed denominator is 3 per the runbook's three arms (§2 arm 0, §3 ar
 
 | Run date (UTC) | Operator | Plugin version | Sections passed | inline-mission mode | Notes / per-section observations |
 | -------------- | -------- | -------------- | --------------- | ------------------- | -------------------------------- |
-| _pending — final-head TEST with explicit installed-patch permission_ | | 4.8.42 candidate | /4 | n/a | Terminal + exact-hash notification drain (§2) PASS/FAIL · ordered acceptance/rejection/revision controls (§3) PASS/FAIL · watcher dedup/reachability and launch forms (§4) PASS/FAIL · stock control + restoration (§5) PASS/FAIL. Direct stopped-latch role evidence is the non-mocked CLI control, not a live-routing claim. |
+| 2026-12-03 | test-engineer | 4.8.42 candidate (5dcab96d) | 0/4 — FAIL | n/a | Strict readiness and single release passed, but the coordination PreToolUse predated submissions and did not count; ListAgents + true produced count=2/stopped=false, so no terminal, role control, drain, or acceptance measurement occurred. Watchdog expired in terminal and restored. All 92 installed hook files match main; addition/bytecode absent; filler/bootstrap/watcher-help smokes pass. Earlier trust-screen failure preserved under scratchpad/1738-final-head/failed-launch; disposable unpatched trust preflight then passed. No retry. |
 
 Sections-passed denominator is 4 per the runbook's terminal/drain, resolution,
 watcher, and stock/restore sections. No final-head run is recorded yet; do not

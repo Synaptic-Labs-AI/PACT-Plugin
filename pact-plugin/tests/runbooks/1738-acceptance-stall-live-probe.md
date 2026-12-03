@@ -104,4 +104,4 @@ occurrence only. Any skipped mode, role, or launch form is recorded as a limit.
 
 | Run date (UTC) | Source HEAD / version | Operator / subject | Terminal + drain | Resolution controls | Watcher controls | Restore + stock | Verdict |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| _pending — final-head TEST with explicit patch permission_ | | | | | | | PENDING |
+| 2026-12-03 | 5dcab96d / 4.8.42 candidate | test-engineer / separate lead-role subject | FAIL — strict readiness passed, but only ListAgents and true followed release; final state was count=2, stopped=false. No terminal or drain claim. | NOT REACHED — the direct role check correctly stayed blocked on a terminal that never occurred. | Not run in the failed lead arm; real-process watcher matrix passed separately in pytest. | 92 installed hook files restored to main; addition/bytecode absent; filler/bootstrap/watcher-help smokes passed. | RED — fixture omitted the third post-release non-resolution call; no retry. |
