@@ -342,6 +342,14 @@ def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path
             "SELECTION-ARGS-INVALID",
             f"the recomputed selection could not be converted to pytest "
             f"arguments ({exc})") from exc
+    # Program identity, not spelling. The runner records argv[0] as the
+    # absolute path it captured at import; this verifier's own sys.executable
+    # is the spelling ITS process was started by, which is relative under a
+    # relative PATH entry. Normalize the expected first element so a valid run
+    # is not refused for the spelling difference. A genuinely different
+    # program still differs after normalization.
+    expected_canary[0] = os.path.abspath(expected_canary[0])
+    expected_run[0] = os.path.abspath(expected_run[0])
     if canary_command != expected_canary:
         raise VerificationFailure(
             "CANARY-COMMAND-MISMATCH",

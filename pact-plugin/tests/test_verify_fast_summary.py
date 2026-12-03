@@ -273,9 +273,23 @@ def _artifacts(root, plugin, manifest, *, summary_line=None,
 
 
 def _run(summary_path, canary_path, base_sha, root, manifest,
-         run_record=None, env_updates=None):
+         run_record=None, env_updates=None, relative_interpreter=False):
+    program = CHILD_PYTHON
+    run_options = {}
+    if relative_interpreter:
+        # Launch through a PATH entry RELATIVE to the child's cwd. That is the
+        # only spelling that leaves the child's sys.executable relative (a
+        # relative argv[0] containing a slash is made absolute by CPython).
+        # The artifacts on disk still record CHILD_PYTHON, the absolute form
+        # the real runner writes.
+        plugin_root = Path(__file__).resolve().parents[1]
+        relative_bin = os.path.relpath(
+            os.path.dirname(CHILD_PYTHON), start=str(plugin_root))
+        assert not os.path.isabs(relative_bin)
+        program = os.path.basename(CHILD_PYTHON)
+        run_options = {"cwd": str(plugin_root)}
     command = [
-        CHILD_PYTHON, str(VERIFIER),
+        program, str(VERIFIER),
         "--summary", str(summary_path),
         "--canary", str(canary_path),
         "--repo-root", str(root),
@@ -302,10 +316,13 @@ def _run(summary_path, canary_path, base_sha, root, manifest,
         env.pop(name, None)
     env["GITHUB_RUN_ID"] = "test-run"
     env["GITHUB_RUN_ATTEMPT"] = "1"
+    if relative_interpreter:
+        env["PATH"] = relative_bin + os.pathsep + env.get("PATH", "")
     if env_updates:
         env.update(env_updates)
     return subprocess.run(
-        command, capture_output=True, text=True, env=env, timeout=120)
+        command, capture_output=True, text=True, env=env, timeout=120,
+        **run_options)
 
 
 def test_the_valid_baseline_is_green(tmp_path, rig):
@@ -813,6 +830,32 @@ def test_a_canary_command_mutation_is_refused(tmp_path, rig):
     summary, canary, base_sha = _artifacts(root, plugin, manifest)
     _mutate(canary, lambda d: d["canary"]["command"].append("-q"))
     proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 1
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr
+
+
+def test_a_command_spelling_difference_is_not_a_mismatch(tmp_path, rig):
+    """Same program, different spelling: the runner records the absolute path
+    it captured at import, while the verifier's own sys.executable may be the
+    relative spelling the process was started by. The tripwire must compare
+    program identity, not spelling."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    proc = _run(summary, canary, base_sha, root, manifest,
+                relative_interpreter=True)
+    assert proc.returncode == 0, proc.stderr
+    assert "VERIFY-OK" in proc.stdout
+
+
+def test_a_genuinely_different_program_is_still_refused(tmp_path, rig):
+    """The spelling allowance must not become an accept-anything: a recorded
+    argv[0] naming a different program still fails the comparison."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, "/bin/sh"))
+    proc = _run(summary, canary, base_sha, root, manifest,
+                relative_interpreter=True)
     assert proc.returncode == 1
     assert "CANARY-COMMAND-MISMATCH" in proc.stderr
 
