@@ -1420,6 +1420,12 @@ def cmd_begin(args):
                     cleanup_failures.extend(
                         safe_remove_at(round_fd, "tmp", tmp_dir, [])
                     )
+            # A later rollback step can remove the path an earlier step failed
+            # on (removing the lane takes its tmp with it); a path that is gone
+            # is not a leftover, so the failed= report must not name it.
+            cleanup_failures = [
+                item for item in cleanup_failures if is_present(item[0])
+            ]
             failing = getattr(exc, "filename", None) or round_dir
             message = (
                 f"cannot create scratch directory {failing}: {exc}"

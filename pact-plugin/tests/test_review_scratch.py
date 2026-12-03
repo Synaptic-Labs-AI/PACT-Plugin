@@ -3223,3 +3223,199 @@ def test_rollback_closes_reopened_lane_fd_before_lane_removal(
         f"a directory was still open to its own inode at removal: "
         f"{ordering_failures}"
     )
+
+
+# ---------------------------------------------------------------------------
+# A failure AFTER the lane tmp exists (the lane-marker write) must still close
+# the lane-tmp descriptor before the rollback removes that directory.
+# ---------------------------------------------------------------------------
+
+
+def _install_marker_failure_probe(monkeypatch):
+    """Record every created child fd, then fail the lane-marker write.
+
+    Returns (recorded, ordering_failures): safe_remove_at records a failure
+    when the exact removed display path is still open to its recorded inode;
+    `recorded` supports a post-run leak check for the recursive-round case."""
+    recorded = []
+    ordering_failures = []
+    real_ensure = review_scratch.ensure_private_child
+    real_remove = review_scratch.safe_remove_at
+
+    def recording_ensure(parent_fd, name, display_path):
+        fd = real_ensure(parent_fd, name, display_path)
+        st = os.fstat(fd)
+        recorded.append((str(display_path), fd, st.st_dev, st.st_ino))
+        return fd
+
+    def failing_marker(round_dir, lane, parent_fd=None):
+        raise OSError(
+            errno.EDQUOT,
+            "Disk quota exceeded",
+            os.path.join(round_dir, review_scratch.LANE_MARKER_PREFIX + lane),
+        )
+
+    def checking_remove(parent_fd, name, display_path, warnings):
+        removed = str(display_path)
+        for rec_path, rec_fd, rec_dev, rec_ino in recorded:
+            if rec_path != removed:
+                continue
+            try:
+                st = os.fstat(rec_fd)
+            except OSError as exc:
+                if exc.errno == errno.EBADF:
+                    continue
+                raise
+            if (st.st_dev, st.st_ino) == (rec_dev, rec_ino):
+                ordering_failures.append((removed, rec_fd))
+        return real_remove(parent_fd, name, display_path, warnings)
+
+    monkeypatch.setattr(review_scratch, "ensure_private_child", recording_ensure)
+    monkeypatch.setattr(review_scratch, "write_lane_marker", failing_marker)
+    monkeypatch.setattr(review_scratch, "safe_remove_at", checking_remove)
+    return recorded, ordering_failures
+
+
+def _still_open_recorded(recorded):
+    """Recorded fds still open to their recorded inode after the run."""
+    still_open = []
+    for rec_path, rec_fd, rec_dev, rec_ino in recorded:
+        try:
+            st = os.fstat(rec_fd)
+        except OSError as exc:
+            if exc.errno == errno.EBADF:
+                continue
+            raise
+        if (st.st_dev, st.st_ino) == (rec_dev, rec_ino):
+            still_open.append((rec_path, rec_fd))
+    return still_open
+
+
+def test_rollback_closes_lane_tmp_fd_before_its_removal(
+    tmp_path, capsys, monkeypatch
+):
+    """A lane-marker failure follows a successful lane-tmp creation, so the
+    rollback removes a lane tmp whose descriptor exists. Preexisting round: the
+    lane-tmp removal is explicit, and its recorded fd must be closed first."""
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r01")
+    recorded, ordering_failures = _install_marker_failure_probe(monkeypatch)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--lane",
+        "cold", "--min-free-gb", "0",
+    )
+    assert rc == 1
+    assert out == ""
+    assert round_dir.is_dir()
+    assert not (round_dir / "tmp").exists()
+    assert not (round_dir / "cold").exists()
+    assert ordering_failures == [], (
+        f"the lane-tmp directory was still open to its own inode at removal: "
+        f"{ordering_failures}"
+    )
+    assert _still_open_recorded(recorded) == []
+
+
+def test_rollback_closes_lane_tmp_fd_before_recursive_round_removal(
+    tmp_path, capsys, monkeypatch
+):
+    """Created round: the rollback removes the whole tree recursively, so the
+    lane-tmp fd must already be closed when the round is removed (a leaked fd
+    is observable after the run)."""
+    root = make_root(tmp_path)
+    recorded, ordering_failures = _install_marker_failure_probe(monkeypatch)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r02", "--lane",
+        "cold", "--min-free-gb", "0",
+    )
+    assert rc == 1
+    assert out == ""
+    assert not (root / "r02").exists()
+    assert ordering_failures == []
+    assert _still_open_recorded(recorded) == [], (
+        "a created child descriptor leaked past the rollback"
+    )
+
+
+def test_rollback_does_not_report_a_lane_tmp_removed_with_its_lane(
+    tmp_path, capsys, monkeypatch
+):
+    """A failed lane-tmp removal followed by a successful lane removal leaves
+    no lane tmp, so the stale failure must not be reported as failed=."""
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r01")
+    lane_tmp = round_dir / "cold" / "tmp"
+    real_remove = review_scratch.safe_remove_at
+
+    def failing_lane_tmp_remove(parent_fd, name, display_path, warnings):
+        if str(display_path) == str(lane_tmp):
+            return [(lane_tmp, "PermissionError: simulated")]
+        return real_remove(parent_fd, name, display_path, warnings)
+
+    def failing_marker(round_dir_arg, lane, parent_fd=None):
+        raise OSError(
+            errno.EDQUOT,
+            "Disk quota exceeded",
+            os.path.join(
+                round_dir_arg, review_scratch.LANE_MARKER_PREFIX + lane
+            ),
+        )
+
+    monkeypatch.setattr(review_scratch, "safe_remove_at", failing_lane_tmp_remove)
+    monkeypatch.setattr(review_scratch, "write_lane_marker", failing_marker)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--lane",
+        "cold", "--min-free-gb", "0",
+    )
+    assert rc == 1
+    assert out == ""
+    assert round_dir.is_dir()
+    assert not (round_dir / "cold").exists()
+    assert not (round_dir / "tmp").exists()
+    assert f"failed={lane_tmp}" not in err, (
+        "the lane tmp was removed with its lane, so it is not a leftover"
+    )
+    assert "failed=" not in err
+    assert str(
+        round_dir / (review_scratch.LANE_MARKER_PREFIX + "cold")
+    ) in err
+
+
+def test_rollback_keeps_a_genuine_lane_tmp_failure(
+    tmp_path, capsys, monkeypatch
+):
+    """The stale-leftover filter must not suppress a genuine leftover: when the
+    lane removal also fails, the lane tmp survives and is reported as failed=."""
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r01")
+    lane_dir = round_dir / "cold"
+    lane_tmp = lane_dir / "tmp"
+    real_remove = review_scratch.safe_remove_at
+
+    def failing_both(parent_fd, name, display_path, warnings):
+        if str(display_path) in (str(lane_tmp), str(lane_dir)):
+            return [(display_path, "PermissionError: simulated")]
+        return real_remove(parent_fd, name, display_path, warnings)
+
+    def failing_marker(round_dir_arg, lane, parent_fd=None):
+        raise OSError(
+            errno.EDQUOT,
+            "Disk quota exceeded",
+            os.path.join(
+                round_dir_arg, review_scratch.LANE_MARKER_PREFIX + lane
+            ),
+        )
+
+    monkeypatch.setattr(review_scratch, "safe_remove_at", failing_both)
+    monkeypatch.setattr(review_scratch, "write_lane_marker", failing_marker)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--lane",
+        "cold", "--min-free-gb", "0",
+    )
+    assert rc == 1
+    assert out == ""
+    assert round_dir.is_dir()
+    assert lane_tmp.is_dir()
+    assert f"failed={lane_tmp}" in err, (
+        "a lane tmp that survived the rollback must still be reported"
+    )
