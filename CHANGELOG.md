@@ -18,6 +18,24 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.8.43: launch test children by the absolute interpreter (issue #1739)
+
+### Summary
+
+Child Python processes started by the test suite and by `archive_pin` are now launched through one absolute interpreter path captured at import, so a child that runs after the working directory changes still resolves. A relative `sys.executable` — produced when the interpreter itself was found through a relative `PATH` entry — was previously resolved against the child's own `cwd`, so a fixture that changes directory, or a script that runs its child elsewhere, failed to start it. A new AST guard keeps raw launches from returning.
+
+### What landed
+
+- `tests/helpers.py` adds `CHILD_PYTHON`, the interpreter path absolutized once at import rather than resolved at call time. A reload arm and a chdir arm pin that it stays absolute after a directory change.
+- `scripts/archive_pin.py` captures the absolutized interpreter at import and launches its memory-CLI child by it. An already-absolute spelling is left byte-identical, because the archive_pin test interceptors discriminate CLI spawns by `argv[0]`.
+- `tests/test_archive_pin.py` and `tests/conftest.py`: the two spawn interceptors compare path identity instead of comparing `argv[0]` to `sys.executable`, and the memory-store fixture plus the launches that run after a fixture chdir use `CHILD_PYTHON`.
+- The sweep replaces the child program at every launch site across 81 files in the test tree with `CHILD_PYTHON`, folds in the two private interpreter helpers, and fixes the three sites that passed `os.path.dirname(sys.executable)` into a child `PATH`. The CI exclusion manifest is re-attested: importing the shared helper widens the exclusion reach model for nine fast-suite-excluded modules.
+- `tests/test_absolute_interpreter_launches.py` (new) is an AST scan over the test tree that fails on a raw `sys.executable` child launch in five categories — direct, alias, `executable=`, shebang and env — with a narrow allow-list for the accepted absolute forms. It landed after the sweep so every commit on the branch is green; before the sweep it saw 173 raw-expression sites in 81 files across all five categories.
+
+### Why
+
+The failure is environment-dependent: an interpreter launched from an absolute path yields an absolute `sys.executable` and hides the bug, while a relative spelling plus a child `cwd` fails only on some machines and in some tests. Capturing the path once at import makes a launch independent of any later directory change, and the AST guard makes the pattern visible before a new test reintroduces it.
+
 ## v4.8.42: give review rounds a lead-owned scratch lifecycle
 
 ### Summary
