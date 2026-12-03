@@ -1809,18 +1809,32 @@ def test_symlink_entries_never_reach_open_dir_at(tmp_path, capsys, monkeypatch):
 def test_tmpdir_default_boundary_is_100_bytes(capsys):
     """The real TMPDIR_WARN_BYTES default is 100: a 100-byte tmp path does not
     warn, 101 does. The default is not monkeypatched; the path is built under a
-    short /tmp base so the boundary is reachable on any runner."""
+    short resolved temp base so the boundary is reachable on any runner."""
+    # The script measures tmpdir_len from realpath(root). On macOS /tmp is a
+    # symlink to /private/tmp, so a base spelled /tmp builds a path whose
+    # realpath is longer by the link target and the 100-byte arm would warn.
     try:
-        base = Path(tempfile.mkdtemp(prefix="pact-pr-", dir="/tmp"))
+        base = Path(
+            tempfile.mkdtemp(
+                prefix="pact-pr-",
+                dir=os.path.realpath(tempfile.gettempdir()),
+            )
+        )
     except OSError as exc:
-        pytest.skip(f"cannot create a short /tmp base: {exc}")
+        pytest.skip(f"cannot create a short resolved-temp base: {exc}")
+    assert os.path.realpath(str(base)) == str(base), (
+        "the boundary base must already be resolved, or the script's realpath "
+        "measurement will not match the constructed byte length"
+    )
     name = "pact-review-test"
     try:
         for target, should_warn in ((100, False), (101, True)):
             pad_len = target - len(str(base)) - len(name) - len("/r01/tmp") - 2
-            assert pad_len > 0, "the /tmp base is too long to build a 100-byte path"
+            assert pad_len > 0, (
+                "the resolved temp base is too long to build a 100-byte path"
+            )
             root = base / ("p" * pad_len) / name
-            rc, _out, err = run(
+            rc, out, err = run(
                 capsys,
                 "begin",
                 "--root",
@@ -1833,6 +1847,11 @@ def test_tmpdir_default_boundary_is_100_bytes(capsys):
             assert rc == 0, err
             actual = len(os.fsencode(os.path.join(str(root), "r01", "tmp")))
             assert actual == target
+            payload = json.loads(out)
+            assert payload["tmpdir_len"] == target, (
+                "the script's realpath-based tmpdir_len must equal the "
+                "constructed byte length"
+            )
             assert f"tmpdir_len={target}" in err
             if should_warn:
                 assert f"TMPDIR path is {target} bytes" in err
@@ -2674,3 +2693,197 @@ def test_begin_pins_the_root_against_a_retargeted_parent(
     assert not (real_root / "r01").exists()
     assert (real_root / "r02").is_dir()
     assert (victim_root / "r01" / "tmp" / "keep.txt").is_file()
+
+
+# ---------------------------------------------------------------------------
+# Cycle-3 arms: the low-free-space extra prune runs on the one held root fd,
+# never on a second post-prune root open.
+# ---------------------------------------------------------------------------
+
+
+def _count_root_opens(monkeypatch, root, allow=2):
+    """Make a third root-path open fail with EMFILE, the cycle-3 mutation."""
+    real_open = os.open
+    counter = {"root": 0}
+
+    def counting_open(path, flags, *args, **kwargs):
+        if kwargs.get("dir_fd") is None and isinstance(
+            path, (str, bytes, os.PathLike)
+        ):
+            if os.fspath(path) == str(root):
+                counter["root"] += 1
+                if counter["root"] > allow:
+                    raise OSError(errno.EMFILE, "Too many open files", path)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "open", counting_open)
+    return counter
+
+
+def test_begin_extra_prune_uses_only_the_held_root_fd(
+    tmp_path, capsys, monkeypatch
+):
+    """The extra prune must act on the held root fd: a third root-path open is
+    EMFILE here. On 020c142b the extra prune opened a second root descriptor,
+    so this arm exits 2 instead of creating the round."""
+    root = make_root(tmp_path)
+    r01 = make_round(root, "r01", mtime=1_000, files=("tmp/old.txt",))
+    counter = _count_root_opens(monkeypatch, root)
+    frees = iter([0, 10 ** 15])
+    monkeypatch.setattr(
+        review_scratch.shutil,
+        "disk_usage",
+        lambda _path: types.SimpleNamespace(free=next(frees)),
+    )
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r02", "--keep", "2",
+        "--min-free-gb", "100",
+    )
+    assert rc == 0, err
+    assert counter["root"] == 2
+    payload = json.loads(out)
+    assert payload["round_dir"] == str(root / "r02")
+    assert not r01.exists()
+    assert (root / "r02" / "tmp").is_dir()
+
+
+def test_begin_exit3_after_the_extra_prune_uses_only_the_held_root_fd(
+    tmp_path, capsys, monkeypatch
+):
+    """The exit-3 refusal after the extra prune must not need a second root
+    open: with a third open raising EMFILE, a finite 100000 GiB threshold still
+    exits 3 naming pruned=r01 (020c142b exits 2 on the EMFILE)."""
+    root = make_root(tmp_path)
+    r01 = make_round(root, "r01", mtime=1_000, files=("tmp/old.txt",))
+    counter = _count_root_opens(monkeypatch, root)
+    monkeypatch.setattr(
+        review_scratch.shutil,
+        "disk_usage",
+        lambda _path: types.SimpleNamespace(free=25 * 1024 ** 3),
+    )
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r02", "--keep", "2",
+        "--min-free-gb", "100000",
+    )
+    assert rc == 3
+    assert out == ""
+    assert counter["root"] == 2
+    assert "pruned=r01" in err
+    assert not r01.exists()
+    assert not (root / "r02").exists()
+
+
+def test_begin_extra_prune_reuses_the_doomed_round_descriptor(
+    tmp_path, capsys, monkeypatch
+):
+    """The doomed-round removal and the extra-pruned survivor removal must use
+    the same descriptor, still open at the second call.
+
+    A bare fd-number comparison is not enough: a closed descriptor's number is
+    recycled by the next open, so the pre-cycle-3 close-then-reopen sequence
+    would show the same integer. The close log proves the first fd was never
+    closed between the two removals."""
+    root = make_root(tmp_path)
+    r00 = make_round(root, "r00", mtime=1_000)
+    r01 = make_round(root, "r01", mtime=2_000)
+    events = []
+    seen = []
+    real_remove_at = review_scratch.safe_remove_at
+    real_close = os.close
+
+    def recording_remove_at(parent_fd, name, display_path, warnings):
+        seen.append((parent_fd, name, len(events)))
+        return real_remove_at(parent_fd, name, display_path, warnings)
+
+    def recording_close(fd):
+        events.append(("close", fd))
+        return real_close(fd)
+
+    monkeypatch.setattr(review_scratch, "safe_remove_at", recording_remove_at)
+    monkeypatch.setattr(review_scratch.os, "close", recording_close)
+    frees = iter([0, 10 ** 15])
+    monkeypatch.setattr(
+        review_scratch.shutil,
+        "disk_usage",
+        lambda _path: types.SimpleNamespace(free=next(frees)),
+    )
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r02", "--keep", "2",
+        "--min-free-gb", "100",
+    )
+    assert rc == 0, err
+    assert [name for _, name, _ in seen] == ["r00", "r01"]
+    first_fd = seen[0][0]
+    assert len({fd for fd, _, _ in seen}) == 1, (
+        f"the extra prune used a different descriptor: {seen}"
+    )
+    closed_between = [
+        fd
+        for kind, fd in events[seen[0][2]:seen[1][2]]
+        if kind == "close" and fd == first_fd
+    ]
+    assert not closed_between, (
+        f"the doomed-round descriptor was closed before the extra prune, so "
+        f"the second removal reused a recycled fd number: {seen}, events={events}"
+    )
+    assert json.loads(out)["round_dir"] == str(root / "r02")
+    assert not r00.exists()
+    assert not r01.exists()
+    assert (root / "r02").is_dir()
+
+
+# ---------------------------------------------------------------------------
+# Cycle-4 arms: the lane-marker create failure's exit band and prune's
+# delete-failure exit path.
+# ---------------------------------------------------------------------------
+
+
+def test_lane_marker_create_failure_is_a_usage_error(tmp_path, capsys, monkeypatch):
+    """An environmental lane-marker create failure (EDQUOT) is exit 1, not the
+    exit-2 safety-refusal band, and the round this invocation created is
+    removed."""
+    root = make_root(tmp_path)
+    real_open = os.open
+
+    def failing_open(path, flags, *args, **kwargs):
+        if isinstance(path, (str, bytes, os.PathLike)) and os.fsdecode(
+            os.path.basename(os.fspath(path))
+        ).startswith(review_scratch.LANE_MARKER_PREFIX):
+            raise OSError(errno.EDQUOT, "Disk quota exceeded", path)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "open", failing_open)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--lane", "cold",
+        "--min-free-gb", "0",
+    )
+    assert rc == 1
+    assert out == ""
+    assert "review-scratch: error:" in err
+    assert "cannot create scratch directory" in err
+    assert review_scratch.LANE_MARKER_PREFIX + "cold" in err
+    assert not (root / "r01").exists()
+    assert root.is_dir()
+
+
+def test_prune_delete_failure_exits_4_and_names_the_leftover(
+    tmp_path, capsys, monkeypatch
+):
+    """A failed prune removal is exit 4 with the leftover path named, and the
+    round is not reported as pruned."""
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r01", files=("x.txt",))
+    real_rmdir = os.rmdir
+
+    def failing_rmdir(path, *args, **kwargs):
+        if path == round_dir.name and kwargs.get("dir_fd") is not None:
+            raise OSError(13, "Permission denied", path)
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", failing_rmdir)
+    rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 4
+    assert out == ""
+    assert f"failed={round_dir}" in err
+    assert "pruned=-" in err
+    assert round_dir.is_dir()

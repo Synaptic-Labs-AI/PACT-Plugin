@@ -804,12 +804,17 @@ class TestReviewScratchLifecycle:
              "the live-lane disposition")),
             ("the round's scratch end state then covers every warm reviewer "
              "actually dispatched", "the mid-round end-state definition"),
+            ("When an exit-2 refusal names the round's own path — the root, the "
+             "session marker or the round directory — rather than the lane's", (
+             "the exit-2 qualifier on the round-path refusal")),
             ("stop the reviewers already running with `TaskStop` first and end "
              "the round at that end state", "the round-path refusal recovery"),
             ("Exit 3 is not this case: its free-space message names the root, "
              "but it keeps the exit-3 disposition above, so the reviewers "
              "already dispatched run to their own end state", (
              "the exit-3-is-not-the-round-path-refusal clarification")),
+            ("An `end` that refuses for the same path removes nothing:", (
+             "the end-fallback lead-in")),
             ("fix what the refusal names — make an unsafe path private and "
              "owned by the current user — and retry `end` once; if it still "
              "exits 2, or the refusal is a session marker mismatch that a "

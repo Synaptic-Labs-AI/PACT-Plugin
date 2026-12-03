@@ -1232,7 +1232,9 @@ def cmd_begin(args):
     survivors = safe_others[:survivor_count]
     doomed = safe_others[survivor_count:]
     # Every removal and every retained-tmp clear goes through one descriptor
-    # for the pinned root, so a retarget of the --root path cannot redirect it.
+    # for the pinned root, held across the low-free-space extra prune, so a
+    # retarget of the --root path cannot redirect it and no post-prune step
+    # re-opens the root.
     try:
         root_fd = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as exc:
@@ -1257,43 +1259,8 @@ def cmd_begin(args):
                 )
             except OSError as exc:
                 failures.append((path, f"{type(exc).__name__}: {exc}"))
-    finally:
-        os.close(root_fd)
 
-    extra_prunable = list(survivors)
-    try:
-        free = measure_free(root_real)
-    except OSError as exc:
-        write_exit3(
-            f"review-scratch: refused: cannot measure free space at {root_real} "
-            f"(exit 3: free space unmeasurable, fail closed): {exc}"
-            f"; pruned={label_list(pruned)}",
-            warnings,
-            failures,
-        )
-        return BELOW_THRESHOLD
-    if free < threshold_gb * GIB:
-        try:
-            extra_fd = os.open(
-                root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-            )
-        except OSError as exc:
-            raise Refusal(f"cannot open root {root_real}: {exc}")
-        try:
-            for path, _, _ in extra_prunable:
-                removed = safe_remove_at(
-                    extra_fd, os.path.basename(path), path, warnings
-                )
-                if removed:
-                    failures.extend(removed)
-                else:
-                    pruned.append(path)
-        finally:
-            os.close(extra_fd)
-        # The extra prune can remove a round whose tmp clear already recorded a
-        # failure; a path that no longer exists is not a leftover, so the
-        # failed= report must not name it.
-        failures = [item for item in failures if is_present(item[0])]
+        extra_prunable = list(survivors)
         try:
             free = measure_free(root_real)
         except OSError as exc:
@@ -1306,19 +1273,45 @@ def cmd_begin(args):
             )
             return BELOW_THRESHOLD
         if free < threshold_gb * GIB:
-            parent = os.path.dirname(root_real)
-            write_exit3(
-                f"review-scratch: refused: {free / GIB:.1f} GiB free at {root_real}, threshold "
-                f"{threshold_gb:g} GiB after pruning {len(pruned)} round(s) "
-                f"(pruned={label_list(pruned)}); override with "
-                f"--min-free-gb or PACT_REVIEW_MIN_FREE_GB; older session roots under "
-                f"{parent}/pact-review-* can be swept manually after listing them "
-                f"(find {shlex.quote(parent)} -maxdepth 1 -type d "
-                f"-name 'pact-review-*' -mtime +7 -print)",
-                warnings,
-                failures,
-            )
-            return BELOW_THRESHOLD
+            for path, _, _ in extra_prunable:
+                removed = safe_remove_at(
+                    root_fd, os.path.basename(path), path, warnings
+                )
+                if removed:
+                    failures.extend(removed)
+                else:
+                    pruned.append(path)
+            # The extra prune can remove a round whose tmp clear already
+            # recorded a failure; a path that no longer exists is not a
+            # leftover, so the failed= report must not name it.
+            failures = [item for item in failures if is_present(item[0])]
+            try:
+                free = measure_free(root_real)
+            except OSError as exc:
+                write_exit3(
+                    f"review-scratch: refused: cannot measure free space at {root_real} "
+                    f"(exit 3: free space unmeasurable, fail closed): {exc}"
+                    f"; pruned={label_list(pruned)}",
+                    warnings,
+                    failures,
+                )
+                return BELOW_THRESHOLD
+            if free < threshold_gb * GIB:
+                parent = os.path.dirname(root_real)
+                write_exit3(
+                    f"review-scratch: refused: {free / GIB:.1f} GiB free at {root_real}, threshold "
+                    f"{threshold_gb:g} GiB after pruning {len(pruned)} round(s) "
+                    f"(pruned={label_list(pruned)}); override with "
+                    f"--min-free-gb or PACT_REVIEW_MIN_FREE_GB; older session roots under "
+                    f"{parent}/pact-review-* can be swept manually after listing them "
+                    f"(find {shlex.quote(parent)} -maxdepth 1 -type d "
+                    f"-name 'pact-review-*' -mtime +7 -print)",
+                    warnings,
+                    failures,
+                )
+                return BELOW_THRESHOLD
+    finally:
+        os.close(root_fd)
 
     created_round = target_state is None
     created_tmp = not os.path.lexists(tmp_dir)
