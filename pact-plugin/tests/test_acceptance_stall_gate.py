@@ -9,6 +9,7 @@ the teammate-shaped call writing the previously byte-identical stopped state.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -409,6 +410,33 @@ def test_full_accept_reject_wake_and_revision_sequence(seam):
     _allow(seam.invoke())
 
 
+def test_acceptance_state_write_preserves_existing_and_unknown_keys(seam):
+    """The new writer changes only acceptance_stall after observed progress.
+
+    The reverse writer direction is covered by test_wait_filler_gate.py's
+    version-skew arms, which preserve acceptance_stall through filler writes.
+    """
+    original = seam.seed_stopped(extra=True)
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    assert seam.state_path.read_bytes() == original
+    gate = json.loads((seam.tasks_dir / "101.json").read_text())
+    gate["status"] = "completed"
+    seam.write_task(gate)
+    _allow(seam.invoke("SendMessage", seam.wake_input("coder-1")))
+    assert seam.state_path.read_bytes() == original
+
+    _allow(seam.invoke())
+    state = json.loads(seam.state_path.read_text(encoding="utf-8"))
+    section = state[LEAD_TYPE]
+    assert section["acceptance_stall"]["count"] == 1
+    assert section["acceptance_stall"]["stopped"] is False
+    assert section["pairs"] == {"deadbeef": 4}
+    assert section["total"] == 9
+    assert section["valve_budget"] == 0
+    assert section["future_key"] == {"keep": True}
+    assert state["other-agent"] == {"pairs": {"cafe": 2}, "total": 2}
+
+
 def test_same_revision_new_content_resets_the_episode(seam):
     for _ in range(2):
         _allow(seam.invoke())
@@ -419,6 +447,41 @@ def test_same_revision_new_content_resets_the_episode(seam):
     _allow(seam.invoke())
     assert seam.stall()["count"] == 1
     assert seam.stall()["stopped"] is False
+
+
+@pytest.mark.parametrize(
+    "error",
+    [TimeoutError("lock-timeout"), OSError("simulated write failure")],
+    ids=["lock-timeout", "write-failure"],
+)
+def test_third_call_state_fault_fails_open_without_a_terminal_claim(
+    seam, monkeypatch, capsys, error
+):
+    _allow(seam.invoke())
+    _allow(seam.invoke())
+    before = seam.state_path.read_bytes()
+    monkeypatch.setenv("HOME", str(seam.root))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(seam.config))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(seam.project))
+    import acceptance_stall_gate
+
+    def fail_update(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(
+        acceptance_stall_gate.state_file, "locked_update", fail_update
+    )
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(json.dumps(seam.frame("TaskGet", {"taskId": "101"}))),
+    )
+    assert acceptance_stall_gate.main() == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"suppressOutput": True}
+    assert "acceptance_stall_gate" in captured.err
+    assert str(error) in captured.err
+    assert seam.state_path.read_bytes() == before
 
 
 def test_corrupt_state_fails_open_loudly_without_a_write(seam):
