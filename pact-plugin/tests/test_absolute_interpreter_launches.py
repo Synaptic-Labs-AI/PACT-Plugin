@@ -1,18 +1,17 @@
-"""Guard: no child launch may carry a relative ``sys.executable`` with a cwd.
+"""Guard: no child launch may carry raw ``sys.executable``.
 
 Location: pact-plugin/tests/test_absolute_interpreter_launches.py
 
 A process started through a relative PATH entry spells ``sys.executable``
-relative to its start directory. ``subprocess`` resolves that spelling against
-the CHILD's working directory, so a launch that passes a different ``cwd``
-cannot find the interpreter. ``tests/helpers.py`` exports ``CHILD_PYTHON``,
-the absolute path captured at import; in-scope launches must use it, or an
-equivalent absolute form.
+relative to its start directory. Any child launched by that spelling from a
+different directory cannot find the interpreter, whether the difference comes
+from an explicit ``cwd`` or from a fixture that chdir'd before the launch.
+``tests/helpers.py`` exports ``CHILD_PYTHON``, the absolute path captured at
+import; in-scope launches must use it, or ``helpers.CHILD_PYTHON``.
 
 THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
 
-  direct      a launch whose program is raw ``sys.executable`` and that passes
-              ``cwd``
+  direct      a launch whose program is raw ``sys.executable``
   alias       the same, reached through one level of same-file name
               resolution (``PY = sys.executable``; ``cmd = [sys.executable,
               ...]``)
@@ -25,14 +24,15 @@ THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
               resolves a relative shebang interpreter from the exec'ing
               process's cwd (a plain string constant carries the token as
               data, not as an expression, and is not flagged)
-  env         a launch that passes ``cwd`` whose ``env=`` mapping carries raw
-              ``sys.executable``, or ``os.path.dirname(<raw sys.executable>)``
-              as a child PATH entry (a grandchild then resolves that spelling
-              against its own cwd)
+  env         a launch whose ``env=`` mapping carries raw ``sys.executable``,
+              or ``os.path.dirname(<raw sys.executable>)`` as a child PATH
+              entry (a grandchild then resolves that spelling against its own
+              cwd)
 
 ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name,
-``helpers.CHILD_PYTHON``, ``os.path.abspath(<expression containing
-sys.executable>)``, and ``os.path.dirname(<accepted absolute form>)``.
+``helpers.CHILD_PYTHON``, and ``os.path.dirname(<accepted absolute form>)``.
+``os.path.abspath(<raw sys.executable>)`` is refused: it absolutizes at call
+time, so a launch after a chdir resolves against the wrong directory.
 
 A launch is a call to ``run``/``Popen``/``call``/``check_call``/
 ``check_output`` bound by ``import subprocess [as X]`` or ``from subprocess
@@ -43,7 +43,9 @@ a list/tuple assignment's first element.
 
 DOCUMENTED BLIND SPOTS (accepted, not closed):
   - an argv built by a function or assembled across statements (one level only)
-  - ``cwd`` passed positionally or through ``**kwargs``
+  - nearest-preceding-assignment resolution is not control-flow aware
+  - tuple-unpacking and dict-held program aliases are not resolved
+  - class bodies are not treated as scopes for shadowing
   - launches that do not use the five subprocess functions above
   - a launch reached through ``getattr`` or a re-export
   - files outside ``pact-plugin/tests/``
@@ -57,6 +59,7 @@ wrong root is a refusal and never a green.
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -121,9 +124,6 @@ def _is_accepted_absolute(node: ast.AST) -> bool:
         and node.value.id == "helpers"
     ):
         return True
-    if _is_os_path_call(node, "abspath"):
-        # The wrapper makes every raw spelling inside it absolute.
-        return _contains_raw(node)
     if _is_os_path_call(node, "dirname") and node.args:
         return _is_accepted_absolute(node.args[0])
     return False
@@ -170,17 +170,33 @@ def _is_launch_call(node: ast.AST, modules: set[str], functions: set[str]) -> bo
     return isinstance(func, ast.Name) and func.id in functions
 
 
+_SCOPE_TYPES = (
+    ast.Module,
+    ast.ClassDef,
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.Lambda,
+)
+
+
 def _enclosing_scopes(node: ast.AST, parents: dict[ast.AST, ast.AST]):
+    """The scope nodes around ``node``; expressions such as IfExp are not scopes."""
     current = parents.get(node)
     while current is not None:
-        yield current
+        if isinstance(current, _SCOPE_TYPES):
+            yield current
         current = parents.get(current)
 
 
 def _assignments_in_scope(scope: ast.AST) -> list[ast.AST]:
     """Assignments executed by this scope, not by a nested function."""
+    if isinstance(scope, ast.Lambda):
+        statements: list[ast.AST] = [scope.body]
+    else:
+        body = getattr(scope, "body", [])
+        statements = body if isinstance(body, list) else [body]
     found: list[ast.AST] = []
-    for statement in getattr(scope, "body", []):
+    for statement in statements:
         stack = [statement]
         while stack:
             current = stack.pop()
@@ -368,36 +384,35 @@ def _violations_in_file(path: Path, source: str) -> list[Violation]:
     for node in ast.walk(tree):
         if _is_launch_call(node, modules, functions):
             keywords = {k.arg: k.value for k in node.keywords if k.arg}
-            if "cwd" in keywords:
-                program, origin = _program_expression(node)
-                if program is not None:
-                    resolved = _resolve_program(program, node, parents)
-                    raw = _disallowed_raw(resolved)
-                    if raw:
-                        category = "executable" if origin == "executable" else (
-                            "direct" if _contains_raw(program) else "alias"
+            program, origin = _program_expression(node)
+            if program is not None:
+                resolved = _resolve_program(program, node, parents)
+                raw = _disallowed_raw(resolved)
+                if raw:
+                    category = "executable" if origin == "executable" else (
+                        "direct" if _contains_raw(program) else "alias"
+                    )
+                    found.append(
+                        Violation(
+                            path,
+                            raw[0].lineno,
+                            category,
+                            f"{ast.unparse(program)}",
+                            tuple((raw_node.lineno, raw_node.col_offset) for raw_node in raw),
                         )
-                        found.append(
-                            Violation(
-                                path,
-                                raw[0].lineno,
-                                category,
-                                f"{ast.unparse(program)}",
-                                tuple((raw_node.lineno, raw_node.col_offset) for raw_node in raw),
-                            )
+                    )
+            env = keywords.get("env")
+            for value in _env_values(env, node, parents, tree):
+                for raw_node in _disallowed_raw(value):
+                    found.append(
+                        Violation(
+                            path,
+                            raw_node.lineno,
+                            "env",
+                            "interpreter path reaches a child environment",
+                            ((raw_node.lineno, raw_node.col_offset),),
                         )
-                env = keywords.get("env")
-                for value in _env_values(env, node, parents, tree):
-                    for raw_node in _disallowed_raw(value):
-                        found.append(
-                            Violation(
-                                path,
-                                raw_node.lineno,
-                                "env",
-                                "interpreter path reaches a cwd-launch environment",
-                                ((raw_node.lineno, raw_node.col_offset),),
-                            )
-                        )
+                    )
         raw_shebang = _shebang_raw_nodes(node)
         for raw_node in raw_shebang:
             found.append(
@@ -454,61 +469,78 @@ def scan(root: Path) -> list[str]:
 TESTS_DIR = Path(__file__).resolve().parent
 
 _SEEDED = {
+    # name: (source, expected category). Every seed is cwd-free: a regression
+    # that reintroduces the cwd condition must redden its own arm.
     "direct": (
         "import subprocess, sys\n"
-        "subprocess.run([sys.executable, 'x.py'], cwd='/tmp')\n"
+        "subprocess.run([sys.executable, 'x.py'])\n",
+        "direct",
+    ),
+    "abspath": (
+        "import os, subprocess, sys\n"
+        "subprocess.run([os.path.abspath(sys.executable), 'x.py'])\n",
+        "direct",
     ),
     "alias": (
         "import subprocess, sys\n"
         "PY = sys.executable\n"
-        "subprocess.run([PY, 'x.py'], cwd='/tmp')\n"
+        "subprocess.run([PY, 'x.py'])\n",
+        "alias",
     ),
     "executable": (
         "import subprocess, sys\n"
         "PY = sys.executable\n"
-        "subprocess.Popen(['shown'], executable=PY, cwd='/tmp')\n"
+        "subprocess.Popen(['shown'], executable=PY)\n",
+        "executable",
     ),
     "shebang": (
         "import sys\n"
         "from pathlib import Path\n"
-        "Path('script').write_text(f'#!{sys.executable}\\nprint(1)\\n')\n"
+        "Path('script').write_text(f'#!{sys.executable}\\nprint(1)\\n')\n",
+        "shebang",
     ),
     "env": (
         "import os, subprocess, sys\n"
         "env = dict(os.environ)\n"
         "env['PATH'] = os.path.dirname(sys.executable) + os.pathsep + env.get('PATH', '')\n"
-        "subprocess.run(['bash', '-c', 'x'], cwd='/tmp', env=env)\n"
+        "subprocess.run(['bash', '-c', 'x'], env=env)\n",
+        "env",
+    ),
+    "lambda_alias": (
+        "import subprocess, sys\n"
+        "PY = sys.executable\n"
+        "f = lambda: subprocess.run([PY, 'x.py'])\n",
+        "alias",
+    ),
+    "ifexp_alias": (
+        "import subprocess, sys\n"
+        "PY = sys.executable\n"
+        "flag = True\n"
+        "y = subprocess.run([PY, 'x.py']) if flag else None\n",
+        "alias",
     ),
 }
 
 _LEGITIMATE = {
-    "no_cwd": (
-        "import subprocess, sys\n"
-        "subprocess.run([sys.executable, '-c', 'print(1)'])\n"
-    ),
     "child_python": (
         "import subprocess\n"
         "from helpers import CHILD_PYTHON\n"
-        "subprocess.run([CHILD_PYTHON, 'x.py'], cwd='/tmp')\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
     ),
     "helpers_attribute": (
         "import subprocess\n"
         "import helpers\n"
-        "subprocess.run([helpers.CHILD_PYTHON, 'x.py'], cwd='/tmp')\n"
-    ),
-    "abspath": (
-        "import os, subprocess, sys\n"
-        "subprocess.run([os.path.abspath(sys.executable), 'x.py'], cwd='/tmp')\n"
+        "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n"
     ),
     "bash_launch": (
         "import subprocess\n"
-        "subprocess.run(['bash', '-c', 'x'], cwd='/tmp')\n"
+        "subprocess.run(['bash', '-c', 'x'])\n"
     ),
     "data_only": (
         "import subprocess, sys\n"
-        "EXAMPLE = \"subprocess.run([sys.executable, 'x.py'], cwd='/tmp')\"\n"
-        "# subprocess.run([sys.executable, 'x.py'], cwd='/tmp')\n"
-        "subprocess.run(['bash', '-c', 'x'], cwd='/tmp')\n"
+        "EXAMPLE = \"subprocess.run([sys.executable, 'x.py'])\"\n"
+        "# subprocess.run([sys.executable, 'x.py'])\n"
+        "subprocess.run(['bash', '-c', 'x'])\n"
     ),
 }
 
@@ -525,24 +557,46 @@ def test_the_real_tree_is_clean() -> None:
     assert scan(TESTS_DIR) == []
 
 
-@pytest.mark.parametrize("category", sorted(_SEEDED))
-def test_a_seeded_violation_is_reported_by_category(tmp_path: Path, category: str) -> None:
+@pytest.mark.parametrize("name", sorted(_SEEDED))
+def test_a_seeded_violation_is_reported_with_its_exact_category_count(
+    tmp_path: Path, name: str
+) -> None:
+    source, expected = _SEEDED[name]
     corpus = tmp_path / "bad"
-    _write_corpus(corpus, {category: _SEEDED[category]})
-    reported = scan(corpus)
-    assert any(f": {category}: " in line for line in reported), reported
+    _write_corpus(corpus, {name: source})
+    counts = Counter(violation.category for violation in find_violations(corpus))
+    assert counts == {expected: 1}, (name, counts, scan(corpus))
 
 
-def test_the_six_legitimate_forms_are_clean(tmp_path: Path) -> None:
+def test_the_four_legitimate_forms_are_clean(tmp_path: Path) -> None:
     corpus = tmp_path / "good"
     _write_corpus(corpus, _LEGITIMATE)
+    assert scan(corpus) == []
+
+
+def test_the_helper_definition_and_a_named_launch_are_clean(tmp_path: Path) -> None:
+    # The name allow-list must short-circuit before structural resolution:
+    # the helper's own os.path.abspath assignment is not a launch, and a
+    # launch by the name is accepted.
+    corpus = tmp_path / "helper"
+    _write_corpus(corpus, {
+        "helpers_def": (
+            "import os, sys\n"
+            "CHILD_PYTHON = os.path.abspath(sys.executable)\n"
+        ),
+        "launch": (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
+        ),
+    })
     assert scan(corpus) == []
 
 
 def test_a_seeded_bad_file_in_a_tree_names_its_path_and_line(tmp_path: Path) -> None:
     tree = tmp_path / "tree"
     _write_corpus(tree, {"clean": _LEGITIMATE["child_python"]})
-    (tree / "seeded.py").write_text(_SEEDED["direct"], encoding="utf-8")
+    (tree / "seeded.py").write_text(_SEEDED["direct"][0], encoding="utf-8")
     reported = scan(tree)
     assert len(reported) == 1
     assert "seeded.py:2: direct: " in reported[0]
