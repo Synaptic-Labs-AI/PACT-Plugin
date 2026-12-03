@@ -2375,9 +2375,9 @@ def test_exit3_manual_sweep_quotes_the_parent_path(tmp_path, capsys, monkeypatch
 
 
 # ---------------------------------------------------------------------------
-# Cycle-2 arms: the override as the deciding value, mode repair, the pinned
-# root against a retargeted --root component, the label bound, a swapped lane,
-# the kept= count, and the stale-failure report.
+# The override as the deciding value, mode repair, the pinned root against a
+# retargeted --root component, the label bound, a swapped lane, the kept=
+# count, and the stale-failure report.
 # ---------------------------------------------------------------------------
 
 
@@ -2696,13 +2696,13 @@ def test_begin_pins_the_root_against_a_retargeted_parent(
 
 
 # ---------------------------------------------------------------------------
-# Cycle-3 arms: the low-free-space extra prune runs on the one held root fd,
-# never on a second post-prune root open.
+# The low-free-space extra prune runs on the one held root fd, never on a
+# second post-prune root open.
 # ---------------------------------------------------------------------------
 
 
 def _count_root_opens(monkeypatch, root, allow=2):
-    """Make a third root-path open fail with EMFILE, the cycle-3 mutation."""
+    """Make a third root-path open fail with EMFILE, the second-open variant."""
     real_open = os.open
     counter = {"root": 0}
 
@@ -2724,8 +2724,8 @@ def test_begin_extra_prune_uses_only_the_held_root_fd(
     tmp_path, capsys, monkeypatch
 ):
     """The extra prune must act on the held root fd: a third root-path open is
-    EMFILE here. On 020c142b the extra prune opened a second root descriptor,
-    so this arm exits 2 instead of creating the round."""
+    EMFILE here. In the second-open variant the extra prune opened a second
+    root descriptor, so this arm exits 2 instead of creating the round."""
     root = make_root(tmp_path)
     r01 = make_round(root, "r01", mtime=1_000, files=("tmp/old.txt",))
     counter = _count_root_opens(monkeypatch, root)
@@ -2752,7 +2752,8 @@ def test_begin_exit3_after_the_extra_prune_uses_only_the_held_root_fd(
 ):
     """The exit-3 refusal after the extra prune must not need a second root
     open: with a third open raising EMFILE, a finite 100000 GiB threshold still
-    exits 3 naming pruned=r01 (020c142b exits 2 on the EMFILE)."""
+    exits 3 naming pruned=r01 (the second-open variant exits 2 on the
+    EMFILE)."""
     root = make_root(tmp_path)
     r01 = make_round(root, "r01", mtime=1_000, files=("tmp/old.txt",))
     counter = _count_root_opens(monkeypatch, root)
@@ -2780,9 +2781,9 @@ def test_begin_extra_prune_reuses_the_doomed_round_descriptor(
     the same descriptor, still open at the second call.
 
     A bare fd-number comparison is not enough: a closed descriptor's number is
-    recycled by the next open, so the pre-cycle-3 close-then-reopen sequence
-    would show the same integer. The close log proves the first fd was never
-    closed between the two removals."""
+    recycled by the next open, so the close-then-reopen sequence in the
+    second-open variant would show the same integer. The close log proves the
+    first fd was never closed between the two removals."""
     root = make_root(tmp_path)
     r00 = make_round(root, "r00", mtime=1_000)
     r01 = make_round(root, "r01", mtime=2_000)
@@ -2833,8 +2834,8 @@ def test_begin_extra_prune_reuses_the_doomed_round_descriptor(
 
 
 # ---------------------------------------------------------------------------
-# Cycle-4 arms: the lane-marker create failure's exit band and prune's
-# delete-failure exit path.
+# The lane-marker create failure's exit band and prune's delete-failure exit
+# path.
 # ---------------------------------------------------------------------------
 
 
