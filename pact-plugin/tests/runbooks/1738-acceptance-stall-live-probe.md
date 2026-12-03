@@ -109,16 +109,22 @@ occurrence only. Any skipped mode, role, or launch form is recorded as a limit.
 | 2026-12-03 | abd7ecc / 4.8.42 candidate | test-engineer / separate lead-role subject | PASS — the same production terminal and exact-once five-hash drain were reproduced. | PARTIAL — direct stopped-latch allow again preserved state before acceptance, but zero acceptance calls completed even with a 300-second controls budget. | Real-process watcher matrix passed separately in pytest; no live watcher arm in this run. | 92 installed hook files restored to main; addition/bytecode absent; stock smokes passed; tmux server absent. | RED — controls phase failed at 18:15:47Z; no retry. |
 | 2026-12-03 | 2d0d2370 / 4.8.43 candidate | test-engineer / separate lead-role subject | PASS — terminal at 20:27:55.731Z with preventContinuation and five exact sender hashes delivered once each. | PASS — direct stopped-latch role/state check preceded four accept/wake pairs plus fifth rejection/wake→revision 2→accept/wake, completed within 300 seconds. | FAIL — the observer computed the incumbent lock path outside its isolated config root, so no watcher verdict was produced; the non-live real-process matrix remains green. | All 92 installed hook files restored to main; addition/bytecode absent; stock smokes passed; subject server stopped. | RED — watcher phase failed after all earlier phases passed; no retry. |
 
-Evidence-head identity: the runs above record source HEADs `5dcab96d`, `5b5f140`,
-and `abd7ecc`, respectively. `5b5f140` and `abd7ecc` are evidence-only ledger
-commits; review head `db4672d` is a further evidence-only ledger commit. The
-production hook tree is identical at all four SHAs: `git diff --name-only
-5dcab96d db4672d -- pact-plugin/hooks` is empty. No run at `db4672d` is claimed.
+Evidence-head identity: the first three runs record source HEADs `5dcab96d`,
+`5b5f140`, and `abd7ecc`, respectively; the settled-head run records `2d0d2370`.
+`5b5f140` and `abd7ecc` are evidence-only ledger commits; review head `db4672d`
+is a further evidence-only ledger commit. The production hook tree is identical
+at those four SHAs: `git diff --name-only 5dcab96d db4672d -- pact-plugin/hooks`
+is empty. No run at `db4672d` is claimed. Evidence commit `bd8939a6` follows
+production merge `2d0d2370` and changes only these two ledgers; their production
+hook trees are identical too.
 
-Production terminal/drain passed at `5b5f140` and `abd7ecc`, and the direct
-stopped-latch role/state control passed before acceptance in both runs.
-Production live acceptance/rejection/revision did not complete in either controls
-phase, including zero acceptances during the authorized 300-second extension at
-`abd7ecc`. The user explicitly accepted this combined evidence for peer review
-and ruled out further live runs. That acceptance does not rewrite any RED row as
-a PASS.
+Production terminal/drain and the direct stopped-latch role/state control passed
+at `5b5f140`, `abd7ecc`, and `2d0d2370`. At the first two heads, production live
+acceptance/rejection/revision did not complete, including zero acceptances during
+the authorized 300-second extension at `abd7ecc`. At that earlier review
+checkpoint, the user accepted the combined evidence and ruled out further live
+runs. The user later authorized the settled-head run, which completed four
+accept/wake pairs plus rejection/wake, revision 2, and accept/wake within 300
+seconds. Its watcher observer failed before producing a verdict, so the run stays
+overall RED; the user explicitly waived the remaining live-watcher requirement.
+Neither the acceptances nor the waivers rewrite any RED row as a PASS.

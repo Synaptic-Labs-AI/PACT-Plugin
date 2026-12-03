@@ -264,12 +264,14 @@ Sections-passed denominator is 3 per the runbook's three arms (§2 arm 0, §3 ar
 
 Sections-passed denominator is 4 per the runbook's terminal/drain, resolution,
 watcher, and stock/restore sections. The evidence SHAs are `5dcab96d`, `5b5f140`,
-and `abd7ecc`. The latter two are evidence-only ledger commits, as is review head
-`db4672d`; the production hook tree is identical from `5dcab96d` through
-`db4672d`, and no run at `db4672d` is claimed. Production terminal/drain and the
-direct stopped-latch role/state control passed twice. Production live
-acceptance/rejection/revision did not complete, including zero acceptances during
-the authorized 300-second extension at `abd7ecc`. The user accepted the combined
-evidence for peer review and ruled out further live runs; the RED rows remain
-unchanged. Any installed-plugin patch requires fresh explicit user permission
-immediately before patching.
+`abd7ecc`, and settled head `2d0d2370`. `5b5f140`, `abd7ecc`, and review head
+`db4672d` are evidence-only ledger commits; the production hook tree is identical
+from `5dcab96d` through `db4672d`, and no run at `db4672d` is claimed. Evidence
+commit `bd8939a6` follows `2d0d2370` and changes only these two ledgers, leaving
+the production hook tree identical. The settled run's complete acceptance
+sequence passed within 300 seconds; its watcher observer produced no verdict and
+stays unclaimed. At the earlier review checkpoint the user accepted the combined
+evidence and ruled out further live runs. The user later authorized the
+settled-head run and explicitly waived the remaining live-watcher requirement
+after its observer failure. Every RED row remains unchanged. Any installed-plugin
+patch requires fresh explicit user permission immediately before patching.
