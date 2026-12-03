@@ -488,7 +488,7 @@ def report_unsafe(path, reason, warnings):
     warnings.append(f"review-scratch: warning: skipped {path}: {reason}")
 
 
-def _fchmod_private_dir(path, parent_fd=None):
+def _fchmod_private_dir(path, parent_fd=None, name=None):
     """Open a directory 0o700, repairing a non-readable one through its parent.
 
     Returns the open descriptor; the caller closes it. With parent_fd the name
@@ -496,13 +496,17 @@ def _fchmod_private_dir(path, parent_fd=None):
     open_dir_at's stat+chmod-by-name, so no step learns the parent by path.
     Without one, a PermissionError propagates: opening the parent by path is
     the re-resolution this helper refuses (the root is the only such caller,
-    and an unopenable root is the documented usage error).
+    and an unopenable root is the documented usage error). `name` is the entry
+    to open under parent_fd, so a caller that created one name cannot open
+    another; when omitted it is derived from path.
     """
     try:
         if parent_fd is None:
             fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         else:
-            fd = open_dir_at(parent_fd, os.path.basename(path))
+            fd = open_dir_at(
+                parent_fd, name if name is not None else os.path.basename(path)
+            )
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.ENOTDIR):
             raise Refusal(f"scratch path must be a plain directory: {path}")
@@ -555,7 +559,7 @@ def ensure_private_child(parent_fd, name, display_path):
     except OSError as exc:
         raise OSError(exc.errno, exc.strerror, display_path) from exc
     try:
-        return _fchmod_private_dir(display_path, parent_fd=parent_fd)
+        return _fchmod_private_dir(display_path, parent_fd=parent_fd, name=name)
     except OSError as exc:
         raise OSError(exc.errno, exc.strerror, display_path) from exc
 
@@ -1356,23 +1360,30 @@ def cmd_begin(args):
                 lane_tmp_fd = ensure_private_child(lane_fd, "tmp", lane_tmp)
                 write_lane_marker(round_dir, args.lane, parent_fd=round_fd)
         except (OSError, Refusal, UsageError) as exc:
-            # Remove only what this invocation created; never the root or marker.
-            if created_round:
-                cleanup = [round_dir]
-            else:
-                cleanup = [
-                    path
-                    for made, path in (
-                        (created_lane_tmp, lane_tmp),
-                        (created_lane, lane_dir),
-                        (created_tmp, tmp_dir),
-                    )
-                    if made and path is not None
-                ]
+            # Remove only what this invocation created; never the root or
+            # marker. Every removal goes through the parent descriptor still in
+            # scope, so a swapped path component cannot redirect the cleanup.
             cleanup_failures = []
-            for path in cleanup:
-                if is_present(path):
-                    cleanup_failures.extend(safe_remove(path, []))
+            if created_round:
+                cleanup_failures.extend(
+                    safe_remove_at(root_fd, args.label, round_dir, [])
+                )
+            else:
+                # A component's parent fd is None only when that parent was
+                # never opened; the component was never created in that case,
+                # so there is nothing to remove.
+                if created_lane_tmp and lane_fd is not None:
+                    cleanup_failures.extend(
+                        safe_remove_at(lane_fd, "tmp", lane_tmp, [])
+                    )
+                if created_lane and round_fd is not None:
+                    cleanup_failures.extend(
+                        safe_remove_at(round_fd, args.lane, lane_dir, [])
+                    )
+                if created_tmp and round_fd is not None:
+                    cleanup_failures.extend(
+                        safe_remove_at(round_fd, "tmp", tmp_dir, [])
+                    )
             failing = getattr(exc, "filename", None) or round_dir
             message = (
                 f"cannot create scratch directory {failing}: {exc}"

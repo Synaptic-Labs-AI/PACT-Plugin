@@ -3003,3 +3003,130 @@ def test_begin_creates_children_without_full_path_opens(
     assert str(root) in opened, (
         "the root's own path open is expected (ensure_private_root)"
     )
+
+
+# ---------------------------------------------------------------------------
+# The repair opens the explicit name, and the creation-failure cleanup removes
+# only through the descriptors it holds.
+# ---------------------------------------------------------------------------
+
+
+def test_fchmod_private_dir_opens_the_explicit_name(tmp_path):
+    """`name` is the entry opened under the parent fd, not a re-derived
+    basename: a caller that created `real` while displaying `other` repairs
+    `real`, and `other` is never touched."""
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    real = parent / "real"
+    real.mkdir(mode=0o700)
+    os.chmod(real, 0o000)
+    pfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = None
+    try:
+        fd = review_scratch._fchmod_private_dir(
+            str(parent / "other"), parent_fd=pfd, name="real"
+        )
+        assert isinstance(fd, int)
+        assert stat.S_IMODE(os.stat(real).st_mode) == 0o700
+        assert not (parent / "other").exists()
+    finally:
+        if fd is not None:
+            os.close(fd)
+        os.close(pfd)
+        os.chmod(real, 0o700)
+
+
+def _retarget_cleanup_fixture(tmp_path, preexisting):
+    """A real root whose parent is retargeted mid-cleanup, plus a victim tree."""
+    tag = "test6"
+    real_parent = tmp_path / "real"
+    victim_parent = tmp_path / "victim"
+    real_parent.mkdir()
+    victim_parent.mkdir()
+    real_root = real_parent / f"pact-review-{tag}"
+    victim_root = victim_parent / f"pact-review-{tag}"
+    real_root.mkdir(mode=0o700)
+    victim_root.mkdir(mode=0o700)
+    (real_root / review_scratch.SESSION_MARKER).write_text(
+        tag + "\n", encoding="utf-8"
+    )
+    (victim_root / review_scratch.SESSION_MARKER).write_text(
+        "othertag\n", encoding="utf-8"
+    )
+    label = "r01"
+    if preexisting:
+        (real_root / label).mkdir(mode=0o700)
+    victim_label = victim_root / label
+    victim_label.mkdir(mode=0o700)
+    (victim_label / "keep.txt").write_text("keep", encoding="utf-8")
+    if preexisting:
+        (victim_label / "tmp").mkdir()
+        (victim_label / "tmp" / "keep.txt").write_text("keep", encoding="utf-8")
+    return tag, real_parent, victim_parent, real_root, victim_root, label
+
+
+def _install_cleanup_retarget(monkeypatch, real_parent, victim_parent, label):
+    """On the lane-tmp creation call, move the real parent aside and point the
+    original path at the victim, then fail the creation."""
+    real_ensure = review_scratch.ensure_private_child
+    lane_tmp_suffix = os.path.join(label, "cold", "tmp")
+
+    def retargeting_ensure(parent_fd, name, display_path):
+        if display_path.endswith(lane_tmp_suffix):
+            held = real_parent.parent / (real_parent.name + ".hold")
+            os.rename(real_parent, held)
+            os.symlink(victim_parent, real_parent, target_is_directory=True)
+            raise OSError(errno.EIO, "I/O error", display_path)
+        return real_ensure(parent_fd, name, display_path)
+
+    monkeypatch.setattr(review_scratch, "ensure_private_child", retargeting_ensure)
+
+
+def test_cleanup_after_lane_tmp_failure_removes_only_the_real_round(
+    tmp_path, capsys, monkeypatch
+):
+    """The created round is removed through the held root fd: retargeting the
+    root's parent at the failure must not redirect the cleanup into the
+    victim tree."""
+    tag, real_parent, victim_parent, real_root, victim_root, label = (
+        _retarget_cleanup_fixture(tmp_path, preexisting=False)
+    )
+    _install_cleanup_retarget(monkeypatch, real_parent, victim_parent, label)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(real_root), "--session", tag,
+        "--label", label, "--lane", "cold", "--min-free-gb", "0",
+    )
+    assert rc == 1
+    assert out == ""
+    assert str(real_root / label / "cold" / "tmp") in err
+    assert (victim_root / label / "keep.txt").is_file()
+    held_root = (
+        real_parent.parent / (real_parent.name + ".hold") / f"pact-review-{tag}"
+    )
+    assert not (held_root / label).exists()
+
+
+def test_cleanup_after_lane_tmp_failure_preserves_the_real_round(
+    tmp_path, capsys, monkeypatch
+):
+    """A preexisting round survives the cleanup; only the components this
+    invocation created are removed, through the held round fd."""
+    tag, real_parent, victim_parent, real_root, victim_root, label = (
+        _retarget_cleanup_fixture(tmp_path, preexisting=True)
+    )
+    _install_cleanup_retarget(monkeypatch, real_parent, victim_parent, label)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(real_root), "--session", tag,
+        "--label", label, "--lane", "cold", "--min-free-gb", "0",
+    )
+    assert rc == 1
+    assert out == ""
+    assert str(real_root / label / "cold" / "tmp") in err
+    assert (victim_root / label / "keep.txt").is_file()
+    assert (victim_root / label / "tmp" / "keep.txt").is_file()
+    held_root = (
+        real_parent.parent / (real_parent.name + ".hold") / f"pact-review-{tag}"
+    )
+    assert (held_root / label).is_dir()
+    assert not (held_root / label / "tmp").exists()
+    assert not (held_root / label / "cold").exists()
