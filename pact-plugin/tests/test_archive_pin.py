@@ -51,12 +51,11 @@ import os
 import re
 import sqlite3
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-from helpers import make_claude_md_with_pins, make_pin_entry  # noqa: E402
+from helpers import CHILD_PYTHON, make_claude_md_with_pins, make_pin_entry  # noqa: E402
 
 import archive_pin  # noqa: E402
 import pin_caps  # noqa: E402
@@ -676,7 +675,10 @@ class TestEnvPropagation_ExplicitCwdBeatsAmbient:
                 self.stderr = ""
 
         def _fake_run(argv, **kwargs):
-            if not (argv and argv[0] == sys.executable):
+            # Path identity against the import-time absolute interpreter:
+            # argv[0] may be the absolutized form of a relative
+            # sys.executable, and a call-time abspath resolves after a chdir.
+            if not (argv and os.path.abspath(argv[0]) == CHILD_PYTHON):
                 return real_run(argv, **kwargs)
             calls.append((list(argv), kwargs))
             subcommand = argv[2] if len(argv) > 2 else ""
@@ -957,7 +959,7 @@ class TestLiveDbGuard:
         else:
             env.pop("PYTEST_CURRENT_TEST", None)
         return subprocess.run(
-            [sys.executable, str(cli), "get", "f" * 32, *extra_argv],
+            [CHILD_PYTHON, str(cli), "get", "f" * 32, *extra_argv],
             capture_output=True, text=True, timeout=600, env=env,
         )
 
@@ -1507,7 +1509,10 @@ class TestExplicitTargetBoundary:
                 self.stdout = stdout
 
         def _fake(argv, **kwargs):
-            if not (argv and argv[0] == sys.executable):
+            # Path identity against the import-time absolute interpreter:
+            # argv[0] may be the absolutized form of a relative
+            # sys.executable, and a call-time abspath resolves after a chdir.
+            if not (argv and os.path.abspath(argv[0]) == CHILD_PYTHON):
                 return real_run(argv, **kwargs)
             calls.append((list(argv), kwargs))
             return _Proc('{"ok": true, "result": {}}')
@@ -1892,7 +1897,7 @@ class TestArchivePin_StreamSeparation:
         stub = self._stub(tmp_path, monkeypatch)
 
         merged = subprocess.run(
-            [sys.executable, str(stub)],
+            [CHILD_PYTHON, str(stub)],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,      # the regression, made explicit
             text=True,
@@ -1911,7 +1916,7 @@ def _cli_get(memory_id, db_path):
         / "skills" / "pact-memory" / "scripts" / "cli.py"
     )
     proc = subprocess.run(
-        [sys.executable, str(cli), "get", memory_id, "--db-path", db_path],
+        [CHILD_PYTHON, str(cli), "get", memory_id, "--db-path", db_path],
         capture_output=True, text=True, timeout=600,
     )
     assert proc.returncode == 0, f"get failed: {proc.stderr[:400]}"
