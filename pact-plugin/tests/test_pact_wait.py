@@ -1236,6 +1236,85 @@ def test_same_identity_contender_rejects_before_polling_and_revision_two_fires(
             incumbent.communicate(timeout=5)
 
 
+def test_composite_lock_paths_are_deduplicated(tmp_path, monkeypatch):
+    (tmp_path / "team-a").mkdir()
+    stable = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tmp_path)
+    )
+    monkeypatch.setattr(
+        pact_wait, "_watcher_inode_lock_path", lambda *_args, **_kwargs: stable
+    )
+
+    paths = pact_wait._watcher_lock_paths(
+        "team-a", "7", "handoff", tasks_base_dir=str(tmp_path)
+    )
+
+    assert paths == [stable]
+
+
+def test_second_lock_contention_releases_the_first_lock(tmp_path, monkeypatch):
+    config = tmp_path / "config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    _write_task(tmp_path, "team-a", "7", _handoff_task("delivered"))
+    paths = pact_wait._watcher_lock_paths(
+        "team-a", "7", "handoff", tasks_base_dir=str(tmp_path)
+    )
+    assert len(paths) == 2
+
+    with state_file.hold_lock_nonblocking(paths[1], config):
+        assert pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", 1, tasks_base_dir=str(tmp_path)
+        ) == pact_wait.EXIT_TERMINAL
+
+    with state_file.hold_lock_nonblocking(paths[0], config):
+        pass
+
+
+def test_replacement_directory_contender_rejects_before_polling(tmp_path, monkeypatch):
+    """Renaming and recreating the team directory must not evade exclusion."""
+    tasks_base = tmp_path / "tasks"
+    config = tmp_path / "config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    command = [
+        sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+        "--team", "team-a", "--task", "7", "--predicate", "handoff",
+        "--tasks-base-dir", str(tasks_base),
+    ]
+    env = dict(os.environ, CLAUDE_CONFIG_DIR=str(config))
+    incumbent = subprocess.Popen(
+        command + ["--deadline", "15"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+    )
+    try:
+        lock_path = pact_wait._watcher_lock_path(
+            "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+        )
+        lock_deadline = time.monotonic() + 5
+        while True:
+            try:
+                with state_file.hold_lock_nonblocking(lock_path, config):
+                    pass
+            except state_file.AlreadyLocked:
+                break
+            if time.monotonic() >= lock_deadline:
+                raise AssertionError("incumbent never acquired the watcher lock")
+            time.sleep(0.02)
+
+        (tasks_base / "team-a").rename(tasks_base / "team-old")
+        _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+        contender = subprocess.run(
+            command + ["--deadline", "1"],
+            capture_output=True, text=True, env=env, timeout=10, check=False,
+        )
+        assert contender.returncode == pact_wait.EXIT_TERMINAL, contender.stderr
+        assert "DUPLICATE" in contender.stderr
+    finally:
+        if incumbent.poll() is None:
+            incumbent.terminate()
+            incumbent.communicate(timeout=5)
+
+
 def test_exception_releases_the_identity_for_a_consecutive_wait(
     tmp_path, monkeypatch
 ):

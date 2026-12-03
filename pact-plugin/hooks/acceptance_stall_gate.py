@@ -312,6 +312,9 @@ def _wake_message_hash(
     message = tool_input.get("message")
     if not isinstance(message, str) or not message.strip():
         return None
+    task_reference = re.compile(rf"\bTask #{re.escape(credit['task_id'])}\b")
+    if task_reference.search(message) is None:
+        return None
     digest = hashlib.sha256(message.encode("utf-8")).hexdigest()
     if credit.get("message_sha256") not in (None, digest):
         return None

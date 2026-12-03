@@ -49,6 +49,8 @@ import stat
 import sys
 import time
 
+from contextlib import ExitStack
+
 from shared import state_file, wait_target
 from shared.paths import get_claude_config_dir
 from shared.task_utils import sanitize_task_id, task_dir_for
@@ -162,22 +164,54 @@ def _team_directory_identity(team_name: str, tasks_base_dir: str | None) -> list
     return ["invalid", team_name]
 
 
+def _lock_path_for_identity(identity: list, task_id: str, predicate_name: str):
+    serialized = json.dumps(
+        [identity, sanitize_task_id(task_id), predicate_name],
+        separators=(",", ":"),
+    )
+    digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+    return get_claude_config_dir() / "pact-filler-state" / f"wait-{digest}.lock"
+
+
 def _watcher_lock_path(
     team_name: str,
     task_id: str,
     predicate_name: str,
     tasks_base_dir: str | None = None,
 ):
-    identity = json.dumps(
-        [
-            _team_directory_identity(team_name, tasks_base_dir),
-            sanitize_task_id(task_id),
-            predicate_name,
-        ],
-        separators=(",", ":"),
+    """The stable-path lock, which survives directory rename and recreation."""
+    team_dir = task_dir_for(team_name, tasks_base_dir=tasks_base_dir)
+    identity = (
+        ["path", os.path.realpath(team_dir)]
+        if team_dir is not None
+        else ["invalid", team_name]
     )
-    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-    return get_claude_config_dir() / "pact-filler-state" / f"wait-{digest}.lock"
+    return _lock_path_for_identity(identity, task_id, predicate_name)
+
+
+def _watcher_inode_lock_path(
+    team_name: str,
+    task_id: str,
+    predicate_name: str,
+    tasks_base_dir: str | None = None,
+):
+    """The actual-directory lock, which merges aliases of one directory."""
+    return _lock_path_for_identity(
+        _team_directory_identity(team_name, tasks_base_dir), task_id, predicate_name
+    )
+
+
+def _watcher_lock_paths(
+    team_name: str,
+    task_id: str,
+    predicate_name: str,
+    tasks_base_dir: str | None = None,
+) -> list:
+    """Ordered unique locks for stable-path and actual-directory identity."""
+    return list(dict.fromkeys((
+        _watcher_lock_path(team_name, task_id, predicate_name, tasks_base_dir),
+        _watcher_inode_lock_path(team_name, task_id, predicate_name, tasks_base_dir),
+    )))
 
 
 def _reachability_details(
@@ -278,11 +312,15 @@ def wait_for_deliverable(
             team_name, task_id, predicate_name, tasks_base_dir,
             poll_interval, deadline_at, deadline,
         )
-    path = _watcher_lock_path(
+    paths = _watcher_lock_paths(
         team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
     )
     try:
-        with state_file.hold_lock_nonblocking(path, get_claude_config_dir()):
+        with ExitStack() as stack:
+            for path in paths:
+                stack.enter_context(
+                    state_file.hold_lock_nonblocking(path, get_claude_config_dir())
+                )
             return _poll_deliverable(
                 team_name, task_id, predicate_name, tasks_base_dir,
                 poll_interval, deadline_at, deadline,

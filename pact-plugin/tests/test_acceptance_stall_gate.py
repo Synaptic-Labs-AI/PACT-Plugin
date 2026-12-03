@@ -245,7 +245,8 @@ class Seam:
         }
 
     def wake_input(self, owner: str = "coder-1") -> dict:
-        return {"to": owner, "message": "resolution wake"}
+        task_id = 100 + int(owner.rsplit("-", 1)[1])
+        return {"to": owner, "message": f"Task #{task_id} resolution wake"}
 
 
 @pytest.fixture
@@ -392,6 +393,32 @@ def test_wake_requires_observed_decision_and_supports_identical_retry(seam):
     _allow(seam.invoke("SendMessage", different))
     assert seam.stall()["count"] == 2
     _terminal(seam.invoke("TaskList", {}))
+
+
+def test_wake_is_bound_to_the_decision_task_across_two_pending_gates(seam):
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    gate = seam.pending_gates()[0]
+    gate["status"] = "completed"
+    seam.write_task(gate)
+
+    unrelated = {"to": "coder-1", "message": "same-owner status"}
+    _allow(seam.invoke("SendMessage", unrelated))
+    assert seam.stall()["count"] == 1
+    wrong_task = {"to": "coder-1", "message": "Task #102 resolution wake"}
+    _allow(seam.invoke("SendMessage", wrong_task))
+    assert seam.stall()["count"] == 2
+
+    wake = seam.wake_input()
+    _allow(seam.invoke("SendMessage", wake))
+    _allow(seam.invoke("SendMessage", wake))  # identical retry
+    assert seam.stall()["count"] == 2
+
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("102")))
+    second = seam.pending_gates()[1]
+    second["status"] = "completed"
+    seam.write_task(second)
+    _allow(seam.invoke("SendMessage", seam.wake_input("coder-2")))
+    assert seam.stall()["count"] == 2
 
 
 def test_empty_rejection_neither_resolves_nor_suppresses_pending(seam, monkeypatch):
