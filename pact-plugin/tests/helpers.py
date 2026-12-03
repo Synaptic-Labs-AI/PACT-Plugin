@@ -15,8 +15,17 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from datetime import datetime, timezone
 from typing import Any
+
+
+# The running interpreter as an absolute path, captured at import.
+# A process found through a relative PATH entry spells sys.executable relative
+# to its start directory; a child launched by that spelling from another cwd
+# is not found. Captured once, because a later chdir would make a call-time
+# abspath resolve against the wrong directory.
+CHILD_PYTHON = os.path.abspath(sys.executable)
 
 
 # =============================================================================

@@ -1,0 +1,49 @@
+"""Contract tests for ``helpers.CHILD_PYTHON``.
+
+The constant exists so a child launch names the interpreter absolutely no
+matter how this process was started. These arms pin the three properties the
+sweep depends on: the value is the running interpreter, it resolves a
+relative process spelling, and a later chdir cannot change it.
+"""
+
+from __future__ import annotations
+
+import importlib
+import os
+import sys
+from pathlib import Path
+
+import helpers
+
+
+def test_child_python_is_the_running_interpreter() -> None:
+    assert isinstance(helpers.CHILD_PYTHON, str)
+    assert os.path.isabs(helpers.CHILD_PYTHON)
+    assert os.path.exists(helpers.CHILD_PYTHON)
+    assert os.path.samefile(helpers.CHILD_PYTHON, sys.executable)
+
+
+def test_reload_under_a_relative_spelling_resolves_the_absolute_path(
+    monkeypatch,
+) -> None:
+    original = sys.executable
+    real = os.path.abspath(original)
+    relative = os.path.join(os.curdir, os.path.relpath(real))
+    assert not os.path.isabs(relative)
+    monkeypatch.setattr(sys, "executable", relative)
+    try:
+        reloaded = importlib.reload(helpers)
+        assert reloaded.CHILD_PYTHON == real
+    finally:
+        monkeypatch.setattr(sys, "executable", original)
+        importlib.reload(helpers)
+
+
+def test_a_chdir_after_import_does_not_change_the_value(monkeypatch, tmp_path: Path) -> None:
+    # A call-time os.path.abspath(sys.executable) would resolve the relative
+    # spelling against tmp_path here; the import-time constant cannot.
+    before = helpers.CHILD_PYTHON
+    real = os.path.abspath(sys.executable)
+    monkeypatch.chdir(tmp_path)
+    assert helpers.CHILD_PYTHON == before
+    assert os.path.samefile(helpers.CHILD_PYTHON, real)
