@@ -966,6 +966,32 @@ def test_symlink_to_valid_regular_task_is_unreadable(tmp_path):
     ) == wait_target.EVAL_TARGET_UNREADABLE
 
 
+def test_oversized_target_is_unreadable_and_diagnostic_unknown(tmp_path):
+    """An oversized valid HANDOFF must not fire or supply a diagnostic."""
+    _write_task(
+        tmp_path, "team-a", "7",
+        _handoff_task("x" * (1024 * 1024)),
+    )
+
+    assert wait_target.evaluate_target(
+        "team-a", "7", "handoff", tasks_base_dir=str(tmp_path)
+    ) == wait_target.EVAL_TARGET_UNREADABLE
+    assert wait_target.covered_revision_for_target(
+        "team-a", "7", "handoff", tasks_base_dir=str(tmp_path)
+    ) is None
+
+
+def test_below_cap_target_remains_present_and_diagnostic_readable(tmp_path):
+    _write_task(tmp_path, "team-a", "7", _handoff_task("below cap"))
+
+    assert wait_target.evaluate_target(
+        "team-a", "7", "handoff", tasks_base_dir=str(tmp_path)
+    ) == wait_target.EVAL_PRESENT
+    assert wait_target.covered_revision_for_target(
+        "team-a", "7", "handoff", tasks_base_dir=str(tmp_path)
+    ) == 1
+
+
 # --- a symlink loop under the tasks base never escapes as a crash ----------
 
 def _looped_team(tmp_path):

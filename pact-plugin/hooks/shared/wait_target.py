@@ -58,6 +58,7 @@ import shlex
 from typing import Any, Callable, NamedTuple
 
 from shared.task_utils import (
+    TASK_FILE_MAX_BYTES,
     open_blocker_ids,
     read_regular_file,
     sanitize_task_id,
@@ -117,7 +118,9 @@ def _read_target_for_diagnostic(
     try:
         if not path.exists():
             return None
-        raw = read_regular_file(path, team_dir.parent)
+        raw = read_regular_file(
+            path, team_dir.parent, max_bytes=TASK_FILE_MAX_BYTES
+        )
         task = json.loads(raw) if raw is not None else None
     except (OSError, ValueError, RecursionError):
         return None
@@ -269,6 +272,7 @@ def evaluate_target(
     #                             with no home, a symlink loop) -> INVALID
     #   exists() / open / read:   OSError, incl. PermissionError -> UNREADABLE
     #   not a regular file:       a FIFO, device, socket or directory -> UNREADABLE
+    #   over-limit read:          ValueError -> UNREADABLE
     #   read decode:              UnicodeDecodeError (a ValueError) -> CORRUPT
     #   json.loads():             JSONDecodeError and the int-digit limit
     #                             (both ValueError), RecursionError -> CORRUPT
@@ -285,11 +289,15 @@ def evaluate_target(
     try:
         if not task_file.exists():
             return EVAL_TARGET_MISSING
-        raw = read_regular_file(task_file, team_dir.parent)
+        raw = read_regular_file(
+            task_file, team_dir.parent, max_bytes=TASK_FILE_MAX_BYTES
+        )
     except OSError:
         return EVAL_TARGET_UNREADABLE
-    except ValueError:
+    except UnicodeDecodeError:
         return EVAL_TARGET_CORRUPT
+    except ValueError:
+        return EVAL_TARGET_UNREADABLE
     if raw is None:
         return EVAL_TARGET_UNREADABLE
     try:
