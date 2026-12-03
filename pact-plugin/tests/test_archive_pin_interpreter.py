@@ -19,16 +19,12 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 from pathlib import Path
+
+from helpers import CHILD_PYTHON
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-
-
-def _python() -> str:
-    """The absolute interpreter for children, resolved from the pytest cwd."""
-    return os.path.abspath(sys.executable)
 
 
 def _run_child(program: str, code: str, **kwargs) -> subprocess.CompletedProcess:
@@ -52,7 +48,7 @@ def _printed(stdout: str, label: str) -> str:
 def test_relative_spelling_is_captured_absolutely_and_survives_a_chdir(
     tmp_path: Path,
 ) -> None:
-    real = _python()
+    real = CHILD_PYTHON
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     # A PATH entry RELATIVE to the child's cwd is the only launch spelling that
@@ -90,7 +86,7 @@ def test_relative_spelling_is_captured_absolutely_and_survives_a_chdir(
 
 
 def test_an_already_absolute_spelling_passes_through_byte_identically() -> None:
-    real = _python()
+    real = CHILD_PYTHON
     # A relative argv[0] containing a slash is made absolute by CPython and its
     # `..` components are preserved, so the child reports an absolute but
     # UNNORMALIZED sys.executable -- exactly the spelling the isabs branch must
@@ -128,7 +124,7 @@ def test_empty_executable_is_refused_at_import_instead_of_launching_the_cwd() ->
         "sys.executable = ''\n"
         "import archive_pin\n"
     )
-    proc = _run_child(_python(), code)
+    proc = _run_child(CHILD_PYTHON, code)
 
     assert proc.returncode != 0
     assert "cannot launch the memory CLI" in proc.stderr
@@ -143,7 +139,7 @@ def test_non_string_executable_is_refused_with_the_clear_message() -> None:
         "sys.executable = None\n"
         "import archive_pin\n"
     )
-    proc = _run_child(_python(), code)
+    proc = _run_child(CHILD_PYTHON, code)
 
     assert proc.returncode != 0
     assert "which has no absolute form" in proc.stderr
