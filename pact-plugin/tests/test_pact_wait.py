@@ -29,13 +29,14 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
 import pact_wait
-from shared import wait_target
+from shared import state_file, wait_target
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 
@@ -497,11 +498,9 @@ def test_subprocess_standalone_smoke(tmp_path):
 # TEST intake), so extending it trips no re-measure obligation.
 
 def test_duplicate_watcher_re_arm_fast_exits_fired(tmp_path, monkeypatch):
-    """NAMED SCENARIO — duplicate-watcher re-arm: the tier-3 outlet and a
-    lead who missed the first arm can arm a SECOND watcher whose
-    deliverable already landed. The duplicate resolves on its FIRST
-    evaluation, before any sleep, and must not burn its deadline (this is
-    why re-arming needs no dedup marker)."""
+    """With no live holder, an already-delivered re-arm fires on its FIRST
+    evaluation, before any sleep. Live same-identity contention is rejected
+    separately by the process-held lock."""
     _write_task(tmp_path, "team-a", "7", _handoff_task("delivered earlier"))
     sleeps = _record_sleeps(monkeypatch)
     rc = pact_wait.wait_for_deliverable(
@@ -1037,3 +1036,247 @@ def test_verbatim_tier3_command_redirects_nothing(tmp_path):
     assert proc.returncode == 2, proc.stderr
     assert sorted(p.name for p in tmp_path.iterdir()) == before
     assert keep.read_text(encoding="utf-8") == "keep"
+
+
+# --- watcher exclusion and shared reachability -----------------------------
+
+
+def test_present_handoff_wins_over_a_later_open_blocker(tmp_path):
+    _write_task(tmp_path, "team-a", "1", {"status": "in_progress"})
+    _write_task(tmp_path, "team-a", "7", {
+        "blockedBy": ["1"],
+        **_handoff_task("delivered"),
+    })
+    assert wait_target.evaluate_target(
+        "team-a", "7", "handoff", tasks_base_dir=str(tmp_path)
+    ) == wait_target.EVAL_PRESENT
+
+
+def test_absent_handoff_with_open_blocker_is_blocked(tmp_path):
+    _write_task(tmp_path, "team-a", "1", {"status": "in_progress"})
+    _write_task(tmp_path, "team-a", "7", {"blockedBy": ["1"], "metadata": {}})
+    assert wait_target.evaluate_target(
+        "team-a", "7", "handoff", tasks_base_dir=str(tmp_path)
+    ) == wait_target.EVAL_TARGET_BLOCKED
+
+
+def test_corrupt_blocker_makes_handoff_reachability_unknown(tmp_path):
+    _write_task(tmp_path, "team-a", "7", {"blockedBy": ["1"], "metadata": {}})
+    (tmp_path / "team-a" / "1.json").write_text("{bad", encoding="utf-8")
+    assert wait_target.evaluate_target(
+        "team-a", "7", "handoff", tasks_base_dir=str(tmp_path)
+    ) == wait_target.EVAL_TARGET_REACHABILITY_UNKNOWN
+
+
+def test_absent_teachback_does_not_acquire_handoff_blocker_semantics(tmp_path):
+    _write_task(tmp_path, "team-a", "1", {"status": "in_progress"})
+    _write_task(tmp_path, "team-a", "7", {"blockedBy": ["1"], "metadata": {}})
+    assert wait_target.evaluate_target(
+        "team-a", "7", "teachback_submit", tasks_base_dir=str(tmp_path)
+    ) == wait_target.EVAL_NOT_PRESENT
+
+
+def test_covered_revision_follows_the_current_rejection():
+    assert wait_target.covered_revision({"metadata": {}}, "handoff") == 1
+    rejected = {"metadata": {
+        "revision_number": 1,
+        "handoff_rejection": {"revision_number": 1},
+    }}
+    assert wait_target.covered_revision(rejected, "handoff") == 2
+    rejected["metadata"]["revision_number"] = 2
+    assert wait_target.covered_revision(rejected, "handoff") == 2
+
+
+def test_covered_revision_diagnostic_reads_the_raw_store(tmp_path):
+    _write_task(tmp_path, "Team-A", "7", {"metadata": {"revision_number": 2}})
+    _write_task(tmp_path, "team-a", "7", {"metadata": {"revision_number": 9}})
+    assert wait_target.covered_revision_for_target(
+        "Team-A", "7", "handoff", tasks_base_dir=str(tmp_path)
+    ) == 2
+
+
+def test_same_identity_contender_rejects_before_polling_and_revision_two_fires(
+    tmp_path, monkeypatch
+):
+    """Two real watcher processes: the contender rejects while the incumbent's
+    positive polling behavior fires it when revision 2 lands."""
+    tasks_base = tmp_path / "tasks"
+    config = tmp_path / "config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    command = [
+        sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+        "--team", "team-a", "--task", "7", "--predicate", "handoff",
+        "--tasks-base-dir", str(tasks_base),
+    ]
+    env = dict(os.environ, CLAUDE_CONFIG_DIR=str(config))
+    incumbent = subprocess.Popen(
+        command + ["--deadline", "15"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+    )
+    try:
+        lock_path = pact_wait._watcher_lock_path("team-a", "7", "handoff")
+        lock_deadline = time.monotonic() + 5
+        while True:
+            try:
+                with state_file.hold_lock_nonblocking(lock_path, config):
+                    pass
+            except state_file.AlreadyLocked:
+                break
+            if time.monotonic() >= lock_deadline:
+                raise AssertionError("incumbent never acquired the watcher lock")
+            time.sleep(0.02)
+
+        rejected = _handoff_task("revision one")
+        rejected["metadata"].update({
+            "handoff_rejection": {"revision_number": 1},
+            "revision_number": 1,
+        })
+        _write_task(tasks_base, "team-a", "7", rejected)
+        contender = subprocess.run(
+            command + ["--deadline", "1"],
+            capture_output=True, text=True, env=env, timeout=10, check=False,
+        )
+        assert contender.returncode == pact_wait.EXIT_TERMINAL
+        diagnostic = contender.stderr
+        assert "DUPLICATE" in diagnostic
+        assert "team-a" in diagnostic
+        assert "task 7" in diagnostic
+        assert "handoff" in diagnostic
+        assert "covered_revision=2" in diagnostic
+
+        rejected["metadata"]["revision_number"] = 2
+        _write_task(tasks_base, "team-a", "7", rejected)
+        stdout, stderr = incumbent.communicate(timeout=20)
+        assert incumbent.returncode == pact_wait.EXIT_FIRED, stderr
+        assert "pact-wait FIRED" in stdout
+    finally:
+        if incumbent.poll() is None:
+            incumbent.terminate()
+            incumbent.communicate(timeout=5)
+
+
+def test_exception_releases_the_identity_for_a_consecutive_wait(
+    tmp_path, monkeypatch
+):
+    def crash(*_args, **_kwargs):
+        raise RuntimeError("watcher crash")
+
+    monkeypatch.setattr(wait_target, "evaluate_target", crash)
+    with pytest.raises(RuntimeError, match="watcher crash"):
+        pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", 1, tasks_base_dir=str(tmp_path)
+        )
+    monkeypatch.undo()
+    _write_task(tmp_path, "team-a", "7", _handoff_task("next wait"))
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 1, tasks_base_dir=str(tmp_path)
+    ) == pact_wait.EXIT_FIRED
+
+
+def test_fire_and_expiry_both_release_the_identity(tmp_path):
+    _write_task(tmp_path, "team-a", "7", _handoff_task("first"))
+    for _ in range(2):
+        assert pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", 1, tasks_base_dir=str(tmp_path)
+        ) == pact_wait.EXIT_FIRED
+
+    _write_task(tmp_path, "team-a", "8", {"metadata": {}})
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "8", "handoff", 0.01,
+        tasks_base_dir=str(tmp_path), poll_interval=0.001,
+    ) == pact_wait.EXIT_EXPIRED
+    _write_task(tmp_path, "team-a", "8", _handoff_task("after expiry"))
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "8", "handoff", 1, tasks_base_dir=str(tmp_path)
+    ) == pact_wait.EXIT_FIRED
+
+
+def test_newly_blocked_poll_is_terminal_and_unblock_rearm_succeeds(
+    tmp_path, monkeypatch, capsys
+):
+    _write_task(tmp_path, "team-a", "1", {"status": "in_progress"})
+    task_file = _write_task(tmp_path, "team-a", "7", {"metadata": {}})
+    blocked = json.dumps({"blockedBy": ["1"], "metadata": {}})
+    sleeps = _step_file_between_polls(monkeypatch, task_file, [blocked])
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 5,
+        tasks_base_dir=str(tmp_path), poll_interval=0.1,
+    ) == pact_wait.EXIT_TERMINAL
+    assert len(sleeps) == 1
+    diagnostic = capsys.readouterr().err
+    assert "target_blocked" in diagnostic
+    assert "open_ids=['1']" in diagnostic
+
+    _write_task(tmp_path, "team-a", "1", {"status": "completed"})
+    _write_task(tmp_path, "team-a", "7", {
+        "blockedBy": ["1"], **_handoff_task("after unblock")
+    })
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 1, tasks_base_dir=str(tmp_path)
+    ) == pact_wait.EXIT_FIRED
+
+
+def test_direct_cli_blocked_target_names_the_open_blocker(tmp_path):
+    _write_task(tmp_path, "team-a", "1", {"status": "in_progress"})
+    _write_task(tmp_path, "team-a", "7", {"blockedBy": ["1"], "metadata": {}})
+    proc = subprocess.run(
+        [sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+         "--team", "team-a", "--task", "7", "--predicate", "handoff",
+         "--deadline", "5", "--tasks-base-dir", str(tmp_path)],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert proc.returncode == pact_wait.EXIT_TERMINAL
+    assert "target_blocked" in proc.stderr
+    assert "open_ids=['1']" in proc.stderr
+
+
+def test_blocked_diagnostic_reads_the_raw_store_not_a_folded_sibling(
+    tmp_path, capsys
+):
+    _write_task(tmp_path, "Team-A", "1", {"status": "in_progress"})
+    _write_task(tmp_path, "Team-A", "7", {"blockedBy": ["1"], "metadata": {}})
+    _write_task(tmp_path, "team-a", "1", {"status": "completed"})
+    _write_task(tmp_path, "team-a", "7", {"metadata": {}})
+    assert pact_wait.wait_for_deliverable(
+        "Team-A", "7", "handoff", 1, tasks_base_dir=str(tmp_path)
+    ) == pact_wait.EXIT_TERMINAL
+    assert "open_ids=['1']" in capsys.readouterr().err
+
+
+def test_different_identities_remain_independent_while_one_is_held(
+    tmp_path, monkeypatch
+):
+    _write_task(tmp_path, "team-a", "7", {"metadata": {}})
+    _write_task(tmp_path, "team-a", "8", _handoff_task("other task"))
+    _write_task(tmp_path, "team-b", "7", _handoff_task("other team"))
+    _write_task(tmp_path, "team-a", "7", {
+        "metadata": {"teachback_submit": {"understanding": "other predicate"}}
+    })
+    entered = threading.Event()
+    release = threading.Event()
+
+    def controlled(*args, **kwargs):
+        entered.set()
+        assert release.wait(timeout=5)
+        return wait_target.EVAL_NOT_PRESENT
+
+    monkeypatch.setattr(wait_target, "evaluate_target", controlled)
+    first = threading.Thread(target=lambda: pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 0.1,
+        tasks_base_dir=str(tmp_path), poll_interval=0.01,
+    ))
+    first.start()
+    assert entered.wait(timeout=5)
+    monkeypatch.undo()
+    for team, task, predicate in (
+        ("team-a", "8", "handoff"),
+        ("team-b", "7", "handoff"),
+        ("team-a", "7", "teachback_submit"),
+    ):
+        assert pact_wait.wait_for_deliverable(
+            team, task, predicate, 1, tasks_base_dir=str(tmp_path)
+        ) == pact_wait.EXIT_FIRED
+    release.set()
+    first.join(timeout=5)
+    assert not first.is_alive()

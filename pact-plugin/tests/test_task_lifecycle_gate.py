@@ -5004,6 +5004,13 @@ def test_arm_supply_on_work_task_wiring(tmp_path, monkeypatch, pact_context):
         status="pending",
         owner="backend-coder",  # PostToolUse: the owner write is on disk
     )
+    _seed_task_a(
+        tmp_path,
+        "test-team",
+        "A",
+        subject="backend-coder: TEACHBACK for hook core",
+        status="completed",
+    )
     payload = {
         "tool_name": "TaskUpdate",
         "tool_input": {
@@ -5118,15 +5125,15 @@ def test_no_wiring_arm_while_a_blocker_is_open(
     assert arms == []
 
 
-def test_no_wiring_arm_when_this_write_adds_an_open_blocker(
+def test_no_wiring_arm_when_the_added_blocker_is_missing(
     tmp_path, monkeypatch, pact_context
 ):
-    """The composite owner+addBlockedBy write gates the task in the same
-    write, so the blocker named in addBlockedBy holds the arm too."""
+    """An explicitly added missing blocker is reachability-unknown and holds
+    the arm; an existing pending blocker holds it too."""
     arms = _wire_work_task(
         tmp_path, monkeypatch, pact_context, [], addBlockedBy=["A"]
     )
-    assert len(arms) == 1  # A has no record yet: nothing gates the task
+    assert arms == []
     _seed_task_a(
         tmp_path, "test-team", "A",
         subject="backend-coder: TEACHBACK for hook core", status="pending",
@@ -5138,11 +5145,10 @@ def test_no_wiring_arm_when_this_write_adds_an_open_blocker(
 
 
 @pytest.mark.parametrize("status", ["completed", None])
-def test_wiring_arm_when_every_blocker_is_closed_or_unreadable(
+def test_wiring_arm_when_every_blocker_is_closed_or_drained_missing(
     tmp_path, monkeypatch, pact_context, status
 ):
-    """A completed blocker no longer gates the task, and a blocker with no
-    readable record can never complete: the wiring arm is supplied."""
+    """A completed or drained-missing blocker is closed; wiring can arm."""
     arms = _wire_work_task(tmp_path, monkeypatch, pact_context, [("A", status)])
     assert len(arms) == 1
     assert "--predicate handoff" in arms[0] and "--task B" in arms[0]
@@ -6213,10 +6219,9 @@ _MEMBERS = [
 ]
 
 
-def test_a_list_valued_blocker_file_does_not_fail_the_gate(tmp_path):
-    """Through the real hook: a blocker whose task file holds a JSON list is
-    no record, so it gates nothing; the wiring write arms the work task
-    instead of failing the whole gate for the turn."""
+def test_a_list_valued_blocker_is_unknown_without_failing_the_gate(tmp_path):
+    """Through the real hook: a non-object blocker makes reachability unknown.
+    The wiring write supplies no arm and the gate reports no runtime failure."""
     sid = "aaaa1111-0000-4000-8000-000000000001"
     env, config = _hook_world(
         tmp_path, ctx_team="s-team", session_id=sid, tasks=["s-team"],
@@ -6235,7 +6240,7 @@ def test_a_list_valued_blocker_file_does_not_fail_the_gate(tmp_path):
         "tool_response": {"success": True, "taskId": "B", "updatedFields": ["owner"]},
     })
     assert "runtime failure" not in context, context
-    assert "--task B --predicate handoff" in context, context
+    assert "--task B --predicate handoff" not in context, context
 
 
 def test_config_under_session_id8_arms_against_the_uuid_store(tmp_path):

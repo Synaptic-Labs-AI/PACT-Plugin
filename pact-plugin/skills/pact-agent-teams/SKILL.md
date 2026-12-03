@@ -441,6 +441,14 @@ with `expected_resolver` naming the lead and ends the turn. An Agent-tool
 subagent does not arm a watcher; it puts what the lead needs in its final
 report.
 
+A lead or separate-process teammate that receives `DUPLICATE` already has a
+live watcher covering the raw team/task/predicate and its current revision. Do
+not retry or extend it. An absent HANDOFF with open or unreadable blockers
+exits 4 before waiting, including when it becomes blocked during polling; arm
+a fresh watcher only after unblock. An already-delivered target with no live
+watcher still exits 0 immediately. In-process teammates keep the no-watcher
+rule above.
+
 Silence is uninformative in both directions, and narrating a wait is noise in
 both. Do not emit "still running" or "waiting on the gate" turns while your own
 work runs, and do not reply to a turn that carries no actionable content. That

@@ -101,3 +101,20 @@ def test_default_root_resolves_under_claude_config_dir(
     reaped, _skipped = cleanup_old_filler_state()
     assert reaped == 1
     assert not (tmp_path / "pact-filler-state" / "stale.json").exists()
+
+
+def test_stale_watcher_lock_uses_the_same_ttl_and_live_watch_cannot_age_out(tmp_path):
+    import pact_wait
+    import session_end
+
+    root = tmp_path / "pact-filler-state"
+    stale = _touch(root, "wait-stale.lock", age_days=40)
+    fresh = _touch(root, "wait-fresh.lock", age_days=1)
+    reaped, skipped = cleanup_old_filler_state(state_base_dir=str(root))
+    assert (reaped, skipped) == (1, 0)
+    assert not stale.exists()
+    assert fresh.exists()
+    assert (
+        pact_wait.MAX_DEADLINE_SECONDS
+        < session_end._FILLER_STATE_MAX_AGE_DAYS * 86400
+    )

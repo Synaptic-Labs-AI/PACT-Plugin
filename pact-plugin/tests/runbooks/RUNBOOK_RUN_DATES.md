@@ -252,3 +252,14 @@ Lead verification note: the orchestrator independently reproduced the load-beari
 | 2026-11-25 | team-lead (sessions 864f5ab5 and 9755b302; failed first run 2026-11-24 in sessions 3de1c96d and 5ddf10be), observed by test-engineer | branch head a40fb8b8 patched over 4.8.36 (first run: commit 85fdfdbb) | 2/3 (§2 arm 0 and §3 arm A run and passed on the re-run; §4 arm B not re-run, the 2026-11-21 stock counter-control stands). First run: 0/3, arm 0 FAIL | n/a | First run FAILED: both leads reached `Bash` only through an async REPL, which refuses `run_in_background: true`, so the arm-0 watcher never started and arm A worked only through launch forms the leads improvised. Fixed by naming both launch forms in every arm text and launch instruction. Re-run: arm 0 (§2) PASS, the EXPIRED leg exercised live (exit 3 notified about 60 s after launch, lead resumed 2.6 s later with no user turn, no turn-end block beside the running watcher). Tier-3 outlet PASS, first live showing (denial carried both launch forms, `--task TASK_ID`, the `CronCreate` sentence and no valve wording; nothing run). Arm A (§3) PASS in two teams (session-864f5ab5, session-9755b302): zero idle-window filler calls, four exit-0 wakes, the lead resumed 4.4-7.6 s after each deliverable write. A secretary-owned harvest task got no arm (the 2026-11-24 observation is resolved). Full evidence in runbook §5 rows 7-12 and the 2026-11-25 execution record. |
 
 Sections-passed denominator is 3 per the runbook's three arms (§2 arm 0, §3 arm A, §4 arm B). The inline-mission mode column does not apply (`n/a`); it is retained for cross-runbook column parity. Arm 0 failing is a STOP, not a retry: on a falsified wake channel arm A is uninterpretable and the plan's detect-and-escalate fallback becomes the recorded disposition.
+
+## 1738-acceptance-stall-live-probe.md
+
+| Run date (UTC) | Operator | Plugin version | Sections passed | inline-mission mode | Notes / per-section observations |
+| -------------- | -------- | -------------- | --------------- | ------------------- | -------------------------------- |
+| _pending — final-head TEST with explicit installed-patch permission_ | | 4.8.42 candidate | /4 | n/a | Terminal + exact-hash notification drain (§2) PASS/FAIL · ordered acceptance/rejection/revision controls (§3) PASS/FAIL · watcher dedup/reachability and launch forms (§4) PASS/FAIL · stock control + restoration (§5) PASS/FAIL. Direct stopped-latch role evidence is the non-mocked CLI control, not a live-routing claim. |
+
+Sections-passed denominator is 4 per the runbook's terminal/drain, resolution,
+watcher, and stock/restore sections. No final-head run is recorded yet; do not
+fill the row from PREPARE evidence. Any installed-plugin patch requires fresh
+explicit user permission immediately before patching.

@@ -52,8 +52,9 @@ import errno
 import fcntl  # Unix-only; PACT supports macOS/Linux.
 import os
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Tuple
+from typing import Any, BinaryIO, Callable, Iterator, Tuple
 
 FILE_MODE = 0o600
 DIR_MODE = 0o700
@@ -82,6 +83,10 @@ class Refused(FileNotFoundError):
     the walk was a symlink or not a directory. A FileNotFoundError, so callers
     that treat a refusal as "no file" keep working; catch it first to tell a
     refusal from a file that is simply absent. Chained from the cause."""
+
+
+class AlreadyLocked(BlockingIOError):
+    """A nonblocking held lock already has a live owner."""
 
 
 def _resolve(path: Path, root: Path) -> tuple[str, str]:
@@ -239,6 +244,26 @@ def _acquire(lock_fd: int, timeout: float | None) -> None:
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"state file lock not acquired within {timeout} s") from None
             time.sleep(_LOCK_POLL_SECONDS)
+
+
+@contextmanager
+def hold_lock_nonblocking(path: Path, root: Path) -> Iterator[None]:
+    """Hold one contained stable-file lock, rejecting a live contender."""
+    path = Path(path)
+    path.parent.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
+    target = _contained_directory(path, root) / path.name
+    lock_fd = os.open(str(target), _LOCK_FLAGS, FILE_MODE)
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise AlreadyLocked(f"held lock is already owned: {target}") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    finally:
+        os.close(lock_fd)
 
 
 def locked_update(

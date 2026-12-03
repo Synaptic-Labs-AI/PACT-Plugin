@@ -29,6 +29,8 @@ H. **Stop on messaging failure.** If `SendMessage` is also unavailable or unreac
 
 Both calls are **required**, `TaskUpdate` FIRST — the wake-signal `SendMessage` is the last call. If the `TaskUpdate` succeeds and the `SendMessage` errors, retry the send on the tool error; a teammate left gate-open with no wake is recovered only when something wakes them (the retried send, a peer message, your next dispatch) — their disk-first re-read then resolves the open gate. Skipping the `SendMessage` entirely strands the teammate idle on `awaiting_lead_completion` until something else (peer message, your next dispatch) wakes them; `blockedBy` resolution is invisible without the wake.
 
+An acceptance-stall stop never accepts, rejects, or sends a wake for you. While stopped, a completion/rejection `TaskUpdate` and a well-formed `SendMessage` remain available and do not mutate stall state. After the stop, use the delivered payload and perform the normal accept/reject-then-wake pair. Only an observed change in the pending target, revision, or submission content resets the stopped latch; a failed resolution or unrelated message does not.
+
 ### Rejection — two-call atomic pair (BOTH required, `TaskUpdate` FIRST)
 
 1. `TaskUpdate(taskId, metadata={"teachback_rejection": {...}})` (Task A) OR `TaskUpdate(taskId, metadata={"handoff_rejection": {...}})` (Task B) — payload `{reason, corrections, since, revision_number}`

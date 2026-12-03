@@ -15,9 +15,8 @@ hermetic World layout the stop-gate matrix uses, so the carve-out is proven
 at the surface real traffic takes. The PAIR the dispatch names:
   (a) a watcher-shaped job does not block the lead's turn end;
   (b) a lookalike non-watcher command still counts.
-The duplicate-watcher re-arm is a named scenario: two watcher jobs (a stale
-one and its re-arm) both exempt — in reality the second fast-exits 0 via
-deliverable-present, and at this layer neither may block the turn end.
+Same-identity contention is covered by the watcher process tests: the second
+process rejects before polling, so only the one live watcher reaches this layer.
 """
 import json
 import os
@@ -187,19 +186,6 @@ def test_watcher_exempt_real_job_still_blocks_on_the_real_job(tmp_path):
     assert out["decision"] == "block"
     assert "`real1`" in out["reason"]
     assert "`watcher1`" not in out["reason"]
-
-
-def test_duplicate_watcher_re_arm_both_exempt(tmp_path):
-    """Named scenario — duplicate-watcher re-arm: the stale watcher and its
-    re-arm are both watcher-shaped, so neither blocks the turn end (in
-    reality the duplicate fast-exits 0 via deliverable-present; at this
-    layer both are the same scheduled wake)."""
-    world = World(tmp_path)
-    frame = stop_frame(jobs=[
-        job("watcher-stale", _arm_command()),
-        job("watcher-rearm", _arm_command()),
-    ])
-    assert world.output(world.run(frame)) == SUPPRESS
 
 
 # --- the teammate extension -------------------------------------------------

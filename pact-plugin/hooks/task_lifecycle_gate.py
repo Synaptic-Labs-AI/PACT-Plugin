@@ -323,20 +323,21 @@ try:
     from shared.task_utils import is_teachback_subject as _is_teachback_subject
     from shared.task_utils import (
         iter_team_task_jsons,
+        open_blocker_ids,
         read_task_json,
         resolve_task_dir,
     )
     from shared.teachback_schema import (
         DISPATCH_VARIETY_KEYS,
-        TEACHBACK_OBJECT_FIELDS,
         TEACHBACK_RECOMMENDED_BAND_MIN,
         TEACHBACK_REASONING_RECONSTRUCTION_REQUIRED_MIN,
-        TEACHBACK_REQUIRED_FIELDS,
         TEACHBACK_REQUIRED_SUBKEYS,
         TEACHBACK_SCHEMA_ECHO,
         TEACHBACK_VARIETY_ACK_VALID_VALUES,
         resolve_variety_total,
         validate_reasoning_reconstruction,
+        validate_teachback_submit,
+        validate_variety_acknowledgment,
     )
     from shared.tool_response import extract_tool_response
     from shared.wait_target import arm_command, revision_number, wait_identity
@@ -1192,76 +1193,13 @@ def _created_task_id(tool_response: object, tool_input: dict) -> str:
 
 
 def _validate_variety_acknowledgment(ack: object) -> str | None:
-    """Return None if variety_acknowledgment is well-formed per D10, or a
-    short reason string. Pure function; never raises.
-
-    Schema:
-      - must be dict
-      - rationale_articulates_this_dispatch: enum 'yes' | 'no' | 'concern'
-      - concern: non-empty string when value != 'yes'; optional/empty when 'yes'
-    """
-    if not isinstance(ack, dict):
-        return f"must be object, got {type(ack).__name__}"
-    value = ack.get("rationale_articulates_this_dispatch")
-    if value not in TEACHBACK_VARIETY_ACK_VALID_VALUES:
-        return (
-            f"rationale_articulates_this_dispatch must be one of "
-            f"{TEACHBACK_VARIETY_ACK_VALID_VALUES}, got {value!r}"
-        )
-    if value != "yes":
-        concern = ack.get("concern")
-        if not isinstance(concern, str) or not concern.strip():
-            return (
-                "concern field required (non-empty string) when "
-                "rationale_articulates_this_dispatch != 'yes'"
-            )
-    return None
+    """Compatibility wrapper for the shared five-field schema validator."""
+    return validate_variety_acknowledgment(ack)
 
 
 def _validate_teachback_submit_schema(teachback: object) -> str | None:
-    """Return None if teachback_submit is well-formed, or a short reason
-    string. Mirrors handoff_schema.validate_handoff_schema.
-
-    Validates the 5 canonical fields per pact-teachback skill (4 string
-    fields + variety_acknowledgment dict per D10). reasoning_reconstruction
-    is checked separately at R3 dispatch time, not here.
-    """
-    if not isinstance(teachback, dict):
-        return (
-            f"metadata.teachback_submit must be object, "
-            f"got {type(teachback).__name__}"
-        )
-    missing = [f for f in TEACHBACK_REQUIRED_FIELDS if f not in teachback]
-    if missing:
-        return (
-            f"metadata.teachback_submit missing required fields: "
-            f"{', '.join(missing)}"
-        )
-    # Non-empty-string check on the string fields; the object fields
-    # (variety_acknowledgment) are validated by the dedicated sub-validator
-    # below. The carve-out derives from TEACHBACK_OBJECT_FIELDS (SSOT) so this
-    # string/object partition stays in lockstep with the schema-echo derivation.
-    string_fields = tuple(
-        f for f in TEACHBACK_REQUIRED_FIELDS if f not in TEACHBACK_OBJECT_FIELDS
-    )
-    empty = [
-        f for f in string_fields
-        if not isinstance(teachback.get(f), str) or not teachback[f].strip()
-    ]
-    if empty:
-        return (
-            f"metadata.teachback_submit fields empty/non-string: "
-            f"{', '.join(empty)}"
-        )
-    ack_problem = _validate_variety_acknowledgment(
-        teachback.get("variety_acknowledgment")
-    )
-    if ack_problem:
-        return (
-            f"metadata.teachback_submit.variety_acknowledgment "
-            f"{ack_problem}"
-        )
-    return None
+    """Compatibility wrapper; the variety band remains a separate check."""
+    return validate_teachback_submit(teachback)
 
 
 def _validate_variety_schema(
@@ -1449,8 +1387,10 @@ def _wait_arm_advisory(
         f"{command}\n"
         "Its completion notification re-invokes you: exit 0 deliverable "
         "landed, 3 deadline expired with it absent, 4 could not watch at "
-        "all. A duplicate arm whose deliverable is already present exits "
-        "0 immediately — re-arming is safe. When the user may be away, also "
+        "all. An already-delivered target exits 0 immediately. A second arm "
+        "while its watcher is live exits 4 with DUPLICATE and its covered "
+        "revision — do not retry. An absent HANDOFF with open or unreadable "
+        "blockers exits 4 before waiting. When the user may be away, also "
         "schedule a recurring `CronCreate` check keyed on the deliverable, "
         "not on whether a message arrived, and delete it when the wait "
         "resolves."
@@ -1546,18 +1486,14 @@ def _live(record: dict) -> bool:
 def _open_blockers(
     task: dict, store_team: str, added: object = None, done: frozenset = frozenset()
 ) -> list:
-    """Normalised ids of the blockers still gating `task`: its on-disk
-    `blockedBy` plus this write's `addBlockedBy`, minus `done` (tasks
-    this very write completes, which the disk may not show yet), minus
-    unreadable records (nothing can complete them), minus completed ones."""
-    open_ids = []
-    for blocker_id in _norm_ids(task.get("blockedBy"), added):
-        if blocker_id in done:
-            continue
-        blocker = read_task_json(blocker_id, store_team, base_fallback=False)
-        if blocker and blocker.get("status") != "completed":
-            open_ids.append(blocker_id)
-    return open_ids
+    """Open or unreadable blockers; either class makes a target unready."""
+    evaluation = open_blocker_ids(
+        task,
+        store_team,
+        added=added,
+        done=done,
+    )
+    return list(evaluation.open_ids + evaluation.unknown_ids)
 
 
 def _handoff_ready(

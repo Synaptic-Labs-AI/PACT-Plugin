@@ -825,7 +825,9 @@ _TIER3_REASON_PIN = (
     "teachback_submit when the awaited deliverable is a teachback "
     "submission), then end your turn with no further tool calls — the "
     "watcher exits 0 when the deliverable lands, 3 when the deadline "
-    "passes without it, 4 when it cannot watch at all — and its "
+    "passes without it, 4 when it cannot watch at all; a DUPLICATE "
+    "exit means the existing watcher already covers the target — do not "
+    "arm another — and its "
     "completion notification re-invokes you; when the user may be away, "
     "also schedule a recurring `CronCreate` check keyed on the "
     "deliverable, not on whether a message arrived, and delete it when "
@@ -1013,7 +1015,8 @@ _TIER3_TEAMMATE_SEPARATE_PROCESS_REASON_PIN = (
     "awaited deliverable is a teachback submission), then end your "
     "turn with no further tool calls — the watcher exits 0 when the "
     "deliverable lands, 3 when the deadline passes without it, 4 when "
-    "it cannot watch at all — and its completion notice starts your "
+    "it cannot watch at all; a DUPLICATE exit means the existing watcher "
+    "already covers the target — do not arm another — and its completion notice starts your "
     "next turn. If the event you await is something only YOU can write "
     "(your own notes or a summary), do NOT arm and do not wait: write it "
     "now, in this turn — nothing wakes you later to write it. If the "
@@ -1470,14 +1473,17 @@ def test_version_skew_unknown_section_key_survives_write(
                 "total": 0,
                 "valve_budget": 2,
                 "future_field": "keep-me",
+                "acceptance_stall": {"version": 1, "count": 3, "stopped": True},
             }
         }),
         encoding="utf-8",
     )
     _code, _payload, _err = _invoke(_gradient_frame("sleep 30"), capsys)
-    assert json.loads(state.read_text(encoding="utf-8"))[""][
-        "future_field"
-    ] == "keep-me"
+    section = json.loads(state.read_text(encoding="utf-8"))[""]
+    assert section["future_field"] == "keep-me"
+    assert section["acceptance_stall"] == {
+        "version": 1, "count": 3, "stopped": True
+    }
 
 
 def test_tier3_outlet_write_preserves_unknown_keys(
@@ -1503,6 +1509,7 @@ def test_tier3_outlet_write_preserves_unknown_keys(
                 "total": 2,
                 "valve_budget": 2,
                 "future_field": "keep-me",
+                "acceptance_stall": {"version": 1, "count": 3, "stopped": True},
             }
         }),
         encoding="utf-8",
@@ -1512,6 +1519,9 @@ def test_tier3_outlet_write_preserves_unknown_keys(
     assert "PACT-WAIT-OUTLET" in _deny_reason(payload)
     section = json.loads(state.read_text(encoding="utf-8"))[""]
     assert section["future_field"] == "keep-me"
+    assert section["acceptance_stall"] == {
+        "version": 1, "count": 3, "stopped": True
+    }
     assert section["valve_budget"] == 0
     assert section["pairs"] == {true_key: 3}
     assert section["total"] == 3

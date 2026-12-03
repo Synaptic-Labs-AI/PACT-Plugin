@@ -242,13 +242,13 @@ _SESSION_MAX_AGE_DAYS = 30
 # past this threshold.
 _PAUSED_SESSION_MAX_AGE_DAYS = 180
 
-# TTL for the filler-gradient counter files (issue #1657). Separate
-# constant from _SESSION_MAX_AGE_DAYS (same split rationale as the
+# TTL for filler-gradient counters, acceptance-stall state, and watcher locks.
+# Separate constant from _SESSION_MAX_AGE_DAYS (same split rationale as the
 # teams/tasks TTL fields): the counter state is bounded by session count
 # and a file is a few hundred bytes, but 30 days still caps the
-# accumulation. The dirname is owned by hooks/wait_filler_gate.py; held
-# locally here because session_end must not import a PreToolUse hook
-# module to learn a string.
+# accumulation. The dirname is shared by wait_filler_gate.py,
+# acceptance_stall_gate.py, and pact_wait.py; held locally here because
+# session_end must not import a PreToolUse hook module to learn a string.
 _FILLER_STATE_MAX_AGE_DAYS = 30
 _FILLER_STATE_DIRNAME = "pact-filler-state"
 
@@ -874,12 +874,12 @@ def cleanup_old_filler_state(
     max_age_days: int = _FILLER_STATE_MAX_AGE_DAYS,
 ) -> tuple[int, int]:
     """
-    Remove stale per-session filler-gradient counter files under
-    <config>/pact-filler-state/ (issue #1657).
+    Remove stale filler-gradient, acceptance-stall, and watcher-lock files under
+    <config>/pact-filler-state/.
 
-    The root is PACT-OWNED — only wait_filler_gate.py's state writes
-    create files there — so unlike cleanup_old_teams there is NO
-    name-pattern gate: every regular file in the root is a counter file.
+    The root is PACT-OWNED — wait_filler_gate.py, acceptance_stall_gate.py,
+    and pact_wait.py create files there — so unlike cleanup_old_teams there is
+    NO name-pattern gate: every regular file in the root is covered state.
     What stays guarded:
     - Symlinks are skipped (lstat semantics via `entry.is_symlink()`):
       a planted link is never followed and never unlinked.

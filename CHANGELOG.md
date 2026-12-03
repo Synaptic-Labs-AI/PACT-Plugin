@@ -18,6 +18,23 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.8.42: contain acceptance stalls and deduplicate watchers
+
+### Summary
+
+Adds a lead-only acceptance-stall circuit breaker, process-lifetime watcher exclusion, and shared HANDOFF reachability checks. The safeguards use pending valid teachbacks and actual watcher identity rather than command text. Acceptance, rejection, and wakes remain under lead control.
+
+### What landed
+
+- A first-position all-tool PreToolUse hook counts three consecutive non-resolution calls against valid, rejection-current teachback submissions, then returns exit-0 JSON with `continue:false` and a denial. Its stopped latch survives an unchanged target/revision/content signature; actual progress resets it. Accept/reject and well-formed wake calls remain available without mutating stall state. The optional state section shares the existing locked filler-state file and preserves existing and unknown keys.
+- The watcher holds a contained nonblocking flock keyed by raw store team, sanitized task ID, and predicate before its first evaluation. A same-identity contender exits 4 before polling with `DUPLICATE`, the full identity, and the current covered revision; it never extends the incumbent deadline. Fire, expiry, terminal failure, and exceptions release the lock for consecutive waits.
+- One shared blocker evaluator now drives lifecycle arm readiness and watcher execution. A present HANDOFF fires before blocker evaluation; an absent HANDOFF with open blockers exits 4 immediately, while corrupt, unreadable, or explicitly-added-missing blockers produce a loud reachability-unknown outcome. The existing filler-state reaper covers stale lock files, and its 30-day TTL remains above the watcher's 24-hour deadline cap.
+- The five-field teachback validators are shared public helpers, with lifecycle wrappers retaining their existing messages. Lifecycle and filler advisories, orchestrator and teammate instructions, and the completion-authority protocol describe the enforced terminal, duplicate, revision, and reachability behavior; the protocol SSOT mirror lands identically. Regression coverage includes real-store role/state controls, the five-target acceptance/rejection sequence, watcher concurrency and lock release, classifier registration, and an authorized final-head live-probe runbook.
+
+### Why
+
+Exact bare-filler matching could not contain varied no-information tool calls, and duplicate watchers could multiply notifications or wait on downstream HANDOFFs that were still blocked. This change supplies an enforced terminal seam and one-poller identity while preserving lead judgment, existing revision-following predicates, and the in-process teammate wait rules.
+
 ## v4.8.41: retire the memory_saved flag
 
 ### Summary

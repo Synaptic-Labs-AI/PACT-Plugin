@@ -869,3 +869,42 @@ def test_teammate_idle_main_writes_nothing_through_a_symlinked_team_directory(
     assert sorted(p.name for p in outside.iterdir()) == [], (
         "teammate_idle.main wrote idle counts through a symlinked team directory"
     )
+
+
+# --- held nonblocking locks -------------------------------------------------
+
+
+def test_held_lock_rejects_contention_and_releases_on_close(tmp_path):
+    path = tmp_path / "state" / "watcher.lock"
+    with state_file.hold_lock_nonblocking(path, tmp_path):
+        with pytest.raises(state_file.AlreadyLocked):
+            with state_file.hold_lock_nonblocking(path, tmp_path):
+                pass
+    with state_file.hold_lock_nonblocking(path, tmp_path):
+        pass
+
+
+def test_held_lock_releases_after_an_exception_and_writes_no_holder_state(tmp_path):
+    path = tmp_path / "state" / "watcher.lock"
+    path.parent.mkdir()
+    path.write_text("sentinel", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="boom"):
+        with state_file.hold_lock_nonblocking(path, tmp_path):
+            raise RuntimeError("boom")
+    with state_file.hold_lock_nonblocking(path, tmp_path):
+        assert path.read_text(encoding="utf-8") == "sentinel"
+    assert path.read_text(encoding="utf-8") == "sentinel"
+
+
+def test_held_lock_refuses_a_containment_escape(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "linked").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(OSError):
+        with state_file.hold_lock_nonblocking(
+            root / "linked" / "watcher.lock", root
+        ):
+            pass
+    assert list(outside.iterdir()) == []

@@ -26,6 +26,8 @@ Public surface:
     EVAL_TARGET_MISSING     task file absent
     EVAL_TARGET_UNREADABLE  task file exists but cannot be read (OSError)
     EVAL_TARGET_CORRUPT     task file read but not a JSON object
+    EVAL_TARGET_BLOCKED     absent HANDOFF with confirmed-open blockers
+    EVAL_TARGET_REACHABILITY_UNKNOWN  absent HANDOFF with unreadable blockers
     EVAL_UNKNOWN_PREDICATE  predicate_name not in PREDICATES
 - handoff_present(task) — `handoff` predicate: metadata.handoff with a
   non-empty `produced` string, or a list holding one, not the one a
@@ -35,6 +37,8 @@ Public surface:
 - PREDICATES — name -> predicate mapping (the registry).
 - revision_number(value) — the ONE parser of a revision number; the
   lifecycle gate's revision advisories read through it.
+- covered_revision(task, predicate_name) and covered_revision_for_target(...)
+  — the revision currently awaited, for duplicate diagnostics only.
 - evaluate_target(team_name, task_id, predicate_name, tasks_base_dir=None)
   — ONE pass: resolve, read, parse, evaluate.
 - WATCHER_PATH, TASK_ID_PLACEHOLDER, arm_command(...) —
@@ -54,7 +58,11 @@ import shlex
 import stat
 from typing import Any, Callable, NamedTuple
 
-from shared.task_utils import sanitize_task_id, task_dir_for
+from shared.task_utils import (
+    open_blocker_ids,
+    sanitize_task_id,
+    task_dir_for,
+)
 from shared.paths import get_claude_config_dir
 
 
@@ -69,6 +77,8 @@ EVAL_TARGET_INVALID = "target_invalid"
 EVAL_TARGET_MISSING = "target_missing"
 EVAL_TARGET_UNREADABLE = "target_unreadable"
 EVAL_TARGET_CORRUPT = "target_corrupt"
+EVAL_TARGET_BLOCKED = "target_blocked"
+EVAL_TARGET_REACHABILITY_UNKNOWN = "target_reachability_unknown"
 EVAL_UNKNOWN_PREDICATE = "unknown_predicate"
 
 
@@ -78,6 +88,63 @@ def revision_number(value: Any) -> int:
     if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
         return value
     return 1
+
+
+def covered_revision(task: dict, predicate_name: str) -> int:
+    """Revision the dynamic predicate currently awaits, for diagnostics."""
+    metadata = task.get("metadata") if isinstance(task, dict) else None
+    metadata = metadata if isinstance(metadata, dict) else {}
+    current = revision_number(metadata.get("revision_number"))
+    rejection_key = {
+        "handoff": "handoff_rejection",
+        "teachback_submit": "teachback_rejection",
+    }.get(predicate_name)
+    rejection = metadata.get(rejection_key) if rejection_key else None
+    if isinstance(rejection, dict):
+        return max(current, revision_number(rejection.get("revision_number")) + 1)
+    return current
+
+
+def _read_target_for_diagnostic(
+    team_name: str, task_id: str, tasks_base_dir: str | None
+) -> dict | None:
+    """Read the raw target used by evaluate_target, without folded siblings."""
+    team_dir = task_dir_for(team_name, tasks_base_dir=tasks_base_dir)
+    sanitized = sanitize_task_id(task_id) if isinstance(task_id, str) else ""
+    if team_dir is None or not sanitized:
+        return None
+    path = team_dir / f"{sanitized}.json"
+    try:
+        if not path.exists():
+            return None
+        raw = _read_regular_file(path)
+        task = json.loads(raw) if raw is not None else None
+    except (OSError, ValueError, RecursionError):
+        return None
+    return task if isinstance(task, dict) else None
+
+
+def covered_revision_for_target(
+    team_name: str,
+    task_id: str,
+    predicate_name: str,
+    tasks_base_dir: str | None = None,
+) -> int | None:
+    """Current covered revision from the raw store, or None when unreadable."""
+    task = _read_target_for_diagnostic(team_name, task_id, tasks_base_dir)
+    return covered_revision(task, predicate_name) if task is not None else None
+
+
+def reachability_for_target(
+    team_name: str,
+    task_id: str,
+    tasks_base_dir: str | None = None,
+):
+    """Evaluate blockers against the same raw target the watcher evaluates."""
+    task = _read_target_for_diagnostic(team_name, task_id, tasks_base_dir)
+    if task is None:
+        return None
+    return open_blocker_ids(task, team_name, tasks_base_dir=tasks_base_dir)
 
 
 def _awaiting_revision(metadata: dict[str, Any], rejection_key: str) -> bool:
@@ -254,7 +321,18 @@ def evaluate_target(
         return EVAL_TARGET_CORRUPT
     if not isinstance(task, dict):
         return EVAL_TARGET_CORRUPT
-    return EVAL_PRESENT if check(task) else EVAL_NOT_PRESENT
+    if check(task):
+        return EVAL_PRESENT
+    if predicate_name != "handoff":
+        return EVAL_NOT_PRESENT
+    reachability = open_blocker_ids(
+        task, team_name, tasks_base_dir=tasks_base_dir
+    )
+    if reachability.open_ids:
+        return EVAL_TARGET_BLOCKED
+    if reachability.unknown_ids:
+        return EVAL_TARGET_REACHABILITY_UNKNOWN
+    return EVAL_NOT_PRESENT
 
 
 # --- the arm command: one builder, one classifier ---------------------------
