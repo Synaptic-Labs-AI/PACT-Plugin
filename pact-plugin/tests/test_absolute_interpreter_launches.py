@@ -1,0 +1,564 @@
+"""Guard: no child launch may carry a relative ``sys.executable`` with a cwd.
+
+Location: pact-plugin/tests/test_absolute_interpreter_launches.py
+
+A process started through a relative PATH entry spells ``sys.executable``
+relative to its start directory. ``subprocess`` resolves that spelling against
+the CHILD's working directory, so a launch that passes a different ``cwd``
+cannot find the interpreter. ``tests/helpers.py`` exports ``CHILD_PYTHON``,
+the absolute path captured at import; in-scope launches must use it, or an
+equivalent absolute form.
+
+THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
+
+  direct      a launch whose program is raw ``sys.executable`` and that passes
+              ``cwd``
+  alias       the same, reached through one level of same-file name
+              resolution (``PY = sys.executable``; ``cmd = [sys.executable,
+              ...]``)
+  executable  the program is the ``executable=`` keyword and carries raw
+              ``sys.executable`` (``subprocess`` runs the keyword in place of
+              argv[0], so this is the same launch; precedent:
+              tests/child_pytest_census.py:488-497)
+  shebang     a written f-string or string concatenation whose text begins
+              ``#!`` and interpolates raw ``sys.executable``; the kernel
+              resolves a relative shebang interpreter from the exec'ing
+              process's cwd (a plain string constant carries the token as
+              data, not as an expression, and is not flagged)
+  env         a launch that passes ``cwd`` whose ``env=`` mapping carries raw
+              ``sys.executable``, or ``os.path.dirname(<raw sys.executable>)``
+              as a child PATH entry (a grandchild then resolves that spelling
+              against its own cwd)
+
+ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name,
+``helpers.CHILD_PYTHON``, ``os.path.abspath(<expression containing
+sys.executable>)``, and ``os.path.dirname(<accepted absolute form>)``.
+
+A launch is a call to ``run``/``Popen``/``call``/``check_call``/
+``check_output`` bound by ``import subprocess [as X]`` or ``from subprocess
+import <name> [as local]``. The program is ``executable=`` when present,
+else the first positional argument or ``args=``; for a ``Name`` the nearest
+preceding assignment in the enclosing scopes (else its only assignment), and
+a list/tuple assignment's first element.
+
+DOCUMENTED BLIND SPOTS (accepted, not closed):
+  - an argv built by a function or assembled across statements (one level only)
+  - ``cwd`` passed positionally or through ``**kwargs``
+  - launches that do not use the five subprocess functions above
+  - a launch reached through ``getattr`` or a re-export
+  - files outside ``pact-plugin/tests/``
+  - runtime-generated code
+
+An unparsable or undecodable file is reported as an ``error`` entry, never
+skipped. ``scan()`` raises ``ScanError`` on a root with zero Python files, so a
+wrong root is a refusal and never a green.
+"""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+LAUNCH_FUNCTIONS = frozenset({"run", "Popen", "call", "check_call", "check_output"})
+
+
+class ScanError(Exception):
+    """The scan could not answer the question (zero files, bad root)."""
+
+
+@dataclass(frozen=True)
+class Violation:
+    """One refused site, with the source spans a fixer should rewrite."""
+
+    path: Path
+    line: int
+    category: str
+    detail: str
+    spans: tuple[tuple[int, int], ...] = ()
+
+
+# ---------------------------------------------------------------------------
+# AST helpers
+# ---------------------------------------------------------------------------
+
+
+def _is_raw_sys_executable(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "executable"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "sys"
+    )
+
+
+def _is_os_path_call(node: ast.AST, name: str) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == name
+        and isinstance(node.func.value, ast.Attribute)
+        and node.func.value.attr == "path"
+        and isinstance(node.func.value.value, ast.Name)
+        and node.func.value.value.id == "os"
+    )
+
+
+def _contains_raw(node: ast.AST) -> bool:
+    return any(_is_raw_sys_executable(child) for child in ast.walk(node))
+
+
+def _is_accepted_absolute(node: ast.AST) -> bool:
+    """True when every raw sys.executable in ``node`` is made absolute."""
+    if isinstance(node, ast.Name) and node.id == "CHILD_PYTHON":
+        return True
+    if (
+        isinstance(node, ast.Attribute)
+        and node.attr == "CHILD_PYTHON"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "helpers"
+    ):
+        return True
+    if _is_os_path_call(node, "abspath"):
+        # The wrapper makes every raw spelling inside it absolute.
+        return _contains_raw(node)
+    if _is_os_path_call(node, "dirname") and node.args:
+        return _is_accepted_absolute(node.args[0])
+    return False
+
+
+def _disallowed_raw(node: ast.AST) -> list[ast.AST]:
+    """Raw sys.executable nodes in ``node`` not wrapped in an absolute form."""
+    if _is_accepted_absolute(node):
+        return []
+    found: list[ast.AST] = []
+    if _is_raw_sys_executable(node):
+        found.append(node)
+    for child in ast.iter_child_nodes(node):
+        found.extend(_disallowed_raw(child))
+    return found
+
+
+def _subprocess_bindings(tree: ast.AST) -> tuple[set[str], set[str]]:
+    """(module names, imported function names) that name a launch function."""
+    modules: set[str] = set()
+    functions: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "subprocess":
+                    modules.add(alias.asname or "subprocess")
+        elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            for alias in node.names:
+                if alias.name in LAUNCH_FUNCTIONS:
+                    functions.add(alias.asname or alias.name)
+    return modules, functions
+
+
+def _is_launch_call(node: ast.AST, modules: set[str], functions: set[str]) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Attribute):
+        return (
+            func.attr in LAUNCH_FUNCTIONS
+            and isinstance(func.value, ast.Name)
+            and func.value.id in modules
+        )
+    return isinstance(func, ast.Name) and func.id in functions
+
+
+def _enclosing_scopes(node: ast.AST, parents: dict[ast.AST, ast.AST]):
+    current = parents.get(node)
+    while current is not None:
+        yield current
+        current = parents.get(current)
+
+
+def _assignments_in_scope(scope: ast.AST) -> list[ast.AST]:
+    """Assignments executed by this scope, not by a nested function."""
+    found: list[ast.AST] = []
+    for statement in getattr(scope, "body", []):
+        stack = [statement]
+        while stack:
+            current = stack.pop()
+            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                continue
+            if isinstance(current, ast.Assign) or (
+                isinstance(current, ast.AnnAssign) and current.value is not None
+            ):
+                found.append(current)
+            stack.extend(ast.iter_child_nodes(current))
+    return found
+
+
+def _targets(node: ast.Assign) -> list[ast.AST]:
+    return list(node.targets)
+
+
+def _assigned_to_name(node: ast.AST, name: str) -> bool:
+    if isinstance(node, ast.Assign):
+        return any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
+    return (
+        isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == name
+    )
+
+
+def _subscribed_to_name(node: ast.AST, name: str) -> bool:
+    return (
+        isinstance(node, ast.Assign)
+        and any(
+            isinstance(t, ast.Subscript)
+            and isinstance(t.value, ast.Name)
+            and t.value.id == name
+            for t in node.targets
+        )
+    )
+
+
+def _nearest_assignment(
+    name: str, call: ast.Call, parents: dict[ast.AST, ast.AST]
+) -> ast.AST | None:
+    """Nearest preceding same-scope assignment to ``name``, else its only one."""
+    for scope in _enclosing_scopes(call, parents):
+        preceding = [
+            node
+            for node in _assignments_in_scope(scope)
+            if _assigned_to_name(node, name) and node.lineno < call.lineno
+        ]
+        if preceding:
+            return max(preceding, key=lambda node: node.lineno)
+    for scope in _enclosing_scopes(call, parents):
+        only = [
+            node for node in _assignments_in_scope(scope) if _assigned_to_name(node, name)
+        ]
+        if len(only) == 1:
+            return only[0]
+    return None
+
+
+def _env_values(
+    env: ast.AST | None, call: ast.Call, parents: dict[ast.AST, ast.AST], tree: ast.AST
+) -> list[ast.AST]:
+    """Expressions that supply a cwd-launch's environment, one level deep."""
+    if env is None:
+        return []
+    if isinstance(env, ast.Dict):
+        return list(env.values)
+    if isinstance(env, ast.Call) and isinstance(env.func, ast.Name):
+        definitions = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == env.func.id
+        ]
+        if definitions:
+            body: list[ast.AST] = []
+            for node in _assignments_in_scope(definitions[-1]):
+                body.append(node.value)  # type: ignore[attr-defined]
+            for node in ast.walk(definitions[-1]):
+                if isinstance(node, ast.Return) and node.value is not None:
+                    body.append(node.value)
+            return body
+    if isinstance(env, ast.Name):
+        values: list[ast.AST] = []
+        for scope in _enclosing_scopes(call, parents):
+            plain = [
+                node
+                for node in _assignments_in_scope(scope)
+                if _assigned_to_name(node, env.id) and node.lineno < call.lineno
+            ]
+            if plain:
+                values.append(max(plain, key=lambda node: node.lineno).value)  # type: ignore[attr-defined]
+            values.extend(
+                node.value  # type: ignore[attr-defined]
+                for node in _assignments_in_scope(scope)
+                if _subscribed_to_name(node, env.id) and node.lineno < call.lineno
+            )
+            if values:
+                return values
+        only = [
+            node
+            for scope in _enclosing_scopes(call, parents)
+            for node in _assignments_in_scope(scope)
+            if _assigned_to_name(node, env.id)
+        ]
+        if len(only) == 1:
+            return [only[0].value]  # type: ignore[attr-defined]
+    return [env]
+
+
+def _program_expression(call: ast.Call) -> tuple[ast.AST | None, str]:
+    keywords = {k.arg: k.value for k in call.keywords if k.arg}
+    if "executable" in keywords:
+        return keywords["executable"], "executable"
+    program = call.args[0] if call.args else keywords.get("args")
+    return program, "positional"
+
+
+def _resolve_program(
+    program: ast.AST, call: ast.Call, parents: dict[ast.AST, ast.AST]
+) -> ast.AST:
+    """One level of same-file name resolution; a list's first element is argv[0]."""
+    expression = program
+    if isinstance(expression, ast.Name):
+        assignment = _nearest_assignment(expression.id, call, parents)
+        if assignment is not None:
+            expression = assignment.value  # type: ignore[attr-defined]
+    if isinstance(expression, (ast.List, ast.Tuple)) and expression.elts:
+        expression = expression.elts[0]
+        if isinstance(expression, ast.Name):
+            assignment = _nearest_assignment(expression.id, call, parents)
+            if assignment is not None:
+                expression = assignment.value  # type: ignore[attr-defined]
+                if isinstance(expression, (ast.List, ast.Tuple)) and expression.elts:
+                    expression = expression.elts[0]
+    return expression
+
+
+def _shebang_raw_nodes(node: ast.AST) -> list[ast.AST]:
+    """Raw sys.executable interpolated after a literal ``#!`` in text."""
+    if isinstance(node, ast.JoinedStr):
+        values = node.values
+        if not values:
+            return []
+        first = values[0]
+        starts = (
+            isinstance(first, ast.Constant)
+            and isinstance(first.value, str)
+            and first.value.startswith("#!")
+        )
+        if not starts:
+            return []
+        found: list[ast.AST] = []
+        for value in values[1:]:
+            if isinstance(value, ast.FormattedValue):
+                found.extend(_disallowed_raw(value.value))
+        return found
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = node.left, node.right
+        starts = (
+            isinstance(left, ast.Constant)
+            and isinstance(left.value, str)
+            and left.value.startswith("#!")
+        )
+        if starts:
+            return _disallowed_raw(right)
+    return []
+
+
+# ---------------------------------------------------------------------------
+# File and tree scan
+# ---------------------------------------------------------------------------
+
+
+def _violations_in_file(path: Path, source: str) -> list[Violation]:
+    tree = ast.parse(source, filename=str(path))
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+    modules, functions = _subprocess_bindings(tree)
+    found: list[Violation] = []
+
+    for node in ast.walk(tree):
+        if _is_launch_call(node, modules, functions):
+            keywords = {k.arg: k.value for k in node.keywords if k.arg}
+            if "cwd" in keywords:
+                program, origin = _program_expression(node)
+                if program is not None:
+                    resolved = _resolve_program(program, node, parents)
+                    raw = _disallowed_raw(resolved)
+                    if raw:
+                        category = "executable" if origin == "executable" else (
+                            "direct" if _contains_raw(program) else "alias"
+                        )
+                        found.append(
+                            Violation(
+                                path,
+                                raw[0].lineno,
+                                category,
+                                f"{ast.unparse(program)}",
+                                tuple((raw_node.lineno, raw_node.col_offset) for raw_node in raw),
+                            )
+                        )
+                env = keywords.get("env")
+                for value in _env_values(env, node, parents, tree):
+                    for raw_node in _disallowed_raw(value):
+                        found.append(
+                            Violation(
+                                path,
+                                raw_node.lineno,
+                                "env",
+                                "interpreter path reaches a cwd-launch environment",
+                                ((raw_node.lineno, raw_node.col_offset),),
+                            )
+                        )
+        raw_shebang = _shebang_raw_nodes(node)
+        for raw_node in raw_shebang:
+            found.append(
+                Violation(
+                    path,
+                    raw_node.lineno,
+                    "shebang",
+                    "written shebang interpolates raw sys.executable",
+                    ((raw_node.lineno, raw_node.col_offset),),
+                )
+            )
+
+    unique: dict[tuple[int, str, tuple[tuple[int, int], ...]], Violation] = {}
+    for violation in found:
+        unique.setdefault((violation.line, violation.category, violation.spans), violation)
+    return list(unique.values())
+
+
+def find_violations(root: Path) -> list[Violation]:
+    """Every refused site under ``root``, sorted by path and line."""
+    files = sorted(root.rglob("*.py"))
+    if not files:
+        raise ScanError(f"zero Python files under {root}")
+    violations: list[Violation] = []
+    for path in files:
+        try:
+            source = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            violations.append(
+                Violation(path, 1, "error", f"{type(exc).__name__}: {exc}", ())
+            )
+            continue
+        try:
+            violations.extend(_violations_in_file(path, source))
+        except SyntaxError as exc:
+            violations.append(
+                Violation(path, exc.lineno or 1, "error", f"SyntaxError: {exc.msg}", ())
+            )
+    return sorted(violations, key=lambda item: (str(item.path), item.line, item.category))
+
+
+def scan(root: Path) -> list[str]:
+    """Violations as ``path:line: category: detail`` strings; empty means clean."""
+    return [
+        f"{violation.path}:{violation.line}: {violation.category}: {violation.detail}"
+        for violation in find_violations(root)
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Probe arms
+# ---------------------------------------------------------------------------
+
+TESTS_DIR = Path(__file__).resolve().parent
+
+_SEEDED = {
+    "direct": (
+        "import subprocess, sys\n"
+        "subprocess.run([sys.executable, 'x.py'], cwd='/tmp')\n"
+    ),
+    "alias": (
+        "import subprocess, sys\n"
+        "PY = sys.executable\n"
+        "subprocess.run([PY, 'x.py'], cwd='/tmp')\n"
+    ),
+    "executable": (
+        "import subprocess, sys\n"
+        "PY = sys.executable\n"
+        "subprocess.Popen(['shown'], executable=PY, cwd='/tmp')\n"
+    ),
+    "shebang": (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "Path('script').write_text(f'#!{sys.executable}\\nprint(1)\\n')\n"
+    ),
+    "env": (
+        "import os, subprocess, sys\n"
+        "env = dict(os.environ)\n"
+        "env['PATH'] = os.path.dirname(sys.executable) + os.pathsep + env.get('PATH', '')\n"
+        "subprocess.run(['bash', '-c', 'x'], cwd='/tmp', env=env)\n"
+    ),
+}
+
+_LEGITIMATE = {
+    "no_cwd": (
+        "import subprocess, sys\n"
+        "subprocess.run([sys.executable, '-c', 'print(1)'])\n"
+    ),
+    "child_python": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'], cwd='/tmp')\n"
+    ),
+    "helpers_attribute": (
+        "import subprocess\n"
+        "import helpers\n"
+        "subprocess.run([helpers.CHILD_PYTHON, 'x.py'], cwd='/tmp')\n"
+    ),
+    "abspath": (
+        "import os, subprocess, sys\n"
+        "subprocess.run([os.path.abspath(sys.executable), 'x.py'], cwd='/tmp')\n"
+    ),
+    "bash_launch": (
+        "import subprocess\n"
+        "subprocess.run(['bash', '-c', 'x'], cwd='/tmp')\n"
+    ),
+    "data_only": (
+        "import subprocess, sys\n"
+        "EXAMPLE = \"subprocess.run([sys.executable, 'x.py'], cwd='/tmp')\"\n"
+        "# subprocess.run([sys.executable, 'x.py'], cwd='/tmp')\n"
+        "subprocess.run(['bash', '-c', 'x'], cwd='/tmp')\n"
+    ),
+}
+
+
+def _write_corpus(root: Path, files: dict[str, str]) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (root / f"{name}.py").write_text(text, encoding="utf-8")
+
+
+def test_the_real_tree_is_clean() -> None:
+    # Non-vacuity: the tree must actually contain Python files to scan.
+    assert len(list(TESTS_DIR.rglob("*.py"))) > 0
+    assert scan(TESTS_DIR) == []
+
+
+@pytest.mark.parametrize("category", sorted(_SEEDED))
+def test_a_seeded_violation_is_reported_by_category(tmp_path: Path, category: str) -> None:
+    corpus = tmp_path / "bad"
+    _write_corpus(corpus, {category: _SEEDED[category]})
+    reported = scan(corpus)
+    assert any(f": {category}: " in line for line in reported), reported
+
+
+def test_the_six_legitimate_forms_are_clean(tmp_path: Path) -> None:
+    corpus = tmp_path / "good"
+    _write_corpus(corpus, _LEGITIMATE)
+    assert scan(corpus) == []
+
+
+def test_a_seeded_bad_file_in_a_tree_names_its_path_and_line(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    _write_corpus(tree, {"clean": _LEGITIMATE["child_python"]})
+    (tree / "seeded.py").write_text(_SEEDED["direct"], encoding="utf-8")
+    reported = scan(tree)
+    assert len(reported) == 1
+    assert "seeded.py:2: direct: " in reported[0]
+
+
+def test_an_unparsable_file_is_an_error_not_a_skip(tmp_path: Path) -> None:
+    corpus = tmp_path / "broken"
+    corpus.mkdir()
+    (corpus / "broken.py").write_text("def broken(:\n", encoding="utf-8")
+    reported = scan(corpus)
+    assert len(reported) == 1
+    assert ": error: " in reported[0]
+
+
+def test_a_zero_file_root_is_a_refusal(tmp_path: Path) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(ScanError):
+        scan(empty)
