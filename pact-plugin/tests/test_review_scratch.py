@@ -3130,3 +3130,96 @@ def test_cleanup_after_lane_tmp_failure_preserves_the_real_round(
     assert (held_root / label).is_dir()
     assert not (held_root / label / "tmp").exists()
     assert not (held_root / label / "cold").exists()
+
+
+# ---------------------------------------------------------------------------
+# The create-failure rollback closes each child directory's descriptor before
+# removing that directory: an open vnode makes rmdir fail on Darwin (EBUSY).
+# ---------------------------------------------------------------------------
+
+
+def _install_fd_ordering_probe(monkeypatch):
+    """Record every created child's (path, fd, dev, ino) and fail the arm if a
+    directory being removed is still open to its own recorded inode.
+
+    fstat on the recorded fd is fd-number-reuse-safe: EBADF, or a different
+    (st_dev, st_ino), means that directory is no longer open. Only the exact
+    removed display path is compared, so an open PARENT fd is legitimate."""
+    recorded = []
+    ordering_failures = []
+    real_ensure = review_scratch.ensure_private_child
+    real_remove = review_scratch.safe_remove_at
+
+    def recording_ensure(parent_fd, name, display_path):
+        if str(display_path).endswith(os.path.join("cold", "tmp")):
+            raise OSError(errno.EIO, "I/O error", display_path)
+        fd = real_ensure(parent_fd, name, display_path)
+        st = os.fstat(fd)
+        recorded.append((str(display_path), fd, st.st_dev, st.st_ino))
+        return fd
+
+    def checking_remove(parent_fd, name, display_path, warnings):
+        removed = str(display_path)
+        for rec_path, rec_fd, rec_dev, rec_ino in recorded:
+            if rec_path != removed:
+                continue
+            try:
+                st = os.fstat(rec_fd)
+            except OSError as exc:
+                if exc.errno == errno.EBADF:
+                    continue  # the directory's own descriptor is closed
+                raise
+            if (st.st_dev, st.st_ino) == (rec_dev, rec_ino):
+                ordering_failures.append((removed, rec_fd))
+        return real_remove(parent_fd, name, display_path, warnings)
+
+    monkeypatch.setattr(review_scratch, "ensure_private_child", recording_ensure)
+    monkeypatch.setattr(review_scratch, "safe_remove_at", checking_remove)
+    return ordering_failures
+
+
+def test_rollback_closes_created_round_fds_before_removal(
+    tmp_path, capsys, monkeypatch
+):
+    """A created round is removed only after its own descriptor (and its
+    children's) are closed; zero ordering failures on the fixed code."""
+    root = make_root(tmp_path)
+    ordering_failures = _install_fd_ordering_probe(monkeypatch)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r02", "--lane",
+        "cold", "--min-free-gb", "0",
+    )
+    assert rc == 1
+    assert out == ""
+    assert str(root / "r02" / "cold" / "tmp") in err
+    assert not (root / "r02").exists()
+    assert not (root / "r02" / "tmp").exists()
+    assert not (root / "r02" / "cold").exists()
+    assert ordering_failures == [], (
+        f"a directory was still open to its own inode at removal: "
+        f"{ordering_failures}"
+    )
+
+
+def test_rollback_closes_reopened_lane_fd_before_lane_removal(
+    tmp_path, capsys, monkeypatch
+):
+    """A preexisting round survives its rollback; the reopened lane fd is
+    closed before the lane removal, so zero ordering failures are observed."""
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r01")
+    ordering_failures = _install_fd_ordering_probe(monkeypatch)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--lane",
+        "cold", "--min-free-gb", "0",
+    )
+    assert rc == 1
+    assert out == ""
+    assert str(root / "r01" / "cold" / "tmp") in err
+    assert round_dir.is_dir()
+    assert not (round_dir / "tmp").exists()
+    assert not (round_dir / "cold").exists()
+    assert ordering_failures == [], (
+        f"a directory was still open to its own inode at removal: "
+        f"{ordering_failures}"
+    )

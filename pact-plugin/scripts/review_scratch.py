@@ -1360,22 +1360,58 @@ def cmd_begin(args):
                 lane_tmp_fd = ensure_private_child(lane_fd, "tmp", lane_tmp)
                 write_lane_marker(round_dir, args.lane, parent_fd=round_fd)
         except (OSError, Refusal, UsageError) as exc:
+            # Close every child descriptor BEFORE the rollback: on Darwin,
+            # rmdir of a directory with an open fd fails EBUSY, which would
+            # leave the created tree behind and report failed=. root_fd stays
+            # open because the rollback removes through it. The finally must
+            # not double-close these, so they are cleared.
+            had_round_fd = round_fd is not None
+            had_lane_fd = lane_fd is not None
+            for fd in (lane_tmp_fd, lane_fd, tmp_fd, round_fd):
+                if fd is not None:
+                    os.close(fd)
+            lane_tmp_fd = lane_fd = tmp_fd = round_fd = None
+
             # Remove only what this invocation created; never the root or
-            # marker. Every removal goes through the parent descriptor still in
-            # scope, so a swapped path component cannot redirect the cleanup.
+            # marker. Every removal goes through a parent descriptor.
             cleanup_failures = []
             if created_round:
                 cleanup_failures.extend(
                     safe_remove_at(root_fd, args.label, round_dir, [])
                 )
             else:
-                # A component's parent fd is None only when that parent was
-                # never opened; the component was never created in that case,
-                # so there is nothing to remove.
+                # Reopen only the parents the rollback needs, from the pinned
+                # root descriptor; never by path. A parent that was never
+                # opened means its children were never created, so that branch
+                # stays skipped (as before).
+                if had_round_fd and (
+                    created_tmp or created_lane or created_lane_tmp
+                ):
+                    try:
+                        round_fd = open_dir_at(root_fd, args.label)
+                    except FileNotFoundError:
+                        round_fd = None
+                    except OSError as reopen_error:
+                        cleanup_failures.append(
+                            (round_dir, f"{type(reopen_error).__name__}: {reopen_error}")
+                        )
+                if had_lane_fd and created_lane_tmp and round_fd is not None:
+                    try:
+                        lane_fd = open_dir_at(round_fd, args.lane)
+                    except FileNotFoundError:
+                        lane_fd = None
+                    except OSError as reopen_error:
+                        cleanup_failures.append(
+                            (lane_dir, f"{type(reopen_error).__name__}: {reopen_error}")
+                        )
                 if created_lane_tmp and lane_fd is not None:
                     cleanup_failures.extend(
                         safe_remove_at(lane_fd, "tmp", lane_tmp, [])
                     )
+                    # The lane fd is a parent only for the tmp removal; close
+                    # it before the lane itself is removed (Darwin EBUSY).
+                    os.close(lane_fd)
+                    lane_fd = None
                 if created_lane and round_fd is not None:
                     cleanup_failures.extend(
                         safe_remove_at(round_fd, args.lane, lane_dir, [])
