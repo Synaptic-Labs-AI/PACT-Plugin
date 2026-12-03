@@ -37,15 +37,19 @@ time, so a launch after a chdir resolves against the wrong directory.
 A launch is a call to ``run``/``Popen``/``call``/``check_call``/
 ``check_output`` bound by ``import subprocess [as X]`` or ``from subprocess
 import <name> [as local]``. The program is ``executable=`` when present,
-else the first positional argument or ``args=``; for a ``Name`` the nearest
-preceding assignment in the enclosing scopes (else its only assignment), and
-a list/tuple assignment's first element.
+else the first positional argument or ``args=``; a list/tuple's first element
+is argv[0]. For a ``Name`` program EVERY assignment to that name in the
+enclosing scope chain is inspected, not only the textually nearest one.
 
 DOCUMENTED BLIND SPOTS (accepted, not closed):
   - an argv built by a function or assembled across statements (one level only)
-  - nearest-preceding-assignment resolution is not control-flow aware
+  - name resolution is conservative: every assignment to the program name in
+    the enclosing scope chain is inspected, so a raw binding in any branch is
+    a violation even when another branch binds the name to CHILD_PYTHON, and
+    the walker also descends into class bodies, so a class-body assignment
+    can reach the same over-approximation. This is deliberate: a false
+    positive costs one conversion, a false negative costs the class
   - tuple-unpacking and dict-held program aliases are not resolved
-  - class bodies are not treated as scopes for shadowing
   - launches that do not use the five subprocess functions above
   - a launch reached through ``getattr`` or a re-export
   - files outside ``pact-plugin/tests/``
@@ -236,25 +240,21 @@ def _subscribed_to_name(node: ast.AST, name: str) -> bool:
     )
 
 
-def _nearest_assignment(
+def _bindings_for_name(
     name: str, call: ast.Call, parents: dict[ast.AST, ast.AST]
-) -> ast.AST | None:
-    """Nearest preceding same-scope assignment to ``name``, else its only one."""
-    for scope in _enclosing_scopes(call, parents):
-        preceding = [
-            node
-            for node in _assignments_in_scope(scope)
-            if _assigned_to_name(node, name) and node.lineno < call.lineno
-        ]
-        if preceding:
-            return max(preceding, key=lambda node: node.lineno)
-    for scope in _enclosing_scopes(call, parents):
-        only = [
-            node for node in _assignments_in_scope(scope) if _assigned_to_name(node, name)
-        ]
-        if len(only) == 1:
-            return only[0]
-    return None
+) -> list[ast.AST]:
+    """EVERY assignment to ``name`` in the enclosing scope chain.
+
+    Conservative by design: a raw binding in any branch is a violation even
+    when another branch binds the name to CHILD_PYTHON. A false positive
+    costs one conversion; a false negative costs the class.
+    """
+    return [
+        node.value  # type: ignore[attr-defined]
+        for scope in _enclosing_scopes(call, parents)
+        for node in _assignments_in_scope(scope)
+        if _assigned_to_name(node, name)
+    ]
 
 
 def _env_values(
@@ -316,24 +316,23 @@ def _program_expression(call: ast.Call) -> tuple[ast.AST | None, str]:
     return program, "positional"
 
 
-def _resolve_program(
+def _program_bindings(
     program: ast.AST, call: ast.Call, parents: dict[ast.AST, ast.AST]
-) -> ast.AST:
-    """One level of same-file name resolution; a list's first element is argv[0]."""
-    expression = program
-    if isinstance(expression, ast.Name):
-        assignment = _nearest_assignment(expression.id, call, parents)
-        if assignment is not None:
-            expression = assignment.value  # type: ignore[attr-defined]
-    if isinstance(expression, (ast.List, ast.Tuple)) and expression.elts:
-        expression = expression.elts[0]
-        if isinstance(expression, ast.Name):
-            assignment = _nearest_assignment(expression.id, call, parents)
-            if assignment is not None:
-                expression = assignment.value  # type: ignore[attr-defined]
-                if isinstance(expression, (ast.List, ast.Tuple)) and expression.elts:
-                    expression = expression.elts[0]
-    return expression
+) -> list[ast.AST]:
+    """The program values to inspect: a Name's EVERY binding, else the itself.
+
+    A list/tuple's first element is argv[0]. A Name there resolves to all its
+    bindings in the enclosing scope chain, not only the textually nearest one:
+    a raw binding in any branch keeps the launch in the class.
+    """
+    candidate = program
+    if isinstance(candidate, (ast.List, ast.Tuple)) and candidate.elts:
+        candidate = candidate.elts[0]
+    if isinstance(candidate, ast.Name):
+        bindings = _bindings_for_name(candidate.id, call, parents)
+        if bindings:
+            return bindings
+    return [candidate]
 
 
 def _shebang_raw_nodes(node: ast.AST) -> list[ast.AST]:
@@ -386,19 +385,26 @@ def _violations_in_file(path: Path, source: str) -> list[Violation]:
             keywords = {k.arg: k.value for k in node.keywords if k.arg}
             program, origin = _program_expression(node)
             if program is not None:
-                resolved = _resolve_program(program, node, parents)
-                raw = _disallowed_raw(resolved)
-                if raw:
+                raw: list[ast.AST] = []
+                for value in _program_bindings(program, node, parents):
+                    raw.extend(_disallowed_raw(value))
+                raw_nodes = list(
+                    {(raw_node.lineno, raw_node.col_offset): raw_node for raw_node in raw}.values()
+                )
+                if raw_nodes:
                     category = "executable" if origin == "executable" else (
                         "direct" if _contains_raw(program) else "alias"
                     )
                     found.append(
                         Violation(
                             path,
-                            raw[0].lineno,
+                            raw_nodes[0].lineno,
                             category,
                             f"{ast.unparse(program)}",
-                            tuple((raw_node.lineno, raw_node.col_offset) for raw_node in raw),
+                            tuple(
+                                (raw_node.lineno, raw_node.col_offset)
+                                for raw_node in raw_nodes
+                            ),
                         )
                     )
             env = keywords.get("env")
@@ -517,6 +523,17 @@ _SEEDED = {
         "PY = sys.executable\n"
         "flag = True\n"
         "y = subprocess.run([PY, 'x.py']) if flag else None\n",
+        "alias",
+    ),
+    "branch_shadow": (
+        "import subprocess, sys\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def run(prelude):\n"
+        "    if prelude is None:\n"
+        "        argv = [sys.executable, 'x.py']\n"
+        "    else:\n"
+        "        argv = [CHILD_PYTHON, 'x.py']\n"
+        "    return subprocess.run(argv)\n",
         "alias",
     ),
 }

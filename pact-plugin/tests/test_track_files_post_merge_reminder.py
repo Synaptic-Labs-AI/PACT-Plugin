@@ -23,7 +23,6 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -73,7 +72,7 @@ def _run(root: Path, frame: dict, *, prelude: str | None = None) -> subprocess.C
     """Run the real hook. With a prelude, run it in a wrapper that executes the
     prelude first and then the hook file as __main__."""
     if prelude is None:
-        argv = [sys.executable, str(HOOK)]
+        argv = [CHILD_PYTHON, str(HOOK)]
         env = _env(root)
     else:
         code = f"{prelude}\nimport runpy\nrunpy.run_path({str(HOOK)!r}, run_name='__main__')\n"

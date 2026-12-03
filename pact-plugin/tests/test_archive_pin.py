@@ -1769,7 +1769,8 @@ class TestArchivePin_RealCLI:
         stderr as its non-vacuity control, on the grounds that `save` writes an
         embedding progress bar. That bar is not a property of this code. It is
         a property of the interpreter's dependency set and the model cache,
-        because `_run_memory_cli` spawns `sys.executable` — so the child
+        because `_run_memory_cli` spawns the captured `CHILD_PYTHON`
+        constant — so the child
         inherits whatever packages the parent has.
 
         MEASURED, and the direction is the opposite of the obvious guess: with

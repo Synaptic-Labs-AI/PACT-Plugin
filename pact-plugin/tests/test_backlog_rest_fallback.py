@@ -109,7 +109,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import threading
 import time
 from typing import Callable, cast
@@ -1063,7 +1062,7 @@ def test_r1_run_capture_survives_nul_bytes_and_undecodable_output():
     """
     assert backlog._run_capture(["git", "-C", "/no\x00such", "status"]) is None
     script = "import sys; sys.stdout.buffer.write(b'ok \\xff')"
-    assert backlog._run_capture([sys.executable, "-c", script]) == "ok �"
+    assert backlog._run_capture([CHILD_PYTHON, "-c", script]) == "ok �"
     assert backlog._origin_repo_slug("/no\x00such") is None
 
 
