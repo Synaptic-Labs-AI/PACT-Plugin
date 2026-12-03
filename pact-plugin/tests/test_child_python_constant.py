@@ -13,6 +13,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 import helpers
 
 
@@ -47,3 +49,29 @@ def test_a_chdir_after_import_does_not_change_the_value(monkeypatch, tmp_path: P
     monkeypatch.chdir(tmp_path)
     assert helpers.CHILD_PYTHON == before
     assert os.path.samefile(helpers.CHILD_PYTHON, real)
+
+
+def test_a_relative_spelling_and_a_chdir_leave_the_constant_unchanged(
+    monkeypatch, tmp_path: Path
+) -> None:
+    # The discriminating arm: a call-time implementation resolves the
+    # relative spelling against tmp_path and fails; the constant cannot.
+    real = os.path.abspath(sys.executable)
+    relative = os.path.join(os.curdir, os.path.relpath(real))
+    assert not os.path.isabs(relative)
+    monkeypatch.setattr(sys, "executable", relative)
+    monkeypatch.chdir(tmp_path)
+    assert helpers.CHILD_PYTHON == real
+    assert os.path.samefile(helpers.CHILD_PYTHON, real)
+
+
+def test_a_non_string_or_empty_executable_is_refused_at_import(monkeypatch) -> None:
+    original = sys.executable
+    for bad in ("", None):
+        monkeypatch.setattr(sys, "executable", bad)
+        try:
+            with pytest.raises(RuntimeError):
+                importlib.reload(helpers)
+        finally:
+            monkeypatch.setattr(sys, "executable", original)
+            importlib.reload(helpers)

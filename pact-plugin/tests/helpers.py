@@ -25,6 +25,11 @@ from typing import Any
 # to its start directory; a child launched by that spelling from another cwd
 # is not found. Captured once, because a later chdir would make a call-time
 # abspath resolve against the wrong directory.
+if not isinstance(sys.executable, str) or not sys.executable:
+    raise RuntimeError(
+        "helpers.CHILD_PYTHON needs a non-empty string sys.executable; "
+        f"got {sys.executable!r}"
+    )
 CHILD_PYTHON = os.path.abspath(sys.executable)
 
 
