@@ -262,6 +262,13 @@ Sections-passed denominator is 3 per the runbook's three arms (§2 arm 0, §3 ar
 | 2026-12-03 | test-engineer | 4.8.42 candidate (abd7ecc) | 2/4 — RED | n/a | Control-extended run: production terminal/drain reproduced; direct stopped-latch role/state control passed before acceptance. The role notification was observed submitted, but zero acceptance calls completed during the authorized 300-second controls budget; watchdog restored at 18:15:47Z. Watcher matrix remains separately green, not a live-arm claim. All 92 installed files match main, addition/bytecode absent, stock smokes pass, no tmux server. No retry. |
 
 Sections-passed denominator is 4 per the runbook's terminal/drain, resolution,
-watcher, and stock/restore sections. No final-head run is recorded yet; do not
-fill the row from PREPARE evidence. Any installed-plugin patch requires fresh
-explicit user permission immediately before patching.
+watcher, and stock/restore sections. The evidence SHAs are `5dcab96d`, `5b5f140`,
+and `abd7ecc`. The latter two are evidence-only ledger commits, as is review head
+`db4672d`; the production hook tree is identical from `5dcab96d` through
+`db4672d`, and no run at `db4672d` is claimed. Production terminal/drain and the
+direct stopped-latch role/state control passed twice. Production live
+acceptance/rejection/revision did not complete, including zero acceptances during
+the authorized 300-second extension at `abd7ecc`. The user accepted the combined
+evidence for peer review and ruled out further live runs; the RED rows remain
+unchanged. Any installed-plugin patch requires fresh explicit user permission
+immediately before patching.

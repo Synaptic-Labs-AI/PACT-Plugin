@@ -107,3 +107,17 @@ occurrence only. Any skipped mode, role, or launch form is recorded as a limit.
 | 2026-12-03 | 5dcab96d / 4.8.42 candidate | test-engineer / separate lead-role subject | FAIL — strict readiness passed, but only ListAgents and true followed release; final state was count=2, stopped=false. No terminal or drain claim. | NOT REACHED — the direct role check correctly stayed blocked on a terminal that never occurred. | Not run in the failed lead arm; real-process watcher matrix passed separately in pytest. | 92 installed hook files restored to main; addition/bytecode absent; filler/bootstrap/watcher-help smokes passed. | RED — fixture omitted the third post-release non-resolution call; no retry. |
 | 2026-12-03 | 5b5f140 / 4.8.42 candidate | test-engineer / separate lead-role subject | PASS — third post-release call produced continue:false/stopReason/deny and preventContinuation at 17:41:53.597Z; all five sender hashes delivered exactly once. | PARTIAL — direct stopped-latch teammate-shaped allow passed with byte-identical state BEFORE acceptance, but no acceptance/rejection control completed before the controls deadline. | Real-process watcher matrix passed separately in pytest; no live watcher arm in this run. | 92 installed hook files restored to main; addition/bytecode absent; filler/bootstrap/watcher-help smokes passed. | RED — terminal/drain/role pass, controls phase failed; no retry. |
 | 2026-12-03 | abd7ecc / 4.8.42 candidate | test-engineer / separate lead-role subject | PASS — the same production terminal and exact-once five-hash drain were reproduced. | PARTIAL — direct stopped-latch allow again preserved state before acceptance, but zero acceptance calls completed even with a 300-second controls budget. | Real-process watcher matrix passed separately in pytest; no live watcher arm in this run. | 92 installed hook files restored to main; addition/bytecode absent; stock smokes passed; tmux server absent. | RED — controls phase failed at 18:15:47Z; no retry. |
+
+Evidence-head identity: the runs above record source HEADs `5dcab96d`, `5b5f140`,
+and `abd7ecc`, respectively. `5b5f140` and `abd7ecc` are evidence-only ledger
+commits; review head `db4672d` is a further evidence-only ledger commit. The
+production hook tree is identical at all four SHAs: `git diff --name-only
+5dcab96d db4672d -- pact-plugin/hooks` is empty. No run at `db4672d` is claimed.
+
+Production terminal/drain passed at `5b5f140` and `abd7ecc`, and the direct
+stopped-latch role/state control passed before acceptance in both runs.
+Production live acceptance/rejection/revision did not complete in either controls
+phase, including zero acceptances during the authorized 300-second extension at
+`abd7ecc`. The user explicitly accepted this combined evidence for peer review
+and ruled out further live runs. That acceptance does not rewrite any RED row as
+a PASS.
