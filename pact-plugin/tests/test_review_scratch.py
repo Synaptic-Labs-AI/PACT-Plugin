@@ -1618,7 +1618,11 @@ def test_tmpdir_warning_names_the_bench_budget(tmp_path, capsys, monkeypatch):
     )
     assert rc == 0
     assert "51-char budget" in err
-    assert "native_eval.py:58-61" in err
+    assert "external evaluation harness's sandbox bridge" in err
+    assert "native_eval.py" not in err, (
+        "consumer stderr must name the budget, not cite the repository path "
+        "that happens to define it"
+    )
 
 
 def test_cli_help_and_usage_errors_teach_examples():
@@ -2349,3 +2353,324 @@ def test_exit3_manual_sweep_quotes_the_parent_path(tmp_path, capsys, monkeypatch
     assert out == ""
     assert f"find '{parent}'" in err
     assert f"find {parent} " not in err
+
+
+# ---------------------------------------------------------------------------
+# Cycle-2 arms: the override as the deciding value, mode repair, the pinned
+# root against a retargeted --root component, the label bound, a swapped lane,
+# the kept= count, and the stale-failure report.
+# ---------------------------------------------------------------------------
+
+
+def test_free_space_override_is_the_deciding_value(tmp_path, capsys, monkeypatch):
+    """25 GiB free must fail a 30 GiB threshold and pass a 20 GiB one.
+
+    Both values differ from the 15 GiB default, so a regression that validates
+    --min-free-gb but keeps the default for the decision reds here; every arm
+    that uses the default (or a value that agrees with it on this runner)
+    stays green."""
+    root = make_root(tmp_path)
+    monkeypatch.setattr(
+        review_scratch.shutil,
+        "disk_usage",
+        lambda _path: types.SimpleNamespace(free=25 * 1024 ** 3),
+    )
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "30"
+    )
+    assert rc == 3
+    assert out == ""
+    assert not (root / "r01").exists()
+    assert "threshold 30 GiB" in err
+
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "20"
+    )
+    assert rc == 0, err
+    payload = json.loads(out)
+    assert payload["round_dir"] == str(root / "r01")
+    assert (root / "r01" / "tmp").is_dir()
+
+
+def test_free_space_override_from_the_environment_is_the_deciding_value(
+    tmp_path, capsys, monkeypatch
+):
+    root = make_root(tmp_path)
+    monkeypatch.setenv("PACT_REVIEW_MIN_FREE_GB", "30")
+    monkeypatch.setattr(
+        review_scratch.shutil,
+        "disk_usage",
+        lambda _path: types.SimpleNamespace(free=25 * 1024 ** 3),
+    )
+    rc, out, err = run(capsys, "begin", "--root", str(root), "--label", "r01")
+    assert rc == 3
+    assert out == ""
+    assert not (root / "r01").exists()
+    assert "threshold 30 GiB" in err
+
+
+def test_session_marker_is_created_with_mode_0600(tmp_path, capsys):
+    root = make_root(tmp_path)
+    rc, _out, _err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0
+    marker = root / review_scratch.SESSION_MARKER
+    assert marker.is_file()
+    assert stat.S_IMODE(os.stat(marker).st_mode) == 0o600
+
+
+@pytest.mark.parametrize("mode", [0o000, 0o100])
+def test_non_readable_target_tmp_is_repaired(tmp_path, capsys, mode):
+    """A target tmp we own but cannot read is repaired, not refused: the
+    create-phase fchmod recovers the open by chmodding through the parent."""
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r01")
+    tmp_dir = round_dir / "tmp"
+    tmp_dir.mkdir()
+    os.chmod(tmp_dir, mode)
+    try:
+        rc, out, err = run(
+            capsys, "begin", "--root", str(root), "--label", "r01",
+            "--min-free-gb", "0",
+        )
+    finally:
+        if tmp_dir.exists():
+            os.chmod(tmp_dir, 0o700)
+    assert rc == 0, err
+    assert json.loads(out)["round_dir"] == str(round_dir)
+    assert stat.S_IMODE(os.stat(tmp_dir).st_mode) == 0o700
+
+
+def test_non_readable_target_round_is_repaired(tmp_path, capsys):
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r01")
+    os.chmod(round_dir, 0o300)
+    try:
+        rc, out, err = run(
+            capsys, "begin", "--root", str(root), "--label", "r01",
+            "--min-free-gb", "0",
+        )
+    finally:
+        if round_dir.exists():
+            os.chmod(round_dir, 0o700)
+    assert rc == 0, err
+    assert json.loads(out)["round_dir"] == str(round_dir)
+    assert stat.S_IMODE(os.stat(round_dir).st_mode) == 0o700
+
+
+@pytest.mark.parametrize("command", ["begin", "end"])
+def test_label_over_the_name_max_bound_is_refused_before_any_prune(
+    tmp_path, capsys, command
+):
+    """A label matching r<digits> but longer than NAME_MAX is a clean refusal;
+    the validation runs before any pruning or deletion."""
+    root = make_root(tmp_path)
+    retained = make_round(root, "r0", files=("keep.txt",))
+    label = "r" + "1" * 255  # 256 bytes: r<digits>, over the 255-byte bound
+    assert len(os.fsencode(label)) == 256
+    argv = ["--root", str(root), "--label", label]
+    if command == "begin":
+        argv.extend(["--min-free-gb", "0"])
+    rc, out, err = run(capsys, command, *argv)
+    assert rc == 2
+    assert "label must be at most 255 bytes" in err
+    assert out == ""
+    assert (retained / "keep.txt").is_file()
+
+
+def test_registered_lane_swapped_for_a_symlink_is_skipped(tmp_path, capsys):
+    """A registered lane directory replaced by a symlink is warned about and
+    not followed; the victim's tmp survives."""
+    root = make_root(tmp_path)
+    previous = make_round(root, "r0", mtime=3_000)
+    register_lane(previous, "cold")
+    victim = tmp_path / "victim-lane"
+    (victim / "tmp").mkdir(parents=True)
+    (victim / "tmp" / "keep.txt").write_text("keep", encoding="utf-8")
+    (previous / "cold").symlink_to(victim, target_is_directory=True)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r1", "--keep", "2",
+        "--min-free-gb", "0",
+    )
+    assert rc == 0, err
+    assert f"skipped {previous / 'cold'}: symlink" in err
+    assert (previous / "cold").is_symlink()
+    assert (victim / "tmp" / "keep.txt").is_file()
+
+
+def test_begin_kept_count_excludes_unsafe_skipped_rounds(tmp_path, capsys):
+    """kept= is the cap's survivors plus the target round, not every rNN
+    directory present; an unsafe skipped round is not counted as kept."""
+    root = make_root(tmp_path)
+    survivor = make_round(root, "r02", mtime=1_000)
+    unsafe = make_round(root, "r03", mtime=2_000, files=("keep.txt",))
+    os.chmod(unsafe, 0o770)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r04", "--keep", "2",
+        "--min-free-gb", "0",
+    )
+    assert rc == 0, err
+    assert "kept=2" in err
+    assert f"skipped {unsafe}" in err
+    assert survivor.is_dir()
+    assert (unsafe / "keep.txt").is_file()
+    assert (root / "r04").is_dir()
+
+
+def _record_tmp_clear_failure(monkeypatch, target_round, ghost):
+    """Record a tmp-clear failure for ghost without touching the tree."""
+    real_clear = review_scratch._clear_tmp_once
+
+    def recording_clear(round_path, failures, warnings, parent_fd=None, name=None):
+        if os.fspath(round_path) == os.fspath(target_round):
+            failures.append((ghost, "PermissionError: simulated"))
+            return
+        return real_clear(round_path, failures, warnings, parent_fd, name)
+
+    monkeypatch.setattr(review_scratch, "_clear_tmp_once", recording_clear)
+
+
+def test_stale_tmp_clear_failure_is_not_reported_after_the_extra_prune(
+    tmp_path, capsys, monkeypatch
+):
+    """A recorded failure whose round the same invocation's extra prune removed
+    is not a leftover: begin exits 0 and names neither failed= nor the path."""
+    root = make_root(tmp_path)
+    r01 = make_round(root, "r01", mtime=1_000, files=("tmp/ghost.txt",))
+    make_round(root, "r02", mtime=2_000)
+    ghost = os.path.join(str(r01), "tmp", "ghost.txt")
+    _record_tmp_clear_failure(monkeypatch, r01, ghost)
+    frees = iter([0, 10 ** 15])
+    monkeypatch.setattr(
+        review_scratch.shutil,
+        "disk_usage",
+        lambda _path: types.SimpleNamespace(free=next(frees)),
+    )
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r02", "--keep", "2",
+        "--min-free-gb", "100",
+    )
+    assert rc == 0, err
+    assert not r01.exists()
+    assert "failed=" not in err
+    assert "ghost.txt" not in err
+
+
+def test_surviving_tmp_clear_failure_is_still_reported(
+    tmp_path, capsys, monkeypatch
+):
+    """The stale-failure filter must not suppress a genuine leftover: with no
+    extra prune, the same recorded failure yields exit 4 and names the path."""
+    root = make_root(tmp_path)
+    r01 = make_round(root, "r01", mtime=1_000, files=("tmp/ghost.txt",))
+    make_round(root, "r02", mtime=2_000)
+    ghost = os.path.join(str(r01), "tmp", "ghost.txt")
+    _record_tmp_clear_failure(monkeypatch, r01, ghost)
+    monkeypatch.setattr(
+        review_scratch.shutil,
+        "disk_usage",
+        lambda _path: types.SimpleNamespace(free=20 * 1024 ** 3),
+    )
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r02", "--keep", "2",
+        "--min-free-gb", "0",
+    )
+    assert rc == 4
+    assert f"; failed={ghost}:" in err
+    assert r01.is_dir()
+    assert (r01 / "tmp" / "ghost.txt").is_file()
+
+
+def _retarget_fixture(tmp_path):
+    """A real root behind a symlinked parent, and a victim root with a
+    different session marker, both named pact-review-seam."""
+    session = "seam"
+    real_parent = tmp_path / "realp"
+    victim_parent = tmp_path / "victimp"
+    real_parent.mkdir()
+    victim_parent.mkdir()
+    real_root = real_parent / f"pact-review-{session}"
+    victim_root = victim_parent / f"pact-review-{session}"
+    for path in (real_root, victim_root):
+        path.mkdir(mode=0o700)
+    (real_root / review_scratch.SESSION_MARKER).write_text(
+        session + "\n", encoding="utf-8"
+    )
+    (victim_root / review_scratch.SESSION_MARKER).write_text(
+        "othertag\n", encoding="utf-8"
+    )
+    real_r01 = real_root / "r01"
+    (real_r01 / "tmp").mkdir(parents=True)
+    (real_r01 / "tmp" / "real.txt").write_text("real", encoding="utf-8")
+    (real_root / "r02").mkdir()
+    victim_r01 = victim_root / "r01"
+    (victim_r01 / "tmp").mkdir(parents=True)
+    (victim_r01 / "tmp" / "keep.txt").write_text("keep", encoding="utf-8")
+    # mkdir's mode is umask-masked; a group-writable umask would otherwise
+    # make the safety check refuse the fixture round rather than test the pin.
+    for path in (
+        real_r01,
+        real_r01 / "tmp",
+        real_root / "r02",
+        victim_r01,
+        victim_r01 / "tmp",
+    ):
+        os.chmod(path, 0o700)
+    link = tmp_path / "link"
+    link.symlink_to(real_parent, target_is_directory=True)
+    return session, real_root, victim_root, link
+
+
+def _retarget_after_the_round_check(tmp_path, link, victim_parent, monkeypatch):
+    """Retarget the --root's parent link right after the round safety check,
+    the seam the fix pins: every later step must still use the real root."""
+    real_check = review_scratch.check_dir_safety
+
+    def retargeting_check(path, role):
+        real_check(path, role)
+        if role == "round":
+            fresh = tmp_path / "link.new"
+            fresh.symlink_to(victim_parent, target_is_directory=True)
+            os.replace(fresh, link)
+
+    monkeypatch.setattr(review_scratch, "check_dir_safety", retargeting_check)
+
+
+def test_end_pins_the_root_against_a_retargeted_parent(
+    tmp_path, capsys, monkeypatch
+):
+    session, real_root, victim_root, link = _retarget_fixture(tmp_path)
+    _retarget_after_the_round_check(
+        tmp_path, link, victim_root.parent, monkeypatch
+    )
+    rc, out, err = run(
+        capsys, "end", "--root", str(link / f"pact-review-{session}"),
+        "--session", session, "--label", "r01",
+    )
+    assert rc == 0, err
+    assert out == ""
+    assert not (real_root / "r01").exists()
+    assert (victim_root / "r01" / "tmp" / "keep.txt").is_file()
+
+
+def test_begin_pins_the_root_against_a_retargeted_parent(
+    tmp_path, capsys, monkeypatch
+):
+    session, real_root, victim_root, link = _retarget_fixture(tmp_path)
+    _retarget_after_the_round_check(
+        tmp_path, link, victim_root.parent, monkeypatch
+    )
+    rc, out, err = run(
+        capsys, "begin", "--root", str(link / f"pact-review-{session}"),
+        "--session", session, "--label", "r02", "--keep", "1",
+        "--min-free-gb", "0",
+    )
+    assert rc == 0, err
+    payload = json.loads(out)
+    assert payload["root"] == os.path.realpath(str(real_root))
+    assert "kept=1" in err
+    assert "pruned=1" in err
+    assert not (real_root / "r01").exists()
+    assert (real_root / "r02").is_dir()
+    assert (victim_root / "r01" / "tmp" / "keep.txt").is_file()

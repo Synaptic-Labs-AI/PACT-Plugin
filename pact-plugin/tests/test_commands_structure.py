@@ -1549,6 +1549,19 @@ class TestRefreshCommandStructure:
         assert "the first 8 characters of the session id" in region, (
             "refresh.md lost the session-tag fallback"
         )
+        assert (
+            "with the 8 characters after `session-` in the team name in place "
+            "of `3f2a9c1e`"
+        ) in region, (
+            "refresh.md lost the shared session-tag derivation — the literal "
+            "example does not tell the lead how to compute the tag"
+        )
+        assert (
+            "Report a non-zero exit and continue the refresh; a leftover path "
+            "on exit 4 is recorded, not retried"
+        ) in region, (
+            "refresh.md lost the post-failure report-and-continue rule"
+        )
         loop_close = "EXPECTED post-state"
         prune_sentence = "After the teammate loop, prune review scratch"
         assert loop_close in region, (
@@ -1853,6 +1866,19 @@ class TestPauseShutdownStructure:
         )
         assert "the first 8 characters of the session id" in region, (
             "pause.md lost the session-tag fallback"
+        )
+        assert (
+            "with the 8 characters after `session-` in the team name in place "
+            "of `3f2a9c1e`"
+        ) in region, (
+            "pause.md lost the shared session-tag derivation — the literal "
+            "example does not tell the lead how to compute the tag"
+        )
+        assert (
+            "Report a non-zero exit and continue the pause; a leftover path "
+            "on exit 4 is recorded, not retried"
+        ) in region, (
+            "pause.md lost the post-failure report-and-continue rule"
         )
         loop_close = "EXPECTED post-state"
         prune_sentence = "After the teammate loop, prune review scratch"

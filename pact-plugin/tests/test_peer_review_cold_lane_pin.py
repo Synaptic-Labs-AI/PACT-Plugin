@@ -624,14 +624,19 @@ class TestReviewScratchLifecycle:
         ("The cold call omits `--lane`", "the no-lane cold call"),
         ("`begin` exits 1 (usage), 2 (a refused root, session or label) or 3 "
          "(free space below the threshold or unmeasurable) without creating a "
-         "round and prints no JSON", (
-         "the begin failure contract — no round and no JSON on 1/2/3")),
+         "usable round and prints no JSON", (
+         "the begin failure contract — no usable round and no JSON on 1/2/3")),
         ("do not dispatch into the round", "the no-dispatch consequence"),
         ("surface the refusal to the user", "the surfacing duty"),
-        ("Exit 1 also covers a creation failure after the retention prune: "
-         "its message names the rounds already pruned as `pruned=<labels>`, "
-         "so treat them as gone before re-running", (
-         "the exit-1 post-prune creation-failure disclosure")),
+        ("Exit 1 or 2 also covers a creation failure after the retention "
+         "prune: its message names the rounds already pruned as "
+         "`pruned=<labels>`, so treat them as gone before re-running", (
+         "the exit-1/2 post-prune creation-failure disclosure")),
+        ("A creation failure can leave a leftover only when the cleanup that "
+         "follows it also fails: that exit message names the leftover path as "
+         "`failed=<path>: <error>`, and the round still counts as not started — "
+         "record the leftover path with the refusal", (
+         "the usable-round creation-failure leftover sentence")),
         ("On exit 1 or 2, fix the flag, root, session or label and re-run", (
          "the exit-1/2 fix-and-rerun route")),
         ('if the re-run cannot proceed, record the round as not started as the '
@@ -667,6 +672,14 @@ class TestReviewScratchLifecycle:
          "the paired end call, with the session tag")),
         ("If `end` exits 4, record the leftover path it reports in the review doc and continue", (
          "the exit-4 non-fatal path")),
+        ("If `end` exits 1 or 2, record the refusal and the round path in the "
+         "review doc and continue; the refusal leaves the round in place", (
+         "the end exit-1/2 record-and-continue rule")),
+        ("`end` refuses on an untrusted root before it can report `absent=` — "
+         "an unsafe root or a session marker that does not match; that "
+         "fail-closed ordering is deliberate, so exit 2 is never evidence that "
+         "the round is gone", (
+         "the fail-closed absent= ordering")),
         ("The review doc, not the round directory, holds the verbatim cold record", (
          "the record's durable home")),
     ])
@@ -709,6 +722,52 @@ class TestReviewScratchLifecycle:
                 f"the {{scratch_dir}} definition lost {lost} ({token!r})"
             )
 
+    def test_task_b_template_carries_the_scratch_handoff(self):
+        """The paste-ready Task B template is what a lead copies; the lane and
+        lane_tmp handoff must be on the template itself, not only in prose."""
+        region = _region(
+            _peer_review_text(),
+            "SCRATCH: your scratch path is",
+            "peer-review.md",
+        )
+        for token, lost in (
+            ("the `lane` path the review-scratch helper's `begin --lane` "
+             "prints (<scratch_dir>/<lane>)", "the lane path the helper prints"),
+            ("the `lane_tmp` path it prints (<scratch_dir>/<lane>/tmp)", (
+             "the lane_tmp path the helper prints")),
+            ("Write probe copies and clones under your scratch path, never at "
+             "the scratchpad root", "the reviewer's write location"),
+            ("set TMPDIR to your temp directory for every test and lint "
+             "command; never pass --basetemp", (
+             "the per-lane TMPDIR rule and basetemp bar")),
+        ):
+            assert token in region, (
+                f"the Task B creation template lost {lost} ({token!r})"
+            )
+
+    def test_numbered_step_two_requires_the_scratch_handoff(self):
+        """The numbered Teachback-Gated Dispatch steps are the checklist a lead
+        follows; step 2 must require the same lane/lane_tmp handoff."""
+        region = _region(
+            _peer_review_text(),
+            "- Task B's `description` carries the review mission",
+            "peer-review.md",
+        )
+        for token, lost in (
+            ("the scratch handoff the Review scratch paragraph above defines", (
+             "the reference to the Review scratch paragraph")),
+            ("the `<scratch_dir>/<lane>` path the `begin --lane` call printed "
+             "as the reviewer's scratch path", "the lane path handoff"),
+            ("the rule to write probe copies there and never at the scratchpad root", (
+             "the write-location rule")),
+            ("the `<scratch_dir>/<lane>/tmp` directory (the `lane_tmp` path the "
+             "call prints) to set as `TMPDIR` for every test and lint command "
+             "(never `--basetemp`)", "the lane_tmp TMPDIR handoff"),
+        ):
+            assert token in region, (
+                f"numbered step 2 lost {lost} ({token!r})"
+            )
+
     @pytest.mark.parametrize("token, lost", [
         ("TMPDIR", "the TMPDIR variable name"),
         ("{scratch_dir}/tmp", "the per-round temp directory"),
@@ -747,6 +806,16 @@ class TestReviewScratchLifecycle:
              "actually dispatched", "the mid-round end-state definition"),
             ("stop the reviewers already running with `TaskStop` first and end "
              "the round at that end state", "the round-path refusal recovery"),
+            ("Exit 3 is not this case: its free-space message names the root, "
+             "but it keeps the exit-3 disposition above, so the reviewers "
+             "already dispatched run to their own end state", (
+             "the exit-3-is-not-the-round-path-refusal clarification")),
+            ("fix what the refusal names — make an unsafe path private and "
+             "owned by the current user — and retry `end` once; if it still "
+             "exits 2, or the refusal is a session marker mismatch that a "
+             "permission change cannot fix, record the refusal and the round "
+             "path in the review doc and continue, leaving the round on disk "
+             "named in that record", "the end recovery fallback"),
             ("A mid-round refusal is never the round-not-started case", (
              "the mid-round versus not-started distinction")),
             ("When the cold `begin` used an explicit `--min-free-gb` (or the "
@@ -785,13 +854,18 @@ class TestReviewScratchLifecycle:
 
 
 class TestReviewScratchCrossFile:
-    """Cold #6: one root/session expression across the four call sites.
+    """One root/session expression, and one session-tag derivation, across the
+    four call sites.
 
     The per-file count makes editing a single site's tag derivation red.
     """
 
     FILES = ("peer-review.md", "wrap-up.md", "pause.md", "refresh.md")
     INVOCATION = '--session 3f2a9c1e --root "${TMPDIR:-/tmp}/pact-review-3f2a9c1e"'
+    DERIVATION = (
+        "with the 8 characters after `session-` in the team name in place of "
+        "`3f2a9c1e`"
+    )
     FALLBACK = "the first 8 characters of the session id"
     PLUGIN_ROOT_INVOCATION = '"{plugin_root}/scripts/review_scratch.py"'
 
@@ -801,6 +875,11 @@ class TestReviewScratchCrossFile:
         assert text.count(self.INVOCATION) == 1, (
             f"commands/{name} must carry the shared --session/--root invocation "
             f"exactly once; found {text.count(self.INVOCATION)}"
+        )
+        assert text.count(self.DERIVATION) == 1, (
+            f"commands/{name} must carry the shared session-tag derivation "
+            f"exactly once; found {text.count(self.DERIVATION)} — the literal "
+            f"example alone does not tell the lead how to compute the tag"
         )
         assert text.count(self.FALLBACK) == 1, (
             f"commands/{name} must carry the session-tag fallback exactly once; "
@@ -1883,15 +1962,28 @@ class TestClassGuards:
     """
 
     def test_every_placeholder_in_the_section_is_defined(self):
-        section = _cold_section().replace(_placeholder_list(), "")
         # {plugin_root} is the session-context placeholder the journal blocks in
         # the same command files use; the lead fills it from the SessionStart
-        # "Plugin root:" line, not from the cold prompt's placeholder list.
-        used = set(PLACEHOLDER.findall(section)) - {"{plugin_root}"}
+        # "Plugin root:" line. The exemption is LEAD-FACING ONLY: inside the
+        # fenced prompt the placeholder list is the only definition, so
+        # {plugin_root} there is an undefined placeholder like any other.
         defined = set(PLACEHOLDER.findall(_placeholder_list()))
-        assert used <= defined, (
-            f"the cold lane uses placeholders the lead is never told how to "
-            f"fill: {sorted(used - defined)!r}"
+        prompt = _prompt()
+        assert "{plugin_root}" not in prompt, (
+            "the fenced cold prompt carries the session {plugin_root} "
+            "placeholder; the prompt's placeholder list does not define it, and "
+            "the session placeholder is for lead-facing prose only"
+        )
+        prompt_used = set(PLACEHOLDER.findall(prompt))
+        assert prompt_used <= defined, (
+            f"the cold prompt uses placeholders the lead is never told how to "
+            f"fill: {sorted(prompt_used - defined)!r}"
+        )
+        lead_prose = _lead_prose().replace(_placeholder_list(), "")
+        lead_used = set(PLACEHOLDER.findall(lead_prose)) - {"{plugin_root}"}
+        assert lead_used <= defined, (
+            f"the cold lane's lead-facing prose uses placeholders the lead is "
+            f"never told how to fill: {sorted(lead_used - defined)!r}"
         )
 
     def test_no_angle_bracket_slots(self):

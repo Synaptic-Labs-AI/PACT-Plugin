@@ -164,6 +164,19 @@ class TestStep3ReviewScratchSweep:
             "step 3 lost the session-tag fallback"
         )
         assert (
+            "with the 8 characters after `session-` in the team name in place "
+            "of `3f2a9c1e`"
+        ) in step3, (
+            "step 3 lost the shared session-tag derivation — the literal "
+            "example does not tell the lead how to compute the tag"
+        )
+        assert (
+            "Report a non-zero exit and continue the session; exit 4 names a "
+            "leftover path"
+        ) in step3, (
+            "step 3 lost the post-failure report-and-continue rule"
+        )
+        assert (
             "Run this only after every review round has reached its scratch "
             "end state as the peer-review command's Cold Reviewer Lane defines it"
         ) in step3, (

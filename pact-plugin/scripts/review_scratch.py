@@ -33,6 +33,13 @@ free space could not be measured (fail closed), 4 a deletion failed after one
 retry (leftover reported; begin still creates the round). An exit-3 refusal
 still reports the warnings collected so far and any failed= leftovers, and it
 takes precedence over exit 4 when both conditions hold.
+
+Output: begin prints exactly one JSON object on stdout when it creates the
+round, and also on an exit-4 begin (the round is usable). It prints no JSON on
+exit 1, 2 or 3; end and prune print no JSON at all. Every report line and
+warning goes to stderr. The payload keys are root, round_dir, scratch_dir,
+tmp, tmpdir_len and pruned, plus lane and lane_tmp (both null when --lane is
+omitted) and, only with --lane, lane_tmp_len.
 """
 
 import argparse
@@ -61,6 +68,9 @@ SESSION_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 # A lane names both its directory and its marker file; the 255-byte NAME_MAX
 # component budget is shared with the marker prefix.
 LANE_MAX_BYTES = 255 - len(LANE_MARKER_PREFIX)
+# A label names a round directory, so it takes the whole 255-byte component
+# budget; refuse over-long digits here instead of relying on lstat ENAMETOOLONG.
+LABEL_MAX_BYTES = 255
 GIB = 1024 ** 3
 DEFAULT_MIN_FREE_GB = 15.0
 TMPDIR_WARN_BYTES = 100
@@ -196,6 +206,16 @@ def path_state(path):
         raise Refusal(f"cannot inspect {path}: {exc}")
 
 
+def path_state_at(parent_fd, name, display_path):
+    """path_state for a name relative to an open directory descriptor."""
+    try:
+        return os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise Refusal(f"cannot inspect {display_path}: {exc}")
+
+
 def is_present(path):
     """True unless the path is gone; any other error counts as present (fail closed)."""
     try:
@@ -235,6 +255,40 @@ def read_session_marker(root):
             data = os.read(fd, 4096)
         except OSError as exc:
             raise Refusal(f"cannot read session marker {path}: {exc}")
+    finally:
+        os.close(fd)
+    text = data.decode("utf-8", "replace").strip()
+    return text or None
+
+
+def read_session_marker_at(root_fd, root_display):
+    """read_session_marker through an open root descriptor.
+
+    The descriptor pins the root: a later retarget of a symlinked --root
+    component cannot change which marker is read or which tree it guards.
+    """
+    display = os.path.join(root_display, SESSION_MARKER)
+    try:
+        fd = os.open(
+            SESSION_MARKER,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+            dir_fd=root_fd,
+        )
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise Refusal(f"cannot read session marker {display}: {exc}")
+    try:
+        try:
+            st = os.fstat(fd)
+        except OSError as exc:
+            raise Refusal(f"cannot inspect session marker {display}: {exc}")
+        if not stat.S_ISREG(st.st_mode):
+            raise Refusal(f"session marker must be a regular file: {display}")
+        try:
+            data = os.read(fd, 4096)
+        except OSError as exc:
+            raise Refusal(f"cannot read session marker {display}: {exc}")
     finally:
         os.close(fd)
     text = data.decode("utf-8", "replace").strip()
@@ -309,6 +363,20 @@ def check_session(root, session, warnings, adopt):
         )
 
 
+def check_session_at(root_fd, root_display, session, warnings):
+    """check_session(adopt=False) through an open root descriptor."""
+    marker = read_session_marker_at(root_fd, root_display)
+    if marker is None:
+        warnings.append(
+            f"review-scratch: warning: root has no session marker; proceeding: {root_display}"
+        )
+        return
+    if marker != session:
+        raise Refusal(
+            f"session marker {marker!r} does not match --session {session!r}: {root_display}"
+        )
+
+
 def lane_marker_state(round_dir, lane):
     """Return the marker path and its lstat (None when absent); other errors refuse."""
     path = os.path.join(round_dir, LANE_MARKER_PREFIX + lane)
@@ -342,7 +410,9 @@ def write_lane_marker(round_dir, lane):
         check_lane_marker(marker_path, st)
         return
     except OSError as exc:
-        raise Refusal(f"cannot write lane marker {path}: {exc}")
+        # An environmental create failure (quota, I/O, an odd NAME_MAX), not a
+        # safety refusal: exit 1, the same class as the other create failures.
+        raise UsageError(f"cannot write lane marker {path}: {exc}")
     os.close(fd)
 
 
@@ -362,6 +432,16 @@ def check_dir_safety(path, role):
         raise Refusal(
             f"{role} must be owned by the current user with no group/other write bit: {path}; "
             "use a private TMPDIR or a --root under a directory you own"
+        )
+
+
+def check_dir_safety_fd(fd, role, display_path):
+    """check_dir_safety on an already-open descriptor (the pinned root)."""
+    st = os.fstat(fd)
+    if st.st_uid != os.geteuid() or (st.st_mode & 0o022) != 0:
+        raise Refusal(
+            f"{role} must be owned by the current user with no group/other write bit: "
+            f"{display_path}; use a private TMPDIR or a --root under a directory you own"
         )
 
 
@@ -386,9 +466,30 @@ def report_unsafe(path, reason, warnings):
     warnings.append(f"review-scratch: warning: skipped {path}: {reason}")
 
 
-def _fchmod_private_dir(path):
-    """Set an already-created directory 0o700 through its descriptor, never a link."""
+def _fchmod_private_dir(path, recover=True):
+    """Set an already-created directory 0o700 through its descriptor, never a link.
+
+    A directory we own but cannot read (mode 000) cannot be opened directly, so
+    with recover=True the name is chmodded through its parent descriptor first
+    -- the same recovery open_dir_at uses -- rather than failing after a prune.
+    The root passes recover=False: an unopenable root is the documented usage
+    error, not a repairable round or lane.
+    """
     try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except PermissionError:
+        if not recover:
+            raise
+        parent = os.path.dirname(path) or os.curdir
+        name = os.path.basename(path)
+        parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            if not stat.S_ISDIR(st.st_mode):
+                raise
+            os.chmod(name, 0o700, dir_fd=parent_fd)
+        finally:
+            os.close(parent_fd)
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.ENOTDIR):
@@ -400,7 +501,7 @@ def _fchmod_private_dir(path):
         os.close(fd)
 
 
-def ensure_private_dir(path):
+def _ensure_private_dir(path, recover):
     """Create path and any missing parents 0o700, never following a leaf link."""
     missing = []
     probe = path
@@ -415,14 +516,26 @@ def ensure_private_dir(path):
             os.mkdir(component, 0o700)
         except FileExistsError:
             continue
-        _fchmod_private_dir(component)
+        _fchmod_private_dir(component, recover=recover)
     os.makedirs(path, mode=0o700, exist_ok=True)
-    _fchmod_private_dir(path)
+    _fchmod_private_dir(path, recover=recover)
+
+
+def ensure_private_dir(path):
+    """Create path and missing parents 0o700, repairing a non-readable target."""
+    _ensure_private_dir(path, recover=True)
+
+
+def ensure_private_root(path):
+    """Create the root 0o700; a non-readable root stays the documented exit 1."""
+    _ensure_private_dir(path, recover=False)
 
 
 def validate_label(label):
     if not ROUND_RE.fullmatch(label):
         raise Refusal(f"label must match r<digits>: {label!r}")
+    if len(os.fsencode(label)) > LABEL_MAX_BYTES:
+        raise Refusal(f"label must be at most {LABEL_MAX_BYTES} bytes: {label!r}")
 
 
 def validate_lane(lane):
@@ -612,21 +725,51 @@ def clear_dir_fd(fd, display_path, failures, warnings):
             failures.append((entry_path, f"{type(exc).__name__}: {exc}"))
 
 
+def _remove_tree_at(parent_fd, name, display_path, failures, warnings):
+    """Remove name relative to an open parent descriptor; never re-resolve it."""
+    fd = open_dir_at(parent_fd, name)
+    try:
+        os.fchmod(fd, 0o700)
+        clear_dir_fd(fd, display_path, failures, warnings)
+    finally:
+        os.close(fd)
+    os.rmdir(name, dir_fd=parent_fd)
+
+
 def _remove_tree_once(path, failures, warnings):
     """Remove path relative to its parent's fd; never re-resolve a checked name."""
-    parent = os.path.dirname(path)
-    name = os.path.basename(path)
-    parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    parent_fd = os.open(
+        os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    )
     try:
-        fd = open_dir_at(parent_fd, name)
-        try:
-            os.fchmod(fd, 0o700)
-            clear_dir_fd(fd, path, failures, warnings)
-        finally:
-            os.close(fd)
-        os.rmdir(name, dir_fd=parent_fd)
+        _remove_tree_at(parent_fd, os.path.basename(path), path, failures, warnings)
     finally:
         os.close(parent_fd)
+
+
+def safe_remove_at(parent_fd, name, display_path, warnings):
+    """safe_remove for a name inside an already-open root descriptor.
+
+    The descriptor is the containment boundary: every retry re-opens the same
+    name under the same fd, so retargeting the --root path cannot move the
+    deletion to another tree.
+    """
+    failures = []
+    for _ in range(2):
+        failures = []
+        try:
+            _remove_tree_at(parent_fd, name, display_path, failures, warnings)
+        except OSError as exc:
+            failures.append((display_path, f"{type(exc).__name__}: {exc}"))
+        if not failures:
+            return []
+        try:
+            os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return []
+        except OSError:
+            pass
+    return failures
 
 
 def safe_remove(path, warnings):
@@ -653,12 +796,14 @@ def inspect_warning(path, exc, warnings):
     warnings.append(f"review-scratch: warning: cannot inspect {path}: {exc}")
 
 
-def _clear_tmp_once(round_path, failures, warnings):
+def _clear_tmp_once(round_path, failures, warnings, parent_fd=None, name=None):
     """Empty <round>/tmp without removing tmp itself.
 
     lstat, not islink/isdir: those return False on EACCES, which would skip a
     mode-000 retained round's tmp silently. An inspection failure warns and
     leaves the tree alone; only a delete failure reaches the exit-4 report.
+    When parent_fd/name are given the round is opened relative to that
+    descriptor, so a retargeted --root cannot redirect the clear.
     """
     tmp = os.path.join(round_path, "tmp")
     try:
@@ -674,7 +819,12 @@ def _clear_tmp_once(round_path, failures, warnings):
     if not stat.S_ISDIR(st.st_mode):
         return
     try:
-        round_fd = os.open(round_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if parent_fd is None:
+            round_fd = os.open(
+                round_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            )
+        else:
+            round_fd = open_dir_at(parent_fd, name)
     except FileNotFoundError:
         return
     except OSError as exc:
@@ -746,15 +896,21 @@ def registered_lanes(round_fd, round_path, warnings):
     return lanes
 
 
-def _clear_lane_tmps_once(round_path, failures, warnings):
+def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd=None, name=None):
     """Empty <round>/<registered lane>/tmp for the lanes registered in the round.
 
     Only a lane with a begin-written marker is cleared, so a cold reviewer's
     clone (a direct child of the round) keeps its own tmp/; the round's own tmp
-    is handled by clear_tmp.
+    is handled by clear_tmp. When parent_fd/name are given the round is opened
+    relative to that descriptor, so a retargeted --root cannot redirect it.
     """
     try:
-        round_fd = os.open(round_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if parent_fd is None:
+            round_fd = os.open(
+                round_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            )
+        else:
+            round_fd = open_dir_at(parent_fd, name)
     except FileNotFoundError:
         return
     except OSError as exc:
@@ -769,7 +925,24 @@ def _clear_lane_tmps_once(round_path, failures, warnings):
                 continue
             except OSError as exc:
                 if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                    continue  # swapped for a link or a file after the scan
+                    # A registered lane swapped for a link or a plain file:
+                    # report it, as the symlinked-tmp branch above does, and
+                    # never follow it. lstat decides the reason because
+                    # O_DIRECTORY on a symlink reports ENOTDIR on Linux.
+                    try:
+                        lane_st = os.stat(
+                            lane, dir_fd=round_fd, follow_symlinks=False
+                        )
+                    except OSError:
+                        lane_st = None
+                    if lane_st is not None and stat.S_ISLNK(lane_st.st_mode):
+                        reason = "symlink"
+                    else:
+                        reason = "not a directory"
+                    warnings.append(
+                        f"review-scratch: warning: skipped {lane_path}: {reason}"
+                    )
+                    continue
                 inspect_warning(lane_path, exc, warnings)
                 continue
             try:
@@ -819,22 +992,22 @@ def _clear_lane_tmps_once(round_path, failures, warnings):
         os.close(round_fd)
 
 
-def clear_tmp(round_path, failures, warnings):
+def clear_tmp(round_path, failures, warnings, parent_fd=None, name=None):
     """Clear a retained round's tmp, retrying once with the retry's failures replaced."""
     for attempt in range(2):
         attempt_failures = []
-        _clear_tmp_once(round_path, attempt_failures, warnings)
+        _clear_tmp_once(round_path, attempt_failures, warnings, parent_fd, name)
         if not attempt_failures:
             return
         if attempt == 1:
             failures.extend(attempt_failures)
 
 
-def clear_lane_tmps(round_path, failures, warnings):
+def clear_lane_tmps(round_path, failures, warnings, parent_fd=None, name=None):
     """Clear retained lane tmps, retrying once with the retry's failures replaced."""
     for attempt in range(2):
         attempt_failures = []
-        _clear_lane_tmps_once(round_path, attempt_failures, warnings)
+        _clear_lane_tmps_once(round_path, attempt_failures, warnings, parent_fd, name)
         if not attempt_failures:
             return
         if attempt == 1:
@@ -872,30 +1045,50 @@ def write_exit3(message, warnings, failures):
 
 def cmd_end(args):
     root = validate_root(args.root, args.session)
+    # Pin the validated root once: every later operation uses the resolved
+    # path, so retargeting a symlinked --root component cannot move the marker
+    # read, the round check or the delete to another tree.
+    root_real = os.path.realpath(root)
     validate_label(args.label)
-    round_dir = os.path.join(root, args.label)
+    round_dir = os.path.join(root_real, args.label)
     warnings = []
     failures = []
-    root_state = path_state(root)
+    root_state = path_state(root_real)
     if root_state is None:
         status = f"absent={round_dir}"
     else:
         if not stat.S_ISDIR(root_state.st_mode):
-            raise Refusal(f"root exists and is not a directory: {root}")
-        check_dir_safety(root, "root")
-        check_session(root, args.session, warnings, adopt=False)
-        round_state = path_state(round_dir)
-        if round_state is None:
+            raise Refusal(f"root exists and is not a directory: {root_real}")
+        check_dir_safety(root_real, "root")
+        try:
+            root_fd = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            root_fd = None
+        except OSError as exc:
+            raise Refusal(f"cannot open root {root_real}: {exc}")
+        if root_fd is None:
             status = f"absent={round_dir}"
         else:
-            if not stat.S_ISDIR(round_state.st_mode):
-                raise Refusal(f"round is not a plain directory inside the root: {round_dir}")
-            root_real = os.path.realpath(root)
-            if os.path.dirname(os.path.realpath(round_dir)) != root_real:
-                raise Refusal(f"round is not a plain directory inside the root: {round_dir}")
-            check_dir_safety(round_dir, "round")
-            failures = safe_remove(round_dir, warnings)
-            status = f"removed={round_dir}" if not failures else f"left={round_dir}"
+            try:
+                check_dir_safety_fd(root_fd, "root", root_real)
+                check_session_at(root_fd, root_real, args.session, warnings)
+                round_state = path_state_at(root_fd, args.label, round_dir)
+                if round_state is None:
+                    status = f"absent={round_dir}"
+                else:
+                    if not stat.S_ISDIR(round_state.st_mode):
+                        raise Refusal(
+                            f"round is not a plain directory inside the root: {round_dir}"
+                        )
+                    check_dir_safety(round_dir, "round")
+                    failures = safe_remove_at(
+                        root_fd, args.label, round_dir, warnings
+                    )
+                    status = (
+                        f"removed={round_dir}" if not failures else f"left={round_dir}"
+                    )
+            finally:
+                os.close(root_fd)
     sys.stderr.write(f"review-scratch: end {args.label} {status}{format_failures(failures)}\n")
     for warning in warnings:
         sys.stderr.write(warning + "\n")
@@ -904,42 +1097,58 @@ def cmd_end(args):
 
 def cmd_prune(args):
     root = validate_root(args.root, args.session)
+    root_real = os.path.realpath(root)
     validate_keep(args.keep)
-    root_state = path_state(root)
+    root_state = path_state(root_real)
     if root_state is None:
         sys.stderr.write(
             f"review-scratch: prune keep={args.keep} kept=- pruned=- skipped=-\n"
         )
         return OK
     if not stat.S_ISDIR(root_state.st_mode):
-        raise Refusal(f"root exists and is not a directory: {root}")
-    check_dir_safety(root, "root")
+        raise Refusal(f"root exists and is not a directory: {root_real}")
+    check_dir_safety(root_real, "root")
     warnings = []
-    check_session(root, args.session, warnings, adopt=False)
     try:
-        candidates, scan_warnings, skipped = scan_rounds(root, os.path.realpath(root))
+        root_fd = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        sys.stderr.write(
+            f"review-scratch: prune keep={args.keep} kept=- pruned=- skipped=-\n"
+        )
+        return OK
     except OSError as exc:
-        raise Refusal(f"cannot read root {root}: {exc}")
-    warnings.extend(scan_warnings)
-    # Mirror begin's slot accounting: an unsafe round never consumes or
-    # displaces a safe one.
-    safe_candidates = []
-    for item in candidates:
-        reason = dir_unsafe_reason(item[0])
-        if reason is None:
-            safe_candidates.append(item)
-        else:
-            report_unsafe(item[0], reason, warnings)
-            skipped.append(item[1])
-    kept = safe_candidates[: args.keep]
-    pruned = []
-    failures = []
-    for path, _, _ in safe_candidates[args.keep:]:
-        removed = safe_remove(path, warnings)
-        if removed:
-            failures.extend(removed)
-        else:
-            pruned.append(path)
+        raise Refusal(f"cannot open root {root_real}: {exc}")
+    try:
+        check_dir_safety_fd(root_fd, "root", root_real)
+        check_session_at(root_fd, root_real, args.session, warnings)
+        try:
+            candidates, scan_warnings, skipped = scan_rounds(root_real, root_real)
+        except OSError as exc:
+            raise Refusal(f"cannot read root {root_real}: {exc}")
+        warnings.extend(scan_warnings)
+        # Mirror begin's slot accounting: an unsafe round never consumes or
+        # displaces a safe one.
+        safe_candidates = []
+        for item in candidates:
+            reason = dir_unsafe_reason(item[0])
+            if reason is None:
+                safe_candidates.append(item)
+            else:
+                report_unsafe(item[0], reason, warnings)
+                skipped.append(item[1])
+        kept = safe_candidates[: args.keep]
+        pruned = []
+        failures = []
+        for path, _, _ in safe_candidates[args.keep:]:
+            removed = safe_remove_at(
+                root_fd, os.path.basename(path), path, warnings
+            )
+            if removed:
+                failures.extend(removed)
+            else:
+                pruned.append(path)
+    finally:
+        os.close(root_fd)
     kept_labels = ",".join(label for _, label, _ in kept) or "-"
     pruned_labels = label_list(pruned)
     skipped_labels = ",".join(skipped) or "-"
@@ -956,29 +1165,32 @@ def cmd_prune(args):
 def cmd_begin(args):
     threshold_gb = resolve_min_free_gb(args.min_free_gb)
     root = validate_root(args.root, args.session)
+    # Pin the validated root once (see cmd_end): every later operation uses
+    # the resolved path, so retargeting a symlinked --root component cannot
+    # move the prune or the retained-tmp clears to another tree.
+    root_real = os.path.realpath(root)
     validate_label(args.label)
     validate_lane(args.lane)
     validate_keep(args.keep)
 
-    root_state = path_state(root)
+    root_state = path_state(root_real)
     if root_state is not None:
         if not stat.S_ISDIR(root_state.st_mode):
-            raise Refusal(f"root exists and is not a directory: {root}")
-        check_dir_safety(root, "root")
+            raise Refusal(f"root exists and is not a directory: {root_real}")
+        check_dir_safety(root_real, "root")
     try:
-        ensure_private_dir(root)
+        ensure_private_root(root_real)
     except OSError as exc:
-        raise UsageError(f"cannot create root {root}: {exc}")
+        raise UsageError(f"cannot create root {root_real}: {exc}")
     warnings = []
-    check_session(root, args.session, warnings, adopt=True)
-    root_real = os.path.realpath(root)
+    check_session(root_real, args.session, warnings, adopt=True)
     try:
-        candidates, scan_warnings, _scan_skipped = scan_rounds(root, root_real)
+        candidates, scan_warnings, _ = scan_rounds(root_real, root_real)
     except OSError as exc:
-        raise Refusal(f"cannot read root {root}: {exc}")
+        raise Refusal(f"cannot read root {root_real}: {exc}")
     warnings.extend(scan_warnings)
 
-    round_dir = os.path.join(root, args.label)
+    round_dir = os.path.join(root_real, args.label)
     tmp_dir = os.path.join(round_dir, "tmp")
     lane_dir = os.path.join(round_dir, args.lane) if args.lane is not None else None
     lane_tmp = os.path.join(lane_dir, "tmp") if lane_dir is not None else None
@@ -1019,25 +1231,41 @@ def cmd_begin(args):
     survivor_count = max(args.keep - 1, 0)
     survivors = safe_others[:survivor_count]
     doomed = safe_others[survivor_count:]
-    for path, _, _ in doomed:
-        removed = safe_remove(path, warnings)
-        if removed:
-            failures.extend(removed)
-        else:
-            pruned.append(path)
-    for path, _, _ in survivors:
-        try:
-            clear_tmp(path, failures, warnings)
-            clear_lane_tmps(path, failures, warnings)
-        except OSError as exc:
-            failures.append((path, f"{type(exc).__name__}: {exc}"))
+    # Every removal and every retained-tmp clear goes through one descriptor
+    # for the pinned root, so a retarget of the --root path cannot redirect it.
+    try:
+        root_fd = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise Refusal(f"cannot open root {root_real}: {exc}")
+    try:
+        check_dir_safety_fd(root_fd, "root", root_real)
+        for path, _, _ in doomed:
+            removed = safe_remove_at(
+                root_fd, os.path.basename(path), path, warnings
+            )
+            if removed:
+                failures.extend(removed)
+            else:
+                pruned.append(path)
+        for path, _, _ in survivors:
+            try:
+                clear_tmp(
+                    path, failures, warnings, root_fd, os.path.basename(path)
+                )
+                clear_lane_tmps(
+                    path, failures, warnings, root_fd, os.path.basename(path)
+                )
+            except OSError as exc:
+                failures.append((path, f"{type(exc).__name__}: {exc}"))
+    finally:
+        os.close(root_fd)
 
     extra_prunable = list(survivors)
     try:
-        free = measure_free(root)
+        free = measure_free(root_real)
     except OSError as exc:
         write_exit3(
-            f"review-scratch: refused: cannot measure free space at {root} "
+            f"review-scratch: refused: cannot measure free space at {root_real} "
             f"(exit 3: free space unmeasurable, fail closed): {exc}"
             f"; pruned={label_list(pruned)}",
             warnings,
@@ -1045,17 +1273,32 @@ def cmd_begin(args):
         )
         return BELOW_THRESHOLD
     if free < threshold_gb * GIB:
-        for path, _, _ in extra_prunable:
-            removed = safe_remove(path, warnings)
-            if removed:
-                failures.extend(removed)
-            else:
-                pruned.append(path)
         try:
-            free = measure_free(root)
+            extra_fd = os.open(
+                root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            )
+        except OSError as exc:
+            raise Refusal(f"cannot open root {root_real}: {exc}")
+        try:
+            for path, _, _ in extra_prunable:
+                removed = safe_remove_at(
+                    extra_fd, os.path.basename(path), path, warnings
+                )
+                if removed:
+                    failures.extend(removed)
+                else:
+                    pruned.append(path)
+        finally:
+            os.close(extra_fd)
+        # The extra prune can remove a round whose tmp clear already recorded a
+        # failure; a path that no longer exists is not a leftover, so the
+        # failed= report must not name it.
+        failures = [item for item in failures if is_present(item[0])]
+        try:
+            free = measure_free(root_real)
         except OSError as exc:
             write_exit3(
-                f"review-scratch: refused: cannot measure free space at {root} "
+                f"review-scratch: refused: cannot measure free space at {root_real} "
                 f"(exit 3: free space unmeasurable, fail closed): {exc}"
                 f"; pruned={label_list(pruned)}",
                 warnings,
@@ -1063,9 +1306,9 @@ def cmd_begin(args):
             )
             return BELOW_THRESHOLD
         if free < threshold_gb * GIB:
-            parent = os.path.dirname(root)
+            parent = os.path.dirname(root_real)
             write_exit3(
-                f"review-scratch: refused: {free / GIB:.1f} GiB free at {root}, threshold "
+                f"review-scratch: refused: {free / GIB:.1f} GiB free at {root_real}, threshold "
                 f"{threshold_gb:g} GiB after pruning {len(pruned)} round(s) "
                 f"(pruned={label_list(pruned)}); override with "
                 f"--min-free-gb or PACT_REVIEW_MIN_FREE_GB; older session roots under "
@@ -1088,7 +1331,7 @@ def cmd_begin(args):
             ensure_private_dir(lane_dir)
             ensure_private_dir(lane_tmp)
             write_lane_marker(round_dir, args.lane)
-    except (OSError, Refusal) as exc:
+    except (OSError, Refusal, UsageError) as exc:
         # Remove only what this invocation created; never the root or marker.
         if created_round:
             cleanup = [round_dir]
@@ -1119,10 +1362,12 @@ def cmd_begin(args):
 
     tmpdir_len = len(os.fsencode(tmp_dir))
     lane_tmp_len = len(os.fsencode(lane_tmp)) if lane_tmp is not None else None
-    present_rounds = {path for path, _, _ in candidates if is_present(path)}
-    present_rounds.add(round_dir)
+    # kept= counts the rounds the cap actually retains (the survivors plus this
+    # round); an unsafe round skipped by the accounting is not kept by the cap.
+    kept_rounds = [path for path, _, _ in survivors if is_present(path)]
+    kept_rounds.append(round_dir)
     payload = {
-        "root": root,
+        "root": root_real,
         "round_dir": round_dir,
         "scratch_dir": round_dir,
         "lane": lane_dir,
@@ -1137,17 +1382,17 @@ def cmd_begin(args):
     lane_report = args.lane if args.lane is not None else "none"
     sys.stderr.write(
         f"review-scratch: begin {args.label} session={args.session} "
-        f"lane={lane_report} root={root} "
-        f"kept={len(present_rounds)} pruned={len(pruned)} free={free / GIB:.1f}GiB "
+        f"lane={lane_report} root={root_real} "
+        f"kept={len(kept_rounds)} pruned={len(pruned)} free={free / GIB:.1f}GiB "
         f"tmpdir_len={tmpdir_len}{format_failures(failures)}\n"
     )
     warn_len = max(tmpdir_len, lane_tmp_len) if lane_tmp_len is not None else tmpdir_len
     if warn_len > TMPDIR_WARN_BYTES:
         sys.stderr.write(
             f"review-scratch: warning: TMPDIR path is {warn_len} bytes; the AF_UNIX "
-            f"sun_path budget is 104 bytes on macOS and 108 on Linux, and the bench "
-            f"sandbox bridge uses a stricter 51-char budget "
-            f"(bench/external/runner/native_eval.py:58-61).\n"
+            f"sun_path budget is 104 bytes on macOS and 108 on Linux, and the "
+            f"external evaluation harness's sandbox bridge uses a stricter "
+            f"51-char budget.\n"
         )
     for warning in warnings:
         sys.stderr.write(warning + "\n")
