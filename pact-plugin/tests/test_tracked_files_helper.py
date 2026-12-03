@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ElementTree
 import pytest
 
 from fixtures.tracked_files import census_directory, tracked_files, tracked_glob
-from helpers import env_without_pytest_vars
+from helpers import CHILD_PYTHON, env_without_pytest_vars
 
 
 def _repo(root):
@@ -524,16 +524,6 @@ def _child_env():
     return env
 
 
-def _interpreter():
-    """The interpreter as an absolute path, however this process spells it.
-
-    A process found through a relative PATH entry spells ``sys.executable``
-    relative to the directory it was started in, and a child started by that
-    path from another working directory is not found.
-    """
-    return os.path.abspath(sys.executable)
-
-
 def _child_of_this_arm():
     """True only in a child the nested arm started: there the marker is the PID
     of the child's parent. No value a shell exports equals the shell's own PID
@@ -605,7 +595,7 @@ def test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path):
     env = _child_env()
     try:
         child = subprocess.run(
-            [_interpreter(), "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
+            [CHILD_PYTHON, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
              "-p", "no:randomly", f"--junitxml={report}", *_CENSUS_MODULES],
             cwd=install, env=env, capture_output=True, text=True,
             timeout=_CHILD_TIMEOUT)
@@ -820,7 +810,7 @@ def test_a_child_that_collects_this_module_does_not_start_a_grandchild(tmp_path)
     child's parent is this process. The child collects the arm and skips it."""
     report = tmp_path / "child-report.xml"
     child = subprocess.run(
-        [_interpreter(), "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
          "-p", "no:randomly", f"--junitxml={report}",
          f"tests/{Path(__file__).name}::{_NESTED_ARM}"],
         cwd=_PLUGIN_ROOT, env=_child_env(), capture_output=True, text=True,
@@ -861,7 +851,7 @@ def test_the_failure_arms_fail_rather_than_skip_in_a_child_of_this_module(tmp_pa
     """
     report = tmp_path / "child-report.xml"
     child = subprocess.run(
-        [_interpreter(), "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
          "-p", "no:randomly", f"--junitxml={report}",
          *[f"tests/{Path(__file__).name}::{arm}" for arm in _FAILURE_ARMS]],
         cwd=_PLUGIN_ROOT, env=_child_env(), capture_output=True, text=True,
@@ -904,6 +894,11 @@ def test_an_arm_that_starts_a_child_survives_a_relative_interpreter_path(
 
     An absolute path that climbs with ``..`` is not spelled: it is found from
     every directory.
+
+    The launch path uses the import-time ``CHILD_PYTHON`` constant, so the
+    monkeypatched spelling does not reach the child: this arm now reddens if
+    an arm's launch reverts to raw ``sys.executable``. The process-start
+    spelling is covered by the relative-PATH canary.
     """
     absolute = os.path.abspath(sys.executable)
     monkeypatch.chdir(tmp_path)

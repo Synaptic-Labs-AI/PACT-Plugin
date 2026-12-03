@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from ci_full_run_record import OWNER_ENV
-from helpers import env_without_pytest_vars
+from helpers import CHILD_PYTHON, env_without_pytest_vars
 
 ROOT = Path(__file__).resolve().parents[2]
 _SELECTOR_SPEC = importlib.util.spec_from_file_location(
@@ -159,17 +159,6 @@ def _discovered(plugin):
     )
 
 
-def _interpreter():
-    """The interpreter as an absolute path, however this process spells it.
-
-    A process found through a relative PATH entry spells ``sys.executable``
-    ``../.venv/bin/python3``, and a child it starts by that path spells the
-    same file ``<cwd>/../.venv/bin/python3``. The rig starts every child by
-    the absolute path, so the child spells it as the rig records it.
-    """
-    return os.path.abspath(sys.executable)
-
-
 def _command(selection, cwd, mode, **options):
     """``build_argv`` with the interpreter as an absolute path.
 
@@ -286,7 +275,7 @@ def _artifacts(root, plugin, manifest, *, summary_line=None,
 def _run(summary_path, canary_path, base_sha, root, manifest,
          run_record=None, env_updates=None):
     command = [
-        _interpreter(), str(VERIFIER),
+        CHILD_PYTHON, str(VERIFIER),
         "--summary", str(summary_path),
         "--canary", str(canary_path),
         "--repo-root", str(root),
@@ -349,6 +338,11 @@ def test_the_rig_survives_how_the_interpreter_is_spelled(
     the verifier recomputed the other, and every arm that starts from a valid
     pair refused it. Both artifact builders record commands, and the verifier
     runs as a child and in this process.
+
+    The rig resolves the interpreter to the import-time ``CHILD_PYTHON``
+    constant, so the monkeypatched spelling no longer reaches a launch: this
+    arm now reddens if a rig path reverts to raw ``sys.executable``. The
+    process-start spelling is covered by the relative-PATH canary.
     """
     executable = Path(sys.executable)
     if spelling == "climbing":
@@ -725,7 +719,7 @@ def test_the_runner_canary_rejects_a_deselected_summary(tmp_path, rig):
     env = env_without_pytest_vars()
     env.pop(OWNER_ENV, None)
     proc = subprocess.run(
-        [_interpreter(), str(runner), "--collect-only",
+        [CHILD_PYTHON, str(runner), "--collect-only",
          "--base-sha", base_sha, "--repo-root", str(root),
          "--manifest", str(manifest), "--summary", str(summary),
          "--canary", str(summary.with_name(".fast-suite-canary.json"))],
@@ -931,7 +925,7 @@ def test_the_run_record_option_is_required(tmp_path, rig):
     root, plugin, manifest = rig
     summary, canary, base_sha = _artifacts(root, plugin, manifest)
     proc = subprocess.run(
-        [_interpreter(), str(VERIFIER), "--summary", str(summary),
+        [CHILD_PYTHON, str(VERIFIER), "--summary", str(summary),
          "--canary", str(canary), "--repo-root", str(root),
          "--manifest", str(manifest), "--base-sha", base_sha],
         capture_output=True, text=True, timeout=60)
@@ -952,7 +946,7 @@ def _run_canary(root, manifest, summary, base_sha, env=None):
         env = env_without_pytest_vars()
         env.pop("PACT_FULL_RUN_RECORD_OWNER", None)
     return subprocess.run(
-        [_interpreter(), str(runner), "--collect-only",
+        [CHILD_PYTHON, str(runner), "--collect-only",
          "--base-sha", base_sha, "--repo-root", str(root),
          "--manifest", str(manifest), "--summary", str(summary),
          "--canary", str(summary.with_name(".fast-suite-canary.json"))],
@@ -1088,7 +1082,7 @@ def test_the_runner_captures_the_first_collected_header_only(tmp_path, rig):
     env = env_without_pytest_vars()
     env.pop(OWNER_ENV, None)
     proc = subprocess.run(
-        [_interpreter(), str(runner), "--base-sha", base_sha,
+        [CHILD_PYTHON, str(runner), "--base-sha", base_sha,
          "--repo-root", str(root), "--manifest", str(manifest),
          "--summary", str(summary),
          "--canary", str(summary.with_name(".fast-suite-canary.json"))],
@@ -1123,7 +1117,7 @@ def test_the_runner_refuses_to_write_without_a_collected_header(tmp_path, rig):
     env = env_without_pytest_vars()
     env.pop(OWNER_ENV, None)
     proc = subprocess.run(
-        [_interpreter(), str(runner), "--base-sha", base_sha,
+        [CHILD_PYTHON, str(runner), "--base-sha", base_sha,
          "--repo-root", str(root), "--manifest", str(manifest),
          "--summary", str(summary),
          "--canary", str(summary.with_name(".fast-suite-canary.json"))],
@@ -1744,7 +1738,7 @@ def _verify_in_process(root, manifest, summary, canary, base_sha,
         monkeypatch.delenv(name, raising=False)
     # The verifier recomputes the commands with sys.executable. The artifacts
     # record the absolute path, which is what a child started by it spells.
-    monkeypatch.setattr(sys, "executable", _interpreter())
+    monkeypatch.setattr(sys, "executable", CHILD_PYTHON)
     monkeypatch.setattr(
         verifier, "select_for_change",
         lambda repo_root, manifest_path, base: (selection, None, None))
@@ -1935,7 +1929,7 @@ def test_the_artifact_paths_have_no_environment_default(tmp_path, rig):
     env = os.environ.copy()
     env["GITHUB_WORKSPACE"] = str(tmp_path)
     proc = subprocess.run(
-        [_interpreter(), str(VERIFIER), "--repo-root", str(root),
+        [CHILD_PYTHON, str(VERIFIER), "--repo-root", str(root),
          "--manifest", str(manifest), "--base-sha", "0" * 40],
         capture_output=True, text=True, env=env, timeout=60)
     assert proc.returncode == 2, proc.stdout + proc.stderr

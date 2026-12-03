@@ -62,6 +62,7 @@ from shared.session_journal import (  # noqa: E402
     make_event,
     resolve_latest_artifacts,
 )
+from helpers import CHILD_PYTHON
 
 _CLI = _HOOKS_DIR / "shared" / "pact_harvest.py"
 _PY = "/Users/mj/.pyenv/versions/3.13.7/bin/python3"
@@ -428,7 +429,7 @@ class TestImportSeamBootstrap:
             {"project_dir": "/p", "session_id": "s"}), encoding="utf-8")
         # Run from an arbitrary cwd (tmp_path) to exercise script-mode sys.path.
         r = subprocess.run(
-            [sys.executable, str(_CLI), "resolve-session-dir",
+            [CHILD_PYTHON, str(_CLI), "resolve-session-dir",
              "--context-file", str(ctx)],
             capture_output=True, text=True, cwd=str(tmp_path),
         )

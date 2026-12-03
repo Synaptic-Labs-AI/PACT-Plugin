@@ -30,7 +30,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from helpers import create_test_schema, make_cli_memory_dict
+from helpers import create_test_schema, make_cli_memory_dict, CHILD_PYTHON
 
 from scripts.cli import build_parser, cmd_save, cmd_search, cmd_list, cmd_get, cmd_status, cmd_setup, cmd_update, cmd_delete, main, _COMMANDS, _refuse_live_db_under_pytest
 from scripts.memory_api import PACTMemory
@@ -334,7 +334,7 @@ class TestProjectFileCommand:
             HOME=str(tmp_path / "home"),
         )
         return subprocess.run(
-            [sys.executable, str(_CLI), "project-file"],
+            [CHILD_PYTHON, str(_CLI), "project-file"],
             cwd=str(cwd), env=env, capture_output=True, text=True, timeout=120,
         )
 

@@ -116,7 +116,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "hooks"))
 
 # Module-level for the arc-scoping / read-contract fixtures (#972 — #963/#966).
 from shared.session_journal import make_event  # noqa: E402
-from helpers import doc_at  # noqa: E402
+from helpers import doc_at, CHILD_PYTHON  # noqa: E402
 
 
 # Module-level worker for multi-process concurrency tests.
@@ -3288,7 +3288,7 @@ class TestCLI:
         # is created there. `tmp_path` is the ideal scratch directory.
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "test_event",
                 "--session-dir", "",
                 "--data", "{}",

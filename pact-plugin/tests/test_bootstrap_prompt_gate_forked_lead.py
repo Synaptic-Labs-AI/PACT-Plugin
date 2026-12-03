@@ -21,13 +21,13 @@ except the three set here is dropped, so no run reaches the real config dir.
 import json
 import os
 import subprocess
-import sys
 import uuid
 from pathlib import Path
 
 import pytest
 
 from shared.session_journal import make_event
+from helpers import CHILD_PYTHON
 
 _HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 _PLUGIN_ROOT = _HOOKS.parent
@@ -63,7 +63,7 @@ def _session_dir(home, session_id):
 
 def _run(hook, frame, home, env):
     proc = subprocess.run(
-        [sys.executable, str(_HOOKS / hook)], input=json.dumps(frame),
+        [CHILD_PYTHON, str(_HOOKS / hook)], input=json.dumps(frame),
         capture_output=True, text=True, env=env, cwd=str(home), timeout=60,
     )
     assert proc.returncode == 0, proc.stderr

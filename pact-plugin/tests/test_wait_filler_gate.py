@@ -155,6 +155,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from helpers import CHILD_PYTHON
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 HOOK_PATH = PLUGIN_ROOT / "hooks" / "wait_filler_gate.py"
@@ -452,12 +453,11 @@ def _shared_loaded_for(frame: dict, tmp_path) -> bool:
     """Run the gate as a script in a fresh interpreter; report whether `shared` loaded."""
     import os
     import subprocess
-    import sys
 
     env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "CLAUDE_PROJECT_DIR")}
     env.update(HOME=str(tmp_path), CLAUDE_CONFIG_DIR=str(tmp_path / ".claude"))
     proc = subprocess.run(
-        [sys.executable, "-c", _SHARED_LOADED_PROBE, str(HOOK_PATH), json.dumps(frame)],
+        [CHILD_PYTHON, "-c", _SHARED_LOADED_PROBE, str(HOOK_PATH), json.dumps(frame)],
         capture_output=True, text=True, timeout=30, env=env, cwd=str(HOOK_PATH.parent),
     )
     assert "SHARED_LOADED=" in proc.stderr, proc.stderr

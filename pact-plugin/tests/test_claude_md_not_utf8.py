@@ -21,11 +21,11 @@ drive the real hooks in a fresh interpreter under a sandbox HOME.
 import json
 import os
 import subprocess
-import sys
 import uuid
 from pathlib import Path
 
 import pytest
+from helpers import CHILD_PYTHON
 
 _HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 _PLUGIN_ROOT = _HOOKS.parent
@@ -48,7 +48,7 @@ def _sandbox(tmp_path):
 
 def _run(hook, frame, home, env):
     proc = subprocess.run(
-        [sys.executable, str(_HOOKS / hook)], input=json.dumps(frame),
+        [CHILD_PYTHON, str(_HOOKS / hook)], input=json.dumps(frame),
         capture_output=True, text=True, env=env, cwd=str(home), timeout=60,
     )
     assert proc.returncode == 0, proc.stderr

@@ -139,6 +139,7 @@ from shared.pin_markers import (
 )
 from staleness import _parse_pinned_section
 from clock_shift.clock_shift_env import carry_clock_shift
+from helpers import CHILD_PYTHON
 
 PLUGIN_ROOT = Path(__file__).parent.parent
 HOOK_SCRIPT = PLUGIN_ROOT / "hooks" / "pin_marker_writer.py"
@@ -788,7 +789,7 @@ def _run_rotation(start_marker: str, marker_above_gap: bool = False) -> dict:
             "START_MARKER": start_marker,
         }
         proc = subprocess.run(
-            [sys.executable, "-c", _ROTATION_RUNNER],
+            [CHILD_PYTHON, "-c", _ROTATION_RUNNER],
             capture_output=True, text=True, cwd=str(fixture_dir), env=carry_clock_shift(env),
             timeout=600,
         )
@@ -1309,7 +1310,7 @@ def _run_hook_with_journal(pinned_body: str, prompt: str) -> tuple[int, list, st
             "CLAUDE_CONFIG_DIR": str(fixture_dir / "config"),
         }
         proc = subprocess.run(
-            [sys.executable, str(HOOK_SCRIPT)],
+            [CHILD_PYTHON, str(HOOK_SCRIPT)],
             input=json.dumps({
                 "hook_event_name": "UserPromptSubmit",
                 "prompt": prompt,
@@ -1538,7 +1539,7 @@ class TestNonDenialOverTheEnvironment:
             "CLAUDE_CONFIG_DIR": str(fixture_dir / "config"),
         }
         return subprocess.run(
-            [sys.executable, str(HOOK_SCRIPT)],
+            [CHILD_PYTHON, str(HOOK_SCRIPT)],
             input=json.dumps(self.PIN_FRAME), capture_output=True, text=True,
             cwd=str(fixture_dir), env=carry_clock_shift(env), timeout=600,
         )

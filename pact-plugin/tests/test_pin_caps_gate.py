@@ -23,13 +23,12 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 from fixtures.unreadable_path import replace_with_directory  # noqa: E402
-from helpers import make_claude_md_with_pins, make_pin_entry, point_resolver_at  # noqa: E402
+from helpers import make_claude_md_with_pins, make_pin_entry, point_resolver_at, CHILD_PYTHON  # noqa: E402
 
 HOOK = Path(__file__).resolve().parent.parent / "hooks" / "pin_caps_gate.py"
 
@@ -556,7 +555,7 @@ def _frame(claude_md, tool, tool_input):
 def _run_hook(project, frame, hook=None, cwd=None):
     env = {**os.environ, "HOME": str(project / "home"), "CLAUDE_PROJECT_DIR": str(project)}
     (project / "home").mkdir(exist_ok=True)
-    return subprocess.run([sys.executable, str(hook or HOOK)], input=json.dumps(frame), capture_output=True,
+    return subprocess.run([CHILD_PYTHON, str(hook or HOOK)], input=json.dumps(frame), capture_output=True,
                           text=True, env=env, cwd=cwd or project, timeout=600)
 
 

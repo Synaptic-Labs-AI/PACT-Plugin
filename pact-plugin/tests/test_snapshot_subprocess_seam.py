@@ -62,6 +62,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 
@@ -136,7 +137,7 @@ def _run_hook(hook_filename: str, stdin_obj: dict, home: Path,
     # and every journal write silently defers.
     env["CLAUDE_PROJECT_DIR"] = f"/tmp/{SLUG}"
     return subprocess.run(
-        [sys.executable, str(hook_path)],
+        [CHILD_PYTHON, str(hook_path)],
         input=json.dumps(stdin_obj),
         capture_output=True,
         text=True,

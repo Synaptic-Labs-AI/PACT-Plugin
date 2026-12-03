@@ -28,7 +28,7 @@ import yaml
 
 import ci_contract
 from fixtures.tracked_files import tracked_files as _tracked_files
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
 
 class TestEnsureMemoryReady:
@@ -2234,13 +2234,13 @@ class TestCIEnvironmentBinding:
             "def test_probe():\n    pass\n", encoding="utf-8")
         # No PYTEST_* name from the shell that runs the suite reaches the child.
         env = dict(env_without_pytest_vars(), GITHUB_ACTIONS="true", PYTHONDONTWRITEBYTECODE="1")
-        env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
+        env["PATH"] = os.path.dirname(CHILD_PYTHON) + os.pathsep + env.get("PATH", "")
 
         def run(pytest_pin):
             (rig / "constraints-ci.txt").write_text(
                 f"pytest=={pytest_pin}\n", encoding="utf-8")
             return subprocess.run(
-                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                  "-p", "no:randomly",
                  "suite"], cwd=rig, env=env, capture_output=True, text=True,
                 timeout=120)
@@ -2351,12 +2351,12 @@ class TestCIEnvironmentBinding:
         (rig / "constraints-ci.txt").write_text("\n".join(pins) + "\n", encoding="utf-8")
         # No PYTEST_* name from the shell that runs the suite reaches the child.
         env = dict(env_without_pytest_vars(), GITHUB_ACTIONS="true", PYTHONDONTWRITEBYTECODE="1")
-        env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
+        env["PATH"] = os.path.dirname(CHILD_PYTHON) + os.pathsep + env.get("PATH", "")
         env.pop("PYTHONPATH", None)
 
         def run():
             return subprocess.run(
-                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                  "-p", "no:randomly",
                  "suite"], cwd=rig, env=env, capture_output=True, text=True,
                 timeout=180)

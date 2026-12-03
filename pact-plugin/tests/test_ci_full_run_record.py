@@ -30,7 +30,7 @@ from ci_full_run_record import (
     FullRunRecord,
     aggregate_worker_collection_counts,
 )
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
 PLUGIN = Path(__file__).with_name("ci_full_run_record.py")
 COLLECTION_RECORD_NAME = ".full-collection-record.json"
@@ -156,7 +156,7 @@ def _run(plugin_root, workspace=None, args=(), gated=True, extra_env=None):
         env["GITHUB_WORKSPACE"] = str(workspace)
     env.update(extra_env or {})
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider",
          "-p", "no:randomly",
          *args],
         cwd=str(plugin_root), capture_output=True, text=True, env=env,
@@ -1238,7 +1238,7 @@ def test_the_recorder_reads_the_status_last_on_the_controller_and_a_worker(tmp_p
     env["PACT_ORDER_PROBE_DIR"] = str(results)
     env["PACT_ORDER_PROBE_ROOT"] = str(_PLUGIN_ROOT)
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly",
          "-n", "1", "-p", "pact_order_probe", "tests/test_session_home_sandbox.py"],
         cwd=_PLUGIN_ROOT, env=env, capture_output=True, text=True, timeout=300)
     output = proc.stdout + proc.stderr

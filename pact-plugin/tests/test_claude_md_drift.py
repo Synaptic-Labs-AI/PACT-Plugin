@@ -34,6 +34,7 @@ from shared.claude_md_manager import (
     MEMORY_END_MARKER,
     MEMORY_START_MARKER,
 )
+from helpers import CHILD_PYTHON
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 TRACK = HOOKS / "track_files.py"
@@ -119,7 +120,7 @@ def _sh(w, command):
 def _hook(w, script, frame, env=None):
     """Run a hook on `frame`; a key set to None is left out of the frame."""
     frame = {key: value for key, value in frame.items() if value is not None}
-    result = subprocess.run([sys.executable, str(script)], input=json.dumps(frame),
+    result = subprocess.run([CHILD_PYTHON, str(script)], input=json.dumps(frame),
                             capture_output=True, text=True, timeout=600,
                             env=carry_clock_shift(dict(env or w.env)), cwd=w.repo)
     assert result.returncode == 0, result.stderr
@@ -932,7 +933,7 @@ def test_the_report_jobs_add_one_read_and_one_hash_when_nothing_changed(world):
     env = carry_clock_shift(dict(world.env, PYTHONPATH=str(HOOKS)))
 
     def run():
-        return subprocess.run([sys.executable, "-c", probe, frame], capture_output=True,
+        return subprocess.run([CHILD_PYTHON, "-c", probe, frame], capture_output=True,
                               text=True, env=env, cwd=world.repo, timeout=600)
 
     first = run()
@@ -962,7 +963,7 @@ def test_the_prompt_check_on_an_unchanged_file_reads_and_hashes_only(world):
     )
     frame = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": SID, "agent_type": LEAD,
                         "prompt": "hello"})
-    result = subprocess.run([sys.executable, "-c", probe, frame], capture_output=True, text=True,
+    result = subprocess.run([CHILD_PYTHON, "-c", probe, frame], capture_output=True, text=True,
                             env=carry_clock_shift(dict(world.env, PYTHONPATH=str(HOOKS))),
                             cwd=world.repo, timeout=600)
     assert result.stdout.split("\n")[:2] == ["None", "[]"], result.stderr

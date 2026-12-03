@@ -36,6 +36,7 @@ import pytest
 
 import pact_wait
 from shared import wait_target
+from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 
@@ -480,7 +481,7 @@ def test_subprocess_standalone_smoke(tmp_path):
     # correctly exit TERMINAL before any watching starts).
     _write_task(tmp_path, "team-a", "7", {"metadata": {}})
     cmd = [
-        sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+        CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"),
         "--team", "team-a", "--task", "7",
         "--predicate", "handoff", "--deadline", "0.5",
         "--tasks-base-dir", str(tmp_path),
@@ -799,7 +800,7 @@ def _run_default_base(env_overrides: dict, drop: tuple = ()) -> subprocess.Compl
     env = {k: v for k, v in os.environ.items() if k not in drop}
     env.update(env_overrides)
     cmd = [
-        sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+        CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"),
         "--team", "team-a", "--task", "7",
         "--predicate", "handoff", "--deadline", "5",
     ]

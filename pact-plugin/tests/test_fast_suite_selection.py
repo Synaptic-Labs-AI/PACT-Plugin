@@ -27,7 +27,7 @@ import pytest
 
 import ci_contract
 from ci_full_run_record import OWNER_ENV
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
 SELECTOR = Path("scripts") / "fast_suite_selection.py"
 
@@ -2311,7 +2311,7 @@ class TestRunnerArtifactDestinations:
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         proc = subprocess.run(
-            [sys.executable, str(self._runner()), *mode,
+            [CHILD_PYTHON, str(self._runner()), *mode,
              "--base-sha", "0" * 40],
             capture_output=True, text=True, timeout=120,
             env=self._env(workspace), cwd=str(tmp_path))
@@ -2348,7 +2348,7 @@ class TestRunnerArtifactDestinations:
         out = tmp_path / "out"
         out.mkdir()
         proc = subprocess.run(
-            [sys.executable, str(self._runner()), "--collect-only",
+            [CHILD_PYTHON, str(self._runner()), "--collect-only",
              "--base-sha", base, "--repo-root", str(root),
              "--manifest", str(manifest_path),
              "--summary", str(out / "summary.json"),

@@ -13,15 +13,14 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 import child_pytest_census as census
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
-PY = sys.executable
+PY = CHILD_PYTHON
 _CONFTEST = Path(__file__).resolve().with_name("conftest.py")
 _BLOCK = ["-p", "no:randomly"]
 

@@ -129,6 +129,7 @@ from tests.test_backlog import (
     _item,
     _repo,
 )
+from helpers import CHILD_PYTHON
 
 
 # ---------------------------------------------------------------------------
@@ -1775,7 +1776,7 @@ def test_the_show_process_exits_within_budget_while_gh_hangs(tmp_path):
     env = dict(os.environ, GH_REPO="owner/repo",
                PATH=f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
     try:
-        result = subprocess.run([sys.executable, "-c", child], cwd=project, env=env,
+        result = subprocess.run([CHILD_PYTHON, "-c", child], cwd=project, env=env,
                                 capture_output=True, text=True, timeout=15)
     except subprocess.TimeoutExpired:
         pytest.fail("`show` did not exit within 15 s while `gh` hung")

@@ -17,10 +17,10 @@ from pathlib import Path
 
 import pytest
 
-from helpers import is_git_redirecting_variable, env_without_pytest_vars
+from helpers import is_git_redirecting_variable, env_without_pytest_vars, CHILD_PYTHON
 import home_census as census
 
-PY = sys.executable
+PY = CHILD_PYTHON
 _CONFTEST = Path(__file__).resolve().with_name("conftest.py")
 _HOME = {"HOME": "/sandbox/home"}
 

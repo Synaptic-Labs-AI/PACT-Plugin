@@ -55,7 +55,7 @@ from shared.pin_markers import (
     plan_insertion,
 )
 from clock_shift.clock_shift_env import carry_clock_shift
-from helpers import doc_at  # noqa: E402
+from helpers import doc_at, CHILD_PYTHON  # noqa: E402
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 HOOK_SCRIPT = HOOKS_DIR / "pin_marker_writer.py"
@@ -1117,7 +1117,7 @@ def run_hook(frame, tmp_path, timeout=600):
         "CLAUDE_CONFIG_DIR": str(tmp_path / "config"),
     }
     proc = subprocess.run(
-        [sys.executable, str(HOOK_SCRIPT)],
+        [CHILD_PYTHON, str(HOOK_SCRIPT)],
         input=json.dumps(frame) if not isinstance(frame, str) else frame,
         capture_output=True,
         text=True,

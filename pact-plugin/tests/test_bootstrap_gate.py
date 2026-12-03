@@ -76,6 +76,7 @@ from unittest.mock import patch
 import pytest
 
 from shared import BOOTSTRAP_MARKER_NAME
+from helpers import CHILD_PYTHON
 
 _SUPPRESS_EXPECTED = {
     "suppressOutput": True,
@@ -1861,7 +1862,7 @@ def _run_degraded_subprocess(tmp_path, stdin_text,
     )
     _BREAKAGE_VECTORS[vector][0](scaffold)
     return subprocess.run(
-        [sys.executable, str(scaffold / "bootstrap_gate.py")],
+        [CHILD_PYTHON, str(scaffold / "bootstrap_gate.py")],
         input=stdin_text,
         capture_output=True,
         text=True,
@@ -2398,7 +2399,7 @@ class TestHostileStrCrashPath:
         )
         _break_shared_hostile_str(scaffold)
         return subprocess.run(
-            [sys.executable, str(scaffold / "bootstrap_gate.py")],
+            [CHILD_PYTHON, str(scaffold / "bootstrap_gate.py")],
             input=stdin_text,
             capture_output=True,
             text=True,
@@ -2527,7 +2528,7 @@ class TestHostileNameCrashPath:
         )
         breaker(scaffold)
         return subprocess.run(
-            [sys.executable, str(scaffold / "bootstrap_gate.py")],
+            [CHILD_PYTHON, str(scaffold / "bootstrap_gate.py")],
             input=stdin_text,
             capture_output=True,
             text=True,
@@ -2680,7 +2681,7 @@ class TestHostileNameReturnCrashPath:
         )
         breaker(scaffold)
         return subprocess.run(
-            [sys.executable, str(scaffold / "bootstrap_gate.py")],
+            [CHILD_PYTHON, str(scaffold / "bootstrap_gate.py")],
             input=stdin_text,
             capture_output=True,
             text=True,
@@ -2800,7 +2801,7 @@ class TestBaseExceptionBreadthAtImport:
         )
         breaker(scaffold)
         return subprocess.run(
-            [sys.executable, str(scaffold / "bootstrap_gate.py")],
+            [CHILD_PYTHON, str(scaffold / "bootstrap_gate.py")],
             input=stdin_text,
             capture_output=True,
             text=True,
@@ -2934,7 +2935,7 @@ class TestStrSubclassNameReturnCrashPath:
         )
         breaker(scaffold)
         return subprocess.run(
-            [sys.executable, str(scaffold / "bootstrap_gate.py")],
+            [CHILD_PYTHON, str(scaffold / "bootstrap_gate.py")],
             input=stdin_text,
             capture_output=True,
             text=True,

@@ -23,6 +23,7 @@ import pytest
 
 from clock_shift import clock_shift_census
 from fixtures.tracked_files import tracked_files as _tracked_files
+from helpers import CHILD_PYTHON
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 
@@ -309,7 +310,7 @@ def _run_child(tmp_path, source, shift=TEN_YEARS, shim_on_path=True):
     expected = time.time() + (shift or 0)
     env["CLOCK_LOW"], env["CLOCK_HIGH"] = str(expected - SLACK), str(expected + SLACK)
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider",
          "-p", "no:randomly",
          "-o", "pythonpath=%s" % SHIM_DIR, "test_synthetic.py"],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=180,
@@ -505,7 +506,7 @@ def _run_xdist(tmp_path, argv="[sys.executable, '-c', 'pass']", env="None"):
     child_env["PACT_TEST_CLOCK_SHIFT_SECONDS"] = str(TEN_YEARS)
     child_env["PYTHONPATH"] = str(SHIM_DIR)
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly",
          "-n", "2", "-o", "pythonpath=%s" % SHIM_DIR, "test_synthetic.py"],
         cwd=tmp_path, env=child_env, capture_output=True, text=True, timeout=300,
     )
@@ -562,7 +563,7 @@ def _run_xdist_after_a_crash(tmp_path, argv):
     child_env["PACT_TEST_CLOCK_SHIFT_SECONDS"] = str(TEN_YEARS)
     child_env["PYTHONPATH"] = str(SHIM_DIR)
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly",
          "-n", "1", "--max-worker-restart", "1", "-o", "pythonpath=%s" % SHIM_DIR,
          "test_synthetic.py"],
         cwd=tmp_path, env=child_env, capture_output=True, text=True, timeout=300,

@@ -451,6 +451,7 @@ from shared import backlog
 from shared import backlog_store
 
 from _backlog_tracker_guard import _gh_tripwire_dir, _no_real_tracker  # noqa: F401  # fixture re-export: the autouse tracker guard applies to this module only by being imported here
+from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).resolve().parent.parent / "hooks"
 SHARED_DIR = HOOKS_DIR / "shared"
@@ -4648,7 +4649,7 @@ def test_a_usage_error_and_a_refusal_exit_DIFFERENTLY(tmp_path):
 
     def code(store, *args, cwd):
         return subprocess.run(
-            [sys.executable, script, "--backlog-dir", str(store), *args],
+            [CHILD_PYTHON, script, "--backlog-dir", str(store), *args],
             capture_output=True, text=True, cwd=str(cwd)).returncode
 
     outside = tmp_path / "not_a_repo"
@@ -4681,7 +4682,7 @@ def test_a_usage_error_and_a_refusal_exit_DIFFERENTLY(tmp_path):
     # sentences, so a reworded message survives.
     def stderr(store, *args, cwd):
         return subprocess.run(
-            [sys.executable, script, "--backlog-dir", str(store), *args],
+            [CHILD_PYTHON, script, "--backlog-dir", str(store), *args],
             capture_output=True, text=True, cwd=str(cwd)).stderr
     assert "no item with id" in stderr(healthy, "set", "ffff", "--status", "done", cwd=project)
     assert "did not resolve" in stderr(healthy, "show", cwd=outside)
