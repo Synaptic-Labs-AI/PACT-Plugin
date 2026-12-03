@@ -172,6 +172,15 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+# The interpreter that launched this process, made absolute ONCE. Captured at
+# import: a call-time abspath would resolve a relative sys.executable (relative
+# PATH entry) against whatever directory a chdir'ing caller left behind.
+_ABSOLUTE_PYTHON = (
+    sys.executable
+    if os.path.isabs(sys.executable)
+    else os.path.abspath(sys.executable)
+)
+
 # Load pin_caps and staleness from hooks/ by explicit file path. Identical
 # rationale to check_pin_caps.py: `sys.path.insert(0, hooks_dir)` would
 # PREPEND, so a future hooks/types.py or hooks/json.py would shadow the
@@ -666,7 +675,7 @@ def _run_memory_cli(args, db_path=None, stdin_data=None, cwd=None):
             "Pass a real temp path, or None if this call cannot reach a store."
         )
 
-    argv = [sys.executable, str(_MEMORY_CLI), *args]
+    argv = [_ABSOLUTE_PYTHON, str(_MEMORY_CLI), *args]
     if db_path:
         argv += ["--db-path", db_path]
 
