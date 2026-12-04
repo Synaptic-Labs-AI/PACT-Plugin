@@ -644,11 +644,15 @@ def _program_expression(call: ast.Call) -> tuple[ast.AST | None, str]:
 
 
 def _program_values(program: ast.AST) -> list[ast.AST]:
-    """The program expressions to inspect; a list/tuple's first element is argv[0]."""
-    candidate = program
-    if isinstance(candidate, (ast.List, ast.Tuple)) and candidate.elts:
-        candidate = candidate.elts[0]
-    return [candidate]
+    """Every argv expression to inspect; element 0 is the program.
+
+    A raw interpreter reference anywhere in a literal argv can reach the
+    interpreter (for example ``["bash", "-c", f"{sys.executable} run.py"]``),
+    so all elements are scanned while element 0 keeps the program semantics.
+    """
+    if isinstance(program, (ast.List, ast.Tuple)):
+        return list(program.elts)
+    return [program]
 
 
 def _shebang_raw_nodes(
@@ -1095,6 +1099,16 @@ _SEEDED = {
         "subprocess.run(['bash', '-c', 'x'], env=env)\n",
         "env",
     ),
+    "argv_later_element_fstring": (
+        "import subprocess, sys\n"
+        "subprocess.run(['bash', '-c', f'{sys.executable} run.py'])\n",
+        "direct",
+    ),
+    "argv_later_element_raw": (
+        "import subprocess, sys\n"
+        "subprocess.run(['bash', '-c', sys.executable])\n",
+        "direct",
+    ),
 }
 
 _LEGITIMATE = {
@@ -1173,6 +1187,20 @@ def test_the_helpers_definition_is_not_treated_as_a_rebinding(
             "import os, subprocess, sys\n"
             "CHILD_PYTHON = os.path.abspath(sys.executable)\n"
             "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
+        ),
+    })
+    assert scan(corpus) == []
+
+
+def test_later_argv_elements_with_the_accepted_absolute_are_clean(
+        tmp_path: Path) -> None:
+    corpus = tmp_path / "good_argv"
+    _write_corpus(corpus, {
+        "later": (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "subprocess.run(['bash', '-c', f'{CHILD_PYTHON} run.py'])\n"
+            "subprocess.run(['bash', '-c', CHILD_PYTHON])\n"
         ),
     })
     assert scan(corpus) == []

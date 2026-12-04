@@ -352,7 +352,7 @@ def test_the_valid_baseline_is_green(tmp_path, rig):
 @pytest.mark.parametrize("spelling", ["climbing", "relative"])
 @pytest.mark.parametrize("builder", ["artifacts", "from_selection"])
 @pytest.mark.parametrize("verifier_run", ["child", "in_process"])
-def test_the_rig_survives_how_the_interpreter_is_spelled(
+def test_the_rig_records_and_verifies_a_monkeypatched_spelling(
         tmp_path, rig, monkeypatch, capsys, spelling, builder, verifier_run):
     """The recorded commands and the verifier's recomputed ones name the
     interpreter alike, however this process spells it.

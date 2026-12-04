@@ -877,7 +877,7 @@ _CHILD_STARTING_ARMS = (
 
 @pytest.mark.parametrize("arm", _CHILD_STARTING_ARMS,
                          ids=["nested-run", "grandchild-guard", "failure-arms"])
-def test_an_arm_that_starts_a_child_survives_a_relative_interpreter_path(
+def test_an_arm_that_starts_a_child_uses_the_import_time_constant(
         tmp_path, monkeypatch, arm):
     """The arm starts its child by an absolute interpreter path, however this
     process spells the interpreter.
