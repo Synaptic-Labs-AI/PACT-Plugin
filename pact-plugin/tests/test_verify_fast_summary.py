@@ -349,26 +349,16 @@ def test_the_valid_baseline_is_green(tmp_path, rig):
     assert "VERIFY-OK" in proc.stdout
 
 
-@pytest.mark.parametrize("spelling", ["climbing", "relative"])
 @pytest.mark.parametrize("builder", ["artifacts", "from_selection"])
 @pytest.mark.parametrize("verifier_run", ["child", "in_process"])
-def test_the_rig_records_and_verifies_a_monkeypatched_spelling(
-        tmp_path, rig, monkeypatch, capsys, spelling, builder, verifier_run):
-    """The recorded commands and the verifier's recomputed ones name the
-    interpreter alike, however this process spells it.
+def test_the_rig_records_and_verifies_a_climbing_spelling(
+        tmp_path, rig, monkeypatch, capsys, builder, verifier_run):
+    """A recorded climbing spelling verifies against the independently built one.
 
-    Two spellings of one interpreter disagree between a process and the child
-    it starts: an absolute path that climbs with ``..``, which the child
-    reports without the ``..``, and a relative path, which the child reports
-    joined to its working directory. Left as spelled, a valid pair recorded
-    one spelling and the verifier recomputed the other, and the comparison
-    refused it. Both artifact builders record commands, and the verifier runs
-    as a child and in this process.
-
-    The rig resolves the interpreter to the import-time ``CHILD_PYTHON``
-    constant, so the monkeypatched spelling reaches the recorded command, not
-    a launch. After building the artifacts, this arm replaces the RECORDED
-    argv[0] in both documents with an absolute climbing spelling
+    Both artifact builders record commands with the import-time
+    ``CHILD_PYTHON``, and the verifier runs as a child and in this process.
+    After building the artifacts, this arm replaces the RECORDED argv[0] in
+    both documents with an absolute climbing spelling
     (``<dir>/../<dirbasename>/<name>``) written after the builder runs, so
     ``_command``'s abspath cannot erase it. The verifier's identity transform
     must accept that recorded spelling; with the transform disabled the raw
@@ -379,16 +369,6 @@ def test_the_rig_records_and_verifies_a_monkeypatched_spelling(
     fails when exactly one side is normalized; together they require both
     sides normalized.
     """
-    executable = Path(sys.executable)
-    if spelling == "climbing":
-        other = str(executable.parent / ".." / executable.parent.name / executable.name)
-    else:
-        # With a leading "./", so that it differs from sys.executable even in
-        # a process that was itself found through a relative PATH entry.
-        other = os.path.join(os.curdir, os.path.relpath(executable))
-        assert not os.path.isabs(other)
-    assert other != sys.executable
-    monkeypatch.setattr(sys, "executable", other)
     root, plugin, manifest = rig
     if builder == "artifacts":
         summary, canary, base_sha = _artifacts(root, plugin, manifest)
@@ -1058,6 +1038,39 @@ def test_interpreter_identity_is_the_directory_and_content(tmp_path):
     assert missing_identity[0] == os.path.realpath(str(tmp_path))
     assert missing_identity[1] is None
     assert missing_identity != source_identity
+
+
+def test_an_execute_only_interpreter_keeps_an_identity(tmp_path):
+    """An execute-only (mode 0111) interpreter is valid for execve but cannot
+    be read, so the content hash cannot be taken. The stat fallback must
+    supply an identity: without it the None sentinel refused a valid artifact
+    pair. The premise is measured first, and the arm skips only where the
+    premise cannot hold (root reads regardless of mode)."""
+    identity_module = _identity_module()
+    source = tmp_path / "execute-only"
+    source.write_bytes(b"execute-only interpreter bytes")
+    source.chmod(0o111)
+    try:
+        with open(source, "rb"):
+            pass
+    except PermissionError:
+        pass
+    else:
+        if os.geteuid() == 0:
+            pytest.skip("running as root: mode 0111 does not prevent reading, "
+                        "so the unreadable premise cannot hold")
+        raise AssertionError("mode 0111 did not prevent reading")
+    identity = identity_module._interpreter_identity(str(source))
+    assert identity[1] is not None
+    assert identity[1].startswith("stat:")
+    alias = tmp_path / "link"
+    os.symlink(source, alias)
+    hard = tmp_path / "hard"
+    os.link(source, hard)
+    assert identity_module._interpreter_identity(str(alias)) == identity
+    assert identity_module._interpreter_identity(str(hard)) == identity
+    missing = identity_module._interpreter_identity(str(tmp_path / "missing"))
+    assert missing[1] is None
 
 
 def test_a_file_alias_in_a_different_directory_is_refused(tmp_path, rig):

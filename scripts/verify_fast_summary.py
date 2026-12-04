@@ -309,11 +309,18 @@ _CONTENT_IDENTITIES: dict[str, str | None] = {}
 
 
 def _content_identity(executable: str) -> str | None:
-    """sha256 of the interpreter's bytes, memoized per resolved path.
+    """Identity of the interpreter file, memoized per resolved path.
 
-    ``None`` means the file is missing or unreadable. It cannot collide with
-    any hex digest, so a broken path becomes a mismatch rather than a
-    traceback.
+    The sha256 of its bytes when the file is readable. An execute-only
+    interpreter (mode 0111) is valid for execve but cannot be read, so a
+    stat-based identity ``stat:<dev>:<ino>:<size>:<mtime_ns>`` is the
+    fallback: it identifies the FILE, so a symlink or hardlink name unifies,
+    while a byte-identical COPY does not (a different inode). That asymmetry
+    is the strongest identity available without read permission; a
+    size/mtime key across different inodes would over-unify distinct
+    programs. ``None`` means the file is missing or unstattable. It cannot
+    collide with any hex digest, so a broken path becomes a mismatch rather
+    than a traceback.
     """
     resolved = os.path.realpath(executable)
     if resolved in _CONTENT_IDENTITIES:
@@ -322,23 +329,34 @@ def _content_identity(executable: str) -> str | None:
         with open(resolved, "rb") as handle:
             digest: str | None = hashlib.sha256(handle.read()).hexdigest()
     except OSError:
-        digest = None
+        try:
+            stat_result = os.stat(resolved)
+        except OSError:
+            digest = None
+        else:
+            digest = (
+                f"stat:{stat_result.st_dev}:{stat_result.st_ino}:"
+                f"{stat_result.st_size}:{stat_result.st_mtime_ns}")
     _CONTENT_IDENTITIES[resolved] = digest
     return digest
 
 
 def _interpreter_identity(executable: str) -> tuple[str, str | None]:
-    """The interpreter's identity: (physical directory, content digest).
+    """The interpreter's identity: (physical directory, file identity).
 
     The DIRECTORY is the environment boundary: a venv and the system python
     resolve to different directories even though the venv's ``python3``
     symlinks to the base binary (so a file-only comparison would read them as
-    the same program). The CONTENT is the program boundary: a symlink or
-    hardlink name for one file, or a byte-identical copy in the same
-    directory, unifies, while another program (``pytest``, a modified copy)
-    is refused. Both names resolve physically, so a symlink-crossing ``..``
-    is not collapsed lexically. A missing or unreadable file yields the
-    ``None`` sentinel, never an exception.
+    the same program). The FILE IDENTITY is the program boundary: the sha256
+    of its bytes when readable, so a symlink or hardlink name for one file, or
+    a byte-identical copy in the same directory, unifies, while another
+    program (``pytest``, a modified copy) is refused. An execute-only
+    interpreter cannot be read, so a stat identity (device, inode, size,
+    mtime) identifies the file instead: symlink and hardlink names still
+    unify, but a byte-identical copy does not, because copy unification is
+    unobservable without read permission. Both names resolve physically, so a
+    symlink-crossing ``..`` is not collapsed lexically. A missing or
+    unstattable file yields the ``None`` sentinel, never an exception.
     """
     return (
         os.path.realpath(os.path.dirname(executable)),
