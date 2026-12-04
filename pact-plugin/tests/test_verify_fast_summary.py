@@ -922,21 +922,47 @@ def test_a_command_spelling_difference_is_not_a_mismatch(tmp_path, rig):
     assert "VERIFY-OK" in proc.stdout
 
 
-def test_a_recorded_symlink_alias_of_the_interpreter_is_not_a_mismatch(
+def test_a_recorded_directory_alias_of_the_interpreter_is_not_a_mismatch(
         tmp_path, rig):
-    """The recorded side may name the interpreter through a symlink. Physical
-    identity unifies the alias with the real path, so the pair must verify."""
+    """The recorded side may reach the interpreter's directory through a
+    symlink. Directory identity unifies the alias with the real directory,
+    so the pair must verify."""
     root, plugin, manifest = rig
     summary, canary, base_sha = _artifacts(root, plugin, manifest)
-    link = tmp_path / "python-alias"
+    link = tmp_path / "venv-link"
+    os.symlink(os.path.dirname(CHILD_PYTHON), link)
+    recording = os.path.join(str(link), os.path.basename(CHILD_PYTHON))
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, recording))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, recording))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 0, proc.stderr
+    assert "VERIFY-OK" in proc.stdout
+
+
+def test_a_file_alias_in_a_different_directory_is_refused(tmp_path, rig):
+    """A file symlink alone must not unify the interpreters: the directory
+    (the environment) is the identity. The recorded path is a symlink to the
+    same file in another directory, so a file-realpath comparison would have
+    accepted it; the premise assertions prove this arm discriminates."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    other_dir = tmp_path / "other-dir"
+    other_dir.mkdir()
+    link = other_dir / os.path.basename(CHILD_PYTHON)
     os.symlink(CHILD_PYTHON, link)
+    expected_dir = os.path.realpath(
+        os.path.dirname(os.path.abspath(CHILD_PYTHON)))
+    assert os.path.realpath(str(link)) == os.path.realpath(CHILD_PYTHON)
+    assert os.path.realpath(str(other_dir)) != expected_dir
     _mutate(canary,
             lambda d: d["canary"]["command"].__setitem__(0, str(link)))
     _mutate(summary,
             lambda d: d["run"]["command"].__setitem__(0, str(link)))
     proc = _run(summary, canary, base_sha, root, manifest)
-    assert proc.returncode == 0, proc.stderr
-    assert "VERIFY-OK" in proc.stdout
+    assert proc.returncode == 1
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
 
 
 def test_a_genuinely_different_program_is_still_refused(tmp_path, rig):
