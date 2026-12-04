@@ -898,8 +898,7 @@ def test_an_arm_that_starts_a_child_survives_a_relative_interpreter_path(
     The launch path uses the import-time ``CHILD_PYTHON`` constant, so the
     monkeypatched spelling does not reach the child: this arm now reddens if
     an arm's launch reverts to raw ``sys.executable``. No committed test
-    starts this process through a relative PATH entry; that was the one-time
-    local 80-file relative-PATH acceptance run, and
+    starts this process through a relative PATH entry;
     ``test_child_python_constant.py`` pins the constant's resolution.
     """
     absolute = os.path.abspath(sys.executable)

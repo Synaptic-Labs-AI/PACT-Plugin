@@ -360,18 +360,19 @@ def test_the_rig_survives_how_the_interpreter_is_spelled(
     Two spellings of one interpreter disagree between a process and the child
     it starts: an absolute path that climbs with ``..``, which the child
     reports without the ``..``, and a relative path, which the child reports
-    joined to its working directory. Left as spelled, the rig recorded one and
-    the verifier recomputed the other, and every arm that starts from a valid
-    pair refused it. Both artifact builders record commands, and the verifier
-    runs as a child and in this process.
+    joined to its working directory. Left as spelled, a valid pair recorded
+    one spelling and the verifier recomputed the other, and the comparison
+    refused it. Both artifact builders record commands, and the verifier runs
+    as a child and in this process.
 
     The rig resolves the interpreter to the import-time ``CHILD_PYTHON``
-    constant, so the monkeypatched spelling no longer reaches a launch: this
-    arm now reddens if a rig path reverts to raw ``sys.executable`` (measured:
-    reverting ``_run``'s launch reddens 2 of the 8 parametrized arms, not
-    all). No committed test starts this process through a relative PATH
-    entry; that was the one-time local 80-file relative-PATH acceptance run,
-    and ``test_child_python_constant.py`` pins the constant's resolution.
+    constant, so the monkeypatched spelling reaches the recorded command, not
+    a launch. What this arm exercises is the comparison: the verifier
+    normalizes both programs before comparing, so the recorded and recomputed
+    spellings agree. ``test_a_command_spelling_difference_is_not_a_mismatch``
+    and ``test_an_absolute_unnormalized_recorded_spelling_is_not_a_mismatch``
+    pin that normalization; this arm is not a regression test for a rig path
+    reverting to raw ``sys.executable``.
     """
     executable = Path(sys.executable)
     if spelling == "climbing":

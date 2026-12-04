@@ -34,7 +34,8 @@ THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
   env         a launch whose ``env=`` mapping carries a raw interpreter
               reference, or ``os.path.dirname(<raw reference>)`` as a child
               PATH entry (a grandchild then resolves that spelling against its
-              own cwd)
+              own cwd). The mapping is read from a dict literal, a name bound
+              to one, subscript writes, and ``.update({...})``/``|=`` merges
 
 ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name,
 ``helpers.CHILD_PYTHON``, and ``os.path.dirname(<accepted absolute form>)``.
@@ -324,6 +325,63 @@ def _subscribed_to_name(node: ast.AST, name: str) -> bool:
     )
 
 
+def _env_update_values(scope: ast.AST, name: str, before_line: int) -> list[ast.AST]:
+    """Values merged into ``name`` by ``.update(...)`` or ``|=`` before a launch.
+
+    ``env = os.environ.copy()`` then ``env.update({...})`` (or ``env |= {...}``)
+    is a common way to assemble a child environment without ever rebinding the
+    name; the merge values are the only place the raw spelling can appear.
+    """
+    if isinstance(scope, ast.Lambda):
+        statements: list[ast.AST] = [scope.body]
+    else:
+        body = getattr(scope, "body", [])
+        statements = body if isinstance(body, list) else [body]
+    found: list[ast.AST] = []
+    for statement in statements:
+        stack = [statement]
+        while stack:
+            current = stack.pop()
+            if isinstance(
+                current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+            ):
+                continue
+            if (
+                isinstance(current, ast.Call)
+                and isinstance(current.func, ast.Attribute)
+                and current.func.attr == "update"
+                and isinstance(current.func.value, ast.Name)
+                and current.func.value.id == name
+                and current.lineno < before_line
+            ):
+                for argument in current.args:
+                    found.extend(
+                        argument.values
+                        if isinstance(argument, ast.Dict)
+                        else [argument]
+                    )
+                for keyword in current.keywords:
+                    found.extend(
+                        keyword.value.values
+                        if isinstance(keyword.value, ast.Dict)
+                        else [keyword.value]
+                    )
+            elif (
+                isinstance(current, ast.AugAssign)
+                and isinstance(current.op, ast.BitOr)
+                and isinstance(current.target, ast.Name)
+                and current.target.id == name
+                and current.lineno < before_line
+            ):
+                found.extend(
+                    current.value.values
+                    if isinstance(current.value, ast.Dict)
+                    else [current.value]
+                )
+            stack.extend(ast.iter_child_nodes(current))
+    return found
+
+
 def _bindings_for_name(
     name: str, call: ast.AST, parents: dict[ast.AST, ast.AST]
 ) -> list[ast.AST]:
@@ -379,6 +437,7 @@ def _env_values(
                 for node in _assignments_in_scope(scope)
                 if _subscribed_to_name(node, env.id) and node.lineno < call.lineno
             )
+            values.extend(_env_update_values(scope, env.id, call.lineno))
             if values:
                 return values
         only = [
@@ -690,6 +749,20 @@ _SEEDED = {
         "Path('s').write_text(f'#!{PY}\\nprint(1)\\n')\n",
         "shebang",
     ),
+    "env_update": (
+        "import os, subprocess, sys\n"
+        "env = os.environ.copy()\n"
+        "env.update({'PATH': os.path.dirname(sys.executable) + ':/usr/bin'})\n"
+        "subprocess.run(['bash', '-c', 'x'], env=env)\n",
+        "env",
+    ),
+    "env_or": (
+        "import os, subprocess, sys\n"
+        "env = os.environ.copy()\n"
+        "env |= {'PATH': os.path.dirname(sys.executable) + ':/usr/bin'}\n"
+        "subprocess.run(['bash', '-c', 'x'], env=env)\n",
+        "env",
+    ),
 }
 
 _LEGITIMATE = {
@@ -742,6 +815,29 @@ def test_a_seeded_violation_is_reported_with_its_exact_category_count(
 def test_the_four_legitimate_forms_are_clean(tmp_path: Path) -> None:
     corpus = tmp_path / "good"
     _write_corpus(corpus, _LEGITIMATE)
+    assert scan(corpus) == []
+
+
+def test_env_updates_without_a_raw_reference_are_clean(tmp_path: Path) -> None:
+    # Non-vacuity for the .update()/|= arms: the same assembly with the
+    # accepted constant must not be flagged.
+    corpus = tmp_path / "good_env"
+    _write_corpus(corpus, {
+        "update": (
+            "import os, subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "env = os.environ.copy()\n"
+            "env.update({'PATH': os.path.dirname(CHILD_PYTHON) + ':/usr/bin'})\n"
+            "subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        ),
+        "or_merge": (
+            "import os, subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "env = os.environ.copy()\n"
+            "env |= {'PATH': os.path.dirname(CHILD_PYTHON) + ':/usr/bin'}\n"
+            "subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        ),
+    })
     assert scan(corpus) == []
 
 

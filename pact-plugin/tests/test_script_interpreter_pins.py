@@ -11,7 +11,7 @@ absolutely.
 
 The arms read the REAL scripts. The red direction is proven by pointing the
 same probe builders at a scratch copy with the constant replaced by the raw
-``sys.executable`` (recorded in the change's HANDOFF).
+``sys.executable``.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from helpers import CHILD_PYTHON, env_without_pytest_vars
 
@@ -171,3 +173,37 @@ def test_the_collection_guard_uses_the_absolute_interpreter() -> None:
     argv0 = _printed(proc.stdout, "ARGV0")
     assert os.path.isabs(argv0), argv0
     assert os.path.samefile(argv0, CHILD_PYTHON), argv0
+
+
+@pytest.mark.parametrize("broken", ["", None], ids=["empty", "non-string"])
+@pytest.mark.parametrize("script,label", [
+    (RUNNER, "cannot launch the fast suite"),
+    (VERIFIER, "cannot run the full-collection guard"),
+], ids=["fast-suite", "full-collection"])
+def test_a_broken_executable_is_refused_at_import(
+        script: Path, label: str, broken: str | None) -> None:
+    """A sys.executable with no absolute form is refused when the script is
+    imported, before it can build a child argv from the working directory.
+
+    The refusal is an import-time raise, so its traceback is expected; this
+    arm asserts the named message and the script's own path, not the absence
+    of a traceback.
+    """
+    code = (
+        "import importlib.util\n"
+        "import sys\n"
+        f"sys.executable = {broken!r}\n"
+        "spec = importlib.util.spec_from_file_location(\n"
+        f"    'refusal_probe', {str(script)!r})\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "print('IMPORTED')\n"
+    )
+    proc = _run_child(code)
+
+    assert proc.returncode != 0, proc.stdout
+    assert label in proc.stderr, proc.stderr
+    assert "which has no absolute form" in proc.stderr, proc.stderr
+    assert repr(broken) in proc.stderr, proc.stderr
+    assert str(script) in proc.stderr, proc.stderr
+    assert "IMPORTED" not in proc.stdout, proc.stdout
