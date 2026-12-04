@@ -48,6 +48,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Mirror of the canonical interpreter-resolution block in
+# pact-plugin/tests/helpers.py; correct it there first.
 # The interpreter that launched this process, made absolute ONCE. Captured at
 # import: a child is launched from `cwd=plugin_root`, where a relative
 # sys.executable (relative PATH entry) would not resolve. An already-absolute

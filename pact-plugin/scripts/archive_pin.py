@@ -179,6 +179,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+# Mirror of the canonical interpreter-resolution block in
+# pact-plugin/tests/helpers.py; correct it there first.
 # The interpreter that launched this process, made absolute ONCE. Captured at
 # import: a call-time resolution would resolve a relative sys.executable
 # (relative PATH entry) against whatever directory a chdir'ing caller left

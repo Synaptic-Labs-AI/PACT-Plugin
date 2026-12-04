@@ -70,6 +70,8 @@ from fast_suite_selection import (  # noqa: E402  (path must precede import)
     select_for_change,
 )
 
+# Mirror of the canonical interpreter-resolution block in
+# pact-plugin/tests/helpers.py; correct it there first.
 # The interpreter that launched this process, made absolute ONCE. Captured at
 # import: the child runs with `cwd=plugin_root`, where a relative
 # sys.executable (relative PATH entry) would not resolve. An already-absolute

@@ -305,21 +305,44 @@ def _require_identity(canary: dict, summary: dict, record: dict) -> None:
     _require_run_identity(record, "run record")
 
 
-def _interpreter_identity(executable: str) -> tuple[str, str]:
-    """The interpreter's identity: (physical directory, physical file).
+_CONTENT_IDENTITIES: dict[str, str | None] = {}
 
-    The DIRECTORY separates environments: a venv and the system python resolve
-    to different directories even though the venv's ``python3`` symlinks to
-    the base binary (so a FILE-only comparison would read them as the same
-    program). The FILE separates programs within one directory: ``pytest`` or
-    ``python3.11`` are not the interpreter. Two names for the same file in the
-    same directory (a venv's ``python`` -> ``python3``) resolve to one pair.
-    Both components are resolved physically, so a symlink-crossing ``..`` is
-    not collapsed lexically.
+
+def _content_identity(executable: str) -> str | None:
+    """sha256 of the interpreter's bytes, memoized per resolved path.
+
+    ``None`` means the file is missing or unreadable. It cannot collide with
+    any hex digest, so a broken path becomes a mismatch rather than a
+    traceback.
+    """
+    resolved = os.path.realpath(executable)
+    if resolved in _CONTENT_IDENTITIES:
+        return _CONTENT_IDENTITIES[resolved]
+    try:
+        with open(resolved, "rb") as handle:
+            digest: str | None = hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        digest = None
+    _CONTENT_IDENTITIES[resolved] = digest
+    return digest
+
+
+def _interpreter_identity(executable: str) -> tuple[str, str | None]:
+    """The interpreter's identity: (physical directory, content digest).
+
+    The DIRECTORY is the environment boundary: a venv and the system python
+    resolve to different directories even though the venv's ``python3``
+    symlinks to the base binary (so a file-only comparison would read them as
+    the same program). The CONTENT is the program boundary: a symlink or
+    hardlink name for one file, or a byte-identical copy in the same
+    directory, unifies, while another program (``pytest``, a modified copy)
+    is refused. Both names resolve physically, so a symlink-crossing ``..``
+    is not collapsed lexically. A missing or unreadable file yields the
+    ``None`` sentinel, never an exception.
     """
     return (
         os.path.realpath(os.path.dirname(executable)),
-        os.path.realpath(executable),
+        _content_identity(executable),
     )
 
 
@@ -373,39 +396,48 @@ def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path
             "SELECTION-ARGS-INVALID",
             f"the recomputed selection could not be converted to pytest "
             f"arguments ({exc})") from exc
-    # Physical directory AND physical file -- in BOTH directions. The
-    # directory is the environment boundary: a file realpath would read a
-    # venv and the system python as the same program (the venv's python3
-    # symlinks to the base binary). The file is the program boundary: a
-    # directory-only identity would accept any program in that directory.
-    # Two names for the same file in one directory resolve to one pair.
-    # Resolving both components physically (without abspath, which would
-    # collapse a symlink-crossing `..` lexically) unifies relative spellings,
+    # Physical directory AND file CONTENT -- in BOTH directions. The
+    # directory is the environment boundary: a file-only comparison would
+    # read a venv and the system python as the same program (the venv's
+    # python3 symlinks to the base binary). The content is the program
+    # boundary: a directory-only identity would accept any program in that
+    # directory, while a symlink or hardlink name for one file, or a
+    # byte-identical copy in the same directory, unifies. Resolving both
+    # components physically (without abspath, which would collapse a
+    # symlink-crossing `..` lexically) unifies relative spellings,
     # unnormalized absolute spellings and the worktree `.venv` directory
     # symlink, while keeping distinct environments and distinct programs
-    # apart. The runner records
-    # argv[0] as the absolute path it captured at import, which CPython spells
-    # WITHOUT normalizing when the runner was started by a relative argv[0]
-    # containing a slash (`/…/pact-plugin/../.venv/bin/python3`); this
-    # verifier's own sys.executable is the spelling ITS process was started
-    # by, which is relative under a relative PATH entry. Apply the identity
-    # transform to the first element of BOTH sides so a valid run is not
-    # refused for a spelling difference; a genuinely different program still
-    # differs.
+    # apart. The runner records argv[0] as the absolute path it captured at
+    # import, which CPython spells WITHOUT normalizing when the runner was
+    # started by a relative argv[0] containing a slash
+    # (`/…/pact-plugin/../.venv/bin/python3`); this verifier's own
+    # sys.executable is the spelling ITS process was started by, which is
+    # relative under a relative PATH entry. Apply the identity transform to
+    # the first element of BOTH sides so a valid run is not refused for a
+    # spelling difference; a genuinely different program still differs. The
+    # originals are kept so the mismatch messages print paths, not hashes.
+    recorded_canary_program = canary_command[0]
+    recorded_run_program = run_command[0]
+    expected_canary_program = expected_canary[0]
+    expected_run_program = expected_run[0]
     canary_command = [
-        _interpreter_identity(canary_command[0]), *canary_command[1:]
+        _interpreter_identity(recorded_canary_program), *canary_command[1:]
     ]
-    run_command = [_interpreter_identity(run_command[0]), *run_command[1:]]
-    expected_canary[0] = _interpreter_identity(expected_canary[0])
-    expected_run[0] = _interpreter_identity(expected_run[0])
+    run_command = [
+        _interpreter_identity(recorded_run_program), *run_command[1:]
+    ]
+    expected_canary[0] = _interpreter_identity(expected_canary_program)
+    expected_run[0] = _interpreter_identity(expected_run_program)
     if canary_command != expected_canary:
         raise VerificationFailure(
             "CANARY-COMMAND-MISMATCH",
-            f"canary command {canary_command!r} != independently constructed {expected_canary!r}")
+            f"recorded canary argv[0] {recorded_canary_program!r} != "
+            f"independently constructed {expected_canary_program!r}")
     if run_command != expected_run:
         raise VerificationFailure(
             "RUN-COMMAND-MISMATCH",
-            f"run command {run_command!r} != independently constructed {expected_run!r}")
+            f"recorded run argv[0] {recorded_run_program!r} != "
+            f"independently constructed {expected_run_program!r}")
 
 
 def _require_selection_identity(canary: dict, summary: dict, selection) -> None:

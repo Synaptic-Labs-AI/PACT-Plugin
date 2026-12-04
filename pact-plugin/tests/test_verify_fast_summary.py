@@ -367,15 +367,17 @@ def test_the_rig_records_and_verifies_a_monkeypatched_spelling(
 
     The rig resolves the interpreter to the import-time ``CHILD_PYTHON``
     constant, so the monkeypatched spelling reaches the recorded command, not
-    a launch. What this arm exercises is the comparison: the verifier
-    normalizes both programs before comparing, so the recorded and recomputed
-    spellings agree. The two dedicated tests pin the normalization as a pair:
-    ``test_a_command_spelling_difference_is_not_a_mismatch`` fails when the
-    expected (recomputed) side is left relative;
+    a launch. After building the artifacts, this arm replaces the RECORDED
+    argv[0] in both documents with an absolute climbing spelling
+    (``<dir>/../<dirbasename>/<name>``) written after the builder runs, so
+    ``_command``'s abspath cannot erase it. The verifier's identity transform
+    must accept that recorded spelling; with the transform disabled the raw
+    comparison fails. The two dedicated tests still pin the normalization as a
+    pair: ``test_a_command_spelling_difference_is_not_a_mismatch`` fails when
+    the expected (recomputed) side is left relative;
     ``test_an_absolute_unnormalized_recorded_spelling_is_not_a_mismatch``
     fails when exactly one side is normalized; together they require both
-    sides normalized. This arm is not a regression test for a rig path
-    reverting to raw ``sys.executable``.
+    sides normalized.
     """
     executable = Path(sys.executable)
     if spelling == "climbing":
@@ -395,6 +397,15 @@ def test_the_rig_records_and_verifies_a_monkeypatched_spelling(
         selection, _, _ = select_for_change(root, load_manifest(manifest), base_sha)
         summary, canary = _artifacts_from_selection(
             root, plugin, manifest, selection, base_sha)
+    executable_dir = os.path.dirname(CHILD_PYTHON)
+    climbing = os.path.join(
+        executable_dir, os.pardir, os.path.basename(executable_dir),
+        os.path.basename(CHILD_PYTHON))
+    assert os.path.isabs(climbing)
+    assert os.pardir in Path(climbing).parts
+    assert os.path.abspath(climbing) == os.path.abspath(CHILD_PYTHON)
+    _mutate(canary, lambda d: d["canary"]["command"].__setitem__(0, climbing))
+    _mutate(summary, lambda d: d["run"]["command"].__setitem__(0, climbing))
     if verifier_run == "child":
         proc = _run(summary, canary, base_sha, root, manifest, env_updates={
             "GITHUB_ACTIONS": "true", "GITHUB_SHA": base_sha})
@@ -990,10 +1001,7 @@ def test_a_different_program_in_the_interpreter_directory_is_refused(
     assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
 
 
-def test_two_names_for_the_same_file_are_one_identity(tmp_path):
-    """The file component is physical: a venv's ``python`` -> ``python3``
-    names one file in one directory, so the pair of names is one identity.
-    The basename-shaped identity refused this pair."""
+def _identity_module():
     identity_spec = importlib.util.spec_from_file_location(
         "_pact_fast_verifier_identity", ROOT / "scripts" / "verify_fast_summary.py")
     identity_module = importlib.util.module_from_spec(identity_spec)
@@ -1003,7 +1011,16 @@ def test_two_names_for_the_same_file_are_one_identity(tmp_path):
     except BaseException:
         sys.modules.pop(identity_spec.name, None)
         raise
+    return identity_module
+
+
+def test_two_names_for_the_same_file_are_one_identity(tmp_path):
+    """The content component is physical: a venv's ``python`` -> ``python3``
+    names one file in one directory, so the pair of names is one identity.
+    The basename-shaped identity refused this pair."""
+    identity_module = _identity_module()
     real = os.path.realpath(CHILD_PYTHON)
+    digest = hashlib.sha256(Path(real).read_bytes()).hexdigest()
     bindir = tmp_path / "bin"
     bindir.mkdir()
     os.symlink(real, bindir / "python3")
@@ -1013,7 +1030,34 @@ def test_two_names_for_the_same_file_are_one_identity(tmp_path):
     python_identity = identity_module._interpreter_identity(
         str(bindir / "python"))
     assert python3_identity == python_identity
-    assert python3_identity == (os.path.realpath(str(bindir)), real)
+    assert python3_identity == (os.path.realpath(str(bindir)), digest)
+
+
+def test_interpreter_identity_is_the_directory_and_content(tmp_path):
+    """Copies, symlinks and hardlinks of the same bytes in one directory are
+    one identity; a changed byte is a different program; a missing path is a
+    mismatch (None content), never a traceback."""
+    identity_module = _identity_module()
+    source = tmp_path / "source"
+    source.write_bytes(b"interpreter bytes")
+    copy = tmp_path / "copy"
+    copy.write_bytes(source.read_bytes())
+    changed = tmp_path / "changed"
+    changed.write_bytes(b"interpreter bytez")
+    source_identity = identity_module._interpreter_identity(str(source))
+    assert source_identity == identity_module._interpreter_identity(str(copy))
+    assert source_identity != identity_module._interpreter_identity(str(changed))
+    alias = tmp_path / "link"
+    os.symlink(source, alias)
+    hard = tmp_path / "hard"
+    os.link(source, hard)
+    assert source_identity == identity_module._interpreter_identity(str(alias))
+    assert source_identity == identity_module._interpreter_identity(str(hard))
+    missing = tmp_path / "missing"
+    missing_identity = identity_module._interpreter_identity(str(missing))
+    assert missing_identity[0] == os.path.realpath(str(tmp_path))
+    assert missing_identity[1] is None
+    assert missing_identity != source_identity
 
 
 def test_a_file_alias_in_a_different_directory_is_refused(tmp_path, rig):
