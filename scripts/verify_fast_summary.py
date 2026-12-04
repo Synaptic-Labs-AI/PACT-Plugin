@@ -305,20 +305,21 @@ def _require_identity(canary: dict, summary: dict, record: dict) -> None:
     _require_run_identity(record, "run record")
 
 
-def _interpreter_identity(executable: str) -> str:
-    """The interpreter's environment identity: physical directory + basename.
+def _interpreter_identity(executable: str) -> tuple[str, str]:
+    """The interpreter's identity: (physical directory, physical file).
 
-    The FILE realpath is the wrong identity: a venv's ``python3`` is a symlink
-    to the base interpreter, so a file comparison reads a venv and the system
-    python as the same program. A directory-only identity is also too loose: it
-    would accept any program in the interpreter's directory (``bin/pytest``,
-    ``python3.11``). Resolving the DIRECTORY physically and keeping the
-    basename pins the environment without collapsing a symlink-crossing ``..``
-    lexically.
+    The DIRECTORY separates environments: a venv and the system python resolve
+    to different directories even though the venv's ``python3`` symlinks to
+    the base binary (so a FILE-only comparison would read them as the same
+    program). The FILE separates programs within one directory: ``pytest`` or
+    ``python3.11`` are not the interpreter. Two names for the same file in the
+    same directory (a venv's ``python`` -> ``python3``) resolve to one pair.
+    Both components are resolved physically, so a symlink-crossing ``..`` is
+    not collapsed lexically.
     """
-    return os.path.join(
+    return (
         os.path.realpath(os.path.dirname(executable)),
-        os.path.basename(executable),
+        os.path.realpath(executable),
     )
 
 
@@ -372,16 +373,17 @@ def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path
             "SELECTION-ARGS-INVALID",
             f"the recomputed selection could not be converted to pytest "
             f"arguments ({exc})") from exc
-    # Physical directory and basename, not the file -- in BOTH directions.
-    # The compared identity is where the interpreter lives (its environment)
-    # plus its name. A file realpath would read a venv and the system python
-    # as the same program (the venv's python3 symlinks to the base binary);
-    # a directory-only identity would accept any program in that directory.
-    # Resolving the DIRECTORY physically (without abspath, which would
-    # collapse a symlink-crossing `..` lexically) and keeping the basename
-    # unifies relative spellings, unnormalized absolute spellings and the
-    # worktree `.venv` directory symlink, while keeping distinct environments
-    # and distinct programs in one environment apart. The runner records
+    # Physical directory AND physical file -- in BOTH directions. The
+    # directory is the environment boundary: a file realpath would read a
+    # venv and the system python as the same program (the venv's python3
+    # symlinks to the base binary). The file is the program boundary: a
+    # directory-only identity would accept any program in that directory.
+    # Two names for the same file in one directory resolve to one pair.
+    # Resolving both components physically (without abspath, which would
+    # collapse a symlink-crossing `..` lexically) unifies relative spellings,
+    # unnormalized absolute spellings and the worktree `.venv` directory
+    # symlink, while keeping distinct environments and distinct programs
+    # apart. The runner records
     # argv[0] as the absolute path it captured at import, which CPython spells
     # WITHOUT normalizing when the runner was started by a relative argv[0]
     # containing a slash (`/…/pact-plugin/../.venv/bin/python3`); this

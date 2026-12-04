@@ -978,6 +978,9 @@ def test_a_different_program_in_the_interpreter_directory_is_refused(
     link = tmp_path / "bin-link"
     os.symlink(os.path.dirname(CHILD_PYTHON), link)
     recording = os.path.join(str(link), "pytest")
+    assert os.path.realpath(os.path.dirname(recording)) == os.path.realpath(
+        os.path.dirname(CHILD_PYTHON))
+    assert os.path.realpath(recording) != os.path.realpath(CHILD_PYTHON)
     _mutate(canary,
             lambda d: d["canary"]["command"].__setitem__(0, recording))
     _mutate(summary,
@@ -985,6 +988,32 @@ def test_a_different_program_in_the_interpreter_directory_is_refused(
     proc = _run(summary, canary, base_sha, root, manifest)
     assert proc.returncode == 1
     assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
+
+
+def test_two_names_for_the_same_file_are_one_identity(tmp_path):
+    """The file component is physical: a venv's ``python`` -> ``python3``
+    names one file in one directory, so the pair of names is one identity.
+    The basename-shaped identity refused this pair."""
+    identity_spec = importlib.util.spec_from_file_location(
+        "_pact_fast_verifier_identity", ROOT / "scripts" / "verify_fast_summary.py")
+    identity_module = importlib.util.module_from_spec(identity_spec)
+    sys.modules[identity_spec.name] = identity_module
+    try:
+        identity_spec.loader.exec_module(identity_module)
+    except BaseException:
+        sys.modules.pop(identity_spec.name, None)
+        raise
+    real = os.path.realpath(CHILD_PYTHON)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    os.symlink(real, bindir / "python3")
+    os.symlink("python3", bindir / "python")
+    python3_identity = identity_module._interpreter_identity(
+        str(bindir / "python3"))
+    python_identity = identity_module._interpreter_identity(
+        str(bindir / "python"))
+    assert python3_identity == python_identity
+    assert python3_identity == (os.path.realpath(str(bindir)), real)
 
 
 def test_a_file_alias_in_a_different_directory_is_refused(tmp_path, rig):

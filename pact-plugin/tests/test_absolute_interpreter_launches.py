@@ -799,13 +799,18 @@ def _assignment_target_names(node: ast.AST) -> list[str]:
     return []
 
 
-def _launch_helper_arguments(tree: ast.AST) -> list[ast.AST]:
+def _launch_helper_arguments(
+    tree: ast.AST, modules: set[str], functions: set[str]
+) -> list[ast.AST]:
     """Call-site arguments for same-file helpers that launch a parameter.
 
     Covers a parameter used directly as the launch program and one local
-    rebinding from a parameter. Calls through aliases/attributes, spreads,
-    defaults, deeper forwarding, recursion and multiple same-name definitions
-    are documented blind spots, not followed here.
+    rebinding from a parameter. Only calls that ARE launches by the
+    ``_is_launch_call`` predicate count; an ordinary call (``json.dumps``,
+    ``Path``) must not make its parameter look like a launch program. Calls
+    through aliases/attributes, spreads, defaults, deeper forwarding,
+    recursion and multiple same-name definitions are documented blind spots,
+    not followed here.
     """
     helpers: dict[str, tuple[list[str], set[str]]] = {}
     for function in ast.walk(tree):
@@ -822,7 +827,7 @@ def _launch_helper_arguments(tree: ast.AST) -> list[ast.AST]:
             continue
         launch_names: set[str] = set()
         for node in ast.walk(function):
-            if not isinstance(node, ast.Call):
+            if not _is_launch_call(node, modules, functions):
                 continue
             program, _ = _program_expression(node)
             if program is None:
@@ -966,7 +971,7 @@ def _violations_in_file(path: Path, source: str, root: Path) -> list[Violation]:
                 )
             )
 
-    for argument in _launch_helper_arguments(tree):
+    for argument in _launch_helper_arguments(tree, modules, functions):
         for raw_node in _disallowed_raw(
             argument,
             sys_modules,
@@ -1349,6 +1354,22 @@ def test_cold_round_bypass_twins_are_clean(tmp_path: Path) -> None:
             "    subprocess.run([program, 'x.py'])\n"
             "_run_child(CHILD_PYTHON)\n"
             "_run_child(program=CHILD_PYTHON)\n"
+        ),
+    })
+    assert scan(corpus) == []
+
+
+def test_a_non_launch_helper_does_not_flag_its_argument(tmp_path: Path) -> None:
+    # Only calls that ARE launches may make a parameter look like a launch
+    # program: json.dumps(value) must not turn render(sys.executable) into a
+    # launch-helper violation.
+    corpus = tmp_path / "non_launch_helper"
+    _write_corpus(corpus, {
+        "render": (
+            "import json, sys\n"
+            "def render(value):\n"
+            "    return json.dumps(value)\n"
+            "render(sys.executable)\n"
         ),
     })
     assert scan(corpus) == []
