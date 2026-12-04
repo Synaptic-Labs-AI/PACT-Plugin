@@ -72,10 +72,12 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     are not resolved
   - a program or literal argv element that is a Call is resolved only when it
     calls a same-file ZERO-ARGUMENT FunctionDef: that function's ``return``
-    expressions are inspected, plus one local binding of a returned name.
-    Calls with arguments, methods, lambdas, other-module functions, a return of
-    a global name, and a compound return containing local names are not
-    resolved
+    expressions are inspected, plus one local binding of a returned name, and
+    bare names inside them resolve in the HELPER's scope (the ``Return`` or
+    the supplying assignment is the anchor). Calls with arguments, methods,
+    lambdas, other-module functions, a return of a global name, an
+    attribute-held local (``self.path``), and a local bound by a
+    non-assignment form are not resolved
   - an assignment to the ``helpers.CHILD_PYTHON`` attribute is not modeled;
     that attribute form is accepted by name
   - capture timing: the constant is absolute only when it is imported. A
@@ -765,17 +767,22 @@ def _program_values(program: ast.AST) -> list[ast.AST]:
     return [program]
 
 
-def _returned_program_values(value: ast.AST, tree: ast.AST) -> list[ast.AST]:
-    """Values returned by a same-file zero-argument helper called here.
+def _returned_program_values(
+        value: ast.AST, tree: ast.AST) -> list[tuple[ast.AST, ast.AST]]:
+    """(expression, anchor) pairs from a same-file zero-argument helper.
 
     ``subprocess.run([_interpreter(), ...])`` hides the interpreter behind a
     call that a Name scan cannot resolve. The helper's ``return`` values are
-    inspected instead. A return of a plain local Name is expanded one binding
-    hop inside that function -- resolving it through the launch site's scopes
-    would read an unrelated same-named binding. A Name with no local
-    assignment (a global) is left unresolved: a residual, named in the module
-    docstring. Calls with arguments, methods, lambdas and other-module
-    functions are also residual.
+    inspected instead. Each value carries the node IN THE HELPER'S SCOPE that
+    supplies it -- the ``Return`` for a compound expression, the assignment
+    for an expanded local Name -- so a bare Name inside the expression
+    resolves through the helper's scopes, never the caller's; anchoring at the
+    launch call would read an unrelated same-named caller binding.
+
+    A returned Name with no local assignment (a global), an attribute-held
+    local (``self.path``), and a Name bound by a non-assignment form are left
+    unresolved: residuals named in the module docstring. Calls with
+    arguments, methods, lambdas and other-module functions are also residual.
     """
     if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)):
         return []
@@ -795,18 +802,18 @@ def _returned_program_values(value: ast.AST, tree: ast.AST) -> list[ast.AST]:
     if not definitions:
         return []
     function = definitions[-1]
-    expanded: list[ast.AST] = []
+    expanded: list[tuple[ast.AST, ast.AST]] = []
     for node in ast.walk(function):
         if not (isinstance(node, ast.Return) and node.value is not None):
             continue
         if isinstance(node.value, ast.Name):
             expanded.extend(
-                assignment.value
+                (assignment.value, assignment)
                 for assignment in _assignments_in_scope(function)
                 if _assigned_to_name(assignment, node.value.id)
             )
         else:
-            expanded.append(node.value)
+            expanded.append((node.value, node))
     return expanded
 
 
@@ -1048,14 +1055,15 @@ def _violations_in_file(path: Path, source: str, root: Path) -> list[Violation]:
                             child_python_raw=child_python_raw,
                         )
                     )
-                    for returned in _returned_program_values(value, tree):
+                    for returned, helper_anchor in _returned_program_values(
+                            value, tree):
                         raw.extend(
                             _disallowed_raw(
                                 returned,
                                 sys_modules,
                                 sys_executables,
                                 parents,
-                                node,
+                                helper_anchor,
                                 child_python_raw=child_python_raw,
                             )
                         )
@@ -1512,6 +1520,17 @@ _LEGITIMATE = {
         "from helpers import CHILD_PYTHON\n"
         "def test_x(monkeypatch):\n"
         "    monkeypatch.setenv('PATH', os.path.dirname(CHILD_PYTHON))\n"
+    ),
+    # The helper's `path` must resolve in the HELPER's scope: the calling
+    # function's same-named LOCAL is not the value the helper returns.
+    "helper_local_shadowed_by_caller": (
+        "import os, subprocess, sys\n"
+        "def _interpreter():\n"
+        "    path = '/usr/bin'\n"
+        "    return os.path.join(path, 'python3')\n"
+        "def _caller():\n"
+        "    path = sys.executable\n"
+        "    subprocess.run([_interpreter(), 'x.py'])\n"
     ),
 }
 
