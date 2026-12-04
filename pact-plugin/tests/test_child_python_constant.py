@@ -30,12 +30,21 @@ def test_reload_under_a_relative_spelling_resolves_the_absolute_path(
 ) -> None:
     original = sys.executable
     real = os.path.abspath(original)
+    physical = os.path.join(
+        os.path.realpath(os.path.dirname(real)), os.path.basename(real))
     relative = os.path.join(os.curdir, os.path.relpath(real))
     assert not os.path.isabs(relative)
     monkeypatch.setattr(sys, "executable", relative)
     try:
         reloaded = importlib.reload(helpers)
-        assert reloaded.CHILD_PYTHON == real
+        # A relative spelling resolves its directory physically, so the
+        # reloaded value equals the physical form (which differs from the
+        # abspath spelling when a directory component is a symlink) and is
+        # the same file as the interpreter. The equality is what a lexical
+        # abspath implementation fails.
+        assert reloaded.CHILD_PYTHON == physical, (
+            reloaded.CHILD_PYTHON, physical)
+        assert os.path.samefile(reloaded.CHILD_PYTHON, real)
     finally:
         monkeypatch.setattr(sys, "executable", original)
         importlib.reload(helpers)

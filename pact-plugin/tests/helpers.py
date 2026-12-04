@@ -29,10 +29,11 @@ from typing import Any
 # relative-spelled process captures the wrong directory, which no
 # import-time capture can prevent.
 #
-# An already-absolute spelling is kept BYTE-IDENTICAL: os.path.abspath is
-# lexical, so normalizing `./link/../bin/python3` (where `link` is a symlink)
-# can name a different file than the kernel resolves. Only a relative
-# spelling is absolutized.
+# An already-absolute spelling is kept BYTE-IDENTICAL. A relative spelling
+# resolves its DIRECTORY physically with os.path.realpath and keeps the
+# basename, so intermediate symlinks and `..` in a symlink-shaped PATH entry
+# (`link/../bin/python3`, `link` a symlink) match kernel resolution while the
+# venv's own interpreter name, and so its environment, is preserved.
 if not isinstance(sys.executable, str) or not sys.executable:
     raise RuntimeError(
         "helpers.CHILD_PYTHON needs a non-empty string sys.executable; "
@@ -41,7 +42,10 @@ if not isinstance(sys.executable, str) or not sys.executable:
 CHILD_PYTHON = (
     sys.executable
     if os.path.isabs(sys.executable)
-    else os.path.abspath(sys.executable)
+    else os.path.join(
+        os.path.realpath(os.path.dirname(sys.executable)),
+        os.path.basename(sys.executable),
+    )
 )
 
 
