@@ -17,8 +17,8 @@ import; in-scope launches must use it, or ``helpers.CHILD_PYTHON``.
 
 THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
 
-  direct      a launch whose program is raw ``sys.executable``, an import
-              alias, or a Name bound to a raw reference
+  direct      a launch whose program is raw ``sys.executable`` or a one-level
+              import alias of it (a same-file bound Name is ``alias`` below)
   alias       the same, reached through one level of same-file name
               resolution (``PY = sys.executable``; ``cmd = [sys.executable,
               ...]``)
