@@ -1,15 +1,17 @@
 """Behavioral parity pin across the four interpreter-resolution blocks.
 
-``pact-plugin/tests/helpers.py`` defines ``CHILD_PYTHON``; the three shipped
-mirrors (``archive_pin.py``, ``run_fast_suite.py``, ``verify_full_collection.py``)
-define ``_ABSOLUTE_PYTHON``. The four blocks share one formula, but a drift in
-one mirror stays invisible while its spelling never diverges from the others.
+``pact-plugin/tests/helpers.py`` defines ``CHILD_PYTHON``; the shipped scripts
+(``archive_pin.py``, ``run_fast_suite.py``, ``verify_full_collection.py``) and
+runtime installers (``skills/pact-memory/scripts/memory_init.py``,
+``telegram/deps.py``) define ``_ABSOLUTE_PYTHON``. The six blocks share one
+formula, but a drift in one mirror stays invisible while its spelling never
+diverges from the others.
 
 This module launches one child per spelling -- clean absolute, relative PATH
 entry, a relative argv[0] with a slash (which makes CPython report an
 absolute-but-unnormalized ``sys.executable``), and the symlink-crossing
-``../link/venvbin`` form -- imports all four blocks by explicit path in that
-child, and asserts that the four constants are the SAME absolute path and name
+``../link/venvbin`` form -- imports all six blocks by explicit path in that
+child, and asserts that the six constants are the SAME absolute path and name
 the real interpreter. Byte equality matters: under the symlink-crossing
 spelling a lexical (``abspath``) result would still be the same file, so
 ``samefile`` alone would not see one mirror drift; under the unnormalized
@@ -34,12 +36,16 @@ BLOCKS = {
     "archive_pin": PLUGIN_ROOT / "scripts" / "archive_pin.py",
     "run_fast_suite": REPO_ROOT / "scripts" / "run_fast_suite.py",
     "verify_full_collection": REPO_ROOT / "scripts" / "verify_full_collection.py",
+    "memory_init": PLUGIN_ROOT / "skills" / "pact-memory" / "scripts" / "memory_init.py",
+    "telegram_deps": PLUGIN_ROOT / "telegram" / "deps.py",
 }
 ATTRIBUTES = {
     "helpers": "CHILD_PYTHON",
     "archive_pin": "_ABSOLUTE_PYTHON",
     "run_fast_suite": "_ABSOLUTE_PYTHON",
     "verify_full_collection": "_ABSOLUTE_PYTHON",
+    "memory_init": "_ABSOLUTE_PYTHON",
+    "telegram_deps": "_ABSOLUTE_PYTHON",
 }
 
 
@@ -97,10 +103,17 @@ def _launch(spelling: str, tmp_path: Path) -> tuple[str, Path, str | None]:
 
 @pytest.mark.parametrize(
     "spelling", ["absolute", "relative", "relative-slash", "symlink"])
-def test_the_four_blocks_agree_under_every_spelling(
+def test_the_blocks_agree_under_every_spelling(
         spelling: str, tmp_path: Path) -> None:
     program, cwd, path_entry = _launch(spelling, tmp_path)
     env = dict(os.environ)
+    # Each block's directory is on PYTHONPATH because a module-level sibling
+    # import (memory_init -> pact_session) resolves that way at runtime; the
+    # imports themselves stay by explicit path.
+    block_dirs = sorted({str(path.parent) for path in BLOCKS.values()})
+    existing = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = os.pathsep.join(
+        block_dirs + ([existing] if existing else []))
     if path_entry is not None:
         env["PATH"] = path_entry + os.pathsep + env.get("PATH", "")
     proc = subprocess.run(
@@ -140,5 +153,5 @@ def test_the_four_blocks_agree_under_every_spelling(
             assert value == executable, (label, value, executable)
     distinct = set(values.values())
     assert len(distinct) == 1, (
-        f"the four interpreter blocks disagree under the {spelling} "
+        f"the interpreter blocks disagree under the {spelling} "
         f"spelling: {values}")

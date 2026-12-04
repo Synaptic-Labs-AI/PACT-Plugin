@@ -1161,8 +1161,10 @@ def _launch_helper_arguments(
 # ---------------------------------------------------------------------------
 
 
-def _violations_in_file(path: Path, source: str, root: Path) -> list[Violation]:
-    tree = ast.parse(source, filename=str(path))
+def _violations_in_file(
+        path: Path, source: str, root: Path,
+        tree: ast.AST | None = None) -> list[Violation]:
+    tree = ast.parse(source, filename=str(path)) if tree is None else tree
     parents: dict[ast.AST, ast.AST] = {}
     for parent in ast.walk(tree):
         for child in ast.iter_child_nodes(parent):
@@ -1328,8 +1330,21 @@ def _violations_in_file(path: Path, source: str, root: Path) -> list[Violation]:
     return list(unique.values())
 
 
+_SCAN_TOKENS = ("executable", "CHILD_PYTHON")
+
+
 def find_violations(root: Path) -> list[Violation]:
-    """Every refused site under ``root``, sorted by path and line."""
+    """Every refused site under ``root``, sorted by path and line.
+
+    Every shape this guard refuses contains one of two literal tokens. A raw
+    reference (``sys.executable``, an alias import, a name bound from it, or an
+    interpolation of it) carries ``executable``. The file-level provenance rule
+    -- a bare ``CHILD_PYTHON`` whose same-file bindings are not provably
+    accepted absolute forms -- carries ``CHILD_PYTHON`` at the binding site.
+    The source is ALWAYS parsed -- an unparsable file stays an ``error``
+    violation, never a skip -- and only files carrying a token get the full
+    analysis.
+    """
     files = sorted(root.rglob("*.py"))
     if not files:
         raise ScanError(f"zero Python files under {root}")
@@ -1343,11 +1358,15 @@ def find_violations(root: Path) -> list[Violation]:
             )
             continue
         try:
-            violations.extend(_violations_in_file(path, source, root))
+            tree = ast.parse(source, filename=str(path))
         except SyntaxError as exc:
             violations.append(
                 Violation(path, exc.lineno or 1, "error", f"SyntaxError: {exc.msg}", ())
             )
+            continue
+        if not any(token in source for token in _SCAN_TOKENS):
+            continue
+        violations.extend(_violations_in_file(path, source, root, tree=tree))
     return sorted(violations, key=lambda item: (str(item.path), item.line, item.category))
 
 
@@ -1829,6 +1848,40 @@ def test_the_real_tree_is_clean() -> None:
     # Non-vacuity: the tree must actually contain Python files to scan.
     assert len(list(TESTS_DIR.rglob("*.py"))) > 0
     assert scan(TESTS_DIR) == []
+
+
+def test_the_token_prefilter_keeps_errors_and_violations(tmp_path: Path) -> None:
+    """A token-free file is still parsed (a syntax error stays an ``error``)
+    and is skipped before the analysis; token-bearing violations are unchanged
+    and a token-free clean file produces nothing.
+
+    ``d_child.py`` carries no literal ``executable``: it violates through the
+    file-level ``CHILD_PYTHON`` provenance rule, which is why the prefilter
+    tests both tokens.
+    """
+    corpus = tmp_path / "prefilter"
+    corpus.mkdir()
+    (corpus / "a_broken.py").write_text("def broken(\n", encoding="utf-8")
+    (corpus / "b_clean.py").write_text("print('clean')\n", encoding="utf-8")
+    (corpus / "c_raw.py").write_text(
+        "import subprocess, sys\n"
+        "subprocess.run([sys.executable, 'x.py'])\n",
+        encoding="utf-8",
+    )
+    (corpus / "d_child.py").write_text(
+        "import shutil, subprocess\n"
+        "CHILD_PYTHON = shutil.which('python3')\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        encoding="utf-8",
+    )
+    reported = find_violations(corpus)
+    assert [
+        (violation.category, violation.path.name) for violation in reported
+    ] == [
+        ("error", "a_broken.py"),
+        ("direct", "c_raw.py"),
+        ("alias", "d_child.py"),
+    ], reported
 
 
 @pytest.mark.parametrize("name", sorted(_SEEDED))

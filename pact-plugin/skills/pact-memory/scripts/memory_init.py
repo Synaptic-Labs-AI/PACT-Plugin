@@ -32,6 +32,30 @@ import sys
 import threading
 from pathlib import Path
 
+# CANONICAL interpreter-resolution block; mirrors pact-plugin/tests/helpers.py
+# (correct there first) and the shipped scripts. The interpreter that launched
+# this process, made absolute ONCE. Captured at import: a call-time resolution
+# would resolve a relative sys.executable (relative PATH entry) against
+# whatever directory a chdir'ing caller left behind. An already-absolute
+# spelling passes through BYTE-IDENTICALLY; a relative one resolves its
+# DIRECTORY physically with os.path.realpath and keeps the basename.
+if not isinstance(sys.executable, str) or not sys.executable:
+    raise RuntimeError(
+        "cannot install memory dependencies: sys.executable is "
+        f"{sys.executable!r}, which has no absolute form. An empty value "
+        "would name the working directory; a non-string value fails inside "
+        "os.path.isabs. Refusing at import rather than launching the wrong "
+        "path."
+    )
+_ABSOLUTE_PYTHON = (
+    sys.executable
+    if os.path.isabs(sys.executable)
+    else os.path.join(
+        os.path.realpath(os.path.dirname(sys.executable)),
+        os.path.basename(sys.executable),
+    )
+)
+
 # Configure logging
 logger = logging.getLogger(__name__)
 
@@ -146,7 +170,7 @@ def check_and_install_dependencies() -> dict:
     for pkg in missing:
         try:
             result = subprocess.run(
-                [sys.executable, '-m', 'pip', 'install', '-q', pkg],
+                [_ABSOLUTE_PYTHON, '-m', 'pip', 'install', '-q', pkg],
                 capture_output=True,
                 timeout=60
             )

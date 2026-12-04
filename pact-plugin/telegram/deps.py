@@ -15,9 +15,34 @@ Design decisions:
 """
 
 import importlib
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+# CANONICAL interpreter-resolution block; mirrors pact-plugin/tests/helpers.py
+# (correct there first) and the shipped scripts. The interpreter that launched
+# this process, made absolute ONCE. Captured at import: a call-time resolution
+# would resolve a relative sys.executable (relative PATH entry) against
+# whatever directory a chdir'ing caller left behind. An already-absolute
+# spelling passes through BYTE-IDENTICALLY; a relative one resolves its
+# DIRECTORY physically with os.path.realpath and keeps the basename.
+if not isinstance(sys.executable, str) or not sys.executable:
+    raise RuntimeError(
+        "cannot install telegram dependencies: sys.executable is "
+        f"{sys.executable!r}, which has no absolute form. An empty value "
+        "would name the working directory; a non-string value fails inside "
+        "os.path.isabs. Refusing at import rather than launching the wrong "
+        "path."
+    )
+_ABSOLUTE_PYTHON = (
+    sys.executable
+    if os.path.isabs(sys.executable)
+    else os.path.join(
+        os.path.realpath(os.path.dirname(sys.executable)),
+        os.path.basename(sys.executable),
+    )
+)
 
 # Required packages for the MCP server (not the Stop hook)
 REQUIRED_PACKAGES = [
@@ -66,7 +91,7 @@ def install_dependencies(quiet: bool = False) -> tuple[bool, str]:
     # executes it, and its tests mock subprocess.run, so the CI pins neither
     # apply here nor certify what it installs.
     pip_args = [
-        sys.executable, "-m", "pip", "install",
+        _ABSOLUTE_PYTHON, "-m", "pip", "install",
         "--user",
     ]
 

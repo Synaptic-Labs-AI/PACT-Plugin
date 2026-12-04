@@ -170,8 +170,10 @@ is removed:
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/archive_pin.py" --index N
 ```
 
-The script always exits 0 and reports its verdict inside the JSON payload — a
-non-zero exit is a crash, not a verdict, and is treated as `UNEVALUABLE`. It
+The script exits 0 whenever it runs and reports its verdict inside the JSON
+payload. Its one non-zero exit is the import-time interpreter refusal (a
+non-string or empty `sys.executable`), which yields no verdict and is treated
+as `UNEVALUABLE` — a non-zero exit is a crash, not a verdict. It
 writes the pin block to pact-memory, re-fetches it by the returned `memory_id`,
 and confirms the block is present byte-for-byte:
 
