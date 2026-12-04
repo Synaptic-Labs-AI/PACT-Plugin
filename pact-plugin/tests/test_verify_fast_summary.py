@@ -369,12 +369,13 @@ def test_the_rig_survives_how_the_interpreter_is_spelled(
     constant, so the monkeypatched spelling reaches the recorded command, not
     a launch. What this arm exercises is the comparison: the verifier
     normalizes both programs before comparing, so the recorded and recomputed
-    spellings agree. ``test_a_command_spelling_difference_is_not_a_mismatch``
-    pins the both-sides comparison for two different spellings;
+    spellings agree. The two dedicated tests pin the normalization as a pair:
+    ``test_a_command_spelling_difference_is_not_a_mismatch`` fails when the
+    expected (recomputed) side is left relative;
     ``test_an_absolute_unnormalized_recorded_spelling_is_not_a_mismatch``
-    pins the recorded-side normalization and passes when both sides are left
-    unnormalized, because both then carry the same spelling. This arm is not
-    a regression test for a rig path reverting to raw ``sys.executable``.
+    fails when exactly one side is normalized; together they require both
+    sides normalized. This arm is not a regression test for a rig path
+    reverting to raw ``sys.executable``.
     """
     executable = Path(sys.executable)
     if spelling == "climbing":
