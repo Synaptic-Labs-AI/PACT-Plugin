@@ -42,8 +42,9 @@ def test_reload_under_a_relative_spelling_resolves_the_absolute_path(
 
 
 def test_a_chdir_after_import_does_not_change_the_value(monkeypatch, tmp_path: Path) -> None:
-    # A call-time os.path.abspath(sys.executable) would resolve the relative
-    # spelling against tmp_path here; the import-time constant cannot.
+    # Stability only: in a normal run sys.executable is already absolute, so
+    # a call-time abspath would also pass this arm. The discriminating arm is
+    # test_a_relative_spelling_and_a_chdir_leave_the_constant_unchanged.
     before = helpers.CHILD_PYTHON
     real = os.path.abspath(sys.executable)
     monkeypatch.chdir(tmp_path)

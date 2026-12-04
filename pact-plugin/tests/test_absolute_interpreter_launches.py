@@ -66,6 +66,9 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     an argv element built by a call are not resolved
   - an assignment to the ``helpers.CHILD_PYTHON`` attribute is not modeled;
     that attribute form is accepted by name
+  - capture timing: the constant is absolute only when it is imported. A
+    module imported AFTER a chdir in a relative-spelled process captures the
+    working directory's spelling, which no import-time capture can prevent
   - multi-level aliasing of the interpreter import (for example a second
     binding of the module or of the imported name) is not resolved
   - launches that do not use the five subprocess functions above

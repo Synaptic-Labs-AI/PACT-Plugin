@@ -24,7 +24,10 @@ from typing import Any
 # A process found through a relative PATH entry spells sys.executable relative
 # to its start directory; a child launched by that spelling from another cwd
 # is not found. Captured once, because a later chdir would make a call-time
-# abspath resolve against the wrong directory.
+# abspath resolve against the wrong directory. That protects only the time
+# AFTER this module is imported: a module imported after a chdir in a
+# relative-spelled process captures the wrong directory, which no
+# import-time capture can prevent.
 if not isinstance(sys.executable, str) or not sys.executable:
     raise RuntimeError(
         "helpers.CHILD_PYTHON needs a non-empty string sys.executable; "

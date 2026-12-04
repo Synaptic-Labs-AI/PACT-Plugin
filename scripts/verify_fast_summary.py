@@ -344,15 +344,18 @@ def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path
             "SELECTION-ARGS-INVALID",
             f"the recomputed selection could not be converted to pytest "
             f"arguments ({exc})") from exc
-    # Program identity, not spelling -- in BOTH directions. The runner records
-    # argv[0] as the absolute path it captured at import, which CPython spells
-    # WITHOUT normalizing when the runner was started by a relative argv[0]
-    # containing a slash (`/…/pact-plugin/../.venv/bin/python3`); this
-    # verifier's own sys.executable is the spelling ITS process was started
-    # by, which is relative under a relative PATH entry. Normalize the first
-    # element of BOTH sides so a valid run is not refused for either spelling
-    # difference. A genuinely different program still differs after
-    # normalization.
+    # Normalized spelling, not identity -- in BOTH directions. os.path.abspath
+    # is lexical: it equates spellings that differ by `.`/`..` or by being
+    # relative vs absolute from the same cwd, but it does NOT resolve
+    # symlinks. The runner records argv[0] as the absolute path it captured at
+    # import, which CPython spells WITHOUT normalizing when the runner was
+    # started by a relative argv[0] containing a slash
+    # (`/…/pact-plugin/../.venv/bin/python3`); this verifier's own
+    # sys.executable is the spelling ITS process was started by, which is
+    # relative under a relative PATH entry. Normalize the first element of
+    # BOTH sides so a valid run is not refused for either spelling difference.
+    # A one-sided symlink alias survives abspath and is still refused; a
+    # genuinely different program still differs after normalization.
     canary_command = [os.path.abspath(canary_command[0]), *canary_command[1:]]
     run_command = [os.path.abspath(run_command[0]), *run_command[1:]]
     expected_canary[0] = os.path.abspath(expected_canary[0])
