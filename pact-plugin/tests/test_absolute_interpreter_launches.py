@@ -1,4 +1,5 @@
-"""Guard: no child launch may carry raw ``sys.executable``.
+"""Guard: no child launch in ``pact-plugin/tests/`` may carry raw
+``sys.executable``.
 
 Location: pact-plugin/tests/test_absolute_interpreter_launches.py
 
