@@ -364,6 +364,34 @@ def _interpreter_identity(executable: str) -> tuple[str, str | None]:
     )
 
 
+class _AbsentArgument:
+    """A command element past the end of the shorter list."""
+
+    def __repr__(self) -> str:
+        return "<absent>"
+
+
+_ABSENT_ARGUMENT = _AbsentArgument()
+
+
+def _first_command_difference(
+        recorded: list, expected: list) -> tuple[int, object, object]:
+    """The first index at which two command lists differ.
+
+    An element past the shorter list's end is the ``_ABSENT_ARGUMENT``
+    sentinel, so a length difference names the index and the extra value.
+    Only called when the lists are known to differ.
+    """
+    for index in range(max(len(recorded), len(expected))):
+        recorded_value = (
+            recorded[index] if index < len(recorded) else _ABSENT_ARGUMENT)
+        expected_value = (
+            expected[index] if index < len(expected) else _ABSENT_ARGUMENT)
+        if recorded_value != expected_value:
+            return index, recorded_value, expected_value
+    raise AssertionError("the command lists compare equal")
+
+
 def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path) -> None:
     canary_command = canary["canary"]["command"]
     run_command = summary["run"]["command"]
@@ -447,15 +475,31 @@ def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path
     expected_canary[0] = _interpreter_identity(expected_canary_program)
     expected_run[0] = _interpreter_identity(expected_run_program)
     if canary_command != expected_canary:
-        raise VerificationFailure(
-            "CANARY-COMMAND-MISMATCH",
-            f"recorded canary argv[0] {recorded_canary_program!r} != "
-            f"independently constructed {expected_canary_program!r}")
+        index, recorded_value, expected_value = _first_command_difference(
+            canary_command, expected_canary)
+        if index == 0:
+            detail = (
+                f"recorded canary argv[0] {recorded_canary_program!r} != "
+                f"independently constructed {expected_canary_program!r}")
+        else:
+            detail = (
+                f"recorded canary differs at argv[{index}]: recorded "
+                f"{recorded_value!r} != independently constructed "
+                f"{expected_value!r}")
+        raise VerificationFailure("CANARY-COMMAND-MISMATCH", detail)
     if run_command != expected_run:
-        raise VerificationFailure(
-            "RUN-COMMAND-MISMATCH",
-            f"recorded run argv[0] {recorded_run_program!r} != "
-            f"independently constructed {expected_run_program!r}")
+        index, recorded_value, expected_value = _first_command_difference(
+            run_command, expected_run)
+        if index == 0:
+            detail = (
+                f"recorded run argv[0] {recorded_run_program!r} != "
+                f"independently constructed {expected_run_program!r}")
+        else:
+            detail = (
+                f"recorded run differs at argv[{index}]: recorded "
+                f"{recorded_value!r} != independently constructed "
+                f"{expected_value!r}")
+        raise VerificationFailure("RUN-COMMAND-MISMATCH", detail)
 
 
 def _require_selection_identity(canary: dict, summary: dict, selection) -> None:

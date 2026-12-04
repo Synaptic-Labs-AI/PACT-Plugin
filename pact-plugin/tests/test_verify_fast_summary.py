@@ -830,12 +830,26 @@ def test_run_command_and_outcome_mutations_are_refused(
 
 
 def test_a_canary_command_mutation_is_refused(tmp_path, rig):
+    """A drift in a LATER argv element names that index and value.
+
+    Appending ``-q`` leaves argv[0] equal on both sides, so an argv[0]-only
+    message would print two identical interpreter paths and point the operator
+    at the wrong argument. The valid control first proves the pair verifies
+    before the mutation, so the appended element is the only difference.
+    """
     root, plugin, manifest = rig
     summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    valid = _run(summary, canary, base_sha, root, manifest)
+    assert valid.returncode == 0, valid.stderr
+    command_length = len(
+        json.loads(canary.read_text(encoding="utf-8"))["canary"]["command"])
     _mutate(canary, lambda d: d["canary"]["command"].append("-q"))
     proc = _run(summary, canary, base_sha, root, manifest)
     assert proc.returncode == 1
     assert "CANARY-COMMAND-MISMATCH" in proc.stderr
+    assert f"argv[{command_length}]" in proc.stderr, proc.stderr
+    assert "-q" in proc.stderr, proc.stderr
+    assert "recorded canary argv[0]" not in proc.stderr, proc.stderr
 
 
 @pytest.mark.parametrize("artifact,target,condition", [
@@ -1112,11 +1126,17 @@ def test_a_genuinely_different_program_is_still_refused(tmp_path, rig):
 
 def test_an_absolute_unnormalized_recorded_spelling_is_not_a_mismatch(
         tmp_path, rig):
-    """The runner can record an ABSOLUTE but UNNORMALIZED argv[0]: launched by
-    a relative argv[0] containing a slash, CPython reports the start cwd
-    prefixed to it with its `..` components intact. The recorded string is
-    therefore not what the verifier's own sys.executable would normalize to,
-    and both sides must be normalized before comparing."""
+    """The RECORDED side carries the climbing spelling, the expected side the
+    clean absolute one.
+
+    The runner can record an ABSOLUTE but UNNORMALIZED argv[0]: launched by a
+    relative argv[0] containing a slash, CPython reports the start cwd
+    prefixed to it with its `..` components intact. This arm MEASURES that
+    spelling from such a launch and writes it into both artifacts, then runs
+    the verifier by its normal absolute interpreter, so the recorded side is
+    the climbing spelling and the recomputed side is ``CHILD_PYTHON``. The two
+    sides differ as strings; only the identity transform can unify them, and
+    deleting it reddens this arm."""
     root, plugin, manifest = rig
     summary, canary, base_sha = _artifacts(root, plugin, manifest)
     plugin_root = Path(__file__).resolve().parents[1]
@@ -1140,8 +1160,7 @@ def test_an_absolute_unnormalized_recorded_spelling_is_not_a_mismatch(
             lambda d: d["canary"]["command"].__setitem__(0, recorded))
     _mutate(summary,
             lambda d: d["run"]["command"].__setitem__(0, recorded))
-    proc = _run(summary, canary, base_sha, root, manifest,
-                interpreter_spelling="relative-slash")
+    proc = _run(summary, canary, base_sha, root, manifest)
     assert proc.returncode == 0, proc.stderr
     assert "VERIFY-OK" in proc.stdout
 

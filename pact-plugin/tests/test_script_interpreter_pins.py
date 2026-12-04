@@ -38,12 +38,14 @@ def _relative_path_entry() -> str:
     return entry
 
 
-def _run_child(code: str) -> subprocess.CompletedProcess:
+def _run_child(code: str, cwd: Path = PLUGIN_ROOT,
+               path_entry: str | None = None) -> subprocess.CompletedProcess:
     env = env_without_pytest_vars()
-    env["PATH"] = _relative_path_entry() + os.pathsep + env.get("PATH", "")
+    entry = _relative_path_entry() if path_entry is None else path_entry
+    env["PATH"] = entry + os.pathsep + env.get("PATH", "")
     return subprocess.run(
         [os.path.basename(CHILD_PYTHON), "-c", code],
-        cwd=str(PLUGIN_ROOT), capture_output=True, text=True, timeout=120,
+        cwd=str(cwd), capture_output=True, text=True, timeout=120,
         env=env)
 
 
@@ -172,6 +174,79 @@ def test_the_collection_guard_uses_the_absolute_interpreter() -> None:
     argv0 = _printed(proc.stdout, "ARGV0")
     assert os.path.isabs(argv0), argv0
     assert os.path.samefile(argv0, CHILD_PYTHON), argv0
+
+
+def _constant_probe(script: Path) -> str:
+    """Child source that imports a shipped script and prints its constant.
+
+    The child also prints the PHYSICAL and LEXICAL resolutions of its own
+    spelling, so the parent can assert the constant names the physical file
+    and differs from the abspath-collapsed path without assuming where
+    ``tmp_path`` sits in the filesystem.
+    """
+    return f'''\
+import importlib.util
+import os
+import sys
+
+spec = importlib.util.spec_from_file_location("constant_probe", {str(script)!r})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+dirname = os.path.dirname(sys.executable)
+name = os.path.basename(sys.executable)
+print("EXECUTABLE", sys.executable)
+print("CONSTANT", module._ABSOLUTE_PYTHON)
+print("PHYSICAL", os.path.join(os.path.realpath(dirname), name))
+print("LEXICAL", os.path.join(os.path.abspath(dirname), name))
+'''
+
+
+@pytest.mark.parametrize("script", [RUNNER, VERIFIER],
+                         ids=["fast-suite", "full-collection"])
+def test_the_relative_branch_resolves_the_physical_directory(
+        script: Path, tmp_path: Path) -> None:
+    """A relative spelling through a symlink must resolve PHYSICALLY.
+
+    The PATH entry ``../link/venvbin`` resolves through the kernel to
+    ``tmp/deeper/anchor/venvbin``, because ``link`` is a symlink to
+    ``deeper/anchor``; a lexical abspath keeps ``link`` unresolved and names
+    ``tmp/link/venvbin``. The imported constant must name the physical
+    directory + basename, samefile with the real interpreter, and must differ
+    from the lexical path. Substituting ``abspath`` for ``realpath`` in the
+    relative branch therefore reddens this arm.
+
+    ``link/../venvbin`` (a ``..`` immediately after the symlink) is NOT usable:
+    CPython lexically collapses ``component/..`` while searching PATH, fails to
+    find the collapsed path, and reports an empty ``sys.executable``, which the
+    script refuses at import. The leading ``..`` here survives that search.
+    """
+    physical_bin = tmp_path / "deeper" / "anchor" / "venvbin"
+    physical_bin.mkdir(parents=True)
+    child_dir = tmp_path / "child"
+    child_dir.mkdir()
+    (tmp_path / "link").symlink_to(os.path.join("deeper", "anchor"))
+    name = os.path.basename(CHILD_PYTHON)
+    (physical_bin / name).symlink_to(CHILD_PYTHON)
+    path_entry = os.path.join(os.pardir, "link", "venvbin")
+    proc = _run_child(_constant_probe(script), cwd=child_dir,
+                      path_entry=path_entry)
+
+    assert proc.returncode == 0, proc.stderr
+    executable = _printed(proc.stdout, "EXECUTABLE")
+    assert not os.path.isabs(executable), executable
+    assert os.pardir in Path(executable).parts, (
+        "the child's spelling lost the leading '..', so this arm measures "
+        "nothing: " + executable)
+    constant = _printed(proc.stdout, "CONSTANT")
+    physical = _printed(proc.stdout, "PHYSICAL")
+    lexical = _printed(proc.stdout, "LEXICAL")
+    assert physical != lexical, (physical, lexical)
+    assert constant == physical, (constant, physical)
+    assert os.path.isabs(constant), constant
+    assert os.path.exists(constant), constant
+    assert os.path.samefile(constant, CHILD_PYTHON), constant
+    assert constant != lexical, (constant, lexical)
 
 
 @pytest.mark.parametrize("broken", ["", None], ids=["empty", "non-string"])
