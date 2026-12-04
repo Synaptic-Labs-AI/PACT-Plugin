@@ -27,11 +27,12 @@ THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
               interpreter reference (``subprocess`` runs the keyword in place
               of argv[0], so this is the same launch; precedent:
               tests/child_pytest_census.py:488-497)
-  shebang     a written f-string or string concatenation whose text begins
-              ``#!`` and interpolates a raw interpreter reference; the kernel
-              resolves a relative shebang interpreter from the exec'ing
-              process's cwd (a plain string constant carries the token as
-              data, not as an expression, and is not flagged)
+  shebang     a written f-string, string concatenation, ``%`` substitution,
+              or ``str.format`` call whose text begins ``#!`` and
+              interpolates a raw interpreter reference; the kernel resolves a
+              relative shebang interpreter from the exec'ing process's cwd (a
+              plain string constant carries the token as data, not as an
+              expression, and is not flagged)
   env         a launch whose ``env=`` mapping carries a raw interpreter
               reference, or ``os.path.dirname(<raw reference>)`` as a child
               PATH entry (a grandchild then resolves that spelling against its
@@ -225,6 +226,14 @@ def _disallowed_raw(
     found: list[ast.AST] = []
     if _is_raw_sys_executable(node, module_names, exec_names):
         found.append(node)
+    elif (
+        child_python_raw
+        and isinstance(node, ast.Name)
+        and node.id == "CHILD_PYTHON"
+    ):
+        # The file binds the name in a form the value scan cannot see; the
+        # bare name itself is the violation.
+        found.append(node)
     else:
         found.extend(
             _binding_raw_nodes(
@@ -380,6 +389,107 @@ def _assigned_child_python_values(tree: ast.AST) -> list[ast.AST]:
         ):
             values.append(node.value)
     return values
+
+
+def _target_names(node: ast.AST) -> list[str]:
+    """Names bound by an assignment-compatible target expression."""
+    names: list[str] = []
+    if isinstance(node, ast.Name):
+        names.append(node.id)
+    elif isinstance(node, (ast.Tuple, ast.List)):
+        for element in node.elts:
+            names.extend(_target_names(element))
+    elif isinstance(node, ast.Starred):
+        names.extend(_target_names(node.value))
+    return names
+
+
+def _child_python_other_binding_forms(tree: ast.AST) -> list[str]:
+    """Binding forms of bare ``CHILD_PYTHON`` other than a plain assignment.
+
+    A plain ``CHILD_PYTHON = <accepted absolute>`` stays clean; every other
+    binding form invalidates the bare-name allow-list because the value it
+    supplies is not visible to the assignment scan.
+    """
+    forms: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name == "CHILD_PYTHON":
+                forms.append("def name")
+            arguments = node.args
+            declared = [
+                *arguments.posonlyargs,
+                *arguments.args,
+                *arguments.kwonlyargs,
+            ]
+            if arguments.vararg is not None:
+                declared.append(arguments.vararg)
+            if arguments.kwarg is not None:
+                declared.append(arguments.kwarg)
+            if any(argument.arg == "CHILD_PYTHON" for argument in declared):
+                forms.append("parameter")
+        elif isinstance(node, ast.Lambda):
+            arguments = node.args
+            declared = [
+                *arguments.posonlyargs,
+                *arguments.args,
+                *arguments.kwonlyargs,
+            ]
+            if arguments.vararg is not None:
+                declared.append(arguments.vararg)
+            if arguments.kwarg is not None:
+                declared.append(arguments.kwarg)
+            if any(argument.arg == "CHILD_PYTHON" for argument in declared):
+                forms.append("parameter")
+        elif isinstance(node, ast.ClassDef) and node.name == "CHILD_PYTHON":
+            forms.append("class name")
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            if "CHILD_PYTHON" in _target_names(node.target):
+                forms.append("for target")
+        elif isinstance(node, ast.withitem):
+            if node.optional_vars is not None and "CHILD_PYTHON" in _target_names(
+                node.optional_vars
+            ):
+                forms.append("with-as")
+        elif isinstance(node, ast.NamedExpr):
+            if isinstance(node.target, ast.Name) and node.target.id == "CHILD_PYTHON":
+                forms.append("walrus")
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            for generator in node.generators:
+                if "CHILD_PYTHON" in _target_names(generator.target):
+                    forms.append("comprehension target")
+        elif isinstance(node, ast.ExceptHandler) and node.name == "CHILD_PYTHON":
+            forms.append("except-as")
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if not (
+                    isinstance(target, ast.Name) and target.id == "CHILD_PYTHON"
+                ) and "CHILD_PYTHON" in _target_names(target):
+                    forms.append("unpacking")
+        elif isinstance(node, ast.AugAssign):
+            if isinstance(node.target, ast.Name) and node.target.id == "CHILD_PYTHON":
+                forms.append("augassign")
+        elif isinstance(node, ast.Import):
+            if any(alias.asname == "CHILD_PYTHON" for alias in node.names):
+                forms.append("import alias")
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if (alias.asname or alias.name) != "CHILD_PYTHON":
+                    continue
+                if (
+                    node.module == "helpers"
+                    and alias.name == "CHILD_PYTHON"
+                    and alias.asname in (None, "CHILD_PYTHON")
+                ):
+                    continue
+                forms.append("import binding")
+        elif isinstance(node, ast.MatchAs) and node.name == "CHILD_PYTHON":
+            forms.append("match-as")
+        elif isinstance(node, ast.MatchStar) and node.name == "CHILD_PYTHON":
+            forms.append("match-star")
+        elif isinstance(node, ast.MatchMapping) and node.rest == "CHILD_PYTHON":
+            forms.append("match-rest")
+    return forms
 
 
 def _env_update_values(scope: ast.AST, name: str, before_line: int) -> list[ast.AST]:
@@ -581,6 +691,64 @@ def _shebang_raw_nodes(
                 node,
                 child_python_raw=child_python_raw,
             )
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        left, right = node.left, node.right
+        starts = (
+            isinstance(left, ast.Constant)
+            and isinstance(left.value, str)
+            and left.value.startswith("#!")
+        )
+        if starts:
+            values = (
+                list(right.elts) if isinstance(right, ast.Tuple)
+                else list(right.values) if isinstance(right, ast.Dict)
+                else [right]
+            )
+            found: list[ast.AST] = []
+            for value in values:
+                found.extend(
+                    _disallowed_raw(
+                        value,
+                        module_names,
+                        exec_names,
+                        parents,
+                        node,
+                        child_python_raw=child_python_raw,
+                    )
+                )
+            return found
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+        and isinstance(node.func.value, ast.Constant)
+        and isinstance(node.func.value.value, str)
+        and node.func.value.value.startswith("#!")
+    ):
+        found = []
+        for argument in node.args:
+            found.extend(
+                _disallowed_raw(
+                    argument,
+                    module_names,
+                    exec_names,
+                    parents,
+                    node,
+                    child_python_raw=child_python_raw,
+                )
+            )
+        for keyword in node.keywords:
+            found.extend(
+                _disallowed_raw(
+                    keyword.value,
+                    module_names,
+                    exec_names,
+                    parents,
+                    node,
+                    child_python_raw=child_python_raw,
+                )
+            )
+        return found
     return []
 
 
@@ -602,9 +770,12 @@ def _violations_in_file(path: Path, source: str, root: Path) -> list[Violation]:
     # ``<scan_root>/helpers.py``, is exempt; a same-named file elsewhere
     # under the scan root is not.
     is_helpers_definition = path.resolve() == (root / "helpers.py").resolve()
-    child_python_raw = False if is_helpers_definition else any(
-        _disallowed_raw(value, sys_modules, sys_executables, parents, value)
-        for value in _assigned_child_python_values(tree)
+    child_python_raw = False if is_helpers_definition else (
+        bool(_child_python_other_binding_forms(tree))
+        or any(
+            _disallowed_raw(value, sys_modules, sys_executables, parents, value)
+            for value in _assigned_child_python_values(tree)
+        )
     )
     found: list[Violation] = []
 
@@ -851,6 +1022,18 @@ _SEEDED = {
         "Path('s').write_text(f'#!{PY}\\nprint(1)\\n')\n",
         "shebang",
     ),
+    "shebang_percent": (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "Path('s').write_text('#!%s\\nprint(1)\\n' % sys.executable)\n",
+        "shebang",
+    ),
+    "shebang_format": (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "Path('s').write_text('#!{}\\nprint(1)\\n'.format(sys.executable))\n",
+        "shebang",
+    ),
     "env_update": (
         "import os, subprocess, sys\n"
         "env = os.environ.copy()\n"
@@ -870,6 +1053,19 @@ _SEEDED = {
         "from helpers import CHILD_PYTHON\n"
         "CHILD_PYTHON = sys.executable\n"
         "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "child_python_parameter": (
+        "import subprocess, sys\n"
+        "def launch(CHILD_PYTHON):\n"
+        "    subprocess.run([CHILD_PYTHON, 'x.py'])\n"
+        "launch(sys.executable)\n",
+        "alias",
+    ),
+    "child_python_walrus": (
+        "import subprocess, sys\n"
+        "if (CHILD_PYTHON := sys.executable):\n"
+        "    subprocess.run([CHILD_PYTHON, 'x.py'])\n",
         "alias",
     ),
     "env_outer_mutation_inner_update": (
@@ -964,6 +1160,24 @@ def test_the_helpers_definition_is_not_treated_as_a_rebinding(
     assert scan(corpus) == []
 
 
+def test_percent_and_format_shebangs_with_the_accepted_absolute_are_clean(
+        tmp_path: Path) -> None:
+    corpus = tmp_path / "good_shebang"
+    _write_corpus(corpus, {
+        "percent": (
+            "from pathlib import Path\n"
+            "from helpers import CHILD_PYTHON\n"
+            "Path('s').write_text('#!%s\\nprint(1)\\n' % CHILD_PYTHON)\n"
+        ),
+        "format": (
+            "from pathlib import Path\n"
+            "from helpers import CHILD_PYTHON\n"
+            "Path('s').write_text('#!{}\\nprint(1)\\n'.format(CHILD_PYTHON))\n"
+        ),
+    })
+    assert scan(corpus) == []
+
+
 def test_a_decoy_helpers_file_does_not_inherit_the_exemption(
         tmp_path: Path) -> None:
     # Only <scan_root>/helpers.py is the definition site. A same-named file
@@ -985,7 +1199,7 @@ def test_a_decoy_helpers_file_does_not_inherit_the_exemption(
     reported = scan(corpus)
     assert len(reported) == 1, reported
     assert str(corpus / "fixtures" / "helpers.py") in reported[0], reported[0]
-    assert ":2: alias: " in reported[0], reported[0]
+    assert ":3: alias: " in reported[0], reported[0]
 
 
 def test_env_updates_without_a_raw_reference_are_clean(tmp_path: Path) -> None:

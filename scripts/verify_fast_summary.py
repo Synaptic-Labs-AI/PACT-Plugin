@@ -319,6 +319,17 @@ def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path
         raise VerificationFailure(
             "RUN-COMMAND-MISMATCH",
             "run command must be a non-empty list of strings")
+    for label, command, condition in (
+        ("canary", canary_command, "CANARY-COMMAND-MISMATCH"),
+        ("run", run_command, "RUN-COMMAND-MISMATCH"),
+    ):
+        if not os.path.isabs(command[0]):
+            raise VerificationFailure(
+                condition,
+                f"recorded {label} argv[0] is relative ({command[0]!r}); the "
+                "runner records an absolute path, so this artifact is stale "
+                "or edited")
+
     if (not isinstance(canary_ignores, list)
             or any(not isinstance(argument, str) for argument in canary_ignores)):
         raise VerificationFailure(

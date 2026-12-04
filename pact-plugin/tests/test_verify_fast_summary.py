@@ -867,6 +867,28 @@ def test_an_empty_command_list_is_named_not_a_traceback(
     assert "Traceback" not in proc.stderr, proc.stderr
 
 
+@pytest.mark.parametrize("artifact,key,label,condition", [
+    ("canary", "canary", "canary", "CANARY-COMMAND-MISMATCH"),
+    ("run", "run", "run", "RUN-COMMAND-MISMATCH"),
+])
+def test_a_recorded_relative_argv0_is_refused(
+        tmp_path, rig, artifact, key, label, condition):
+    """A recorded relative argv[0] would be resolved against the verifier's
+    cwd, not the runner's (children run with cwd=plugin_root). The runner
+    never records one, so a relative value means a stale or edited artifact."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    _mutate(
+        canary if artifact == "canary" else summary,
+        lambda d: d[key]["command"].__setitem__(0, "python3"),
+    )
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 1
+    assert f"VERIFY-FAILURE {condition}" in proc.stderr, proc.stderr
+    assert f"recorded {label} argv[0] is relative" in proc.stderr, proc.stderr
+    assert "stale or edited" in proc.stderr, proc.stderr
+
+
 def test_a_command_spelling_difference_is_not_a_mismatch(tmp_path, rig):
     """Same program, different spelling: the runner records the absolute path
     it captured at import, while the verifier's own sys.executable may be the

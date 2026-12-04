@@ -896,10 +896,11 @@ def test_an_arm_that_starts_a_child_survives_a_relative_interpreter_path(
     every directory.
 
     The launch path uses the import-time ``CHILD_PYTHON`` constant, so the
-    monkeypatched spelling does not reach the child: this arm now reddens if
-    an arm's launch reverts to raw ``sys.executable``. No committed test
-    starts this process through a relative PATH entry;
-    ``test_child_python_constant.py`` pins the constant's resolution.
+    monkeypatched spelling does not reach the child and the child receives an
+    absolute path. The constant's resolution is pinned by
+    ``test_child_python_constant.py`` and the shipped-script launches by
+    ``test_script_interpreter_pins.py``; this arm pins the end-to-end arm
+    behaviour, not a mutation of the launch site.
     """
     absolute = os.path.abspath(sys.executable)
     monkeypatch.chdir(tmp_path)
