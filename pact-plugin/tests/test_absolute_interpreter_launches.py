@@ -787,7 +787,10 @@ def _violations_in_file(path: Path, source: str, root: Path) -> list[Violation]:
     child_python_raw = False if is_helpers_definition else (
         bool(_child_python_other_binding_forms(tree))
         or any(
-            _disallowed_raw(value, sys_modules, sys_executables, parents, value)
+            # Only a provably accepted absolute form keeps the name usable;
+            # a non-raw value of unknown provenance is as untrusted as a raw
+            # one for this allow-list.
+            not _is_accepted_absolute(value)
             for value in _assigned_child_python_values(tree)
         )
     )
@@ -1080,6 +1083,18 @@ _SEEDED = {
         "import subprocess, sys\n"
         "if (CHILD_PYTHON := sys.executable):\n"
         "    subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "child_python_provenance_which": (
+        "import shutil, subprocess\n"
+        "CHILD_PYTHON = shutil.which('python3')\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "child_python_provenance_abspath": (
+        "import os, subprocess\n"
+        "CHILD_PYTHON = os.path.abspath('python3')\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
         "alias",
     ),
     "env_outer_mutation_inner_update": (

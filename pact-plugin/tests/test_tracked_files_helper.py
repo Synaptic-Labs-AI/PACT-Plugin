@@ -899,8 +899,9 @@ def test_an_arm_that_starts_a_child_uses_the_import_time_constant(
     monkeypatched spelling does not reach the child and the child receives an
     absolute path. The constant's resolution is pinned by
     ``test_child_python_constant.py`` and the shipped-script launches by
-    ``test_script_interpreter_pins.py``; this arm pins the end-to-end arm
-    behaviour, not a mutation of the launch site.
+    ``test_script_interpreter_pins.py``; this arm also reddens on a raw
+    ``sys.executable`` revert in the parametrizations where the relative
+    spelling does not resolve from the child's cwd.
     """
     absolute = os.path.abspath(sys.executable)
     monkeypatch.chdir(tmp_path)

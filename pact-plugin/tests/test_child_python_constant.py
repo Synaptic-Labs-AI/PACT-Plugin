@@ -26,22 +26,33 @@ def test_child_python_is_the_running_interpreter() -> None:
 
 
 def test_reload_under_a_relative_spelling_resolves_the_absolute_path(
-    monkeypatch,
+    monkeypatch, tmp_path: Path,
 ) -> None:
     original = sys.executable
     real = os.path.abspath(original)
-    physical = os.path.join(
-        os.path.realpath(os.path.dirname(real)), os.path.basename(real))
-    relative = os.path.join(os.curdir, os.path.relpath(real))
-    assert not os.path.isabs(relative)
-    monkeypatch.setattr(sys, "executable", relative)
+    real_dir = os.path.dirname(real)
+    bindir = os.path.basename(real_dir)
+    physical = os.path.join(os.path.realpath(real_dir), os.path.basename(real))
+    # A symlink to the interpreter's directory plus a `..`-crossing relative
+    # spelling: the kernel resolves `link` and then `..` against its target,
+    # while lexical normalization cancels them and names a path that does not
+    # exist. The construction makes the arm discriminate on any layout, not
+    # only where the real interpreter path already contains a symlink. The
+    # spelling stays relative to the process cwd (no chdir), so the finally
+    # reload below cannot re-resolve the original spelling against a temp
+    # directory.
+    link = tmp_path / "link"
+    os.symlink(real_dir, link)
+    base = os.path.relpath(str(tmp_path), start=os.getcwd())
+    spelling = os.path.join(
+        base, "link", os.pardir, bindir, os.path.basename(real))
+    assert not os.path.isabs(spelling)
+    assert not os.path.exists(os.path.abspath(spelling)), (
+        "the lexical spelling unexpectedly exists, so this arm measured "
+        "nothing: " + os.path.abspath(spelling))
+    monkeypatch.setattr(sys, "executable", spelling)
     try:
         reloaded = importlib.reload(helpers)
-        # A relative spelling resolves its directory physically, so the
-        # reloaded value equals the physical form (which differs from the
-        # abspath spelling when a directory component is a symlink) and is
-        # the same file as the interpreter. The equality is what a lexical
-        # abspath implementation fails.
         assert reloaded.CHILD_PYTHON == physical, (
             reloaded.CHILD_PYTHON, physical)
         assert os.path.samefile(reloaded.CHILD_PYTHON, real)
