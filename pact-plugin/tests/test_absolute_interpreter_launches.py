@@ -38,9 +38,10 @@ THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
               to one, subscript writes, and ``.update({...})``/``|=`` merges
 
 ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name, while the file has no
-same-file assignment of that name to a raw interpreter reference
-(``helpers.py`` is exempt because it defines the constant),
-``helpers.CHILD_PYTHON``, and ``os.path.dirname(<accepted absolute form>)``.
+same-file assignment of that name to a raw interpreter reference (the real
+``<scan_root>/helpers.py`` is exempt because it defines the constant; a
+same-named file elsewhere is not), ``helpers.CHILD_PYTHON``, and
+``os.path.dirname(<accepted absolute form>)``.
 ``os.path.abspath(<raw sys.executable>)`` is refused: it absolutizes at call
 time, so a launch after a chdir resolves against the wrong directory.
 
@@ -576,7 +577,7 @@ def _shebang_raw_nodes(
 # ---------------------------------------------------------------------------
 
 
-def _violations_in_file(path: Path, source: str) -> list[Violation]:
+def _violations_in_file(path: Path, source: str, root: Path) -> list[Violation]:
     tree = ast.parse(source, filename=str(path))
     parents: dict[ast.AST, ast.AST] = {}
     for parent in ast.walk(tree):
@@ -585,9 +586,11 @@ def _violations_in_file(path: Path, source: str) -> list[Violation]:
     modules, functions = _subprocess_bindings(tree)
     sys_modules, sys_executables = _sys_bindings(tree)
     # A bare ``CHILD_PYTHON`` is the imported constant only while this file
-    # does not assign the name a raw value; helpers.py defines the constant
-    # itself, so its own assignment is not a rebinding.
-    child_python_raw = False if path.name == "helpers.py" else any(
+    # does not assign the name a raw value. The real definition site,
+    # ``<scan_root>/helpers.py``, is exempt; a same-named file elsewhere
+    # under the scan root is not.
+    is_helpers_definition = path.resolve() == (root / "helpers.py").resolve()
+    child_python_raw = False if is_helpers_definition else any(
         _disallowed_raw(value, sys_modules, sys_executables, parents, value)
         for value in _assigned_child_python_values(tree)
     )
@@ -687,7 +690,7 @@ def find_violations(root: Path) -> list[Violation]:
             )
             continue
         try:
-            violations.extend(_violations_in_file(path, source))
+            violations.extend(_violations_in_file(path, source, root))
         except SyntaxError as exc:
             violations.append(
                 Violation(path, exc.lineno or 1, "error", f"SyntaxError: {exc.msg}", ())
@@ -938,6 +941,30 @@ def test_the_helpers_definition_is_not_treated_as_a_rebinding(
         ),
     })
     assert scan(corpus) == []
+
+
+def test_a_decoy_helpers_file_does_not_inherit_the_exemption(
+        tmp_path: Path) -> None:
+    # Only <scan_root>/helpers.py is the definition site. A same-named file
+    # under fixtures/ gets the rebinding rule like any other module.
+    corpus = tmp_path / "decoy"
+    _write_corpus(corpus, {
+        "helpers": (
+            "import os, sys\n"
+            "CHILD_PYTHON = os.path.abspath(sys.executable)\n"
+        ),
+    })
+    (corpus / "fixtures").mkdir()
+    (corpus / "fixtures" / "helpers.py").write_text(
+        "import subprocess, sys\n"
+        "CHILD_PYTHON = sys.executable\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        encoding="utf-8",
+    )
+    reported = scan(corpus)
+    assert len(reported) == 1, reported
+    assert str(corpus / "fixtures" / "helpers.py") in reported[0], reported[0]
+    assert ":2: alias: " in reported[0], reported[0]
 
 
 def test_env_updates_without_a_raw_reference_are_clean(tmp_path: Path) -> None:

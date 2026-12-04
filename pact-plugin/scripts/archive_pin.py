@@ -10,13 +10,19 @@ the index of a pin in the `evictable_pins` list that `check_pin_caps.py
 CLAUDE.md, saves it to pact-memory via the memory CLI, re-fetches the saved
 record by the returned `memory_id`, and asserts that the pin block is
 present in the fetched record. It emits a three-outcome verdict as JSON on
-stdout and ALWAYS exits 0.
+stdout and, once imported and launched, always exits 0. The one non-verdict
+exit is the import-time interpreter refusal described below.
 
 **It never deletes anything.** The eviction Edit stays with the command, so
 the destructive act remains visible to the curator and to the pin_caps_gate
 PreToolUse hook. This script measures; it does not decide.
 
-    The SCRIPT never refuses -- it measures and reports.
+    The SCRIPT never refuses -- it measures and reports -- with ONE exception:
+    at import, a non-string or empty sys.executable is refused by raising,
+    before any verdict, because no absolute interpreter path can be formed
+    and the working directory is not a substitute. That is a broken
+    interpreter, not a pin verdict. Every launched invocation still always
+    exits 0 with a JSON verdict.
     The COMMAND refuses, in prose, on the reported verdict.
 
 That split is why a fail-open here does not become a fail-open DECISION. A
@@ -30,10 +36,11 @@ Usage:
   python3 .../pact-memory/scripts/cli.py setup --db-path /tmp/test.db
   python3 archive_pin.py --index 0 --db-path /tmp/test.db
 
-Output (stdout, JSON, ALWAYS exit 0). `outcome`, `heading`, `claude_md_path`
-and `delete_string` are present as KEYS in every verdict; when a value is null
-that is governed by the invariant below, not by a per-failure enumeration.
-`heading` is NEVER derived from the requested index:
+Output (stdout, JSON, exit 0 for every launched invocation). `outcome`,
+`heading`, `claude_md_path` and `delete_string` are present as KEYS in every
+verdict; when a value is null that is governed by the invariant below, not by
+a per-failure enumeration. `heading` is NEVER derived from the requested
+index:
 
   {"outcome": "ARCHIVED",               "heading": str, "claude_md_path": str,
    "delete_string": str, "memory_id": str, "chars": int, "contained": true,
