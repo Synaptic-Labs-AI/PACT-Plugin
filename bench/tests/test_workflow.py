@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -23,6 +24,7 @@ PATHS = [
     "constraints-ci.txt",
     "scripts/verify_ci_environment.py",
     "BENCHMARKS.md",
+    "CHANGELOG.md",
     "pyproject.toml",
     ".gitignore",
 ]
@@ -33,6 +35,7 @@ STEPS = [
     ("uses", "actions/setup-python"),
     ("run", f"python -m pip install {HASHED_INSTALL} constraints-ci.txt"),
     ("run", "ruff check --select F401,F821 --target-version py312 bench/ bench/pact-bench"),
+    ("run", "bash bench/bootstrap.sh"),
     ("run", VERIFY),
     ("run", "bash bench/run_hermetic.sh"),
     ("run", VERIFY),
@@ -104,10 +107,12 @@ def test_path_matcher_shapes() -> None:
             _covered("x", [pattern])
 
 
-def test_path_filter_covers_every_file_the_bench_tests_read(pytestconfig: pytest.Config) -> None:
-    # Every ROOT / "..." or REPO_ROOT / "..." path chain in a bench test module that names an
+def test_path_filter_covers_every_literal_root_read_in_bench_tests(pytestconfig: pytest.Config) -> None:
+    # Every ROOT / "..." or REPO_ROOT / "..." literal chain in a bench test module that names an
     # existing path, plus pytest's own config file. A chain naming nothing on disk (an --out
-    # target a test creates) is not a read.
+    # target a test creates) is not a read. Reads made through helpers or constants (for example
+    # runner.TASKS) are NOT visible to this scan; they are covered only because they sit under
+    # bench/**, which the workflow filter matches wholesale.
     read = set()
     for module in (ROOT / "bench" / "tests").glob("*.py"):
         for chain in re.findall(r'\b(?:REPO_)?ROOT((?:\s*/\s*"[^"]+")+)', module.read_text(encoding="utf-8")):
@@ -144,7 +149,8 @@ def test_workflow_steps_are_pinned_and_bracketed() -> None:
     assert steps[1]["with"] == {"python-version": "3.12"}
     assert steps[-1].get("if") == "always()"
     assert all("if" not in s for s in steps[:-1])
-    assert _workflow()["jobs"]["hermetic"]["timeout-minutes"] == 10
+    # The bench suite on bench/.venv takes about 3 minutes plus the venv build: 20 leaves room.
+    assert _workflow()["jobs"]["hermetic"]["timeout-minutes"] == 20
 
 
 def test_workflow_uses_no_secrets_or_model_calls() -> None:
@@ -198,9 +204,32 @@ def test_bootstrap_installs_the_hashed_bench_lock() -> None:
 
 def test_bootstrap_build_dir_is_gitignored() -> None:
     # bench/.venv and bootstrap's bench/.venv-new.* build dir must never show as untracked.
+    # bench/.venv is checked as the entry itself, never a path below it: git refuses a path
+    # beyond a symlink, and a bench/.venv that is a symlink is a shape run_hermetic.sh accepts.
     assert GITIGNORE.is_file()
-    for path in ("bench/.venv/x", "bench/.venv-new.abc123/x"):
+    for path in ("bench/.venv", "bench/.venv-new.abc123/x"):
         assert subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", path]).returncode == 0, path
+
+
+@pytest.mark.parametrize("shape", ["directory", "symlink"])
+def test_a_bench_venv_of_either_shape_is_not_untracked(tmp_path: Path, shape: str) -> None:
+    # run_hermetic.sh accepts bench/.venv as a directory or as a link to a venv elsewhere; the
+    # repository's own .gitignore must hide both, so neither shows in git status.
+    repo = tmp_path / "repo"
+    (repo / "bench").mkdir(parents=True)
+    (repo / ".gitignore").write_bytes(GITIGNORE.read_bytes())
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    if shape == "directory":
+        shutil.copytree(venv, repo / "bench" / ".venv")
+    else:
+        (repo / "bench" / ".venv").symlink_to(venv, target_is_directory=True)
+    env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
+    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=repo, env=env,
+                            check=True, capture_output=True, text=True).stdout
+    assert status.splitlines() == ["?? .gitignore"], status
 
 
 def test_scaffold_seed_ignores_host_git_config_and_hooks(tmp_path: Path) -> None:

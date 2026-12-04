@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES, census_directory
 from fixtures.tracked_files import tracked_files as _tracked_files
 
 # claude_md_ambient (module-wide): the prose-root refusal is this module's
@@ -26,10 +27,18 @@ pytestmark = pytest.mark.claude_md_ambient
 
 PLUGIN_ROOT = Path(__file__).parent.parent
 
-# The census population. NOT the nine dirs the model gate walks, and no
-# top-level iterdir pass: that scope yields 357 out-of-population hits across
-# 86 files (tests 227, hooks 100, README 21, telegram 6, reference 3).
-CENSUS_DIRS = ("agents", "commands", "skills", "protocols")
+# The census population: the six LLM-loaded directories, named once in the
+# tracked-file fixture. NOT the nine dirs the model gate walks, and no
+# top-level iterdir pass: that scope yields hundreds of out-of-population
+# hits across tests, hooks, README and other non-instruction files.
+CENSUS_DIRS = LLM_LOADED_DIRECTORY_NAMES
+
+# The six instruction directories as this gate holds them: a literal, not the
+# shared census. Comparing the scan with the census itself holds whatever the
+# census says.
+SIX_LOADED_DIRECTORIES = (
+    "agents", "commands", "protocols", "reference", "skills", "templates",
+)
 
 # Suffix ALLOWLIST, and it is load-bearing rather than defence-in-depth: it is
 # the only mechanism that excludes `__pycache__/*.pyc`. No (path, literal,
@@ -119,6 +128,24 @@ _TELEGRAM = (
 # lives where the scan does not look. Do not "tidy" this into CENSUS_DIRS.
 _TELEGRAM_PREMISE = ("telegram/config.py", 'Path.home() / ".claude" / "pact-telegram"')
 
+# Justification for the one reference/ literal: the sentence documents the
+# default that _DB_PIN names.
+_CONFIG_DOC_PIN = (
+    _DB_PIN
+    + "; reference/config.md documents that default, so migrating the prose "
+    "would describe a default that does not exist"
+)
+
+# Premise pin for _CONFIG_DOC_PIN. ARM2 matches only the
+# `Path.home() / ".claude"` prefix and is blind to the `pact-memory` tail, so
+# a rename to `pact-memory-v2` would leave every entry licensed while the
+# allowlisted prose described a directory that no longer exists. This reads
+# the whole expression.
+_CONFIG_DOC_PREMISE = (
+    "skills/pact-memory/scripts/config.py",
+    'return Path.home() / ".claude" / "pact-memory"',
+)
+
 # (path, literal, count, justification). The count closes the hole in BOTH
 # directions: a new site pushes it above declared, a removed site drops it
 # below, so a stale entry reds instead of outliving its reason.
@@ -127,6 +154,7 @@ ARM1_ALLOWLIST = [
     ("commands/telegram-setup.md", "~/.claude/pact-telegram/.env", 6, _TELEGRAM),
     ("protocols/pact-protocols.md", "~/.claude/pact-memory/memory.db", 1, _DB_PIN_MIRRORED),
     ("protocols/pact-state-recovery.md", "~/.claude/pact-memory/memory.db", 1, _DB_PIN_MIRRORED),
+    ("reference/config.md", "~/.claude/pact-memory", 1, _CONFIG_DOC_PIN),
     ("skills/pact-memory/SKILL.md", "~/.claude/pact-memory/memory.db", 2, _DB_PIN),
     ("skills/pact-memory/scripts/cli.py", "~/.claude/pact-memory/...", 1,
      "illustrative, no consumer — a stderr-scrubbing comment. NOT 'pact-memory, "
@@ -142,7 +170,7 @@ ARM2_ALLOWLIST = [
 
 
 def _tracked_census_files(subdir):
-    directory = PLUGIN_ROOT / subdir
+    directory = census_directory(PLUGIN_ROOT, subdir)
     relative = directory.relative_to(PLUGIN_ROOT.parent).as_posix()
     return sorted(_tracked_files(PLUGIN_ROOT.parent, relative))
 
@@ -280,6 +308,19 @@ def test_telegram_allowlist_premise_still_holds():
         f"_TELEGRAM justification is false and its 8 allowlisted occurrences in "
         f"commands/telegram-setup.md are unlicensed. Either restore the pin or "
         f"migrate the prose AND drop those entries - see #1206."
+    )
+
+
+def test_config_doc_allowlist_premise_still_holds():
+    """reference/config.md documents this default. If the tail moves, the
+    allowlisted prose describes a directory that no longer exists."""
+    rel, needle = _CONFIG_DOC_PREMISE
+    text = (PLUGIN_ROOT / rel).read_text(encoding="utf-8")
+    assert needle in text, (
+        f"{rel} no longer ends its memory-dir default with the `pact-memory` "
+        f"tail, so the _CONFIG_DOC_PIN justification is false and "
+        f"reference/config.md's allowlisted literal is unlicensed. Either "
+        f"restore the pin or migrate the prose AND drop the entry."
     )
 
 
@@ -444,6 +485,26 @@ def test_control_scan_population_is_non_empty():
     )
 
 
+def test_census_reaches_each_loaded_directory():
+    """The scan population must contain every one of the six directories.
+
+    `test_control_scan_population_is_non_empty` is satisfied by any 50 files,
+    so a directory dropped from CENSUS_DIRS leaves it green. This arm names
+    the directories, and holds them as a literal so that a narrowed shared
+    census reddens this module on its own.
+    """
+    assert CENSUS_DIRS == SIX_LOADED_DIRECTORIES, (
+        f"the census population is {CENSUS_DIRS!r}, not the six instruction "
+        f"directories; this gate scans only what it names"
+    )
+    scanned = {rel.split("/")[0] for rel, _ in _scanned_files()}
+    assert scanned == set(SIX_LOADED_DIRECTORIES), (
+        f"the scan reaches {sorted(scanned)}; the six directories are "
+        f"{list(SIX_LOADED_DIRECTORIES)}. A directory the scan no longer "
+        f"reaches is a surface this gate silently stopped checking."
+    )
+
+
 def test_control_tracked_census_population_excludes_untracked_files(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     plugin = repo / "pact-plugin"
@@ -452,7 +513,9 @@ def test_control_tracked_census_population_excludes_untracked_files(tmp_path, mo
         ("agents", "known_module.py"),
         ("commands", "orchestrate.md"),
         ("protocols", "pact-protocols.md"),
+        ("reference", "config.md"),
         ("skills", "pact-handoff-harvest/SKILL.md"),
+        ("templates", "environment-model.md"),
     )
     for subdir, known in known_members:
         path = plugin / subdir / known

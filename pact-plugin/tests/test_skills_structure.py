@@ -7,13 +7,25 @@ Tests cover:
 3. SKILL.md has valid YAML frontmatter with required fields
 4. Skill names and descriptions are present
 5. SKILL.md body contains substantive content
+6. The retired memory_saved flag stays absent from every tracked Markdown
+   file across the six LLM-loaded instruction surfaces (strict token ban
+   over normalized text, per-surface file control, real temporary-Git
+   self-tests)
 """
 import ast
+import html
+import os
+import re
+import shutil
 import subprocess
+import unicodedata
+from html.entities import html5
 from pathlib import Path
 
 import pytest
 
+from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES, SURFACE_GLOBS
+from fixtures.tracked_files import _git as _shared_git
 from fixtures.tracked_files import tracked_files as _shared_tracked_files
 from helpers import parse_frontmatter
 from test_peer_review_cold_lane_pin import FORWARD_POINTER
@@ -43,24 +55,37 @@ def _collection_population(relative_dir, pattern):
     parametrized case instead of the named structural failure.
 
     The name is read rather than hardcoded because an installed plugin cache
-    places the plugin under a version directory (``.../PACT/4.8.34``), where a
-    literal ``pact-plugin/`` prefix matches nothing. A slim install that omits
+    places the plugin under a version directory, where a literal
+    ``pact-plugin/`` prefix matches nothing. A slim install that omits
     the artifact skips this module by name instead of aborting collection; a
     dev checkout whose population is empty still fails loudly.
 
     Only the helper's empty-population shape is a layout omission. Its
     fail-closed refusals (unavailable git, an unsafe root) fail in every
     layout rather than skipping as though the artifact were absent.
+
+    ``relative_dir`` may name several directories. Each is asked on its own
+    and the answers are returned sorted and without duplicates, so a
+    directory that answers nothing is refused as it would be alone, never
+    left out of the population.
     """
     try:
-        return _shared_tracked_files(REPO_ROOT, relative_dir, pattern)
+        if isinstance(relative_dir, str):
+            return _shared_tracked_files(REPO_ROOT, relative_dir, pattern)
+        return sorted({
+            path
+            for directory in relative_dir
+            for path in _shared_tracked_files(REPO_ROOT, directory, pattern)
+        })
     except AssertionError as exc:
         if "empty tracked population" not in str(exc):
             raise
         if PLUGIN_ROOT.name == "pact-plugin":
             raise
+        # The refusal names the one directory that answered nothing; the
+        # request may name six.
         pytest.skip(
-            f"installed layout {PLUGIN_ROOT} ships no {relative_dir!r}; "
+            f"installed layout {PLUGIN_ROOT}: {exc}; "
             "the structural claims are about the dev checkout",
             allow_module_level=True,
         )
@@ -448,7 +473,7 @@ class TestTrackedSkillPopulation:
         ships no skills. The skip must name the layout omission, and the
         refusal must surface with its own message.
         """
-        install = tmp_path / "PACT" / "4.8.34"
+        install = tmp_path / "PACT" / "installed"
         skills = install / "skills"
         skills.mkdir(parents=True)
         (skills / "untracked").mkdir()
@@ -486,6 +511,32 @@ class TestTrackedSkillPopulation:
             ) from exc
         else:
             raise AssertionError("the refusal did not surface at all")
+
+    def test_layout_skip_names_the_directory_that_is_missing(
+            self, tmp_path, monkeypatch):
+        """Five of the six instruction directories are tracked and one is not:
+        the skip names that one, as the helper's refusal does, and no other.
+
+        It printed the whole list, so a reader was told that agents, commands,
+        protocols, reference, skills and templates were all missing.
+        """
+        install = tmp_path / "PACT" / "installed"
+        for name in ("agents", "commands", "protocols", "reference", "skills"):
+            (install / name).mkdir(parents=True)
+            (install / name / "a.md").write_text("a\n", encoding="utf-8")
+        self._git(tmp_path, "init", "-q")
+        self._git(tmp_path, "add", "-A")
+        # The population asks for "<plugin directory name>/<directory>", a path
+        # under the repository root, so the root is the plugin's parent.
+        monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path / "PACT")
+        monkeypatch.setitem(globals(), "PLUGIN_ROOT", install)
+
+        with pytest.raises(pytest.skip.Exception) as skipped:
+            _instruction_surface_population()
+        reason = str(skipped.value)
+        assert "installed/templates" in reason, reason
+        for name in ("agents", "commands", "protocols", "reference", "skills"):
+            assert f"installed/{name}" not in reason, reason
 
     def test_tracked_incomplete_skill_directory_still_fails(self, tmp_path):
         skills = tmp_path / "pact-plugin" / "skills"
@@ -620,6 +671,1233 @@ class TestNoFirstActionFossilInSkillBodies:
             f"exists and contradicts the current `skills:` frontmatter "
             f"preload model. Replace with current-state instructions."
         )
+
+
+# Markdown delimiters the strip step removes. Named once: the characters the
+# decoder accepts, the escape set and the strip all read it.
+_SEPARATORS = "_-"
+_DELIMITERS = "*~`"
+# The characters a decoded reference may become. A backslash is not a
+# separator, but decoding it matters: the unescape step runs after the
+# decoder and consumes it as an escape introducer.
+_FOLDABLE = _SEPARATORS + _DELIMITERS + "\\"
+
+# Every code point with the Unicode Dash property, from PropList.txt for
+# Unicode 15.0.0 (30 in total). Kept by hand: no standard-library module
+# lists the property, and a name heuristic would miss HORIZONTAL BAR. Each
+# reads as a hyphen, so each takes the ASCII hyphen's place and the raw,
+# named and numeric spellings of a dash are caught alike.
+_DASHES = (
+    "\u002d",  # HYPHEN-MINUS
+    "\u058a",  # ARMENIAN HYPHEN
+    "\u05be",  # HEBREW PUNCTUATION MAQAF
+    "\u1400",  # CANADIAN SYLLABICS HYPHEN
+    "\u1806",  # MONGOLIAN TODO SOFT HYPHEN
+    "\u2010",  # HYPHEN
+    "\u2011",  # NON-BREAKING HYPHEN
+    "\u2012",  # FIGURE DASH
+    "\u2013",  # EN DASH
+    "\u2014",  # EM DASH
+    "\u2015",  # HORIZONTAL BAR
+    "\u2053",  # SWUNG DASH
+    "\u207b",  # SUPERSCRIPT MINUS
+    "\u208b",  # SUBSCRIPT MINUS
+    "\u2212",  # MINUS SIGN
+    "\u2e17",  # DOUBLE OBLIQUE HYPHEN
+    "\u2e1a",  # HYPHEN WITH DIAERESIS
+    "\u2e3a",  # TWO-EM DASH
+    "\u2e3b",  # THREE-EM DASH
+    "\u2e40",  # DOUBLE HYPHEN
+    "\u2e5d",  # OBLIQUE HYPHEN
+    "\u301c",  # WAVE DASH
+    "\u3030",  # WAVY DASH
+    "\u30a0",  # KATAKANA-HIRAGANA DOUBLE HYPHEN
+    "\ufe31",  # PRESENTATION FORM FOR VERTICAL EM DASH
+    "\ufe32",  # PRESENTATION FORM FOR VERTICAL EN DASH
+    "\ufe58",  # SMALL EM DASH
+    "\ufe63",  # SMALL HYPHEN-MINUS
+    "\uff0d",  # FULLWIDTH HYPHEN-MINUS
+    "\U00010ead",  # YEZIDI HYPHENATION MARK
+)
+_FOLD = str.maketrans(dict.fromkeys(_DASHES, "-"))
+
+
+def _is_dropped(char):
+    """True for a control character a reader cannot see. Whitespace controls
+    are not dropped: they read as the space they are."""
+    return unicodedata.category(char) == "Cc" and not char.isspace()
+
+
+def _reads_as_kept(char):
+    """True for a character that reads as a separator: whitespace, or one
+    that is or folds to one of the accepted characters."""
+    return char.isspace() or char.translate(_FOLD) in _FOLDABLE
+
+
+def _decoded_text(decoded):
+    """What a reference leaves behind, or ``None`` when it must stay as
+    written.
+
+    The keep-rule decides every character of the decoded result, so no list
+    of names or characters is needed beside it: a character that reads as a
+    separator is kept as it is, a dropped control character is removed, and
+    any other character means the whole reference stays as written.
+    """
+    kept = []
+    for char in decoded:
+        if _is_dropped(char):
+            continue
+        if not _reads_as_kept(char):
+            return None
+        kept.append(char)
+    return "".join(kept)
+
+
+def _foldable_entity(match):
+    """Resolve one character reference by the keep-rule.
+
+    ``html.unescape`` resolves the reference by the HTML5 rules, named and
+    numeric alike, and returns nothing for the control characters and
+    noncharacters browsers strip. A reference that decodes to whitespace
+    only is decoded however many characters that takes; one that decodes to
+    a stripped control character is removed; one that decodes to any other
+    character stays as written.
+    """
+    reference = match.group(0)
+    try:
+        decoded = html.unescape(reference)
+    except ValueError:
+        # a numeric reference past int's digit limit, which raises
+        return reference
+    kept = _decoded_text(decoded)
+    return reference if kept is None else kept
+
+
+# Every HTML5 name the keep-rule decodes to something other than a
+# backslash, read from the standard library's own table. A backslash is an
+# escape introducer, so its form carries a separator after it.
+_SEPARATOR_NAMES = tuple(
+    name[:-1] for name, decoded in sorted(html5.items())
+    if name.endswith(";") and "\\" not in decoded and _decoded_text(decoded) == decoded
+)
+
+
+# The census every instruction-surface pin shares: the six LLM-loaded
+# directories, named once in the tracked-file fixture. The population below
+# reads it.
+SURFACE_DIRECTORIES = frozenset(LLM_LOADED_DIRECTORY_NAMES)
+_MARKDOWN_SUFFIXES = (".md", ".markdown")
+
+# The six instruction directories as this pin holds them: a literal, not
+# the shared census. The census arm, the surface axis and the drift arm are
+# each held to it, so a narrowed census reddens this module whether or not
+# the surface axis narrows with it.
+SIX_LOADED_DIRECTORIES = (
+    "agents", "commands", "protocols", "reference", "skills", "templates",
+)
+
+
+def _instruction_surface_population():
+    """Every tracked markdown file across the LLM-loaded surfaces.
+
+    The directories come from SURFACE_DIRECTORIES, which the census arm
+    holds to the six names; each is asked on its own and the answers joined.
+    Built from the collection-time population so an untracked scratch
+    file stays invisible and the installed-layout skip behavior matches the
+    rest of the module.
+    """
+    directories = [
+        f"{PLUGIN_ROOT.name}/{surface}" for surface in sorted(SURFACE_DIRECTORIES)
+    ]
+    files = _collection_population(directories, "**")
+    return [p for p in files if p.suffix.lower() in _MARKDOWN_SUFFIXES]
+
+
+@pytest.fixture(scope="module")
+def _seeded_repository(tmp_path_factory):
+    """One tracked repository holding the seven surface files, built once.
+
+    Every arm that needs a tracked repository copies this one instead of
+    running git init and git add for itself.
+    """
+    repo = tmp_path_factory.mktemp("seeded") / "repo"
+    plugin = repo / "pact-plugin"
+    for relative in TestMemorySavedRetiredFromInstructionSurfaces.SURFACE_FILES:
+        path = plugin / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("clean\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "--", "pact-plugin"], cwd=repo, check=True)
+    return repo
+
+
+@pytest.fixture
+def seeded_plugin(tmp_path, monkeypatch, _seeded_repository):
+    """Point the pin at a private copy of the seeded repository.
+
+    Each test gets its own copy, so a file one test writes never reaches the
+    next. Copying a seven-file repository costs no subprocess.
+    """
+    repo = tmp_path / "repo"
+    shutil.copytree(_seeded_repository, repo)
+    monkeypatch.setitem(globals(), "REPO_ROOT", repo)
+    monkeypatch.setitem(globals(), "PLUGIN_ROOT", repo / "pact-plugin")
+    return repo / "pact-plugin"
+
+
+class TestMemorySavedRetiredFromInstructionSurfaces:
+    """The memory_saved flag was retired in v4.8.41: zero code readers,
+    self-reported, unenforced — the "Confirm Memory Saved" checklist step
+    in pact-agent-teams/SKILL.md and the emitter docstring caveat naming
+    the flag were both deleted. Nothing else asserted that retirement, so
+    a future reintroduction would land unpinned.
+
+    Scoped to six LLM-loaded instruction surfaces (skills/, agents/,
+    commands/, protocols/, reference/, templates/ — every tracked
+    Markdown file, .md/.markdown/.MD extensions alike): a token an LLM
+    loads as instruction re-teaches the retired flag wherever it appears.
+    The repo-root CHANGELOG's retirement note legitimately names the flag
+    and stays out of scope.
+
+    The rule is a STRICT TOKEN BAN: after normalization, any match of
+    "memory[-_ ]*saved" is an offender, with no context test. The
+    normalization itself is stated once, at ``_normalize``.
+
+    The cost is deliberate: ordinary English containing "memory saved"
+    is an offender too and must be reworded, and the diagnostic says so
+    — a retired token must not appear at all in text an LLM loads.
+
+    A tracked file that is not valid UTF-8 is named by the pin rather
+    than raising a bare decode error.
+
+    WHAT THIS CANNOT CATCH, stated so that a green is read no wider than
+    it is. Outside the scan altogether: files that are not Markdown inside
+    the six directories; text that code emits to agents (hooks/, scripts/,
+    bin/); and every file outside the six directories, the two READMEs and
+    tests/ included. A population narrowed to a subset that
+    still retains every surface file is refused here: the surface-file
+    control guarantees member presence, and the count guarantees the rest.
+    The population must equal, file for file, a second count of the tracked
+    Markdown files under the six directories, taken by its own index query
+    and not through the fixture's enumeration helpers, and the diagnostic
+    names the files that differ. Both read the index rather than the
+    directory tree, so an untracked scratch file moves nothing, and both
+    read the directory tree of a checkout-free copy nested in a repository
+    that tracks nothing under it. Both read the same index, so a checkout
+    nested in a repository that tracks only part of it (the PARTIAL-overlap
+    boundary of tests/fixtures/tracked_files.py) is not told apart: the
+    surface-file control is what catches it there. The six-surface
+    enumeration is a curated judgment, named once in that fixture: a new
+    instruction-surface directory is not scanned until added to it. A
+    census arm holds the shared census to a literal of the six names, a
+    structural arm holds the surface axis to the same literal plus the
+    nested-recursion member, a drift arm holds the scope census's
+    directories to it too, and completeness beyond that is reviewed per
+    change rather than machine-checked. Should the shared census and this
+    pin's axis be narrowed together, with templates/ gone seven arms fail
+    here: the census arm, the axis arm and the drift arm, by design; the
+    scan-tail arm and the paragraph-break arm, incidentally, because each
+    writes into a directory the seed no longer creates; the missing-directory
+    arm's templates case, because it removes one; and the drop arm's
+    one-file case, because the seed's index then holds nineteen files and its
+    population drops none.
+
+    Inside the Markdown, the decoder resolves a character reference by the
+    HTML5 rules and then decides every character of the result, so no list
+    of names is kept beside the rule. Whitespace, a dash, underscore,
+    hyphen, a Markdown delimiter and a backslash are kept, each dash taking
+    the hyphen's place. A control character that is not whitespace is
+    dropped, because a reader sees nothing there, and a reference that
+    decodes to nothing is removed the same way. Any other character leaves
+    the reference as written. Caught between the words is therefore exactly
+    what leaves whitespace, a dash or a separator there, or nothing at all;
+    a lone backslash is decoded and caught only with a separator after it.
+
+    References that stay as written follow from the rule: a reference to a
+    letter, a symbol, a soft hyphen, a zero-width or other invisible
+    character, or the replacement character an out-of-range reference
+    gives; a numeric reference that is malformed or longer than the integer
+    digit limit; a reference without its semicolon; a double-encoded
+    reference; and a name that is not an HTML5 reference at all
+    (&underbar;, &under;, &NBSP;).
+
+    The rule is checked, not only stated. One arm runs every name in the
+    standard library's table and every numeric reference from 0 to 0x10FFF
+    through the pin, with hex spellings on a stride of 97 and the range
+    above 0x10FFF on a stride of 251, and finds the decoder's output and the
+    pin's answer equal to the rule's for each. Above 0x10FFF only the stride
+    runs through the pin: no character the rule keeps lies above U+10EAD,
+    and the arm asserts that as well. The grammar-level misses are rows
+    beside the arm, and the raw text below is pinned as not caught.
+
+    Raw text that stays as written: an invisible character between the
+    words (zero-width space or joiner, soft hyphen, BOM, a variation
+    selector); a look-alike separator (a combining low line, a fullwidth
+    low line); a homoglyph letter; an escaped backslash before a separator;
+    markup the strip does not flatten; and percent-encoding. Raw text is
+    caught wherever whitespace is involved, non-ASCII whitespace included,
+    and wherever a dash is raw, escaped, named or numeric. No general HTML
+    or escape decode happens here.
+    """
+
+    # One pattern applied to normalized text, with no context test: the
+    # separator class accepts underscore, hyphen and space in any run, so
+    # an identifier, a hyphenated compound, an ordinary English phrase and
+    # a zero-separator run all match the same rule.
+    FORBIDDEN_PATTERN = re.compile(r"memory[-_ ]*saved")
+    # A backslash before a separator, a delimiter or a line break is an
+    # escape; any other backslash stays literal.
+    _ESCAPABLE = _SEPARATORS + _DELIMITERS + " \n\r"
+    _UNESCAPE = re.compile("\\\\([" + re.escape(_ESCAPABLE) + "])")
+    # A name may carry digits (&emsp13;), so the named branch takes them.
+    _ENTITY_REFERENCE = re.compile(
+        r"&(#(?:[xX][0-9a-fA-F]+|\d+)|[A-Za-z][A-Za-z0-9]*);"
+    )
+    # A line break, a blank line and another line break: the end of one
+    # block of text and the start of the next.
+    _PARAGRAPH_BREAK = re.compile(r"\n[^\S\n]*\n")
+    # The ONE surface axis: one tracked file per surface, plus the
+    # nested-recursion member. Both the real-run control and every reject
+    # arm read this constant; a narrower axis would leave whole directories
+    # unscanned without any arm noticing. SIX_LOADED_DIRECTORIES is the
+    # curated judgment the axis is checked against, independent of the
+    # paths themselves.
+    SURFACE_FILES = (
+        "skills/pact-agent-teams/SKILL.md",
+        "skills/pact-testing-strategies/references/test-pyramid.md",
+        "agents/pact-orchestrator.md",
+        "commands/orchestrate.md",
+        "protocols/pact-protocols.md",
+        "reference/config.md",
+        "templates/environment-model.md",
+    )
+    # Spelling forms the normalization must fold into the banned token. Each
+    # is seeded verbatim on all seven surfaces by the reject arm; a
+    # normalization step that goes missing reds the forms it owns. The HTML5
+    # names are generated from the standard library's table.
+    PROHIBITED_FORMS = (
+        "memory_saved",
+        "memorySaved",
+        "memory-saved",
+        "memory saved",
+        "memory\nsaved",
+        "memory  saved",
+        "memory\tsaved",
+        "memory**_**saved",
+        "memory`-`saved",
+        "`memory_saved`",
+        "**memory-saved**",
+        "MEMORY_SAVED",
+        "memory_\nsaved",
+        "memory\n_saved",
+        "memory  _  saved",
+        "memory-\nsaved",
+        "memory\n-saved",
+        "memory__saved",
+        "memory--saved",
+        r"memory\_saved",
+        r"memory\-saved",
+        r"memory\*saved",
+        r"memory\*\*saved",
+        "memory\\`saved",
+        "memory&#95;saved",
+        "memory&#x2d;saved",
+        "memory&#X2D;saved",
+        "memory&#32;saved",
+        "memory&#42;saved",
+        "memory&#x2A;saved",
+        "memory&#96;saved",
+        "memory&#x60;saved",
+        "memory&#126;saved",
+        "memory&#9;saved",
+        "memory&#10;saved",
+        "memory&#13;saved",
+        "memory&#160;saved",
+        "memory&#8194;saved",
+        "memory&#92;_saved",
+        "memory&bsol;_saved",
+        "memory&#92;&#95;saved",
+        "memory&#92;~saved",
+        r"memory\ saved",
+        r"memory\~saved",
+        "memory\\\nsaved",
+        "memory\\\r\nsaved",
+        r"memory\&#95;saved",
+        "`memory saved`",
+        "`memory *saved*`",
+        "`memory **saved**`",
+        "`memory ~~saved~~`",
+        "memorysaved",
+        "memory** **saved",
+        # A dash takes the hyphen's place: raw, after a backslash, and as
+        # the numeric reference the HTML5 rules remap from a Windows-1252
+        # byte (151 is an em dash there)
+        "memory\u2013saved",
+        "memory\u2014saved",
+        "memory\u2212saved",
+        "memory\uff0dsaved",
+        "memory&#151;saved",
+        "memory\\\u2014saved",
+        # A control character between the words reads as nothing: the
+        # reference is removed and the words close up
+        "memory&#11;saved",
+        "memory&#129;saved",
+        *(f"memory&{name};saved" for name in _SEPARATOR_NAMES),
+    )
+
+    def test_population_covers_every_surface_and_nested_skill_markdown(
+            self, seeded_plugin):
+        (seeded_plugin / "skills" / "untracked.md").write_text("memory_saved\n")
+
+        assert {
+            path.relative_to(seeded_plugin).as_posix()
+            for path in _instruction_surface_population()
+        } == set(self.SURFACE_FILES)
+
+    def test_pin_rejects_case_and_markdown_extension_variants(
+            self, seeded_plugin):
+        """Uppercase and .markdown extensions are Markdown instruction files
+        too; the population must not let them silently escape the pin."""
+        (seeded_plugin / "skills" / "GUIDE.MD").write_text("memory_saved\n")
+        (seeded_plugin / "agents" / "NOTES.markdown").write_text("memory-saved\n")
+        subprocess.run(
+            ["git", "add", "--", "pact-plugin/skills/GUIDE.MD",
+             "pact-plugin/agents/NOTES.markdown"],
+            cwd=seeded_plugin.parent, check=True,
+        )
+
+        with pytest.raises(AssertionError) as exc_info:
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+        message = str(exc_info.value)
+        assert "pact-plugin/skills/GUIDE.MD" in message
+        assert "pact-plugin/agents/NOTES.markdown" in message
+
+    @classmethod
+    def _decode_references(cls, text):
+        """Resolve character references on the raw text."""
+        return cls._ENTITY_REFERENCE.sub(_foldable_entity, text)
+
+    @classmethod
+    def _unescape(cls, text):
+        """Resolve a backslash before a separator, delimiter, or line break."""
+        return cls._UNESCAPE.sub(r"\1", text)
+
+    @classmethod
+    def _normalize(cls, text):
+        """Decode references, fold the dash family, unescape backslashes,
+        strip delimiters, collapse whitespace, casefold — in that order.
+
+        The order is load-bearing: a reference that resolves to a
+        backslash must exist before the unescape step runs, a
+        backslash-escaped delimiter must be unescaped before the strip
+        removes it (``memory\\*saved``), and a dash must be folded before
+        the unescape step can read a backslash in front of it as an escape.
+        """
+        folded = cls._decode_references(text).translate(_FOLD)
+        unescaped = cls._unescape(folded)
+        stripped = "".join(char for char in unescaped if char not in _DELIMITERS)
+        return " ".join(stripped.split()).casefold()
+
+    @classmethod
+    def _re_teaches_retired_flag(cls, text):
+        """True when the normalized text carries the banned token anywhere.
+
+        One rule with no context test: the token is retired, so its
+        presence in an LLM-loaded surface is the offense.
+        """
+        return cls.FORBIDDEN_PATTERN.search(cls._normalize(text)) is not None
+
+    @classmethod
+    def _hits(cls, text):
+        """Every hit's span in the raw text, as (start, end) index pairs.
+
+        Normalization changes lengths, so a match's place in the normalized
+        text says nothing about where it is on disk. Each span is found by
+        bisection on the raw text itself: the first prefix that matches ends
+        right after the hit, and the last start that still matches begins it.
+        """
+        hits = []
+        base = 0
+        while cls._re_teaches_retired_flag(text):
+            low, high = 1, len(text)
+            while low < high:
+                middle = (low + high) // 2
+                if cls._re_teaches_retired_flag(text[:middle]):
+                    high = middle
+                else:
+                    low = middle + 1
+            end = low
+            low, high = 0, end - 1
+            while low < high:
+                middle = (low + high + 1) // 2
+                if cls._re_teaches_retired_flag(text[middle:end]):
+                    low = middle
+                else:
+                    high = middle - 1
+            hits.append((base + low, base + end))
+            text = text[end:]
+            base += end
+        return hits
+
+    @pytest.mark.parametrize("form", PROHIBITED_FORMS)
+    def test_pin_rejects_prohibited_form_on_every_surface(
+            self, form, seeded_plugin):
+        """Every prohibited form is rejected, and the scan names every
+        offending surface, when all seven surfaces carry the form at once.
+
+        One scan per form. Seeding every surface in that single scan is
+        what binds the axis: a diagnostic that names only the first
+        offender, or a scan that stops early, leaves the un-named surfaces
+        unasserted.
+        """
+        for surface in self.SURFACE_FILES:
+            (seeded_plugin / surface).write_text(form, encoding="utf-8")
+
+        with pytest.raises(
+                AssertionError, match="re-teach the retired") as exc_info:
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+        message = str(exc_info.value)
+        for surface in self.SURFACE_FILES:
+            assert f"pact-plugin/{surface}" in message, (
+                f"the pin must name every offending surface; {surface!r} "
+                f"is missing from: {message}"
+            )
+
+    def test_dash_family_is_the_unicode_dash_property(self):
+        """Each dash tuple entry is the character its comment names, and
+        PropList.txt 15.0.0 lists exactly these 30.
+
+        No standard-library module lists the Dash property, so the tuple is
+        kept by hand. A mistyped escape would fold an unrelated character
+        while its comment still claimed a dash, so the comment is the oracle.
+        """
+        source = Path(__file__).read_text(encoding="utf-8")
+        block = source.split("_DASHES = (\n", 1)[1].split("\n)", 1)[0]
+        entries = re.findall(r'"(\\[uU][0-9a-fA-F]+)",\s+# (.+)$', block, re.M)
+        assert len(entries) == 30
+        for escape, claimed in entries:
+            name = unicodedata.name(ast.literal_eval('"' + escape + '"'))
+            assert name == claimed, f"{escape} is {name}, not {claimed}"
+
+    @pytest.mark.parametrize(
+        "dash", _DASHES, ids=[f"{ord(dash):04X}" for dash in _DASHES])
+    def test_every_unicode_dash_is_caught_raw_and_numeric(self, dash):
+        """A raw dash and its numeric reference each read as a hyphen."""
+        assert self._re_teaches_retired_flag(f"memory{dash}saved")
+        assert self._re_teaches_retired_flag(f"memory&#{ord(dash)};saved")
+
+    def test_separator_name_forms_cover_every_character_class(self):
+        """The generated name forms cover each character class the keep-rule
+        decodes: underscore, dash, space, tab, line break, delimiter, a name
+        that carries digits, and a name that decodes to more than one
+        whitespace. Nothing else lists these names, so a narrowed derivation
+        would drop their forms silently."""
+        assert {
+            "lowbar", "UnderBar", "hyphen", "ndash", "minus", "nbsp", "ensp",
+            "hairsp", "MediumSpace", "ThickSpace", "Tab", "NewLine", "ast",
+            "midast", "grave", "DiacriticalGrave", "emsp13",
+        } <= set(_SEPARATOR_NAMES)
+
+    # The census arm's sweep: every name, every numeric reference up to
+    # 0x10FFF, and above that only a stride. The bound sits just above the
+    # last dash, U+10EAD, the highest character the rule keeps. The arm
+    # asserts that too, so a higher kept character reddens the arm until the
+    # bound is raised.
+    _NUMERIC_FULL_RANGE = 0x11000
+    _NUMERIC_CEILING = 0x110000
+    _HEX_STRIDE = 97
+    _HIGH_STRIDE = 251
+    _RANGE_EDGES = (0x10FFFF, 0x110000, 0x1FFFFF, 0x1000000)
+
+    @staticmethod
+    def _census(reference):
+        """The keep-rule restated in one expression, apart from the decoder:
+        what the reference leaves between the words, and whether the rule
+        decides every character of it."""
+        visible = "".join(
+            char for char in html.unescape(reference)
+            if not (unicodedata.category(char) == "Cc" and not char.isspace()))
+        decided = reference.endswith(";") and all(
+            char.isspace() or char in _DASHES or char in "_-*~`\\"
+            for char in visible)
+        return visible, decided
+
+    def _census_references(self):
+        """Every reference the census arm runs through the pin."""
+        yield from ("&" + name for name in sorted(html5))
+        yield from (f"&#{number};" for number in range(self._NUMERIC_FULL_RANGE))
+        yield from (
+            f"&#x{number:x};"
+            for number in range(0, self._NUMERIC_FULL_RANGE, self._HEX_STRIDE))
+        yield from (
+            f"&#{number};"
+            for number in range(
+                self._NUMERIC_FULL_RANGE + self._HIGH_STRIDE,
+                self._NUMERIC_CEILING, self._HIGH_STRIDE))
+        yield from (f"&#{number};" for number in self._RANGE_EDGES)
+        yield from ("&#X2D;", "&#XFFFD;", "&#x110000;")
+
+    def test_miss_census_matches_the_rule_for_every_reference(self):
+        """The census is checked, not only stated.
+
+        A restatement of the keep-rule, written apart from the decoder,
+        predicts for each reference what the decoder leaves between the
+        words and whether the pin then flags the token. Every name in the
+        standard library's table and every numeric reference up to 0x10FFF
+        go through both, with hex spellings and the range above on strides.
+        A reference that stays unflagged is therefore exactly one the rule
+        says stays as written, and a change to either side shows here. Six
+        literal verdicts anchor the restatement, which by itself cannot
+        catch a rule that is wrong the same way in both places.
+
+        One limit on the phrases: each is looked up in whitespace-normalized
+        text, so a phrase that is present but belongs to another sentence
+        still passes. Each occurs once in the class docstring today.
+        """
+        keepable = (
+            {ord(char) for char in _DASHES}
+            | {ord(char) for char in "_-*~`\\"}
+            | {number for number in range(self._NUMERIC_CEILING)
+               if chr(number).isspace()}
+        )
+        assert max(keepable) < self._NUMERIC_FULL_RANGE, (
+            f"a character the rule keeps lies at U+{max(keepable):X}, above "
+            f"the range this arm runs through the pin"
+        )
+        # Whitespace is collapsed first, so rewrapping the docstring is not
+        # a change to what it says.
+        census_text = " ".join(self.__doc__.split())
+        last_run = f"0x{self._NUMERIC_FULL_RANGE - 1:X}"
+        for stated in (
+                f"from 0 to {last_run}", f"Above {last_run}",
+                f"stride of {self._HEX_STRIDE}", f"stride of {self._HIGH_STRIDE}",
+                f"U+{max(keepable):X}"):
+            assert stated in census_text, (
+                f"the class docstring does not say {stated!r}; the census "
+                f"and the sweep have drifted apart"
+            )
+        swept = set(self._census_references())
+        for required in (
+                "&#0;", f"&#{max(keepable)};", f"&#{self._NUMERIC_FULL_RANGE - 1};",
+                f"&#{self._NUMERIC_FULL_RANGE + self._HIGH_STRIDE};",
+                f"&#x{self._HEX_STRIDE * 10:x};", "&ThickSpace;", "&nbsp"):
+            assert required in swept, (
+                f"the sweep does not run {required!r}, so the census states "
+                f"more than the arm checks"
+            )
+        for reference, caught in (
+                ("&ThickSpace;", True), ("&#11;", True), ("&#129;", True),
+                ("&#151;", True), ("&copy;", False), ("&zwj;", False)):
+            assert self._re_teaches_retired_flag(
+                f"memory{reference}saved") is caught, reference
+        wrong = []
+        for reference in self._census_references():
+            visible, decided = self._census(reference)
+            text = f"memory{reference}saved"
+            expected = f"memory{visible}saved" if decided else text
+            if self._decode_references(text) != expected:
+                wrong.append(("decoder", reference))
+            elif self._re_teaches_retired_flag(text) is not (
+                    decided and "\\" not in visible):
+                wrong.append(("pin", reference))
+        assert not wrong, (
+            f"{len(wrong)} of the swept references are answered differently "
+            f"from the rule; the first five are {wrong[:5]}"
+        )
+
+    # Raw text the normalization does not flatten. Each is a miss the class
+    # docstring declares, so the census cannot drift from the code.
+    _DECLARED_MISSES = (
+        pytest.param("memory\u200bsaved", id="zero-width-space"),
+        pytest.param("memory\u200dsaved", id="zero-width-joiner"),
+        pytest.param("memory\u00adsaved", id="soft-hyphen"),
+        pytest.param("memory\ufeffsaved", id="byte-order-mark"),
+        pytest.param("memory\ufe0fsaved", id="variation-selector"),
+        pytest.param("memory\u0332saved", id="combining-low-line"),
+        pytest.param("memory\uff3fsaved", id="fullwidth-low-line"),
+        pytest.param("m\N{CYRILLIC SMALL LETTER IE}mory_saved",
+                     id="homoglyph-letter"),
+        pytest.param("memory<br>saved", id="markup"),
+        pytest.param(r"memory\\_saved", id="escaped-backslash"),
+        pytest.param("memory%5Fsaved", id="percent-encoded"),
+    )
+
+    @pytest.mark.parametrize("content", _DECLARED_MISSES)
+    def test_declared_miss_stays_a_miss(self, content):
+        """The census is executable: each form the class docstring lists as
+        not caught is not caught. One that starts being caught fails here,
+        so the census moves with the code."""
+        assert not self._re_teaches_retired_flag(content), ascii(content)
+
+    def test_strict_ban_flags_ordinary_english_and_says_reword(
+            self, seeded_plugin):
+        """The ban's cost, pinned: plain English using the phrase is an
+        offender and the diagnostic tells the author to reword.
+
+        This is intended behaviour, not a false positive. A prose carve-out
+        is the complexity this pin deliberately dropped, so an author who
+        means the ordinary English phrase changes the words, not the pin.
+
+        One hit inside one line keeps the wording of a line and a sentence;
+        the blocks wording belongs to a hit that crosses a paragraph break.
+        """
+        (seeded_plugin / "agents" / "pact-orchestrator.md").write_text(
+            "Your agent memory saved you a re-read.\n", encoding="utf-8"
+        )
+
+        with pytest.raises(AssertionError, match="Reword") as exc_info:
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+        message = str(exc_info.value)
+        assert "  pact-plugin/agents/pact-orchestrator.md:1: 'memory saved'" in message
+        assert "This line re-teaches the retired memory_saved flag" in message
+        assert "Reword the sentence, and update this pin" in message
+
+    def test_scan_visits_every_population_entry(self, seeded_plugin, monkeypatch):
+        """A truncated scan must red.
+
+        The offender is the LAST population entry, so a slice or an early
+        break that drops the tail leaves it unscanned. The surface-file
+        control cannot catch that: it checks list membership, not what the
+        loop actually read. The offender is added to the index, so the count
+        holds it with the population: left untracked, the count would refuse
+        the population for holding a file it lacks, before the scan said
+        anything."""
+        offender = seeded_plugin / "templates" / "zz-last-entry.md"
+        offender.write_text("memory_saved\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "add", "--", "pact-plugin/templates/zz-last-entry.md"],
+            cwd=seeded_plugin.parent, check=True)
+        population = [
+            seeded_plugin / relative for relative in self.SURFACE_FILES
+        ]
+        population.append(offender)
+        monkeypatch.setitem(
+            globals(), "_instruction_surface_population", lambda: population
+        )
+
+        with pytest.raises(
+                AssertionError, match="retired memory_saved flag") as exc_info:
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+        assert "zz-last-entry.md" in str(exc_info.value)
+
+    @staticmethod
+    def _tracked_markdown():
+        """The tracked Markdown files under the six directories, asked of the
+        index through the fixture's git wrapper and not through its
+        enumeration helpers, so a narrowing in those cannot narrow the count
+        with it. Deleted entries are left out the way the population leaves
+        them out.
+
+        The count is also read from the directory tree in two cases. One is
+        a tree the git binary cannot describe, because it is absent or
+        ls-files fails: a gitless export's population comes from the tree as
+        well, while a checkout's is refused by the fixture, so the pin stops
+        at the population there. The other is a checkout-free copy nested in
+        a repository that tracks nothing under it, for which ls-files
+        succeeds and answers nothing; its population comes from the tree
+        too. The copy is recognised here by the absence of a ``.git`` entry
+        at the root and not by the fixture's own classifier: a checkout
+        keeps that entry, so a checkout that tracks nothing under the six
+        directories counts as empty while the fixture refuses its
+        population, and the count never walks a checkout at the fixture's
+        word."""
+        directories = [
+            f"{PLUGIN_ROOT.name}/{name}" for name in sorted(SURFACE_DIRECTORIES)
+        ]
+        listed = _shared_git(
+            PLUGIN_ROOT.parent, "ls-files", "-z", "--", *directories)
+        if (listed is None or listed.returncode != 0
+                or (not listed.stdout
+                    and not os.path.lexists(PLUGIN_ROOT.parent / ".git"))):
+            return sorted(
+                path
+                for name in sorted(SURFACE_DIRECTORIES)
+                for path in (PLUGIN_ROOT / name).rglob("*")
+                if path.is_file() and path.suffix.lower() in _MARKDOWN_SUFFIXES
+            )
+        tracked = []
+        for entry in listed.stdout.split("\0"):
+            path = PLUGIN_ROOT.parent / entry
+            if (entry and path.suffix.lower() in _MARKDOWN_SUFFIXES
+                    and path.is_file()):
+                tracked.append(path)
+        return sorted(tracked)
+
+    def _twenty_files(self, seeded_plugin):
+        """The seven surface files and thirteen more Markdown files added to
+        the index, so the index holds twenty."""
+        extra = []
+        for index in range(13):
+            path = seeded_plugin / "commands" / f"extra-{index:02d}.md"
+            path.write_text("clean\n", encoding="utf-8")
+            extra.append(path)
+        subprocess.run(
+            ["git", "add", "--", "pact-plugin/commands"],
+            cwd=seeded_plugin.parent, check=True, capture_output=True)
+        return [
+            seeded_plugin / relative for relative in self.SURFACE_FILES
+        ] + extra
+
+    @pytest.mark.parametrize("kept", [7, 17, 18, 19])
+    def test_population_that_drops_a_tracked_file_is_refused(
+            self, kept, seeded_plugin, monkeypatch):
+        """A population that keeps every surface file but drops tracked
+        Markdown files is refused, and the dropped files are named.
+
+        The surface-file control is satisfied by the seven SURFACE_FILES
+        alone, so it cannot see a population narrowed to exactly those
+        seven: 7 is that world. 17 and 18 sit where a floor of nine files in
+        ten drew its line, which 18 passed, and 19 drops one file.
+        """
+        population = self._twenty_files(seeded_plugin)
+        monkeypatch.setitem(
+            globals(), "_instruction_surface_population",
+            lambda: population[:kept])
+
+        with pytest.raises(
+                AssertionError, match="only the count holds") as exc_info:
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+        named = re.search(r"only the count holds \[(.*)\];", str(exc_info.value))
+        assert named, str(exc_info.value)
+        assert named.group(1) == ", ".join(
+            f"pact-plugin/commands/{path.name}" for path in population[kept:])
+
+    def test_untracked_files_leave_the_count_equal_to_the_population(
+            self, seeded_plugin):
+        """Fourteen Markdown files that are on disk but not in the index leave
+        the count equal to the population: the count is the index's. Read
+        from the directory tree, they would stand in the count and not in the
+        population, and a healthy tree would be refused."""
+        self._twenty_files(seeded_plugin)
+        for index in range(14):
+            (seeded_plugin / "skills" / f"scratch-{index:02d}.md").write_text(
+                "clean\n", encoding="utf-8")
+
+        self.test_no_memory_saved_in_any_llm_loaded_surface()
+        assert len(self._tracked_markdown()) == len(self.SURFACE_FILES) + 13
+
+    def test_deleted_entries_leave_the_count_equal_to_the_population(
+            self, seeded_plugin):
+        """Three tracked files deleted from the work tree but still in the
+        index leave the count equal to the population: the count leaves them
+        out the way the population does. Counted, they would stand in the
+        count and not in the population."""
+        for path in self._twenty_files(seeded_plugin)[-3:]:
+            path.unlink()
+
+        self.test_no_memory_saved_in_any_llm_loaded_surface()
+        assert len(self._tracked_markdown()) == len(self.SURFACE_FILES) + 10
+
+    @pytest.mark.parametrize("how", ["absent", "failing"])
+    def test_count_reads_the_directory_tree_when_git_cannot_describe_it(
+            self, seeded_plugin, monkeypatch, how):
+        """The walk branch. With the git binary absent, or ls-files failing,
+        the count comes from the directory tree. The expectation is
+        the surface axis itself: a walk that returned nothing, or read a
+        directory outside the six, would fail here. A file that is not
+        Markdown is put on disk beside the surface files, so a walk that
+        counted it would fail here too, and so is a directory whose name
+        ends like a Markdown file, so that a walk which skipped the
+        existence filter would fail here.
+
+        The tree is a checkout, and for a checkout whose git cannot answer
+        the fixture refuses the population rather than walking it, so in the
+        pin that refusal is what surfaces and this arm exercises the count's
+        walk on its own. A tree whose population comes from the directory
+        tree as well, a copy inside an unrelated repository, has its own
+        arm below."""
+        real_run = subprocess.run
+
+        def cannot_answer(command, *args, **kwargs):
+            if command and command[0] == "git":
+                if how == "absent":
+                    raise FileNotFoundError(
+                        2, "No such file or directory", "git")
+                return subprocess.CompletedProcess(
+                    command, 128, "", "fatal: not a git repository")
+            return real_run(command, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", cannot_answer)
+        (seeded_plugin / "skills" / "notes.md").mkdir()
+        (seeded_plugin / "skills" / "helper.py").write_text(
+            "# not Markdown\n", encoding="utf-8")
+
+        expected = sorted(
+            seeded_plugin / relative for relative in self.SURFACE_FILES)
+        assert self._tracked_markdown() == expected
+
+    def test_count_reads_the_tree_under_a_copy_inside_an_unrelated_repository(
+            self, seeded_plugin, monkeypatch):
+        """A checkout-free copy nested in a repository that tracks nothing
+        under it: ls-files succeeds and answers nothing, so the count is read
+        from the directory tree, which is where the population of such a tree
+        comes from too. Taken from the empty index answer alone, the count was
+        no file at all."""
+        repo = seeded_plugin.parent.parent / "outer" / "copy"
+        outer = repo.parent
+        outer.mkdir()
+        (outer / "unrelated.txt").write_text("clean\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q"], cwd=outer, check=True)
+        subprocess.run(
+            ["git", "add", "--", "unrelated.txt"], cwd=outer, check=True)
+        shutil.copytree(
+            seeded_plugin.parent, repo, ignore=shutil.ignore_patterns(".git"))
+        monkeypatch.setitem(globals(), "REPO_ROOT", repo)
+        monkeypatch.setitem(globals(), "PLUGIN_ROOT", repo / "pact-plugin")
+        expected = sorted(
+            repo / "pact-plugin" / relative for relative in self.SURFACE_FILES)
+
+        assert self._tracked_markdown() == expected
+        self.test_no_memory_saved_in_any_llm_loaded_surface()
+
+    def test_count_does_not_follow_the_fixture_into_walking_a_checkout(
+            self, seeded_plugin, monkeypatch):
+        """A checkout that tracks nothing under the six directories counts as
+        empty: the count stays with the index, and the fixture refuses the
+        population. Were the fixture to call that checkout a nested copy, the
+        population would be walked from the tree; the count must not walk
+        with it, or the two would agree on files nothing tracks. The run then
+        fails and names those files."""
+        subprocess.run(
+            ["git", "rm", "-r", "-q", "--cached", "--", "pact-plugin"],
+            cwd=seeded_plugin.parent, check=True)
+        assert self._tracked_markdown() == []
+
+        monkeypatch.setattr(
+            "fixtures.tracked_files._copy_inside_unrelated_repository",
+            lambda repo_root: True)
+        with pytest.raises(
+                AssertionError, match="only the population holds") as exc_info:
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+        assert "pact-plugin/agents/pact-orchestrator.md" in str(exc_info.value)
+
+    def test_shared_census_names_the_six_directories(self):
+        """The shared census is the six instruction directories.
+
+        Held to a literal, so that narrowing the census reddens this module
+        even when the surface axis is narrowed with it: the axis arm below
+        compares the axis with the same literal, and every other arm trusts
+        the axis.
+        """
+        assert LLM_LOADED_DIRECTORY_NAMES == SIX_LOADED_DIRECTORIES, (
+            f"the shared census names {LLM_LOADED_DIRECTORY_NAMES!r}, not "
+            f"the six instruction directories; this pin scans only what it "
+            f"names"
+        )
+
+    def test_surface_axis_keeps_every_curated_surface(self):
+        """A narrowed axis silently stops scanning whole directories.
+
+        Every reject arm derives its expectations from SURFACE_FILES, so
+        SURFACE_FILES[:1] otherwise leaves the suite green: the arms seed
+        and assert only the surfaces the axis still names. The six directory
+        names are the independent oracle, and the extra member is the
+        nested-recursion file that keeps skills/** scanned."""
+        assert {
+            relative.split("/")[0] for relative in self.SURFACE_FILES
+        } == set(SIX_LOADED_DIRECTORIES)
+        assert len(self.SURFACE_FILES) == len(SIX_LOADED_DIRECTORIES) + 1
+
+    def test_surface_censuses_agree(self):
+        """The scope census covers the six instruction directories.
+
+        The scope census's glob list is generated from the shared constant,
+        and this pin's directories are too, so comparing them with each
+        other holds whatever the constant said. The glob list is held to
+        the literal instead: a directory that leaves the scope census, or
+        joins it, reddens here.
+        """
+        scoped = {glob.split("/")[0] for glob in SURFACE_GLOBS}
+        assert scoped == set(SIX_LOADED_DIRECTORIES), (
+            f"the scope census covers {sorted(scoped)}; the six instruction "
+            f"directories are {list(SIX_LOADED_DIRECTORIES)}"
+        )
+
+    def test_pin_names_non_utf8_surface(self, seeded_plugin):
+        path = seeded_plugin / "agents" / "pact-orchestrator.md"
+        path.write_bytes(b"\xff")
+
+        with pytest.raises(AssertionError, match="is not valid UTF-8") as exc_info:
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+        assert "pact-plugin/agents/pact-orchestrator.md" in str(exc_info.value)
+
+    def test_pin_names_offender_and_undecodable_together(self, seeded_plugin):
+        (seeded_plugin / "skills" / "pact-agent-teams" / "SKILL.md").write_text(
+            "memory_saved", encoding="utf-8"
+        )
+        (seeded_plugin / "agents" / "pact-orchestrator.md").write_bytes(b"\xff")
+
+        with pytest.raises(AssertionError) as exc_info:
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+        message = str(exc_info.value)
+        assert "pact-plugin/skills/pact-agent-teams/SKILL.md" in message
+        assert "pact-plugin/agents/pact-orchestrator.md" in message
+
+    def test_hit_is_reported_with_its_line_and_raw_text(self, seeded_plugin):
+        """A hit is reported with its file, its 1-based line and the text as
+        written, and every hit in a file is listed.
+
+        The pin matches normalized text, so an encoded or line-wrapped hit is
+        not what a search for the token finds on disk; the diagnostic carries
+        what is there.
+        """
+        (seeded_plugin / "commands" / "orchestrate.md").write_text(
+            "Intro line.\n"
+            "Set `memory&#95;saved` once.\n"
+            "Then memory_\n"
+            "saved twice.\n"
+            "Outro line.\n",
+            encoding="utf-8",
+        )
+
+        with pytest.raises(AssertionError) as exc_info:
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+        message = str(exc_info.value)
+        assert "pact-plugin/commands/orchestrate.md:2: 'memory&#95;saved'" in message
+        assert "pact-plugin/commands/orchestrate.md:3: 'memory_\\nsaved'" in message
+        # A line break inside one block, with no blank line, is still one
+        # sentence: it is reported at its first line and reworded as a sentence.
+        assert "Reword the sentence, and update this pin" in message
+
+    def test_hit_across_a_paragraph_break_names_both_of_its_lines(
+            self, seeded_plugin):
+        """A heading that ends in the token's first word and a paragraph that
+        starts with its second are one hit over two blocks. The diagnostic
+        names the first and the last line of the hit and speaks of lines and
+        blocks: the hit is not one line, and rewording a sentence does not
+        remove it.
+
+        Reported as the heading's line alone, it pointed at a heading holding
+        half a token and told the author to reword a sentence that was not
+        there.
+        """
+        (seeded_plugin / "templates" / "environment-model.md").write_text(
+            "## What agent memory\n"
+            "\n"
+            "Saved notes stay on disk between sessions.\n"
+            "\n"
+            "Outro line.\n",
+            encoding="utf-8",
+        )
+
+        with pytest.raises(AssertionError) as exc_info:
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+        message = str(exc_info.value)
+        assert (
+            "  pact-plugin/templates/environment-model.md:1-3: 'memory\\n\\nSaved'"
+            in message)
+        assert "These lines re-teach the retired memory_saved flag" in message
+        assert "Reword the blocks, and update this pin" in message
+        assert "This line re-teaches" not in message
+        assert "Reword the sentence" not in message
+
+    @pytest.mark.parametrize("form", PROHIBITED_FORMS)
+    def test_every_hit_is_located_by_its_own_edges(self, form):
+        """The span reported for a hit matches on its own and stops matching
+        when either edge moves, for every prohibited form."""
+        [hit] = self._hits(form)
+        start, end = hit
+        assert self._re_teaches_retired_flag(form[start:end])
+        assert not self._re_teaches_retired_flag(form[start + 1:end])
+        assert not self._re_teaches_retired_flag(form[start:end - 1])
+
+    # References the decoder must leave as written: the grammar-level
+    # boundaries of the keep-rule. Which characters stay as written is not
+    # listed here; the census arm runs every reference.
+    _LITERAL_REFERENCES = (
+        # longer than int's digit limit, which html.unescape reports by raising
+        pytest.param("memory&#" + "9" * 5000 + ";saved", id="over-long"),
+        # decodes to the replacement character, which the rule does not decide
+        pytest.param("memory&#99999999999;saved", id="over-range"),
+        pytest.param("memory&#zz;saved", id="malformed-ref"),
+        # a reference to a letter inside the word stays as written too:
+        # decoding it would assemble the token
+        pytest.param("mem&#111;ry_saved", id="entity-letter"),
+        # without the semicolon nothing is decoded
+        pytest.param("memory&#95saved", id="no-semicolon-numeric"),
+        pytest.param("memory&nbsp_saved", id="no-semicolon-named"),
+        pytest.param("memory&amp;#95;saved", id="double-encoded"),
+        # spellings that are not HTML5 references at all
+        pytest.param("memory&underbar;saved", id="not-a-reference-underbar"),
+        pytest.param("memory&under;saved", id="not-a-reference-under"),
+        pytest.param("memory&NBSP;saved", id="not-a-reference-nbsp"),
+    )
+
+    @pytest.mark.parametrize("content", _LITERAL_REFERENCES)
+    def test_pin_passes_when_reference_stays_literal(
+            self, content, seeded_plugin):
+        """The file is clean because the decoder leaves the reference as
+        written, and the decoder's own output shows that.
+
+        A clean file alone cannot see the guard: a reference decoded into a
+        character the pattern never matches leaves the file clean whether or
+        not the guard rejected it.
+        """
+        assert self._decode_references(content) == content, (
+            f"the decoder changed {ascii(content)}"
+        )
+        (seeded_plugin / "commands" / "orchestrate.md").write_text(
+            content, encoding="utf-8"
+        )
+        self.test_no_memory_saved_in_any_llm_loaded_surface()
+
+    def test_real_run_names_a_silently_narrowed_population(
+            self, seeded_plugin, monkeypatch):
+        """If the tracked-file fixture narrows to a strict subset (the
+        documented PARTIAL-overlap boundary in tests/fixtures/tracked_files.py),
+        the run must fail loudly instead of passing green over a narrowed
+        world. The surface-file control is what refuses it, and its message
+        names the files the population lost."""
+        monkeypatch.setitem(
+            globals(),
+            "_instruction_surface_population",
+            lambda: [seeded_plugin / "agents" / "pact-orchestrator.md"],
+        )
+
+        with pytest.raises(
+                AssertionError,
+                match="missing from the pin's enumerated population") as exc_info:
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+        assert "skills/pact-testing-strategies/references/test-pyramid.md" in str(
+            exc_info.value)
+
+    @pytest.mark.parametrize("missing", SIX_LOADED_DIRECTORIES)
+    def test_population_builder_refuses_a_checkout_missing_a_directory(
+            self, seeded_plugin, missing):
+        """A checkout named ``pact-plugin`` that lacks one of the six
+        directories gets no narrower population: the builder raises at that
+        directory's own call and names it.
+
+        Each directory is asked on its own. Answered empty, or passed over,
+        the missing directory would leave five to be scanned as though they
+        were the whole census. The installed-layout skip reads the plugin
+        directory's name, so it does not apply here; a skip that escapes is
+        reported as the narrowing it would hide.
+        """
+        # -f: the seed's files are staged and never committed, and git rm
+        # refuses a staged file without it.
+        subprocess.run(
+            ["git", "rm", "-r", "-q", "-f", "--", f"pact-plugin/{missing}"],
+            cwd=seeded_plugin.parent, check=True)
+
+        try:
+            _instruction_surface_population()
+        except pytest.skip.Exception as exc:
+            raise AssertionError(
+                f"the builder skipped instead of raising for the missing "
+                f"{missing}/: {exc}") from exc
+        except AssertionError as exc:
+            assert f"pact-plugin/{missing}/**" in str(exc), str(exc)
+        else:
+            raise AssertionError(
+                f"the builder answered without {missing}/ instead of refusing")
+
+    def test_control_fires_when_nested_recursion_member_missing(
+            self, seeded_plugin, monkeypatch):
+        """A narrowed world that retains the six per-surface members but
+        loses the nested-recursion member must fire the control: recursion
+        into nested skill directories is what keeps that file scanned. The
+        directory tree holds twenty files and the population nineteen: the
+        count would refuse it too, for dropping one file, but the control
+        runs first and names the member."""
+        nested = "skills/pact-testing-strategies/references/test-pyramid.md"
+        population = [
+            path for path in self._twenty_files(seeded_plugin)
+            if path != seeded_plugin / nested
+        ]
+        monkeypatch.setitem(
+            globals(), "_instruction_surface_population", lambda: population
+        )
+
+        with pytest.raises(AssertionError, match="test-pyramid"):
+            self.test_no_memory_saved_in_any_llm_loaded_surface()
+
+    def test_no_memory_saved_in_any_llm_loaded_surface(self):
+        population = _instruction_surface_population()
+        present = {p.relative_to(PLUGIN_ROOT).as_posix() for p in population}
+        missing = [m for m in self.SURFACE_FILES if m not in present]
+        assert not missing, (
+            f"{missing} missing from the pin's enumerated population "
+            f"({len(population)} files); the surface axis names one file per "
+            f"surface, and the tracked-file fixture can answer a strict "
+            f"subset (PARTIAL overlap, tests/fixtures/tracked_files.py), so "
+            f"this run would go green vacuously over a narrowed world"
+        )
+        counted = set(self._tracked_markdown())
+        uncounted = sorted(
+            path.relative_to(PLUGIN_ROOT.parent).as_posix()
+            for path in set(population) - counted)
+        unscanned = sorted(
+            path.relative_to(PLUGIN_ROOT.parent).as_posix()
+            for path in counted - set(population))
+        assert not uncounted and not unscanned, (
+            f"the pin's population ({len(population)} files) and the count of "
+            f"tracked Markdown files under the six directories ({len(counted)} "
+            f"files) disagree; only the population holds "
+            f"[{', '.join(uncounted)}]; only the count holds "
+            f"[{', '.join(unscanned)}]; a narrowed enumeration that keeps "
+            f"every surface file would go green over the files it drops"
+        )
+        offenders = []
+        undecodable = []
+        for path in population:
+            try:
+                text = path.read_bytes().decode("utf-8")
+            except UnicodeDecodeError:
+                undecodable.append(path)
+                continue
+            hits = self._hits(text)
+            if hits:
+                offenders.append((path, text, hits))
+        diagnostics = []
+        if offenders:
+            found = []
+            across_blocks = False
+            for path, text, hits in offenders:
+                name = path.relative_to(PLUGIN_ROOT.parent)
+                for start, end in hits:
+                    raw = text[start:end]
+                    first = text[:start].count("\n") + 1
+                    if self._PARAGRAPH_BREAK.search(raw):
+                        # One hit over two blocks: a heading and the paragraph
+                        # after it, or two paragraphs. It is not one line, and
+                        # no single sentence carries it.
+                        last = first + raw.count("\n")
+                        found.append(f"  {name}:{first}-{last}: {raw!r}")
+                        across_blocks = True
+                    else:
+                        found.append(f"  {name}:{first}: {raw!r}")
+            if len(found) == 1 and not across_blocks:
+                lead, unit = "This line re-teaches", "sentence"
+            else:
+                lead = "These lines re-teach"
+                unit = "blocks" if across_blocks else "sentence"
+            diagnostics.append(
+                f"{lead} the retired memory_saved flag:\n"
+                + "\n".join(found)
+                + "\nThe flag was removed "
+                "in v4.8.41 (zero code readers, unenforced — a task could "
+                "attest a save no mechanism verified); reintroducing the token "
+                "in an LLM-loaded surface revives a write-only signal. This "
+                "pin enforces a strict token ban: after normalization a "
+                "memory[-_ ]*saved spelling anywhere in the file is an "
+                "offender, with no context test, so ordinary English that "
+                "happens to use the phrase is flagged too. Reword the "
+                f"{unit}, and update this pin deliberately if the flag ever "
+                "returns with an enforcer."
+            )
+        if undecodable:
+            names = ", ".join(
+                str(p.relative_to(PLUGIN_ROOT.parent)) for p in undecodable
+            )
+            verb = "is" if len(undecodable) == 1 else "are"
+            pronoun = "it" if len(undecodable) == 1 else "them"
+            diagnostics.append(
+                f"{names} {verb} not valid UTF-8, so this pin cannot read "
+                f"{pronoun} to check for the retired memory_saved flag; "
+                f"instruction surfaces must stay UTF-8."
+            )
+        assert not diagnostics, "\n".join(diagnostics)
 
 
 class TestOrderingInvariantPhraseCount:
@@ -1000,6 +2278,27 @@ class TestRunReceiptAttribution:
     def test_receipt_branch_present(self, phrase, lost):
         assert phrase in self._bullet(), (
             f"the {self.REL_PATH} Step 0 run-receipt bullet lost {lost} ({phrase!r})"
+        )
+
+    def test_review_scratch_is_lead_owned(self):
+        """Detects: the session-scratch bullet losing the lead-owned rule.
+        Without it a teammate writes review scratch at the scratchpad root,
+        outside the root the lead's lifecycle can prune, and may delete a
+        round the lead still owns."""
+        bullet = self._bullet()
+        assert "session scratch directory" in bullet, (
+            f"{self.REL_PATH} lost the session-scratch bullet this rule is "
+            f"bound to"
+        )
+        for phrase, lost in (
+            ("Scratch written for a review round is lead-owned", "the lead-owned rule"),
+            ("write under the path the lead gives you", "the write-under-the-given-path rule"),
+            ("never at the scratchpad root", "the bar on scratchpad-root writes"),
+            ("leave its deletion to the lead", "the deletion-ownership rule"),
+        ):
+            assert phrase in bullet, (
+                f"{self.REL_PATH} lost the operative clause {lost} "
+                f"({phrase!r}) — a bare 'lead-owned' token is not the contract"
         )
 
     def test_precondition_names_its_one_receipt_exception(self):

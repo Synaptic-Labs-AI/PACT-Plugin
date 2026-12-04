@@ -38,9 +38,11 @@ from pathlib import Path
 
 import pytest
 
-# Surfaces that are loaded into an LLM's context as shipped instructions.
-_LLM_LOADED_DIRS = ("agents", "skills", "commands", "protocols")
+from fixtures.tracked_files import LLM_LOADED_DIRECTORY_NAMES, census_directory
 
+# Surfaces that are loaded into an LLM's context as shipped instructions,
+# including the plugin-root files an agent opens on demand one hop from its
+# instructions: the shared census in tests/fixtures/tracked_files.py.
 _PLUGIN_ROOT = Path(__file__).parent.parent
 
 # `agent-memory/` followed immediately by a path-segment character. Deliberately
@@ -55,15 +57,44 @@ _ANY_MENTION = re.compile(r"agent-memory")
 
 
 def _shipped_md_files():
-    for d in _LLM_LOADED_DIRS:
-        root = _PLUGIN_ROOT / d
-        if root.is_dir():
-            yield from sorted(root.rglob("*.md"))
+    for name in LLM_LOADED_DIRECTORY_NAMES:
+        yield from sorted(census_directory(_PLUGIN_ROOT, name).rglob("*.md"))
 
 
 def constructed_leaf_count(text):
     """Occurrences of a constructed agent-memory leaf in ``text``."""
     return len(_CONSTRUCTED_LEAF.findall(text))
+
+
+# The six instruction directories as this pin holds them: a literal, not the
+# shared census. An arm that compared the census with itself would hold
+# whatever the census said.
+SIX_LOADED_DIRECTORIES = (
+    "agents", "commands", "protocols", "reference", "skills", "templates",
+)
+
+
+def test_census_reaches_every_loaded_directory():
+    """The shared census still names the six, and every one of them
+    contributes a scanned file.
+
+    The census is shared, so a narrowed scan can only originate here: a
+    re-hardcoded tuple, a filter, a shallower walk. The six are held here
+    as a literal so that narrowing the census reddens this module on its
+    own, and the scan is read against that literal.
+    """
+    assert LLM_LOADED_DIRECTORY_NAMES == SIX_LOADED_DIRECTORIES, (
+        f"the shared census names {LLM_LOADED_DIRECTORY_NAMES!r}, not the "
+        f"six instruction directories; this pin scans only what it names"
+    )
+    scanned = {
+        path.relative_to(_PLUGIN_ROOT).parts[0] for path in _shipped_md_files()
+    }
+    assert scanned == set(SIX_LOADED_DIRECTORIES), (
+        f"the scan reaches {sorted(scanned)}; the six directories are "
+        f"{list(SIX_LOADED_DIRECTORIES)}. A directory the scan no longer "
+        f"reaches is a surface this pin silently stopped checking."
+    )
 
 
 def test_no_shipped_file_constructs_an_agent_memory_leaf():
@@ -74,8 +105,8 @@ def test_no_shipped_file_constructs_an_agent_memory_leaf():
     # mention the directory at all, reports zero for the wrong reason — and a
     # zero for the wrong reason is what this whole class of defect is made of.
     assert files, (
-        f"scanned no files under {_LLM_LOADED_DIRS} — the pin is measuring "
-        f"nothing. Re-point it at the shipped instruction surfaces."
+        f"scanned no files under {LLM_LOADED_DIRECTORY_NAMES} — the pin is "
+        f"measuring nothing. Re-point it at the shipped instruction surfaces."
     )
     mentions = sum(len(_ANY_MENTION.findall(p.read_text(encoding="utf-8")))
                    for p in files)

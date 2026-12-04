@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -58,6 +59,8 @@ def make_task(
     _write(task / "gold.patch", gold)
     _write(task / "prompt.md", "Make value return 2.\n")
     _write(task / "rubric.md", "Score 0-5.\n")
+    # Every module-level test function in the hidden files: the count a gold run reports.
+    hidden_count = sum(len(re.findall(r"^def test_", text, re.M)) for text in (hidden or {"t": HIDDEN_TEST}).values())
     data: dict[str, Any] = {
         "schema": "pact-bench/task/1",
         "id": name,
@@ -72,6 +75,7 @@ def make_task(
         "hidden_tests": "hidden_tests",
         "gold_patch": "gold.patch",
         "rubric": "rubric.md",
+        "hidden_test_count": hidden_count or 1,
     }
     data.update(meta or {})
     for key in drop:
@@ -114,16 +118,65 @@ def test_pytest_runs_with_plugin_isolation_flags(tmp_path: Path, monkeypatch: py
 
     monkeypatch.setattr(validate, "_run", record)
     validate.validate_task(make_task(tmp_path), sys.executable)
-    pytest_calls = [cmd for cmd in calls if cmd[1:3] == ["-m", "pytest"]]
-    assert len(pytest_calls) == 4  # seed, hidden before, hidden after, seed after
-    for cmd in pytest_calls:
+    seed_calls = [cmd for cmd in calls if cmd[1:3] == ["-m", "pytest"]]
+    hidden_calls = [cmd for cmd in calls if cmd[1:3] == ["-P", "-c"]]
+    assert len(seed_calls) == 2  # seed, seed after
+    assert len(hidden_calls) == 2  # hidden before, hidden after
+    for cmd in seed_calls:
         assert cmd[3:8] == ["-q", "-p", "no:randomly", "-p", "no:cacheprovider"]
+    for cmd in hidden_calls:
+        # The runner's verifier invocation: import pytest first, then the runner-owned ini,
+        # empty addopts and a confcutdir at hidden_tests.
+        assert cmd[5:10] == ["-q", "-p", "no:randomly", "-p", "no:cacheprovider"]
+        assert "-o" in cmd and cmd[cmd.index("-o") + 1] == "addopts="
+        assert any(arg.startswith("--confcutdir=") for arg in cmd)
 
 
-def test_hidden_xfail_is_not_a_skip(tmp_path: Path) -> None:
+def test_validation_uses_the_runner_verifier_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the single source of truth: validation must call the shared command builder
+    (runner.verdict.verifier_command, which the runner re-exports), not a copied argv."""
+    from runner import track_b, verdict
+
+    assert track_b.verifier_command is verdict.verifier_command
+    calls: list[list[str]] = []
+    real = verdict.verifier_command
+
+    def record(*args: Any, **kwargs: Any) -> list[str]:
+        command = real(*args, **kwargs)
+        calls.append(command)
+        return command
+
+    monkeypatch.setattr(verdict, "verifier_command", record)
+    validate.validate_task(make_task(tmp_path), sys.executable)
+    assert len(calls) == 2  # hidden before, hidden after
+    for command in calls:
+        assert command[1:3] == ["-P", "-c"]
+        assert any(arg.startswith("--confcutdir=") for arg in command)
+
+
+def test_hidden_xfail_after_gold_fails_the_task(tmp_path: Path) -> None:
+    """The runner's verdict rejects any xfailed hidden test (subject code can call pytest.xfail),
+    so a task whose gold run reports one would score fail in production: validation refuses it."""
     hidden = HIDDEN_TEST + "\n\nimport pytest\n\n\n@pytest.mark.xfail(strict=True)\ndef test_known_bug():\n    assert False\n"
     task = make_task(tmp_path, hidden={"test_hidden.py": hidden})
-    assert validate.validate_task(task, sys.executable)["status"] == "pass"
+    with pytest.raises(validate.TaskInvalid, match="none skipped or xfailed: 1 passed, 0 skipped, 1 xfailed, 0 failed"):
+        validate.validate_task(task, sys.executable)
+
+
+def test_fixture_conftest_cannot_affect_the_hidden_run(tmp_path: Path) -> None:
+    """Production verifies hidden tests with --confcutdir at hidden_tests, so a conftest at
+    the fixture root is never loaded for them. A task whose hidden test needs a fixture from
+    fixture/conftest.py must fail validation, not pass here and fail under the runner."""
+    task = make_task(
+        tmp_path,
+        files={"conftest.py": "import pytest\n\n\n@pytest.fixture\ndef helper():\n    return 2\n"},
+        hidden={
+            "test_hidden.py": "from calc import value\n\n\ndef test_fix(helper):\n    assert value() == helper\n"
+        },
+        gold=GOLD,
+    )
+    with pytest.raises(validate.TaskInvalid, match="hidden tests failed after gold patch"):
+        validate.validate_task(task, sys.executable)
 
 
 @pytest.mark.parametrize("where", ["fixture", "hidden_tests"])
@@ -263,6 +316,11 @@ BROKEN = {
         {"hidden": {"test_hidden.py": "from calc import value\n\ndef test_fix():\n    assert value() == 1\n"}},
         "vacuous",
     ),
+    # A suite that skips everything exits 0 too: named as such, not as tests that "passed".
+    "hidden_skips_before": (
+        {"hidden": {"test_hidden.py": HIDDEN_TEST, "conftest.py": SKIP_ALL}},
+        r"exited 0 on the untouched fixture \(every test passed or was skipped\).*vacuous",
+    ),
     "empty_patch": ({"gold": ""}, "did not apply"),
     "patch_does_not_apply": ({"gold": _patch("calc.py", "7", "2")}, "did not apply"),
     "patch_changes_only_ignored_files": (
@@ -314,21 +372,25 @@ BROKEN = {
         },
         "timed out after 1s",
     ),
-    "patch_skips_every_test": (
-        {"gold": GOLD + _add_patch("conftest.py", SKIP_ALL)},
-        "must run and pass, none skipped: 0 passed",
-    ),
-    "patch_skips_one_hidden_test": (
+    # The after-gold gate needs ">=1 passed AND 0 skipped". The hidden tests drive each half
+    # themselves: a fixture-root conftest no longer reaches them (--confcutdir at hidden_tests).
+    "hidden_test_skipped_after_gold": (
         {
-            "hidden": {"test_hidden.py": HIDDEN_TEST + "\n\ndef test_extra():\n    assert value() == 2\n"},
-            "gold": GOLD + _add_patch(
-                "conftest.py",
-                "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n"
-                "    for item in items:\n        if item.name == 'test_extra':\n"
-                "            item.add_marker(pytest.mark.skip(reason='skip'))\n",
-            ),
+            "hidden": {
+                "test_hidden.py": "import pytest\n" + HIDDEN_TEST
+                + "\n\n@pytest.mark.skip(reason='skip')\ndef test_extra():\n    pass\n"
+            },
         },
-        "1 passed, 1 skipped",
+        "must run and pass, none skipped or xfailed: 1 passed, 1 skipped",
+    ),
+    "hidden_test_xfails_after_gold": (
+        {
+            "hidden": {
+                "test_hidden.py": "import pytest\nfrom calc import value\n\n\ndef test_fix():\n"
+                "    if value() == 2:\n        pytest.xfail('x')\n    assert value() == 2\n"
+            },
+        },
+        "must run and pass, none skipped or xfailed: 0 passed, 0 skipped, 1 xfailed",
     ),
     "patch_skips_seed_tests": (
         {"gold": GOLD + _add_patch("tests/conftest.py", SKIP_ALL)},
@@ -353,16 +415,6 @@ BROKEN = {
             "--- a/tests/test_extra.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-def test_extra():\n-    assert True\n",
         },
         "the gold patch removed or skipped seed tests",
-    ),
-    "patch_xfails_every_hidden_test": (
-        {
-            "gold": _patch("calc.py", "1", "3") + _add_patch(
-                "conftest.py",
-                "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n"
-                "    for item in items:\n        item.add_marker(pytest.mark.xfail(reason='x'))\n",
-            ),
-        },
-        "must run and pass, none skipped: 0 passed, 0 skipped",
     ),
     "missing_gold_patch": ({"meta": {"gold_patch": "no-such.patch"}}, "missing gold_patch"),
     "fixture_path_escapes": ({"meta": {"fixture": "../elsewhere"}}, "resolves outside the task directory"),
@@ -412,7 +464,7 @@ def _raise_in_check(monkeypatch: pytest.MonkeyPatch):
     real = validate._check_in_temp
 
     def check(task_id: str, *args: Any) -> None:
-        if task_id == "bad-id":
+        if task_id == "a_bad":
             raise LookupError("unexpected")
         real(task_id, *args)
 
@@ -424,10 +476,11 @@ BAD_INPUTS = {
     "non_utf8_task_json": ({}, _raw(b'{"id": "\xff"}'), "a_bad", "UnicodeDecodeError"),
     "unparseable_task_json": ({}, _raw(b"{"), "a_bad", "JSONDecodeError"),
     "task_json_not_an_object": ({}, _raw(b"7"), "a_bad", "TypeError"),
-    "non_string_path_field": ({"meta": {"id": "bad-id", "fixture": 5}}, None, "bad-id", "must be a path string"),
+    "non_string_path_field": ({"meta": {"fixture": 5}}, None, "a_bad", "must be a path string"),
     "deeply_nested_task_json": ({}, _raw(b"[" * 200000 + b"]" * 200000), "a_bad", "RecursionError"),
-    "id_with_a_slash": ({"meta": {"id": "bad/id"}, "gold": ""}, None, "bad/id", "did not apply"),
-    "unexpected_exception": ({"meta": {"id": "bad-id"}}, "check", "bad-id", "LookupError: unexpected"),
+    "id_with_a_slash": ({"meta": {"id": "bad/id"}, "gold": ""}, None, "bad/id", "plain path component"),
+    "id_is_not_the_directory": ({"meta": {"id": "bad-id"}}, None, "bad-id", "name of its directory"),
+    "unexpected_exception": ({}, "check", "a_bad", "LookupError: unexpected"),
 }
 
 
@@ -479,12 +532,13 @@ def test_timeout_kills_grandchildren(tmp_path: Path) -> None:
         f"    open({str(pid_file)!r}, 'w').write(str(kid.pid))\n"
         "    time.sleep(30)\n"
     )
-    task = make_task(tmp_path, files={"tests/test_calc.py": seed}, meta={"timeout_seconds": 2})
+    # 5 s: pytest must start the seed and write the pid before the timeout fires, under load.
+    task = make_task(tmp_path, files={"tests/test_calc.py": seed}, meta={"timeout_seconds": 5})
     started = time.monotonic()
     with pytest.raises(validate.TaskInvalid, match="timed out"):
         validate.validate_task(task, sys.executable)
     # A surviving grandchild holds the output pipe open until its 30s sleep ends.
-    assert time.monotonic() - started < 15
+    assert time.monotonic() - started < 25
     pid = int(pid_file.read_text())
     alive = not _dead(pid)
     if alive:
@@ -534,3 +588,31 @@ def test_main_has_no_all_flag(tmp_path: Path) -> None:
     with pytest.raises(SystemExit) as exc:
         validate.main(["--all", "--root", str(tmp_path)])
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("count", [0, 2, True, "1", None])
+def test_validator_requires_the_exact_hidden_test_count(tmp_path: Path, count: object) -> None:
+    # One hidden test runs after the gold patch: any other recorded count, or a count that is not
+    # a positive integer, fails the task, so a stale count can never ship.
+    task = make_task(tmp_path, meta={"hidden_test_count": count})
+    with pytest.raises(validate.TaskInvalid, match="hidden_test_count"):
+        validate.validate_task(task, sys.executable)
+
+
+def test_validator_requires_a_hidden_test_count(tmp_path: Path) -> None:
+    with pytest.raises(validate.TaskInvalid, match="hidden_test_count"):
+        validate.validate_task(make_task(tmp_path, drop=("hidden_test_count",)), sys.executable)
+
+
+def test_validator_fails_a_seed_run_whose_report_cannot_be_read(tmp_path: Path) -> None:
+    """A seed report the shared parser refuses yields zero counts; comparing the after-patch
+    counts against zero would accept any patch, so the task fails instead."""
+    corrupt = (
+        "def pytest_unconfigure(config):\n"
+        "    path = getattr(config.option, 'xmlpath', None)\n"
+        "    if path:\n"
+        "        open(path, 'w').write('<testsuite><testcase')\n"
+    )
+    task = make_task(tmp_path, files={"conftest.py": corrupt})
+    with pytest.raises(validate.TaskInvalid, match="the seed run's JUnit report is unparseable"):
+        validate.validate_task(task, sys.executable)

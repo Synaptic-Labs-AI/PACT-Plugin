@@ -119,10 +119,16 @@ def _set_settings_env(manifest: Path, env: dict[str, str]) -> None:
     manifest.write_text(json.dumps(data), encoding="utf-8")
 
 
+# A command that must finish gets the 30 s default; a test of the timeout path passes
+# SHORT_TIMEOUT, which every fake meant to time out outlasts (they sleep 10 s or more) and
+# which leaves the fakes meant to finish, or to write output first, time to do so under load.
+SHORT_TIMEOUT = "5"
+
+
 def _args(manifest: Path, tool: Path, uv: Path, *extra: str):
     return plugin_eval.build_parser().parse_args(
         [
-            "--manifest", str(manifest), "--plugin-eval-dir", str(tool), "--uv", str(uv), "--timeout", "1",
+            "--manifest", str(manifest), "--plugin-eval-dir", str(tool), "--uv", str(uv), "--timeout", "30",
             "--temp-root", str(manifest.parent.parent / "temp-root"), *extra,
         ]
     )
@@ -217,9 +223,9 @@ def test_dead_sees_a_live_process() -> None:
 def test_timeout_kills_grandchildren(tmp_path: Path) -> None:
     manifest, tool, uv, skills = _setup(tmp_path, ["slowkid"])
     started = time.monotonic()
-    assert plugin_eval.run(_args(manifest, tool, uv, "--skills-file", str(skills))) == 1
+    assert plugin_eval.run(_args(manifest, tool, uv, "--skills-file", str(skills), "--timeout", SHORT_TIMEOUT)) == 1
     # A surviving grandchild holds the output pipe open until its 30s sleep ends.
-    assert time.monotonic() - started < 15
+    assert time.monotonic() - started < 25
     assert _result(manifest)["results"][1]["timed_out"] is True
     pid = int((tmp_path / "kid.pid").read_text())
     try:
@@ -245,7 +251,7 @@ def test_timeout_kills_grandchildren(tmp_path: Path) -> None:
 )
 def test_run_failing_command_returns_one_and_keeps_every_record(tmp_path: Path, skill: str, check) -> None:
     manifest, tool, uv, skills = _setup(tmp_path, [skill, "good"])
-    assert plugin_eval.run(_args(manifest, tool, uv, "--skills-file", str(skills))) == 1
+    assert plugin_eval.run(_args(manifest, tool, uv, "--skills-file", str(skills), "--timeout", SHORT_TIMEOUT)) == 1
     records = {r["label"]: r for r in _result(manifest)["results"]}
     assert check(records[skill])
     assert records["good"]["exit_code"] == 0 and "parse_error" not in records["good"]
@@ -281,7 +287,7 @@ def test_run_sync_timeout_records_its_output(tmp_path: Path) -> None:
     manifest, tool, uv, skills = _setup(tmp_path, ["good"])
     _set_settings_env(manifest, {"CLAUDE_CODE_FAKE_SYNC_SLEEP": "1"})
     with pytest.raises(SystemExit, match="uv sync timed out"):
-        plugin_eval.run(_args(manifest, tool, uv, "--skills-file", str(skills), "--sync-timeout", "1"))
+        plugin_eval.run(_args(manifest, tool, uv, "--skills-file", str(skills), "--sync-timeout", SHORT_TIMEOUT))
     sync = _result(manifest)["sync"]
     assert sync["timed_out"] is True
     assert "sync-marker" in sync["stderr_tail"]
@@ -308,7 +314,7 @@ def test_unexpected_error_fails_only_its_command(tmp_path: Path, monkeypatch: py
 
 def test_timeout_records_the_childs_own_exit_code(tmp_path: Path) -> None:
     manifest, tool, uv, skills = _setup(tmp_path, ["leftover", "slow"])
-    assert plugin_eval.run(_args(manifest, tool, uv, "--skills-file", str(skills), "--skip-sync")) == 1
+    assert plugin_eval.run(_args(manifest, tool, uv, "--skills-file", str(skills), "--skip-sync", "--timeout", SHORT_TIMEOUT)) == 1
     records = {r["label"]: r for r in _result(manifest)["results"]}
     # Exited 0 at once, but a leftover held the pipe past --timeout.
     assert (records["leftover"]["timed_out"], records["leftover"]["child_exit_code"]) == (True, 0)
@@ -571,7 +577,7 @@ def test_failed_cwd_removal_is_recorded_and_fails_the_run(tmp_path: Path, monkey
 
 def test_stdout_prints_no_child_output(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     manifest, tool, uv, skills = _setup(tmp_path, ["slow"])
-    plugin_eval.run(_args(manifest, tool, uv, "--skills-file", str(skills)))
+    plugin_eval.run(_args(manifest, tool, uv, "--skills-file", str(skills), "--timeout", SHORT_TIMEOUT))
     out = capsys.readouterr().out
     assert "late-marker" in _result(manifest)["results"][1]["stderr_tail"]
     assert "late-marker" not in out and "partial-out" not in out

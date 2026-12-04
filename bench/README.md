@@ -12,11 +12,22 @@ plugin runtime behavior.
   they make no model or provider calls. Run them with
   `bench/.venv/bin/python -m pytest -q bench/tests` and the CI lint with
   `ruff check --select F401,F821 --target-version py312 bench/ bench/pact-bench`.
-- results/ - committed per-run summaries only, assembled by hand from the raw
+- results/ - committed Track A per-run summaries, assembled by hand from the raw
   runs under .runs/; tests/test_results.py checks them against BENCHMARKS.md.
-- .runs/ - gitignored scratch homes, configs, plugin copies, transcripts.
-- tasks/ - Track B task spec and validator; the task fixtures are not
-  committed yet.
+- track-b/ - committed Track B outcome results under
+  track-b/results/<version>/<run-id>/, written by runner/ (the 4.8.38 baseline
+  re-derived from its retained raw rows by runner/reverify.py);
+  tests/test_track_b_results.py checks each scorecard, summary, report and the
+  track-b/BENCHMARKS.md row.
+- runner/ - the Track B PTY runner, which discovers tasks/, drives the PACT and
+  solo sessions and writes scorecard.json and summary.json; see runner/README.md.
+- plans/ - track-b.json, which documents the Track B run and mirrors the runner's
+  defaults. The runner does not read it; the shipped defaults live in the
+  runner's command-line parser, and bench/tests/test_plans.py keeps the two equal.
+- .runs/ - gitignored scratch homes, configs, plugin copies, transcripts, and
+  the retained raw Track B rows.
+- tasks/ - the six Track B task fixtures, their specs and the validator; see
+  tasks/README.md.
 
 ## Provider setup
 
@@ -106,6 +117,39 @@ composites, the spawn-token median and the smoke result; it checks the Track B c
 the tree SHA, the token min/max, the whole-plugin composite and the smoke
 counts in report.md, and scans BENCHMARKS.md and every file under bench/results
 for token shapes (sk-, eyJ, gh*_, Bearer) and /home or /Users paths.
+
+## Track B result schema
+
+A committed Track B run is
+bench/track-b/results/<plugin version>/<run id>/ holding scorecard.json
+(`pact-bench/track-b-scorecard/1`), summary.json
+(`pact-bench/track-b-result/1`) and report.md. The producer is
+bench/runner/track_b.py; its aggregation functions build both JSON files.
+summary.json carries a relative `scorecard` pointer to its sibling
+scorecard.json, and the validator resolves that pointer, so a reader of the
+summary alone can reach the derived facts. A re-derived SCORECARD keeps that
+shape and adds a `derivation` block naming the retained raw source, the fields
+normalised to the producer's definitions, the verifier and session caps, the
+integrity checks of a re-verification, and every row whose verdict changed from
+the original scorer's (`changed_verdicts`); a live run's scorecard has no derivation
+block, and the validator checks derivation keys only when the block is present.
+A live run's scorecard and summary must carry `harness` (repository HEAD,
+dirty flags for the runner's code and `bench/tasks`, the `bench/tasks` tree, the
+git object id of every runner path (`runner_objects`), the Claude Code version and
+the verifier's pytest version); the validator requires it when there is no derivation
+block. The tree and object ids are what identifies the code after a squash merge,
+which discards the branch commit `repo_head` names.
+`scorecard.json` and `summary.json` share `run_id`, `overall`, `rows`,
+`timeouts` and `verifier_reruns`; the run id is the directory name and the
+parent directory is the plugin version. The summary's `derived_from` is null for a
+live run and names a re-derivation's `method` and `source`, so the summary alone
+says which kind it is; it also repeats the scorecard's `harness_rows` and
+`plugin_rows`.
+
+`bench/tests/test_track_b_results.py` checks those invariants, checks that each
+aggregate row is consistent with its own counts, that the report and
+bench/track-b/BENCHMARKS.md carry the committed numbers, and scans the Track B
+artifacts for token shapes and host paths.
 
 ## Limits
 
