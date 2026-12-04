@@ -896,6 +896,26 @@ def test_a_command_spelling_difference_is_not_a_mismatch(tmp_path, rig):
     program identity, not spelling."""
     root, plugin, manifest = rig
     summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    # Non-vacuity: the launch below is the only spelling mode that leaves the
+    # child's sys.executable relative. Measure that premise with the same
+    # recipe _run uses, so a platform that reports an absolute spelling here
+    # fails this arm instead of silently testing nothing.
+    plugin_root = Path(__file__).resolve().parents[1]
+    relative_bin = os.path.relpath(
+        os.path.dirname(CHILD_PYTHON), start=str(plugin_root))
+    assert not os.path.isabs(relative_bin)
+    probe_env = os.environ.copy()
+    probe_env["PATH"] = relative_bin + os.pathsep + probe_env.get("PATH", "")
+    probe = subprocess.run(
+        [os.path.basename(CHILD_PYTHON), "-c",
+         "import sys; print(sys.executable)"],
+        cwd=str(plugin_root), capture_output=True, text=True, timeout=120,
+        env=probe_env)
+    assert probe.returncode == 0, probe.stderr
+    spelling = probe.stdout.strip()
+    assert not os.path.isabs(spelling), (
+        "the verifier child's sys.executable would be absolute under this "
+        "launch, so this arm measured nothing: " + spelling)
     proc = _run(summary, canary, base_sha, root, manifest,
                 interpreter_spelling="path-entry")
     assert proc.returncode == 0, proc.stderr
