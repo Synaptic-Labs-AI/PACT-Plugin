@@ -61,8 +61,9 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
   - an argv assembled by a function or through a rebound alias (one level
     only). A program container mutated by a subscript assignment, ``+=`` with
     a list/tuple literal, or ``.insert``/``.append``/``.extend``/``.remove``
-    before the call IS inspected; mutations through another local, an
-    attribute-held container, a nested function, or after the call are not
+    before the call's source position IS inspected; mutations through another
+    local, an attribute-held container, a nested function, or after the call
+    are not
   - name resolution is conservative: every assignment to a resolved name in
     the enclosing scope chain is inspected, so a raw binding in any branch is
     a violation even when another branch binds the name to CHILD_PYTHON, the
@@ -890,6 +891,21 @@ def _scope_nodes(scope: ast.AST):
 _CONTAINER_MUTATION_METHODS = ("insert", "append", "extend", "remove")
 
 
+def _container_name(value: ast.AST) -> str | None:
+    """The Name whose container a program expression reads, if any.
+
+    Covers a bare Name, a starred element (``[*cmd]``) and a subscript
+    (``cmd[0:]``), including their nesting.
+    """
+    if isinstance(value, ast.Name):
+        return value.id
+    if isinstance(value, ast.Starred):
+        return _container_name(value.value)
+    if isinstance(value, ast.Subscript):
+        return _container_name(value.value)
+    return None
+
+
 def _container_mutation_values(
     name: str,
     call: ast.AST,
@@ -899,14 +915,19 @@ def _container_mutation_values(
 
     Covers ``cmd[i] = ...`` / ``cmd[i] += ...`` at any index, ``cmd += [...]``
     with a list/tuple literal, and ``cmd.insert/append/extend/remove(...)`` in
-    the enclosing scope chain before the call. Mutations through another
-    local, an attribute-held container, a nested function, or after the call
-    are not resolved.
+    the enclosing scope chain before the call's source position. Mutations
+    through another local, an attribute-held container, a nested function, or
+    after the call are not resolved.
     """
     found: list[tuple[ast.AST, ast.AST]] = []
+    call_position = (call.lineno, call.col_offset)
     for scope in _enclosing_scopes(call, parents):
         for statement in _scope_nodes(scope):
-            if getattr(statement, "lineno", call.lineno) >= call.lineno:
+            position = (
+                getattr(statement, "lineno", call.lineno),
+                getattr(statement, "col_offset", call.col_offset),
+            )
+            if position >= call_position:
                 continue
             if isinstance(statement, ast.Assign):
                 if any(
@@ -1194,9 +1215,10 @@ def _violations_in_file(path: Path, source: str, root: Path) -> list[Violation]:
                                 child_python_raw=child_python_raw,
                             )
                         )
-                    if isinstance(value, ast.Name):
+                    container = _container_name(value)
+                    if container is not None:
                         for mutated, mutation_anchor in _container_mutation_values(
-                                value.id, node, parents):
+                                container, node, parents):
                             raw.extend(
                                 _disallowed_raw(
                                     mutated,
@@ -1649,6 +1671,32 @@ _SEEDED = {
         "subprocess.run(cmd)\n",
         "alias",
     ),
+    "container_same_line": (
+        "import subprocess, sys\n"
+        "cmd = ['x.py']; cmd.insert(0, sys.executable); subprocess.run(cmd)\n",
+        "alias",
+    ),
+    "container_starred": (
+        "import subprocess, sys\n"
+        "cmd = ['x.py']\n"
+        "cmd[0] = sys.executable\n"
+        "subprocess.run([*cmd])\n",
+        "alias",
+    ),
+    "container_slice": (
+        "import subprocess, sys\n"
+        "cmd = ['x.py']\n"
+        "cmd[0] = sys.executable\n"
+        "subprocess.run(cmd[0:])\n",
+        "alias",
+    ),
+    "container_executable_element": (
+        "import subprocess, sys\n"
+        "cmd = ['x.py']\n"
+        "cmd[0] = sys.executable\n"
+        "subprocess.run(['shown'], executable=cmd[0])\n",
+        "executable",
+    ),
 }
 
 _LEGITIMATE = {
@@ -1730,6 +1778,32 @@ _LEGITIMATE = {
         "cmd = ['x.py']\n"
         "cmd[0] = CHILD_PYTHON\n"
         "subprocess.run(cmd)\n"
+    ),
+    "container_same_line_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "cmd = ['x.py']; cmd.insert(0, CHILD_PYTHON); subprocess.run(cmd)\n"
+    ),
+    "container_starred_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "cmd = ['x.py']\n"
+        "cmd[0] = CHILD_PYTHON\n"
+        "subprocess.run([*cmd])\n"
+    ),
+    "container_slice_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "cmd = ['x.py']\n"
+        "cmd[0] = CHILD_PYTHON\n"
+        "subprocess.run(cmd[0:])\n"
+    ),
+    "container_executable_element_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "cmd = ['x.py']\n"
+        "cmd[0] = CHILD_PYTHON\n"
+        "subprocess.run(['shown'], executable=cmd[0])\n"
     ),
     # The helper's `path` must resolve in the HELPER's scope: the calling
     # function's same-named LOCAL is not the value the helper returns.
