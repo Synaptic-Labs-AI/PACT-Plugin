@@ -55,14 +55,20 @@ def test_a_chdir_after_import_does_not_change_the_value(monkeypatch, tmp_path: P
 def test_a_relative_spelling_and_a_chdir_leave_the_constant_unchanged(
     monkeypatch, tmp_path: Path
 ) -> None:
-    # The discriminating arm: a call-time implementation resolves the
-    # relative spelling against tmp_path and fails; the constant cannot.
+    # Stability of the bound value: the constant was captured at import under
+    # the real spelling, so replacing sys.executable and chdir'ing afterwards
+    # cannot change it for any import-time capture. The discriminating arm is
+    # test_reload_under_a_relative_spelling_resolves_the_absolute_path, which
+    # reloads under the relative spelling.
+    captured = helpers.CHILD_PYTHON
     real = os.path.abspath(sys.executable)
     relative = os.path.join(os.curdir, os.path.relpath(real))
     assert not os.path.isabs(relative)
     monkeypatch.setattr(sys, "executable", relative)
     monkeypatch.chdir(tmp_path)
-    assert helpers.CHILD_PYTHON == real
+    # Byte-identity, not a recomputed spelling: the bound value may be an
+    # absolute-but-unnormalized sys.executable. samefile covers that form.
+    assert helpers.CHILD_PYTHON == captured
     assert os.path.samefile(helpers.CHILD_PYTHON, real)
 
 

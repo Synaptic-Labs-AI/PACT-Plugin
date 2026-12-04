@@ -678,7 +678,10 @@ class TestEnvPropagation_ExplicitCwdBeatsAmbient:
             # Path identity against the import-time absolute interpreter:
             # argv[0] may be the absolutized form of a relative
             # sys.executable, and a call-time abspath resolves after a chdir.
-            if not (argv and os.path.abspath(argv[0]) == CHILD_PYTHON):
+            if not (
+                argv
+                and os.path.abspath(argv[0]) == os.path.abspath(CHILD_PYTHON)
+            ):
                 return real_run(argv, **kwargs)
             calls.append((list(argv), kwargs))
             subcommand = argv[2] if len(argv) > 2 else ""
@@ -1512,7 +1515,10 @@ class TestExplicitTargetBoundary:
             # Path identity against the import-time absolute interpreter:
             # argv[0] may be the absolutized form of a relative
             # sys.executable, and a call-time abspath resolves after a chdir.
-            if not (argv and os.path.abspath(argv[0]) == CHILD_PYTHON):
+            if not (
+                argv
+                and os.path.abspath(argv[0]) == os.path.abspath(CHILD_PYTHON)
+            ):
                 return real_run(argv, **kwargs)
             calls.append((list(argv), kwargs))
             return _Proc('{"ok": true, "result": {}}')

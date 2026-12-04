@@ -161,9 +161,12 @@ def test_non_string_executable_is_refused_with_the_clear_message() -> None:
 def test_the_launch_names_the_captured_constant(
         tmp_path: Path, monkeypatch) -> None:
     """The launch seam builds argv[0] from ``_ABSOLUTE_PYTHON``, not from a
-    fresh ``sys.executable`` lookup. The interceptors in test_archive_pin.py
-    compare program identity after ``os.path.abspath``, which a raw absolute
-    spelling also satisfies; this arm pins the seam itself.
+    fresh ``sys.executable`` lookup. This is a seam-identity check: in a
+    normal-spelled pytest process ``sys.executable`` is absolute, so the arm
+    cannot see a revert of archive_pin's launch line; the relative-PATH child
+    arm below is the one that reddens under that revert. The interceptors in
+    test_archive_pin.py compare program identity after ``os.path.abspath``,
+    which a raw absolute spelling also satisfies.
     """
     import archive_pin
 

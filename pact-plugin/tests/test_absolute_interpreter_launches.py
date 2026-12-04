@@ -35,7 +35,8 @@ THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
               reference, or ``os.path.dirname(<raw reference>)`` as a child
               PATH entry (a grandchild then resolves that spelling against its
               own cwd). The mapping is read from a dict literal, a name bound
-              to one, subscript writes, and ``.update({...})``/``|=`` merges
+              to one, subscript writes, and ``.update({...})``/``|=`` merges;
+              mutation-only scopes are walked outward until a rebinding
 
 ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name, while the file has no
 same-file assignment of that name to a raw interpreter reference (the real
@@ -478,23 +479,30 @@ def _env_values(
                     body.append(node.value)
             return body
     if isinstance(env, ast.Name):
-        values: list[ast.AST] = []
+        mutations: list[ast.AST] = []
         for scope in _enclosing_scopes(call, parents):
             plain = [
                 node
                 for node in _assignments_in_scope(scope)
                 if _assigned_to_name(node, env.id) and node.lineno < call.lineno
             ]
-            if plain:
-                values.append(max(plain, key=lambda node: node.lineno).value)  # type: ignore[attr-defined]
-            values.extend(
+            mutations.extend(
                 node.value  # type: ignore[attr-defined]
                 for node in _assignments_in_scope(scope)
                 if _subscribed_to_name(node, env.id) and node.lineno < call.lineno
             )
-            values.extend(_env_update_values(scope, env.id, call.lineno))
-            if values:
-                return values
+            mutations.extend(_env_update_values(scope, env.id, call.lineno))
+            if plain:
+                # A rebinding starts a new mapping; mutations seen so far all
+                # apply to this object, so stop at this scope.
+                return [
+                    max(plain, key=lambda node: node.lineno).value,  # type: ignore[attr-defined]
+                    *mutations,
+                ]
+        if mutations:
+            # Mutations do not rebind: an inner raw-less update must not hide
+            # an outer raw mutation on the same mapping.
+            return mutations
         only = [
             node
             for scope in _enclosing_scopes(call, parents)
@@ -863,6 +871,15 @@ _SEEDED = {
         "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
         "alias",
     ),
+    "env_outer_mutation_inner_update": (
+        "import os, subprocess, sys\n"
+        "env = os.environ.copy()\n"
+        "env['PATH'] = os.path.dirname(sys.executable)\n"
+        "def helper():\n"
+        "    env.update({'X': '1'})\n"
+        "    subprocess.run(['bash', '-c', 'x'], env=env)\n",
+        "env",
+    ),
 }
 
 _LEGITIMATE = {
@@ -988,6 +1005,15 @@ def test_env_updates_without_a_raw_reference_are_clean(tmp_path: Path) -> None:
             "env = os.environ.copy()\n"
             "env |= {'PATH': os.path.dirname(CHILD_PYTHON) + ':/usr/bin'}\n"
             "subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        ),
+        "outer_mutation": (
+            "import os, subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "env = os.environ.copy()\n"
+            "env['PATH'] = os.path.dirname(CHILD_PYTHON)\n"
+            "def helper():\n"
+            "    env.update({'X': '1'})\n"
+            "    subprocess.run(['bash', '-c', 'x'], env=env)\n"
         ),
     })
     assert scan(corpus) == []
