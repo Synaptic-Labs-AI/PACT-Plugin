@@ -277,26 +277,19 @@ def _run(summary_path, canary_path, base_sha, root, manifest,
     program = CHILD_PYTHON
     run_options = {}
     path_entry = None
-    if interpreter_spelling != "absolute":
+    if interpreter_spelling == "path-entry":
         plugin_root = Path(__file__).resolve().parents[1]
         relative_bin = os.path.relpath(
             os.path.dirname(CHILD_PYTHON), start=str(plugin_root))
         assert not os.path.isabs(relative_bin)
-        if interpreter_spelling == "path-entry":
-            # Found through a RELATIVE PATH entry: the only launch spelling
-            # that leaves the child's sys.executable relative.
-            program = os.path.basename(CHILD_PYTHON)
-            path_entry = relative_bin
-        elif interpreter_spelling == "relative-slash":
-            # Relative argv[0] WITH a slash: CPython makes it absolute without
-            # normalizing, so the child reports an absolute-but-unnormalized
-            # sys.executable -- the spelling the runner can record.
-            program = os.path.join(
-                relative_bin, os.path.basename(CHILD_PYTHON))
-        else:
-            raise ValueError(
-                f"unknown interpreter spelling {interpreter_spelling!r}")
+        # Found through a RELATIVE PATH entry: the only launch spelling that
+        # leaves the child's sys.executable relative.
+        program = os.path.basename(CHILD_PYTHON)
+        path_entry = relative_bin
         run_options = {"cwd": str(plugin_root)}
+    elif interpreter_spelling != "absolute":
+        raise ValueError(
+            f"unknown interpreter spelling {interpreter_spelling!r}")
     command = [
         program, str(VERIFIER),
         "--summary", str(summary_path),

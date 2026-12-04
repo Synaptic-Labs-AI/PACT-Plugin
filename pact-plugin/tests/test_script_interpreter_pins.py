@@ -217,9 +217,13 @@ def test_the_relative_branch_resolves_the_physical_directory(
     relative branch therefore reddens this arm.
 
     ``link/../venvbin`` (a ``..`` immediately after the symlink) is NOT usable:
-    CPython lexically collapses ``component/..`` while searching PATH, fails to
-    find the collapsed path, and reports an empty ``sys.executable``, which the
-    script refuses at import. The leading ``..`` here survives that search.
+    CPython's PATH search normalizes the literal entry lexically, so the entry
+    names no binary it can use; the search falls through to the next PATH entry
+    and the child's ``sys.executable`` is that fallback interpreter (measured:
+    ``/usr/bin/python3`` in review, an absolute fallback path in a local
+    probe), not the interpreter this arm means to launch. The construction
+    therefore cannot measure the relative branch. The leading ``..`` here
+    survives that search and keeps the child on the intended interpreter.
     """
     physical_bin = tmp_path / "deeper" / "anchor" / "venvbin"
     physical_bin.mkdir(parents=True)
