@@ -11,8 +11,12 @@ them (the refusal arms) must run before the module is imported:
   * a non-string ``sys.executable`` is refused with a clear message rather
     than failing inside ``os.path.isabs``.
 
-No module state is shared with the parent: ``archive_pin`` is imported
-deliberately inside each child, after the interpreter spelling is set.
+All arms except ``test_the_launch_names_the_captured_constant`` import
+``archive_pin`` inside a fresh child, after the interpreter spelling is set, so
+no module state is shared with the parent. That one arm runs in-process and
+patches ``archive_pin._MEMORY_CLI`` and ``subprocess.run`` as seams; it cannot
+see a launch-site revert, and the relative-PATH child arm is its acceptance arm
+for that.
 """
 
 from __future__ import annotations

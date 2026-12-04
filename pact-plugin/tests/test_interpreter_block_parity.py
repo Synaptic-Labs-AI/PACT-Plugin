@@ -6,11 +6,14 @@ define ``_ABSOLUTE_PYTHON``. The four blocks share one formula, but a drift in
 one mirror stays invisible while its spelling never diverges from the others.
 
 This module launches one child per spelling -- clean absolute, relative PATH
-entry, and the symlink-crossing ``../link/venvbin`` form -- imports all four
-blocks by explicit path in that child, and asserts that the four constants are
-the SAME absolute path and name the real interpreter. Byte equality matters:
-under the symlink-crossing spelling a lexical (``abspath``) result would still
-be the same file, so ``samefile`` alone would not see one mirror drift.
+entry, a relative argv[0] with a slash (which makes CPython report an
+absolute-but-unnormalized ``sys.executable``), and the symlink-crossing
+``../link/venvbin`` form -- imports all four blocks by explicit path in that
+child, and asserts that the four constants are the SAME absolute path and name
+the real interpreter. Byte equality matters: under the symlink-crossing
+spelling a lexical (``abspath``) result would still be the same file, so
+``samefile`` alone would not see one mirror drift; under the unnormalized
+spelling only the byte-identical passthrough reproduces the child's path.
 """
 
 from __future__ import annotations
@@ -74,6 +77,15 @@ def _launch(spelling: str, tmp_path: Path) -> tuple[str, Path, str | None]:
             os.path.dirname(CHILD_PYTHON), start=str(PLUGIN_ROOT))
         assert not os.path.isabs(entry)
         return name, PLUGIN_ROOT, entry
+    if spelling == "relative-slash":
+        # A relative argv[0] WITH a slash: CPython makes it absolute without
+        # normalizing, so the child reports an absolute-but-unnormalized
+        # sys.executable -- the spelling the passthrough branch must keep.
+        relative = os.path.join(
+            os.pardir,
+            os.path.relpath(CHILD_PYTHON, start=str(PLUGIN_ROOT.parent)))
+        assert not os.path.isabs(relative)
+        return relative, PLUGIN_ROOT, None
     physical_bin = tmp_path / "deeper" / "anchor" / "venvbin"
     physical_bin.mkdir(parents=True)
     child_dir = tmp_path / "child"
@@ -83,7 +95,8 @@ def _launch(spelling: str, tmp_path: Path) -> tuple[str, Path, str | None]:
     return name, child_dir, os.path.join(os.pardir, "link", "venvbin")
 
 
-@pytest.mark.parametrize("spelling", ["absolute", "relative", "symlink"])
+@pytest.mark.parametrize(
+    "spelling", ["absolute", "relative", "relative-slash", "symlink"])
 def test_the_four_blocks_agree_under_every_spelling(
         spelling: str, tmp_path: Path) -> None:
     program, cwd, path_entry = _launch(spelling, tmp_path)
@@ -106,6 +119,11 @@ def test_the_four_blocks_agree_under_every_spelling(
         # CPython normalizes an absolute argv[0], so the child's spelling can
         # differ from an unnormalized CHILD_PYTHON while naming the same file.
         assert os.path.samefile(executable, CHILD_PYTHON), executable
+    elif spelling == "relative-slash":
+        # Premise: the child must report an ABSOLUTE but UNNORMALIZED path,
+        # the spelling the passthrough branch has to keep byte-identically.
+        assert os.path.isabs(executable), executable
+        assert os.path.normpath(executable) != executable, executable
     else:
         # Premise: this spelling must not hand the child the clean absolute
         # path, or the constants are not exercised.
@@ -117,6 +135,9 @@ def test_the_four_blocks_agree_under_every_spelling(
         assert os.path.isabs(value), (label, value)
         assert os.path.exists(value), (label, value)
         assert os.path.samefile(value, CHILD_PYTHON), (label, value)
+    if spelling == "relative-slash":
+        for label, value in values.items():
+            assert value == executable, (label, value, executable)
     distinct = set(values.values())
     assert len(distinct) == 1, (
         f"the four interpreter blocks disagree under the {spelling} "
