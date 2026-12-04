@@ -37,7 +37,9 @@ THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
               own cwd). The mapping is read from a dict literal, a name bound
               to one, subscript writes, and ``.update({...})``/``|=`` merges
 
-ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name,
+ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name, while the file has no
+same-file assignment of that name to a raw interpreter reference
+(``helpers.py`` is exempt because it defines the constant),
 ``helpers.CHILD_PYTHON``, and ``os.path.dirname(<accepted absolute form>)``.
 ``os.path.abspath(<raw sys.executable>)`` is refused: it absolutizes at call
 time, so a launch after a chdir resolves against the wrong directory.
@@ -61,6 +63,8 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     positive costs one conversion, a false negative costs the class
   - three or more name hops, tuple-unpacking, dict-held program aliases, and
     an argv element built by a call are not resolved
+  - an assignment to the ``helpers.CHILD_PYTHON`` attribute is not modeled;
+    that attribute form is accepted by name
   - multi-level aliasing of the interpreter import (for example a second
     binding of the module or of the imported name) is not resolved
   - launches that do not use the five subprocess functions above
@@ -143,10 +147,15 @@ def _contains_raw(node: ast.AST, module_names: set[str], exec_names: set[str]) -
     )
 
 
-def _is_accepted_absolute(node: ast.AST) -> bool:
-    """True when every raw sys.executable in ``node`` is made absolute."""
+def _is_accepted_absolute(node: ast.AST, child_python_raw: bool = False) -> bool:
+    """True when every raw sys.executable in ``node`` is made absolute.
+
+    ``child_python_raw`` is the file-level flag for a same-file assignment to
+    the bare name ``CHILD_PYTHON`` that carries a raw interpreter reference;
+    when set, the name is not an accepted form.
+    """
     if isinstance(node, ast.Name) and node.id == "CHILD_PYTHON":
-        return True
+        return not child_python_raw
     if (
         isinstance(node, ast.Attribute)
         and node.attr == "CHILD_PYTHON"
@@ -155,7 +164,7 @@ def _is_accepted_absolute(node: ast.AST) -> bool:
     ):
         return True
     if _is_os_path_call(node, "dirname") and node.args:
-        return _is_accepted_absolute(node.args[0])
+        return _is_accepted_absolute(node.args[0], child_python_raw)
     return False
 
 
@@ -166,6 +175,7 @@ def _binding_raw_nodes(
     parents: dict[ast.AST, ast.AST],
     anchor: ast.AST,
     hops: int,
+    child_python_raw: bool = False,
 ) -> list[ast.AST]:
     """Raw references reached through a Name's same-file bindings, one hop."""
     if hops <= 0 or not isinstance(node, ast.Name):
@@ -173,7 +183,15 @@ def _binding_raw_nodes(
     found: list[ast.AST] = []
     for binding in _bindings_for_name(node.id, anchor, parents):
         found.extend(
-            _disallowed_raw(binding, module_names, exec_names, parents, anchor, hops - 1)
+            _disallowed_raw(
+                binding,
+                module_names,
+                exec_names,
+                parents,
+                anchor,
+                hops - 1,
+                child_python_raw=child_python_raw,
+            )
         )
     return found
 
@@ -185,6 +203,7 @@ def _disallowed_raw(
     parents: dict[ast.AST, ast.AST],
     anchor: ast.AST,
     hops: int = 2,
+    child_python_raw: bool = False,
 ) -> list[ast.AST]:
     """Raw interpreter references in ``node`` not wrapped in an absolute form.
 
@@ -192,20 +211,37 @@ def _disallowed_raw(
     chain to a raw reference is itself raw, so ``os.path.abspath(PY)``,
     ``os.path.dirname(PY)``, ``#!{PY}`` and ``executable=PY`` are all in the
     class. ``hops`` bounds the binding chain (two), leaving three or more
-    hops unresolved.
+    hops unresolved. ``child_python_raw`` invalidates the bare-name
+    ``CHILD_PYTHON`` allow-list for a file that assigns the name a raw value.
     """
-    if _is_accepted_absolute(node):
+    if _is_accepted_absolute(node, child_python_raw):
         return []
     found: list[ast.AST] = []
     if _is_raw_sys_executable(node, module_names, exec_names):
         found.append(node)
     else:
         found.extend(
-            _binding_raw_nodes(node, module_names, exec_names, parents, anchor, hops)
+            _binding_raw_nodes(
+                node,
+                module_names,
+                exec_names,
+                parents,
+                anchor,
+                hops,
+                child_python_raw=child_python_raw,
+            )
         )
     for child in ast.iter_child_nodes(node):
         found.extend(
-            _disallowed_raw(child, module_names, exec_names, parents, anchor, hops)
+            _disallowed_raw(
+                child,
+                module_names,
+                exec_names,
+                parents,
+                anchor,
+                hops,
+                child_python_raw=child_python_raw,
+            )
         )
     return found
 
@@ -299,10 +335,6 @@ def _assignments_in_scope(scope: ast.AST) -> list[ast.AST]:
     return found
 
 
-def _targets(node: ast.Assign) -> list[ast.AST]:
-    return list(node.targets)
-
-
 def _assigned_to_name(node: ast.AST, name: str) -> bool:
     if isinstance(node, ast.Assign):
         return any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
@@ -323,6 +355,25 @@ def _subscribed_to_name(node: ast.AST, name: str) -> bool:
             for t in node.targets
         )
     )
+
+
+def _assigned_child_python_values(tree: ast.AST) -> list[ast.AST]:
+    """Values assigned to the bare name ``CHILD_PYTHON`` anywhere in this file."""
+    values: list[ast.AST] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "CHILD_PYTHON"
+            for target in node.targets
+        ):
+            values.append(node.value)
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "CHILD_PYTHON"
+            and node.value is not None
+        ):
+            values.append(node.value)
+    return values
 
 
 def _env_update_values(scope: ast.AST, name: str, before_line: int) -> list[ast.AST]:
@@ -472,6 +523,7 @@ def _shebang_raw_nodes(
     module_names: set[str],
     exec_names: set[str],
     parents: dict[ast.AST, ast.AST],
+    child_python_raw: bool = False,
 ) -> list[ast.AST]:
     """Raw interpreter references interpolated after a literal ``#!`` in text."""
     if isinstance(node, ast.JoinedStr):
@@ -490,7 +542,14 @@ def _shebang_raw_nodes(
         for value in values[1:]:
             if isinstance(value, ast.FormattedValue):
                 found.extend(
-                    _disallowed_raw(value.value, module_names, exec_names, parents, node)
+                    _disallowed_raw(
+                        value.value,
+                        module_names,
+                        exec_names,
+                        parents,
+                        node,
+                        child_python_raw=child_python_raw,
+                    )
                 )
         return found
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
@@ -501,7 +560,14 @@ def _shebang_raw_nodes(
             and left.value.startswith("#!")
         )
         if starts:
-            return _disallowed_raw(right, module_names, exec_names, parents, node)
+            return _disallowed_raw(
+                right,
+                module_names,
+                exec_names,
+                parents,
+                node,
+                child_python_raw=child_python_raw,
+            )
     return []
 
 
@@ -518,6 +584,13 @@ def _violations_in_file(path: Path, source: str) -> list[Violation]:
             parents[child] = parent
     modules, functions = _subprocess_bindings(tree)
     sys_modules, sys_executables = _sys_bindings(tree)
+    # A bare ``CHILD_PYTHON`` is the imported constant only while this file
+    # does not assign the name a raw value; helpers.py defines the constant
+    # itself, so its own assignment is not a rebinding.
+    child_python_raw = False if path.name == "helpers.py" else any(
+        _disallowed_raw(value, sys_modules, sys_executables, parents, value)
+        for value in _assigned_child_python_values(tree)
+    )
     found: list[Violation] = []
 
     for node in ast.walk(tree):
@@ -529,7 +602,12 @@ def _violations_in_file(path: Path, source: str) -> list[Violation]:
                 for value in _program_values(program):
                     raw.extend(
                         _disallowed_raw(
-                            value, sys_modules, sys_executables, parents, node
+                            value,
+                            sys_modules,
+                            sys_executables,
+                            parents,
+                            node,
+                            child_python_raw=child_python_raw,
                         )
                     )
                 raw_nodes = list(
@@ -554,7 +632,12 @@ def _violations_in_file(path: Path, source: str) -> list[Violation]:
             env = keywords.get("env")
             for value in _env_values(env, node, parents, tree):
                 for raw_node in _disallowed_raw(
-                    value, sys_modules, sys_executables, parents, node
+                    value,
+                    sys_modules,
+                    sys_executables,
+                    parents,
+                    node,
+                    child_python_raw=child_python_raw,
                 ):
                     found.append(
                         Violation(
@@ -566,7 +649,11 @@ def _violations_in_file(path: Path, source: str) -> list[Violation]:
                         )
                     )
         raw_shebang = _shebang_raw_nodes(
-            node, sys_modules, sys_executables, parents
+            node,
+            sys_modules,
+            sys_executables,
+            parents,
+            child_python_raw=child_python_raw,
         )
         for raw_node in raw_shebang:
             found.append(
@@ -763,6 +850,13 @@ _SEEDED = {
         "subprocess.run(['bash', '-c', 'x'], env=env)\n",
         "env",
     ),
+    "child_python_rebinding": (
+        "import subprocess, sys\n"
+        "from helpers import CHILD_PYTHON\n"
+        "CHILD_PYTHON = sys.executable\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
 }
 
 _LEGITIMATE = {
@@ -815,6 +909,34 @@ def test_a_seeded_violation_is_reported_with_its_exact_category_count(
 def test_the_four_legitimate_forms_are_clean(tmp_path: Path) -> None:
     corpus = tmp_path / "good"
     _write_corpus(corpus, _LEGITIMATE)
+    assert scan(corpus) == []
+
+
+def test_a_rebinding_to_the_imported_constant_is_clean(tmp_path: Path) -> None:
+    corpus = tmp_path / "good_rebind"
+    _write_corpus(corpus, {
+        "rebound": (
+            "import subprocess\n"
+            "import helpers\n"
+            "CHILD_PYTHON = helpers.CHILD_PYTHON\n"
+            "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
+        ),
+    })
+    assert scan(corpus) == []
+
+
+def test_the_helpers_definition_is_not_treated_as_a_rebinding(
+        tmp_path: Path) -> None:
+    # helpers.py defines the constant from the raw spelling; that definition
+    # is the accepted absolute form, not the hole this rule closes.
+    corpus = tmp_path / "helpers_def"
+    _write_corpus(corpus, {
+        "helpers": (
+            "import os, subprocess, sys\n"
+            "CHILD_PYTHON = os.path.abspath(sys.executable)\n"
+            "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
+        ),
+    })
     assert scan(corpus) == []
 
 

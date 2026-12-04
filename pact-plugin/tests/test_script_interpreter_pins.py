@@ -9,9 +9,8 @@ These arms start the child the way such a user does, drive each script to its
 launch seam, and assert the argv it would launch names the interpreter
 absolutely.
 
-The arms read the REAL scripts. The red direction is proven by pointing the
-same probe builders at a scratch copy with the constant replaced by the raw
-``sys.executable``.
+The arms read the REAL scripts and assert that the argv each one captures
+names the interpreter absolutely.
 """
 
 from __future__ import annotations

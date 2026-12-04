@@ -21,6 +21,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from helpers import CHILD_PYTHON
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
@@ -154,3 +156,87 @@ def test_non_string_executable_is_refused_with_the_clear_message() -> None:
     assert "which has no absolute form" in proc.stderr
     assert "TypeError" not in proc.stderr, (
         "the refusal did not fire before os.path.isabs: " + proc.stderr)
+
+
+def test_the_launch_names_the_captured_constant(
+        tmp_path: Path, monkeypatch) -> None:
+    """The launch seam builds argv[0] from ``_ABSOLUTE_PYTHON``, not from a
+    fresh ``sys.executable`` lookup. The interceptors in test_archive_pin.py
+    compare program identity after ``os.path.abspath``, which a raw absolute
+    spelling also satisfies; this arm pins the seam itself.
+    """
+    import archive_pin
+
+    cli = tmp_path / "cli.py"
+    cli.write_text("", encoding="utf-8")
+    monkeypatch.setattr(archive_pin, "_MEMORY_CLI", cli)
+    captured = {}
+
+    class _Launched(Exception):
+        pass
+
+    def _capture(argv, **kwargs):
+        captured["argv"] = list(argv)
+        raise _Launched()
+
+    monkeypatch.setattr(archive_pin.subprocess, "run", _capture)
+    with pytest.raises(_Launched):
+        archive_pin._run_memory_cli(["get", "x"], db_path=None)
+
+    argv0 = captured["argv"][0]
+    assert os.path.isabs(argv0), argv0
+    assert argv0 == archive_pin._ABSOLUTE_PYTHON, (
+        argv0, archive_pin._ABSOLUTE_PYTHON)
+    assert os.path.samefile(argv0, CHILD_PYTHON), argv0
+
+
+def test_the_launch_is_spelling_independent_in_a_relative_path_child(
+        tmp_path: Path) -> None:
+    """The same seam in a child whose ``sys.executable`` is relative.
+
+    A raw ``sys.executable`` there would put a relative argv[0] into the
+    launch; the captured constant keeps it absolute. This is the acceptance
+    arm for a launch-site revert: the in-process arm above cannot see one,
+    because the pytest process's own spelling is absolute.
+    """
+    real = CHILD_PYTHON
+    relative_bin = os.path.relpath(os.path.dirname(real), start=str(PLUGIN_ROOT))
+    assert not os.path.isabs(relative_bin)
+    env = dict(os.environ)
+    env["PATH"] = relative_bin + os.pathsep + env.get("PATH", "")
+    cli = tmp_path / "cli.py"
+    cli.write_text("", encoding="utf-8")
+
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "import archive_pin\n"
+        f"archive_pin._MEMORY_CLI = Path({str(cli)!r})\n"
+        "captured = {}\n"
+        "class _Launched(Exception):\n"
+        "    pass\n"
+        "def _capture(argv, **kwargs):\n"
+        "    captured['argv'] = list(argv)\n"
+        "    raise _Launched()\n"
+        "archive_pin.subprocess.run = _capture\n"
+        "try:\n"
+        "    archive_pin._run_memory_cli(['get', 'x'], db_path=None)\n"
+        "except _Launched:\n"
+        "    pass\n"
+        "print('EXECUTABLE', sys.executable)\n"
+        "print('VALUE', archive_pin._ABSOLUTE_PYTHON)\n"
+        "print('ARGV0', captured['argv'][0])\n"
+    )
+    proc = _run_child(os.path.basename(real), code, env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    executable = _printed(proc.stdout, "EXECUTABLE")
+    assert not os.path.isabs(executable), (
+        "the child's sys.executable was absolute, so this arm measured "
+        "nothing: " + proc.stdout)
+    value = _printed(proc.stdout, "VALUE")
+    argv0 = _printed(proc.stdout, "ARGV0")
+    assert os.path.isabs(value), value
+    assert os.path.isabs(argv0), argv0
+    assert argv0 == value, (argv0, value)
+    assert os.path.samefile(argv0, real), argv0
