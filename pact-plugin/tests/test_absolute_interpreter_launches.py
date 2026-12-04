@@ -6,12 +6,16 @@ A process started through a relative PATH entry spells ``sys.executable``
 relative to its start directory. Any child launched by that spelling from a
 different directory cannot find the interpreter, whether the difference comes
 from an explicit ``cwd`` or from a fixture that chdir'd before the launch.
-``tests/helpers.py`` exports ``CHILD_PYTHON``, the absolute path captured at
-import; in-scope launches must use it, or ``helpers.CHILD_PYTHON``.
+The raw spelling includes its one-level import aliases: ``import sys as s``
+(``s.executable``) and ``from sys import executable [as E]`` (a bare
+``executable``/``E``). ``tests/helpers.py`` exports ``CHILD_PYTHON``, the
+absolute path captured at import; in-scope launches must use it, or
+``helpers.CHILD_PYTHON``.
 
 THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
 
-  direct      a launch whose program is raw ``sys.executable``
+  direct      a launch whose program is raw ``sys.executable`` or a one-level
+              aliased spelling of it
   alias       the same, reached through one level of same-file name
               resolution (``PY = sys.executable``; ``cmd = [sys.executable,
               ...]``)
@@ -50,6 +54,8 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     can reach the same over-approximation. This is deliberate: a false
     positive costs one conversion, a false negative costs the class
   - tuple-unpacking and dict-held program aliases are not resolved
+  - multi-level aliasing of the interpreter import (for example a second
+    binding of the module or of the imported name) is not resolved
   - launches that do not use the five subprocess functions above
   - a launch reached through ``getattr`` or a re-export
   - files outside ``pact-plugin/tests/``
@@ -92,13 +98,23 @@ class Violation:
 # ---------------------------------------------------------------------------
 
 
-def _is_raw_sys_executable(node: ast.AST) -> bool:
-    return (
+def _is_raw_sys_executable(
+    node: ast.AST, module_names: set[str], exec_names: set[str]
+) -> bool:
+    """Raw ``sys.executable`` or a one-level aliased spelling of it.
+
+    ``import sys as s`` makes ``s.executable`` raw; ``from sys import
+    executable [as E]`` makes a bare ``executable``/``E`` raw. Only names
+    actually bound by those statements count, so an unrelated identifier is
+    not matched.
+    """
+    if (
         isinstance(node, ast.Attribute)
         and node.attr == "executable"
         and isinstance(node.value, ast.Name)
-        and node.value.id == "sys"
-    )
+    ):
+        return node.value.id == "sys" or node.value.id in module_names
+    return isinstance(node, ast.Name) and node.id in exec_names
 
 
 def _is_os_path_call(node: ast.AST, name: str) -> bool:
@@ -113,8 +129,11 @@ def _is_os_path_call(node: ast.AST, name: str) -> bool:
     )
 
 
-def _contains_raw(node: ast.AST) -> bool:
-    return any(_is_raw_sys_executable(child) for child in ast.walk(node))
+def _contains_raw(node: ast.AST, module_names: set[str], exec_names: set[str]) -> bool:
+    return any(
+        _is_raw_sys_executable(child, module_names, exec_names)
+        for child in ast.walk(node)
+    )
 
 
 def _is_accepted_absolute(node: ast.AST) -> bool:
@@ -133,15 +152,17 @@ def _is_accepted_absolute(node: ast.AST) -> bool:
     return False
 
 
-def _disallowed_raw(node: ast.AST) -> list[ast.AST]:
-    """Raw sys.executable nodes in ``node`` not wrapped in an absolute form."""
+def _disallowed_raw(
+    node: ast.AST, module_names: set[str], exec_names: set[str]
+) -> list[ast.AST]:
+    """Raw interpreter references in ``node`` not wrapped in an absolute form."""
     if _is_accepted_absolute(node):
         return []
     found: list[ast.AST] = []
-    if _is_raw_sys_executable(node):
+    if _is_raw_sys_executable(node, module_names, exec_names):
         found.append(node)
     for child in ast.iter_child_nodes(node):
-        found.extend(_disallowed_raw(child))
+        found.extend(_disallowed_raw(child, module_names, exec_names))
     return found
 
 
@@ -159,6 +180,26 @@ def _subprocess_bindings(tree: ast.AST) -> tuple[set[str], set[str]]:
                 if alias.name in LAUNCH_FUNCTIONS:
                     functions.add(alias.asname or alias.name)
     return modules, functions
+
+
+def _sys_bindings(tree: ast.AST) -> tuple[set[str], set[str]]:
+    """(module aliases, imported executable names) bound in this file.
+
+    One level only: ``import sys as s`` and ``from sys import executable
+    [as E]``. Multi-level aliasing, ``getattr`` and re-exports are blind spots.
+    """
+    modules: set[str] = set()
+    executables: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "sys":
+                    modules.add(alias.asname or "sys")
+        elif isinstance(node, ast.ImportFrom) and node.module == "sys":
+            for alias in node.names:
+                if alias.name == "executable":
+                    executables.add(alias.asname or "executable")
+    return modules, executables
 
 
 def _is_launch_call(node: ast.AST, modules: set[str], functions: set[str]) -> bool:
@@ -335,8 +376,10 @@ def _program_bindings(
     return [candidate]
 
 
-def _shebang_raw_nodes(node: ast.AST) -> list[ast.AST]:
-    """Raw sys.executable interpolated after a literal ``#!`` in text."""
+def _shebang_raw_nodes(
+    node: ast.AST, module_names: set[str], exec_names: set[str]
+) -> list[ast.AST]:
+    """Raw interpreter references interpolated after a literal ``#!`` in text."""
     if isinstance(node, ast.JoinedStr):
         values = node.values
         if not values:
@@ -352,7 +395,7 @@ def _shebang_raw_nodes(node: ast.AST) -> list[ast.AST]:
         found: list[ast.AST] = []
         for value in values[1:]:
             if isinstance(value, ast.FormattedValue):
-                found.extend(_disallowed_raw(value.value))
+                found.extend(_disallowed_raw(value.value, module_names, exec_names))
         return found
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         left, right = node.left, node.right
@@ -362,7 +405,7 @@ def _shebang_raw_nodes(node: ast.AST) -> list[ast.AST]:
             and left.value.startswith("#!")
         )
         if starts:
-            return _disallowed_raw(right)
+            return _disallowed_raw(right, module_names, exec_names)
     return []
 
 
@@ -378,6 +421,7 @@ def _violations_in_file(path: Path, source: str) -> list[Violation]:
         for child in ast.iter_child_nodes(parent):
             parents[child] = parent
     modules, functions = _subprocess_bindings(tree)
+    sys_modules, sys_executables = _sys_bindings(tree)
     found: list[Violation] = []
 
     for node in ast.walk(tree):
@@ -387,13 +431,13 @@ def _violations_in_file(path: Path, source: str) -> list[Violation]:
             if program is not None:
                 raw: list[ast.AST] = []
                 for value in _program_bindings(program, node, parents):
-                    raw.extend(_disallowed_raw(value))
+                    raw.extend(_disallowed_raw(value, sys_modules, sys_executables))
                 raw_nodes = list(
                     {(raw_node.lineno, raw_node.col_offset): raw_node for raw_node in raw}.values()
                 )
                 if raw_nodes:
                     category = "executable" if origin == "executable" else (
-                        "direct" if _contains_raw(program) else "alias"
+                        "direct" if _contains_raw(program, sys_modules, sys_executables) else "alias"
                     )
                     found.append(
                         Violation(
@@ -409,7 +453,7 @@ def _violations_in_file(path: Path, source: str) -> list[Violation]:
                     )
             env = keywords.get("env")
             for value in _env_values(env, node, parents, tree):
-                for raw_node in _disallowed_raw(value):
+                for raw_node in _disallowed_raw(value, sys_modules, sys_executables):
                     found.append(
                         Violation(
                             path,
@@ -419,14 +463,14 @@ def _violations_in_file(path: Path, source: str) -> list[Violation]:
                             ((raw_node.lineno, raw_node.col_offset),),
                         )
                     )
-        raw_shebang = _shebang_raw_nodes(node)
+        raw_shebang = _shebang_raw_nodes(node, sys_modules, sys_executables)
         for raw_node in raw_shebang:
             found.append(
                 Violation(
                     path,
                     raw_node.lineno,
                     "shebang",
-                    "written shebang interpolates raw sys.executable",
+                    "written shebang interpolates a raw interpreter reference",
                     ((raw_node.lineno, raw_node.col_offset),),
                 )
             )
@@ -535,6 +579,24 @@ _SEEDED = {
         "        argv = [CHILD_PYTHON, 'x.py']\n"
         "    return subprocess.run(argv)\n",
         "alias",
+    ),
+    "alias_module": (
+        "import subprocess\n"
+        "import sys as s\n"
+        "subprocess.run([s.executable, 'x.py'])\n",
+        "direct",
+    ),
+    "alias_import": (
+        "import subprocess\n"
+        "from sys import executable\n"
+        "subprocess.run([executable, 'x.py'])\n",
+        "direct",
+    ),
+    "alias_import_as": (
+        "import subprocess\n"
+        "from sys import executable as E\n"
+        "subprocess.run([E, 'x.py'])\n",
+        "direct",
     ),
 }
 

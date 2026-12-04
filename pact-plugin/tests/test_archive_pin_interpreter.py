@@ -91,9 +91,14 @@ def test_an_already_absolute_spelling_passes_through_byte_identically() -> None:
     # `..` components are preserved, so the child reports an absolute but
     # UNNORMALIZED sys.executable -- exactly the spelling the isabs branch must
     # leave alone. (An absolute argv[0] is normalized by CPython itself, so it
-    # cannot produce this case.)
-    relative = os.path.relpath(real, start=str(PLUGIN_ROOT))
+    # cannot produce this case.) The spelling steps out to the plugin root's
+    # PARENT first, so it always carries `..`; a plain relpath from the plugin
+    # root has none when the interpreter sits under it (a venv at
+    # pact-plugin/.venv), which would make this arm red for a layout reason.
+    relative = os.path.join(
+        os.pardir, os.path.relpath(real, start=str(PLUGIN_ROOT.parent)))
     assert not os.path.isabs(relative)
+    assert relative.split(os.sep)[0] == os.pardir
 
     code = (
         "import os, sys\n"
