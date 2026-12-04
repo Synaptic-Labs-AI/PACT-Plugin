@@ -61,10 +61,13 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
   - an argv built by a function or assembled across statements (one level only)
   - name resolution is conservative: every assignment to a resolved name in
     the enclosing scope chain is inspected, so a raw binding in any branch is
-    a violation even when another branch binds the name to CHILD_PYTHON, and
-    the walker also descends into class bodies, so a class-body assignment
-    can reach the same over-approximation. This is deliberate: a false
-    positive costs one conversion, a false negative costs the class
+    a violation even when another branch binds the name to CHILD_PYTHON, the
+    walker also descends into class bodies, so a class-body assignment can
+    reach the same over-approximation, and a parameter named CHILD_PYTHON in
+    ANY function disables the bare-name allow-list for the WHOLE file (the
+    binding-form scan treats that parameter as a non-assignment binding of
+    the name). This is deliberate: a false positive costs one conversion, a
+    false negative costs the class
   - three or more name hops, tuple-unpacking, and dict-held program aliases
     are not resolved
   - a program or literal argv element that is a Call is resolved only when it
@@ -82,6 +85,11 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     binding of the module or of the imported name) is not resolved
   - launches that do not use the five subprocess functions above
   - a launch reached through ``getattr`` or a re-export
+  - the process-environment scan covers string-keyed ``os.environ[...]`` /
+    ``environ[...]`` assignments and ``monkeypatch.setenv`` / ``os.putenv``
+    calls with a constant key; ``os.environ.update({...})``, ``os.environb``,
+    a name bound to ``os.environ``, non-constant keys and
+    ``from os import putenv`` are not resolved
   - helper-argument flow follows direct Name calls to a same-file function
     whose launch program is a parameter or one local rebinding from one;
     calls through aliases/attributes, ``*args``/``**kwargs`` spreads,
@@ -657,6 +665,80 @@ def _env_values(
     return [env]
 
 
+def _environ_subscript(node: ast.AST) -> bool:
+    """True for a string-keyed ``os.environ[...]`` or ``environ[...]``."""
+    if not isinstance(node, ast.Subscript):
+        return False
+    if not (
+        isinstance(node.slice, ast.Constant)
+        and isinstance(node.slice.value, str)
+    ):
+        return False
+    value = node.value
+    if isinstance(value, ast.Attribute):
+        return (
+            value.attr == "environ"
+            and isinstance(value.value, ast.Name)
+            and value.value.id == "os"
+        )
+    return isinstance(value, ast.Name) and value.id == "environ"
+
+
+def _is_setenv_call(node: ast.Call) -> bool:
+    return isinstance(node.func, ast.Attribute) and node.func.attr == "setenv"
+
+
+def _is_putenv_call(node: ast.Call) -> bool:
+    return (
+        isinstance(node.func, ast.Attribute)
+        and node.func.attr == "putenv"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "os"
+    )
+
+
+def _process_env_raw_nodes(
+    node: ast.AST,
+    module_names: set[str],
+    exec_names: set[str],
+    parents: dict[ast.AST, ast.AST],
+    child_python_raw: bool = False,
+) -> list[ast.AST]:
+    """Raw interpreter references written into the PROCESS environment.
+
+    A child inherits ``os.environ``, so ``os.environ['PATH'] = ...`` and
+    ``monkeypatch.setenv(...)``/``os.putenv(...)`` recreate the same child-PATH
+    bug as an explicit ``env=`` mapping. Any string key qualifies: a raw
+    reference in the value is the condition, not the key name.
+    """
+    anchor: ast.AST | None = None
+    value: ast.AST | None = None
+    if isinstance(node, ast.Assign):
+        if any(_environ_subscript(target) for target in node.targets):
+            anchor, value = node, node.value
+    elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+        if node.value is not None and _environ_subscript(node.target):
+            anchor, value = node, node.value
+    elif isinstance(node, ast.Call) and len(node.args) >= 2:
+        key = node.args[0]
+        if (
+            isinstance(key, ast.Constant)
+            and isinstance(key.value, str)
+            and (_is_setenv_call(node) or _is_putenv_call(node))
+        ):
+            anchor, value = node, node.args[1]
+    if anchor is None or value is None:
+        return []
+    return _disallowed_raw(
+        value,
+        module_names,
+        exec_names,
+        parents,
+        anchor,
+        child_python_raw=child_python_raw,
+    )
+
+
 def _program_expression(call: ast.Call) -> tuple[ast.AST | None, str]:
     keywords = {k.arg: k.value for k in call.keywords if k.arg}
     if "executable" in keywords:
@@ -1033,6 +1115,24 @@ def _violations_in_file(path: Path, source: str, root: Path) -> list[Violation]:
                 )
             )
 
+    for node in ast.walk(tree):
+        for raw_node in _process_env_raw_nodes(
+            node,
+            sys_modules,
+            sys_executables,
+            parents,
+            child_python_raw=child_python_raw,
+        ):
+            found.append(
+                Violation(
+                    path,
+                    raw_node.lineno,
+                    "env",
+                    "interpreter path written into the process environment",
+                    ((raw_node.lineno, raw_node.col_offset),),
+                )
+            )
+
     for argument in _launch_helper_arguments(tree, modules, functions):
         for raw_node in _disallowed_raw(
             argument,
@@ -1351,6 +1451,18 @@ _SEEDED = {
         "subprocess.run([_interpreter(), '-m', 'pytest'], cwd='/tmp')\n",
         "alias",
     ),
+    "environ_subscript": (
+        "import os, subprocess, sys\n"
+        "os.environ['PATH'] = os.path.dirname(sys.executable) + ':/usr/bin'\n"
+        "subprocess.run(['bash', '-c', 'python3 x'])\n",
+        "env",
+    ),
+    "monkeypatch_setenv": (
+        "import os, sys\n"
+        "def test_x(monkeypatch):\n"
+        "    monkeypatch.setenv('PATH', os.path.dirname(sys.executable))\n",
+        "env",
+    ),
 }
 
 _LEGITIMATE = {
@@ -1389,6 +1501,18 @@ _LEGITIMATE = {
         "    return path\n"
         "subprocess.run([_interpreter(), '-m', 'pytest'], cwd='/tmp')\n"
     ),
+    "environ_subscript_clean": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "os.environ['PATH'] = os.path.dirname(CHILD_PYTHON) + ':/usr/bin'\n"
+        "subprocess.run(['bash', '-c', 'x'])\n"
+    ),
+    "monkeypatch_setenv_clean": (
+        "import os\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def test_x(monkeypatch):\n"
+        "    monkeypatch.setenv('PATH', os.path.dirname(CHILD_PYTHON))\n"
+    ),
 }
 
 
@@ -1416,7 +1540,7 @@ def test_a_seeded_violation_is_reported_with_its_exact_category_count(
     assert counts == {expected: expected_count}, (name, counts, scan(corpus))
 
 
-def test_the_four_legitimate_forms_are_clean(tmp_path: Path) -> None:
+def test_the_legitimate_forms_are_clean(tmp_path: Path) -> None:
     corpus = tmp_path / "good"
     _write_corpus(corpus, _LEGITIMATE)
     assert scan(corpus) == []
