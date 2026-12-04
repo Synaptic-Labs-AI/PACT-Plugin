@@ -8,30 +8,33 @@ different directory cannot find the interpreter, whether the difference comes
 from an explicit ``cwd`` or from a fixture that chdir'd before the launch.
 The raw spelling includes its one-level import aliases: ``import sys as s``
 (``s.executable``) and ``from sys import executable [as E]`` (a bare
-``executable``/``E``). ``tests/helpers.py`` exports ``CHILD_PYTHON``, the
-absolute path captured at import; in-scope launches must use it, or
-``helpers.CHILD_PYTHON``.
+``executable``/``E``), and it reaches a Name bound in the same file to
+``sys.executable`` or to one of those aliases. Raw-reference detection follows
+same-file bindings for up to two hops, so ``abspath(PY)``, ``dirname(PY)``,
+``#!{PY}`` and ``executable=PY`` are in the class wherever they appear.
+``tests/helpers.py`` exports ``CHILD_PYTHON``, the absolute path captured at
+import; in-scope launches must use it, or ``helpers.CHILD_PYTHON``.
 
 THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
 
-  direct      a launch whose program is raw ``sys.executable`` or a one-level
-              aliased spelling of it
+  direct      a launch whose program is raw ``sys.executable``, an import
+              alias, or a Name bound to a raw reference
   alias       the same, reached through one level of same-file name
               resolution (``PY = sys.executable``; ``cmd = [sys.executable,
               ...]``)
-  executable  the program is the ``executable=`` keyword and carries raw
-              ``sys.executable`` (``subprocess`` runs the keyword in place of
-              argv[0], so this is the same launch; precedent:
+  executable  the program is the ``executable=`` keyword and carries a raw
+              interpreter reference (``subprocess`` runs the keyword in place
+              of argv[0], so this is the same launch; precedent:
               tests/child_pytest_census.py:488-497)
   shebang     a written f-string or string concatenation whose text begins
-              ``#!`` and interpolates raw ``sys.executable``; the kernel
+              ``#!`` and interpolates a raw interpreter reference; the kernel
               resolves a relative shebang interpreter from the exec'ing
               process's cwd (a plain string constant carries the token as
               data, not as an expression, and is not flagged)
-  env         a launch whose ``env=`` mapping carries raw ``sys.executable``,
-              or ``os.path.dirname(<raw sys.executable>)`` as a child PATH
-              entry (a grandchild then resolves that spelling against its own
-              cwd)
+  env         a launch whose ``env=`` mapping carries a raw interpreter
+              reference, or ``os.path.dirname(<raw reference>)`` as a child
+              PATH entry (a grandchild then resolves that spelling against its
+              own cwd)
 
 ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name,
 ``helpers.CHILD_PYTHON``, and ``os.path.dirname(<accepted absolute form>)``.
@@ -42,18 +45,21 @@ A launch is a call to ``run``/``Popen``/``call``/``check_call``/
 ``check_output`` bound by ``import subprocess [as X]`` or ``from subprocess
 import <name> [as local]``. The program is ``executable=`` when present,
 else the first positional argument or ``args=``; a list/tuple's first element
-is argv[0]. For a ``Name`` program EVERY assignment to that name in the
-enclosing scope chain is inspected, not only the textually nearest one.
+is argv[0]. For a ``Name`` EVERY assignment to that name in the enclosing
+scope chain is inspected, not only the textually nearest one. Raw-reference
+detection follows same-file bindings for up to two hops, in the program,
+``executable=``, env and shebang positions alike.
 
 DOCUMENTED BLIND SPOTS (accepted, not closed):
   - an argv built by a function or assembled across statements (one level only)
-  - name resolution is conservative: every assignment to the program name in
+  - name resolution is conservative: every assignment to a resolved name in
     the enclosing scope chain is inspected, so a raw binding in any branch is
     a violation even when another branch binds the name to CHILD_PYTHON, and
     the walker also descends into class bodies, so a class-body assignment
     can reach the same over-approximation. This is deliberate: a false
     positive costs one conversion, a false negative costs the class
-  - tuple-unpacking and dict-held program aliases are not resolved
+  - three or more name hops, tuple-unpacking, dict-held program aliases, and
+    an argv element built by a call are not resolved
   - multi-level aliasing of the interpreter import (for example a second
     binding of the module or of the imported name) is not resolved
   - launches that do not use the five subprocess functions above
@@ -152,17 +158,54 @@ def _is_accepted_absolute(node: ast.AST) -> bool:
     return False
 
 
-def _disallowed_raw(
-    node: ast.AST, module_names: set[str], exec_names: set[str]
+def _binding_raw_nodes(
+    node: ast.AST,
+    module_names: set[str],
+    exec_names: set[str],
+    parents: dict[ast.AST, ast.AST],
+    anchor: ast.AST,
+    hops: int,
 ) -> list[ast.AST]:
-    """Raw interpreter references in ``node`` not wrapped in an absolute form."""
+    """Raw references reached through a Name's same-file bindings, one hop."""
+    if hops <= 0 or not isinstance(node, ast.Name):
+        return []
+    found: list[ast.AST] = []
+    for binding in _bindings_for_name(node.id, anchor, parents):
+        found.extend(
+            _disallowed_raw(binding, module_names, exec_names, parents, anchor, hops - 1)
+        )
+    return found
+
+
+def _disallowed_raw(
+    node: ast.AST,
+    module_names: set[str],
+    exec_names: set[str],
+    parents: dict[ast.AST, ast.AST],
+    anchor: ast.AST,
+    hops: int = 2,
+) -> list[ast.AST]:
+    """Raw interpreter references in ``node`` not wrapped in an absolute form.
+
+    Alias-aware everywhere it is used: a Name bound in the enclosing scope
+    chain to a raw reference is itself raw, so ``os.path.abspath(PY)``,
+    ``os.path.dirname(PY)``, ``#!{PY}`` and ``executable=PY`` are all in the
+    class. ``hops`` bounds the binding chain (two), leaving three or more
+    hops unresolved.
+    """
     if _is_accepted_absolute(node):
         return []
     found: list[ast.AST] = []
     if _is_raw_sys_executable(node, module_names, exec_names):
         found.append(node)
+    else:
+        found.extend(
+            _binding_raw_nodes(node, module_names, exec_names, parents, anchor, hops)
+        )
     for child in ast.iter_child_nodes(node):
-        found.extend(_disallowed_raw(child, module_names, exec_names))
+        found.extend(
+            _disallowed_raw(child, module_names, exec_names, parents, anchor, hops)
+        )
     return found
 
 
@@ -282,7 +325,7 @@ def _subscribed_to_name(node: ast.AST, name: str) -> bool:
 
 
 def _bindings_for_name(
-    name: str, call: ast.Call, parents: dict[ast.AST, ast.AST]
+    name: str, call: ast.AST, parents: dict[ast.AST, ast.AST]
 ) -> list[ast.AST]:
     """EVERY assignment to ``name`` in the enclosing scope chain.
 
@@ -357,27 +400,19 @@ def _program_expression(call: ast.Call) -> tuple[ast.AST | None, str]:
     return program, "positional"
 
 
-def _program_bindings(
-    program: ast.AST, call: ast.Call, parents: dict[ast.AST, ast.AST]
-) -> list[ast.AST]:
-    """The program values to inspect: a Name's EVERY binding, else the itself.
-
-    A list/tuple's first element is argv[0]. A Name there resolves to all its
-    bindings in the enclosing scope chain, not only the textually nearest one:
-    a raw binding in any branch keeps the launch in the class.
-    """
+def _program_values(program: ast.AST) -> list[ast.AST]:
+    """The program expressions to inspect; a list/tuple's first element is argv[0]."""
     candidate = program
     if isinstance(candidate, (ast.List, ast.Tuple)) and candidate.elts:
         candidate = candidate.elts[0]
-    if isinstance(candidate, ast.Name):
-        bindings = _bindings_for_name(candidate.id, call, parents)
-        if bindings:
-            return bindings
     return [candidate]
 
 
 def _shebang_raw_nodes(
-    node: ast.AST, module_names: set[str], exec_names: set[str]
+    node: ast.AST,
+    module_names: set[str],
+    exec_names: set[str],
+    parents: dict[ast.AST, ast.AST],
 ) -> list[ast.AST]:
     """Raw interpreter references interpolated after a literal ``#!`` in text."""
     if isinstance(node, ast.JoinedStr):
@@ -395,7 +430,9 @@ def _shebang_raw_nodes(
         found: list[ast.AST] = []
         for value in values[1:]:
             if isinstance(value, ast.FormattedValue):
-                found.extend(_disallowed_raw(value.value, module_names, exec_names))
+                found.extend(
+                    _disallowed_raw(value.value, module_names, exec_names, parents, node)
+                )
         return found
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         left, right = node.left, node.right
@@ -405,7 +442,7 @@ def _shebang_raw_nodes(
             and left.value.startswith("#!")
         )
         if starts:
-            return _disallowed_raw(right, module_names, exec_names)
+            return _disallowed_raw(right, module_names, exec_names, parents, node)
     return []
 
 
@@ -430,8 +467,12 @@ def _violations_in_file(path: Path, source: str) -> list[Violation]:
             program, origin = _program_expression(node)
             if program is not None:
                 raw: list[ast.AST] = []
-                for value in _program_bindings(program, node, parents):
-                    raw.extend(_disallowed_raw(value, sys_modules, sys_executables))
+                for value in _program_values(program):
+                    raw.extend(
+                        _disallowed_raw(
+                            value, sys_modules, sys_executables, parents, node
+                        )
+                    )
                 raw_nodes = list(
                     {(raw_node.lineno, raw_node.col_offset): raw_node for raw_node in raw}.values()
                 )
@@ -453,7 +494,9 @@ def _violations_in_file(path: Path, source: str) -> list[Violation]:
                     )
             env = keywords.get("env")
             for value in _env_values(env, node, parents, tree):
-                for raw_node in _disallowed_raw(value, sys_modules, sys_executables):
+                for raw_node in _disallowed_raw(
+                    value, sys_modules, sys_executables, parents, node
+                ):
                     found.append(
                         Violation(
                             path,
@@ -463,7 +506,9 @@ def _violations_in_file(path: Path, source: str) -> list[Violation]:
                             ((raw_node.lineno, raw_node.col_offset),),
                         )
                     )
-        raw_shebang = _shebang_raw_nodes(node, sys_modules, sys_executables)
+        raw_shebang = _shebang_raw_nodes(
+            node, sys_modules, sys_executables, parents
+        )
         for raw_node in raw_shebang:
             found.append(
                 Violation(
@@ -597,6 +642,53 @@ _SEEDED = {
         "from sys import executable as E\n"
         "subprocess.run([E, 'x.py'])\n",
         "direct",
+    ),
+    "two_hop_list_name": (
+        "import subprocess, sys\n"
+        "PY = sys.executable\n"
+        "cmd = [PY, 'x.py']\n"
+        "subprocess.run(cmd)\n",
+        "alias",
+    ),
+    "two_hop_inline": (
+        "import subprocess, sys\n"
+        "PY = sys.executable\n"
+        "subprocess.run([PY, 'x.py'])\n",
+        "alias",
+    ),
+    "family_abspath_list_name": (
+        "import os, subprocess, sys\n"
+        "PY = sys.executable\n"
+        "cmd = [os.path.abspath(PY), 'x.py']\n"
+        "subprocess.run(cmd)\n",
+        "alias",
+    ),
+    "family_abspath_inline": (
+        "import os, subprocess, sys\n"
+        "PY = sys.executable\n"
+        "subprocess.run([os.path.abspath(PY), 'x.py'])\n",
+        "alias",
+    ),
+    "family_tuple_name": (
+        "import subprocess, sys\n"
+        "PY = sys.executable\n"
+        "cmd = (PY, 'x.py')\n"
+        "subprocess.run(cmd)\n",
+        "alias",
+    ),
+    "family_env_dirname": (
+        "import os, subprocess, sys\n"
+        "PY = sys.executable\n"
+        "env = {'PATH': os.path.dirname(PY) + ':/usr/bin'}\n"
+        "subprocess.run(['bash', '-c', 'x'], env=env)\n",
+        "env",
+    ),
+    "family_shebang": (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "PY = sys.executable\n"
+        "Path('s').write_text(f'#!{PY}\\nprint(1)\\n')\n",
+        "shebang",
     ),
 }
 
