@@ -74,6 +74,14 @@ from fast_suite_selection import (  # noqa: E402  (path must precede import)
 # import: the child runs with `cwd=plugin_root`, where a relative
 # sys.executable (relative PATH entry) would not resolve. An already-absolute
 # spelling passes through untouched.
+if not isinstance(sys.executable, str) or not sys.executable:
+    raise RuntimeError(
+        "cannot launch the fast suite: sys.executable is "
+        f"{sys.executable!r}, which has no absolute form. An empty value "
+        "would name the working directory; a non-string value fails inside "
+        "os.path.isabs. Refusing at import rather than launching the wrong "
+        "path."
+    )
 _ABSOLUTE_PYTHON = (
     sys.executable
     if os.path.isabs(sys.executable)
