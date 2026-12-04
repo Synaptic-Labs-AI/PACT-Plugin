@@ -28,12 +28,20 @@ SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 
 
 def _run_child(program: str, code: str, **kwargs) -> subprocess.CompletedProcess:
+    # SCRIPTS_DIR travels in the child's PYTHONPATH instead of a path mutation
+    # in the child code: the path-setup pin refuses new carriers.
+    child_env = dict(kwargs.pop("env", os.environ))
+    existing = child_env.get("PYTHONPATH")
+    child_env["PYTHONPATH"] = (
+        str(SCRIPTS_DIR) + (os.pathsep + existing if existing else "")
+    )
     return subprocess.run(
         [program, "-c", code],
         cwd=str(PLUGIN_ROOT),
         capture_output=True,
         text=True,
         timeout=120,
+        env=child_env,
         **kwargs,
     )
 
@@ -61,7 +69,6 @@ def test_relative_spelling_is_captured_absolutely_and_survives_a_chdir(
 
     code = (
         "import os, sys\n"
-        f"sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n"
         "import archive_pin\n"
         "value = archive_pin._ABSOLUTE_PYTHON\n"
         "assert os.path.isabs(value), value\n"
@@ -102,7 +109,6 @@ def test_an_already_absolute_spelling_passes_through_byte_identically() -> None:
 
     code = (
         "import os, sys\n"
-        f"sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n"
         "assert os.path.isabs(sys.executable), sys.executable\n"
         "import archive_pin\n"
         "assert archive_pin._ABSOLUTE_PYTHON == sys.executable, (\n"
@@ -125,7 +131,6 @@ def test_empty_executable_is_refused_at_import_instead_of_launching_the_cwd() ->
         None):
     code = (
         "import sys\n"
-        f"sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n"
         "sys.executable = ''\n"
         "import archive_pin\n"
     )
@@ -140,7 +145,6 @@ def test_empty_executable_is_refused_at_import_instead_of_launching_the_cwd() ->
 def test_non_string_executable_is_refused_with_the_clear_message() -> None:
     code = (
         "import sys\n"
-        f"sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n"
         "sys.executable = None\n"
         "import archive_pin\n"
     )
