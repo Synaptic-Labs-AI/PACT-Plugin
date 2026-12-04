@@ -1197,6 +1197,37 @@ def test_a_recorded_fifo_is_refused_without_being_opened(tmp_path, rig):
     assert "Traceback" not in proc.stderr, proc.stderr
 
 
+def test_a_large_regular_file_is_identified_by_stat_not_read(tmp_path):
+    """Above the hash cap the identity is stat-based: the file is never read,
+    so a multi-gigabyte recorded path cannot exhaust memory."""
+    identity_module = _identity_module()
+    big = tmp_path / "large-interpreter"
+    with big.open("wb") as handle:
+        handle.truncate(65 * 1024 * 1024)
+    identity = identity_module._content_identity(str(big))
+    assert identity is not None
+    assert identity.startswith("stat:"), identity
+
+
+def test_a_recorded_large_file_is_refused_without_reading_it(tmp_path, rig):
+    """A recorded argv[0] naming a large regular file must produce a named
+    mismatch, not a MemoryError traceback, within a short timeout."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    big = tmp_path / "large-interpreter"
+    with big.open("wb") as handle:
+        handle.truncate(65 * 1024 * 1024)
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, str(big)))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, str(big)))
+    proc = _run(summary, canary, base_sha, root, manifest, timeout=30)
+    assert proc.returncode == 1, proc.stderr
+    assert "VERIFY-FAILURE" in proc.stderr, proc.stderr
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+
+
 @pytest.mark.parametrize("mutation", [
     lambda d: d["canary"].update(
         collected_node_ids=list(reversed(d["canary"]["collected_node_ids"]))),

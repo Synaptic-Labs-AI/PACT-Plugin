@@ -58,7 +58,11 @@ detection follows same-file bindings for up to two hops, in the program,
 ``executable=``, env and shebang positions alike.
 
 DOCUMENTED BLIND SPOTS (accepted, not closed):
-  - an argv built by a function or assembled across statements (one level only)
+  - an argv assembled by a function or through a rebound alias (one level
+    only). A program container mutated by a subscript assignment, ``+=`` with
+    a list/tuple literal, or ``.insert``/``.append``/``.extend``/``.remove``
+    before the call IS inspected; mutations through another local, an
+    attribute-held container, a nested function, or after the call are not
   - name resolution is conservative: every assignment to a resolved name in
     the enclosing scope chain is inspected, so a raw binding in any branch is
     a violation even when another branch binds the name to CHILD_PYTHON, the
@@ -577,11 +581,14 @@ def _env_update_values(scope: ast.AST, name: str, before_line: int) -> list[ast.
 def _bindings_for_name(
     name: str, call: ast.AST, parents: dict[ast.AST, ast.AST]
 ) -> list[ast.AST]:
-    """EVERY assignment to ``name`` in the enclosing scope chain.
+    """EVERY plain assignment to ``name`` in the enclosing scope chain.
 
-    Conservative by design: a raw binding in any branch is a violation even
-    when another branch binds the name to CHILD_PYTHON. A false positive
-    costs one conversion; a false negative costs the class.
+    Container mutations (subscript assignments, ``+=`` with a list/tuple
+    literal, and ``.insert``/``.append``/``.extend``/``.remove``) are
+    inspected separately by ``_container_mutation_values``. Conservative by
+    design: a raw binding in any branch is a violation even when another
+    branch binds the name to CHILD_PYTHON. A false positive costs one
+    conversion; a false negative costs the class.
     """
     return [
         node.value  # type: ignore[attr-defined]
@@ -861,6 +868,82 @@ def _returned_program_values(
     return expanded
 
 
+def _scope_nodes(scope: ast.AST):
+    """Every node executed by this scope, not by a nested function."""
+    if isinstance(scope, ast.Lambda):
+        statements: list[ast.AST] = [scope.body]
+    else:
+        body = getattr(scope, "body", [])
+        statements = body if isinstance(body, list) else [body]
+    for statement in statements:
+        stack = [statement]
+        while stack:
+            current = stack.pop()
+            if isinstance(
+                current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+            ):
+                continue
+            yield current
+            stack.extend(ast.iter_child_nodes(current))
+
+
+_CONTAINER_MUTATION_METHODS = ("insert", "append", "extend", "remove")
+
+
+def _container_mutation_values(
+    name: str,
+    call: ast.AST,
+    parents: dict[ast.AST, ast.AST],
+) -> list[tuple[ast.AST, ast.AST]]:
+    """(value, anchor) pairs written into a program container before ``call``.
+
+    Covers ``cmd[i] = ...`` / ``cmd[i] += ...`` at any index, ``cmd += [...]``
+    with a list/tuple literal, and ``cmd.insert/append/extend/remove(...)`` in
+    the enclosing scope chain before the call. Mutations through another
+    local, an attribute-held container, a nested function, or after the call
+    are not resolved.
+    """
+    found: list[tuple[ast.AST, ast.AST]] = []
+    for scope in _enclosing_scopes(call, parents):
+        for statement in _scope_nodes(scope):
+            if getattr(statement, "lineno", call.lineno) >= call.lineno:
+                continue
+            if isinstance(statement, ast.Assign):
+                if any(
+                    isinstance(target, ast.Subscript)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == name
+                    for target in statement.targets
+                ):
+                    found.append((statement.value, statement))
+            elif isinstance(statement, (ast.AnnAssign, ast.AugAssign)):
+                target = statement.target
+                if (
+                    isinstance(target, ast.Subscript)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == name
+                    and statement.value is not None
+                ):
+                    found.append((statement.value, statement))
+                elif (
+                    isinstance(statement, ast.AugAssign)
+                    and isinstance(target, ast.Name)
+                    and target.id == name
+                    and isinstance(statement.value, (ast.List, ast.Tuple))
+                ):
+                    found.append((statement.value, statement))
+            elif (
+                isinstance(statement, ast.Call)
+                and isinstance(statement.func, ast.Attribute)
+                and statement.func.attr in _CONTAINER_MUTATION_METHODS
+                and isinstance(statement.func.value, ast.Name)
+                and statement.func.value.id == name
+            ):
+                for argument in statement.args:
+                    found.append((argument, statement))
+    return found
+
+
 def _shebang_raw_nodes(
     node: ast.AST,
     module_names: set[str],
@@ -1111,6 +1194,19 @@ def _violations_in_file(path: Path, source: str, root: Path) -> list[Violation]:
                                 child_python_raw=child_python_raw,
                             )
                         )
+                    if isinstance(value, ast.Name):
+                        for mutated, mutation_anchor in _container_mutation_values(
+                                value.id, node, parents):
+                            raw.extend(
+                                _disallowed_raw(
+                                    mutated,
+                                    sys_modules,
+                                    sys_executables,
+                                    parents,
+                                    mutation_anchor,
+                                    child_python_raw=child_python_raw,
+                                )
+                            )
                 raw_nodes = list(
                     {(raw_node.lineno, raw_node.col_offset): raw_node for raw_node in raw}.values()
                 )
@@ -1532,6 +1628,27 @@ _SEEDED = {
         "os.environ.setdefault('PATH', os.path.dirname(sys.executable))\n",
         "env",
     ),
+    "container_insert": (
+        "import subprocess, sys\n"
+        "cmd = ['-m', 'pytest']\n"
+        "cmd.insert(0, sys.executable)\n"
+        "subprocess.run(cmd)\n",
+        "alias",
+    ),
+    "container_iaug": (
+        "import subprocess, sys\n"
+        "cmd = []\n"
+        "cmd += [sys.executable, 'x.py']\n"
+        "subprocess.run(cmd)\n",
+        "alias",
+    ),
+    "container_subscript": (
+        "import subprocess, sys\n"
+        "cmd = ['x.py']\n"
+        "cmd[0] = sys.executable\n"
+        "subprocess.run(cmd)\n",
+        "alias",
+    ),
 }
 
 _LEGITIMATE = {
@@ -1592,6 +1709,27 @@ _LEGITIMATE = {
         "import os\n"
         "from helpers import CHILD_PYTHON\n"
         "os.environ.setdefault('PATH', os.path.dirname(CHILD_PYTHON))\n"
+    ),
+    "container_insert_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "cmd = ['-m', 'pytest']\n"
+        "cmd.insert(0, CHILD_PYTHON)\n"
+        "subprocess.run(cmd)\n"
+    ),
+    "container_iaug_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "cmd = []\n"
+        "cmd += [CHILD_PYTHON, 'x.py']\n"
+        "subprocess.run(cmd)\n"
+    ),
+    "container_subscript_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "cmd = ['x.py']\n"
+        "cmd[0] = CHILD_PYTHON\n"
+        "subprocess.run(cmd)\n"
     ),
     # The helper's `path` must resolve in the HELPER's scope: the calling
     # function's same-named LOCAL is not the value the helper returns.

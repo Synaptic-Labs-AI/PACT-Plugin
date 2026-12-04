@@ -1,0 +1,123 @@
+"""Behavioral parity pin across the four interpreter-resolution blocks.
+
+``pact-plugin/tests/helpers.py`` defines ``CHILD_PYTHON``; the three shipped
+mirrors (``archive_pin.py``, ``run_fast_suite.py``, ``verify_full_collection.py``)
+define ``_ABSOLUTE_PYTHON``. The four blocks share one formula, but a drift in
+one mirror stays invisible while its spelling never diverges from the others.
+
+This module launches one child per spelling -- clean absolute, relative PATH
+entry, and the symlink-crossing ``../link/venvbin`` form -- imports all four
+blocks by explicit path in that child, and asserts that the four constants are
+the SAME absolute path and name the real interpreter. Byte equality matters:
+under the symlink-crossing spelling a lexical (``abspath``) result would still
+be the same file, so ``samefile`` alone would not see one mirror drift.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from helpers import CHILD_PYTHON
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = PLUGIN_ROOT.parent
+
+BLOCKS = {
+    "helpers": PLUGIN_ROOT / "tests" / "helpers.py",
+    "archive_pin": PLUGIN_ROOT / "scripts" / "archive_pin.py",
+    "run_fast_suite": REPO_ROOT / "scripts" / "run_fast_suite.py",
+    "verify_full_collection": REPO_ROOT / "scripts" / "verify_full_collection.py",
+}
+ATTRIBUTES = {
+    "helpers": "CHILD_PYTHON",
+    "archive_pin": "_ABSOLUTE_PYTHON",
+    "run_fast_suite": "_ABSOLUTE_PYTHON",
+    "verify_full_collection": "_ABSOLUTE_PYTHON",
+}
+
+
+def _probe_source() -> str:
+    lines = ["import importlib.util", "import sys", ""]
+    for label, path in BLOCKS.items():
+        lines += [
+            f"spec = importlib.util.spec_from_file_location("
+            f"{label!r}, {str(path)!r})",
+            "module = importlib.util.module_from_spec(spec)",
+            "sys.modules[spec.name] = module",
+            "spec.loader.exec_module(module)",
+            f"print('VALUE', {label!r}, "
+            f"getattr(module, {ATTRIBUTES[label]!r}))",
+        ]
+    lines.append("print('EXECUTABLE', sys.executable)")
+    return "\n".join(lines) + "\n"
+
+
+def _printed(stdout: str, label: str) -> str:
+    prefix = label + " "
+    for line in stdout.splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix):]
+    raise AssertionError(f"child never printed {label!r}: {stdout!r}")
+
+
+def _launch(spelling: str, tmp_path: Path) -> tuple[str, Path, str | None]:
+    """(program, cwd, PATH entry) for one spelling; asserts the premise."""
+    name = os.path.basename(CHILD_PYTHON)
+    if spelling == "absolute":
+        return str(CHILD_PYTHON), PLUGIN_ROOT, None
+    if spelling == "relative":
+        entry = os.path.relpath(
+            os.path.dirname(CHILD_PYTHON), start=str(PLUGIN_ROOT))
+        assert not os.path.isabs(entry)
+        return name, PLUGIN_ROOT, entry
+    physical_bin = tmp_path / "deeper" / "anchor" / "venvbin"
+    physical_bin.mkdir(parents=True)
+    child_dir = tmp_path / "child"
+    child_dir.mkdir()
+    (tmp_path / "link").symlink_to(os.path.join("deeper", "anchor"))
+    (physical_bin / name).symlink_to(CHILD_PYTHON)
+    return name, child_dir, os.path.join(os.pardir, "link", "venvbin")
+
+
+@pytest.mark.parametrize("spelling", ["absolute", "relative", "symlink"])
+def test_the_four_blocks_agree_under_every_spelling(
+        spelling: str, tmp_path: Path) -> None:
+    program, cwd, path_entry = _launch(spelling, tmp_path)
+    env = dict(os.environ)
+    if path_entry is not None:
+        env["PATH"] = path_entry + os.pathsep + env.get("PATH", "")
+    proc = subprocess.run(
+        [program, "-c", _probe_source()], cwd=str(cwd),
+        capture_output=True, text=True, timeout=120, env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    executable = _printed(proc.stdout, "EXECUTABLE")
+    values = {}
+    for line in proc.stdout.splitlines():
+        if line.startswith("VALUE "):
+            _, label, value = line.split(" ", 2)
+            values[label] = value
+    assert set(values) == set(BLOCKS), (spelling, values)
+    if spelling == "absolute":
+        # CPython normalizes an absolute argv[0], so the child's spelling can
+        # differ from an unnormalized CHILD_PYTHON while naming the same file.
+        assert os.path.samefile(executable, CHILD_PYTHON), executable
+    else:
+        # Premise: this spelling must not hand the child the clean absolute
+        # path, or the constants are not exercised.
+        assert executable != CHILD_PYTHON, executable
+        assert not os.path.isabs(executable), executable
+    if spelling == "symlink":
+        assert os.pardir in Path(executable).parts, executable
+    for label, value in values.items():
+        assert os.path.isabs(value), (label, value)
+        assert os.path.exists(value), (label, value)
+        assert os.path.samefile(value, CHILD_PYTHON), (label, value)
+    distinct = set(values.values())
+    assert len(distinct) == 1, (
+        f"the four interpreter blocks disagree under the {spelling} "
+        f"spelling: {values}")

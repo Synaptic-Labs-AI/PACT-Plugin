@@ -307,6 +307,10 @@ def _require_identity(canary: dict, summary: dict, record: dict) -> None:
 
 
 _CONTENT_IDENTITIES: dict[str, str | None] = {}
+# A recorded artifact must not control how much memory the gate uses: hash in
+# fixed-size chunks, and above the cap identify the file by its stat data.
+_MAX_HASH_BYTES = 64 * 1024 * 1024
+_HASH_CHUNK = 65536
 
 
 def _content_identity(executable: str) -> str | None:
@@ -321,8 +325,11 @@ def _content_identity(executable: str) -> str | None:
     size/mtime key across different inodes would over-unify distinct
     programs. A non-regular file (FIFO, device, socket, directory) is never
     opened -- a recorded FIFO would block and ``/dev/zero`` would exhaust
-    memory -- and gets the distinct ``special:<mode>`` sentinel. A missing,
-    unstattable or malformed path yields ``None``; no input raises.
+    memory -- and gets the distinct ``special:<mode>`` sentinel. Regular files
+    are hashed in fixed-size chunks up to a 64 MiB cap; above it the stat
+    identity (device, inode, size, mtime) is used instead, so a recorded
+    multi-gigabyte file cannot exhaust memory. A missing, unstattable or
+    malformed path yields ``None``; no input raises.
     """
     try:
         resolved = os.path.realpath(executable)
@@ -339,8 +346,17 @@ def _content_identity(executable: str) -> str | None:
             digest = f"special:{stat_result.st_mode}"
         else:
             try:
-                with open(resolved, "rb") as handle:
-                    digest = hashlib.sha256(handle.read()).hexdigest()
+                if stat_result.st_size > _MAX_HASH_BYTES:
+                    digest = (
+                        f"stat:{stat_result.st_dev}:{stat_result.st_ino}:"
+                        f"{stat_result.st_size}:{stat_result.st_mtime_ns}")
+                else:
+                    hasher = hashlib.sha256()
+                    with open(resolved, "rb") as handle:
+                        for chunk in iter(
+                                lambda: handle.read(_HASH_CHUNK), b""):
+                            hasher.update(chunk)
+                    digest = hasher.hexdigest()
             except OSError:
                 digest = (
                     f"stat:{stat_result.st_dev}:{stat_result.st_ino}:"
