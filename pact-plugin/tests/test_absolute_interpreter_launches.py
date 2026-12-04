@@ -76,6 +76,11 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     binding of the module or of the imported name) is not resolved
   - launches that do not use the five subprocess functions above
   - a launch reached through ``getattr`` or a re-export
+  - helper-argument flow follows direct Name calls to a same-file function
+    whose launch program is a parameter or one local rebinding from one;
+    calls through aliases/attributes, ``*args``/``**kwargs`` spreads,
+    defaults, deeper forwarding, recursion, and multiple same-name
+    definitions are not followed
   - files outside ``pact-plugin/tests/``
   - runtime-generated code
 
@@ -615,10 +620,21 @@ def _env_values(
             mutations.extend(_env_update_values(scope, env.id, call.lineno))
             if plain:
                 # A rebinding starts a new mapping; mutations seen so far all
-                # apply to this object, so stop at this scope. A helper call
-                # binding is expanded through its same-file body.
-                binding = max(plain, key=lambda node: node.lineno).value  # type: ignore[attr-defined]
-                return [binding, *_function_body_values(binding, tree), *mutations]
+                # apply to this object, so stop at this scope. EVERY plain
+                # assignment is a source: an if/else can bind the mapping on
+                # more than one path and the highest line is not the only one
+                # that can run. A helper call binding is expanded through its
+                # same-file body.
+                bindings = [
+                    node.value  # type: ignore[attr-defined]
+                    for node in sorted(plain, key=lambda item: item.lineno)
+                ]
+                values = [
+                    value
+                    for binding in bindings
+                    for value in (binding, *_function_body_values(binding, tree))
+                ]
+                return [*values, *mutations]
         if mutations:
             # Mutations do not rebind: an inner raw-less update must not hide
             # an outer raw mutation on the same mapping.
@@ -638,7 +654,13 @@ def _env_values(
 def _program_expression(call: ast.Call) -> tuple[ast.AST | None, str]:
     keywords = {k.arg: k.value for k in call.keywords if k.arg}
     if "executable" in keywords:
-        return keywords["executable"], "executable"
+        executable = keywords["executable"]
+        # A literal None is the documented "use argv[0]" value, not a
+        # program: it must not suppress the args scan.
+        if not (
+            isinstance(executable, ast.Constant) and executable.value is None
+        ):
+            return executable, "executable"
     program = call.args[0] if call.args else keywords.get("args")
     return program, "positional"
 
@@ -766,6 +788,81 @@ def _shebang_raw_nodes(
     return []
 
 
+def _assignment_target_names(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Assign):
+        names: list[str] = []
+        for target in node.targets:
+            names.extend(_target_names(target))
+        return names
+    if isinstance(node, ast.AnnAssign):
+        return _target_names(node.target)
+    return []
+
+
+def _launch_helper_arguments(tree: ast.AST) -> list[ast.AST]:
+    """Call-site arguments for same-file helpers that launch a parameter.
+
+    Covers a parameter used directly as the launch program and one local
+    rebinding from a parameter. Calls through aliases/attributes, spreads,
+    defaults, deeper forwarding, recursion and multiple same-name definitions
+    are documented blind spots, not followed here.
+    """
+    helpers: dict[str, tuple[list[str], set[str]]] = {}
+    for function in ast.walk(tree):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        arguments = function.args
+        positional = [
+            argument.arg
+            for argument in (*arguments.posonlyargs, *arguments.args)
+        ]
+        keyword = {argument.arg for argument in arguments.kwonlyargs}
+        parameters = set(positional) | keyword
+        if not parameters:
+            continue
+        launch_names: set[str] = set()
+        for node in ast.walk(function):
+            if not isinstance(node, ast.Call):
+                continue
+            program, _ = _program_expression(node)
+            if program is None:
+                continue
+            for value in _program_values(program):
+                if isinstance(value, ast.Name):
+                    launch_names.add(value.id)
+        launched = {name for name in launch_names if name in parameters}
+        for node in _assignments_in_scope(function):
+            value = getattr(node, "value", None)
+            if not isinstance(value, ast.Name) or value.id not in parameters:
+                continue
+            if any(
+                target in launch_names
+                for target in _assignment_target_names(node)
+            ):
+                launched.add(value.id)
+        if launched:
+            helpers[function.name] = (positional, launched)
+    found: list[ast.AST] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+            continue
+        info = helpers.get(node.func.id)
+        if info is None:
+            continue
+        positional, launched = info
+        if any(isinstance(argument, ast.Starred) for argument in node.args):
+            continue
+        if any(keyword.arg is None for keyword in node.keywords):
+            continue
+        for index, argument in enumerate(node.args):
+            if index < len(positional) and positional[index] in launched:
+                found.append(argument)
+        for keyword in node.keywords:
+            if keyword.arg in launched:
+                found.append(keyword.value)
+    return found
+
+
 # ---------------------------------------------------------------------------
 # File and tree scan
 # ---------------------------------------------------------------------------
@@ -865,6 +962,25 @@ def _violations_in_file(path: Path, source: str, root: Path) -> list[Violation]:
                     raw_node.lineno,
                     "shebang",
                     "written shebang interpolates a raw interpreter reference",
+                    ((raw_node.lineno, raw_node.col_offset),),
+                )
+            )
+
+    for argument in _launch_helper_arguments(tree):
+        for raw_node in _disallowed_raw(
+            argument,
+            sys_modules,
+            sys_executables,
+            parents,
+            argument,
+            child_python_raw=child_python_raw,
+        ):
+            found.append(
+                Violation(
+                    path,
+                    raw_node.lineno,
+                    "alias",
+                    "interpreter path reaches a launch helper argument",
                     ((raw_node.lineno, raw_node.col_offset),),
                 )
             )
@@ -1078,6 +1194,7 @@ _SEEDED = {
         "    subprocess.run([CHILD_PYTHON, 'x.py'])\n"
         "launch(sys.executable)\n",
         "alias",
+        2,  # the untrusted binding and the raw call-site argument
     ),
     "child_python_walrus": (
         "import subprocess, sys\n"
@@ -1095,6 +1212,34 @@ _SEEDED = {
         "import os, subprocess\n"
         "CHILD_PYTHON = os.path.abspath('python3')\n"
         "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "env_branch_raw_binding": (
+        "import os, subprocess, sys\n"
+        "if os.environ.get('X'):\n"
+        "    env = {'PATH': os.path.dirname(sys.executable)}\n"
+        "else:\n"
+        "    env = dict(os.environ)\n"
+        "subprocess.run(['bash', '-c', 'x'], env=env)\n",
+        "env",
+    ),
+    "executable_none_falls_back_to_args": (
+        "import subprocess, sys\n"
+        "subprocess.run(args=[sys.executable, 'x.py'], executable=None)\n",
+        "direct",
+    ),
+    "helper_parameter_positional": (
+        "import subprocess, sys\n"
+        "def _run_child(program):\n"
+        "    subprocess.run([program, 'x.py'])\n"
+        "_run_child(sys.executable)\n",
+        "alias",
+    ),
+    "helper_parameter_keyword": (
+        "import subprocess, sys\n"
+        "def _run_child(program):\n"
+        "    subprocess.run([program, 'x.py'])\n"
+        "_run_child(program=sys.executable)\n",
         "alias",
     ),
     "env_outer_mutation_inner_update": (
@@ -1166,16 +1311,46 @@ def test_the_real_tree_is_clean() -> None:
 def test_a_seeded_violation_is_reported_with_its_exact_category_count(
     tmp_path: Path, name: str
 ) -> None:
-    source, expected = _SEEDED[name]
+    source, expected, *rest = _SEEDED[name]
+    expected_count = rest[0] if rest else 1
     corpus = tmp_path / "bad"
     _write_corpus(corpus, {name: source})
     counts = Counter(violation.category for violation in find_violations(corpus))
-    assert counts == {expected: 1}, (name, counts, scan(corpus))
+    assert counts == {expected: expected_count}, (name, counts, scan(corpus))
 
 
 def test_the_four_legitimate_forms_are_clean(tmp_path: Path) -> None:
     corpus = tmp_path / "good"
     _write_corpus(corpus, _LEGITIMATE)
+    assert scan(corpus) == []
+
+
+def test_cold_round_bypass_twins_are_clean(tmp_path: Path) -> None:
+    corpus = tmp_path / "good_cold"
+    _write_corpus(corpus, {
+        "env_branch": (
+            "import os, subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "if os.environ.get('X'):\n"
+            "    env = {'PATH': os.path.dirname(CHILD_PYTHON)}\n"
+            "else:\n"
+            "    env = dict(os.environ)\n"
+            "subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        ),
+        "executable_none": (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "subprocess.run(args=[CHILD_PYTHON, 'x.py'], executable=None)\n"
+        ),
+        "helper_parameter": (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def _run_child(program):\n"
+            "    subprocess.run([program, 'x.py'])\n"
+            "_run_child(CHILD_PYTHON)\n"
+            "_run_child(program=CHILD_PYTHON)\n"
+        ),
+    })
     assert scan(corpus) == []
 
 

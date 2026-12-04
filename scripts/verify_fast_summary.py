@@ -305,14 +305,21 @@ def _require_identity(canary: dict, summary: dict, record: dict) -> None:
     _require_run_identity(record, "run record")
 
 
-def _interpreter_dir(executable: str) -> str:
-    """The real directory an interpreter path sits in -- its environment.
+def _interpreter_identity(executable: str) -> str:
+    """The interpreter's environment identity: physical directory + basename.
 
     The FILE realpath is the wrong identity: a venv's ``python3`` is a symlink
     to the base interpreter, so a file comparison reads a venv and the system
-    python as the same program. Resolving the directory keeps them distinct.
+    python as the same program. A directory-only identity is also too loose: it
+    would accept any program in the interpreter's directory (``bin/pytest``,
+    ``python3.11``). Resolving the DIRECTORY physically and keeping the
+    basename pins the environment without collapsing a symlink-crossing ``..``
+    lexically.
     """
-    return os.path.realpath(os.path.dirname(os.path.abspath(executable)))
+    return os.path.join(
+        os.path.realpath(os.path.dirname(executable)),
+        os.path.basename(executable),
+    )
 
 
 def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path) -> None:
@@ -365,24 +372,30 @@ def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path
             "SELECTION-ARGS-INVALID",
             f"the recomputed selection could not be converted to pytest "
             f"arguments ({exc})") from exc
-    # Directory identity, not the file -- in BOTH directions. The compared
-    # interpreter identity is its DIRECTORY (its environment): a venv's
-    # python3 is a symlink to the base binary, so a file realpath would read
-    # a venv and the system python as the same program. Resolving the
-    # directory unifies relative spellings, unnormalized absolute spellings
-    # and the worktree `.venv` directory symlink, while keeping a venv and the
-    # system python distinct. The runner records argv[0] as the absolute path
-    # it captured at import, which CPython spells WITHOUT normalizing when the
-    # runner was started by a relative argv[0] containing a slash
-    # (`/…/pact-plugin/../.venv/bin/python3`); this verifier's own
-    # sys.executable is the spelling ITS process was started by, which is
-    # relative under a relative PATH entry. Apply the directory transform to
-    # the first element of BOTH sides so a valid run is not refused for a
-    # spelling difference; a genuinely different environment still differs.
-    canary_command = [_interpreter_dir(canary_command[0]), *canary_command[1:]]
-    run_command = [_interpreter_dir(run_command[0]), *run_command[1:]]
-    expected_canary[0] = _interpreter_dir(expected_canary[0])
-    expected_run[0] = _interpreter_dir(expected_run[0])
+    # Physical directory and basename, not the file -- in BOTH directions.
+    # The compared identity is where the interpreter lives (its environment)
+    # plus its name. A file realpath would read a venv and the system python
+    # as the same program (the venv's python3 symlinks to the base binary);
+    # a directory-only identity would accept any program in that directory.
+    # Resolving the DIRECTORY physically (without abspath, which would
+    # collapse a symlink-crossing `..` lexically) and keeping the basename
+    # unifies relative spellings, unnormalized absolute spellings and the
+    # worktree `.venv` directory symlink, while keeping distinct environments
+    # and distinct programs in one environment apart. The runner records
+    # argv[0] as the absolute path it captured at import, which CPython spells
+    # WITHOUT normalizing when the runner was started by a relative argv[0]
+    # containing a slash (`/…/pact-plugin/../.venv/bin/python3`); this
+    # verifier's own sys.executable is the spelling ITS process was started
+    # by, which is relative under a relative PATH entry. Apply the identity
+    # transform to the first element of BOTH sides so a valid run is not
+    # refused for a spelling difference; a genuinely different program still
+    # differs.
+    canary_command = [
+        _interpreter_identity(canary_command[0]), *canary_command[1:]
+    ]
+    run_command = [_interpreter_identity(run_command[0]), *run_command[1:]]
+    expected_canary[0] = _interpreter_identity(expected_canary[0])
+    expected_run[0] = _interpreter_identity(expected_run[0])
     if canary_command != expected_canary:
         raise VerificationFailure(
             "CANARY-COMMAND-MISMATCH",

@@ -34,6 +34,11 @@ from typing import Any
 # basename, so intermediate symlinks and `..` in a symlink-shaped PATH entry
 # (`link/../bin/python3`, `link` a symlink) match kernel resolution while the
 # venv's own interpreter name, and so its environment, is preserved.
+#
+# This refusal fires while conftest imports this module, so a broken
+# sys.executable makes the whole suite uncollectable rather than only the
+# child-launch tests. That is deliberate, matching the shipped scripts'
+# import-time refusal.
 if not isinstance(sys.executable, str) or not sys.executable:
     raise RuntimeError(
         "helpers.CHILD_PYTHON needs a non-empty string sys.executable; "

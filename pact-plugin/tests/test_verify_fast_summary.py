@@ -941,6 +941,52 @@ def test_a_recorded_directory_alias_of_the_interpreter_is_not_a_mismatch(
     assert "VERIFY-OK" in proc.stdout
 
 
+def test_a_symlink_crossing_parent_spelling_is_not_a_mismatch(tmp_path, rig):
+    """A recorded spelling whose `..` crosses a symlink must resolve
+    physically. A lexical abspath cancels `link/..` and names a different
+    directory, so the identity helper must not abspath first."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    cwd = tmp_path / "cwd"
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "deep").mkdir(parents=True)
+    cwd.mkdir()
+    os.symlink(elsewhere / "deep", cwd / "link")
+    os.symlink(os.path.dirname(CHILD_PYTHON), elsewhere / "bin")
+    recording = os.path.join(
+        str(cwd), "link", os.pardir, "bin", os.path.basename(CHILD_PYTHON))
+    lexical_dir = os.path.dirname(os.path.abspath(recording))
+    physical_dir = os.path.realpath(os.path.dirname(recording))
+    assert lexical_dir != physical_dir, (
+        "the lexical and physical directories agree, so this arm measured "
+        "nothing: " + lexical_dir)
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, recording))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, recording))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 0, proc.stderr
+    assert "VERIFY-OK" in proc.stdout
+
+
+def test_a_different_program_in_the_interpreter_directory_is_refused(
+        tmp_path, rig):
+    """The directory alone is not the identity: a different basename in the
+    same physical directory is a different program and must be refused."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    link = tmp_path / "bin-link"
+    os.symlink(os.path.dirname(CHILD_PYTHON), link)
+    recording = os.path.join(str(link), "pytest")
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, recording))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, recording))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 1
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
+
+
 def test_a_file_alias_in_a_different_directory_is_refused(tmp_path, rig):
     """A file symlink alone must not unify the interpreters: the directory
     (the environment) is the identity. The recorded path is a symlink to the
