@@ -88,10 +88,14 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
   - launches that do not use the five subprocess functions above
   - a launch reached through ``getattr`` or a re-export
   - the process-environment scan covers string-keyed ``os.environ[...]`` /
-    ``environ[...]`` assignments and ``monkeypatch.setenv`` / ``os.putenv``
-    calls with a constant key; ``os.environ.update({...})``, ``os.environb``,
-    a name bound to ``os.environ``, non-constant keys and
-    ``from os import putenv`` are not resolved
+    ``environ[...]`` assignments, ``os.environ.setdefault`` calls, and
+    ``monkeypatch.setenv`` / ``os.putenv`` calls with a constant string key,
+    in positional or ``name=``/``value=``/``default=`` spelling. The keyword
+    forms of the built-ins ``os.putenv`` and ``dict.setdefault`` are
+    positional-only at runtime, so they are parsed defensively and are
+    unreachable. ``os.environ.update({...})``, ``os.environb``, a name bound
+    to ``os.environ``, non-constant keys and ``from os import putenv`` are not
+    resolved
   - helper-argument flow follows direct Name calls to a same-file function
     whose launch program is a parameter or one local rebinding from one;
     calls through aliases/attributes, ``*args``/``**kwargs`` spreads,
@@ -699,6 +703,39 @@ def _is_putenv_call(node: ast.Call) -> bool:
     )
 
 
+def _is_environ_setdefault_call(node: ast.Call) -> bool:
+    return (
+        isinstance(node.func, ast.Attribute)
+        and node.func.attr == "setdefault"
+        and (
+            (
+                isinstance(node.func.value, ast.Attribute)
+                and node.func.value.attr == "environ"
+                and isinstance(node.func.value.value, ast.Name)
+                and node.func.value.value.id == "os"
+            )
+            or (
+                isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "environ"
+            )
+        )
+    )
+
+
+def _call_argument(
+        node: ast.Call, position: int, keyword: str) -> ast.AST | None:
+    """An argument by position, else by keyword.
+
+    ``monkeypatch.setenv`` accepts ``name=``/``value=``; the built-in
+    ``os.putenv`` and ``dict.setdefault`` are positional-only, so their
+    keyword spellings are parsed but unreachable at runtime.
+    """
+    if len(node.args) > position:
+        return node.args[position]
+    keywords = {k.arg: k.value for k in node.keywords if k.arg}
+    return keywords.get(keyword)
+
+
 def _process_env_raw_nodes(
     node: ast.AST,
     module_names: set[str],
@@ -721,14 +758,21 @@ def _process_env_raw_nodes(
     elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
         if node.value is not None and _environ_subscript(node.target):
             anchor, value = node, node.value
-    elif isinstance(node, ast.Call) and len(node.args) >= 2:
-        key = node.args[0]
+    elif isinstance(node, ast.Call):
+        if _is_setenv_call(node) or _is_putenv_call(node):
+            key = _call_argument(node, 0, "name")
+            candidate = _call_argument(node, 1, "value")
+        elif _is_environ_setdefault_call(node):
+            key = _call_argument(node, 0, "key")
+            candidate = _call_argument(node, 1, "default")
+        else:
+            key = candidate = None
         if (
             isinstance(key, ast.Constant)
             and isinstance(key.value, str)
-            and (_is_setenv_call(node) or _is_putenv_call(node))
+            and candidate is not None
         ):
-            anchor, value = node, node.args[1]
+            anchor, value = node, candidate
     if anchor is None or value is None:
         return []
     return _disallowed_raw(
@@ -1471,6 +1515,23 @@ _SEEDED = {
         "    monkeypatch.setenv('PATH', os.path.dirname(sys.executable))\n",
         "env",
     ),
+    "setenv_keyword": (
+        "import os, sys\n"
+        "def test_x(monkeypatch):\n"
+        "    monkeypatch.setenv('PATH', value=os.path.dirname(sys.executable))\n",
+        "env",
+    ),
+    "setenv_all_keyword": (
+        "import os, sys\n"
+        "def test_x(monkeypatch):\n"
+        "    monkeypatch.setenv(name='PATH', value=os.path.dirname(sys.executable))\n",
+        "env",
+    ),
+    "environ_setdefault": (
+        "import os, sys\n"
+        "os.environ.setdefault('PATH', os.path.dirname(sys.executable))\n",
+        "env",
+    ),
 }
 
 _LEGITIMATE = {
@@ -1520,6 +1581,17 @@ _LEGITIMATE = {
         "from helpers import CHILD_PYTHON\n"
         "def test_x(monkeypatch):\n"
         "    monkeypatch.setenv('PATH', os.path.dirname(CHILD_PYTHON))\n"
+    ),
+    "setenv_keyword_clean": (
+        "import os\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def test_x(monkeypatch):\n"
+        "    monkeypatch.setenv(name='PATH', value=os.path.dirname(CHILD_PYTHON))\n"
+    ),
+    "environ_setdefault_clean": (
+        "import os\n"
+        "from helpers import CHILD_PYTHON\n"
+        "os.environ.setdefault('PATH', os.path.dirname(CHILD_PYTHON))\n"
     ),
     # The helper's `path` must resolve in the HELPER's scope: the calling
     # function's same-named LOCAL is not the value the helper returns.
