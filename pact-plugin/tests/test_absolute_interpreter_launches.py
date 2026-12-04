@@ -566,6 +566,27 @@ def _bindings_for_name(
     ]
 
 
+def _function_body_values(call: ast.AST, tree: ast.AST) -> list[ast.AST]:
+    """Assignments and returns of a same-file function called by ``call``."""
+    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)):
+        return []
+    definitions = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == call.func.id
+    ]
+    if not definitions:
+        return []
+    body: list[ast.AST] = []
+    for node in _assignments_in_scope(definitions[-1]):
+        body.append(node.value)  # type: ignore[attr-defined]
+    for node in ast.walk(definitions[-1]):
+        if isinstance(node, ast.Return) and node.value is not None:
+            body.append(node.value)
+    return body
+
+
 def _env_values(
     env: ast.AST | None, call: ast.Call, parents: dict[ast.AST, ast.AST], tree: ast.AST
 ) -> list[ast.AST]:
@@ -575,19 +596,8 @@ def _env_values(
     if isinstance(env, ast.Dict):
         return list(env.values)
     if isinstance(env, ast.Call) and isinstance(env.func, ast.Name):
-        definitions = [
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == env.func.id
-        ]
-        if definitions:
-            body: list[ast.AST] = []
-            for node in _assignments_in_scope(definitions[-1]):
-                body.append(node.value)  # type: ignore[attr-defined]
-            for node in ast.walk(definitions[-1]):
-                if isinstance(node, ast.Return) and node.value is not None:
-                    body.append(node.value)
+        body = _function_body_values(env, tree)
+        if body:
             return body
     if isinstance(env, ast.Name):
         mutations: list[ast.AST] = []
@@ -605,11 +615,10 @@ def _env_values(
             mutations.extend(_env_update_values(scope, env.id, call.lineno))
             if plain:
                 # A rebinding starts a new mapping; mutations seen so far all
-                # apply to this object, so stop at this scope.
-                return [
-                    max(plain, key=lambda node: node.lineno).value,  # type: ignore[attr-defined]
-                    *mutations,
-                ]
+                # apply to this object, so stop at this scope. A helper call
+                # binding is expanded through its same-file body.
+                binding = max(plain, key=lambda node: node.lineno).value  # type: ignore[attr-defined]
+                return [binding, *_function_body_values(binding, tree), *mutations]
         if mutations:
             # Mutations do not rebind: an inner raw-less update must not hide
             # an outer raw mutation on the same mapping.
@@ -621,7 +630,8 @@ def _env_values(
             if _assigned_to_name(node, env.id)
         ]
         if len(only) == 1:
-            return [only[0].value]  # type: ignore[attr-defined]
+            value = only[0].value  # type: ignore[attr-defined]
+            return [value, *_function_body_values(value, tree)]
     return [env]
 
 
@@ -1077,6 +1087,14 @@ _SEEDED = {
         "    subprocess.run(['bash', '-c', 'x'], env=env)\n",
         "env",
     ),
+    "env_helper_via_name": (
+        "import os, subprocess, sys\n"
+        "def make_env():\n"
+        "    return {'PATH': os.path.dirname(sys.executable)}\n"
+        "env = make_env()\n"
+        "subprocess.run(['bash', '-c', 'x'], env=env)\n",
+        "env",
+    ),
 }
 
 _LEGITIMATE = {
@@ -1229,6 +1247,14 @@ def test_env_updates_without_a_raw_reference_are_clean(tmp_path: Path) -> None:
             "def helper():\n"
             "    env.update({'X': '1'})\n"
             "    subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        ),
+        "helper_via_name": (
+            "import os, subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def make_env():\n"
+            "    return {'PATH': os.path.dirname(CHILD_PYTHON)}\n"
+            "env = make_env()\n"
+            "subprocess.run(['bash', '-c', 'x'], env=env)\n"
         ),
     })
     assert scan(corpus) == []

@@ -902,6 +902,23 @@ def test_a_command_spelling_difference_is_not_a_mismatch(tmp_path, rig):
     assert "VERIFY-OK" in proc.stdout
 
 
+def test_a_recorded_symlink_alias_of_the_interpreter_is_not_a_mismatch(
+        tmp_path, rig):
+    """The recorded side may name the interpreter through a symlink. Physical
+    identity unifies the alias with the real path, so the pair must verify."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    link = tmp_path / "python-alias"
+    os.symlink(CHILD_PYTHON, link)
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, str(link)))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, str(link)))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 0, proc.stderr
+    assert "VERIFY-OK" in proc.stdout
+
+
 def test_a_genuinely_different_program_is_still_refused(tmp_path, rig):
     """The spelling allowance must not become an accept-anything: a recorded
     argv[0] naming a different program still fails the comparison."""
