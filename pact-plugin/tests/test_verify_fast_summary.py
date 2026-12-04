@@ -273,7 +273,8 @@ def _artifacts(root, plugin, manifest, *, summary_line=None,
 
 
 def _run(summary_path, canary_path, base_sha, root, manifest,
-         run_record=None, env_updates=None, interpreter_spelling="absolute"):
+         run_record=None, env_updates=None, interpreter_spelling="absolute",
+         timeout=120):
     program = CHILD_PYTHON
     run_options = {}
     path_entry = None
@@ -323,7 +324,7 @@ def _run(summary_path, canary_path, base_sha, root, manifest,
     if env_updates:
         env.update(env_updates)
     return subprocess.run(
-        command, capture_output=True, text=True, env=env, timeout=120,
+        command, capture_output=True, text=True, env=env, timeout=timeout,
         **run_options)
 
 
@@ -1156,6 +1157,44 @@ def test_an_absolute_unnormalized_recorded_spelling_is_not_a_mismatch(
     proc = _run(summary, canary, base_sha, root, manifest)
     assert proc.returncode == 0, proc.stderr
     assert "VERIFY-OK" in proc.stdout
+
+
+def test_a_malformed_recorded_path_fails_named_not_with_a_traceback(
+        tmp_path, rig):
+    """A recorded argv[0] with an embedded NUL passes ``isabs`` but raises
+    ValueError inside ``os.path.realpath``. The verifier must turn it into a
+    named VERIFY-FAILURE, never exit with a traceback."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    malformed = "/bad\u0000path"
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, malformed))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, malformed))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 1, proc.stderr
+    assert "VERIFY-FAILURE" in proc.stderr, proc.stderr
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+
+
+def test_a_recorded_fifo_is_refused_without_being_opened(tmp_path, rig):
+    """A recorded FIFO would block an unconditional ``open``. The non-regular
+    sentinel must make it a named mismatch, and the short subprocess timeout
+    proves the verifier does not wait on the pipe."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    fifo = tmp_path / "interpreter-fifo"
+    os.mkfifo(fifo)
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, str(fifo)))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, str(fifo)))
+    proc = _run(summary, canary, base_sha, root, manifest, timeout=30)
+    assert proc.returncode == 1, proc.stderr
+    assert "VERIFY-FAILURE" in proc.stderr, proc.stderr
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
 
 
 @pytest.mark.parametrize("mutation", [

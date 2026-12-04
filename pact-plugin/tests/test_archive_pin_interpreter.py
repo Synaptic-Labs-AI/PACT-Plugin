@@ -29,7 +29,8 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 
 
-def _run_child(program: str, code: str, **kwargs) -> subprocess.CompletedProcess:
+def _run_child(program: str, code: str, cwd: Path = PLUGIN_ROOT,
+               **kwargs) -> subprocess.CompletedProcess:
     # SCRIPTS_DIR travels in the child's PYTHONPATH instead of a path mutation
     # in the child code: the path-setup pin refuses new carriers.
     child_env = dict(kwargs.pop("env", os.environ))
@@ -39,7 +40,7 @@ def _run_child(program: str, code: str, **kwargs) -> subprocess.CompletedProcess
     )
     return subprocess.run(
         [program, "-c", code],
-        cwd=str(PLUGIN_ROOT),
+        cwd=str(cwd),
         capture_output=True,
         text=True,
         timeout=120,
@@ -243,3 +244,62 @@ def test_the_launch_is_spelling_independent_in_a_relative_path_child(
     assert os.path.isabs(argv0), argv0
     assert argv0 == value, (argv0, value)
     assert os.path.samefile(argv0, real), argv0
+
+
+def test_the_relative_branch_resolves_the_physical_directory(
+        tmp_path: Path) -> None:
+    """A relative spelling through a symlink must resolve PHYSICALLY.
+
+    The PATH entry ``../link/venvbin`` resolves through the kernel to
+    ``tmp/deeper/anchor/venvbin``, because ``link`` is a symlink to
+    ``deeper/anchor``; a lexical abspath keeps ``link`` unresolved and names
+    ``tmp/link/venvbin``. ``_ABSOLUTE_PYTHON`` must name the physical
+    directory + basename, samefile with the real interpreter, and differ from
+    the lexical path, so substituting ``abspath`` for ``realpath`` in
+    archive_pin reddens this arm.
+
+    ``link/../venvbin`` (a ``..`` immediately after the symlink) is NOT
+    usable: CPython's PATH search normalizes the literal entry lexically, so
+    the entry names no binary it can use; the search falls through to the next
+    PATH entry and the child's ``sys.executable`` is that fallback interpreter
+    (measured), not the one this arm means to launch. The leading ``..`` here
+    survives that search.
+    """
+    physical_bin = tmp_path / "deeper" / "anchor" / "venvbin"
+    physical_bin.mkdir(parents=True)
+    child_dir = tmp_path / "child"
+    child_dir.mkdir()
+    (tmp_path / "link").symlink_to(os.path.join("deeper", "anchor"))
+    name = os.path.basename(CHILD_PYTHON)
+    (physical_bin / name).symlink_to(CHILD_PYTHON)
+    env = dict(os.environ)
+    env["PATH"] = (
+        os.path.join(os.pardir, "link", "venvbin") + os.pathsep
+        + env.get("PATH", ""))
+    code = (
+        "import os, sys\n"
+        "import archive_pin\n"
+        "dirname = os.path.dirname(sys.executable)\n"
+        "name = os.path.basename(sys.executable)\n"
+        "print('EXECUTABLE', sys.executable)\n"
+        "print('VALUE', archive_pin._ABSOLUTE_PYTHON)\n"
+        "print('PHYSICAL', os.path.join(os.path.realpath(dirname), name))\n"
+        "print('LEXICAL', os.path.join(os.path.abspath(dirname), name))\n"
+    )
+    proc = _run_child(name, code, cwd=child_dir, env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    executable = _printed(proc.stdout, "EXECUTABLE")
+    assert not os.path.isabs(executable), executable
+    assert os.pardir in Path(executable).parts, (
+        "the child's spelling lost the leading '..', so this arm measures "
+        "nothing: " + executable)
+    value = _printed(proc.stdout, "VALUE")
+    physical = _printed(proc.stdout, "PHYSICAL")
+    lexical = _printed(proc.stdout, "LEXICAL")
+    assert physical != lexical, (physical, lexical)
+    assert value == physical, (value, physical)
+    assert os.path.isabs(value), value
+    assert os.path.exists(value), value
+    assert os.path.samefile(value, CHILD_PYTHON), value
+    assert value != lexical, (value, lexical)

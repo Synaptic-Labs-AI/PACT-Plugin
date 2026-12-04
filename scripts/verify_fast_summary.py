@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -318,25 +319,32 @@ def _content_identity(executable: str) -> str | None:
     while a byte-identical COPY does not (a different inode). That asymmetry
     is the strongest identity available without read permission; a
     size/mtime key across different inodes would over-unify distinct
-    programs. ``None`` means the file is missing or unstattable. It cannot
-    collide with any hex digest, so a broken path becomes a mismatch rather
-    than a traceback.
+    programs. A non-regular file (FIFO, device, socket, directory) is never
+    opened -- a recorded FIFO would block and ``/dev/zero`` would exhaust
+    memory -- and gets the distinct ``special:<mode>`` sentinel. A missing,
+    unstattable or malformed path yields ``None``; no input raises.
     """
-    resolved = os.path.realpath(executable)
+    try:
+        resolved = os.path.realpath(executable)
+    except (OSError, ValueError):
+        return None
     if resolved in _CONTENT_IDENTITIES:
         return _CONTENT_IDENTITIES[resolved]
     try:
-        with open(resolved, "rb") as handle:
-            digest: str | None = hashlib.sha256(handle.read()).hexdigest()
-    except OSError:
-        try:
-            stat_result = os.stat(resolved)
-        except OSError:
-            digest = None
+        stat_result = os.stat(resolved)
+    except (OSError, ValueError):
+        digest: str | None = None
+    else:
+        if not stat.S_ISREG(stat_result.st_mode):
+            digest = f"special:{stat_result.st_mode}"
         else:
-            digest = (
-                f"stat:{stat_result.st_dev}:{stat_result.st_ino}:"
-                f"{stat_result.st_size}:{stat_result.st_mtime_ns}")
+            try:
+                with open(resolved, "rb") as handle:
+                    digest = hashlib.sha256(handle.read()).hexdigest()
+            except OSError:
+                digest = (
+                    f"stat:{stat_result.st_dev}:{stat_result.st_ino}:"
+                    f"{stat_result.st_size}:{stat_result.st_mtime_ns}")
     _CONTENT_IDENTITIES[resolved] = digest
     return digest
 
@@ -355,13 +363,17 @@ def _interpreter_identity(executable: str) -> tuple[str, str | None]:
     mtime) identifies the file instead: symlink and hardlink names still
     unify, but a byte-identical copy does not, because copy unification is
     unobservable without read permission. Both names resolve physically, so a
-    symlink-crossing ``..`` is not collapsed lexically. A missing or
-    unstattable file yields the ``None`` sentinel, never an exception.
+    symlink-crossing ``..`` is not collapsed lexically. A missing,
+    unstattable, non-regular or malformed path yields a sentinel (``None``
+    for the file identity, or the ``("<malformed>", None)`` pair when the path
+    itself cannot be resolved), never an exception: a recorded artifact must
+    fail the comparison, not crash the verifier.
     """
-    return (
-        os.path.realpath(os.path.dirname(executable)),
-        _content_identity(executable),
-    )
+    try:
+        directory = os.path.realpath(os.path.dirname(executable))
+    except (OSError, ValueError):
+        return ("<malformed>", None)
+    return (directory, _content_identity(executable))
 
 
 class _AbsentArgument:

@@ -65,8 +65,14 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     the walker also descends into class bodies, so a class-body assignment
     can reach the same over-approximation. This is deliberate: a false
     positive costs one conversion, a false negative costs the class
-  - three or more name hops, tuple-unpacking, dict-held program aliases, and
-    an argv element built by a call are not resolved
+  - three or more name hops, tuple-unpacking, and dict-held program aliases
+    are not resolved
+  - a program or literal argv element that is a Call is resolved only when it
+    calls a same-file ZERO-ARGUMENT FunctionDef: that function's ``return``
+    expressions are inspected, plus one local binding of a returned name.
+    Calls with arguments, methods, lambdas, other-module functions, a return of
+    a global name, and a compound return containing local names are not
+    resolved
   - an assignment to the ``helpers.CHILD_PYTHON`` attribute is not modeled;
     that attribute form is accepted by name
   - capture timing: the constant is absolute only when it is imported. A
@@ -677,6 +683,51 @@ def _program_values(program: ast.AST) -> list[ast.AST]:
     return [program]
 
 
+def _returned_program_values(value: ast.AST, tree: ast.AST) -> list[ast.AST]:
+    """Values returned by a same-file zero-argument helper called here.
+
+    ``subprocess.run([_interpreter(), ...])`` hides the interpreter behind a
+    call that a Name scan cannot resolve. The helper's ``return`` values are
+    inspected instead. A return of a plain local Name is expanded one binding
+    hop inside that function -- resolving it through the launch site's scopes
+    would read an unrelated same-named binding. A Name with no local
+    assignment (a global) is left unresolved: a residual, named in the module
+    docstring. Calls with arguments, methods, lambdas and other-module
+    functions are also residual.
+    """
+    if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)):
+        return []
+    if value.args or value.keywords:
+        return []
+    definitions = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == value.func.id
+        and not node.args.posonlyargs
+        and not node.args.args
+        and not node.args.kwonlyargs
+        and node.args.vararg is None
+        and node.args.kwarg is None
+    ]
+    if not definitions:
+        return []
+    function = definitions[-1]
+    expanded: list[ast.AST] = []
+    for node in ast.walk(function):
+        if not (isinstance(node, ast.Return) and node.value is not None):
+            continue
+        if isinstance(node.value, ast.Name):
+            expanded.extend(
+                assignment.value
+                for assignment in _assignments_in_scope(function)
+                if _assigned_to_name(assignment, node.value.id)
+            )
+        else:
+            expanded.append(node.value)
+    return expanded
+
+
 def _shebang_raw_nodes(
     node: ast.AST,
     module_names: set[str],
@@ -915,6 +966,17 @@ def _violations_in_file(path: Path, source: str, root: Path) -> list[Violation]:
                             child_python_raw=child_python_raw,
                         )
                     )
+                    for returned in _returned_program_values(value, tree):
+                        raw.extend(
+                            _disallowed_raw(
+                                returned,
+                                sys_modules,
+                                sys_executables,
+                                parents,
+                                node,
+                                child_python_raw=child_python_raw,
+                            )
+                        )
                 raw_nodes = list(
                     {(raw_node.lineno, raw_node.col_offset): raw_node for raw_node in raw}.values()
                 )
@@ -1274,6 +1336,21 @@ _SEEDED = {
         "subprocess.run(['bash', '-c', sys.executable])\n",
         "direct",
     ),
+    "interpreter_helper": (
+        "import os, subprocess, sys\n"
+        "def _interpreter():\n"
+        "    return os.path.abspath(sys.executable)\n"
+        "subprocess.run([_interpreter(), '-m', 'pytest'], cwd='/tmp')\n",
+        "alias",
+    ),
+    "interpreter_helper_local": (
+        "import subprocess, sys\n"
+        "def _interpreter():\n"
+        "    path = sys.executable\n"
+        "    return path\n"
+        "subprocess.run([_interpreter(), '-m', 'pytest'], cwd='/tmp')\n",
+        "alias",
+    ),
 }
 
 _LEGITIMATE = {
@@ -1296,6 +1373,21 @@ _LEGITIMATE = {
         "EXAMPLE = \"subprocess.run([sys.executable, 'x.py'])\"\n"
         "# subprocess.run([sys.executable, 'x.py'])\n"
         "subprocess.run(['bash', '-c', 'x'])\n"
+    ),
+    "interpreter_helper_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def _interpreter():\n"
+        "    return CHILD_PYTHON\n"
+        "subprocess.run([_interpreter(), '-m', 'pytest'], cwd='/tmp')\n"
+    ),
+    "interpreter_helper_local_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def _interpreter():\n"
+        "    path = CHILD_PYTHON\n"
+        "    return path\n"
+        "subprocess.run([_interpreter(), '-m', 'pytest'], cwd='/tmp')\n"
     ),
 }
 
