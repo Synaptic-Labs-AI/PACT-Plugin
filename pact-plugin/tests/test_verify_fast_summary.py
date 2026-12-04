@@ -273,20 +273,29 @@ def _artifacts(root, plugin, manifest, *, summary_line=None,
 
 
 def _run(summary_path, canary_path, base_sha, root, manifest,
-         run_record=None, env_updates=None, relative_interpreter=False):
+         run_record=None, env_updates=None, interpreter_spelling="absolute"):
     program = CHILD_PYTHON
     run_options = {}
-    if relative_interpreter:
-        # Launch through a PATH entry RELATIVE to the child's cwd. That is the
-        # only spelling that leaves the child's sys.executable relative (a
-        # relative argv[0] containing a slash is made absolute by CPython).
-        # The artifacts on disk still record CHILD_PYTHON, the absolute form
-        # the real runner writes.
+    path_entry = None
+    if interpreter_spelling != "absolute":
         plugin_root = Path(__file__).resolve().parents[1]
         relative_bin = os.path.relpath(
             os.path.dirname(CHILD_PYTHON), start=str(plugin_root))
         assert not os.path.isabs(relative_bin)
-        program = os.path.basename(CHILD_PYTHON)
+        if interpreter_spelling == "path-entry":
+            # Found through a RELATIVE PATH entry: the only launch spelling
+            # that leaves the child's sys.executable relative.
+            program = os.path.basename(CHILD_PYTHON)
+            path_entry = relative_bin
+        elif interpreter_spelling == "relative-slash":
+            # Relative argv[0] WITH a slash: CPython makes it absolute without
+            # normalizing, so the child reports an absolute-but-unnormalized
+            # sys.executable -- the spelling the runner can record.
+            program = os.path.join(
+                relative_bin, os.path.basename(CHILD_PYTHON))
+        else:
+            raise ValueError(
+                f"unknown interpreter spelling {interpreter_spelling!r}")
         run_options = {"cwd": str(plugin_root)}
     command = [
         program, str(VERIFIER),
@@ -316,8 +325,8 @@ def _run(summary_path, canary_path, base_sha, root, manifest,
         env.pop(name, None)
     env["GITHUB_RUN_ID"] = "test-run"
     env["GITHUB_RUN_ATTEMPT"] = "1"
-    if relative_interpreter:
-        env["PATH"] = relative_bin + os.pathsep + env.get("PATH", "")
+    if path_entry is not None:
+        env["PATH"] = path_entry + os.pathsep + env.get("PATH", "")
     if env_updates:
         env.update(env_updates)
     return subprocess.run(
@@ -842,7 +851,7 @@ def test_a_command_spelling_difference_is_not_a_mismatch(tmp_path, rig):
     root, plugin, manifest = rig
     summary, canary, base_sha = _artifacts(root, plugin, manifest)
     proc = _run(summary, canary, base_sha, root, manifest,
-                relative_interpreter=True)
+                interpreter_spelling="path-entry")
     assert proc.returncode == 0, proc.stderr
     assert "VERIFY-OK" in proc.stdout
 
@@ -855,9 +864,45 @@ def test_a_genuinely_different_program_is_still_refused(tmp_path, rig):
     _mutate(canary,
             lambda d: d["canary"]["command"].__setitem__(0, "/bin/sh"))
     proc = _run(summary, canary, base_sha, root, manifest,
-                relative_interpreter=True)
+                interpreter_spelling="path-entry")
     assert proc.returncode == 1
     assert "CANARY-COMMAND-MISMATCH" in proc.stderr
+
+
+def test_an_absolute_unnormalized_recorded_spelling_is_not_a_mismatch(
+        tmp_path, rig):
+    """The runner can record an ABSOLUTE but UNNORMALIZED argv[0]: launched by
+    a relative argv[0] containing a slash, CPython reports the start cwd
+    prefixed to it with its `..` components intact. The recorded string is
+    therefore not what the verifier's own sys.executable would normalize to,
+    and both sides must be normalized before comparing."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    plugin_root = Path(__file__).resolve().parents[1]
+    relative_bin = os.path.relpath(
+        os.path.dirname(CHILD_PYTHON), start=str(plugin_root))
+    program = os.path.join(relative_bin, os.path.basename(CHILD_PYTHON))
+    assert not os.path.isabs(program)
+
+    # MEASURE the spelling the child reports rather than assuming the prefix.
+    probe = subprocess.run(
+        [program, "-c", "import sys; print(sys.executable)"],
+        cwd=str(plugin_root), capture_output=True, text=True, timeout=120)
+    assert probe.returncode == 0, probe.stderr
+    recorded = probe.stdout.strip()
+    assert os.path.isabs(recorded)
+    assert os.path.normpath(recorded) != recorded, (
+        "the child's spelling was normalized, so this arm measures nothing: "
+        + recorded)
+
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, recorded))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, recorded))
+    proc = _run(summary, canary, base_sha, root, manifest,
+                interpreter_spelling="relative-slash")
+    assert proc.returncode == 0, proc.stderr
+    assert "VERIFY-OK" in proc.stdout
 
 
 @pytest.mark.parametrize("mutation", [
