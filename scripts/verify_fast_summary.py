@@ -309,14 +309,16 @@ def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path
     canary_command = canary["canary"]["command"]
     run_command = summary["run"]["command"]
     canary_ignores = canary["canary"]["ignore_paths"]
-    if (not isinstance(canary_command, list)
+    if (not isinstance(canary_command, list) or not canary_command
             or any(not isinstance(argument, str) for argument in canary_command)):
         raise VerificationFailure(
-            "CANARY-COMMAND-MISMATCH", "canary command must be a list of strings")
-    if (not isinstance(run_command, list)
+            "CANARY-COMMAND-MISMATCH",
+            "canary command must be a non-empty list of strings")
+    if (not isinstance(run_command, list) or not run_command
             or any(not isinstance(argument, str) for argument in run_command)):
         raise VerificationFailure(
-            "RUN-COMMAND-MISMATCH", "run command must be a list of strings")
+            "RUN-COMMAND-MISMATCH",
+            "run command must be a non-empty list of strings")
     if (not isinstance(canary_ignores, list)
             or any(not isinstance(argument, str) for argument in canary_ignores)):
         raise VerificationFailure(

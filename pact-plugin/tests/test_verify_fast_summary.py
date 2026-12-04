@@ -843,6 +843,26 @@ def test_a_canary_command_mutation_is_refused(tmp_path, rig):
     assert "CANARY-COMMAND-MISMATCH" in proc.stderr
 
 
+@pytest.mark.parametrize("artifact,target,condition", [
+    ("canary", ("canary", "command"), "CANARY-COMMAND-MISMATCH"),
+    ("run", ("run", "command"), "RUN-COMMAND-MISMATCH"),
+])
+def test_an_empty_command_list_is_named_not_a_traceback(
+        tmp_path, rig, artifact, target, condition):
+    """A truncated or hand-edited artifact carrying ``command: []`` must reach
+    the named refusal. Without the non-empty shape check the normalization
+    indexes element 0 first and the verifier dies with a raw IndexError that
+    main's (VerificationFailure, RunFailure) handler never sees, so callers
+    keying on the VERIFY-FAILURE prefix get nothing."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    _mutate(canary if artifact == "canary" else summary, _set(target, []))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 1
+    assert f"VERIFY-FAILURE {condition}" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+
+
 def test_a_command_spelling_difference_is_not_a_mismatch(tmp_path, rig):
     """Same program, different spelling: the runner records the absolute path
     it captured at import, while the verifier's own sys.executable may be the
