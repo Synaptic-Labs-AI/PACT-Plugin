@@ -40,8 +40,8 @@ THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
               to one, subscript writes, and ``.update({...})``/``|=`` merges;
               mutation-only scopes are walked outward until a rebinding
 
-ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name, while the file has no
-same-file assignment of that name to a raw interpreter reference (the real
+ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name, while every same-file
+assignment of that name is a provably accepted absolute form (the real
 ``<scan_root>/helpers.py`` is exempt because it defines the constant; a
 same-named file elsewhere is not), ``helpers.CHILD_PYTHON``, and
 ``os.path.dirname(<accepted absolute form>)``.
@@ -158,8 +158,8 @@ def _is_accepted_absolute(node: ast.AST, child_python_raw: bool = False) -> bool
     """True when every raw sys.executable in ``node`` is made absolute.
 
     ``child_python_raw`` is the file-level flag for a same-file assignment to
-    the bare name ``CHILD_PYTHON`` that carries a raw interpreter reference;
-    when set, the name is not an accepted form.
+    the bare name ``CHILD_PYTHON`` whose value is not a provably accepted
+    absolute form; when set, the name is not an accepted form.
     """
     if isinstance(node, ast.Name) and node.id == "CHILD_PYTHON":
         return not child_python_raw
@@ -779,10 +779,10 @@ def _violations_in_file(path: Path, source: str, root: Path) -> list[Violation]:
             parents[child] = parent
     modules, functions = _subprocess_bindings(tree)
     sys_modules, sys_executables = _sys_bindings(tree)
-    # A bare ``CHILD_PYTHON`` is the imported constant only while this file
-    # does not assign the name a raw value. The real definition site,
-    # ``<scan_root>/helpers.py``, is exempt; a same-named file elsewhere
-    # under the scan root is not.
+    # A bare ``CHILD_PYTHON`` is the imported constant only while every
+    # same-file assignment of the name is a provably accepted absolute form.
+    # The real definition site, ``<scan_root>/helpers.py``, is exempt; a
+    # same-named file elsewhere under the scan root is not.
     is_helpers_definition = path.resolve() == (root / "helpers.py").resolve()
     child_python_raw = False if is_helpers_definition else (
         bool(_child_python_other_binding_forms(tree))
