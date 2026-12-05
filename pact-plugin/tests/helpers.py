@@ -15,8 +15,59 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from datetime import datetime, timezone
 from typing import Any
+
+
+# CANONICAL interpreter-resolution block; the shipped mirrors are
+# pact-plugin/scripts/archive_pin.py, scripts/run_fast_suite.py,
+# scripts/verify_full_collection.py,
+# pact-plugin/skills/pact-memory/scripts/memory_init.py and
+# pact-plugin/telegram/deps.py -- correct here first.
+# The running interpreter as an absolute path, captured at import.
+# A process found through a relative PATH entry spells sys.executable relative
+# to its start directory; a child launched by that spelling from another cwd
+# is not found. Captured once, because a later chdir would make a call-time
+# abspath resolve against the wrong directory. That protects only the time
+# AFTER this module is imported: a module imported after a chdir in a
+# relative-spelled process captures the wrong directory, which no
+# import-time capture can prevent.
+#
+# An already-absolute spelling is kept BYTE-IDENTICAL. A relative spelling
+# resolves its DIRECTORY physically with os.path.realpath and keeps the
+# basename, so intermediate symlinks and `..` in a symlink-shaped PATH entry
+# (`link/../bin/python3`, `link` a symlink) match kernel resolution while
+# keeping the interpreter NAME. Physical resolution is required, not
+# cosmetic: the kernel follows a symlink before `..`, so a lexical abspath
+# would name a file that does not exist when `..` crosses one. The environment
+# is not always preserved: a directory-symlink PATH entry resolves physically
+# into the venv, so the child may enter the venv environment even though the
+# parent did not.
+#
+# This refusal fires while conftest imports this module, so a broken
+# sys.executable makes the whole suite uncollectable rather than only the
+# child-launch tests. That is deliberate HERE, but it is not shared by every
+# mirror: memory_init.py and telegram/deps.py stay importable in an embedded
+# host and refuse lazily at their install sites, so do not propagate this
+# eager raise into those two.
+# A bare name (`os.path.dirname` empty) is refused too: it would name
+# `<cwd>/<name>`.
+if (not isinstance(sys.executable, str) or not sys.executable
+        or not os.path.dirname(sys.executable)):
+    raise RuntimeError(
+        "helpers.CHILD_PYTHON needs a non-empty absolute sys.executable; "
+        f"got {sys.executable!r}. A bare name has no directory component "
+        "and would name the working directory."
+    )
+CHILD_PYTHON = (
+    sys.executable
+    if os.path.isabs(sys.executable)
+    else os.path.join(
+        os.path.realpath(os.path.dirname(sys.executable)),
+        os.path.basename(sys.executable),
+    )
+)
 
 
 # =============================================================================

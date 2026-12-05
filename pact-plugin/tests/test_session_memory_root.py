@@ -21,7 +21,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -39,6 +38,7 @@ from shared.project_scope import (
     unknown_root_reason,
     unknown_root_status,
 )
+from helpers import CHILD_PYTHON
 
 SID = "aaaaaaaa-1111-2222-3333-444444444444"
 
@@ -450,7 +450,7 @@ def _run_session_init(home: Path, config_root: Path, declared: Path) -> dict:
         CLAUDE_PLUGIN_ROOT=str(_HOOKS.parent),
     )
     proc = subprocess.run(
-        [sys.executable, str(_HOOKS / "session_init.py")],
+        [CHILD_PYTHON, str(_HOOKS / "session_init.py")],
         input=json.dumps({
             "hook_event_name": "SessionStart",
             "session_id": SID,

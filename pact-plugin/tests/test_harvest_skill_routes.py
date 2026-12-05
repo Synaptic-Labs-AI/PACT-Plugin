@@ -15,7 +15,6 @@ import json
 import re
 import shlex
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -169,7 +168,7 @@ def _run(name, env, argv=None, stdin=None):
     assert all(t.startswith("$") for t in rest), rest
     assert len(rest) == len(values), (name, rest, values)
     payload = stdin if isinstance(stdin, str) or stdin is None else json.dumps(stdin)
-    proc = subprocess.run([sys.executable, "-c", code, *values], input=payload or "",
+    proc = subprocess.run([CHILD_PYTHON, "-c", code, *values], input=payload or "",
                           capture_output=True, text=True, env=env, timeout=60)
     assert proc.returncode == 0, (name, proc.stderr)
     return proc.stdout.strip()
@@ -222,6 +221,7 @@ import ast  # noqa: E402
 import builtins  # noqa: E402
 
 import test_harvest_step3_exec as step3  # noqa: E402
+from helpers import CHILD_PYTHON
 
 # Names the block calls that the harness supplies itself, not a route.
 _ACTIONS = {"report", "process", "read_task_json", "Path", "datetime", "timezone"}

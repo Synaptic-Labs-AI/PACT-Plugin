@@ -155,6 +155,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from helpers import CHILD_PYTHON
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 HOOK_PATH = PLUGIN_ROOT / "hooks" / "wait_filler_gate.py"
@@ -452,12 +453,11 @@ def _shared_loaded_for(frame: dict, tmp_path) -> bool:
     """Run the gate as a script in a fresh interpreter; report whether `shared` loaded."""
     import os
     import subprocess
-    import sys
 
     env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "CLAUDE_PROJECT_DIR")}
     env.update(HOME=str(tmp_path), CLAUDE_CONFIG_DIR=str(tmp_path / ".claude"))
     proc = subprocess.run(
-        [sys.executable, "-c", _SHARED_LOADED_PROBE, str(HOOK_PATH), json.dumps(frame)],
+        [CHILD_PYTHON, "-c", _SHARED_LOADED_PROBE, str(HOOK_PATH), json.dumps(frame)],
         capture_output=True, text=True, timeout=30, env=env, cwd=str(HOOK_PATH.parent),
     )
     assert "SHARED_LOADED=" in proc.stderr, proc.stderr
@@ -1672,10 +1672,9 @@ def _run_hook_script(frame: dict) -> "tuple[int, str, str]":
     (exit_code, stdout, stderr). CLAUDE_CONFIG_DIR is inherited from the
     test process (monkeypatch-scoped, so hermetic per arm)."""
     import subprocess
-    import sys
 
     proc = subprocess.run(
-        [sys.executable, str(HOOK_PATH)],
+        [CHILD_PYTHON, str(HOOK_PATH)],
         input=json.dumps(frame),
         capture_output=True,
         text=True,
@@ -1738,7 +1737,6 @@ def test_concurrent_updates_lose_nothing(tmp_path, monkeypatch):
     contract and suite; contention past the 2.0s timeout is pinned by
     test_held_lock_times_out_to_tier1."""
     import subprocess
-    import sys
 
     import wait_filler_gate
 
@@ -1746,7 +1744,7 @@ def test_concurrent_updates_lose_nothing(tmp_path, monkeypatch):
 
     def _spawn(command):
         return subprocess.Popen(
-            [sys.executable, str(HOOK_PATH)],
+            [CHILD_PYTHON, str(HOOK_PATH)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

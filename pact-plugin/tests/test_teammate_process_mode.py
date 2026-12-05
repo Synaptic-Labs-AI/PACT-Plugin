@@ -20,7 +20,6 @@ import io
 import json
 import os
 import subprocess
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -35,6 +34,7 @@ from fixtures.role_frames import (
     captured_pretooluse_teammate_tmux,
 )
 from fixtures.tracked_files import tracked_files as _tracked_files
+from helpers import CHILD_PYTHON
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 
@@ -142,7 +142,7 @@ def _advisory(tmp_path: Path, frame: dict) -> bool:
     frame = {k: v for k, v in frame.items() if k != "_meta"}
     frame.update(hook_event_name="PreToolUse", tool_name="Bash",
                  tool_input={"command": "echo hi", "run_in_background": True})
-    proc = subprocess.run([sys.executable, str(GATE)], input=json.dumps(frame),
+    proc = subprocess.run([CHILD_PYTHON, str(GATE)], input=json.dumps(frame),
                           capture_output=True, text=True, timeout=30, env=env)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout or "{}")

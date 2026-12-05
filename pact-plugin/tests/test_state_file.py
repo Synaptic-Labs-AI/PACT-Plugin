@@ -27,6 +27,7 @@ import pytest
 from fixtures.tracked_files import tracked_files as _shared_tracked_files
 from shared import background_work as bw
 from shared import state_file
+from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).resolve().parents[1] / "hooks"
 TEAM = "state-team"
@@ -243,7 +244,7 @@ def test_concurrent_writers_lose_no_update(tmp_path):
     )
     procs = [
         subprocess.Popen(
-            [sys.executable, str(script), str(tmp_path), tag, str(per_process), str(rendezvous)],
+            [CHILD_PYTHON, str(script), str(tmp_path), tag, str(per_process), str(rendezvous)],
             env=env,
         )
         for tag in ("alpha", "beta")

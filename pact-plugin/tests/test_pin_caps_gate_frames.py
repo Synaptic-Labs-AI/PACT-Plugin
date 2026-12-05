@@ -31,7 +31,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -47,6 +46,7 @@ from fixtures.role_frames import (
 )
 from fixtures.unreadable_path import replace_with_directory
 from test_pin_caps_gate import REAL_HOOK_ROWS, _pins  # noqa: E402 — sibling harness reuse
+from helpers import CHILD_PYTHON
 
 HOOK = Path(__file__).resolve().parents[1] / "hooks" / "pin_caps_gate.py"
 TEAM = "session-frames"
@@ -134,7 +134,7 @@ def _adding_a_pin(frame: dict, root: Path) -> dict:
 
 def _run(root: Path, frame: dict):
     """(outcome, text): ("deny", reason), ("advisory", context) or ("allow", None)."""
-    proc = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(frame), capture_output=True,
+    proc = subprocess.run([CHILD_PYTHON, str(HOOK)], input=json.dumps(frame), capture_output=True,
                           text=True, timeout=600, env=_env(root), cwd=_project(root))
     if proc.returncode == 2:
         out = json.loads(proc.stdout)["hookSpecificOutput"]
@@ -308,7 +308,7 @@ def test_importing_claude_md_manager_does_not_load_the_team_read():
     )
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
     env["PYTHONPATH"] = str(HOOK.parent)
-    result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env, timeout=600)
+    result = subprocess.run([CHILD_PYTHON, "-c", probe], capture_output=True, text=True, env=env, timeout=600)
     assert result.returncode == 0, result.stderr
     assert result.stdout.split() == ["False", "False", "True"], result.stdout
 

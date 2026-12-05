@@ -5,7 +5,22 @@ proves the exact node IDs that selection collected; the real run and its
 schema-v3 in-band record must prove the same nodes reached terminal outcomes,
 with every xdist worker reporting and all outcome/skip arithmetic intact.
 Absent evidence is a failure, never a zero. Full-suite skip-allowlist findings
-remain advisory because this lane deliberately runs a selected subset.
+remain advisory because this lane deliberately runs a selected subset. The
+recorded and recomputed interpreters must share a physical DIRECTORY and a
+file-content identity. A byte-identical copy in one directory unifies for a
+readable regular file at or below the 64 MiB cap; above the cap or when the
+file cannot be read the identity is file-specific stat data, so a copy does
+not unify, and a non-regular file gets its own ``special:<mode>`` sentinel. The
+sentinel records only the file's mode, so two distinct non-regular files of one
+mode are indistinguishable; the expected side is the running interpreter, always
+a regular file, so this cannot become a false accept. The fast-tests workflow
+runs the canary/run and verify steps in one
+job, and setup-python supplies an absolute interpreter, so both resolve the
+same file; a relative PATH entry would not resolve identically across the two
+working directories, and the identity check refuses it by design. The
+directory identity is a string comparison after ``os.path.realpath``, so a
+case-insensitive filesystem can refuse two case-different spellings of one
+directory; CI is Linux.
 """
 
 from __future__ import annotations
@@ -15,6 +30,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -305,18 +321,195 @@ def _require_identity(canary: dict, summary: dict, record: dict) -> None:
     _require_run_identity(record, "run record")
 
 
+_CONTENT_IDENTITIES: dict[str, str | None] = {}
+# A recorded artifact must not control how much memory the gate uses: hash in
+# fixed-size chunks, and above the cap identify the file by its stat data.
+_MAX_HASH_BYTES = 64 * 1024 * 1024
+_HASH_CHUNK = 65536
+
+
+def _content_identity(executable: str) -> str | None:
+    """Identity of the interpreter file, memoized per resolved path.
+
+    The sha256 of its bytes when the file is readable. An execute-only
+    interpreter (mode 0111) is valid for execve but cannot be read, so a
+    stat-based identity ``stat:<dev>:<ino>:<size>:<mtime_ns>`` is the
+    fallback: it identifies the FILE, so a symlink or hardlink name unifies,
+    while a byte-identical COPY does not (a different inode). That asymmetry
+    is the strongest identity available without read permission; a
+    size/mtime key across different inodes would over-unify distinct
+    programs. A non-regular file (FIFO, device, socket, directory) is never
+    opened -- a recorded FIFO would block and ``/dev/zero`` would exhaust
+    memory -- and gets the distinct ``special:<mode>`` sentinel. That sentinel
+    is a MODE, not a file identity: two distinct non-regular files of one mode
+    compare equal. The interpreter comparison's expected side is always a
+    regular file, so a recorded non-regular path is still refused. Regular files
+    are hashed in fixed-size chunks while the bytes read are counted; the read
+    stops as soon as the running total passes the 64 MiB cap -- whatever size
+    the file reported -- and the stat identity (device, inode, size, mtime) is
+    used instead, so a file that reports a small size but streams data cannot
+    exhaust memory. A missing, unstattable or malformed path yields ``None``;
+    no input raises. A ``None`` identity is never comparison evidence: the
+    interpreter comparison refuses every pair in which either side carries
+    it.
+    """
+    if not isinstance(executable, str) or not executable:
+        # A non-string or empty value is malformed: realpath("") is the cwd,
+        # which would name a directory identity the docstring never promised.
+        return None
+    try:
+        resolved = os.path.realpath(executable)
+    except (OSError, ValueError, TypeError):
+        return None
+    if resolved in _CONTENT_IDENTITIES:
+        return _CONTENT_IDENTITIES[resolved]
+    try:
+        stat_result = os.stat(resolved)
+    except (OSError, ValueError, TypeError):
+        digest: str | None = None
+    else:
+        if not stat.S_ISREG(stat_result.st_mode):
+            # Mode only: distinct non-regular files of one mode share this.
+            digest = f"special:{stat_result.st_mode}"
+        else:
+            try:
+                if stat_result.st_size > _MAX_HASH_BYTES:
+                    digest = (
+                        f"stat:{stat_result.st_dev}:{stat_result.st_ino}:"
+                        f"{stat_result.st_size}:{stat_result.st_mtime_ns}")
+                else:
+                    hasher = hashlib.sha256()
+                    read_total = 0
+                    capped = False
+                    with open(resolved, "rb") as handle:
+                        for chunk in iter(
+                                lambda: handle.read(_HASH_CHUNK), b""):
+                            read_total += len(chunk)
+                            if read_total > _MAX_HASH_BYTES:
+                                capped = True
+                                break
+                            hasher.update(chunk)
+                    if capped:
+                        digest = (
+                            f"stat:{stat_result.st_dev}:{stat_result.st_ino}:"
+                            f"{stat_result.st_size}:"
+                            f"{stat_result.st_mtime_ns}")
+                    else:
+                        digest = hasher.hexdigest()
+            except OSError:
+                digest = (
+                    f"stat:{stat_result.st_dev}:{stat_result.st_ino}:"
+                    f"{stat_result.st_size}:{stat_result.st_mtime_ns}")
+    _CONTENT_IDENTITIES[resolved] = digest
+    return digest
+
+
+def _identity_is_evidenced(identity) -> bool:
+    """True when an interpreter identity carries a file identity.
+
+    A missing or unstattable path has none. Two such identities in one
+    directory compare equal as tuples, so the command comparison refuses any
+    pair in which either side is unevidenced: absent evidence is a failure,
+    never a zero.
+    """
+    return (
+        isinstance(identity, tuple)
+        and len(identity) == 2
+        and identity[1] is not None
+    )
+
+
+def _interpreter_identity(executable: str) -> tuple[str, str | None]:
+    """The interpreter's identity: (physical directory, file identity).
+
+    The DIRECTORY is the environment boundary: a venv and the system python
+    resolve to different directories even though the venv's ``python3``
+    symlinks to the base binary (so a file-only comparison would read them as
+    the same program). The FILE IDENTITY is the program boundary: the sha256
+    of its bytes when readable, so a symlink or hardlink name for one file, or
+    a byte-identical copy in the same directory, unifies, while another
+    program (``pytest``, a modified copy) is refused. An execute-only
+    interpreter cannot be read, so a stat identity (device, inode, size,
+    mtime) identifies the file instead: symlink and hardlink names still
+    unify, but a byte-identical copy does not, because copy unification is
+    unobservable without read permission. Both names resolve physically, so a
+    symlink-crossing ``..`` is not collapsed lexically. A missing or
+    unstattable path yields ``None`` for the file identity and an unresolvable
+    path the ``("<malformed>", None)`` pair, never an exception; a non-regular
+    file gets its ``special:<mode>`` sentinel instead of being opened. The
+    sentinel records only the mode, so same-mode non-regular files are
+    indistinguishable; the expected side is the running interpreter (a regular
+    file), so a recorded non-regular path always fails the comparison. A
+    recorded artifact must fail the comparison, not crash the verifier. The
+    comparison also refuses any pair in which either side's file identity is
+    ``None``: absent evidence is a failure, never a zero.
+    """
+    if (not isinstance(executable, str) or not executable
+            or not os.path.dirname(executable)):
+        # dirname("") and dirname("python3") are "", and realpath("") is the
+        # cwd; neither is a resolvable interpreter path, so both are
+        # malformed by contract.
+        return ("<malformed>", None)
+    try:
+        directory = os.path.realpath(os.path.dirname(executable))
+    except (OSError, ValueError, TypeError):
+        return ("<malformed>", None)
+    return (directory, _content_identity(executable))
+
+
+class _AbsentArgument:
+    """A command element past the end of the shorter list."""
+
+    def __repr__(self) -> str:
+        return "<absent>"
+
+
+_ABSENT_ARGUMENT = _AbsentArgument()
+
+
+def _first_command_difference(
+        recorded: list, expected: list) -> tuple[int, object, object]:
+    """The first index at which two command lists differ.
+
+    An element past the shorter list's end is the ``_ABSENT_ARGUMENT``
+    sentinel, so a length difference names the index and the extra value.
+    Only called when the lists are known to differ.
+    """
+    for index in range(max(len(recorded), len(expected))):
+        recorded_value = (
+            recorded[index] if index < len(recorded) else _ABSENT_ARGUMENT)
+        expected_value = (
+            expected[index] if index < len(expected) else _ABSENT_ARGUMENT)
+        if recorded_value != expected_value:
+            return index, recorded_value, expected_value
+    raise AssertionError("the command lists compare equal")
+
+
 def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path) -> None:
     canary_command = canary["canary"]["command"]
     run_command = summary["run"]["command"]
     canary_ignores = canary["canary"]["ignore_paths"]
-    if (not isinstance(canary_command, list)
+    if (not isinstance(canary_command, list) or not canary_command
             or any(not isinstance(argument, str) for argument in canary_command)):
         raise VerificationFailure(
-            "CANARY-COMMAND-MISMATCH", "canary command must be a list of strings")
-    if (not isinstance(run_command, list)
+            "CANARY-COMMAND-MISMATCH",
+            "canary command must be a non-empty list of strings")
+    if (not isinstance(run_command, list) or not run_command
             or any(not isinstance(argument, str) for argument in run_command)):
         raise VerificationFailure(
-            "RUN-COMMAND-MISMATCH", "run command must be a list of strings")
+            "RUN-COMMAND-MISMATCH",
+            "run command must be a non-empty list of strings")
+    for label, command, condition in (
+        ("canary", canary_command, "CANARY-COMMAND-MISMATCH"),
+        ("run", run_command, "RUN-COMMAND-MISMATCH"),
+    ):
+        if not os.path.isabs(command[0]):
+            raise VerificationFailure(
+                condition,
+                f"recorded {label} argv[0] is relative ({command[0]!r}); the "
+                "runner records an absolute path, so this artifact is stale "
+                "or edited")
+
     if (not isinstance(canary_ignores, list)
             or any(not isinstance(argument, str) for argument in canary_ignores)):
         raise VerificationFailure(
@@ -342,14 +535,84 @@ def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path
             "SELECTION-ARGS-INVALID",
             f"the recomputed selection could not be converted to pytest "
             f"arguments ({exc})") from exc
-    if canary_command != expected_canary:
-        raise VerificationFailure(
-            "CANARY-COMMAND-MISMATCH",
-            f"canary command {canary_command!r} != independently constructed {expected_canary!r}")
-    if run_command != expected_run:
-        raise VerificationFailure(
-            "RUN-COMMAND-MISMATCH",
-            f"run command {run_command!r} != independently constructed {expected_run!r}")
+    # Physical directory AND file CONTENT -- in BOTH directions. The
+    # directory is the environment boundary: a file-only comparison would
+    # read a venv and the system python as the same program (the venv's
+    # python3 symlinks to the base binary). The content is the program
+    # boundary: a directory-only identity would accept any program in that
+    # directory, while a symlink or hardlink name for one file, or a
+    # byte-identical copy in the same directory, unifies. Resolving both
+    # components physically (without abspath, which would collapse a
+    # symlink-crossing `..` lexically) unifies relative spellings,
+    # unnormalized absolute spellings and the worktree `.venv` directory
+    # symlink, while keeping distinct environments and distinct programs
+    # apart. The runner records argv[0] as the absolute path it captured at
+    # import, which CPython spells WITHOUT normalizing when the runner was
+    # started by a relative argv[0] containing a slash
+    # (`/…/pact-plugin/../.venv/bin/python3`); this verifier's own
+    # sys.executable is the spelling ITS process was started by, which is
+    # relative under a relative PATH entry. Apply the identity transform to
+    # the first element of BOTH sides so a valid run is not refused for a
+    # spelling difference; a genuinely different program still differs. The
+    # originals are kept so the mismatch messages print paths, not hashes.
+    recorded_canary_program = canary_command[0]
+    recorded_run_program = run_command[0]
+    expected_canary_program = expected_canary[0]
+    expected_run_program = expected_run[0]
+    canary_command = [
+        _interpreter_identity(recorded_canary_program), *canary_command[1:]
+    ]
+    run_command = [
+        _interpreter_identity(recorded_run_program), *run_command[1:]
+    ]
+    expected_canary[0] = _interpreter_identity(expected_canary_program)
+    expected_run[0] = _interpreter_identity(expected_run_program)
+    canary_identity_absent = not (
+        _identity_is_evidenced(canary_command[0])
+        and _identity_is_evidenced(expected_canary[0]))
+    if canary_identity_absent or canary_command != expected_canary:
+        if canary_identity_absent:
+            detail = (
+                f"interpreter identity is absent for the canary argv[0] "
+                f"(recorded {recorded_canary_program!r}, independently "
+                f"constructed {expected_canary_program!r}); absent evidence "
+                f"is a failure, never a zero")
+        else:
+            index, recorded_value, expected_value = _first_command_difference(
+                canary_command, expected_canary)
+            if index == 0:
+                detail = (
+                    f"recorded canary argv[0] {recorded_canary_program!r} != "
+                    f"independently constructed {expected_canary_program!r}")
+            else:
+                detail = (
+                    f"recorded canary differs at argv[{index}]: recorded "
+                    f"{recorded_value!r} != independently constructed "
+                    f"{expected_value!r}")
+        raise VerificationFailure("CANARY-COMMAND-MISMATCH", detail)
+    run_identity_absent = not (
+        _identity_is_evidenced(run_command[0])
+        and _identity_is_evidenced(expected_run[0]))
+    if run_identity_absent or run_command != expected_run:
+        if run_identity_absent:
+            detail = (
+                f"interpreter identity is absent for the run argv[0] "
+                f"(recorded {recorded_run_program!r}, independently "
+                f"constructed {expected_run_program!r}); absent evidence "
+                f"is a failure, never a zero")
+        else:
+            index, recorded_value, expected_value = _first_command_difference(
+                run_command, expected_run)
+            if index == 0:
+                detail = (
+                    f"recorded run argv[0] {recorded_run_program!r} != "
+                    f"independently constructed {expected_run_program!r}")
+            else:
+                detail = (
+                    f"recorded run differs at argv[{index}]: recorded "
+                    f"{recorded_value!r} != independently constructed "
+                    f"{expected_value!r}")
+        raise VerificationFailure("RUN-COMMAND-MISMATCH", detail)
 
 
 def _require_selection_identity(canary: dict, summary: dict, selection) -> None:

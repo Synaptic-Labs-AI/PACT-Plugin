@@ -73,13 +73,13 @@ red for a defect this commit does not own.
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 import shared.pact_context as pc  # noqa: E402
 import task_lifecycle_gate as tlg  # noqa: E402
+from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 
@@ -934,7 +934,7 @@ class TestSubprocessOrderingPin:
         # which would make this arm red for an unrelated cause.
         env["CLAUDE_PROJECT_DIR"] = PROJECT_DIR
         result = subprocess.run(
-            [sys.executable, str(HOOKS_DIR / "task_lifecycle_gate.py")],
+            [CHILD_PYTHON, str(HOOKS_DIR / "task_lifecycle_gate.py")],
             input=json.dumps(frame),
             capture_output=True,
             text=True,

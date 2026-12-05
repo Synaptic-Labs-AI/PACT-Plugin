@@ -28,7 +28,7 @@ import yaml
 
 import ci_contract
 from fixtures.tracked_files import tracked_files as _tracked_files
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
 
 class TestEnsureMemoryReady:
@@ -2234,13 +2234,13 @@ class TestCIEnvironmentBinding:
             "def test_probe():\n    pass\n", encoding="utf-8")
         # No PYTEST_* name from the shell that runs the suite reaches the child.
         env = dict(env_without_pytest_vars(), GITHUB_ACTIONS="true", PYTHONDONTWRITEBYTECODE="1")
-        env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
+        env["PATH"] = os.path.dirname(CHILD_PYTHON) + os.pathsep + env.get("PATH", "")
 
         def run(pytest_pin):
             (rig / "constraints-ci.txt").write_text(
                 f"pytest=={pytest_pin}\n", encoding="utf-8")
             return subprocess.run(
-                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                  "-p", "no:randomly",
                  "suite"], cwd=rig, env=env, capture_output=True, text=True,
                 timeout=120)
@@ -2351,12 +2351,12 @@ class TestCIEnvironmentBinding:
         (rig / "constraints-ci.txt").write_text("\n".join(pins) + "\n", encoding="utf-8")
         # No PYTEST_* name from the shell that runs the suite reaches the child.
         env = dict(env_without_pytest_vars(), GITHUB_ACTIONS="true", PYTHONDONTWRITEBYTECODE="1")
-        env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
+        env["PATH"] = os.path.dirname(CHILD_PYTHON) + os.pathsep + env.get("PATH", "")
         env.pop("PYTHONPATH", None)
 
         def run():
             return subprocess.run(
-                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                  "-p", "no:randomly",
                  "suite"], cwd=rig, env=env, capture_output=True, text=True,
                 timeout=180)
@@ -3534,7 +3534,7 @@ class TestProcessMarkerDoesNotOutliveItsProcess:
             f"{extra_body}"
         )
         proc = subprocess.run(
-            [sys.executable, "-c", child], capture_output=True, text=True, timeout=60
+            [CHILD_PYTHON, "-c", child], capture_output=True, text=True, timeout=60
         )
         assert proc.returncode == 0, f"child failed: {proc.stderr}"
         return Path(proc.stdout.strip().splitlines()[-1])
@@ -3600,7 +3600,7 @@ class TestProcessMarkerDoesNotOutliveItsProcess:
             "print(str(p))\n"
         )
         proc = subprocess.run(
-            [sys.executable, "-c", child], capture_output=True, text=True,
+            [CHILD_PYTHON, "-c", child], capture_output=True, text=True,
             timeout=60, env=env,
         )
         assert proc.returncode == 0, f"child failed: {proc.stderr}"
@@ -3779,3 +3779,251 @@ class TestTheEmbeddingAttemptMarkerPathIsLengthBounded:
         assert result["message"] == "Could not create session marker", result
         assert result["status"] == "skipped", result
         marker.touch.assert_called_once_with()
+
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+MEMORY_PACKAGE_ROOT = PLUGIN_ROOT / "skills" / "pact-memory"
+
+
+def _printed(stdout: str, label: str) -> str:
+    prefix = label + " "
+    for line in stdout.splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix):]
+    raise AssertionError(f"child never printed {label!r}: {stdout!r}")
+
+
+def test_an_embedded_host_can_import_with_an_empty_executable():
+    """The refusal is lazy: a process with an empty sys.executable imports
+    memory_init and memory_api instead of raising at import (base behaviour)."""
+    env = env_without_pytest_vars()
+    env["PYTHONPATH"] = (
+        str(MEMORY_PACKAGE_ROOT) + os.pathsep + env.get("PYTHONPATH", ""))
+    code = (
+        "import sys\n"
+        "sys.executable = ''\n"
+        "import scripts.memory_init\n"
+        "import scripts.memory_api\n"
+        "print('IMPORTED')\n")
+    proc = subprocess.run(
+        [str(CHILD_PYTHON), "-c", code], cwd=str(PLUGIN_ROOT),
+        capture_output=True, text=True, timeout=120, env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert "IMPORTED" in proc.stdout
+
+
+def test_install_refuses_without_launching_when_executable_is_broken(
+        monkeypatch):
+    """The lazy refusal returns the structured error and never launches pip."""
+    import builtins
+    from scripts import memory_init
+
+    monkeypatch.delenv("CI", raising=False)
+    original_import = builtins.__import__
+
+    def mock_import(name, *args, **kwargs):
+        if name in ("pysqlite3", "sqlite_vec", "model2vec"):
+            raise ImportError(name)
+        return original_import(name, *args, **kwargs)
+
+    launched = []
+    monkeypatch.setattr(memory_init, "_ABSOLUTE_PYTHON", None)
+    monkeypatch.setattr(builtins, "__import__", mock_import)
+    monkeypatch.setattr(
+        memory_init.subprocess, "run",
+        lambda *args, **kwargs: launched.append(args))
+    result = memory_init.check_and_install_dependencies()
+    assert result["installed"] == [], result
+    assert result["failed"], result
+    assert all(
+        "no absolute interpreter path" in entry
+        for entry in result["failed"]), result
+    assert any("pysqlite3" in entry for entry in result["failed"]), result
+    assert "no absolute form" in result["error"], result
+    assert launched == []
+
+
+def test_ensure_memory_ready_reports_the_refusal_through_failed(monkeypatch):
+    """The broken-host refusal reaches ensure_memory_ready's logging channel
+    (deps['failed']), not just the error key."""
+    import builtins
+    from scripts import memory_init
+
+    monkeypatch.delenv("CI", raising=False)
+    original_import = builtins.__import__
+
+    def mock_import(name, *args, **kwargs):
+        if name in ("pysqlite3", "sqlite_vec", "model2vec"):
+            raise ImportError(name)
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(memory_init, "_ABSOLUTE_PYTHON", None)
+    monkeypatch.setattr(builtins, "__import__", mock_import)
+    monkeypatch.setattr(
+        memory_init, "maybe_migrate_embeddings", lambda: {"status": "ok"})
+    monkeypatch.setattr(
+        memory_init, "maybe_embed_pending", lambda: {"status": "ok"})
+    memory_init.reset_initialization()
+    try:
+        result = memory_init.ensure_memory_ready()
+        deps_result = result["deps"]
+        assert deps_result["status"] == "error", deps_result
+        assert deps_result["failed"], deps_result
+        assert all(
+            "no absolute interpreter path" in entry
+            for entry in deps_result["failed"]), deps_result
+    finally:
+        memory_init.reset_initialization()
+
+
+def test_a_relative_process_spelling_launches_by_the_absolute_constant():
+    """A child found through a relative PATH entry still launches pip by the
+    captured absolute constant."""
+    relative_bin = os.path.relpath(
+        os.path.dirname(CHILD_PYTHON), start=str(PLUGIN_ROOT))
+    env = env_without_pytest_vars()
+    env.pop("CI", None)
+    env["PATH"] = relative_bin + os.pathsep + env.get("PATH", "")
+    env["PYTHONPATH"] = (
+        str(MEMORY_PACKAGE_ROOT) + os.pathsep + env.get("PYTHONPATH", ""))
+    code = (
+        "import builtins, sys\n"
+        "import scripts.memory_init as m\n"
+        "original = builtins.__import__\n"
+        "def mock_import(name, *args, **kwargs):\n"
+        "    if name in ('pysqlite3', 'sqlite_vec', 'model2vec'):\n"
+        "        raise ImportError(name)\n"
+        "    return original(name, *args, **kwargs)\n"
+        "builtins.__import__ = mock_import\n"
+        "captured = []\n"
+        "class _Launched(Exception):\n"
+        "    pass\n"
+        "def _capture(argv, **kwargs):\n"
+        "    captured.append(list(argv))\n"
+        "    raise _Launched()\n"
+        "m.subprocess.run = _capture\n"
+        "try:\n"
+        "    m.check_and_install_dependencies()\n"
+        "except _Launched:\n"
+        "    pass\n"
+        "print('EXECUTABLE', sys.executable)\n"
+        "print('ARGV0', captured[0][0])\n")
+    proc = subprocess.run(
+        [os.path.basename(CHILD_PYTHON), "-c", code],  # guard-allow-relative-program
+        cwd=str(PLUGIN_ROOT), capture_output=True, text=True, timeout=120,
+        env=env)
+    assert proc.returncode == 0, proc.stderr
+    executable = _printed(proc.stdout, "EXECUTABLE")
+    assert not os.path.isabs(executable), proc.stdout
+    argv0 = _printed(proc.stdout, "ARGV0")
+    assert os.path.isabs(argv0), argv0
+    assert os.path.samefile(argv0, CHILD_PYTHON), argv0
+
+
+def _memory_child(code: str, env_updates: dict | None = None):
+    env = env_without_pytest_vars()
+    env["PYTHONPATH"] = (
+        str(MEMORY_PACKAGE_ROOT) + os.pathsep + env.get("PYTHONPATH", ""))
+    if env_updates:
+        env.update(env_updates)
+    return subprocess.run(
+        [str(CHILD_PYTHON), "-c", code], cwd=str(PLUGIN_ROOT),
+        capture_output=True, text=True, timeout=120, env=env)
+
+
+def test_the_constant_is_none_for_an_empty_executable_in_a_child():
+    """The DERIVATION itself yields None for '' -- a bare abspath or a
+    deleted empty/non-string branch reds here."""
+    proc = _memory_child(
+        "import sys\n"
+        "sys.executable = ''\n"
+        "import scripts.memory_init as m\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_constant_is_none_for_a_non_string_executable_in_a_child():
+    proc = _memory_child(
+        "import sys\n"
+        "sys.executable = None\n"
+        "import scripts.memory_init as m\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_constant_is_none_for_a_bare_name_executable_in_a_child():
+    """A bare name has no directory component; the realpath join would name
+    the working directory, so the lazy constant is None."""
+    proc = _memory_child(
+        "import sys\n"
+        "sys.executable = 'python3'\n"
+        "import scripts.memory_init as m\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_install_refuses_in_a_child_with_an_empty_executable():
+    """The child's own derivation drives the refusal (no monkeypatched
+    constant), and no subprocess is launched."""
+    proc = _memory_child(
+        "import builtins, sys\n"
+        "sys.executable = ''\n"
+        "original = builtins.__import__\n"
+        "def mock_import(name, *args, **kwargs):\n"
+        "    if name in ('pysqlite3', 'sqlite_vec', 'model2vec'):\n"
+        "        raise ImportError(name)\n"
+        "    return original(name, *args, **kwargs)\n"
+        "builtins.__import__ = mock_import\n"
+        "import scripts.memory_init as m\n"
+        "launched = []\n"
+        "m.subprocess.run = lambda *a, **k: launched.append(a)\n"
+        "result = m.check_and_install_dependencies()\n"
+        "print('STATUS', result['status'])\n"
+        "print('INSTALLED', len(result['installed']))\n"
+        "print('FAILED', '|'.join(result['failed']))\n"
+        "print('ERROR', result['error'])\n"
+        "print('LAUNCHED', len(launched))\n",
+        env_updates={"CI": ""},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert _printed(proc.stdout, "STATUS") == "error"
+    assert _printed(proc.stdout, "INSTALLED") == "0"
+    failed = _printed(proc.stdout, "FAILED")
+    assert "no absolute interpreter path" in failed, failed
+    for package in ("pysqlite3", "sqlite-vec", "model2vec"):
+        assert package in failed, (package, failed)
+    assert "no absolute form" in _printed(proc.stdout, "ERROR")
+    assert _printed(proc.stdout, "LAUNCHED") == "0"
+
+
+def test_all_present_short_circuits_before_the_refusal(monkeypatch):
+    """All three dependencies importable and nothing to install: the 'ok'
+    result returns before the refusal, so moving the refusal above the
+    nothing-missing early return would red. The all-present premise is
+    established here so a venv missing any package does not red this test
+    while production is correct."""
+    import builtins
+    import types
+
+    from scripts import memory_init
+
+    real_import = builtins.__import__
+    present = {"pysqlite3", "sqlite_vec", "model2vec"}
+
+    def all_present(name, *args, **kwargs):
+        if name in present:
+            return types.ModuleType(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", all_present)
+    monkeypatch.setattr(memory_init, "_ABSOLUTE_PYTHON", None)
+    launched = []
+    monkeypatch.setattr(
+        memory_init.subprocess, "run",
+        lambda *args, **kwargs: launched.append(args))
+    result = memory_init.check_and_install_dependencies()
+    assert result == {"status": "ok", "installed": [], "failed": []}, result
+    assert launched == []

@@ -48,6 +48,39 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Mirror of the canonical interpreter-resolution block in
+# pact-plugin/tests/helpers.py; correct it there first.
+# The interpreter that launched this process, made absolute ONCE. Captured at
+# import: a child is launched from `cwd=plugin_root`, where a relative
+# sys.executable (relative PATH entry) would not resolve. An already-absolute
+# spelling passes through untouched; a relative one resolves its DIRECTORY
+# physically with os.path.realpath and keeps the basename, so a symlink-shaped
+# PATH entry matches kernel resolution while keeping the interpreter NAME.
+# Physical resolution is required, not cosmetic: the kernel follows a symlink
+# before `..`, so a lexical abspath would name a file that does not exist when
+# `..` crosses one. The environment is not always preserved: a
+# directory-symlink PATH entry resolves physically into the venv, so the child
+# may enter the venv environment even though the parent did not.
+# A bare name (`os.path.dirname` empty) is refused too: it would name
+# `<cwd>/<name>`.
+if (not isinstance(sys.executable, str) or not sys.executable
+        or not os.path.dirname(sys.executable)):
+    raise RuntimeError(
+        "cannot run the full-collection guard: sys.executable is "
+        f"{sys.executable!r}, which has no absolute form. An empty value or "
+        "a bare name would name the working directory; a non-string value "
+        "fails inside os.path.isabs. Refusing at import rather than "
+        "launching the wrong path."
+    )
+_ABSOLUTE_PYTHON = (
+    sys.executable
+    if os.path.isabs(sys.executable)
+    else os.path.join(
+        os.path.realpath(os.path.dirname(sys.executable)),
+        os.path.basename(sys.executable),
+    )
+)
+
 PLUGIN_DIRNAME = "pact-plugin"
 CHECKOUT_MARKER = Path(".claude-plugin") / "marketplace.json"
 NON_VACUITY_FILE = "tests/test_ci_collection_scope.py"
@@ -199,7 +232,7 @@ def main(argv: list[str] | None = None) -> int:
     # `-p no:randomly` repeats the root config's block for a checkout that has
     # none: the suite's own tests run this guard in temporary checkouts with
     # no root pyproject.toml, where this flag alone keeps pytest-randomly out.
-    argv = [sys.executable, "-m", "pytest", "--collect-only", "-q",
+    argv = [_ABSOLUTE_PYTHON, "-m", "pytest", "--collect-only", "-q",
             "-p", "no:cacheprovider", "-p", "no:randomly"]
     try:
         completed = subprocess.run(

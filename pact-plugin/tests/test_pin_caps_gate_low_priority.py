@@ -19,13 +19,12 @@ covered in test_prune_memory_integration.py.
 import json
 import os
 import subprocess
-import sys
 import threading
 from pathlib import Path
 
 import pytest
 
-from helpers import make_claude_md_with_pins, make_pin_entry, point_resolver_at  # noqa: E402
+from helpers import make_claude_md_with_pins, make_pin_entry, point_resolver_at, CHILD_PYTHON  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -376,7 +375,7 @@ class TestExceptionTextStaysOut:
             f"pin_caps_gate._read_baseline(Path({str(tmp_path / 'CLAUDE.md')!r}))\n"
             "print(loading, sum(Path(p).name.casefold() == 'claude.md' for p in opened[count:]))\n"
         )
-        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=tmp_path,
+        result = subprocess.run([CHILD_PYTHON, "-c", script], capture_output=True, text=True, cwd=tmp_path,
                                 env={**os.environ, "CLAUDE_PROJECT_DIR": str(tmp_path),
                                      "PYTHONPATH": str(Path(pin_caps_gate.__file__).parent)}, timeout=600)
         assert result.returncode == 0, result.stderr

@@ -28,7 +28,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -39,6 +38,7 @@ from fixtures.role_frames import (
     captured_pretooluse_teammate_inprocess_subagent,
     captured_pretooluse_teammate_tmux,
 )
+from helpers import CHILD_PYTHON
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 GATE = HOOKS / "wait_filler_gate.py"
@@ -141,7 +141,7 @@ def _in_process_teammate() -> dict:
 
 def _advisory(root: Path, frame: dict) -> bool:
     proc = subprocess.run(
-        [sys.executable, str(GATE)], input=json.dumps(frame),
+        [CHILD_PYTHON, str(GATE)], input=json.dumps(frame),
         capture_output=True, text=True, timeout=30, env=_env(root),
     )
     assert proc.returncode == 0, proc.stderr
@@ -151,7 +151,7 @@ def _advisory(root: Path, frame: dict) -> bool:
 
 def _records_after(root: Path, frame: dict) -> list:
     proc = subprocess.run(
-        [sys.executable, str(TRACKER)], input=json.dumps(frame),
+        [CHILD_PYTHON, str(TRACKER)], input=json.dumps(frame),
         capture_output=True, text=True, timeout=30, env=_env(root),
     )
     assert proc.returncode == 0, proc.stderr

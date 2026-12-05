@@ -27,7 +27,7 @@ import pytest
 
 import ci_contract
 from ci_full_run_record import OWNER_ENV
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
 SELECTOR = Path("scripts") / "fast_suite_selection.py"
 
@@ -2311,7 +2311,7 @@ class TestRunnerArtifactDestinations:
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         proc = subprocess.run(
-            [sys.executable, str(self._runner()), *mode,
+            [CHILD_PYTHON, str(self._runner()), *mode,
              "--base-sha", "0" * 40],
             capture_output=True, text=True, timeout=120,
             env=self._env(workspace), cwd=str(tmp_path))
@@ -2348,7 +2348,7 @@ class TestRunnerArtifactDestinations:
         out = tmp_path / "out"
         out.mkdir()
         proc = subprocess.run(
-            [sys.executable, str(self._runner()), "--collect-only",
+            [CHILD_PYTHON, str(self._runner()), "--collect-only",
              "--base-sha", base, "--repo-root", str(root),
              "--manifest", str(manifest_path),
              "--summary", str(out / "summary.json"),
@@ -2382,6 +2382,496 @@ def _classify(core, tmp_path, source, rel="tests/test_probe.py", extra=None):
         _write(plugin / path, text)
     _write(plugin / rel, source)
     return core.ScanIndex(plugin).scan(rel).unproven
+
+
+class TestChildPythonIsAnInterpreter:
+    """CHILD_PYTHON holds the absolute interpreter path and passes no
+    location, exactly like sys.executable, so a launch by it is proven.
+    The change can only remove a fail-safe over-run: an unconfined program
+    name must stay unproven."""
+
+    @pytest.mark.parametrize("program,imports", [
+        ("CHILD_PYTHON", "from helpers import CHILD_PYTHON\n"),
+        ("helpers.CHILD_PYTHON", "import helpers\n"),
+    ])
+    def test_a_child_python_launch_is_proven(
+            self, core, tmp_path, program, imports):
+        source = (
+            "import subprocess\n"
+            + imports
+            + "def test_x(tmp_path):\n"
+            + f"    subprocess.run([{program}, '-m', 'pytest', '-q'], "
+            "cwd=tmp_path)\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    def test_the_sys_executable_twin_stays_proven(self, core, tmp_path):
+        source = (
+            "import subprocess, sys\n"
+            "def test_x(tmp_path):\n"
+            "    subprocess.run([sys.executable, '-m', 'pytest', '-q'], "
+            "cwd=tmp_path)\n")
+        assert _classify(core, tmp_path, source) == ()
+
+    def test_an_unconfined_program_is_still_unproven(self, core, tmp_path):
+        source = (
+            "import subprocess\n"
+            "def test_x(tmp_path, program):\n"
+            "    subprocess.run([program, '-m', 'pytest'], cwd=tmp_path)\n")
+        sites = _classify(core, tmp_path, source)
+        assert any("unproven argv" in site for site in sites), sites
+
+    @pytest.mark.parametrize("source", [
+        (
+            "import subprocess\n"
+            "def test_x(tmp_path, CHILD_PYTHON):\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+        (
+            "import subprocess\n"
+            "CHILD_PYTHON = 'sometool'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+        (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "CHILD_PYTHON = 'sometool'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+    ], ids=["parameter", "module-level-assignment", "post-import-reassignment"])
+    def test_a_shadowed_child_python_stays_unproven(
+            self, core, tmp_path, source):
+        """A parameter or local named CHILD_PYTHON is not the helpers
+        constant. The no-cwd, option-only launch is otherwise proven as
+        "python without an operand", so this reddens if the spelling alone
+        is accepted (or classified as python)."""
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_def_named_child_python_stays_unproven(self, core, tmp_path):
+        """A function definition named CHILD_PYTHON rebinds the name, so the
+        imported spelling is not the helpers constant at the launch site."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def CHILD_PYTHON():\n"
+            "    return 'sometool'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    @pytest.mark.parametrize("source", [
+        (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x():\n"
+            "    (lambda CHILD_PYTHON: subprocess.run("
+            "[CHILD_PYTHON, '--version']))('sometool')\n"
+        ),
+        (
+            "import subprocess, helpers\n"
+            "def test_x():\n"
+            "    (lambda helpers: subprocess.run("
+            "[helpers.CHILD_PYTHON, '--version']))(object())\n"
+        ),
+    ], ids=["child-python-parameter", "helpers-parameter"])
+    def test_a_lambda_parameter_shadow_stays_unproven(
+            self, core, tmp_path, source):
+        """A lambda is not a registered scope, so the provenance check must
+        see its parameters through the ancestor chain; the def twins are the
+        control."""
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    @pytest.mark.parametrize("source", [
+        (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x():\n"
+            "    try:\n"
+            "        pass\n"
+            "    except Exception as CHILD_PYTHON:\n"
+            "        subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+        (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x(value):\n"
+            "    match value:\n"
+            "        case CHILD_PYTHON:\n"
+            "            subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+        (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x(value):\n"
+            "    match value:\n"
+            "        case [*CHILD_PYTHON]:\n"
+            "            subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+        (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x(value):\n"
+            "    match value:\n"
+            "        case {**CHILD_PYTHON}:\n"
+            "            subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+    ], ids=["except-as", "match-as", "match-star", "match-rest"])
+    def test_an_except_or_match_binding_stays_unproven(
+            self, core, tmp_path, source):
+        """`except X as name`, `case name`, `case [*name]` and `case
+        {**name}` all rebind the name; the selector's provenance view must
+        model the same forms the AST guard already covers."""
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    @pytest.mark.parametrize("imports,value", [
+        ("import subprocess, sys\n", "sys.executable"),
+        ("import subprocess, helpers\n", "helpers.CHILD_PYTHON"),
+        ("import subprocess\nfrom helpers import CHILD_PYTHON\n", "CHILD_PYTHON"),
+    ], ids=["sys-executable", "helpers-attribute", "bare-imported"])
+    def test_a_whole_expression_injection_is_proven(
+            self, core, tmp_path, imports, value):
+        """A zero-argument confined value used as an injected value passes no
+        location; the bare imported spelling must be proven like its
+        attribute twin."""
+        source = (
+            imports
+            + "def test_x(monkeypatch):\n"
+            + f"    monkeypatch.setattr(subprocess, 'run', {value})\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    @pytest.mark.parametrize("source", [
+        (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x(monkeypatch, CHILD_PYTHON):\n"
+            "    monkeypatch.setattr(subprocess, 'run', CHILD_PYTHON)\n"
+        ),
+        (
+            "import subprocess\n"
+            "def test_x(monkeypatch):\n"
+            "    monkeypatch.setattr(subprocess, 'run', CHILD_PYTHON)\n"
+        ),
+    ], ids=["shadowed", "unimported"])
+    def test_a_whole_expression_injection_with_a_bare_name_stays_unproven(
+            self, core, tmp_path, source):
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("injects an unproven value" in site for site in sites), sites
+
+    @pytest.mark.parametrize("source", [
+        (
+            "import sys\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_shadow(value):\n"
+            "    global CHILD_PYTHON\n"
+            "    CHILD_PYTHON = value\n"
+            "def test_x(monkeypatch):\n"
+            "    monkeypatch.setattr(sys, 'executable', CHILD_PYTHON)\n"
+        ),
+        (
+            "import helpers\n"
+            "def test_shadow(value):\n"
+            "    global helpers\n"
+            "    helpers = value\n"
+            "def test_x(monkeypatch):\n"
+            "    monkeypatch.setattr('target', helpers.CHILD_PYTHON)\n"
+        ),
+    ], ids=["child-python-global", "helpers-global"])
+    def test_a_sibling_global_rebinding_stays_unproven(
+            self, core, tmp_path, source):
+        """The scope-chain walk cannot see a sibling function's global
+        rebinding; the file-wide check must disqualify it, mirroring the AST
+        guard's model."""
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("injects an unproven value" in site for site in sites), sites
+
+    def test_a_shadowed_helpers_module_stays_unproven(self, core, tmp_path):
+        """A parameter named helpers shadows the module import, so its
+        CHILD_PYTHON attribute is not proven even though the spelling
+        canonicalizes to helpers.CHILD_PYTHON."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            "def test_x(tmp_path, helpers):\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_an_aliased_helpers_import_is_proven(self, core, tmp_path):
+        """`from helpers import CHILD_PYTHON as RUNNER` binds the constant to
+        RUNNER; canonicalization resolves the alias to the helpers spelling,
+        and the alias is not rebound, so the launch stays proven."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON as RUNNER\n"
+            "def test_x():\n"
+            "    subprocess.run([RUNNER, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    def test_a_star_import_disqualifies_the_constant(self, core, tmp_path):
+        """`from constants import *` may rebind CHILD_PYTHON after the
+        explicit import, so the file-wide proof must refuse the launch."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "from constants import *\n"
+            "def test_x(tmp_path):\n"
+            "    subprocess.run([CHILD_PYTHON, 'x.py'], cwd=tmp_path)\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={
+                "tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n",
+                "tests/constants.py": "CHILD_PYTHON = '/tmp/evil'\n",
+            })
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_an_assigned_alias_of_the_constant_is_proven(
+            self, core, tmp_path):
+        """The guard blesses `CHILD_PYTHON = helpers.CHILD_PYTHON`; the
+        selector must agree while every binding of the name is the attribute
+        and `helpers` is not rebound."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            "CHILD_PYTHON = helpers.CHILD_PYTHON\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    @pytest.mark.parametrize("source", [
+        (
+            "import subprocess\n"
+            "CHILD_PYTHON = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+        (
+            "import subprocess\n"
+            "import helpers\n"
+            "CHILD_PYTHON = helpers.CHILD_PYTHON\n"
+            "CHILD_PYTHON = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+        (
+            "import subprocess\n"
+            "import helpers\n"
+            "CHILD_PYTHON = helpers.CHILD_PYTHON\n"
+            "def test_shadow(value):\n"
+            "    global helpers\n"
+            "    helpers = value\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+    ], ids=["literal", "second-binding", "helpers-shadow"])
+    def test_an_unproven_alias_stays_unproven(self, core, tmp_path, source):
+        """A literal value, a second rebinding of the name, or a file-wide
+        rebinding of helpers keeps the bare name unproven."""
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_an_attribute_write_on_helpers_stays_unproven(
+            self, core, tmp_path):
+        """A module-attribute write changes what a later attribute read
+        supplies, so the file-wide proof must refuse the launch."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            "helpers.CHILD_PYTHON = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    @pytest.mark.parametrize("write", [
+        "setattr(helpers, 'CHILD_PYTHON', 'git')",
+        "helpers.__dict__['CHILD_PYTHON'] = 'git'",
+    ], ids=["setattr", "module-dict"])
+    def test_a_mediated_attribute_write_on_helpers_stays_unproven(
+            self, core, tmp_path, write):
+        """`setattr` and a `__dict__` subscript reach the same module
+        attribute, so the file-wide proof must refuse both."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            + write + "\n"
+            "def test_x():\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_module_dict_update_stays_unproven(self, core, tmp_path):
+        """`helpers.__dict__.update(...)` writes module attributes, so the
+        file-wide proof must refuse the attribute launch."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            "helpers.__dict__.update(CHILD_PYTHON='git')\n"
+            "def test_x():\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_an_indirect_setattr_stays_unproven(self, core, tmp_path):
+        """`X.setattr(helpers, '<constant>', ...)` is the same attribute
+        write, so the file-wide proof must refuse it."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            "def test_x(monkeypatch):\n"
+            "    monkeypatch.setattr(helpers, 'CHILD_PYTHON', 'git')\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_vars_write_stays_unproven(self, core, tmp_path):
+        """`vars(helpers)[...] = ...` writes a module attribute for any key,
+        so the file-wide proof must refuse the attribute launch."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            "key = 'CHILD_PYTHON'\n"
+            "vars(helpers)[key] = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_vars_write_on_another_name_stays_proven(self, core, tmp_path):
+        """The clean twin: a vars write on a different name does not touch
+        the helpers attribute, so the launch stays proven."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            "class _C:\n"
+            "    pass\n"
+            "vars(_C)['CHILD_PYTHON'] = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    def test_a_dynamic_global_write_stays_unproven(self, core, tmp_path):
+        """A `globals()[...]` write can bind any name, so the file-wide
+        proof must refuse the bare spelling."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "globals()['CHILD_PYTHON'] = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(core, tmp_path, source)
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_bare_name_assignment_is_not_an_attribute_write(
+            self, core, tmp_path):
+        """The clean twin: binding the attribute to a bare name writes no
+        attribute, so the attribute launch stays proven."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            "CHILD_PYTHON = helpers.CHILD_PYTHON\n"
+            "def test_x():\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    def test_a_nested_dirname_of_the_constant_is_proven(self, core, tmp_path):
+        """The constant is confined in ANY position: a PATH built from
+        os.path.dirname(CHILD_PYTHON) reads no location and is proven."""
+        source = (
+            "import os, subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x(tmp_path):\n"
+            "    env = os.environ.copy()\n"
+            "    env['PATH'] = os.pathsep.join("
+            "[os.path.dirname(CHILD_PYTHON), env.get('PATH', '')])\n"
+            "    subprocess.run(['bash', 'x'], env=env, cwd=tmp_path)\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    def test_a_nested_dirname_of_a_proven_alias_is_proven(
+            self, core, tmp_path):
+        """A bare name every binding of which is the helpers attribute is
+        confined in ANY position, not only as the launch program; this is
+        the nested assigned-alias shape."""
+        source = (
+            "import os, subprocess\n"
+            "import helpers\n"
+            "CHILD_PYTHON = helpers.CHILD_PYTHON\n"
+            "def test_x(tmp_path):\n"
+            "    env = os.environ.copy()\n"
+            "    env['PATH'] = os.pathsep.join("
+            "[os.path.dirname(CHILD_PYTHON), env.get('PATH', '')])\n"
+            "    subprocess.run(['bash', 'x'], env=env, cwd=tmp_path)\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    def test_a_popen_result_bound_from_the_constant_is_confined(
+            self, core, tmp_path):
+        """The constant nested in a launch argv keeps the derived process
+        handle confined, so a later os.kill(done.pid, 0) is proven."""
+        source = (
+            "import os, subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x():\n"
+            "    done = subprocess.Popen([CHILD_PYTHON, '--version'])\n"
+            "    done.wait()\n"
+            "    os.kill(done.pid, 0)\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
 
 
 class TestNewKindsDefaultBroad:

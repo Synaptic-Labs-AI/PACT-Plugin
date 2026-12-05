@@ -46,6 +46,7 @@ import wait_filler_gate  # noqa: E402
 from shared import wait_target  # noqa: E402
 from shared.handoff_schema import HANDOFF_CANONICAL_FIELDS  # noqa: E402
 from shared.turn_end_gate import is_wait_watcher_command  # noqa: E402
+from helpers import CHILD_PYTHON
 
 PLUGIN = Path(__file__).resolve().parents[1]
 SKILL_MD = PLUGIN / "skills" / "pact-agent-teams" / "SKILL.md"
@@ -636,10 +637,9 @@ def _identity_world(root, ctx_team=None, tasks=(), configs=None, registry=None):
 
 def _run(args, env, stdin=None):
     import subprocess
-    import sys
 
     return subprocess.run(
-        [sys.executable, *args], input=stdin, capture_output=True, text=True,
+        [CHILD_PYTHON, *args], input=stdin, capture_output=True, text=True,
         env=env, cwd="/", timeout=60, check=False,
     )
 

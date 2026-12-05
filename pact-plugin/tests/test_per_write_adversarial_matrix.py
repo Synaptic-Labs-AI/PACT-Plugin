@@ -47,7 +47,6 @@ import copy
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -61,6 +60,7 @@ from shared.task_metadata_snapshot import (  # noqa: E402
     PER_VALUE_CAP,
     _canonical_bytes,
 )
+from helpers import CHILD_PYTHON
 
 # What the allowance below bounds, stated because the bare number did not say.
 # THIS IS AN ENVELOPE ALLOWANCE AND NOT A FRACTION OF THE CAP. A journal line
@@ -727,7 +727,7 @@ def _sub_run_gate(stdin_text, home):
     env["HOME"] = str(home)
     env["CLAUDE_PROJECT_DIR"] = f"/tmp/{SUB_SLUG}"
     return subprocess.run(
-        [sys.executable, str(HOOKS_DIR / "task_lifecycle_gate.py")],
+        [CHILD_PYTHON, str(HOOKS_DIR / "task_lifecycle_gate.py")],
         input=stdin_text,
         capture_output=True,
         text=True,

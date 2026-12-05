@@ -16,12 +16,12 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 from fixtures.unreadable_path import replace_with_directory
+from helpers import CHILD_PYTHON
 from shared.claude_md_manager import MEMORY_END_MARKER, MEMORY_START_MARKER
 from test_pin_caps_gate import HOOK, SNIPPET, _edit, _frame, _outcome, _pins, _run_hook, _write  # noqa: E402 — sibling harness reuse
 
@@ -42,7 +42,7 @@ def _run_hook_with_env(project, frame, env_project_dir):
         env["CLAUDE_PROJECT_DIR"] = str(env_project_dir)
     (project / "home").mkdir(exist_ok=True)
     return subprocess.run(
-        [sys.executable, str(HOOK)], input=json.dumps(frame),
+        [CHILD_PYTHON, str(HOOK)], input=json.dumps(frame),
         capture_output=True, text=True, env=env, cwd=str(project), timeout=600,
     )
 
@@ -402,7 +402,7 @@ def test_a_held_writer_lock_neither_delays_nor_decides_the_gate(tmp_path):
     claude_md.parent.mkdir()
     claude_md.write_text(_pins(13), encoding="utf-8")
     sidecar = claude_md.parent.resolve() / f".{claude_md.name}.lock"
-    holder = subprocess.Popen([sys.executable, "-c", _HOLD_LOCK, str(sidecar)],
+    holder = subprocess.Popen([CHILD_PYTHON, "-c", _HOLD_LOCK, str(sidecar)],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     assert holder.stdin is not None and holder.stdout is not None
     try:

@@ -8,7 +8,6 @@ test dependency here: an environment without it must fail, never skip the seam.
 import json
 import shutil
 import subprocess
-import sys
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +15,7 @@ from types import SimpleNamespace
 import xdist  # noqa: F401  # required: missing xdist must fail these real seams
 
 from ci_full_run_record import OWNER_ENV, RECORD_NAME
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 from test_ci_full_run_record import PASSING_SUITE, RIG_CONFTEST
 from test_verify_fast_summary import BASELINE, GUARD_FILES, SELECTION_MACHINERY
 
@@ -197,7 +196,7 @@ def _rig(tmp_path, suites=None, extra_conftest=""):
 
 def _runner(rig, collect_only=False):
     command = [
-        sys.executable, str(RUNNER),
+        CHILD_PYTHON, str(RUNNER),
         "--base-sha", rig.base_sha,
         "--repo-root", str(rig.root),
         "--manifest", str(rig.manifest),
@@ -216,7 +215,7 @@ def _verify(rig):
     env = dict(rig.env)
     env["GITHUB_SHA"] = _git(rig.root, "rev-parse", "HEAD")
     return subprocess.run([
-        sys.executable, str(VERIFIER),
+        CHILD_PYTHON, str(VERIFIER),
         "--base-sha", rig.base_sha,
         "--repo-root", str(rig.root),
         "--manifest", str(rig.manifest),

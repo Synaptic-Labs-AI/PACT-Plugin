@@ -15,11 +15,11 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 
 import pytest
 from clock_shift.clock_shift_env import carry_clock_shift
 from test_claude_md_drift import HOOKS, LEAD, SID, TRACK, _doc, _hook, _pins, _prompt, world  # noqa: F401 — sibling harness reuse; world is a fixture
+from helpers import CHILD_PYTHON
 
 GATE = HOOKS / "pin_caps_gate.py"
 MEMBER = {"agent_type": "probe-coder", "agent_id": "aprobe-coder-0123456789abcdef"}
@@ -40,7 +40,7 @@ def _frame(w, tool_input, event, frame):
 
 def _gate(w, tool_input, **frame):
     """The gate's verdict on an Edit or a Write (`content`) of the world's CLAUDE.md."""
-    result = subprocess.run([sys.executable, str(GATE)], input=json.dumps(_frame(w, tool_input, "PreToolUse", frame)),
+    result = subprocess.run([CHILD_PYTHON, str(GATE)], input=json.dumps(_frame(w, tool_input, "PreToolUse", frame)),
                             capture_output=True, text=True, env=carry_clock_shift(dict(w.env)), cwd=w.repo,
                             timeout=600)
     if result.returncode == 2:

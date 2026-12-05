@@ -22,7 +22,6 @@ import io
 import json
 import os
 import subprocess
-import sys
 from datetime import datetime
 from unittest.mock import patch
 
@@ -42,6 +41,7 @@ from fixtures.team_split import (
     split_world,
     write_journal,
 )
+from helpers import CHILD_PYTHON
 
 _OWNER = "tester"
 _OWNER_TASK = {"id": "1", "owner": _OWNER, "status": "pending",
@@ -518,7 +518,7 @@ def test_two_keyless_clears_together_exclude_both_teams(tmp_path,
     assert _owned(NEW_TEAM) is True
     assert _owned(SECOND_TEAM) is True
     proc = subprocess.run(
-        [sys.executable, "-m", "shared.realign_team", "--team", SECOND_TEAM],
+        [CHILD_PYTHON, "-m", "shared.realign_team", "--team", SECOND_TEAM],
         capture_output=True, text=True, cwd=str(HOOKS_DIR), timeout=60,
         env=hook_env(world, PYTHONPATH=str(HOOKS_DIR),
                      CLAUDE_CODE_SESSION_ID=OLD_SID),

@@ -6,6 +6,7 @@ run something else, and must be allowed: refusing them is the cardinal failure.
 
 import pytest
 from shared.merge_guard_common import is_dangerous_command
+from helpers import CHILD_PYTHON
 
 D = "gh pr " + "merge 5"  # assembled so this file carries no guarded literal
 
@@ -1645,7 +1646,6 @@ INVALID_ESCAPE_PROGRAM = (
 def test_the_pre_hook_prints_nothing_for_a_program_with_an_invalid_escape(tmp_path):
     import json
     import subprocess
-    import sys
     from pathlib import Path
 
     hooks = Path(__file__).resolve().parents[1] / "hooks"
@@ -1653,7 +1653,7 @@ def test_the_pre_hook_prints_nothing_for_a_program_with_an_invalid_escape(tmp_pa
     env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "CLAUDE_CONFIG_DIR": str(tmp_path / ".claude")}
     payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
                "tool_input": {"command": INVALID_ESCAPE_PROGRAM}}
-    r = subprocess.run([sys.executable, str(hooks / "merge_guard_pre.py")], input=json.dumps(payload),
+    r = subprocess.run([CHILD_PYTHON, str(hooks / "merge_guard_pre.py")], input=json.dumps(payload),
                        capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=60, check=False)
     assert r.returncode == 0
     assert r.stderr == ""
@@ -1930,7 +1930,6 @@ def _post_hook_mints(command: str, style, tmp_path) -> bool:
     import json
     import os
     import subprocess
-    import sys
     from pathlib import Path
 
     hooks = Path(__file__).resolve().parents[1] / "hooks"
@@ -1942,7 +1941,7 @@ def _post_hook_mints(command: str, style, tmp_path) -> bool:
                "tool_input": {"questions": q}, "tool_response": {"answers": {"Run this?": "Yes, run"}}}
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path),
            "CLAUDE_CONFIG_DIR": str(tmp_path / ".claude")}
-    r = subprocess.run([sys.executable, str(hooks / "merge_guard_post.py")], input=json.dumps(payload),
+    r = subprocess.run([CHILD_PYTHON, str(hooks / "merge_guard_post.py")], input=json.dumps(payload),
                        capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=60, check=False)
     return "token written" in r.stderr
 

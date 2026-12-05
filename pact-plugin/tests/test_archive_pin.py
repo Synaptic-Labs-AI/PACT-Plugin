@@ -51,12 +51,11 @@ import os
 import re
 import sqlite3
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-from helpers import make_claude_md_with_pins, make_pin_entry  # noqa: E402
+from helpers import CHILD_PYTHON, make_claude_md_with_pins, make_pin_entry  # noqa: E402
 
 import archive_pin  # noqa: E402
 import pin_caps  # noqa: E402
@@ -676,7 +675,13 @@ class TestEnvPropagation_ExplicitCwdBeatsAmbient:
                 self.stderr = ""
 
         def _fake_run(argv, **kwargs):
-            if not (argv and argv[0] == sys.executable):
+            # Path identity against the import-time absolute interpreter:
+            # argv[0] may be the absolutized form of a relative
+            # sys.executable, and a call-time abspath resolves after a chdir.
+            if not (
+                argv
+                and os.path.abspath(argv[0]) == os.path.abspath(CHILD_PYTHON)
+            ):
                 return real_run(argv, **kwargs)
             calls.append((list(argv), kwargs))
             subcommand = argv[2] if len(argv) > 2 else ""
@@ -957,7 +962,7 @@ class TestLiveDbGuard:
         else:
             env.pop("PYTEST_CURRENT_TEST", None)
         return subprocess.run(
-            [sys.executable, str(cli), "get", "f" * 32, *extra_argv],
+            [CHILD_PYTHON, str(cli), "get", "f" * 32, *extra_argv],
             capture_output=True, text=True, timeout=600, env=env,
         )
 
@@ -1507,7 +1512,13 @@ class TestExplicitTargetBoundary:
                 self.stdout = stdout
 
         def _fake(argv, **kwargs):
-            if not (argv and argv[0] == sys.executable):
+            # Path identity against the import-time absolute interpreter:
+            # argv[0] may be the absolutized form of a relative
+            # sys.executable, and a call-time abspath resolves after a chdir.
+            if not (
+                argv
+                and os.path.abspath(argv[0]) == os.path.abspath(CHILD_PYTHON)
+            ):
                 return real_run(argv, **kwargs)
             calls.append((list(argv), kwargs))
             return _Proc('{"ok": true, "result": {}}')
@@ -1764,8 +1775,8 @@ class TestArchivePin_RealCLI:
         stderr as its non-vacuity control, on the grounds that `save` writes an
         embedding progress bar. That bar is not a property of this code. It is
         a property of the interpreter's dependency set and the model cache,
-        because `_run_memory_cli` spawns `sys.executable` — so the child
-        inherits whatever packages the parent has.
+        because `_run_memory_cli` spawns the captured `_ABSOLUTE_PYTHON`
+        constant — so the child inherits whatever packages the parent has.
 
         MEASURED, and the direction is the opposite of the obvious guess: with
         `sentence_transformers` and `torch` PRESENT the warm-cache path prints
@@ -1892,7 +1903,7 @@ class TestArchivePin_StreamSeparation:
         stub = self._stub(tmp_path, monkeypatch)
 
         merged = subprocess.run(
-            [sys.executable, str(stub)],
+            [CHILD_PYTHON, str(stub)],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,      # the regression, made explicit
             text=True,
@@ -1911,7 +1922,7 @@ def _cli_get(memory_id, db_path):
         / "skills" / "pact-memory" / "scripts" / "cli.py"
     )
     proc = subprocess.run(
-        [sys.executable, str(cli), "get", memory_id, "--db-path", db_path],
+        [CHILD_PYTHON, str(cli), "get", memory_id, "--db-path", db_path],
         capture_output=True, text=True, timeout=600,
     )
     assert proc.returncode == 0, f"get failed: {proc.stderr[:400]}"
@@ -2159,15 +2170,16 @@ class TestArchivePin_Unevaluable:
 
 
 class TestArchivePin_CliContract:
-    """main() surface: always exit 0, always a parseable verdict."""
+    """main() surface: every verdict exits 0 with a parseable verdict on
+    stdout; a non-zero exit means no verdict was produced."""
 
     @pytest.mark.parametrize(
         "index, expected",
         [(0, "ARCHIVED"), (1, "ARCHIVED"), (99, "UNEVALUABLE"), (-1, "UNEVALUABLE")],
         ids=["0", "1", "99", "-1"],
     )
-    def test_always_exits_zero(self, claude_md, capsys, index, expected,
-                               memory_store):
+    def test_every_verdict_exits_zero(self, claude_md, capsys, index, expected,
+                                      memory_store):
         """SACROSANCT in-band degradation: the script reports, the command
         decides. A non-zero exit would turn a measurement into a decision.
 

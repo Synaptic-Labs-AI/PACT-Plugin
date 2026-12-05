@@ -17,12 +17,12 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from merge_guard_post import _mint_context_from_bundle
 from merge_guard_pre import _token_matches_command
+from helpers import CHILD_PYTHON
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 MERGE = "gh pr " + "merge "
@@ -32,7 +32,7 @@ FORCE = "git push --" + "force origin "
 
 def _hook(name: str, payload: dict, root: Path) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(HOOKS / name)], input=json.dumps({"session_id": "s1", **payload}),
+        [CHILD_PYTHON, str(HOOKS / name)], input=json.dumps({"session_id": "s1", **payload}),
         capture_output=True, text=True, cwd=str(root), timeout=60, check=False,
         env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(root),
              "CLAUDE_CONFIG_DIR": str(root / ".claude")})

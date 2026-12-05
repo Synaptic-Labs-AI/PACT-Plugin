@@ -25,11 +25,11 @@ import io
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from helpers import CHILD_PYTHON
 
 
 _SUPPRESS_EXPECTED = {"suppressOutput": True}
@@ -255,7 +255,7 @@ def test_fail_closed_module_load(tmp_path):
     env.pop("PYTHONSAFEPATH", None)
 
     proc = subprocess.run(
-        [sys.executable, str(hooks_copy / "dispatch_gate.py")],
+        [CHILD_PYTHON, str(hooks_copy / "dispatch_gate.py")],
         input=json.dumps({
             "hook_event_name": "PreToolUse",
             "session_id": "test",

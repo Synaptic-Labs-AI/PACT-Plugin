@@ -35,13 +35,13 @@ from __future__ import annotations
 import io
 import json
 import subprocess
-import sys
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from clock_shift.clock_shift_env import carry_clock_shift
+from helpers import CHILD_PYTHON
 
 HOOK = Path(__file__).resolve().parents[1] / "hooks" / "track_files.py"
 TEAM = "session-consultseam"
@@ -105,7 +105,7 @@ def _launch(config: Path) -> None:
         "CLAUDE_CONFIG_DIR": str(config),
         "CLAUDE_PROJECT_DIR": PROJECT_DIR,
     }
-    result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(frame),
+    result = subprocess.run([CHILD_PYTHON, str(HOOK)], input=json.dumps(frame),
                             capture_output=True, text=True, env=carry_clock_shift(env), timeout=30)
     assert result.returncode == 0, result.stderr
 

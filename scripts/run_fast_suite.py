@@ -70,6 +70,39 @@ from fast_suite_selection import (  # noqa: E402  (path must precede import)
     select_for_change,
 )
 
+# Mirror of the canonical interpreter-resolution block in
+# pact-plugin/tests/helpers.py; correct it there first.
+# The interpreter that launched this process, made absolute ONCE. Captured at
+# import: the child runs with `cwd=plugin_root`, where a relative
+# sys.executable (relative PATH entry) would not resolve. An already-absolute
+# spelling passes through untouched; a relative one resolves its DIRECTORY
+# physically with os.path.realpath and keeps the basename, so a symlink-shaped
+# PATH entry matches kernel resolution while keeping the interpreter NAME.
+# Physical resolution is required, not cosmetic: the kernel follows a symlink
+# before `..`, so a lexical abspath would name a file that does not exist when
+# `..` crosses one. The environment is not always preserved: a
+# directory-symlink PATH entry resolves physically into the venv, so the child
+# may enter the venv environment even though the parent did not.
+# A bare name (`os.path.dirname` empty) is refused too: it would name
+# `<cwd>/<name>`.
+if (not isinstance(sys.executable, str) or not sys.executable
+        or not os.path.dirname(sys.executable)):
+    raise RuntimeError(
+        "cannot launch the fast suite: sys.executable is "
+        f"{sys.executable!r}, which has no absolute form. An empty value or "
+        "a bare name would name the working directory; a non-string value "
+        "fails inside os.path.isabs. Refusing at import rather than "
+        "launching the wrong path."
+    )
+_ABSOLUTE_PYTHON = (
+    sys.executable
+    if os.path.isabs(sys.executable)
+    else os.path.join(
+        os.path.realpath(os.path.dirname(sys.executable)),
+        os.path.basename(sys.executable),
+    )
+)
+
 SCHEMA_VERSION = 2
 _TAIL_LINES = 400
 _ITEMS_LINE_RE = re.compile(
@@ -204,6 +237,9 @@ def _base_payload(selection, manifest_path: Path, base_sha: str | None,
 def _collect_only(args, selection, manifest_path: Path, plugin_root: Path,
                   repo_root: Path) -> int:
     argv = build_argv(selection, plugin_root, "collect-only")
+    # build_argv stays pure (its output is compared elsewhere); resolve the
+    # interpreter here, at the launch boundary.
+    argv[0] = _ABSOLUTE_PYTHON
     ignore_paths = [argument.split("=", 1)[1] for argument in argv
                     if argument.startswith("--ignore=")]
     missing_ignores = [path for path in ignore_paths
@@ -317,6 +353,9 @@ def _collect_only(args, selection, manifest_path: Path, plugin_root: Path,
 def _run(args, selection, manifest_path: Path, plugin_root: Path,
          repo_root: Path) -> int:
     argv = build_argv(selection, plugin_root, "run", workers=4)
+    # build_argv stays pure (its output is compared elsewhere); resolve the
+    # interpreter here, at the launch boundary.
+    argv[0] = _ABSOLUTE_PYTHON
     # The `collected N items` / `N workers [M items]` header sits at the TOP
     # of a run log of tens of thousands of lines, so a tail-only parse never
     # sees it and the collected count silently falls back to the outcome sum.

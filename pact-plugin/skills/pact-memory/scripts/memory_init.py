@@ -32,6 +32,41 @@ import sys
 import threading
 from pathlib import Path
 
+# Mirror of the canonical interpreter-resolution block in
+# pact-plugin/tests/helpers.py; correct it there first.
+# The interpreter that launched this process, made absolute ONCE. Captured at
+# import: a call-time resolution
+# would resolve a relative sys.executable (relative PATH entry) against
+# whatever directory a chdir'ing caller left behind. An already-absolute
+# spelling passes through BYTE-IDENTICALLY; a relative one resolves its
+# DIRECTORY physically with os.path.realpath and keeps the basename, so the
+# interpreter NAME is preserved. Physical resolution is required, not
+# cosmetic: the kernel follows a symlink before `..`, so a lexical abspath
+# would name a file that does not exist when `..` crosses one. The environment
+# is not always preserved: a directory-symlink PATH entry resolves physically
+# into the venv, so the child may enter the venv environment even though the
+# parent did not.
+#
+# A broken sys.executable does NOT raise here: an embedded-CPython host can
+# have an empty or non-string value and still import the memory stack. The
+# refusal is LAZY, at the install site, so reads and writes keep working when
+# no pip child would ever run.
+# A bare name (`os.path.dirname` empty) is refused too: it would name
+# `<cwd>/<name>`.
+_ABSOLUTE_PYTHON: str | None = (
+    None
+    if (not isinstance(sys.executable, str) or not sys.executable
+        or not os.path.dirname(sys.executable))
+    else (
+        sys.executable
+        if os.path.isabs(sys.executable)
+        else os.path.join(
+            os.path.realpath(os.path.dirname(sys.executable)),
+            os.path.basename(sys.executable),
+        )
+    )
+)
+
 # Configure logging
 logger = logging.getLogger(__name__)
 
@@ -78,7 +113,10 @@ def check_and_install_dependencies() -> dict:
     Check for pact-memory dependencies and auto-install if missing.
 
     Returns:
-        dict with status, installed, and failed packages
+        dict with status, installed, and failed packages. A host that needs an
+        install but whose ``sys.executable`` has no absolute form gets
+        ``{'status': 'error', 'installed': [], 'failed': [<one entry per
+        missing package naming the interpreter refusal>], 'error': ...}``.
     """
     packages = [
         ('pysqlite3', 'pysqlite3'),  # CRITICAL: enables SQLite extension loading
@@ -142,11 +180,32 @@ def check_and_install_dependencies() -> dict:
         return {'status': 'skipped_ci', 'installed': [], 'failed': [],
                 'skipped': list(missing)}
 
+    # Lazy refusal: only a host that actually needs an install and cannot
+    # name an absolute interpreter is refused; importing the module and
+    # reading/writing memory stay possible without one.
+    if _ABSOLUTE_PYTHON is None:
+        return {
+            'status': 'error',
+            'installed': [],
+            # The failed channel is how ensure_memory_ready reports every
+            # failed install ("Failed to install: ..."), so the refusal
+            # travels through that same generic channel. This is not an
+            # exception to the CI-drift branch's silence rule: that branch
+            # returns ABOVE, before an install is attempted, so no install
+            # failure could have emitted on it.
+            'failed': [
+                f"{pkg} (no absolute interpreter path)" for pkg in missing
+            ],
+            'error': (
+                "cannot install memory dependencies: sys.executable is "
+                f"{sys.executable!r}, which has no absolute form"),
+        }
+
     # Attempt installation
     for pkg in missing:
         try:
             result = subprocess.run(
-                [sys.executable, '-m', 'pip', 'install', '-q', pkg],
+                [_ABSOLUTE_PYTHON, '-m', 'pip', 'install', '-q', pkg],
                 capture_output=True,
                 timeout=60
             )

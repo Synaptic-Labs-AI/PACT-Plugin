@@ -23,13 +23,12 @@ check made in the real environment, kept because it needs no child process.
 
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 from fixtures import root_guard
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
 # Set only in the child run the wiring test starts. In every other run the
 # child test is skipped and os.geteuid is left alone.
@@ -87,7 +86,7 @@ def test_the_conftest_hook_skips_a_marked_test_at_uid_0():
     env = env_without_pytest_vars()
     env[_CHILD_FLAG] = "1"
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider",
          "-p", "no:randomly", "-p", "no:xdist",
          f"{Path(__file__).name}::test_child_marked_test_under_a_pretend_root"],
         cwd=str(_TESTS_DIR),
