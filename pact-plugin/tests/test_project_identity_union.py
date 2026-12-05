@@ -48,7 +48,6 @@ from scripts.graph import (
 from scripts.memory_api import PACTMemory
 from scripts.search import _scope_or_none, vector_search
 
-from scripts import database as db
 from scripts import memory_api
 from scripts import search as search_mod
 
@@ -113,6 +112,8 @@ class _WriteSpy:
     _WRITE_HEADS = frozenset(
         {"INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "REPLACE"}
     )
+    # PRAGMA settings SQLite keeps on the connection and never in the file.
+    _CONNECTION_SETTINGS = frozenset({"busy_timeout", "foreign_keys"})
 
     def __init__(self, inner, writes, seen=None):
         self._inner = inner
@@ -128,9 +129,12 @@ class _WriteSpy:
         body = re.sub(r"^(?:\s+|--[^\n]*\n|/\*.*?\*/|\()*", "", sql, flags=re.S)
         words = body.upper().replace("(", " ").split()
         head = words[0] if words else ""
-        # A PRAGMA that sets a value writes the store (journal_mode = WAL).
+        # A PRAGMA that sets a value writes the store (journal_mode = WAL),
+        # unless the setting lives on the connection alone.
         if head == "PRAGMA" and "=" in body:
-            self._writes.append(sql)
+            setting = body.split("=", 1)[0].split()[-1].lower()
+            if setting not in self._CONNECTION_SETTINGS:
+                self._writes.append(sql)
             return
         # A statement that opens with a common table expression is a write
         # when a write keyword follows it (`WITH x AS (...) INSERT ...`).
@@ -158,6 +162,50 @@ class _WriteSpy:
         return getattr(self._inner, name)
 
 
+def _spying_connect(writes, seen):
+    """A `connect` for the driver production opens the store with, whose
+    connections and cursors record through `_WriteSpy._record`. Every
+    connection the process opens while it is installed is recorded from its
+    first statement, whichever function opened it."""
+    real_connect = db_sqlite3.connect
+    record = _WriteSpy(None, writes, seen)._record
+
+    class Cursor(db_sqlite3.Cursor):
+        def execute(self, sql, *args, **kwargs):
+            record(sql)
+            return super().execute(sql, *args, **kwargs)
+
+        def executemany(self, sql, seq):
+            record(sql)
+            return super().executemany(sql, seq)
+
+        def executescript(self, sql_script):
+            writes.append(sql_script)
+            return super().executescript(sql_script)
+
+    class Connection(db_sqlite3.Connection):
+        def cursor(self, factory=Cursor):
+            return super().cursor(factory)
+
+        def execute(self, sql, *args, **kwargs):
+            record(sql)
+            return super().execute(sql, *args, **kwargs)
+
+        def executemany(self, sql, seq):
+            record(sql)
+            return super().executemany(sql, seq)
+
+        def executescript(self, sql_script):
+            writes.append(sql_script)
+            return super().executescript(sql_script)
+
+    def connect(*args, **kwargs):
+        kwargs.setdefault("factory", Connection)
+        return real_connect(*args, **kwargs)
+
+    return connect
+
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -172,7 +220,11 @@ class _WriteSpy:
     ("/* why */ DELETE FROM t", True),
     ("(SELECT 1)", False),
     ("PRAGMA journal_mode = WAL", True),
+    ("PRAGMA journal_mode=WAL", True),
+    ("PRAGMA user_version = 3", True),
     ("PRAGMA journal_mode", False),
+    ("PRAGMA busy_timeout=5000", False),
+    ("PRAGMA foreign_keys=ON", False),
 ])
 def test_the_write_spy_reads_a_statement_by_its_verb(sql, write):
     """Control rows for `_WriteSpy`: a statement opening with a common table
@@ -643,6 +695,12 @@ class TestDisclosure:
 # ---------------------------------------------------------------------------
 
 class TestReadsNeverWrite:
+    # The embedding catch-up's statements, whole: the only writes a read makes.
+    CATCH_UP = frozenset({
+        "DELETE FROM vec_memories WHERE memory_id = ?",
+        "INSERT OR REPLACE INTO vec_memories (memory_id, project_id, embedding) VALUES (?, ?, ?)",
+    })
+
     def test_database_reads_work_against_a_read_only_connection(self, union_env):
         """The structural proof: no write privilege, and the reads still work."""
         _seed(
@@ -666,26 +724,26 @@ class TestReadsNeverWrite:
 
     def test_high_level_reads_issue_no_data_writes(self, union_env):
         """Catches a read path that writes (an alias/repair/backfill sneaking
-        back in), INCLUDING schema DDL.
+        back in), INCLUDING schema DDL and anything read-time readiness runs.
 
         THE STORE EXISTS HERE (the fixture seeds it), so the scoped rule is
         zero INSERT/UPDATE/DELETE/CREATE/DROP — no `IF NOT EXISTS` exemption.
         The absent-store bootstrap is a different case, asserted by
-        `test_memory_cli.py::test_the_derived_route_still_creates_the_store`."""
+        `test_memory_cli.py::test_the_derived_route_still_creates_the_store`.
+
+        EVERY CONNECTION IS RECORDED, readiness included (`_spying_connect`).
+        THE ONE WRITE A READ MAY MAKE is the embedding catch-up's two
+        statements on the vector table, listed in CATCH_UP; it runs only
+        where the embedding model is available, so its absence is not
+        asserted."""
         _seed(
             union_env,
             [("c1", "canonical", CANONICAL, "2026-01-01T00:00:00+00:00")],
         )
         writes, seen = [], []
-        real_get_connection = db.get_connection
         memory = _memory(union_env)
         with pytest.MonkeyPatch.context() as patcher:
-            patcher.setattr(memory_api, "_ensure_ready", lambda: None)
-            patcher.setattr(
-                db,
-                "get_connection",
-                lambda *a, **k: _WriteSpy(real_get_connection(*a, **k), writes, seen),
-            )
+            patcher.setattr(db_sqlite3, "connect", _spying_connect(writes, seen))
             memory.list(limit=5)
             memory.get_status()
             memory.search("canonical", sync_to_claude=False)
@@ -695,7 +753,8 @@ class TestReadsNeverWrite:
         # Control: the reads ran their SQL through the spy, so an empty
         # write list is a measurement.
         assert any(sql.lstrip().upper().startswith("SELECT") for sql in seen), seen
-        assert writes == [], f"a read path wrote: {writes}"
+        unexpected = sorted({" ".join(sql.split()) for sql in writes} - self.CATCH_UP)
+        assert unexpected == [], f"a read path wrote: {unexpected}"
 
     def test_the_write_spy_observes_executemany(self, union_env):
         """The INSTRUMENT pin. A spy that only wraps `execute` cannot see a
@@ -1800,6 +1859,13 @@ class TestZeroByteStoreStaysEmptyOnRead:
       what keeps every production caller that passes no path working.
     THIS CLASS MEASURES ALL THREE: the zero-byte and caller-named absent arms
     below, and the derived-absent control that proves the bootstrap survives.
+
+    TWO LAYERS hold a zero-byte store: each verb's own schema check
+    (`_schema_present`) and the read-only scope its readiness runs in. With
+    the schema check alone removed, four verbs fail here (`search` and the
+    by-prefix `get` are still held by the scope); with the scope alone
+    removed, none does; with both removed, all six do. The absent arm fails
+    for all six with the origin check alone removed.
     """
 
     VERBS = (
@@ -1811,7 +1877,7 @@ class TestZeroByteStoreStaysEmptyOnRead:
         "_resolve_id_or_full",
     )
 
-    def _run(self, verb, target, union_env, *, derived=False):
+    def _run(self, verb, target, union_env, *, derived=False, home=False):
         worker = (
             Path(__file__).resolve().parent
             / "fixtures"
@@ -1825,6 +1891,8 @@ class TestZeroByteStoreStaysEmptyOnRead:
         argv = [sys.executable, str(worker), verb, str(target)]
         if derived:
             argv.append("derived")
+        if home:
+            argv.append("home")
         return subprocess.run(
             argv,
             cwd=str(union_env.repo),
@@ -1900,3 +1968,16 @@ class TestZeroByteStoreStaysEmptyOnRead:
             "the derived read created a file without the schema: "
             f"{sorted(tables)!r}"
         )
+
+    @pytest.mark.parametrize("verb", VERBS)
+    def test_the_home_default_store_bootstraps_on_a_read(self, verb, union_env):
+        """The same control on the route production takes: no
+        `PACT_TEST_MEMORY_DIR`, so the store derives from the home directory.
+        RED WHEN the bootstrap holds for the variable's route and not for the
+        home default."""
+        home = union_env.tmp_path / f"home-{verb}"
+        home.mkdir()
+        store = home / ".claude" / "pact-memory" / "memory.db"
+        result = self._run(verb, home, union_env, home=True)
+        assert result.returncode == 0, (verb, result.stderr)
+        assert store.exists(), f"the {verb} read did not bootstrap {store}"

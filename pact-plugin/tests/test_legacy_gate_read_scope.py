@@ -1032,30 +1032,30 @@ def test_core_bare_from_the_config_file_matches_git(tmp_path, bare):
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "expected"),
     [
-        "[core]\n\tbare = true\n",
-        "[Core]\n\tbare = true\n",
-        "[CORE]\n\tBARE = yes\n",
-        "[Core]\n\tBARE = no ; c\n",
-        "[core]\n\tbare\n",
-        "[core]\n\tbare =\n",
-        "[ core ]\n\tbare = true\n",
-        '[core]\n\tbare = "true "\n',
-        "[core]\n=true\n",
-        "\ufeff[core]\n\tbare = true\n",
-        "[core]\n\tbare = tr\\\nue\n",
-        "[core]\n\tbare = true\x00\n",
-        '[core "x"]\n\tbare = true\n',
-        '[core  "x"]\n\tbare = true\n[core]\n\tbare = false\n',
-        '[core\t"x"]\n\tbare = true\n',
-        '[core\v"x"]\n\tbare = true\n',
-        '[core\f"x"]\n\tbare = true\n',
-        '[core\r"x"]\n\tbare = true\n[core]\n\tbare = false\n',
-        '[core "a]b"]\n\tbare = true\n',
-        '[core "a]b"]\n\tbare = true\n[core]\n\tbare = yes\n',
-        "[core]\n\tbare = maybe\n",
-        "[core]\n\trepositoryformatversion = 0\n",
+        ("[core]\n\tbare = true\n", True),
+        ("[Core]\n\tbare = true\n", True),
+        ("[CORE]\n\tBARE = yes\n", True),
+        ("[Core]\n\tBARE = no ; c\n", False),
+        ("[core]\n\tbare\n", True),
+        ("[core]\n\tbare =\n", False),
+        ("[ core ]\n\tbare = true\n", None),
+        ('[core]\n\tbare = "true "\n', None),
+        ("[core]\n=true\n", None),
+        ("\ufeff[core]\n\tbare = true\n", True),
+        ("[core]\n\tbare = tr\\\nue\n", True),
+        ("[core]\n\tbare = true\x00\n", True),
+        ('[core "x"]\n\tbare = true\n', False),
+        ('[core  "x"]\n\tbare = true\n[core]\n\tbare = false\n', False),
+        ('[core\t"x"]\n\tbare = true\n', False),
+        ('[core\v"x"]\n\tbare = true\n', None),
+        ('[core\f"x"]\n\tbare = true\n', None),
+        ('[core\r"x"]\n\tbare = true\n[core]\n\tbare = false\n', False),
+        ('[core "a]b"]\n\tbare = true\n', False),
+        ('[core "a]b"]\n\tbare = true\n[core]\n\tbare = yes\n', True),
+        ("[core]\n\tbare = maybe\n", None),
+        ("[core]\n\trepositoryformatversion = 0\n", False),
     ],
     ids=["true", "Core", "CORE", "no-comment", "valueless", "empty", "spaced-header",
          "quoted-space", "empty-key", "bom", "continued", "nul", "subsection",
@@ -1063,12 +1063,13 @@ def test_core_bare_from_the_config_file_matches_git(tmp_path, bare):
          "subsection-cr", "subsection-bracket",
          "subsection-bracket-then-core", "bad-boolean", "unset"],
 )
-def test_the_config_file_reader_agrees_with_the_identity(tmp_path, text):
+def test_the_config_file_reader_agrees_with_the_identity(tmp_path, text, expected):
     """For each config, the file reader gives the answer the identity takes
     from `git config --bool`: a valueless key is true, an empty one false, a
     continued line is joined, a BOM is skipped, a section name matches in any
-    case, and a file or value git refuses is None in both. The expected
-    answers pin git's own reading too. RED WHEN the two readers disagree."""
+    case, and a file or value git refuses is None in both. Every row states
+    the answer, so two readers wrong the same way fail; the expected answers
+    pin git's own reading too. RED WHEN a reader gives another answer."""
     from scripts import project_identity as pi
     from scripts.database import core_bare_answer
 
@@ -1079,14 +1080,7 @@ def test_the_config_file_reader_agrees_with_the_identity(tmp_path, text):
     (common / "config").write_bytes(text.encode("utf-8"))
     answer = pi._git_dir_is_bare(common)
     assert core_bare_answer(str(common)) is answer
-    expected = {
-        "[core]\n\tbare\n": True, "[core]\n\tbare =\n": False,
-        "[Core]\n\tbare = true\n": True, "[CORE]\n\tBARE = yes\n": True,
-        "[core]\n\tbare = tr\\\nue\n": True, "\ufeff[core]\n\tbare = true\n": True,
-        "[ core ]\n\tbare = true\n": None, "[core]\n=true\n": None,
-    }
-    if text in expected:
-        assert answer is expected[text], (text, answer)
+    assert answer is expected, (text, answer)
 
 
 def test_a_bare_hub_worktree_is_its_own_folder_names_rival_not_the_hubs(
@@ -2593,3 +2587,24 @@ def test_a_torn_reads_notice_is_not_printed_beside_the_repeats_verdict(
     assert not any(len(key) == 2 and key[1] == NAME for key in memory_api._UNPROVEN_WARNED), (
         memory_api._UNPROVEN_WARNED
     )
+
+
+# The exact-text pins this module keeps: a function here that reads Python
+# source or a docstring and looks a literal up in it must be listed with why
+# a behaviour check cannot stand in for it.
+_KEPT_TEXT_PINS = {
+    "test_the_scope_docstring_claims_no_wal_creation": (
+        "the docstring once said the read creates a -wal; the arm runs the read, sees none, and holds the "
+        "sentence to what it saw"
+    ),
+}
+
+def test_each_kept_text_pin_names_a_pin_here():
+    """Every function here that pins Python source or docstring text is in
+    `_KEPT_TEXT_PINS` with a reason, and every function listed there still
+    pins it."""
+    import sys
+
+    from fixtures.code_readers import kept_pin_mismatch
+
+    assert kept_pin_mismatch(sys.modules[__name__], _KEPT_TEXT_PINS) == {"unlisted": [], "stale": []}

@@ -186,13 +186,20 @@ def dynamic_access_forms(paths) -> dict:
 
 
 _READERS: dict = {}
+# The most trees whose reader is kept: a caller that parses a file again on
+# every call hands in a new tree each time, and each held entry keeps its tree.
+_READERS_KEPT = 64
 
 
 def _reader_for(tree):
-    """The binding reader of the module `tree`, built once per tree."""
-    held = _READERS.get(id(tree))
+    """The binding reader of the module `tree`, built once per tree while
+    the tree is among the last `_READERS_KEPT` asked for."""
+    held = _READERS.pop(id(tree), None)
     if held is None or held[0] is not tree:
-        held = _READERS[id(tree)] = (tree, _CalleeReader(tree, compile(tree, "<census>", "exec")))
+        held = (tree, _CalleeReader(tree, compile(tree, "<census>", "exec")))
+    _READERS[id(tree)] = held  # the newest entry is last
+    while len(_READERS) > _READERS_KEPT:
+        del _READERS[next(iter(_READERS))]
     return held[1]
 
 

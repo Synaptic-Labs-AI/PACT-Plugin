@@ -117,7 +117,7 @@ RECORDED_DIR_QUESTIONS = (("rev-parse", "--show-toplevel"), ("rev-parse", "--git
 
 _GIT_WRAPPER = """#!/bin/sh
 {{ printf 'CALL\\t%s' "$(pwd -P)"; for a in "$@"; do printf '\\t%s' "$a"; done; printf '\\n'
-  env | sed 's/^/ENV\\t/'; }} >> '{log}'
+  env | while IFS= read -r line; do printf 'ENV\\t%s\\n' "$line"; done; }} >> '{log}'
 exec '{git}' "$@"
 """
 

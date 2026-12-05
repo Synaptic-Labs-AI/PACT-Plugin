@@ -243,6 +243,10 @@ _LEGACY_SCOPE_CACHE: Dict[tuple, tuple] = {}
 # from, for ONE DETECTION PASS: (store, store and WAL stat) -> census. Read and
 # written only while a pass is open, emptied when the outermost pass ends.
 _BUCKET_CENSUS_CACHE: Dict[tuple, Dict[str, int]] = {}
+# The case-variant buckets of one scope, {bucket: memory count}, keyed by
+# (store, store stamp, scope) and held for one detection pass, so a command's
+# reads scan the host's id range once (`PACTMemory._case_variant_ids`).
+_CASE_VARIANT_IDS: Dict[tuple, Dict[str, int]] = {}
 
 # Exclusion notices already emitted, keyed by (store, candidate). A warning
 # repeated on every read is a warning readers learn to ignore.
@@ -1435,11 +1439,13 @@ def _warn_case_variant(
     key = (store, tuple(variants))
     if key in _CASE_VARIANT_WARNED:
         return
-    _CASE_VARIANT_WARNED.add(key)
     # A RUN THAT IS ALREADY ONE VARIANT'S PREVIEW does not print that
-    # preview again (`_preview_clause`).
+    # preview again (`_preview_clause`), and it does not spend the notice:
+    # the next read still owes that variant's command.
     previewing = _REKEY_PREVIEW.get()
     listed = [variant for variant in variants if previewing != (variant, target)]
+    if len(listed) == len(variants):
+        _CASE_VARIANT_WARNED.add(key)
     logger.warning(
         "the legacy project basename %r matches stored bucket(s) %s only by "
         "case, and this filesystem distinguishes case, so none is in this "
@@ -2283,6 +2289,7 @@ def _invalidate_legacy_scope_cache() -> None:
     _EARLIER_CANONICAL.clear()
     _UNPLACED_ORIGIN.clear()
     _BUCKET_CENSUS_CACHE.clear()
+    _CASE_VARIANT_IDS.clear()
 
 
 # Set while a read that found the store changing under an immutable open is
@@ -2456,6 +2463,11 @@ def _stable_read_only(store: str, read: Callable[[], Any]) -> Any:
         for key in [key for key in _EARLIER_CANONICAL if key[:2] == ("earlier", store)]:
             del _EARLIER_CANONICAL[key]
             _UNPLACED_ORIGIN.pop(key, None)
+        # So are the counts the moved read took: a stamp that coincides must
+        # not serve the torn read's census or case-variant answer.
+        for counted in (_BUCKET_CENSUS_CACHE, _CASE_VARIANT_IDS):
+            for key in [key for key in counted if key[0] == store]:
+                del counted[key]
         locked = _LOCKED_READS_ONLY.set(True)
         try:
             return read()
@@ -2529,6 +2541,22 @@ class StoreFaultError(sqlite3.OperationalError):
     """
 
 
+def _sqlite_base_errorname(exc: BaseException) -> str:
+    """The name of the PRIMARY sqlite result code an error carries, or "".
+
+    The standard-library driver names the EXTENDED code
+    (`SQLITE_READONLY_ROLLBACK`, `SQLITE_CANTOPEN_ISDIR`,
+    `SQLITE_CORRUPT_INDEX`), so an exact comparison with the primary name
+    misses it and the fault loses its remedy. A driver that names no code
+    answers "", and the caller falls back to the message text.
+    """
+    name = getattr(exc, "sqlite_errorname", "") or ""
+    for base in ("SQLITE_READONLY", "SQLITE_CANTOPEN", "SQLITE_CORRUPT", "SQLITE_NOTADB"):
+        if name == base or name.startswith(base + "_"):
+            return base
+    return name
+
+
 def present_store_fault(exc: Exception, store: str) -> Optional[str]:
     """The remedy for a store that EXISTS and cannot serve a read, or None.
 
@@ -2543,7 +2571,7 @@ def present_store_fault(exc: Exception, store: str) -> Optional[str]:
         return str(exc)
     if not _store_present(store):
         return None
-    errorname = getattr(exc, "sqlite_errorname", "")
+    errorname = _sqlite_base_errorname(exc)
     text = str(exc).lower()
     if errorname == "SQLITE_CANTOPEN" or (
         not errorname and "unable to open database file" in text
@@ -2590,7 +2618,7 @@ def _read_only_store_unavailable(
     regression, so this RAISES `present_store_fault`'s remedy. Any other
     failure raises unchanged.
     """
-    errorname = getattr(exc, "sqlite_errorname", "")
+    errorname = _sqlite_base_errorname(exc)
     text = str(exc).lower()
     readonly = errorname == "SQLITE_READONLY" or (
         not errorname and "readonly" in text and "database" in text
@@ -2897,6 +2925,7 @@ def detection_pass():
         _EARLIER_CANONICAL.clear()
         _UNPLACED_ORIGIN.clear()
         _BUCKET_CENSUS_CACHE.clear()
+        _CASE_VARIANT_IDS.clear()
 
 
 def main_repo_common_dir(start: Optional[str] = None) -> Optional[Path]:
@@ -4753,34 +4782,43 @@ class PACTMemory:
         """{bucket: memory count} for each populated canonical bucket that
         equals `scope` when case is ignored and is not `scope`, each named
         once per process (`_note_case_variant_id`). `named` holds the
-        buckets another notice of this read already names. An absent store,
-        one with no schema and one that cannot be read answer {}; a read
-        creates nothing."""
+        buckets another notice of this read already names. An absent store
+        and one with no schema answer {}; a store fault with a remedy
+        (`StoreFaultError`) is raised, and any other failure to read answers
+        {}. A read creates nothing. The host's id range is scanned once per
+        detection pass while the store's stamp holds (`_CASE_VARIANT_IDS`);
+        outside a pass every call scans."""
         host = scope.split("/", 1)[0]
         store = str(self._db_path or resolve_db_path())
-        if conn is None and _store_stat_key(store) is None:
+        stat_key = _store_stat_key(store)
+        if conn is None and stat_key is None:
             return {}
-        found: Dict[str, int] = {}
-        try:
-            with _legacy_probe_context(store, conn) as (connection, _reason):
-                if connection is None:
-                    return {}
-                # ONE HOST'S IDS, a range the project index serves: the host
-                # is lower-cased in every id, so a case variant shares it.
-                for bucket, count in connection.execute(
-                    "SELECT project_id, COUNT(*) FROM memories "
-                    "WHERE project_id >= ? AND project_id < ? AND project_id != ? "
-                    "GROUP BY project_id",
-                    (host + "/", host + "0", scope),
-                ):
-                    if (
-                        bucket not in named
-                        and is_canonical(bucket)
-                        and bucket.casefold() == scope.casefold()
+        key = (store, stat_key, scope)
+        in_pass = project_identity.DETECTION_ANSWERS.get() is not None
+        matches = _CASE_VARIANT_IDS.get(key) if in_pass else None
+        if matches is None:
+            matches = {}
+            try:
+                with _legacy_probe_context(store, conn) as (connection, _reason):
+                    if connection is None:
+                        return {}
+                    # ONE HOST'S IDS, a range the project index serves: the host
+                    # is lower-cased in every id, so a case variant shares it.
+                    for bucket, count in connection.execute(
+                        "SELECT project_id, COUNT(*) FROM memories "
+                        "WHERE project_id >= ? AND project_id < ? AND project_id != ? "
+                        "GROUP BY project_id",
+                        (host + "/", host + "0", scope),
                     ):
-                        found[bucket] = count
-        except (sqlite3.Error, OSError):
-            return {}
+                        if is_canonical(bucket) and bucket.casefold() == scope.casefold():
+                            matches[bucket] = count
+            except StoreFaultError:
+                raise
+            except (sqlite3.Error, OSError):
+                return {}
+            if in_pass:
+                _CASE_VARIANT_IDS[key] = matches
+        found = {bucket: count for bucket, count in matches.items() if bucket not in named}
         for bucket in sorted(found):
             _note_case_variant_id(store, bucket, scope, found[bucket])
         return found
@@ -4883,7 +4921,13 @@ class PACTMemory:
     def _earlier_canonical_scan(self, scope: str, conn: Any = None) -> tuple:
         """The scan behind `_earlier_canonical_buckets`: its answer, and
         `(bucket, memory count)` for the origin-named bucket nothing places
-        here, else None."""
+        here, else None.
+
+        COST, ACCEPTED: one indexed query finds the buckets with a file row
+        under the identity root; each of those pays one existence check per
+        file row, and a bucket with recorded sessions pays the session
+        census. A detection pass holds the answer, so a CLI command pays it
+        once; a save, and a read outside a pass, pay it on every call."""
         from .database import (
             _linked_after_description,
             bucket_evidence,
@@ -5141,6 +5185,10 @@ class PACTMemory:
         rekey command rather than read (fail closed)."""
         own_id = self._project_id
         if not own_id or not is_canonical(own_id) or common is None:
+            return None
+        # AN ID THE USER CHOSE (supplied, or the user-scope setting) did not
+        # come from this repository's origin, so no clone is its owner by url.
+        if self._project_id_source in ("supplied", "user setting"):
             return None
         if project_identity.read_override(Path(common)).value is not None:
             return own_id, None
@@ -7186,7 +7234,10 @@ class PACTMemory:
                 "project_id" in updates
                 and updates["project_id"] != stored.get("project_id")
             ):
-                self._read_project_scopes(conn)
+                # QUIET, as the save's check is: the notices are about what a
+                # READ leaves out, and the refusal below names the bucket.
+                with legacy_notices_quiet():
+                    self._read_project_scopes(conn)
                 if stored.get("project_id") in hidden_legacy_buckets(
                     self._legacy_scope_state
                 ):
@@ -7934,6 +7985,10 @@ class PACTMemory:
         # `_ensure_ready()`, which can CREATE the schema on first use; an
         # uninitialized store has no counts to report.
         if not self._schema_present():
+            # NO SCOPE READ RUNS HERE, so the record an earlier read on this
+            # instance left is not this call's: a store with no schema holds
+            # no bucket, which is the null record.
+            self._legacy_scope_state = None
             return self._empty_status_envelope()
         # Ensure memory system is ready (lazy initialization).
         self._ensure_ready_for_read()

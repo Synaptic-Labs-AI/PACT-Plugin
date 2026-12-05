@@ -595,12 +595,14 @@ def _reap_slug_dir(
                         # line once without waiting, so a held lock costs
                         # ~1 s, not 1 s a folder, and a lock freed mid-sweep
                         # still records the rest.
+                        landed: list = []
                         if not _record_pruned_session(
-                            slug_dir, entry, wait=ledger_wait, faults=faults
+                            slug_dir, entry, wait=ledger_wait, faults=faults,
+                            landed=landed,
                         ):
                             ledger_wait = False
                             continue
-                        recorded = True
+                        recorded = recorded or bool(landed)
                         shutil.rmtree(entry, ignore_errors=True)
             except Exception:
                 # Wider than OSError, and the width is load-bearing HERE
@@ -622,8 +624,9 @@ def _reap_slug_dir(
 def _keep_ledger_fault_record(slug_dir: Path, faults: list, recorded: bool) -> None:
     """Record the first fault for SessionStart to show
     (`pact_context.prune_ledger_fault_path`), or remove the record once a
-    line lands with no fault. A sweep that tried no line leaves it as it is.
-    Never raises."""
+    line is written with no fault (`recorded`). A sweep that wrote no line
+    (it tried none, its folders had no evidence line, or the ledger already
+    held each) leaves the record as it is. Never raises."""
     record = prune_ledger_fault_path(slug_dir.parent, slug_dir.name)
     with contextlib.suppress(Exception):
         if faults:
@@ -667,8 +670,11 @@ def _pruned_session_line(entry: Path) -> str | None:
     `started_at`: it still places the session's folder, and readers take it
     as no evidence that a bucket is the repository's. None when the context
     is absent, not a regular file, oversized or malformed, when its sanitized
-    session id is not the folder's name, or when `project_dir` no longer
-    exists. Reads only; never raises.
+    session id is not the folder's name, or when `project_dir` is absent. A
+    `project_dir` on a drive that is not mounted reads as absent, and its
+    line is dropped with it. A `project_dir` whose stat fails for any other
+    cause (no permission, an I/O error) is not shown gone, and keeps its
+    line. Reads only; never raises.
     """
     try:
         context = read_session_record(entry)
@@ -683,7 +689,12 @@ def _pruned_session_line(entry: Path) -> str | None:
             return None
         if _UNSAFE_SLUG_CHARS_RE.sub("_", session_id) != entry.name:
             return None
-        os.stat(project_dir)
+        try:
+            os.stat(project_dir)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError:
+            pass
         line = {"session_id": session_id, "project_dir": project_dir}
         # `read_session_record` gives a zone-aware ISO start or none at all.
         if started_at is not None:
@@ -808,10 +819,18 @@ def _lock_ledger_bounded(fd: int, wait: bool = True) -> bool:
     return False
 
 
+_NOT_A_REGULAR_FILE = "it is not a regular file"
+
+
+class _LedgerNotRegular(Exception):
+    """The file opened at the ledger's path is not a regular file."""
+
+
 def _open_locked_ledger(ledger: Path, wait: bool = True) -> int | None:
     """Open the ledger for append and take its exclusive lock; return the fd,
-    or None when the path is not a regular file or the lock stayed held past
-    the bounded retry (`_lock_ledger_bounded`).
+    or None when the lock stayed held past the bounded retry
+    (`_lock_ledger_bounded`). Raises `_LedgerNotRegular` when the opened
+    file is not a regular one.
 
     A compaction renames a new file over the ledger, so a writer that opened
     the old file and then waited for the lock would append to a file no one
@@ -828,8 +847,7 @@ def _open_locked_ledger(ledger: Path, wait: bool = True) -> int | None:
         try:
             held = os.fstat(fd)
             if not stat.S_ISREG(held.st_mode):
-                os.close(fd)
-                return None
+                raise _LedgerNotRegular()
             if not _lock_ledger_bounded(fd, wait):
                 # Another session end holds the lock too long: skip this
                 # evidence line rather than hang the hook.
@@ -877,6 +895,7 @@ def _ledger_cause(exc: BaseException) -> str:
 
 def _append_ledger_line(
     slug_dir: Path, line: str, wait: bool = True, faults: list | None = None,
+    landed: list | None = None,
 ) -> bool:
     """Append `line` to the slug's prune ledger. Never raises. False when the
     line was not written: the ledger could not be opened and locked (another
@@ -891,14 +910,19 @@ def _append_ledger_line(
     the line never joins onto a record that was cut short.
 
     `faults`, when given, gets the cause of a failure that a later sweep
-    would meet again (a ledger that is not a regular file, an open or write
-    the OS refuses); a held lock adds nothing, since it clears on its own.
+    would meet again (a ledger that is not a regular file, whether the lstat
+    or the opened descriptor shows it, an open or write the OS refuses); a
+    held lock adds nothing, since it clears on its own. `landed`, when
+    given, gets one item when this call wrote the line: a line skipped as
+    already held adds nothing.
 
     Refuses a ledger that is a symlink or not a regular file. O_NOFOLLOW
     refuses a symlink planted after the lstat, and O_NONBLOCK keeps a planted
     FIFO from hanging the hook on open. The append and any compaction run
     under an exclusive lock, so concurrent session ends do not interleave.
-    A write that fails partway is cut back, so no partial line remains, and
+    The written line is flushed to disk before the answer, since the caller
+    removes the session's folder on True. A write that fails partway, or a
+    line that cannot be flushed, is cut back, so no partial line remains, and
     answers False, as any failure before the line was written does; a
     failure after it (the compaction) answers True.
     """
@@ -907,12 +931,16 @@ def _append_ledger_line(
         ledger = slug_dir / PRUNE_LEDGER_NAME
         try:
             if not stat.S_ISREG(os.lstat(ledger).st_mode):
-                _note_fault(faults, "it is not a regular file")
+                _note_fault(faults, _NOT_A_REGULAR_FILE)
                 return False
         except FileNotFoundError:
             pass
         try:
             fd = _open_locked_ledger(ledger, wait)
+        except _LedgerNotRegular:
+            # Swapped in after the lstat: as lasting as one found by it.
+            _note_fault(faults, _NOT_A_REGULAR_FILE)
+            return False
         except OSError as exc:
             # A symlink planted after the lstat (O_NOFOLLOW refuses it), or
             # any other failed open (a read-only ledger or file system, a
@@ -932,12 +960,18 @@ def _append_ledger_line(
                 data = b"\n" + data
             try:
                 _write_all(fd, data)
+                # The caller removes the session's folder next, so the line
+                # must be on disk first: a crash would otherwise lose both.
+                os.fsync(fd)
             except BaseException:
                 # A short write (ENOSPC) would leave a partial line the next
-                # append joins onto; cut back to the last whole line.
+                # append joins onto, and a line that could not be flushed is
+                # not known to be kept; cut back to the last whole line.
                 os.ftruncate(fd, before)
                 raise
             written = True
+            if landed is not None:
+                landed.append(True)
             size = os.fstat(fd).st_size
             if size > _PRUNE_LEDGER_COMPACT_BYTES:
                 _compact_ledger(ledger, fd, size)
@@ -961,6 +995,7 @@ def _note_fault(faults: list | None, cause: str) -> None:
 
 def _record_pruned_session(
     slug_dir: Path, entry: Path, wait: bool = True, faults: list | None = None,
+    landed: list | None = None,
 ) -> bool:
     """Record `entry`'s evidence in the slug's prune ledger before it is reaped.
 
@@ -968,13 +1003,14 @@ def _record_pruned_session(
     is added to `faults` for the sweep's one warning (`_warn_ledger_fault`);
     every other error is silent. Returns `_append_ledger_line`'s answer: False when the line was not written (the
     ledger could not be opened and locked, or the write failed), which keeps
-    the folder for a later sweep. True when the line was written or there is
-    no line to write (no usable evidence).
+    the folder for a later sweep. True when the line was written, the ledger
+    already held it, or there is no line to write (no usable evidence);
+    `landed` gets an item only in the first of those.
     """
     line = _pruned_session_line(entry)
     if line is None:
         return True
-    return _append_ledger_line(slug_dir, line, wait, faults)
+    return _append_ledger_line(slug_dir, line, wait, faults, landed)
 
 
 def _dir_max_child_mtime(entry: Path, glob: str = "*.json") -> float | None:

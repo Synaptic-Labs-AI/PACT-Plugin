@@ -19,7 +19,7 @@ REFUSED = 65
 
 def _show(tmp_path: Path, **extra: str) -> subprocess.CompletedProcess:
     """Run `backlog.py show` in a folder with no repository in or above it,
-    with only the environment named here."""
+    with only the environment named here and the suite's marker redirect."""
     home = tmp_path / "home"
     cwd = tmp_path / "work"
     home.mkdir(exist_ok=True)
@@ -31,6 +31,10 @@ def _show(tmp_path: Path, **extra: str) -> subprocess.CompletedProcess:
         "GIT_CEILING_DIRECTORIES": str(tmp_path),
         **extra,
     }
+    # The embedding-marker redirect the suite's conftest sets, so the child's
+    # markers land in the test's directory, not the real /tmp.
+    if os.environ.get("PACT_TEST_MARKER_DIR"):
+        env["PACT_TEST_MARKER_DIR"] = os.environ["PACT_TEST_MARKER_DIR"]
     return subprocess.run(
         [os.path.abspath(sys.executable), str(CLI), "show"],
         capture_output=True, text=True, timeout=60, env=env, cwd=str(cwd),

@@ -792,6 +792,27 @@ def test_a_computed_callee_call_is_found(tmp_path, monkeypatch):
     }, found
 
 
+def test_a_pass_opened_in_a_package_init_is_a_census_root(tmp_path, monkeypatch):
+    """`_pass_openings` reads every module under `hooks/`, a package's
+    `__init__.py` among them, the population the pass-entry pin below feeds.
+    RED WHEN an opening in an `__init__.py` is no root of the census."""
+    import sys
+
+    scripts, hooks = tmp_path / "scripts", tmp_path / "hooks"
+    (hooks / "pkg").mkdir(parents=True)
+    scripts.mkdir()
+    opening = "def run():\n    with git_results_pass():\n        work()\n\ndef work():\n    pass\n"
+    (hooks / "pkg" / "__init__.py").write_text(opening)
+    (hooks / "pkg" / "plain.py").write_text(opening)
+    analyser = sys.modules[route_analyser.__name__]
+    monkeypatch.setattr(analyser, "PLUGIN_ROOT", tmp_path)
+    monkeypatch.setattr(analyser, "SCRIPTS", scripts)
+    monkeypatch.setattr(analyser, "_PROJECT_ROOTS", (scripts, hooks))
+    assert sorted(_pass_openings(_DetectionGraph())) == [
+        ("pkg", "run <pass opening>"), ("pkg.plain", "run <pass opening>"),
+    ]
+
+
 def test_the_passes_are_entered_only_as_with_items_the_census_reads():
     """Pin for the pass-entry ban over production code: every module in the
     memory scripts (`SCRIPTS`) and in `hooks/`, the population
@@ -1750,7 +1771,8 @@ class TestEveryRouteEntryConditionIsARoute:
             "renders the record the store returned for the command's envelope"
         ),
         ("call", "<call to no function cli: state.get>"): (
-            "reads the legacy-bucket state the store recorded at construction, for the rekey verdict"
+            "reads the legacy-bucket state the store last recorded, at construction or on a later read, "
+            "for the rekey verdict"
         ),
         ("call", "<call to no function cli: db_sqlite3.connect>"): (
             "opens the temporary file copy a rekey dry run computes on; it asks git nothing"
@@ -2567,8 +2589,10 @@ class TestEveryRouteEntryConditionIsARoute:
 
         assert sorted(setters(ast.parse("setattr(memory, '_project_id', x)\nobject.__setattr__(m, 'a', 1)\n"
                                         "m.__dict__.update(a=1)\nself.__dict__['_project_id'] = None\n"
+                                        "vars(memory)['_project_id'] = None\n"
                                         "d.update(a=1)\n"))) == sorted([
             "setattr(memory, '_project_id', x)", "object.__setattr__(m, 'a', 1)", "m.__dict__", "self.__dict__",
+            "vars(memory)",
         ])  # control: each form is found, a plain dict update is not
         # The memory scripts and every hook, which import memory_api too (the
         # backlog writer builds a PACTMemory).
@@ -3224,22 +3248,46 @@ def test_the_recording_monkeypatch_records_each_input_it_changes():
     `os.environ` as an item, and an attribute it deletes, as it records
     `setenv`, `setattr` and `chdir`; each change is undone."""
     import os
-    import types
 
-    holder = types.SimpleNamespace(found=1)
+    from scripts import memory_api
+
     patch = _RecordingMonkeyPatch()
     try:
         patch.delenv("PACT_TEST_RECORDED_ABSENT", raising=False)
         patch.setitem(os.environ, "PACT_TEST_RECORDED_ITEM", "1")
         patch.delitem(os.environ, "PACT_TEST_RECORDED_DELETED", raising=False)
-        patch.delattr(holder, "found")
+        patch.delattr(memory_api, "resolve_db_path")
+        patch.setattr(memory_api.PACTMemory, "list", lambda self: [])
+        patch.setattr("scripts.memory_api.is_canonical", lambda value: True)
         assert patch.driven == {
             ("env", "PACT_TEST_RECORDED_ABSENT"), ("env", "PACT_TEST_RECORDED_ITEM"),
-            ("env", "PACT_TEST_RECORDED_DELETED"), ("call", "found"),
+            ("env", "PACT_TEST_RECORDED_DELETED"), ("call", "resolve_db_path"), ("call", "list"),
+            ("call", "is_canonical"),
         }, patch.driven
     finally:
         patch.undo()
-    assert holder.found == 1 and "PACT_TEST_RECORDED_ITEM" not in os.environ
+    assert hasattr(memory_api, "resolve_db_path") and "PACT_TEST_RECORDED_ITEM" not in os.environ
+
+
+def test_a_patch_of_an_unrelated_object_drives_nothing():
+    """A route that patches an attribute of an object no project module
+    defines (a namespace, a standard-library module) is not recorded as
+    driving the project function of the same name. RED WHEN a patch is
+    recorded by its attribute name alone."""
+    import os
+    import types
+
+    holder = types.SimpleNamespace(resolve_db_path=1, is_canonical=1)
+    patch = _RecordingMonkeyPatch()
+    try:
+        patch.setattr(holder, "resolve_db_path", 2)
+        patch.delattr(holder, "is_canonical")
+        patch.setattr(os, "getcwd", os.getcwd)
+        patch.setattr("os.path.realpath", os.path.realpath)
+        assert patch.driven == set(), patch.driven
+    finally:
+        patch.undo()
+    assert (holder.resolve_db_path, holder.is_canonical) == (1, 1)
 
 
 def test_an_attribute_s_values_are_cached_under_their_own_key(tmp_path, monkeypatch):
@@ -3313,17 +3361,21 @@ def test_a_held_value_proof_does_not_reuse_a_freed_node(tmp_path, monkeypatch):
     assert len(handed) >= 3 and len({id(node) for node in handed}) == 1, handed
 
 
-def test_a_field_answer_is_read_again_once_more_modules_load(tmp_path, monkeypatch):
+@pytest.mark.parametrize("later", [
+    "class B:\n    def set(self):\n        self.name = 'b'\n",
+    "class B:\n    name: str = 'b'\n",
+], ids=["a-def-that-writes-it", "a-field-default-and-no-def"])
+def test_a_field_answer_is_read_again_once_more_modules_load(tmp_path, monkeypatch, later):
     """`_field_values` caches what an attribute can hold; a module loaded
-    after the first answer can add a writer of it, so the answer is read
-    again rather than served short."""
+    after the first answer can add a value of it, with a def or with none,
+    so the answer is read again rather than served short."""
     import sys
 
     package = tmp_path / "pkg"
     package.mkdir()
     (package / "__init__.py").write_text("")
     (package / "m.py").write_text("class A:\n    def set(self):\n        self.name = 'a'\n")
-    (package / "m2.py").write_text("class B:\n    def set(self):\n        self.name = 'b'\n")
+    (package / "m2.py").write_text(later)
     monkeypatch.setattr(sys.modules[route_analyser.__name__], "_PROJECT_ROOTS", (tmp_path,))
     graph = _DetectionGraph()
     assert graph.load("pkg.m")
@@ -3463,7 +3515,8 @@ def test_a_rebound_parameter_is_proved_only_by_every_binding(tmp_path, monkeypat
     "def register():\n    _TABLE['b'] = reads\n",
     "def register():\n    _TABLE.update(b=reads)\n",
     "def register():\n    _TABLE.setdefault('b', reads)\n",
-    "def register():\n    _TABLE |= {'b': reads}\n",
+    "def register():\n    global _TABLE\n    _TABLE |= {'b': reads}\n",
+    "_TABLE |= {'b': reads}\n",
     "_TABLE['b'] = reads\n",
 ])
 def test_a_table_written_after_its_display_is_listed_unresolved(tmp_path, monkeypatch, write):

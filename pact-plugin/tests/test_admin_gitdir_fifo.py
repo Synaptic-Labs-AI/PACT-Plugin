@@ -44,6 +44,10 @@ def _env(tmp_path):
     (tmp_path / "home" / ".claude").mkdir(parents=True, exist_ok=True)
     env.update(HOME=str(tmp_path / "home"), CLAUDE_CONFIG_DIR=str(tmp_path / "home" / ".claude"),
                PACT_TEST_MEMORY_DIR=str(tmp_path / "mem"))
+    # The embedding-marker redirect the suite's conftest sets, so the child's
+    # markers land in the test's directory, not the real /tmp.
+    if os.environ.get("PACT_TEST_MARKER_DIR"):
+        env["PACT_TEST_MARKER_DIR"] = os.environ["PACT_TEST_MARKER_DIR"]
     return env
 
 

@@ -20,10 +20,16 @@ def _memory(tmp_path, monkeypatch):
 
 
 def _poke(record):
-    record["candidate"] = "poked"
-    for value in record.values():
-        if isinstance(value, list):
-            value.append("poked")
+    """Change the record at every depth: each list grows and each dict gains
+    a key, so a copy that shares any nested value is seen."""
+    if isinstance(record, dict):
+        for value in list(record.values()):
+            _poke(value)
+        record["candidate"] = "poked"
+    elif isinstance(record, list):
+        for value in list(record):
+            _poke(value)
+        record.append("poked")
 
 
 def test_status_and_save_hand_out_copies(tmp_path, monkeypatch):

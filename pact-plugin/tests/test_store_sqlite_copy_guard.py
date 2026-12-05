@@ -58,7 +58,7 @@ def _store_fixtures(directory=None):
     that reach the store, directly or through another fixtures module."""
     directory = TESTS / "fixtures" if directory is None else directory
     trees = {path.stem: ast.parse(path.read_text(encoding="utf-8")) for path in directory.glob("*.py")}
-    found = {stem for stem, tree in trees.items() if _reads_the_store(tree, frozenset())}
+    found = {stem for stem, tree in trees.items() if _reads_the_store(tree, frozenset(), {})}
     while True:
         more = {stem for stem, tree in trees.items() if stem not in found and _imports_a_store_fixture(tree, found)}
         if not more:
@@ -66,15 +66,45 @@ def _store_fixtures(directory=None):
         found |= more
 
 
-def _reads_the_store(tree, store_fixtures=None):
-    """A module reads the store when it imports the memory scripts, or a
-    fixtures module that does. A store reached only through a conftest
-    fixture argument is not seen."""
+def _store_helpers(directory=None):
+    """{module: the names in it that reach the store} for each support module
+    beside the tests (`helpers.py` and its like, not a test module and not
+    conftest, which no test imports). A top-level function reaches the store
+    when its own body imports the memory scripts or a store fixture
+    (`helpers.cli_envelope` imports `scripts.cli` where it runs); an import
+    outside every function makes the whole module reach it (`"*"`)."""
+    directory = TESTS if directory is None else directory
+    fixtures = _store_fixtures(directory / "fixtures") if (directory / "fixtures").is_dir() else frozenset()
+    found = {}
+    for path in directory.glob("*.py"):
+        if path.name.startswith("test_") or path.stem in ("conftest", "__init__"):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        functions = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        outside = ast.Module(body=[node for node in tree.body if node not in functions], type_ignores=[])
+        names = {"*"} if _reads_the_store(outside, fixtures, {}) else {
+            node.name for node in functions if _reads_the_store(node, fixtures, {})
+        }
+        if names:
+            found[path.stem] = frozenset(names)
+    return found
+
+
+def _reads_the_store(tree, store_fixtures=None, store_helpers=None):
+    """A module reads the store when it imports the memory scripts, a
+    fixtures module that does, or a name of a support module that does
+    (`_store_helpers`; the whole module imported counts). A store reached
+    only through a conftest fixture argument is not seen."""
     if store_fixtures is None:
         store_fixtures = _store_fixtures()
+    if store_helpers is None:
+        store_helpers = _store_helpers()
     if _imports_a_store_fixture(tree, store_fixtures):
         return True
     for module, name in _imports(tree):
+        reaching = store_helpers.get(module)
+        if reaching and (name is None or "*" in reaching or name in reaching):
+            return True
         parts = module.split(".")
         if parts[0] == "scripts" and (
             (len(parts) > 1 and parts[1] in MEMORY_MODULES) or name in MEMORY_MODULES
@@ -100,12 +130,12 @@ def _imports_stdlib_sqlite3(tree):
 
 def _offenders():
     found = set()
-    store_fixtures = _store_fixtures()
+    store_fixtures, store_helpers = _store_fixtures(), _store_helpers()
     for path in sorted(TESTS.rglob("*.py")):
         if "__pycache__" in path.parts:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        if _reads_the_store(tree, store_fixtures) and _imports_stdlib_sqlite3(tree):
+        if _reads_the_store(tree, store_fixtures, store_helpers) and _imports_stdlib_sqlite3(tree):
             found.add(path.relative_to(TESTS).as_posix())
     return found
 
@@ -164,6 +194,51 @@ def test_the_guard_sees_a_store_reached_through_a_fixtures_module():
     for source, offends in cases.items():
         tree = ast.parse(source)
         assert (_reads_the_store(tree, store_fixtures) and _imports_stdlib_sqlite3(tree)) is offends, source
+
+
+def test_the_guard_sees_a_store_reached_through_a_support_module(tmp_path):
+    """RED WHEN a module that imports a store-reaching name of a support
+    module (or the whole module) and the standard `sqlite3` escapes, or a
+    name of it that never reaches the store is counted."""
+    (tmp_path / "support.py").write_text(
+        "import json\n\n"
+        "def run_cli(argv):\n    from scripts.cli import main\n    return main(argv)\n\n"
+        "def plain():\n    return json.dumps({})\n"
+    )
+    (tmp_path / "whole.py").write_text("from scripts.database import db_connection\n\ndef anything():\n    pass\n")
+    (tmp_path / "test_not_support.py").write_text("from scripts.database import db_connection\n")
+    helpers = _store_helpers(tmp_path)
+    assert helpers == {"support": {"run_cli"}, "whole": {"*"}}
+    cases = {
+        "import sqlite3\nfrom support import run_cli\n": True,
+        "import sqlite3\nimport support\n": True,
+        "import sqlite3\nfrom support import plain\n": False,
+        "import sqlite3\nfrom whole import anything\n": True,
+        "import sqlite3\nfrom other import run_cli\n": False,
+    }
+    for source, offends in cases.items():
+        tree = ast.parse(source)
+        assert (_reads_the_store(tree, frozenset(), helpers) and _imports_stdlib_sqlite3(tree)) is offends, source
+
+
+def test_a_file_name_is_a_uri_only_when_the_open_says_so(tmp_path, monkeypatch):
+    """The probe names the file SQLite opens: `file:store.db` is a URI with
+    `uri=True` and a plain path, colon included, without it. RED WHEN the
+    probe reads every `file:` name as a URI."""
+    import os
+
+    from fixtures.sqlite_copy_probe import _file_of
+
+    monkeypatch.chdir(tmp_path)
+    assert _file_of("file:store.db", True) == os.path.realpath("store.db")
+    assert _file_of("file:store.db", False) == os.path.realpath("file:store.db")
+    assert _file_of("file:store.db?mode=memory", True) is None
+
+
+def test_the_real_cli_helper_is_a_store_helper():
+    """Control on the real support modules: `helpers.cli_envelope` runs the
+    memory CLI in process. RED WHEN the scan does not find it."""
+    assert "cli_envelope" in _store_helpers().get("helpers", ())
 
 
 def test_a_store_fixture_is_found_through_a_chain_of_fixtures(tmp_path):

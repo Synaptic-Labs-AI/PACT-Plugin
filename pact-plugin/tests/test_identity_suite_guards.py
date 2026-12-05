@@ -488,9 +488,15 @@ class TestCommentCopiesEqualTheShippedConstants:
 
 
 class TestIdentityFilesCarryNoPlanningLabels:
-    """The files this change created, the two LLM-loaded files it edits and
-    the memory scripts and backlog resolver it edits carry no planning
-    labels, each scanned whole.
+    """The files this change created, the LLM-loaded files it edits (but one,
+    below) and the memory scripts and backlog resolver it edits carry no
+    planning labels, each scanned whole.
+
+    NOT SCANNED: `protocols/pact-protocols.md`. Its own vocabulary (phase
+    names, agreement levels, the numbered systems) reads as labels on a
+    hundred lines the change did not touch, and the one paragraph the change
+    edits there is the byte-compared copy of the same paragraph in
+    `protocols/pact-state-recovery.md`, which is scanned.
 
     The population is exactly CREATED, LLM_EDITED and SCRIPTS, listed by
     hand and read from no git history, so the scan means the same on a
@@ -517,7 +523,10 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "skills/pact-memory/scripts/working_memory.py",
         "hooks/shared/backlog.py",
     )
-    # Every file this change created.
+    # Every file this change created. Nothing in the tree marks a file as
+    # created by this change, so no arm can tell that one is missing here: a
+    # new module is listed by hand, and the list is checked against git's
+    # added files when the change is reviewed.
     CREATED = (
         "skills/pact-memory/scripts/project_identity.py",
         "tests/fixtures/code_readers.py",
@@ -540,6 +549,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_bare_repo_marker.py",
         "tests/test_bucket_evidence_reused_folder.py",
         "tests/test_bucket_row_counts_raise_store_faults.py",
+        "tests/test_canonical_host_labels.py",
         "tests/test_catchup_status_text.py",
         "tests/test_catchup_store_postponement.py",
         "tests/test_catchup_without_vector_table.py",
@@ -651,7 +661,17 @@ class TestIdentityFilesCarryNoPlanningLabels:
     )
     # The LLM-loaded files this change edited, where no planning reference
     # may stand anywhere in the file.
-    LLM_EDITED = ("skills/pact-memory/SKILL.md", "agents/pact-secretary.md")
+    LLM_EDITED = (
+        "skills/pact-memory/SKILL.md",
+        "agents/pact-secretary.md",
+        "commands/prune-memory.md",
+        "protocols/pact-state-recovery.md",
+        "reference/config.md",
+        "skills/pact-handoff-harvest/SKILL.md",
+        "skills/pact-memory/references/memory-patterns.md",
+    )
+    # The edited LLM-loaded file the scan leaves out (see the class docstring).
+    LLM_NOT_SCANNED = "protocols/pact-protocols.md"
     # Text in the LLM-loaded files that reads as a label and is not one,
     # each with its reason, removed before the scan.
     LLM_EXEMPT = {
@@ -661,6 +681,14 @@ class TestIdentityFilesCarryNoPlanningLabels:
         # The five numbered PACT systems (the intelligence checkpoint, the
         # autonomy rules) are terms of the protocol the agent follows.
         "agents/pact-secretary.md": (re.compile(r"\bS[1-5]\b"),),
+        "protocols/pact-state-recovery.md": (re.compile(r"\bS[1-5]\b"),),
+        # The agent role whose findings a harvest reads, not a review lane.
+        "skills/pact-handoff-harvest/SKILL.md": (re.compile(r"\b[Aa]n [a]uditor (?:carries|as having)\b"),),
+        # A fictional pull request in an example memory, and a processor's name.
+        "skills/pact-memory/references/memory-patterns.md": (
+            re.compile(r"PR " + "#" + r"234\b"),
+            re.compile(r"\bM1(?= Mac\b|\")"),
+        ),
     }
 
     LABELS = (
@@ -865,6 +893,13 @@ class TestIdentityFilesCarryNoPlanningLabels:
             text = exempt.sub("", text)
         assert self._hits(text) == [], f"planning labels in {relpath}"
 
+    def test_the_file_left_out_would_fail_the_scan(self):
+        """The exclusion is needed: the file is flagged whole. RED WHEN it
+        reads clean, and so belongs in LLM_EDITED."""
+        text = (PLUGIN_ROOT / self.LLM_NOT_SCANNED).read_text(encoding="utf-8")
+        assert self.LLM_NOT_SCANNED not in self.LLM_EDITED
+        assert self._hits(text), self.LLM_NOT_SCANNED
+
     @pytest.mark.parametrize("relpath", sorted(LLM_EXEMPT))
     def test_each_exemption_removes_text_the_scan_flags(self, relpath):
         """Each exemption is needed: the file's text it removes is flagged
@@ -874,6 +909,28 @@ class TestIdentityFilesCarryNoPlanningLabels:
             matched = exempt.findall(text)
             assert matched, (relpath, exempt.pattern)
             assert all(self._hits(found) for found in set(matched)), (relpath, matched)
+
+
+def test_every_created_test_module_lists_its_text_pins():
+    """A created test module that looks a literal up in Python source or a
+    docstring keeps a `_KEPT_TEXT_PINS` table and checks it with
+    `kept_pin_mismatch`, so each pinned wording has a stated reason. RED WHEN
+    a module pins such text and keeps no checked table."""
+    from fixtures.code_readers import source_text_pins
+
+    created = [
+        PLUGIN_ROOT / relpath for relpath in TestIdentityFilesCarryNoPlanningLabels.CREATED
+        if Path(relpath).name.startswith("test_") and relpath.endswith(".py")
+    ]
+    pinning, unchecked = 0, {}
+    for path in created:
+        source = path.read_text(encoding="utf-8")
+        pins = source_text_pins(source)
+        pinning += bool(pins)
+        if pins and not ("_KEPT_TEXT_PINS = " in source and "kept_pin_mismatch(" in source):
+            unchecked[path.name] = sorted(pins)
+    assert pinning >= 10, pinning  # control: the detector finds the pinning modules
+    assert unchecked == {}, unchecked
 
 
 # The exact-text pins this module keeps: a function here that reads Python

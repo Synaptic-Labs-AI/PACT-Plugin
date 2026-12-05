@@ -19,12 +19,12 @@ def _status(monkeypatch, tmp_path, unknown):
 
 def test_a_missing_vector_table_is_named(tmp_path, monkeypatch):
     """RED WHEN the status says the table could not be queried."""
-    result = _status(monkeypatch, tmp_path, "vector_table_missing")
+    result = _status(monkeypatch, tmp_path, embedding_catchup.UnembeddedResult.NO_VECTOR_TABLE)
     assert result["status"] == "degraded", result
     assert "no vector table" in result["message"], result
     assert "could not query" not in result["message"], result
 
 
 def test_control_a_failed_query_still_says_unknown(tmp_path, monkeypatch):
-    result = _status(monkeypatch, tmp_path, "query_failed")
+    result = _status(monkeypatch, tmp_path, embedding_catchup.UnembeddedResult.QUERY_FAILED)
     assert result["status"] == "error" and "UNKNOWN" in result["message"], result

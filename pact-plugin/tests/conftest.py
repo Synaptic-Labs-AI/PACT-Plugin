@@ -8,6 +8,9 @@ This conftest.py is intentionally thin. It owns:
 - the suite-wide CLAUDE.md resolution redirect (``_isolate_claude_md_target``,
   opt-out via the ``claude_md_ambient`` marker)
 
+Platforms: Linux decides (CI runs there); macOS is a development platform,
+so a shell fixture uses POSIX sh and `printf`, never a GNU-only form.
+
 Concern-specific helpers live in tests/fixtures/<concern>.py and are
 imported directly by the test files that need them (direct-import
 symbols); pytest-fixture-injected symbols would need a conftest
@@ -1029,6 +1032,14 @@ def _confine_embedding_markers(tmp_path_factory, monkeypatch):
     module some tests import is pointed at the same directory, so a marker
     it writes is one the importer-id guard sees. A test that sets
     `_MARKER_DIR` itself replaces this one for that test.
+
+    NOT COVERED: a child whose environment the test builds without this
+    variable. It writes its marker in the real /tmp while it runs and
+    removes it at exit (a killed child leaves it), so a test that runs a
+    memory verb in a child passes the variable on.
+
+    One directory per test, not one per session: a marker one test writes
+    must not be the "already attempted" the next test reads.
     """
     try:
         from scripts import memory_init

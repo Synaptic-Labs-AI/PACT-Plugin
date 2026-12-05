@@ -34,9 +34,13 @@ Commands:
     project-id show      Report the detected project id, how it was decided,
                          and every populated bucket; this checkout's own
                          bucket carries its rekey command.
-    project-id rekey --from=BUCKET [--to=ID] [--apply]
+    project-id rekey --from=BUCKET [--to=ID] [--dry-run | --apply]
                          Move every row of one bucket to an id. A dry run
                          unless --apply is given; --candidates lists buckets.
+                         --only-placed-here moves only the rows this checkout
+                         placed; --from-another-repository and
+                         --into-another-repository confirm a move that
+                         crosses repositories.
 """
 
 from __future__ import annotations
@@ -945,6 +949,15 @@ def cmd_setup(args, db_path=None):
 
         try:
             initialize_database(db_path)
+            # THE REPEAT CAN SUCCEED where the first run met a passing
+            # condition (a lock another process held): the store is then
+            # initialised, and that is what setup reports.
+            if ensure_initialized(db_path=db_path):
+                _success({
+                    "status": "ready",
+                    "message": "Memory system initialized successfully",
+                    "details": get_setup_status(),
+                })
         except (db_sqlite3.DatabaseError, PermissionError) as exc:
             # A PERMISSION FAULT GOES THE SAME WAY: a store folder this process
             # may not search is named with what to check, as every verb names it.

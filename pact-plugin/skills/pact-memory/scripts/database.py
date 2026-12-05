@@ -232,8 +232,11 @@ def get_db_path() -> Path:
     # A single call that returns the path and the origin together would remove
     # this one, at the cost of moving the `DB_FILENAME` composition out of
     # `resolve_db_path`, which a test pins as the ONE composing site.
-    # A READ CREATES NOTHING, its directory included: inside a read scope an
-    # absent store is refused (`get_connection`), so no tree is built for it.
+    # INSIDE A READ SCOPE NOTHING IS CREATED, the directory included: an
+    # absent store is refused there (`get_connection`), so no tree is built
+    # for it. A read verb that finds NO store in the default location does not
+    # open the scope: that first operation creates the store, as it did before
+    # the scope existed (`memory_api._ensure_ready_for_read`).
     if store_path_origin() in DERIVED_STORE_ORIGINS and not read_only_scope_active():
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     return path
@@ -267,7 +270,7 @@ def get_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
     # Track whether the DB file is newly created for permission hardening
     is_new = not path.exists()
 
-    # A READ NEVER CREATES A STORE. Inside a read scope an absent store is
+    # THE READ SCOPE NEVER CREATES A STORE. Inside it an absent store is
     # refused before the pre-create below and before `sqlite3.connect`, both
     # of which would leave a 0-byte file behind. This is the error sqlite
     # itself raises for a read-only open of a missing file.
@@ -1193,8 +1196,11 @@ def _unusable_identifier(value: object) -> bool:
 CANONICAL_ID_MAX_LENGTH = 255
 
 # Host: lowercase, alnum at BOTH ends, dots, hyphens and underscores (an ssh
-# alias, or a resolvable name such as a docker-compose service) only inside, and no two dots together (an empty label names no
-# host). The
+# alias, or a resolvable name such as a docker-compose service) only inside.
+# A dot is followed by neither a dot (an empty label names no host) nor a
+# hyphen (no label starts with one). A label may END in a hyphen or an
+# underscore (`a-.b`): the remote parser gives an id for such a host, so the
+# grammar takes it. The
 # optional port sits in the HOST position and nowhere else; a colon anywhere
 # else is refused by the segment class. `[1-9]` rejects a leading zero (and
 # zero itself); the 65535 ceiling is checked numerically because a regex
@@ -2245,14 +2251,17 @@ def folded_github_id(value: Any, what: str) -> Any:
     the pin's one port rule (`_github_folded_pin`); any other port is kept.
     Any
     other host's value is returned unchanged except that, as for every
-    value, leading and trailing spaces are stripped first, as a pin's are (a
-    tab is a control character, refused before the fold); a non-string is
+    value, leading and trailing spaces are stripped first, as a pin's are; a non-string is
     returned unchanged, and so is a value with no `/` (a folder name, even
     one that spells a GitHub host). THE ONE FOLD for a save or
     update payload and a rekey target.
 
     Raises ValueError naming `what` and `PATH_PARAMETER_RULE` for a value
-    holding a `/` and a `;` anywhere (host, port or path), on any host. Raises ValueError naming `what` and `GITHUB_ID_RULE` for a port-less
+    holding a `/` and a `;` anywhere (host, port or path), on any host. Raises
+    ValueError naming `what` for a GitHub-host value holding a control
+    character or a lone surrogate: the pin reader below takes a pin FILE's
+    first line, so without this refusal such a value would be cut at the
+    character and the part before it returned as the id. Raises ValueError naming `what` and `GITHUB_ID_RULE` for a port-less
     github.com value no pin may hold (`github.com/Acme`,
     `github.com/o/r.git.git`): no GitHub remote gives such an id, so rows
     filed under it are rows no session reads."""
@@ -2270,6 +2279,11 @@ def folded_github_id(value: Any, what: str) -> Any:
     host, colon, port = hostport.partition(":")
     if host.lower() not in ("github.com", "www.github.com", "ssh.github.com"):
         return value
+    if _unusable_identifier(value):
+        raise ValueError(
+            f"{what} holds a control character or a lone surrogate, so it "
+            "names no bucket."
+        )
     if github_default_port(host.lower(), colon, port):
         # An empty port (`github.com:/o/r`) is no canonical id, so it is
         # dropped before the pin's reader sees it; the rule is the pin's.
@@ -2387,7 +2401,9 @@ def checkout_is_same_owner(checkout: str, own_id: str, own_url: Optional[str]) -
     or, with no usable pin, the first origin url of its own config
     (`origin_url_in_config`) is EXACTLY `own_url`, the url this session's id
     comes from (None when its id comes from a pin), compared as written, not
-    normalized. A pin the resolver would ignore is ignored here too.
+    normalized. A pin the resolver would ignore (a symlink, a rejected value)
+    is ignored here too. A pin file that cannot be READ is not ignored: it
+    answers nothing, so the checkout is not the same owner whatever its url.
 
     FILES ONLY, NO GIT: no git command runs on a path a store row names. So
     only a checkout whose `.git` is a directory is judged, read straight from
@@ -2981,8 +2997,8 @@ def rekey_project(
     staying original gains no edge into the target bucket). `relations_repointed` counts each re-pointed
     relation with at least one end on such a row ONCE, taken before the move, so an edge whose
     two ends both merge is one edge and so is a SELF-relation. A re-pointed
-    edge that already exists under the target is dropped as an exact
-    duplicate: the key `(source_file, target_file, relationship)` includes the
+    edge that already exists under the target is counted too, and dropped as
+    an exact duplicate: the key `(source_file, target_file, relationship)` includes the
     relationship, so no relationship is ever lost and there is no
     `relations_conflicted` counter to match `links_conflicted`.
 

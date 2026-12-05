@@ -1700,3 +1700,24 @@ def test_the_include_scan_reads_a_quoted_subsection_as_git_does(tmp_path, form):
         name.split(".")[0] in ("include", "includeif") for name in listed.stdout.split()
     )
     assert pi._holds_include_section(pi.read_git_file(config)) == git_says, form
+
+
+# The exact-text pins this module keeps: a function here that reads Python
+# source or a docstring and looks a literal up in it must be listed with why
+# a behaviour check cannot stand in for it.
+_KEPT_TEXT_PINS = {
+    "TestOverrideContract.test_the_reason_token_is_documented": (
+        "the docstring is the list a consumer reads the reason tokens from; the tokens are taken from the "
+        "reader's code and looked up in it, so the two cannot drift"
+    ),
+}
+
+def test_each_kept_text_pin_names_a_pin_here():
+    """Every function here that pins Python source or docstring text is in
+    `_KEPT_TEXT_PINS` with a reason, and every function listed there still
+    pins it."""
+    import sys
+
+    from fixtures.code_readers import kept_pin_mismatch
+
+    assert kept_pin_mismatch(sys.modules[__name__], _KEPT_TEXT_PINS) == {"unlisted": [], "stale": []}

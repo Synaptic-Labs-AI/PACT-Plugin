@@ -164,6 +164,56 @@ def test_more_text_less_memories_than_one_batch_do_not_starve_the_rest(
     assert set(_vectors(store)) == {"later"}
 
 
+def test_the_model_runs_at_most_limit_times_past_text_less_memories(tmp_path, monkeypatch, no_ram_gate):
+    """40 pending memories, the 3 oldest with nothing to embed, and a limit of
+    5. RED WHEN each wider batch embeds another batch of new memories, so the
+    pass runs the model for more than `limit` memories."""
+    rows = [(f"e{index}", None, "p", {"lessons_learned": "{}"}) for index in range(3)]
+    rows += [(f"m{index:02d}", f"text {index}", "p") for index in range(40)]
+    store = _store(tmp_path, rows, [])
+    calls = []
+
+    def model(text):
+        calls.append(text)
+        return [0.5] * EMBEDDING_DIM
+
+    monkeypatch.setattr(embedding_catchup, "generate_embedding", model)
+    with store_scope(store):
+        result = embedding_catchup.embed_pending_memories(limit=5)
+    assert (result["processed"], result["failed"], len(calls)) == (5, False, 5), (result, len(calls))
+    assert set(_vectors(store)) == {f"m{index:02d}" for index in range(5)}
+
+
+def test_a_pending_query_that_fails_after_a_move_is_not_reported_as_no_work(
+    tmp_path, monkeypatch, no_ram_gate
+):
+    """A stranded vector is moved, then the pending question is asked again
+    and cannot be answered. RED WHEN that empty answer is read as "nothing to
+    do" and the result carries no reason."""
+    store = _store(
+        tmp_path,
+        [("moved", "text a", "new"), ("pending", "text b", "new")],
+        [("moved", "old", _blob(1.0))],
+    )
+    real, asked = embedding_catchup.get_unembedded_memories, []
+
+    def pending(**kwargs):
+        asked.append(kwargs)
+        if len(asked) == 1:
+            return real(**kwargs)
+        return embedding_catchup.UnembeddedResult(
+            reason=embedding_catchup.UnembeddedResult.QUERY_FAILED
+        )
+
+    monkeypatch.setattr(embedding_catchup, "get_unembedded_memories", pending)
+    monkeypatch.setattr(embedding_catchup, "generate_embedding", lambda text: [0.5] * EMBEDDING_DIM)
+    with store_scope(store):
+        result = embedding_catchup.embed_pending_memories()
+    assert len(asked) == 2, asked
+    assert result["unembedded_unknown"] == embedding_catchup.UnembeddedResult.QUERY_FAILED, result
+    assert _vectors(store)["moved"][0] == "new"
+
+
 def test_a_failing_model_still_stops_the_pass_at_the_first_memory(tmp_path, monkeypatch, no_ram_gate):
     """A memory WITH text whose embedding fails is a fault, not a memory to
     step over. RED WHEN the pass goes on to run the model for the next one."""

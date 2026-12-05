@@ -1186,7 +1186,7 @@ def _import_time_code(tree):
         name="<import>",
         args=ast.arguments(posonlyargs=[], args=[], vararg=None, kwonlyargs=[],
                            kw_defaults=[], kwarg=None, defaults=[]),
-        body=body or [ast.Pass()], decorator_list=[], returns=None,
+        body=body or [ast.Pass()], decorator_list=[], returns=None, type_params=[],
     )
     return ast.fix_missing_locations(code)
 
@@ -1564,6 +1564,14 @@ def _unresolved_opening_locals(graph) -> list:
     ]
 
 
+def _package_parts(relative) -> tuple:
+    """The dotted-name parts of a module file under a root: an `__init__.py`
+    is its package (`shared/__init__.py` is `shared`); the root's own
+    `__init__.py` keeps that name."""
+    parts = relative.with_suffix("").parts
+    return parts[:-1] if parts[-1] == "__init__" and len(parts) > 1 else parts
+
+
 def _pass_openings(graph) -> dict:
     """Each place a memory script or a hook opens a pass, as a read root: for
     every function or method of a module in `SCRIPTS` or `hooks/` with a
@@ -1591,8 +1599,9 @@ def _pass_openings(graph) -> dict:
     graph.opening_classes, graph.opening_locals = {}, {}
     hooks = PLUGIN_ROOT / "hooks"
     sources = [(path, path.stem, True) for path in sorted(SCRIPTS.glob("*.py"))]
-    sources += [(path, ".".join(path.relative_to(hooks).with_suffix("").parts), False)
-                for path in sorted(hooks.rglob("*.py")) if path.name != "__init__.py"]
+    # A package's `__init__.py` is read under the package's own name.
+    sources += [(path, ".".join(_package_parts(path.relative_to(hooks))), False)
+                for path in sorted(hooks.rglob("*.py"))]
     for path, module, memory_script in sources:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for name, function, statements in _pass_with_statements(tree, setups):
@@ -2178,13 +2187,34 @@ class _RecordingMonkeyPatch(pytest.MonkeyPatch):
         self.driven.add(("env", name))
         super().setenv(name, value, prepend)
 
+    @staticmethod
+    def _project_owned(owner) -> bool:
+        """Whether `owner` (a module, a class or an instance) comes from a
+        module under `_PROJECT_ROOTS`: only an attribute of such an object
+        can be a function the census names. An unrelated object's attribute
+        of the same name drives nothing."""
+        import inspect
+        import sys
+
+        module = owner if inspect.ismodule(owner) else sys.modules.get(
+            getattr(owner if inspect.isclass(owner) else type(owner), "__module__", ""))
+        origin = getattr(module, "__file__", None)
+        if not origin:
+            return False
+        path = Path(origin).resolve()
+        return any(path.is_relative_to(Path(root).resolve()) for root in _PROJECT_ROOTS)
+
+    def _record_attribute(self, target, name) -> None:
+        if isinstance(target, str):
+            from _pytest.monkeypatch import derive_importpath
+
+            name, target = derive_importpath(target, raising=False)
+        if self._project_owned(target):
+            self.driven.add(("call", name))
+
     def setattr(self, target, *args, **kwargs):
         # `setattr("module.name", value)` or `setattr(obj, "name", value)`.
-        if isinstance(target, str) and len(args) == 1:
-            name = target.rpartition(".")[2]
-        else:
-            name = args[0]
-        self.driven.add(("call", name))
+        self._record_attribute(target, None if isinstance(target, str) and len(args) == 1 else args[0])
         super().setattr(target, *args, **kwargs)
 
     def chdir(self, path):
@@ -2206,8 +2236,7 @@ class _RecordingMonkeyPatch(pytest.MonkeyPatch):
         super().delitem(dic, name, raising)
 
     def delattr(self, target, name=None, raising=True):
-        attribute = target.rpartition(".")[2] if isinstance(target, str) and name is None else name
-        self.driven.add(("call", attribute))
+        self._record_attribute(target, name)
         super().delattr(target, name, raising) if name is not None else super().delattr(target, raising=raising)
 
 
@@ -2597,7 +2626,10 @@ def _traced_sources(graph, starts, unresolved=None, parents=None, barriers=froze
     standard-library one is read as the built-in only, so a project method
     of the same name that the value could still run is not read. Two such
     forms are named: a container an item of which holds a project object
-    written into it (`table['k'] = memory`, then `table['k'].get(...)`),
+    written into it (`table['k'] = memory`, then `table['k'].get(...)`;
+    the limit is the local dict written by key: a list item written the
+    same way, `rows[0] = memory`, and a module-level table are read both
+    ways),
     and the result of a non-project callable that hands back what it is
     given (`super().get(...)`, `next(iter(x))`, `getattr(o, n)`,
     `max(...)`, `copy.copy(x)`). The values themselves are still traced
@@ -3749,7 +3781,9 @@ def _field_values(graph, attr: str):
     cache = graph.__dict__.setdefault("_field_cache", {})
     # Keyed on the graph's size too: a module loaded mid-trace can add a
     # writer of the attribute, and the answer read before it is then short.
-    key = (attr, len(graph.defs))
+    # The module count is in the key because a module can add a value and
+    # no def (a class-level field default).
+    key = (attr, len(graph._files), len(graph.defs))
     if key in cache:
         return cache[key]
     declaring, found = {}, list(_attribute_values(graph, attr))

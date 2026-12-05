@@ -529,17 +529,20 @@ def find_git_marker(start) -> Optional[Path]:
       `GIT_DISCOVERY_ACROSS_FILESYSTEM` is true (`_git_env_bool`);
     - it stops at the filesystem root.
 
-    An `lstat` of the candidate, so a broken marker (a dangling symlink, a
-    `.git` file naming a missing directory) still counts. A `.git` FOLDER
-    counts only when git would accept it as a git directory
-    (`_is_git_directory`) or nothing above it is a marker: git walks past
-    any other to a marker above, and so does this. Only a missing
-    entry (`FileNotFoundError`, `NotADirectoryError`) lets the walk go on:
-    a `.git` whose `lstat` fails for any other reason (a folder that cannot
-    be searched, a symlink loop) is returned as the marker, so the caller
-    asks git about it and refuses when git cannot answer, instead of reading
-    the folder as having no repository. Never raises: an unreadable start or
-    environment answers None.
+    An `lstat` of the candidate, so a broken marker (a `.git` file naming a
+    missing directory) still counts. A `.git` FOLDER, or a `.git` SYMLINK
+    to a folder, counts only when git would accept it as a git directory
+    (`_is_git_directory`) or nothing above it is a marker, and so does a
+    DANGLING `.git` symlink: git walks past each of those to a marker above,
+    and so does this. Every other `.git` is where git stops, with an answer
+    or an error (measured: a file, a symlink to a file, a FIFO, a socket, a
+    symlink loop), so it is the marker. Only a missing entry
+    (`FileNotFoundError`, `NotADirectoryError`) lets the walk go on with
+    nothing remembered: a `.git` that cannot be examined for any other
+    reason is returned as the marker, so the caller asks git about it and
+    refuses when git cannot answer, instead of reading the folder as having
+    no repository. Never raises: an unreadable start or environment answers
+    None.
     """
     if start is None:
         return None
@@ -554,24 +557,34 @@ def find_git_marker(start) -> Optional[Path]:
     except OSError:
         return None
     # GIT SKIPS A `.git` FOLDER THAT IS NOT A GIT DIRECTORY (an empty
-    # `sub/.git`) and goes on up, so the walk does too: a `.git` above it is
-    # the marker git uses, and stopping at the folder would let a `.git` file
-    # above redirect git while this walk saw no redirect. With nothing above,
-    # the first such folder is still returned, so a broken marker declines.
+    # `sub/.git`), A SYMLINK TO ONE, AND A DANGLING `.git` SYMLINK, and goes
+    # on up, so the walk does too: a `.git` above it is the marker git uses,
+    # and stopping there would let a `.git` file above redirect git while
+    # this walk saw no redirect. With nothing above, the first one skipped
+    # is still returned, so a broken marker declines.
     skipped: Optional[Path] = None
     while True:
         marker = level / ".git"
         try:
             mode = os.lstat(marker).st_mode
-            if not stat.S_ISDIR(mode) or _is_git_directory(marker):
-                return marker
-            skipped = skipped or marker
         except (FileNotFoundError, NotADirectoryError):
-            pass
+            mode = None
         except OSError:
             return marker
         except ValueError:
             return skipped
+        if mode is not None:
+            passed = False
+            if stat.S_ISLNK(mode):
+                try:
+                    mode = os.stat(marker).st_mode
+                except (FileNotFoundError, NotADirectoryError):
+                    passed = True  # dangling: git finds nothing there
+                except (OSError, ValueError):
+                    return marker
+            if not passed and (not stat.S_ISDIR(mode) or _is_git_directory(marker)):
+                return marker
+            skipped = skipped or marker
         # A LEVEL THAT IS ITSELF A GIT DIRECTORY (a bare repository) is the
         # marker, as git's discovery accepts it after `.git`
         # (`marker_folder` gives its folder).
@@ -631,9 +644,10 @@ def _valid_host(host: str) -> bool:
 
 def _ipv6_host(host: str) -> Optional[str]:
     """A bracketed IPv6 literal (`[2001:db8::1]`) in its one compressed,
-    bracketed spelling, or None. A zone index (`%eth0`) is machine-local and
-    declines, as do an IPv4-mapped literal, an IPv4-compatible loopback
-    literal and anything `ipaddress` refuses."""
+    bracketed spelling, or None. None for a zone index (`%eth0`, machine-local),
+    an IPv4-mapped literal and anything `ipaddress` refuses, each of which
+    declines, and for a loopback or unspecified literal, which is no portable
+    origin and takes the folder-name id (`_is_loopback_origin`)."""
     import ipaddress
 
     if not (host.startswith("[") and host.endswith("]")) or "%" in host:
@@ -649,11 +663,12 @@ def _ipv6_host(host: str) -> Optional[str]:
         return None
     # AN IPv4-COMPATIBLE LOOPBACK LITERAL (`[::127.0.0.1]`, the deprecated
     # `::a.b.c.d` form) reaches this machine as `127.0.0.1` does, so it
-    # declines with the loopback literals below.
+    # gives no id, as the loopback literals below.
     if int(address) >> 32 == 0 and ipaddress.IPv4Address(int(address)).is_loopback:
         return None
     # A LOOPBACK OR UNSPECIFIED LITERAL (`[::1]`, `[::]`) reaches this
-    # machine, as `localhost` does (`_reserved_host`), so it declines.
+    # machine, as `localhost` does (`_reserved_host`), so it gives no id:
+    # the origin is no portable origin (`_is_loopback_origin`).
     if address.is_loopback or address.is_unspecified:
         return None
     return "[" + address.compressed + "]"
@@ -661,7 +676,8 @@ def _ipv6_host(host: str) -> Optional[str]:
 
 def _url_host(host: str) -> Optional[str]:
     """The host as it goes into an id: a bracketed IPv6 literal compressed,
-    a name lower-cased and checked; None for anything else (including a host
+    a name lower-cased and checked, an IPv4 address in dotted decimal
+    whatever its spelling; None for anything else (including a host
     in the reserved `.invalid` namespace and a loopback host,
     `_reserved_host`)."""
     if host.startswith("["):
@@ -674,12 +690,32 @@ def _url_host(host: str) -> Optional[str]:
     host = host.lower()
     if not _valid_host(host) or _reserved_host(host):
         return None
-    return host
+    # ONE SPELLING PER IPv4 ADDRESS: git's transports read `0xc0.0xa8.1.1`,
+    # `3232235777` and `192.168.1.1` as one address, so each takes the
+    # dotted-decimal id.
+    import socket
+
+    try:
+        return socket.inet_ntoa(socket.inet_aton(host))
+    except (OSError, ValueError):
+        return host
+
+
+# Names a stock hosts file gives the loopback address, beside `localhost`:
+# `ip6-localhost` and `ip6-loopback` (Debian), the `localdomain` and
+# numbered spellings (Red Hat).
+_LOOPBACK_NAMES = frozenset({
+    "localhost", "localhost.localdomain",
+    "localhost4", "localhost4.localdomain4",
+    "localhost6", "localhost6.localdomain6",
+    "ip6-localhost", "ip6-loopback",
+})
 
 
 def _reserved_host(host: str) -> bool:
     """Whether a lowercased host is in the `.invalid` namespace (RFC 2606)
-    or names this machine (`localhost`, a `.localhost` name, RFC 6761, an
+    or names this machine (`localhost`, a `.localhost` name, RFC 6761, a
+    stock hosts-file loopback name, `_LOOPBACK_NAMES`, an
     IPv4 loopback address in any spelling `inet_aton` reads, such as
     `127.0.0.1`, `127.1` or `0x7f.1`, or the unspecified address
     `0.0.0.0`, also `0` or `0x0`: measured on Linux, a connection to it
@@ -688,8 +724,9 @@ def _reserved_host(host: str) -> bool:
     No remote is portably there: a loopback remote is a local server or a
     tunnel, so two unrelated repositories reached that way would share an id,
     and a hand-written pin may use `.invalid` for an id no remote can derive
-    (`local.invalid/...`). A remote naming one declines; a pin is the remedy."""
-    if host in ("invalid", "localhost") or host.endswith((".invalid", ".localhost")):
+    (`local.invalid/...`). A remote naming one is no portable origin and takes
+    the folder-name id (`classify_remote_origin`); a pin is the remedy."""
+    if host == "invalid" or host in _LOOPBACK_NAMES or host.endswith((".invalid", ".localhost")):
         return True
     import socket
 
@@ -937,7 +974,8 @@ def _split_path(path: str) -> Optional[list]:
 # `dev.azure.com` url and two legacy `{org}.visualstudio.com` urls). Each is
 # mapped to `dev.azure.com/{org}/{project}/_git/{repo}`. The rule is bounded
 # to these hosts and path shapes; Azure DevOps Server, on a customer's own
-# host, keeps the generic id.
+# host, keeps the generic id, and so does a url that leaves the project out
+# (`{org}.visualstudio.com/_git/{repo}`, `dev.azure.com/{org}/_git/{repo}`).
 _AZURE_SSH_HOSTS = frozenset({"ssh.dev.azure.com", "vs-ssh.visualstudio.com"})
 _AZURE_LEGACY_SUFFIX = ".visualstudio.com"
 
@@ -1348,6 +1386,9 @@ def normalize_remote_url(url: object) -> Optional[str]:
             # literal `%20` (sent as `a%20b`) stays apart. AN `@` STAYS RAW, so
             # the segment rule declines it: `deploy-token:SECRET@host/o/r` is
             # the CI credential shape, and its path would carry the token.
+            # An ssh:// or git:// url's path is decoded and escaped again, so
+            # the same path there is `%40` and has an id (`ssh://host/o/r@x`
+            # is `host/o/r%40x`); the scp and http(s) spellings decline.
             scp_path = _escape_sent_path(scp_path, keep="@")
         else:
             # Azure decodes the path itself, so a `%` keeps its meaning, but a
@@ -1935,7 +1976,8 @@ def classify_remote_origin(url: Optional[str]) -> "tuple[str, Optional[str]]":
     because the grammar only judges a FINISHED string — it cannot see whether
     a remote was present at all.
     """
-    if not url or not url.strip():
+    # A value that is not text is no origin, as an empty one is.
+    if not isinstance(url, str) or not url.strip():
         return OUTCOME_NO_PORTABLE_ORIGIN, None
     # Before the grammar: a login it would drop can hold the space curl rejects.
     if _git_cannot_use(url) and _http_holds_whitespace(url):
@@ -2127,7 +2169,8 @@ def read_override(common_dir: Path) -> OverrideRead:
             return OverrideRead(None, path, "not_regular")
     except FileNotFoundError:
         return OverrideRead(None, None, None)
-    except OSError:
+    except (OSError, ValueError):
+        # ValueError: a path holding a NUL byte, which no file can have.
         return OverrideRead(None, path, "unreadable")
     try:
         # O_NOFOLLOW, O_NONBLOCK and a second check on the descriptor: a
@@ -2147,7 +2190,7 @@ def read_override(common_dir: Path) -> OverrideRead:
             raw = handle.read(_MAX_OVERRIDE_BYTES + 1)
     except FileNotFoundError:
         return OverrideRead(None, None, None)
-    except OSError:
+    except (OSError, ValueError):
         return OverrideRead(None, path, "unreadable")
     from .database import pin_file_value
 

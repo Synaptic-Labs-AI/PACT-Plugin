@@ -23,6 +23,7 @@ Security controls:
 from __future__ import annotations
 
 import logging
+import os
 import stat
 import subprocess
 import uuid
@@ -146,11 +147,20 @@ def check_file_permissions(path: Path) -> list[str]:
     return warnings
 
 
+# Git LOCATES the repository from these instead of discovering it from the
+# working directory. Inherited (a git hook exports GIT_DIR for its own
+# repository), they would answer for that repository whatever folder is asked
+# about. The same names as hooks/shared/project_scope.py, which this package
+# does not import.
+_GIT_LOCATION_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
+
+
 def check_not_in_git(path: Path) -> bool:
     """
     Verify .env file is not inside a git working tree.
 
-    This prevents accidental commits of credentials.
+    This prevents accidental commits of credentials. Git is asked about the
+    file's own folder, without any inherited git location variable.
 
     Args:
         path: Path to the .env file.
@@ -168,6 +178,10 @@ def check_not_in_git(path: Path) -> bool:
             text=True,
             cwd=str(path.parent),
             timeout=5,
+            env={
+                key: value for key, value in os.environ.items()
+                if key not in _GIT_LOCATION_VARIABLES
+            },
         )
         if result.returncode == 0 and result.stdout.strip() == "true":
             return False

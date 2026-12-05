@@ -653,6 +653,11 @@ def embed_pending_memories(
     # the move is what the model runs for.
     if _move_stranded_vectors(project_id):
         unembedded = get_unembedded_memories(project_id=project_id, limit=limit)
+        # The second asking is read as the first is: an answer that could
+        # not be given is not "nothing pending".
+        if not getattr(unembedded, "answerable", True):
+            result["unembedded_unknown"] = unembedded.reason
+            return result
         if not unembedded:
             return result
 
@@ -661,7 +666,8 @@ def embed_pending_memories(
     # Process serially, stop on first failure. A MEMORY WITH NOTHING TO EMBED
     # IS NOT A FAILURE: it is stepped over, and because it stays pending and
     # would fill the next batch too, a full batch that held any is followed by
-    # a wider one. The model still runs at most `limit` times.
+    # a wider one. The pass ends once `limit` memories are embedded, so the
+    # model runs at most `limit` times however many batches that takes.
     batch, seen, without_text = list(unembedded), set(), 0
     asked, got = limit, len(batch)
     while batch:
@@ -672,6 +678,8 @@ def embed_pending_memories(
                 success = embed_single_memory(memory_id)
                 if success:
                     result["processed"] += 1
+                    if result["processed"] >= limit:
+                        return result
                 elif _nothing_to_embed(memory_id):
                     without_text += 1
                 else:

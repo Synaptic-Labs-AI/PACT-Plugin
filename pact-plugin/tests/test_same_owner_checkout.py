@@ -182,6 +182,41 @@ def test_a_matching_pin_is_the_same_owner_and_a_different_one_is_not(tmp_path):
     assert checkout_is_same_owner(str(clone), ID, URL) is False
 
 
+def test_a_symlinked_pin_is_not_read(tmp_path):
+    """The resolver refuses a pin that is a symlink, so a checkout whose pin
+    links to a file naming this repository's id is judged by its url. RED
+    WHEN the link is followed and a checkout of another repository counts as
+    the same owner."""
+    assert_outside_repository(tmp_path)
+    clone = make_repo(tmp_path / "b" / "proj", remote="https://github.com/acme/other.git")
+    target = tmp_path / "own-pin"
+    target.write_text(ID + "\n", encoding="utf-8")
+    (clone / ".git" / "pact-project-id").symlink_to(target)
+    assert checkout_is_same_owner(str(clone), ID, URL) is False
+    same_url = make_repo(tmp_path / "c" / "proj", remote=URL)
+    (same_url / ".git" / "pact-project-id").symlink_to(target)
+    assert checkout_is_same_owner(str(same_url), ID, URL) is True, "judged by its url"
+
+
+def test_a_pin_that_cannot_be_read_keeps_the_checkout_a_rival(tmp_path):
+    """Unlike a pin the resolver ignores, a pin file this process may not
+    read answers nothing about the checkout, so it stays a rival even when
+    its url matches (fail closed)."""
+    import os
+
+    if os.geteuid() == 0:
+        pytest.skip("root reads a file with no read permission")
+    assert_outside_repository(tmp_path)
+    clone = make_repo(tmp_path / "b" / "proj", remote=URL)
+    pin = clone / ".git" / "pact-project-id"
+    pin.write_text(ID + "\n", encoding="utf-8")
+    pin.chmod(0o000)
+    try:
+        assert checkout_is_same_owner(str(clone), ID, URL) is False
+    finally:
+        pin.chmod(0o600)
+
+
 def test_a_linked_worktree_and_a_plain_folder_are_not_judged(tmp_path):
     assert_outside_repository(tmp_path)
     main = make_repo(tmp_path / "b" / "proj", remote=URL)

@@ -54,6 +54,14 @@ def test_a_dry_run_leaves_a_wal_store_untouched(tmp_path, monkeypatch, capfd):
     code, applied = _cli([*argv, "--apply"], capfd)
     assert code == 0, applied
     assert applied["result"]["memories"] == 1
+    # EVERY COUNTER, not only `memories`: the plan and the move differ only
+    # in `dry_run` and in the tense of a warning ("would move", "moved").
+    planned, moved = dict(envelope["result"]), dict(applied["result"])
+    differing = {key for key in planned.keys() | moved.keys() if planned.get(key) != moved.get(key)}
+    assert differing <= {"dry_run", "warnings"}, {
+        key: (planned.get(key), moved.get(key)) for key in differing
+    }
+    assert planned["files_in_place"] == 1, planned
     conn = sqlite3.connect(str(store))
     assert conn.execute("SELECT project_id FROM memories WHERE id = 'm1'").fetchone()[0] == "github.com/me/proj"
     conn.close()
@@ -321,6 +329,16 @@ def test_an_integrity_check_the_store_moved_under_decides_nothing(tmp_path, monk
             if sql == "PRAGMA quick_check":
                 checks.append(sql)
                 if len(checks) == 1:
+                    # A REAL WRITER COMMITS DURING THE CHECK, so the store's
+                    # stamp moves by itself; no stamp reader is patched.
+                    writer = sqlite3.connect(str(store))
+                    writer.execute(
+                        "INSERT INTO memories (id, context, project_id, created_at, updated_at) "
+                        "VALUES ('late', 'x', 'proj', ?, ?)",
+                        (NOW, NOW),
+                    )
+                    writer.commit()
+                    writer.close()
                     return self._real.execute("SELECT 'database disk image is malformed'")
             return self._real.execute(sql, *args, **kwargs)
 
@@ -328,33 +346,6 @@ def test_an_integrity_check_the_store_moved_under_decides_nothing(tmp_path, monk
     monkeypatch.setattr(
         cli, "_read_only_connection", lambda path: _TornFirstCheck(real_open(path), False)
     )
-    real_stamp = cli._store_stamp
-    after_check = []
-
-    def cli_stamp(path):
-        # Keyed on the check, not on how many stamps were read: every read
-        # before the first check sees one stamp, the first after it another.
-        if not checks:
-            return (0, 0, 0, False)
-        if len(checks) == 1 and not after_check:
-            after_check.append(path)
-            return (1, 0, 0, False)
-        return real_stamp(path)
-
-    monkeypatch.setattr(cli, "_store_stamp", cli_stamp)
-    # The writer moved the store, as the repeat's own stamp check sees.
-    from scripts import memory_api
-
-    moved = []
-
-    def outer_stamp(path):
-        stamp = real_stamp(path)
-        if len(checks) == 1 and not moved:
-            moved.append(path)
-            return (stamp, "moved")
-        return stamp
-
-    monkeypatch.setattr(memory_api, "_store_stamp", outer_stamp)
     monkeypatch.chdir(repo)
     argv = ["project-id", "rekey", "--from=proj", "--to=github.com/me/proj", "--db-path", str(store)]
     code, envelope = _cli(argv, capfd)

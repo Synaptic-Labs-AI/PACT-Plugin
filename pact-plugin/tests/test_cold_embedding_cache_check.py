@@ -41,6 +41,22 @@ def _summary(output: str) -> str:
     return lines[0]
 
 
+# Skips and one error; pytest prints "N deselected" only when N is not zero.
+_COLD_SUMMARY = re.compile(r"[1-9][0-9]* skipped(?:, [0-9]+ deselected)?, 1 error in ")
+
+
+@pytest.mark.parametrize(("summary", "matches"), [
+    ("3 skipped, 40 deselected, 1 error in 2.10s", True),
+    ("3 skipped, 1 error in 2.10s", True),
+    ("1 passed, 2 skipped, 1 error in 2.10s", False),
+    ("3 skipped, 2 errors in 2.10s", False),
+])
+def test_the_cold_summary_pattern_reads_both_selections(summary, matches):
+    """Control for `_COLD_SUMMARY`: a run that deselects nothing prints no
+    deselected count, and is the same answer."""
+    assert bool(_COLD_SUMMARY.match(summary)) is matches
+
+
 def test_a_cold_cache_refuses_one_test_with_the_warm_command(tmp_path):
     """RED WHEN the marked tests of a cold-cache run each fail on their own
     assertion or fixture (or reach the network): the run must show one
@@ -48,7 +64,7 @@ def test_a_cold_cache_refuses_one_test_with_the_warm_command(tmp_path):
     rc, output = _marked_run({"HF_HOME": str(tmp_path / "hf"), "HF_HUB_OFFLINE": "1"})
 
     summary = _summary(output)
-    assert re.match(r"[1-9][0-9]* skipped, [0-9]+ deselected, 1 error in ", summary), output
+    assert _COLD_SUMMARY.match(summary), output
     assert "failed" not in summary and "passed" not in summary, output
     assert rc == 1, output
     assert cache_check.warm_command() in output, output

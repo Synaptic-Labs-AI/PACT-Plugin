@@ -109,14 +109,23 @@ class TestAnEmptyStringIsNoRowsAtEveryLayer:
         conn = db_sqlite3.connect(str(tmp_path / "scope.db"))
         conn.row_factory = db_sqlite3.Row
         create_test_schema(conn)
-        _insert_memory(conn, "m-null", None)
+        _insert_memory(conn, "ab12cd34", None)
         conn.commit()
         try:
             assert search._scope_or_none("") == ()
             assert normalise_project_scopes("") == ()
             assert get_graph_stats(conn, "")["memories"] == 0
+            # THE STORE'S FOUR SCOPED READS, each with its own filter.
+            assert db.list_memories(conn, "") == []
+            assert db.search_memories_by_text(conn, "c", "") == []
+            assert db.get_memory_count(conn, "") == 0
+            assert db.resolve_memory_id_prefix(conn, "ab12cd3", project_id="") is None
             assert search._scope_or_none(None) is None
             assert get_graph_stats(conn, None)["memories"] == 1
+            assert [row["id"] for row in db.list_memories(conn, None)] == ["ab12cd34"]
+            assert [row["id"] for row in db.search_memories_by_text(conn, "c", None)] == ["ab12cd34"]
+            assert db.get_memory_count(conn, None) == 1
+            assert db.resolve_memory_id_prefix(conn, "ab12cd3", project_id=None) == "ab12cd34"
         finally:
             conn.close()
 

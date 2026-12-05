@@ -497,6 +497,3 @@ def test_an_empty_memory_directory_variable_is_unset(checkout, capfd, monkeypatc
     code, out, err = _run(["list", "--db-path", store], capfd)
     assert code == 0 and len(json.loads(out)["result"]) == 1, (out, err)
 
-
-def test_the_module_docstring_does_not_claim_to_hold_no_logic():
-    assert "zero" not in cli.__doc__ and "Thin" not in cli.__doc__

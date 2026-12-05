@@ -3747,7 +3747,9 @@ def test_the_file_key_and_project_path_name_different_folders_by_design(tmp_path
       (`~/gitdirs/a.git` and `~/gitdirs/b.git`) share `gitdirs.json`.
     In each, the second write's roots replace the first's, since a recorded
     root is kept only while its `.git` names the writing repository's git
-    dir. This test pins the key, not that the key is unique.
+    dir. This test pins the key, not that the key is unique; the collision
+    itself, and the ruling to keep the key, are pinned in
+    `test_two_origin_less_submodules_share_one_backlog_file`.
 
     Real repositories, real git, the CLI."""
     start = _named_apart_layout(tmp_path, layout)
@@ -3769,6 +3771,37 @@ def test_the_file_key_and_project_path_name_different_folders_by_design(tmp_path
     files = sorted(p.name for p in store.glob("*.json"))
     path = json.loads((store / files[0]).read_text(encoding="utf-8"))["project_path"] if files else None
     assert (run.returncode, files, path, run.stderr) == (0, [f"{key}.json"], str(root), "")
+
+
+def test_two_origin_less_submodules_share_one_backlog_file(tmp_path):
+    """RULING on the known collisions named above: the key stays the folder
+    holding the git dir. Changing it would strand every backlog file written
+    under the folder-name key, and the layouts that collide (origin-less
+    submodules, `--separate-git-dir` repositories whose git dirs share a
+    folder) are ones a user builds by hand. This pins what a collision does,
+    so a change to it is a decision: both writes land in `modules.json`,
+    both items are kept, project_path stays the first writer's root and the
+    recorded roots become the second writer's.
+
+    Real repositories, real git, the CLI."""
+    store = tmp_path / "store"
+    store.mkdir()
+    starts = []
+    for name in ("one", "two"):
+        lib = _repo(tmp_path / name / "lib")
+        sup = _repo(tmp_path / name / "super")
+        subprocess.run(["git", "-C", str(sup), "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+                        str(lib), "mod"], check=True, capture_output=True)
+        starts.append((sup / "mod").resolve())
+    runs = [_cli_run(start, store, "add", f"from {start.parent.parent.name}") for start in starts]
+    assert [run.returncode for run in runs] == [0, 0], [run.stderr for run in runs]
+    assert sorted(p.name for p in store.glob("*.json")) == ["modules.json"]
+    document = json.loads((store / "modules.json").read_text(encoding="utf-8"))
+    assert sorted(item["title"] for item in document["items"]) == ["from one", "from two"]
+    # The file keeps the root it was created with; the recorded roots follow
+    # the last writer, since the first's `.git` names another git dir.
+    assert document["project_path"] == str(starts[0])
+    assert document["roots"] == [str(starts[1])]
 
 
 def test_a_refusal_the_root_check_does_not_give_names_what_git_did_not_give(tmp_path, monkeypatch):
@@ -8291,20 +8324,35 @@ def test_every_layout_git_lists_reads_whole(tmp_path, monkeypatch, nul):
 
 def test_a_failing_command_replays_the_held_declines_once(monkeypatch):
     """A refusal replays at its own print, and `main`'s replay of a failing
-    command is then a no-op: each failing command prints its held declines
-    once, never again for a record held after the first replay."""
-    handled = []
+    command is then a no-op: each held decline prints once. The replay also
+    stops the holding, so an identity warning logged after it prints as it
+    is logged. Real records through the memory skill's own logger. RED WHEN
+    a decline prints twice, or one logged after the replay is held with no
+    later replay to print it."""
+    import logging
+
+    printed = []
     holder = {}
+
+    class _Printed(logging.Handler):
+        def emit(self, record):
+            printed.append(record.getMessage())
+
+    identity = dict(backlog._memory_api()._IDENTITY_RECORD)
 
     def refused(args, backlog_dir, held):
         holder["held"] = held
-        monkeypatch.setattr(held.logger, "handle", handled.append)
-        held.records.append("first")
+        held.logger.addHandler(holder.setdefault("handler", _Printed()))
+        held.logger.warning("first", extra=identity)
+        assert printed == [] and len(held.records) == 1  # control: held, not printed
         held.replay()
-        held.records.append("late")
+        held.logger.warning("late", extra=identity)
         return backlog._EXIT_REFUSED
 
     monkeypatch.setattr(backlog, "_main", refused)
-    assert backlog.main(["show"]) == backlog._EXIT_REFUSED
-    assert handled == ["first"]
-    assert holder["held"].records == ["late"]
+    try:
+        assert backlog.main(["show"]) == backlog._EXIT_REFUSED
+    finally:
+        holder["held"].logger.removeHandler(holder["handler"])
+    assert printed == ["first", "late"]
+    assert holder["held"].records == []

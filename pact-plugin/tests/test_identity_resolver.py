@@ -3369,10 +3369,20 @@ exec "{git}" "$@"
 """
 
 
+# Every mode the wrapper acts on, and PASS, which changes nothing. A name
+# outside the list would run as the real git, so it is refused.
+_GIT_MODES = frozenset({
+    "PASS", "REJECT_Z", "FAIL_LISTING", "EMPTY_LISTING", "FAIL_ABSOLUTE_GIT_DIR", "FAIL_GIT_DIR",
+    "FAIL_CORE_WORKTREE",
+})
+
+
 def _git_on_path(monkeypatch, folder: Path, mode: str) -> None:
     """Put a `git` wrapper of `mode` first on PATH."""
     import shutil
     import stat
+
+    assert mode in _GIT_MODES or mode.startswith("ECHO--"), f"no such wrapper mode: {mode}"
 
     real = shutil.which("git")
     assert real is not None
@@ -3680,8 +3690,53 @@ def _listing_readers() -> dict:
     }
 
 
+def _asks_for_the_listing(source: str) -> bool:
+    """Whether code in `source` names git's `worktree list`: the two words
+    as neighbouring string constants of one list or tuple, in either
+    quoting, or one string constant that is the command line (`git`, its
+    options, then the two words). A comment, a docstring or a message that only mentions the
+    command is not code that asks."""
+    import ast
+
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.List, ast.Tuple)):
+            words = [item.value if isinstance(item, ast.Constant) else None for item in node.elts]
+            if any(pair == ("worktree", "list") for pair in zip(words, words[1:])):
+                return True
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if re.match(r"\s*git(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+worktree\s+list\b", node.value):
+                return True
+    return False
+
+
+@pytest.mark.parametrize(("source", "asks"), [
+    ('run(["git", "worktree", "list", "--porcelain"])\n', True),
+    ("run(['git', 'worktree', 'list'])\n", True),
+    ("ARGS = ('worktree', 'list', '-z')\n", True),
+    ('run("git worktree list --porcelain", shell=True)\n', True),
+    ('def f():\n    """Reads what git worktree list prints."""\n    return 1\n', False),
+    ('run("git -C /repo worktree list -z", shell=True)\n', True),
+    ('warn("run `git worktree list` to see it")\n', False),
+    ('warn("git reports a directory that the worktree list does not hold")\n', False),
+    ("# git worktree list\nx = ['worktree', 'add']\n", False),
+])
+def test_the_listing_census_reads_code_not_quoting(source, asks):
+    """Control for `_asks_for_the_listing`: either quoting, a tuple and one
+    command string are found; a docstring, a message, a comment and another
+    worktree command are not."""
+    assert _asks_for_the_listing(source) is asks
+
+
+def test_a_mistyped_wrapper_mode_is_refused(tmp_path, monkeypatch):
+    """RED WHEN a mode name the wrapper does not know runs as the real git,
+    so an arm that mistypes one passes on a git that fails nothing."""
+    with pytest.raises(AssertionError, match="no such wrapper mode"):
+        _git_on_path(monkeypatch, tmp_path / "bin", "REJECT-Z")
+
+
 def test_every_module_asking_for_the_listing_is_a_listed_reader():
-    """A module whose source asks git for `worktree list` parses its answer,
+    """A module whose code asks git for `worktree list` parses its answer,
     so each must be a listed reader the unknown-field arms run. RED WHEN a
     new parser of the listing appears without being listed."""
     plugin = Path(project_identity.__file__).resolve().parents[3]
@@ -3689,7 +3744,7 @@ def test_every_module_asking_for_the_listing_is_a_listed_reader():
     for path in sorted((plugin / "hooks").rglob("*.py")) + sorted(
         (plugin / "skills" / "pact-memory" / "scripts").glob("*.py")
     ):
-        if '"worktree", "list"' in path.read_text(encoding="utf-8"):
+        if _asks_for_the_listing(path.read_text(encoding="utf-8")):
             package = "scripts" if path.parent.name == "scripts" else path.parent.name
             asking.add(f"{package}.{path.stem}")
     assert asking == set(_listing_readers()), asking
@@ -3765,6 +3820,9 @@ class TestAnUnknownZFieldIsMatchedByItsWholeKey:
 # spelling, so advice to change a marker cannot pass by a verb, voice,
 # pronoun or spelling no list foresaw. `X` is a value a rung fills in;
 # `<reason>` is an override reason.
+# KNOWN LIMIT: a wording fix to a printed clause fails the census until its
+# row here is rewritten; each clause is judged as written, so none is taken
+# on a pattern.
 _OBSERVED = "reports what was observed"
 _DETAIL = "part of a rung detail: the rung and the path it read"
 _DESCRIBED_PRINTED_CLAUSES = {

@@ -55,7 +55,9 @@ ALLOWED = {
 def _file_of(database, uri):
     """The real path a connection opens, or None for an in-memory one."""
     name = os.fsdecode(database) if isinstance(database, (bytes, os.PathLike)) else str(database)
-    if uri or name.startswith("file:"):
+    # Only `uri=True` makes SQLite read a `file:` name as a URI; without it
+    # the name is a plain path, colon included.
+    if uri:
         parsed = urlparse(name)
         if "mode=memory" in parsed.query:
             return None

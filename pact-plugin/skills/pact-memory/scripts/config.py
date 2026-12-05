@@ -164,7 +164,7 @@ def read_only_scope() -> Iterator[None]:
     migration, vector-table CREATE, embedding migration, store creation or
     journal-mode switch, so a READ emits no schema DDL on a store it reports
     on. A DECLARATION about schema, not a connection mode: the catch-up still
-    fills vectors into an existing table, and a dry-run rekey rolls back.
+    adds, moves and removes the read's vector rows; a dry-run rekey rolls back.
 
     The same thread caveat as `store_scope` applies: this package starts no
     thread today, and a ContextVar set here is not visible in a thread
@@ -218,7 +218,12 @@ def get_memory_dir() -> Path:
 
 
 class MemoryDirOverrideError(ValueError):
-    """`PACT_TEST_MEMORY_DIR` is set to a value that names no directory."""
+    """`PACT_TEST_MEMORY_DIR` is set to a value that names no directory.
+
+    A ValueError raised to whoever resolves the store. `cli.main` checks the
+    variable before any command and refuses with exit 2, and
+    `shared.backlog` catches this class by name. The variable is the test
+    harness's; production leaves it unset, so no session meets this."""
 
 
 def memory_dir_override() -> Optional[Path]:

@@ -4,8 +4,9 @@ Summary: No test the suite means to run is out of pytest's reach. Three
 shapes lose one silently, and the module still runs green without it:
 - a test function or test class inside a function (a dropped class line
   turns every method below it into a function nested in the test above);
-- a test method in a class whose name does not start with `Test` (a dropped
-  class line under a helper class hands its methods to that class);
+- a test method in a class pytest does not collect: one whose name does not
+  start with `Test` and that is no `unittest.TestCase` (a dropped class line
+  under a helper class hands its methods to that class);
 - a test defined twice in one scope, where the second hides the first. The
   lint legs select F401 and F821 only, not F811, so nothing else sees it.
 Used by: the test suite; no production code imports it.
@@ -17,14 +18,23 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parent
 
 
+def _collected_class(node) -> bool:
+    """Whether pytest collects the class: its name starts with `Test`, or a
+    base is spelled `TestCase` (`unittest.TestCase`), whatever its name."""
+    return node.name.startswith("Test") or any(
+        ast.unparse(base).rsplit(".", 1)[-1] == "TestCase" for base in node.bases
+    )
+
+
 def _collected_name(node) -> bool:
     """Whether pytest's default rules (`python_functions = test`,
     `python_classes = Test`) would collect `node` were it in reach: a def
     named `test_*`, or `test*` taking `self` (a method a dropped class line
-    left behind), or a class named `Test*`. A nested helper whose name only
-    begins with "test" and takes no `self` (`testable_migrate`) is not one."""
+    left behind), or a class pytest collects (`_collected_class`). A nested
+    helper whose name only begins with "test" and takes no `self`
+    (`testable_migrate`) is not one."""
     if isinstance(node, ast.ClassDef):
-        return node.name.startswith("Test")
+        return _collected_class(node)
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return False
     if node.name.startswith("test_"):
@@ -51,14 +61,14 @@ def _nested_tests(tree) -> list:
 
 def _tests_in_helper_classes(tree) -> list:
     """(line, name) of each test method in a class pytest does not collect
-    (its name does not start with `Test`), outside any function."""
+    (`_collected_class`), outside any function."""
     found = []
 
     def visit(node):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                 continue
-            if isinstance(child, ast.ClassDef) and not child.name.startswith("Test"):
+            if isinstance(child, ast.ClassDef) and not _collected_class(child):
                 found.extend(
                     (method.lineno, f"{child.name}.{method.name}") for method in child.body
                     if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and _collected_name(method)
@@ -139,12 +149,15 @@ def test_the_scan_sees_a_test_nested_in_a_function():
 
 def test_the_scan_sees_a_test_in_a_helper_class():
     """Control: a test method under a class not named `Test*` is found, at
-    module level and nested in another class; a `Test*` class's methods and
-    a helper class's ordinary methods are not."""
+    module level and nested in another class; a `Test*` class's methods, a
+    helper class's ordinary methods and the methods of a `TestCase` subclass
+    of any name are not."""
     source = (
         "class _Rig:\n    def build(self):\n        pass\n    def test_lost(self):\n        pass\n\n"
         "class TestOuter:\n    def test_kept(self):\n        pass\n"
         "    class Helper:\n        def testcase(self):\n            pass\n"
+        "class Store(unittest.TestCase):\n    def test_collected(self):\n        pass\n"
+        "class Rows(TestCase):\n    def test_collected(self):\n        pass\n"
     )
     assert _tests_in_helper_classes(ast.parse(source)) == [(4, "_Rig.test_lost"), (11, "Helper.testcase")]
 

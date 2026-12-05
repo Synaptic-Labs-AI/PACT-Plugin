@@ -1653,14 +1653,24 @@ SESSION_CONTEXT_MAX_BYTES = 64 * 1024
 _JOURNAL_FIRST_LINE_MAX_BYTES = 64 * 1024
 
 
+# The `source` values of a `session_start` that begins a session id:
+# `startup`, and `clear` and `fork`, which each continue under a new id and
+# so a new folder. None is a start written before the field existed.
+# `resume` and `compact` continue an id, so a journal that begins with one
+# began after the session did.
+_FIRST_START_SOURCES = (None, "startup", "clear", "fork")
+
+
 def _journal_first_start(folder) -> str | None:
     """The `ts` of the first event in `<folder>/session-journal.jsonl`, when
     it is a zone-aware ISO-8601 time, else None. Never raises.
 
     A resume or a heal rewrites the context file's `started_at` but keeps
     the session folder and appends to its journal, so the journal's first
-    event dates the session's first start when SessionStart wrote it. None
-    when the first event is anything else: a `session_start` a prompt
+    event dates the session's first start when SessionStart wrote it AT a
+    first start (`_FIRST_START_SOURCES`). None when the first event is
+    anything else: a `session_start` whose source is a resume or a
+    compaction (the journal began after the session did), one a prompt
     recorded because SessionStart recorded none, or any other event that
     landed first after SessionStart's write failed; the session's real start
     is then unknown, and a later date would read as newer than it is. Reads at most
@@ -1683,14 +1693,15 @@ def _journal_first_start(folder) -> str | None:
             return None
         head = os.read(fd, _JOURNAL_FIRST_LINE_MAX_BYTES)
         first = json.loads(head.split(b"\n", 1)[0].decode("utf-8"))
-        # ONLY SESSIONSTART'S OWN `session_start` DATES THE SESSION. One written
-        # at a prompt (`source: prompt`, from bootstrap_prompt_gate) or any
-        # other first event means SessionStart recorded no start: it dates a
-        # later moment, which can follow a heal, not the session's start.
+        # ONLY SESSIONSTART'S OWN `session_start` AT A FIRST START DATES THE
+        # SESSION. One written at a prompt (`source: prompt`, from
+        # bootstrap_prompt_gate), at a resume or a compaction, with a source
+        # this list does not name, or any other first event dates a later
+        # moment, not the session's start.
         if (
             not isinstance(first, dict)
             or first.get("type") != "session_start"
-            or first.get("source") == "prompt"
+            or first.get("source") not in _FIRST_START_SOURCES
         ):
             return None
         ts = first.get("ts") if isinstance(first, dict) else None

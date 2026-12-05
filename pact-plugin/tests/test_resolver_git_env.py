@@ -159,6 +159,52 @@ def test_main_repo_root_ignores_an_inherited_GIT_DIR(tmp_path, monkeypatch, unre
     )
 
 
+def _credentials_file(directory: Path) -> Path:
+    path = directory / ".env"
+    path.write_text("KEY=value\n", encoding="utf-8")
+    return path
+
+
+def test_the_telegram_credentials_check_ignores_an_inherited_GIT_DIR(
+    tmp_path, monkeypatch, unrelated
+):
+    """`telegram.config.check_not_in_git` asks whether a credentials file
+    sits in a work tree. Under an inherited GIT_DIR every folder answers
+    yes. RED WHEN a file outside every repository is refused as inside one."""
+    from telegram.config import check_not_in_git
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    path = _credentials_file(outside)
+    assert check_not_in_git(path) is True  # control: nothing inherited
+    _inherit_git_dir(monkeypatch, unrelated)
+    assert check_not_in_git(path) is True
+
+
+def test_the_telegram_credentials_check_ignores_an_inherited_work_tree(
+    tmp_path, monkeypatch, unrelated
+):
+    """With GIT_DIR and GIT_WORK_TREE both inherited, git answers for that
+    work tree only. RED WHEN a credentials file inside another repository
+    passes as outside every one."""
+    from telegram.config import check_not_in_git
+
+    path = _credentials_file(_repo(tmp_path / "R", document=False))
+    assert check_not_in_git(path) is False  # control: nothing inherited
+    _inherit_git_dir(monkeypatch, unrelated)
+    monkeypatch.setenv("GIT_WORK_TREE", str(unrelated))
+    assert check_not_in_git(path) is False
+
+
+def test_the_telegram_check_drops_the_same_variables_as_the_resolvers():
+    """The telegram package does not import the hooks package, so it names
+    the location variables itself. RED WHEN the two lists differ."""
+    import telegram.config as telegram_config
+    from shared.project_scope import _GIT_LOCATION_VARIABLES
+
+    assert tuple(telegram_config._GIT_LOCATION_VARIABLES) == tuple(_GIT_LOCATION_VARIABLES)
+
+
 # EVERY git call in the memory scripts and in the shared project-root module
 # is a resolver call: each one answers a question about "the repository this
 # session is in", and an inherited GIT_DIR would answer it for another
@@ -200,6 +246,12 @@ _NOT_RESOLVER_GIT_MODULES = {
     "hooks/shared/wrap_up_record.py": (
         "reads the branch and remotes of the checkout the wrap-up runs in, as "
         "the user's own git commands there would"
+    ),
+    "telegram/config.py": (
+        "asks whether the credentials file's folder is in a work tree; the "
+        "telegram package does not import the hooks package, so it drops the "
+        "location variables with its own filter, which the telegram arms "
+        "above check by behaviour"
     ),
 }
 # The public subprocess callables that do NOT run a command. Every other
@@ -268,15 +320,16 @@ def _program(node, bindings: dict, seen: frozenset = frozenset()):
     resolved statically.
 
     A string (the `shell=True` form) names git when any of its words is
-    git, cannot be resolved when it holds a shell operator or expansion (so
-    `cd D && git status` is checked, not read as `cd`), and otherwise names
-    its first word. A list or tuple
+    git, quoted or not, cannot be resolved when it holds a shell operator,
+    expansion, quote or escape (so `cd D && git status` is checked, not read
+    as `cd`), and otherwise names its first word. A list or tuple
     names its first element, and a starred first element names whatever its
     operand names. A `+` concatenation names what its left operand names, or
     its right operand when the left is an empty literal. A name names what
     its bindings name, followed through aliases to a fixed point: any
     binding that names git makes the name git, and any binding that cannot
-    be resolved makes the name unresolvable. `sys.executable` names the
+    be resolved makes the name unresolvable, as does a binding in a form the
+    bindings do not record (`_opaque_names`). `sys.executable` names the
     Python interpreter. Anything else (a call, a subscript, an imported
     attribute) cannot be resolved.
     """
@@ -284,9 +337,9 @@ def _program(node, bindings: dict, seen: frozenset = frozenset()):
         if not isinstance(node.value, str) or not node.value.split():
             return None
         words = node.value.split()
-        if "git" in {word.rsplit("/", 1)[-1] for word in words}:
+        if "git" in {word.strip("'\"\\").rsplit("/", 1)[-1] for word in words}:
             return "git"
-        if any(char in node.value for char in "&;|`$<>()\n"):
+        if any(char in node.value for char in "&;|`$<>()\n'\"\\"):
             return None
         return words[0]
     if isinstance(node, (ast.List, ast.Tuple)):
@@ -316,6 +369,47 @@ def _program(node, bindings: dict, seen: frozenset = frozenset()):
     ):
         return "python"
     return None
+
+
+# What `_program` cannot resolve: the one value of a name bound opaquely.
+_UNRESOLVABLE = ast.Constant(None)
+
+
+def _opaque_names(nodes) -> set:
+    """The names the nodes of one scope bind in a form the shared bindings do
+    not record: a `for` or comprehension target, an unpacking, `with ... as`,
+    `:=`, `except ... as`, a parameter, a bare annotation, and a name one of
+    whose items is assigned (`argv[0] = "git"`). What such a name holds at a
+    call is not read, so the scan treats it as unresolvable there and in
+    every scope nested in that one. A plain `=` or `+=` binding is not
+    opaque: the bindings record the first, and the second keeps the first
+    element."""
+    plain = set()
+    for node in nodes:
+        if isinstance(node, ast.Assign):
+            plain.update(id(target) for target in node.targets)
+        elif isinstance(node, ast.AugAssign) or (
+            isinstance(node, ast.AnnAssign) and node.value is not None
+        ):
+            plain.add(id(node.target))
+    names = set()
+    for node in nodes:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and id(node) not in plain:
+            names.add(node.id)
+        elif isinstance(node, ast.arg):
+            names.add(node.arg)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            names.add(node.name)
+        elif (
+            isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
+            and isinstance(node.value, ast.Name)
+        ):
+            names.add(node.value.id)
+    return names
+
+
+def _with_opaque(scope_bindings: dict, names) -> dict:
+    return {**scope_bindings, **{name: [_UNRESOLVABLE] for name in names}}
 
 
 def _runner(node, aliases: dict):
@@ -360,7 +454,7 @@ def _git_calls(scope, scope_bindings: dict = None, aliases: dict = None):
     if isinstance(scope, ast.AST):
         nodes = list(ast.walk(scope))
         if scope_bindings is None:
-            scope_bindings = shared_bindings(scope)
+            scope_bindings = _with_opaque(shared_bindings(scope), _opaque_names(nodes))
     else:
         nodes = scope
     scope_bindings = scope_bindings or {}
@@ -465,13 +559,19 @@ def _is_key_filter_of_it(node, aliases: dict = None) -> bool:
     )
 
 
+# The modules whose callables `_SUBPROCESS_CALLS` and `_OTHER_RUNNERS` name.
+_RUNNER_MODULES = ("subprocess", "os", "asyncio")
+
+
 def _unread_runner_references(source: str) -> list:
     """Line of each use of a command runner (`_SUBPROCESS_CALLS`,
     `_OTHER_RUNNERS`) other than as the callee of a call or the function a
     `functools.partial` wraps, outside annotations. A runner held in a name
     or a container, or passed as an argument, is called where the scan
     cannot read its argv or its environment, so the guard FAILS CLOSED on
-    it."""
+    it. So does a runner MODULE (`_RUNNER_MODULES`) bound to another name
+    by an assignment or a parameter default (`sp = subprocess`), since
+    `sp.run` is then a runner the imports do not show."""
     tree = ast.parse(source)
     aliases = import_aliases(tree)
     parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
@@ -485,13 +585,20 @@ def _unread_runner_references(source: str) -> list:
     for node in ast.walk(tree):
         if not (isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)):
             continue
+        parent = parents.get(id(node))
+        if id(node) not in annotations and qualified_name(node, aliases) in _RUNNER_MODULES:
+            if isinstance(parent, ast.arguments) or (
+                isinstance(parent, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
+                and parent.value is node
+            ):
+                lines.append(node.lineno)
+            continue
         if id(node) in annotations or (
             _runner(node, aliases) is None
             and not _is_run_git(node, aliases)
             and (qualified_name(node, aliases) or "") not in _OTHER_RUNNERS
         ):
             continue
-        parent = parents.get(id(node))
         if isinstance(parent, ast.Call) and (
             parent.func is node
             or (is_partial(parent, aliases) and parent.args and parent.args[0] is node)
@@ -511,13 +618,23 @@ def _function(source: str, name: str) -> ast.FunctionDef:
 def _module_git_calls(source: str):
     """Every git call in a module, module-level code and every function, each
     once (`fixtures.identity_git.scopes`). A call inside a nested function is
-    reached from both functions' walks, so calls are keyed by position."""
+    reached from both functions' walks, so calls are keyed by position. A
+    name bound opaquely (`_opaque_names`) in a scope is unresolvable in it
+    and in every scope it encloses."""
     tree = ast.parse(source)
     aliases = import_aliases(tree)
     seen = {}
-    for nodes, scope_bindings in scopes(tree):
+    every = list(scopes(tree))
+    parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    opaque = {id(nodes[0]): _opaque_names(nodes) for nodes, _bindings in every}
+    for nodes, scope_bindings in every:
         owner = nodes[0]
         name = owner.name if hasattr(owner, "name") else "<module>"
+        hidden, enclosing = set(), owner
+        while enclosing is not None:
+            hidden |= opaque.get(id(enclosing), set())
+            enclosing = parents.get(id(enclosing))
+        scope_bindings = _with_opaque(scope_bindings, hidden)
         for call, passes in _git_calls(nodes, scope_bindings, aliases):
             seen[(call.lineno, call.col_offset)] = (name, call, passes)
     return list(seen.values())
@@ -551,10 +668,23 @@ def _resolver_modules() -> list:
 
 
 def _plugin_modules() -> list:
-    """Every Python module the plugin ships: the hooks and every skill's
-    scripts."""
-    found = [*(_PLUGIN / "hooks").rglob("*.py"), *(_PLUGIN / "skills").glob("*/scripts/**/*.py")]
-    return sorted(path for path in found if "__pycache__" not in path.parts)
+    """Every Python module the plugin ships: every `.py` file under the
+    plugin's folder outside its tests."""
+    return sorted(
+        path for path in _PLUGIN.rglob("*.py")
+        if not {"__pycache__", "tests"} & set(path.relative_to(_PLUGIN).parts)
+    )
+
+
+def test_the_census_reads_every_shipped_folder():
+    """Control for `_plugin_modules`: it reaches each folder that ships
+    Python today, and no test module. RED WHEN the listing narrows to named
+    folders, so a git call added under another one is never seen."""
+    listed = {path.relative_to(_PLUGIN).as_posix() for path in _plugin_modules()}
+    tops = {name.split("/")[0] for name in listed}
+    assert {"hooks", "skills", "scripts", "telegram"} <= tops, sorted(tops)
+    assert "telegram/config.py" in listed and "hooks/shared/project_scope.py" in listed
+    assert not any(name.startswith("tests/") for name in listed)
 
 
 def test_every_module_that_runs_git_is_scanned_or_listed():
@@ -602,10 +732,17 @@ def test_every_resolver_git_call_passes_the_location_free_env():
     any of those forms without the environment fails here, and the census
     above fails a module outside the scan that starts running git.
 
+    A name bound in any other form than a plain assignment (a loop
+    target, an unpacking, `with ... as`, a parameter shadowing a constant)
+    cannot be resolved, and a runner module bound to another name fails
+    closed with the runners used as values.
+
     NOT COVERED: a runner reached through `getattr`, `exec` or a re-export
-    from another module, and a call of a partial's RESULT that overrides
-    the environment the partial bound (the partial itself is checked),
-    which only adversarial code would write."""
+    from another module, a runner module passed as an argument or held in a
+    container, a list changed by a method call (`argv.insert(0, "git")`),
+    and a call of a partial's RESULT that overrides the environment the
+    partial bound (the partial itself is checked), which only adversarial
+    code would write."""
     missing, counts, unread = [], {}, []
     for path in _resolver_modules():
         source = path.read_text(encoding="utf-8")
@@ -669,10 +806,35 @@ def test_the_scan_resolves_every_argv_form_and_fails_closed():
             alias = joined
             subprocess.run(alias)  # bad
             subprocess.run([] + ["git", "log"])  # bad
+            subprocess.run([] + ["ls", "-l"])  # skip
+            subprocess.run(() + ("ls", "-l"))  # skip
             subprocess.run(build_argv())  # bad
             subprocess.run(args)  # bad
             subprocess.run(["ls"])  # skip
             subprocess.run("gitk", shell=True)  # skip
+            subprocess.run("'git' status", shell=True)  # bad
+            subprocess.run('"/usr/bin/git" status', shell=True)  # bad
+            subprocess.run("ls 'a b'", shell=True)  # bad
+            looped = [sys.executable, "-m", "pip"]
+            for looped in (["git", "rev-parse"],):
+                subprocess.run(looped)  # bad
+            unpacked = ["ls"]
+            unpacked, _rest = ["git", "log"], None
+            subprocess.run(unpacked)  # bad
+            managed = ["ls"]
+            with source() as managed:
+                subprocess.run(managed)  # bad
+            named = ["ls"]
+            if (named := ["git", "log"]):
+                subprocess.run(named)  # bad
+            slotted = ["ls"]
+            slotted[0] = "git"
+            subprocess.run(slotted)  # bad
+            try:
+                caught = ["ls"]
+            except OSError as caught:
+                subprocess.run(caught)  # bad
+            [subprocess.run(each) for each in (["git", "log"],)]  # bad
             subprocess.run([sys.executable, "-m", "pip"])  # skip
             listing = ["ls", "-l"]
             subprocess.run(listing + args)  # skip
@@ -691,6 +853,7 @@ def test_the_scan_resolves_every_argv_form_and_fails_closed():
             subprocess.getoutput("git status")  # bad
             subprocess.getstatusoutput(cmd="git status")  # bad
             subprocess.getoutput("ls -l")  # skip
+            subprocess.getstatusoutput(cmd="ls -l")  # skip
             getoutput("git log")  # bad
             subprocess.run(["/usr/bin/git", "log"])  # bad
             subprocess.run(["/usr/bin/gitk"])  # skip
@@ -725,6 +888,17 @@ def test_the_scan_resolves_every_argv_form_and_fails_closed():
                 subprocess.run(near)  # skip
                 subprocess.run(far)  # bad
 
+        def shadowing_parameter(LISTER):
+            subprocess.run(LISTER)  # bad
+
+            def inner():
+                subprocess.run(LISTER)  # bad
+
+        shadowing_lambda = lambda LISTER: subprocess.run(LISTER)  # bad
+
+        def control_no_shadow():
+            subprocess.run(LISTER)  # skip
+
         lone = lambda: subprocess.run(["git", "status"])  # bad
         listed = [subprocess.run(["git", "status"]) for _ in ()]  # bad
 
@@ -745,7 +919,7 @@ def test_the_scan_resolves_every_argv_form_and_fails_closed():
         call.lineno: ("ok" if passes else "bad")
         for _name, call, passes in _module_git_calls(source)
     }
-    assert len(expected) == 64, expected  # every marked fixture line was read
+    assert len(expected) == 81, expected  # every marked fixture line was read
     got = {number: seen.get(number, "skip") for number in expected}
     assert got == expected
     assert sorted(seen) == sorted(n for n, v in expected.items() if v != "skip")
@@ -770,6 +944,14 @@ def test_a_runner_used_as_a_value_fails_closed():
             list(map(subprocess.check_output, argv))  # unread
             hooks = [launch]  # unread
             shell = os.system  # unread
+            sp = subprocess  # unread
+            tool: object = os  # unread
+            if (loop := asyncio):  # unread
+                pass
+            def inner(runner=subprocess):  # unread
+                pass
+            getattr(os, "sep")  # read
+            os.getcwd()  # read
             subprocess.run(argv)  # read
             launch(argv)  # read
             functools.partial(subprocess.run, argv)  # read
@@ -783,7 +965,7 @@ def test_a_runner_used_as_a_value_fails_closed():
         for number, line in enumerate(source.splitlines(), start=1)
         if line.rstrip().endswith(("# unread", "# read"))
     }
-    assert len(expected) == 14, expected
+    assert len(expected) == 20, expected
     found = set(_unread_runner_references(source))
     assert {number: ("unread" if number in found else "read") for number in expected} == expected
     assert found <= set(expected), sorted(found - set(expected))
@@ -1044,10 +1226,16 @@ def test_the_subprocess_runners_are_read_from_the_module():
     ("cd /d && make", None),
     ("echo $(whoami)", None),
     ("", None),
+    ("'git' status", "git"),
+    ('"/usr/bin/git" log', "git"),
+    ("ls 'a b'", None),
+    ("l\\s -l", None),
 ])
 def test_a_shell_string_is_read_fail_closed(command, program):
     """Control rows for `_program` on a `shell=True` string: one naming git
     anywhere is git, one holding a shell operator is unresolved, and only a
-    plain command names its first word. RED WHEN `cd D && git status` reads
-    as `cd`."""
+    plain command names its first word. A quoted or escaped word is one the
+    shell rewrites: git under its quotes is git, and anything else quoted is
+    unresolved. RED WHEN `cd D && git status` reads as `cd`, or `'git'
+    status` reads as another program."""
     assert _program(ast.Constant(command), {}) == program

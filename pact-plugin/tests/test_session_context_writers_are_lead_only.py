@@ -145,6 +145,9 @@ KNOWN_MODULE_PATH_USES = Counter({
 # included. Each code string builds the path for a READ, builds the path
 # persist_context writes (build_context_cache), or is message text; each
 # docstring is the function's or module's own description of the file.
+# A docstring is counted because a program can read it (`__doc__` as help
+# text), so a docstring edit that names the file changes a count here, by
+# design: the count is edited with it.
 KNOWN_NAME_SITES = Counter({
     ("hooks/dispatch_gate.py", "<module>"): 2,                   # message text
     ("hooks/dispatch_gate.py", "evaluate_dispatch"): 3,          # message text

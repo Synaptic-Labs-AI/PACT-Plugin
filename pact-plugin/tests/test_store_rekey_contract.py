@@ -236,7 +236,8 @@ class TestAFailureKeepsItsOwnError:
 
         class RollingBackConnection(db_sqlite3.Connection):
             def execute(self, sql, *args):
-                if sql.startswith("INSERT INTO vec_memories"):
+                # Any INSERT naming the vector table, however it is worded.
+                if sql.lstrip().upper().startswith("INSERT") and "vec_memories" in sql:
                     super().execute("ROLLBACK")
                     raise db_sqlite3.OperationalError("injected vector failure")
                 return super().execute(sql, *args)
@@ -494,3 +495,43 @@ class TestBucketSessionCounts:
             assert bucket_session_counts(conn, "no-such-bucket") == []
         finally:
             conn.close()
+
+
+def _schema_shape(conn):
+    """Column names, types and keys, indexes and foreign keys of the four
+    store tables. Defaults and NOT NULL are left out: the copy gives ids and
+    timestamps defaults so an arm can insert a row without them."""
+    shape = {}
+    for table in ("memories", "files", "memory_files", "file_relations"):
+        columns = sorted(
+            (row[1], row[2].upper(), row[5])
+            for row in conn.execute(f"PRAGMA table_info({table})")
+        )
+        indexes = sorted(
+            (
+                row[1] if row[3] == "c" else "",
+                row[2],
+                tuple(col[2] for col in conn.execute(f"PRAGMA index_info({row[1]})")),
+            )
+            for row in conn.execute(f"PRAGMA index_list({table})")
+        )
+        foreign = sorted(tuple(row[2:7]) for row in conn.execute(f"PRAGMA foreign_key_list({table})"))
+        shape[table] = (columns, indexes, foreign)
+    return shape
+
+
+def test_the_schema_these_arms_run_on_is_the_stores(tmp_path):
+    """Every arm here builds its store with `helpers.create_test_schema`, a
+    hand copy of the production DDL. RED WHEN the copy and
+    `database.init_schema` differ in a column's name, type or key, an index
+    or a foreign key, so the
+    arms would pin the rekey on a schema no store has."""
+    copy = db_sqlite3.connect(str(tmp_path / "copy.db"))
+    create_test_schema(copy)
+    real = db.get_connection(tmp_path / "real.db")
+    db.init_schema(real)
+    try:
+        assert _schema_shape(copy) == _schema_shape(real)
+    finally:
+        copy.close()
+        real.close()

@@ -19,9 +19,9 @@ SOURCE = Path(__file__).resolve().parent.parent / "hooks" / "shared" / "backlog.
 
 # The loop-safe resolves each function holds today: the checkout's root and a
 # gone worktree's path (checkout_roots), the first listed worktree, the common
-# dir and the root (_lists_first), a .git directory, its common dir and a
-# gitfile's target (_names_common_dir), and a plan's base and target
-# (_plan_resolves).
+# dir and the root (_lists_first), a .git directory and the common dir it is
+# compared with, then a gitfile's target and that common dir again
+# (_names_common_dir), and a plan's base and target (_plan_resolves).
 FLOORS = {"checkout_roots": 2, "_lists_first": 3, "_names_common_dir": 4, "_plan_resolves": 2}
 
 
@@ -83,14 +83,21 @@ LOOP_SAFE_RESOLVERS = {
 
 def _resolver_calls(tree) -> dict:
     """{name: line} of each call to a function whose name reads as a path
-    resolver (ends in `resolve` or `resolved`), the `.resolve()` method
-    aside (the census above reads it)."""
+    resolver (ends in `resolve` or `resolved`), called bare or as an
+    attribute (`module.other_resolve(p)`), the `.resolve()` method aside
+    (the census above reads it)."""
     found = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Name):
             name = node.func.id
-            if name.endswith(("resolve", "resolved")):
-                found.setdefault(name, node.lineno)
+        elif isinstance(node.func, ast.Attribute) and node.func.attr != "resolve":
+            name = node.func.attr
+        else:
+            continue
+        if name.endswith(("resolve", "resolved")):
+            found.setdefault(name, node.lineno)
     return found
 
 
@@ -109,9 +116,12 @@ def test_every_named_path_resolver_backlog_calls_is_loop_safe():
 
 
 def test_the_resolver_census_sees_an_unlisted_resolver():
-    """Control: a call to a resolver the table does not list is found."""
-    assert _resolver_calls(ast.parse("x = plain_resolve(p)\ny = _resolved(q)\n")) == {
-        "plain_resolve": 1, "_resolved": 2,
+    """Control: a call to a resolver the table does not list is found,
+    called bare or through a module, and the `.resolve()` method is left to
+    the other census. RED WHEN only a bare name is read."""
+    source = "x = plain_resolve(p)\ny = _resolved(q)\nz = paths.other_resolve(r)\nw = Path(s).resolve()\n"
+    assert _resolver_calls(ast.parse(source)) == {
+        "plain_resolve": 1, "_resolved": 2, "other_resolve": 3,
     }
 
 

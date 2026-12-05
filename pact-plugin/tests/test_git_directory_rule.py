@@ -75,3 +75,24 @@ def test_the_readers_hold_no_second_copy_of_the_rule():
         body = inspect.getsource(function).split('"""')[2]
         assert "is_git_directory(" in body, function.__qualname__
         assert "objects" not in body and "refs" not in body, function.__qualname__
+
+
+# The exact-text pins this module keeps: a function here that reads Python
+# source or a docstring and looks a literal up in it must be listed with why
+# a behaviour check cannot stand in for it.
+_KEPT_TEXT_PINS = {
+    "test_the_readers_hold_no_second_copy_of_the_rule": (
+        "a second copy of the rule in a reader gives the same answers until the rule changes, so no run "
+        "tells it from a call to the shared function; the reader's body is read for the call"
+    ),
+}
+
+def test_each_kept_text_pin_names_a_pin_here():
+    """Every function here that pins Python source or docstring text is in
+    `_KEPT_TEXT_PINS` with a reason, and every function listed there still
+    pins it."""
+    import sys
+
+    from fixtures.code_readers import kept_pin_mismatch
+
+    assert kept_pin_mismatch(sys.modules[__name__], _KEPT_TEXT_PINS) == {"unlisted": [], "stale": []}

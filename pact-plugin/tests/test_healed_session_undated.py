@@ -30,13 +30,16 @@ def _folder(tmp_path, source):
     return folder
 
 
-def test_a_prompt_recorded_start_dates_nothing(tmp_path):
-    """RED WHEN the heal time, or the prompt's start, dates the session."""
-    record = read_session_record(_folder(tmp_path, "prompt"))
+@pytest.mark.parametrize("source", ["prompt", "resume", "compact", "unknown"])
+def test_a_start_that_is_not_a_first_start_dates_nothing(tmp_path, source):
+    """Only a first start (startup, clear, fork, or no source) dates a
+    session. RED WHEN the heal time, a prompt's start, or the time a session
+    was resumed or compacted dates it."""
+    record = read_session_record(_folder(tmp_path, source))
     assert record is not None and "started_at" not in record, record
 
 
-@pytest.mark.parametrize("source", ["startup", "resume", None])
+@pytest.mark.parametrize("source", ["startup", "clear", "fork", None])
 def test_control_a_session_start_record_still_dates_it(tmp_path, source):
     record = read_session_record(_folder(tmp_path, source))
     assert record["started_at"] == HEALED, record

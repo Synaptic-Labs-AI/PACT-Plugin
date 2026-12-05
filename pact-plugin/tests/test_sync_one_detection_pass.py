@@ -6,15 +6,19 @@ once, as a CLI command's does.
 Used by: the test suite; no production code imports it.
 """
 
+import subprocess
+
 from fixtures.identity_git import assert_outside_repository, make_repo
 from scripts.database import db_connection, ensure_initialized
+from scripts.database import sqlite3 as db_sqlite3
 from scripts.memory_api import PACTMemory
 
 from scripts import memory_api, project_identity
 
 
 def test_every_read_of_a_sync_runs_inside_one_pass(tmp_path, monkeypatch):
-    """RED WHEN sync's reads run outside a detection pass."""
+    """RED WHEN a read of sync (a listing, a store connection or a git
+    question) runs outside the one detection pass."""
     assert_outside_repository(tmp_path)
     repo = make_repo(tmp_path / "widget", remote="https://github.com/acme/widget.git")
     store = tmp_path / "store.db"
@@ -24,15 +28,26 @@ def test_every_read_of_a_sync_runs_inside_one_pass(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     monkeypatch.setattr(memory_api, "_ensure_ready", lambda: None)
     memory = PACTMemory(session_id="s", db_path=store)
-    passes = []
-    real = PACTMemory.list
+    passes, seams = [], set()
 
-    def watched(self, *args, **kwargs):
-        passes.append(project_identity.DETECTION_ANSWERS.get())
-        return real(self, *args, **kwargs)
+    def watch(owner, name, seam):
+        real = getattr(owner, name)
 
-    monkeypatch.setattr(PACTMemory, "list", watched)
+        def watched(*args, **kwargs):
+            passes.append(project_identity.DETECTION_ANSWERS.get())
+            seams.add(seam)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, watched)
+
+    # every route a read of sync can take: the method that lists, each store
+    # connection, and each git question (none is asked here, since the
+    # instance answered them when it was built; one asked later is watched)
+    watch(PACTMemory, "list", "list")
+    watch(db_sqlite3, "connect", "store")
+    watch(subprocess, "run", "git")
     assert project_identity.DETECTION_ANSWERS.get() is None  # control: no outer pass
     memory.sync(claude_md_root=repo)
-    assert passes and all(answers is not None for answers in passes), passes
+    assert {"list", "store"} <= seams, seams  # control: both seams were used
+    assert all(answers is not None for answers in passes), passes
     assert len({id(answers) for answers in passes}) == 1

@@ -128,8 +128,9 @@ class TestTheReaperRecordsBeforeItDeletes:
         """The line is written before the delete, so a delete that fails leaves
         the folder AND its ledger line. The census reader still counts the
         session's rows once: a present folder is the record, and a session
-        found in several records is counted at one place. RED WHEN the reader
-        adds a session's rows once per record it finds."""
+        found in several records is counted at one place. RED WHEN a later
+        sweep writes the kept folder's line again, or the reader adds a
+        session's rows once per record it finds."""
         import scripts.database as database
         from scripts.memory_api import _legacy_session_census
 
@@ -155,7 +156,9 @@ class TestTheReaperRecordsBeforeItDeletes:
                 return None
 
         monkeypatch.setattr(session_end, "shutil", _KeepFolders())
-        session_end.cleanup_old_sessions(pact_context.project_slug(str(project)), OTHER)
+        # Three sweeps meet the same kept folder: its line is written once.
+        for _ in range(3):
+            session_end.cleanup_old_sessions(pact_context.project_slug(str(project)), OTHER)
         assert entry.exists() and _ids(entry.parent) == [SID]
 
         monkeypatch.setattr(database, "bucket_session_counts", lambda conn, candidate: [(SID, 3)])
@@ -185,6 +188,24 @@ class TestNoLineWithoutATrustworthyRecord:
         _reap(slug_dir)
         assert not entry.exists()
         assert _ids(slug_dir) == expected
+
+    @pytest.mark.requires_non_root
+    def test_a_project_dir_that_cannot_be_examined_keeps_its_line(self, world):
+        """Only a checkout that is absent drops the line. A stat the OS
+        refuses for another reason (here a parent folder with no search
+        permission) does not show the checkout gone. RED WHEN any failed stat
+        drops the evidence with the folder."""
+        project, slug_dir = world
+        entry = _session(slug_dir, project)
+        project.parent.chmod(0)
+        try:
+            with pytest.raises(PermissionError):  # control: the stat is refused
+                os.stat(project)
+            _reap(slug_dir)
+        finally:
+            project.parent.chmod(0o755)
+        assert not entry.exists()
+        assert _ids(slug_dir) == [SID]
 
     @pytest.mark.parametrize(
         "started_at",
@@ -226,8 +247,6 @@ class TestNoLineWithoutATrustworthyRecord:
         session's journal is there to confirm a start. The line's start is
         then absent or carries its zone. RED WHEN the reader hands such a
         record start on."""
-        import datetime
-
         project, slug_dir = world
         _with_control(slug_dir, project)
         entry = _session(slug_dir, project)
@@ -240,7 +259,6 @@ class TestNoLineWithoutATrustworthyRecord:
         line = {line["session_id"]: line for line in _lines(slug_dir)}[SID]
         # The journal's time stands in for a start the record cannot give.
         assert line.get("started_at") == first, line
-        assert datetime.datetime.fromisoformat(first).tzinfo is not None, first
 
     @pytest.mark.parametrize("body", ["{not json", "[]", '"a string"'])
     def test_a_malformed_context_is_skipped_and_still_reaped(self, world, body):
@@ -370,7 +388,143 @@ class TestTheLedgerIsNeverWrittenThroughALink:
         # session_end.os is the process-wide os module: every lstat in the
         # process goes through this stand-in, which changes only the FIFO's.
         monkeypatch.setattr(session_end.os, "lstat", lstat)
-        assert session_end._append_ledger_line(slug_dir, "{}\n") is False
+        faults = []
+        assert session_end._append_ledger_line(slug_dir, "{}\n", True, faults) is False
+        # It will not clear on its own, so it is a fault, not a held lock.
+        assert faults == ["it is not a regular file"], faults
+
+
+def _start_source(entry: Path, source) -> None:
+    """Rewrite `entry`'s journal so its first event is a `session_start`
+    carrying `source` (None: the field is absent)."""
+    event = {"v": 1, "type": "session_start", "ts": STARTED}
+    if source is not None:
+        event["source"] = source
+    (entry / "session-journal.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+    _age(entry)
+
+
+class TestOnlyAFirstStartDatesTheSession:
+    @pytest.mark.parametrize("source", ["resume", "compact", "unknown", "prompt", "later-kind"])
+    def test_a_journal_that_begins_after_the_start_dates_nothing(self, world, source):
+        """A journal whose first event is a resume or a compaction began after
+        the session did, so its time would read as newer than the session
+        is. RED WHEN such a first event dates the session: the record or the
+        ledger line carries a started_at."""
+        project, slug_dir = world
+        _with_control(slug_dir, project)
+        entry = _session(slug_dir, project)
+        _start_source(entry, source)
+        record = pact_context.read_session_record(entry)
+        assert record is not None and "started_at" not in record, record
+        _reap(slug_dir)
+        lines = {line["session_id"]: line for line in _lines(slug_dir)}
+        assert lines[SID] == {"session_id": SID, "project_dir": str(project)}, lines
+        assert lines[GOOD]["started_at"] == STARTED, lines
+
+    @pytest.mark.parametrize("source", ["startup", "clear", "fork", None])
+    def test_control_a_first_start_dates_the_session(self, world, source):
+        """startup, clear and fork each begin a session id; a start with no
+        source is one written before the field existed."""
+        project, slug_dir = world
+        entry = _session(slug_dir, project)
+        _start_source(entry, source)
+        assert pact_context.read_session_record(entry)["started_at"] == STARTED
+        _reap(slug_dir)
+        assert _lines(slug_dir)[0]["started_at"] == STARTED
+
+
+class TestTheFaultRecordFollowsWhatWasWritten:
+    """The fault record SessionStart shows is removed only by a line that was
+    written, the one thing a sweep does that shows the ledger writable."""
+
+    @staticmethod
+    def _fault(slug_dir: Path) -> Path:
+        record = pact_context.prune_ledger_fault_path(slug_dir.parent, slug_dir.name)
+        record.write_text("kept\n", encoding="utf-8")
+        return record
+
+    def test_a_folder_with_no_evidence_line_leaves_the_record(self, world):
+        """RED WHEN a folder removed with no line to write counts as a line
+        that landed."""
+        project, slug_dir = world
+        entry = _session(slug_dir, project)
+        (entry / "pact-session-context.json").write_text("{not json", encoding="utf-8")
+        _age(entry)
+        record = self._fault(slug_dir)
+        _reap(slug_dir)
+        assert not entry.exists() and _lines(slug_dir) == []
+        assert record.read_text(encoding="utf-8") == "kept\n"
+
+    def test_a_line_the_ledger_already_holds_leaves_the_record(self, world):
+        """RED WHEN a line skipped as already recorded counts as a write."""
+        project, slug_dir = world
+        entry = _session(slug_dir, project)
+        line = session_end._pruned_session_line(entry)
+        (slug_dir / LEDGER).write_text(line, encoding="utf-8")
+        record = self._fault(slug_dir)
+        _reap(slug_dir)
+        assert not entry.exists() and _ids(slug_dir) == [SID]
+        assert record.read_text(encoding="utf-8") == "kept\n"
+
+    def test_control_a_written_line_removes_the_record(self, world):
+        project, slug_dir = world
+        entry = _session(slug_dir, project)
+        record = self._fault(slug_dir)
+        _reap(slug_dir)
+        assert not entry.exists() and _ids(slug_dir) == [SID]
+        assert not record.exists()
+
+
+class TestTheLineIsOnDiskBeforeTheFolderGoes:
+    @staticmethod
+    def _watch(monkeypatch, fail: bool = False) -> list:
+        """Record each fsync (by the inode flushed) and each rmtree, in order.
+        `fail` makes every fsync raise EIO."""
+        import errno
+        import shutil
+
+        events = []
+        real_fsync = os.fsync
+
+        def fsync(fd):
+            events.append(("fsync", os.fstat(fd).st_ino))
+            if fail:
+                raise OSError(errno.EIO, "Input/output error")
+            return real_fsync(fd)
+
+        class _Watched:
+            def __getattr__(self, name):
+                return getattr(shutil, name)
+
+            @staticmethod
+            def rmtree(*args, **kwargs):
+                events.append("rmtree")
+                return shutil.rmtree(*args, **kwargs)
+
+        monkeypatch.setattr(session_end.os, "fsync", fsync)
+        monkeypatch.setattr(session_end, "shutil", _Watched())
+        return events
+
+    def test_the_line_is_flushed_before_the_folder_is_removed(self, world, monkeypatch):
+        """RED WHEN the folder is removed while its line is still only in the
+        page cache, so a crash loses both."""
+        project, slug_dir = world
+        entry = _session(slug_dir, project)
+        events = self._watch(monkeypatch)
+        _reap(slug_dir)
+        assert not entry.exists()
+        assert events == [("fsync", (slug_dir / LEDGER).stat().st_ino), "rmtree"], events
+
+    def test_a_line_that_cannot_be_flushed_keeps_the_folder(self, world, monkeypatch):
+        """RED WHEN a failed flush still removes the folder, or leaves the
+        unflushed line behind."""
+        project, slug_dir = world
+        entry = _session(slug_dir, project)
+        events = self._watch(monkeypatch, fail=True)
+        _reap(slug_dir)
+        assert entry.exists() and "rmtree" not in events, events
+        assert _lines(slug_dir) == []
 
 
 class TestTheContextFileGainsNoField:

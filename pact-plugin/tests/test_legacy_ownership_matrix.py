@@ -57,6 +57,7 @@ class Layout:
     sessions: dict = field(default_factory=dict)  # session id -> recorded dir, or None
     memories: list | None = None  # (memory id, session id); None = one memory by the first session
     bucket: str = B
+    canonical_id: str = CANONICAL  # the id the checkout's origin names
 
 
 def _fresh() -> None:
@@ -153,6 +154,12 @@ def _run_consumers(layout: Layout, monkeypatch, capfd, caplog, *, rekey: bool) -
             candidates = listed_candidates["result"]["candidates"]
         save_code, saved = _cli(["save", json.dumps({"context": "new"}), *store], capfd)
     return Observed(read, legacy_scope, rekey_code, rekey_envelope, candidates, save_code, saved, caplog.text)
+
+
+def _saved_bucket(layout: Layout) -> list:
+    """The bucket of the row the save wrote, read back from the store."""
+    with sqlite3.connect(str(layout.store)) as conn:
+        return conn.execute("SELECT project_id FROM memories WHERE context = 'new'").fetchall()
 
 
 def _state(legacy_scope: dict | None) -> str | None:
@@ -506,10 +513,12 @@ def test_every_consumer_follows_the_row(builder, canonical, expect, tmp_path, mo
             assert row.get("rekey") is None, row
             assert "project-id rekey" not in seen.warnings, seen.warnings
         assert seen.save_code == 0, seen.save_envelope  # a save binds the canonical id
+        assert _saved_bucket(layout) == [(layout.canonical_id,)], seen.save_envelope
     else:
         # No folder-name id is judged: it reads and saves its own bucket, with
         # no legacy_scope record, whatever the bucket's evidence says.
         assert seen.save_code == 0, seen.save_envelope
+        assert _saved_bucket(layout) == [(layout.bucket,)], seen.save_envelope
         assert seen.legacy_scope is None, seen.legacy_scope
     _assert_texts(seen, reason, FOLDER_KIND.get(builder, "checkout"), layout.bucket)
 
@@ -607,16 +616,29 @@ def _reaches(function, target: str, defs: dict, depth: int = 4) -> bool:
 ])
 def test_s1_every_consumer_takes_the_one_verdict(module, qualified):
     """Each consumer reaches decide_bucket through the module's own functions,
-    and none calls the retired gate or compares its outcome string."""
+    and none compares the retired gate's outcome string."""
     from scripts import cli
 
     trees = {name: ast.parse(Path(mod.__file__).read_text(encoding="utf-8"))
              for name, mod in (("memory_api", memory_api), ("cli", cli))}
     function = _function(trees[module], qualified)
     assert _reaches(function, "decide_bucket", _defs(*trees.values())), qualified
-    text = ast.unparse(function)
-    assert "legacy_candidate_plausibility" not in text, qualified
     assert _outcome_comparisons(function) == [], qualified
+
+
+def test_s1_the_retired_gate_is_defined_and_named_nowhere():
+    """RED WHEN the retired gate comes back: its name as a definition, a
+    call or an attribute anywhere in the memory scripts' code."""
+    scripts = Path(memory_api.__file__).resolve().parent
+    named = [
+        f"{path.name}:{node.lineno}"
+        for path in sorted(scripts.glob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if "legacy_candidate_plausibility" in (
+            getattr(node, "name", None), getattr(node, "id", None), getattr(node, "attr", None)
+        )
+    ]
+    assert named == []
 
 
 _RETIRED_OUTCOMES = frozenset({"verified", "unverified", "excluded"})
@@ -656,8 +678,8 @@ def test_s1_the_outcome_check_finds_a_comparison_however_it_is_quoted():
 
 def test_s2_the_census_runs_at_most_once_per_command(tmp_path, monkeypatch, capfd):
     """Row 6 needs the session census; list and save each run it at most
-    once, and the first command does run it. Row 3's foreign file row
-    decides first, so the census never runs."""
+    once, and the first command does run it. (Row 3, where a foreign file
+    row decides first and the census never runs, is the next test.)"""
     assert_outside_repository(tmp_path)
     layout = row_6(tmp_path, True)
     _seed(layout)
@@ -829,13 +851,15 @@ def row_a23b(tmp_path, canonical):
 
 def row_a23c(tmp_path, canonical):
     """An enclosing linked worktree whose `.git` file cannot be read (a FIFO)
-    encloses a no-origin repository named like the bucket: its pre-change
-    name is unknown. The root has no canonical id, so only the folder-name
-    read and save are checked."""
+    encloses a repository named like the bucket, and holds the bucket's file
+    row: its pre-change name is unknown. Canonical: the nested repository has
+    an origin, so the bucket is judged and the FIFO is reached; the row is
+    excluded, where a readable `.git` file there leaves it unproven.
+    Folder-name: the nested repository has no origin and nothing is judged."""
     main = make_repo(tmp_path / "m" / "main")
     worktree = make_worktree(main, tmp_path / "wt" / "feat")
     files = [_touch(worktree / "src.py")]
-    root = make_repo(worktree / "vendor" / B)
+    root = _repo(worktree / "vendor" / B, canonical)
     (worktree / ".git").unlink()
     os.mkfifo(worktree / ".git")
     return Layout(root, tmp_path / "store.db", files=files)
@@ -884,7 +908,7 @@ def row_a27(tmp_path, canonical):
     main, feature = _ns4(tmp_path)
     files = [_touch(feature / "src.py")]
     root = main if canonical else make_repo(feature / "vendor" / "proj")
-    return Layout(root, tmp_path / "store.db", files=files, bucket="proj")
+    return Layout(root, tmp_path / "store.db", files=files, bucket="proj", canonical_id="github.com/o/proj")
 
 
 def row_a28(tmp_path, canonical):
@@ -924,7 +948,7 @@ AMENDED_ROWS = [
     (row_a21b, None, FOLDER_OK),
     (row_a23, None, FOLDER_OK),
     (row_a23b, None, FOLDER_OK),
-    (row_a23c, None, FOLDER_OK),
+    (row_a23c, EXCLUDED_FOREIGN, FOLDER_OK),
     (row_a24, VERIFIED, FOLDER_OK),
     (row_a25, VERIFIED, FOLDER_OK),
     (row_a25b, NO_SESSION, FOLDER_OK),

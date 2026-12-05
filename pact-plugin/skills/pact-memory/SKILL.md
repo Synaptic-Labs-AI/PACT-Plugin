@@ -308,7 +308,7 @@ Supply a usable value in the payload when the detected one is at fault.
 When no project identity resolves, `list`, `search`, and `search_by_file`
 return empty results, and `status` reports zero project-scoped counts. These
 results do not prove that the store has no memories; resolve the project
-identity before interpreting them. `list` and `search` then carry
+identity before interpreting them. `list`, `search` and `sync` then carry
 `identity_declined` on stdout beside `result`:
 `{decline_reason, folder_bucket, memory_count}`. `folder_bucket` is this
 checkout's folder-name bucket, which no read sees, and `memory_count` is the
@@ -431,7 +431,7 @@ set, exactly one of `included`, `excluded` and `unproven` is true:
   process, with the cause. That line goes to stderr; `list`, `search` and `sync` also put
   the bucket's `legacy_scope` record on stdout, beside `result`, whenever a
   bucket is left out, and an `earlier_ids` list (`id`, `rekey`) for a bucket
-  of this repository under an earlier canonical id. A `save` prints none of these lines; its envelope carries the record in `project_scope.legacy_scope`. Its rows move only with that command and `--apply`,
+  of this repository under an earlier canonical id. An `update` that changes `project_id` prints none of these lines. A `save` prints none of these lines; its envelope carries the record in `project_scope.legacy_scope`. Its rows move only with that command and `--apply`,
   which needs the user's explicit approval.
 
 ### Choosing a Project Identity
@@ -448,7 +448,7 @@ set, exactly one of `included`, `excluded` and `unproven` is true:
   `host/owner/repo` id is accepted: a folder-name value is reported as
   `override_ignored` with reason `not_canonical`, and resolution continues
   without it. Write the pin as the id `project-id show` reports for the
-  remote (`github.com/owner/repo`, with no `.git`). A `github.com` pin, payload id or remote is folded alike (default ports dropped, `www.github.com` and `ssh.github.com` with no port named `github.com`, owner and repository lower-cased, one trailing `.git` dropped). A remote on an endpoint GitHub does not serve (`https://ssh.github.com/...`, `ssh://git@github.com:443/...`, `git://github.com/...`) declines instead.
+  remote (`github.com/owner/repo`, with no `.git`). A `github.com` pin, payload id or remote is folded alike (default ports dropped, `www.github.com` and `ssh.github.com` with no port named `github.com`, owner and repository lower-cased, one trailing `.git` dropped). On any other host a pin is kept as written: a trailing `.git` or a numeric host spelling stays part of the id, so it differs from the id the remote gives. A remote on an endpoint GitHub does not serve (`https://ssh.github.com/...`, `ssh://git@github.com:443/...`, `git://github.com/...`) declines instead.
   These spellings of one repository get different ids, and a pin naming one
   id joins them: an ssh host alias, a git `insteadOf` alias, a url with a
   port that is not its scheme's default, and a plain ssh path written with and

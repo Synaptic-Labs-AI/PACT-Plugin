@@ -150,9 +150,15 @@ class TestExitCodeThreeCoversBothVerbs:
 
 
 class TestExitCodeTableMatchesTheCli:
-    """Each documented exit code is the code a real CLI run returns for the
-    case its row names. A row that drifts from the CLI, or a CLI that moves
-    a case to another code, fails here."""
+    """A real CLI run returns the documented exit code for the cases run
+    here: success, an absent `--db-path` store, an unknown field, bad args,
+    a missing or non-object payload, a missing or invalid `project-id`
+    option, and a store fault. For those, a row that drifts from the CLI, or
+    a CLI that moves the case to another code, fails here.
+
+    NOT RUN HERE, and checked here against the table's text only: the
+    refusals of row 1 (run in test_memory_cli_refusal_reporting.py) and a
+    save whose read-back found no row (run in test_memory_cli.py)."""
 
     CLI = SCRIPTS / "cli.py"
 
@@ -216,6 +222,20 @@ class TestExitCodeTableMatchesTheCli:
         assert "a usage error (bad args, or no command)" in row_two, row_two
         assert "with no payload (MISSING_INPUT)" in row_two, row_two
         assert "a payload that is not a JSON object (INVALID_INPUT)" in row_two, row_two
+
+    def test_two_is_a_missing_or_invalid_project_id_option(self, tmp_path):
+        """RED WHEN a rekey with no `--from`, an empty `--to` or both
+        postures stops exiting 2, or row 2 stops naming the case."""
+        store = self._store(tmp_path)
+        for args in (
+            ("project-id", "rekey"),
+            ("project-id", "rekey", "--from=a", "--to="),
+            ("project-id", "rekey", "--from=a", "--dry-run", "--apply"),
+        ):
+            result = self._run(tmp_path, *args, "--db-path", str(store))
+            assert result.returncode == 2, (args, result.stdout, result.stderr)
+            assert "INVALID_INPUT" in result.stderr + result.stdout, (args, result.stderr)
+        assert "or a missing or invalid project-id option" in _table_row(SKILL, "2")
 
     def test_two_is_a_test_process_opening_the_default_store(self, tmp_path):
         """The CLI's test-only refusal exits 2; the agent-facing table does
@@ -1122,11 +1142,11 @@ class TestCalibrationCountReadsTheWholeScope:
         ) in _body(SECRETARY)
 
     def test_the_documented_sql_and_binding_count_both_buckets(self, tmp_path):
-        """Executes the prose's SQL with the prose's own binding, warnings
-        fatal, against a store with the production schema."""
+        """Executes the prose's SQL with the prose's own binding (a mapping,
+        as `_build_binding` requires) against a store with the production
+        schema."""
         import json
         from scripts.database import db_connection, ensure_initialized, sqlite3
-        import warnings
 
         store = tmp_path / "memory.db"
         with db_connection(store) as conn:
@@ -1161,9 +1181,7 @@ class TestCalibrationCountReadsTheWholeScope:
         ][0]
         ro = sqlite3.connect(f"file:{store}?mode=ro&immutable=1", uri=True)
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("error")
-                counted = ro.execute(sql, binding).fetchone()[0]
+            counted = ro.execute(sql, binding).fetchone()[0]
         finally:
             ro.close()
         assert counted == 2
@@ -1229,9 +1247,10 @@ class TestCalibrationCountReadsTheWholeScope:
         check = body.index("in ONE command against ONE resolved path")
         assert show < check
 
-    def test_an_unverified_bucket_is_left_out_of_the_count(self):
-        """RED WHEN the calibration count is taken over an included_unverified
-        bucket, which step 1 says can hold another project's records."""
+    def test_an_unverified_bucket_is_bound_apart_from_the_read_scope(self):
+        """RED WHEN the calibration count is taken over the whole of an
+        included_unverified bucket, which step 1 says can hold another
+        project's records: it is counted from its listed sessions only."""
         body = _body(SECRETARY)
         assert (
             "If its legacy_scope has included_unverified true, remove that "

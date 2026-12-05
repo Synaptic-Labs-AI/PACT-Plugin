@@ -2212,6 +2212,10 @@ def test_a_seeded_store_has_the_schema_an_in_place_store_has(tmp_path, monkeypat
                 "SELECT type, name, sql FROM sqlite_master ORDER BY type, name"
             )]
 
+    if change in ("none", "embedding dimension 384", "sqlite-vec load fails"):
+        # these three need a vector table to compare; without the extension
+        # there is none, and the arm skips rather than fail on the fixture
+        pytest.importorskip("sqlite_vec")
     _seed_bucket(tmp_path / "warm.db", "b")
     if change == "vector extension off":
         monkeypatch.setattr(database, "SQLITE_EXTENSIONS_ENABLED", False)

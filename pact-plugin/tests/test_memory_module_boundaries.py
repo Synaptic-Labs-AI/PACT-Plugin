@@ -87,3 +87,24 @@ def test_scanner_reads_the_real_files():
     assert "contextvars" in imported_modules(
         (_SCRIPTS / "project_identity.py").read_text(encoding="utf-8")
     )
+
+
+# The exact-text pins this module keeps: a function here that reads Python
+# source or a docstring and looks a literal up in it must be listed with why
+# a behaviour check cannot stand in for it.
+_KEPT_TEXT_PINS = {
+    "test_scanner_reads_the_real_files": (
+        "no wording is pinned: the lookup is in the set of module names the scanner returns for the real "
+        "file, a control that the scanner reads it"
+    ),
+}
+
+def test_each_kept_text_pin_names_a_pin_here():
+    """Every function here that pins Python source or docstring text is in
+    `_KEPT_TEXT_PINS` with a reason, and every function listed there still
+    pins it."""
+    import sys
+
+    from fixtures.code_readers import kept_pin_mismatch
+
+    assert kept_pin_mismatch(sys.modules[__name__], _KEPT_TEXT_PINS) == {"unlisted": [], "stale": []}

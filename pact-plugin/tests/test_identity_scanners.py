@@ -732,3 +732,41 @@ def test_the_code_readers_not_covered_forms_are_named_and_missed(tmp_path):
         calls = [call for _file, _line, call in call_result_callees([path])]
         assert outer not in calls, (form, calls)
     assert source_text_pins(NOT_COVERED["a with-open handle's text"]) == {}
+
+
+def test_the_reader_cache_keeps_a_bounded_number_of_trees():
+    """`code_readers._reader_for` builds one reader per tree and holds the
+    last `_READERS_KEPT` trees. RED WHEN every tree ever read is held, or
+    the same tree is read twice."""
+    import ast
+
+    from fixtures import code_readers
+
+    first = ast.parse("def f():\n    return 1\n")
+    reader = code_readers._reader_for(first)
+    assert code_readers._reader_for(first) is reader  # control: built once
+    for _ in range(code_readers._READERS_KEPT + 5):
+        code_readers._reader_for(ast.parse("def f():\n    return 1\n"))
+    assert len(code_readers._READERS) == code_readers._READERS_KEPT
+    assert id(first) not in code_readers._READERS  # the oldest went first
+
+
+# The exact-text pins this module keeps: a function here that reads Python
+# source or a docstring and looks a literal up in it must be listed with why
+# a behaviour check cannot stand in for it.
+_KEPT_TEXT_PINS = {
+    "test_the_code_readers_not_covered_forms_are_named_and_missed": (
+        "a reader's blind spot is known only from its module docstring; each named form is also run and "
+        "seen to be missed, and the sentence is tied to that run"
+    ),
+}
+
+def test_each_kept_text_pin_names_a_pin_here():
+    """Every function here that pins Python source or docstring text is in
+    `_KEPT_TEXT_PINS` with a reason, and every function listed there still
+    pins it."""
+    import sys
+
+    from fixtures.code_readers import kept_pin_mismatch
+
+    assert kept_pin_mismatch(sys.modules[__name__], _KEPT_TEXT_PINS) == {"unlisted": [], "stale": []}

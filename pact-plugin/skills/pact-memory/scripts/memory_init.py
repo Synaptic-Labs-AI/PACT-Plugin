@@ -384,7 +384,13 @@ def _marker_dir(value: str | None) -> Path:
     """The marker directory for the variable's `value`: that path when it is
     absolute, else `/tmp`. Markers are created and unlinked by pattern in this
     directory, so a relative value, which would follow the process's working
-    directory, is read as unset."""
+    directory, is read as unset.
+
+    NOT REFUSED, unlike a relative `config.MEMORY_DIR_ENV`: that variable
+    falls back to the user's store, which a test must never open, so it
+    raises. This one falls back to the directory production always uses,
+    where a marker only records that one session's catch-up ran, and it is
+    read at import, where raising would fail every importer."""
     if value and os.path.isabs(value):
         return Path(value)
     return Path("/tmp")
@@ -683,8 +689,11 @@ def ensure_memory_ready() -> dict:
 
         # 3. Process any unembedded memories. THE ONE WRITE A READ MAY MAKE:
         # under the read scope the catch-up runs only when a vector table
-        # exists at the current dimension, and then it adds vector rows for
-        # memories not yet embedded and changes nothing else. Without that
+        # exists at the current dimension, and then it writes vector rows
+        # only, for the read's projects: it adds one for a memory not yet
+        # embedded, moves one left under another project id to its memory's
+        # id with the same stored values, and removes one whose memory is
+        # gone. No memory, file or schema changes. Without that
         # table, or with a migration due, it cannot work there, so it is
         # postponed without spending the session marker and runs after the
         # migration on the first call outside the scope. Until then a read's

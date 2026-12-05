@@ -8,6 +8,7 @@ worker only has to run the verb.
 Usage:
   python zero_create_worker.py <verb> <store-path>             # caller-named
   python zero_create_worker.py <verb> <derived-root> derived   # derived route
+  python zero_create_worker.py <verb> <home> home              # derived, home default
 """
 
 from __future__ import annotations
@@ -34,6 +35,12 @@ def main() -> int:
         # No explicit path: the instance resolves the DERIVED store, which is
         # the route that bootstraps an absent store on the first operation.
         os.environ["PACT_TEST_MEMORY_DIR"] = str(target)
+        db_path = None
+    elif len(sys.argv) > 3 and sys.argv[3] == "home":
+        # The production default: no variable, so the store derives from the
+        # home directory, which is this throwaway one.
+        os.environ.pop("PACT_TEST_MEMORY_DIR", None)
+        os.environ["HOME"] = str(target)
         db_path = None
     else:
         db_path = target

@@ -157,7 +157,8 @@ def test_a_malformed_bracketed_host_declines(url):
 
 def test_a_trailing_dot_on_another_host_still_declines():
     """Control: the trailing-dot rule is for this machine's names only; any
-    other host with a trailing dot keeps its decline."""
+    other host with a trailing dot keeps its decline, and a `.invalid` name
+    with one is no portable origin, as it is without the dot."""
     assert pi.classify_remote_origin("https://host./o/r")[0] == pi.OUTCOME_DECLINE
     assert not pi._is_loopback_origin("https://host./o/r")
     assert pi.classify_remote_origin("https://h.invalid./o/r")[0] == pi.OUTCOME_NO_PORTABLE_ORIGIN
@@ -379,18 +380,99 @@ def test_control_the_served_ports_keep_the_github_slug(url):
     assert backlog._slug_from_remote_url(url) == ("acme", "widget")
 
 
-@pytest.mark.parametrize("url", [
-    "https://github.com:8443/O/N",
-    "ssh://git@github.com:2222/O/N",
-    "https://www.github.com:8443/O/N",
+@pytest.mark.parametrize("url, written, expected", [
+    ("https://github.com:8443/O/N", "github.com:8443/O/N", "github.com:8443/o/n"),
+    ("ssh://git@github.com:2222/O/N", "github.com:2222/O/N", "github.com:2222/o/n"),
+    ("https://www.github.com:8443/O/N", "www.github.com:8443/O/N", "www.github.com:8443/O/N"),
+    ("ssh://git@www.github.com:2222/O/N", "www.github.com:2222/O/N", "www.github.com:2222/O/N"),
 ])
-def test_a_ported_github_remote_is_no_github_slug(url):
-    """The id keeps a non-default port as its own server; the backlog reads
-    no github.com slug from it either, so the two parsers agree."""
+def test_a_ported_github_remote_is_no_github_slug(url, written, expected):
+    """A GitHub host on a port no scheme takes as its default is another
+    server, and its id keeps the port. The case rule is keyed on the host
+    name, so `github.com:8443` still lower-cases its path; `www.github.com`
+    is github.com only with no port, so with one it is a host of its own and
+    its path stays as written. A pin of the same text takes the same id, and
+    the backlog reads no github.com slug from the remote, so the parsers
+    agree. RED WHEN such a remote takes github.com's id, or the remote and
+    the pin part."""
+    from scripts.database import pin_file_value
     from shared import backlog
 
-    assert ":" in pi.normalize_remote_url(url).split("/", 1)[0]
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_CANONICAL, expected)
+    assert pin_file_value(written.encode()) == (expected, None)
     assert backlog._slug_from_remote_url(url) is None
+
+
+@pytest.mark.parametrize("url", [
+    "https://github.com:22/O/N",
+    "https://github.com:9418/O/N",
+    "https://www.github.com:22/O/N",
+    "git://github.com:9418/O/N",
+])
+def test_a_github_remote_on_a_port_github_serves_nothing_on_declines(url):
+    """A port that is another scheme's default would fold to github.com's
+    id, and GitHub serves nothing there for this scheme. RED WHEN it takes
+    an id, with or without the port."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None)
+
+
+@pytest.mark.parametrize("url", [
+    "https://192.168.1.1/o/r",
+    "https://0xc0.0xa8.1.1/o/r",
+    "https://0300.0250.1.1/o/r",
+    "https://3232235777/o/r",
+    "git@0xc0a80101:o/r",
+    "ssh://git@192.168.257/o/r",
+])
+def test_every_spelling_of_an_ipv4_host_is_one_id(url):
+    """git's transports read a hex, octal, short or single-number IPv4 host
+    as the dotted address (`inet_aton`), so every spelling is one server
+    and one id. RED WHEN a spelling keeps an id of its own."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_CANONICAL, "192.168.1.1/o/r")
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://0xc0.0xa8.1.1:8443/o/r", "192.168.1.1:8443/o/r"),
+    ("https://1.example/o/r", "1.example/o/r"),
+    ("https://0x.example/o/r", "0x.example/o/r"),
+])
+def test_control_a_port_stays_and_a_name_is_not_read_as_an_address(url, expected):
+    assert pi.normalize_remote_url(url) == expected
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("host:o/r@x", (pi.OUTCOME_DECLINE, None)),
+    ("git@host:o/r@x", (pi.OUTCOME_DECLINE, None)),
+    ("https://host/o/r@x", (pi.OUTCOME_DECLINE, None)),
+    ("ssh://host/o/r@x", (pi.OUTCOME_CANONICAL, "host/o/r%40x")),
+    ("git://host/o/r@x", (pi.OUTCOME_CANONICAL, "host/o/r%40x")),
+])
+def test_an_at_sign_in_a_path_has_an_id_only_where_git_decodes_the_path(url, expected):
+    """An scp or http(s) path is sent as written and a raw `@` in it has
+    the shape of a credential (`deploy-token:SECRET@host/o/r`), so those
+    decline. An ssh:// or git:// path is decoded and escaped again, so the
+    same path is `%40` there. RED WHEN an scp or http(s) path holding `@`
+    takes an id, or the url spellings lose theirs."""
+    assert pi.classify_remote_origin(url) == expected
+
+
+@pytest.mark.parametrize("urls, expected", [
+    (("git@host:srv/repo", "git@host:/srv/repo", "host:srv/repo", "ssh://git@host/srv/repo"), "host/srv/repo"),
+    (("git@host:~/srv/repo", "ssh://git@host/~/srv/repo", "git@host:~git/srv/repo"), "host/~git/srv/repo"),
+    (("host:~/srv/repo", "ssh://host/~/srv/repo"), "host/~/srv/repo"),
+])
+def test_the_scp_path_convention(urls, expected):
+    """A relative and an absolute scp path are one id, the id of the ssh url
+    with that path; a `~/` path names its login's home, and with no login
+    it keeps the bare ``~. RED WHEN the relative and absolute forms part,
+    or a home path loses its login."""
+    assert {url: pi.normalize_remote_url(url) for url in urls} == dict.fromkeys(urls, expected)
+
+
+@pytest.mark.parametrize("value", [b"https://h.example/o/r", 5, None, ["https://h.example/o/r"]])
+def test_a_value_that_is_not_text_is_no_origin(value):
+    """RED WHEN the classifier raises on a value that is not a string."""
+    assert pi.classify_remote_origin(value) == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None)
 
 
 @pytest.mark.parametrize("url", [
@@ -499,6 +581,9 @@ def test_a_remote_helper_separate_git_dir_names_the_id_it_uses(tmp_path, monkeyp
     warned = [r.getMessage() for r in caplog.records if "remote-helper or ftp transport" in r.getMessage()]
     assert len(warned) == 1, warned
     assert "is its folder-name id 'store'" in warned[0], warned
+    # The detail this repository is given, not only the constant's text.
+    identity = pi.detect_id_for_root(work, tmp_path / "e2e" / "store", asked_root=work)
+    assert (identity.project_id, identity.detail) == ("store", pi.REMOTE_HELPER_DETAIL)
     assert "or its git dir's name for a --separate-git-dir repository" in pi.REMOTE_HELPER_DETAIL
     assert "uses its folder name:" not in pi.REMOTE_HELPER_DETAIL
 
@@ -642,6 +727,14 @@ def test_control_a_plain_sshd_keeps_home_and_dot_git_paths(url, expected):
     "https://127.0.0.1./o/r",
     "git@localhost.:o/r",
     "ssh://git@127.1.:22/o/r",
+    # The other loopback names a stock hosts file holds.
+    "https://ip6-localhost/o/r",
+    "https://ip6-loopback/o/r",
+    "https://localhost.localdomain/o/r",
+    "http://ip6-localhost:3000/o/r",
+    "git@localhost6:o/r",
+    "ssh://git@LOCALHOST4.localdomain4./o/r",
+    "https://localhost6.localdomain6:8443/o/r",
 ])
 def test_a_loopback_remote_has_no_id_and_takes_the_folder_name(url):
     """A loopback remote, or one on the unspecified address (measured on

@@ -21,7 +21,7 @@ from fixtures.identity_git import (
 from scripts import memory_api
 from scripts.memory_api import PACTMemory
 
-DETAIL = memory_api._REDIRECT_CAUSE_DETAILS.get("work_tree_elsewhere")
+DETAIL = memory_api._REDIRECT_CAUSE_DETAILS["work_tree_elsewhere"]
 
 
 @pytest.fixture

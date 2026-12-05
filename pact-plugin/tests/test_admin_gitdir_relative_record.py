@@ -136,10 +136,18 @@ READERS = {
 def test_git_lists_a_worktree_whose_record_has_trailing_whitespace(tmp_path):
     """The control: git trims every trailing whitespace byte from an admin
     `gitdir` record (spaces, tabs and blank lines, not one newline), and
-    still lists the worktree."""
+    still lists the worktree. Its prune check does not trim, so it lists the
+    entry as prunable: the line `_identity_gate_roots` leaves out of its
+    hand-built listing. RED WHEN git stops marking the entry prunable, so
+    that listing no longer differs from git's by that one line."""
     main, worktree, _admin = _padded_record_layout(tmp_path)
     listed = _git("worktree", "list", "--porcelain", cwd=main)
-    assert f"worktree {worktree}\n" in listed, listed
+    blocks = [block.splitlines() for block in listed.split("\n\n") if block.strip()]
+    entry = next(block for block in blocks if block[0] == f"worktree {worktree}")
+    assert any(line.startswith("prunable") for line in entry), listed
+    # Control: the main checkout's own entry is not prunable.
+    first = next(block for block in blocks if block[0] == f"worktree {main}")
+    assert not any(line.startswith("prunable") for line in first), listed
 
 
 @pytest.mark.parametrize("reader", sorted(READERS))

@@ -267,11 +267,13 @@ class TestRekeyAtomicity:
             "the new one complete"
         )
 
-    def test_a_failure_mid_subset_move_leaves_the_bucket_intact(self, rekey_env):
+    @pytest.mark.parametrize("event", ["INSERT", "UPDATE"], ids=["copy", "in-place"])
+    def test_a_failure_mid_subset_move_leaves_the_bucket_intact(self, rekey_env, event):
         """The same either/or for a subset move (`memory_ids`, which
-        --only-placed-here runs): the moved memory's own file row is updated
-        and the shared one copied after the memories UPDATE, and a fault in
-        either rolls the whole move back."""
+        --only-placed-here runs): the shared file row is copied and the moved
+        memory's own row updated after the memories UPDATE, and a fault in
+        either rolls the whole move back. One fault per arm, so the later
+        statement's fault is reached with the earlier one's work done."""
         _seed(
             rekey_env,
             [("m1", LEGACY), ("m2", LEGACY)],
@@ -279,11 +281,10 @@ class TestRekeyAtomicity:
             links=[("m1", "f-own"), ("m1", "f-shared"), ("m2", "f-shared")],
         )
         with db_connection(rekey_env.store) as conn:
-            for event in ("UPDATE", "INSERT"):
-                conn.execute(
-                    f"CREATE TRIGGER abort_file_{event.lower()} BEFORE {event} ON files "
-                    "BEGIN SELECT RAISE(ABORT, 'injected-mid-subset'); END"
-                )
+            conn.execute(
+                f"CREATE TRIGGER abort_file_{event.lower()} BEFORE {event} ON files "
+                "BEGIN SELECT RAISE(ABORT, 'injected-mid-subset'); END"
+            )
             conn.commit()
         before = _rows(rekey_env.store)
         with db_connection(rekey_env.store) as conn, pytest.raises(db_sqlite3.IntegrityError):

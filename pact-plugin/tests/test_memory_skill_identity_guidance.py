@@ -51,12 +51,25 @@ def _table_row(path: Path, first_cell: str) -> str:
     return _flatten(rows[0])
 
 
-def _release_section() -> str:
-    """The newest release section: from the first version heading to the next."""
-    text = CHANGELOG.read_text(encoding="utf-8")
-    parts = re.split(r"(?m)^## v\d+\.\d+\.\d+", text)
-    assert len(parts) > 2, "no release sections found"
-    return _flatten(parts[1])
+RELEASE = "4.9.0"
+
+
+def _release_section(text: str | None = None) -> str:
+    """The section of the release these notes belong to, chosen by its
+    version: a later release's section above it is not read in its place."""
+    if text is None:
+        text = CHANGELOG.read_text(encoding="utf-8")
+    sections = re.split(r"(?m)^(?=## v\d+\.\d+\.\d+)", text)
+    own = [part for part in sections if re.match(rf"## v{re.escape(RELEASE)}(?!\d)", part)]
+    assert len(own) == 1, f"expected one v{RELEASE} section, found {len(own)}"
+    return _flatten(own[0].split("\n", 1)[1])
+
+
+def test_the_release_section_is_chosen_by_version():
+    """RED WHEN the notes are read from whichever section is newest."""
+    text = "# Notes\n\n## v9.9.9: later\n\nlater words\n\n## v4.9.0: this\n\nown words\n\n## v4.8.0: old\n\nold words\n"
+    assert _release_section(text) == "own words"
+
 
 
 class TestNoWordingRelativeToAChange:
@@ -259,14 +272,14 @@ class TestAPinThatHidesTheOriginNamedBucket:
 
 
 class TestADeclinedIdentityIsReportedOnStdout:
-    def test_the_skill_names_the_key_list_and_search_carry(self):
+    def test_the_skill_names_the_key_each_verb_carries(self):
         """RED WHEN an empty result from a session with no project id carries
         a record the skill does not tell the reader to look for."""
         source = (SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8")
         assert '"identity_declined"' in source
         body = _body(SKILL)
         assert (
-            "list and search then carry identity_declined on stdout beside "
+            "list, search and sync then carry identity_declined on stdout beside "
             "result: {decline_reason, folder_bucket, memory_count}"
         ) in body
         assert "folder_bucket is this checkout's folder-name bucket, which no read sees" in body
@@ -409,9 +422,9 @@ class TestTheHarvestSyncStepsReportWhatTheBriefingReports:
         assert harvest.count(self.NULL_ID) == 2
 
     COMMANDLESS = (
-        "When its output carries pin_hidden_origin or case_variant_ids "
-        "beside result, report that entry to the team-lead too; it names no "
-        "command, so do not build one."
+        "When its output carries identity_declined, pin_hidden_origin or "
+        "case_variant_ids beside result, report that entry to the team-lead "
+        "too; it names no command, so do not build one."
     )
 
     def test_every_sync_step_reports_each_record_a_sync_can_carry(self):
@@ -419,10 +432,28 @@ class TestTheHarvestSyncStepsReportWhatTheBriefingReports:
         sync step does not tell its reader to report."""
         cli = (SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8")
         scope = cli.split("def _hidden_bucket_scope(", 1)[1].split("\ndef ", 1)[0]
-        for key in ('"legacy_scope"', '"earlier_ids"', '"pin_hidden_origin"', '"case_variant_ids"'):
-            assert key in scope, key
+        keys = set(re.findall(r'extra\["(\w+)"\]', scope)) | set(
+            re.findall(r'\{"(\w+)": state\}', scope)
+        )
+        assert keys == {
+            "legacy_scope",
+            "earlier_ids",
+            "identity_declined",
+            "pin_hidden_origin",
+            "case_variant_ids",
+        }
         assert _body(SECRETARY).count(self.COMMANDLESS) == 1
         assert _body(HARVEST).count(self.COMMANDLESS) == 2
+        for key in keys:
+            assert key in self.REPORT + self.COMMANDLESS, key
+
+    def test_the_skill_and_the_notes_name_every_verb_that_carries_a_decline(self):
+        """RED WHEN a verb puts identity_declined on stdout and the skill or
+        the release notes leave that verb out."""
+        cli = (SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8")
+        assert cli.count("**_hidden_bucket_scope(memory))") == 3  # list, search, sync
+        assert "list, search and sync then carry identity_declined" in _body(SKILL)
+        assert "list, search and sync add identity_declined" in _release_section()
 
 
 class TestTheReleaseNotesListEveryFolderNameOrigin:
@@ -472,3 +503,120 @@ class TestASavePrintsNoLeftOutBucketNotice:
             "A save does not print these notices; its envelope carries the "
             "legacy_scope record."
         ) in _release_section()
+
+
+class TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo:
+    def test_loopback_names_and_ipv4_spellings(self):
+        """RED WHEN the resolver treats a host name or an address spelling
+        in a way the release notes do not state."""
+        from scripts import project_identity
+
+        assert project_identity.classify_remote_origin("https://ip6-localhost/o/r")[0] == "no_portable_origin"
+        for url in ("https://0xc0.0xa8.1.1/o/r", "https://3232235777/o/r", "https://192.168.257/o/r"):
+            assert project_identity.normalize_remote_url(url) == "192.168.1.1/o/r"
+        notes = _release_section()
+        assert "ip6-localhost" in notes
+        assert "0xc0.0xa8.1.1, 3232235777 and 192.168.257 all give 192.168.1.1" in notes
+
+    def test_a_pin_on_another_host_is_kept_as_written(self):
+        """RED WHEN a pin off github.com is said, or left to be assumed, to
+        fold as a remote does."""
+        sentence = (
+            "On any other host a pin is kept as written: a trailing .git or a "
+            "numeric host spelling stays part of the id"
+        )
+        assert sentence + ", so it differs from the id the remote gives." in _body(SKILL)
+        assert sentence in _release_section()
+
+    def test_a_git_link_that_names_no_repository_is_passed_over(self):
+        assert "is passed over, as git passes over it" in _release_section()
+
+    def test_only_a_first_start_dates_a_session(self):
+        """RED WHEN a session start written at a resume or a compaction dates
+        a session and the notes still call such a session evidence."""
+        context = (PLUGIN_ROOT / "hooks" / "shared" / "pact_context.py").read_text(encoding="utf-8")
+        assert '_FIRST_START_SOURCES = (None, "startup", "clear", "fork")' in context
+        assert "with a resume or a compaction, or any other event) dates nothing" in _release_section()
+
+    def test_the_cleanup_ledger_line_is_durable_before_the_folder_goes(self):
+        notes = _release_section()
+        assert "is flushed to disk before the folder is removed" in notes
+        assert "A project folder that cannot be examined keeps its line" in notes
+        assert "a drive that is not mounted included" in notes
+        assert "that is not a regular file is reported as a fault" in notes
+
+    def test_the_telegram_check_names_the_variables_it_ignores(self):
+        config = (PLUGIN_ROOT / "telegram" / "config.py").read_text(encoding="utf-8")
+        names = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
+        assert f"_GIT_LOCATION_VARIABLES = {names!r}".replace("'", '"') in config
+        notes = _release_section()
+        for name in names:
+            assert name in notes, name
+
+    def test_store_faults_on_either_driver_and_a_setup_that_recovers(self):
+        notes = _release_section()
+        assert "on the standard-library sqlite driver too" in notes
+        assert "setup reports ready when the repeat it runs to name the cause succeeds" in notes
+
+    def test_a_rekey_target_holding_a_control_character_is_refused(self):
+        database = (SKILL_DIR / "scripts" / "database.py").read_text(encoding="utf-8")
+        assert "holds a control character or a lone surrogate" in database
+        assert "holding a control character or a lone surrogate is refused, exit 2" in _release_section()
+
+    def test_the_catch_up_limit_and_its_unknown_answer(self):
+        catchup = (SKILL_DIR / "scripts" / "embedding_catchup.py").read_text(encoding="utf-8")
+        assert "limit: int = 20," in catchup and '"unembedded_unknown"' in catchup
+        notes = _release_section()
+        assert "embeds at most 20 memories" in notes
+        assert "reports that as unknown, not as no work" in notes
+
+    def test_an_update_that_changes_the_project_prints_no_notice(self):
+        assert "An update that changes project_id prints none of these lines." in _body(SKILL)
+        assert "An update that changes project_id prints none either." in _release_section()
+
+    def test_an_id_the_user_chose_claims_no_clone_by_origin(self):
+        api = (SKILL_DIR / "scripts" / "memory_api.py").read_text(encoding="utf-8")
+        assert 'self._project_id_source in ("supplied", "user setting")' in api
+        assert "counts no other clone as its own by origin url" in _release_section()
+
+
+# The exact-text pins this module keeps: a function here that reads Python
+# source or a docstring and looks a literal up in it must be listed with why
+# a behaviour check cannot stand in for it.
+_TIED_TO_CODE = (
+    "the arm checks a sentence of the skill, the secretary or the release notes; the code literal beside it "
+    "is the line that makes the sentence true, so a change to either side fails here and is reread"
+)
+_KEPT_TEXT_PINS = dict.fromkeys((
+    "TestABucketThatDiffersOnlyByLetterCase.test_the_skill_and_the_notes_name_the_record_and_the_remedy",
+    "TestADeclinedIdentityIsReportedOnStdout.test_a_bucket_read_on_session_evidence_is_named_on_stdout",
+    "TestADeclinedIdentityIsReportedOnStdout.test_the_rekey_rules_name_the_no_recorded_session_warning",
+    "TestADeclinedIdentityIsReportedOnStdout.test_the_rekey_rules_name_the_warnings_list",
+    "TestADeclinedIdentityIsReportedOnStdout.test_the_rekey_rules_say_the_warnings_list_can_be_absent",
+    "TestADeclinedIdentityIsReportedOnStdout.test_the_skill_names_the_key_each_verb_carries",
+    "TestADeclinedIdentityIsReportedOnStdout.test_the_skill_says_when_the_folder_bucket_is_null",
+    "TestAPinThatHidesTheOriginNamedBucket.test_a_core_worktree_redirect_is_named_where_the_pin_is_not_read",
+    "TestAPinThatHidesTheOriginNamedBucket.test_the_skill_says_the_bucket_is_named_and_how_it_moves",
+    "TestIdShapeIsDocumented.test_each_value_the_code_emits_is_named",
+    "TestStatusListsEveryPopulatedBucket.test_the_status_row_and_the_notes_name_the_bucket_list",
+    "TestTheExitCodeTableMatchesTheCli._codes",
+    "TestTheHarvestSyncStepsReportWhatTheBriefingReports.test_every_sync_step_reports_each_record_a_sync_can_carry",
+    "TestTheHarvestSyncStepsReportWhatTheBriefingReports.test_the_skill_and_the_notes_name_every_verb_that_carries_a_decline",
+    "TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo.test_a_rekey_target_holding_a_control_character_is_refused",
+    "TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo.test_an_id_the_user_chose_claims_no_clone_by_origin",
+    "TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo.test_only_a_first_start_dates_a_session",
+    "TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo.test_the_catch_up_limit_and_its_unknown_answer",
+    "TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo.test_the_telegram_check_names_the_variables_it_ignores",
+    "TestVectorsLeftBehindByARekeyAreDocumented.test_the_rekey_rules_name_the_counter_and_what_not_to_do",
+    "TestWhatAReadDoesToSearchVectors.test_the_texts_name_every_vector_change_a_read_makes",
+), _TIED_TO_CODE)
+
+def test_each_kept_text_pin_names_a_pin_here():
+    """Every function here that pins Python source or docstring text is in
+    `_KEPT_TEXT_PINS` with a reason, and every function listed there still
+    pins it."""
+    import sys
+
+    from fixtures.code_readers import kept_pin_mismatch
+
+    assert kept_pin_mismatch(sys.modules[__name__], _KEPT_TEXT_PINS) == {"unlisted": [], "stale": []}

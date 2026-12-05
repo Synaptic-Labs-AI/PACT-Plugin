@@ -24,6 +24,27 @@ SESSION = "bbbbbbbb-1111-2222-3333-444444444444"
 CAUSE = "it is not a regular file"
 
 
+def _start_session(config: Path, project: Path, home: Path) -> str:
+    """Start a real session in `project`; its systemMessage."""
+    env = dict(os.environ)
+    env.update(
+        CLAUDE_CONFIG_DIR=str(config),
+        CLAUDE_PROJECT_DIR=str(project),
+        HOME=str(home),
+    )
+    done = subprocess.run(
+        [os.path.abspath(sys.executable), str(HOOK)],
+        input=json.dumps({
+            "session_id": SESSION,
+            "source": "startup",
+            "agent_type": "PACT:pact-orchestrator",
+        }),
+        capture_output=True, text=True, timeout=60, env=env, cwd=str(project),
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout).get("systemMessage", "")
+
+
 @pytest.fixture
 def start(tmp_path):
     """(slug_dir, record, run): a project whose slug carries a fault record,
@@ -39,25 +60,28 @@ def start(tmp_path):
     record.write_text(CAUSE + "\n", encoding="utf-8")
 
     def run() -> str:
-        env = dict(os.environ)
-        env.update(
-            CLAUDE_CONFIG_DIR=str(config),
-            CLAUDE_PROJECT_DIR=str(project),
-            HOME=str(tmp_path),
-        )
-        done = subprocess.run(
-            [os.path.abspath(sys.executable), str(HOOK)],
-            input=json.dumps({
-                "session_id": SESSION,
-                "source": "startup",
-                "agent_type": "PACT:pact-orchestrator",
-            }),
-            capture_output=True, text=True, timeout=60, env=env, cwd=str(project),
-        )
-        assert done.returncode == 0, done.stderr
-        return json.loads(done.stdout).get("systemMessage", "")
+        return _start_session(config, project, tmp_path)
 
     return slug_dir, record, run
+
+
+def test_the_notice_reads_the_slug_the_reaper_sweeps(tmp_path):
+    """The reaper sweeps the project's resolved name with its unsafe
+    characters replaced, so that is where it records a fault. RED WHEN the
+    notice looks the fault up under the name as it is spelled, and a project
+    reached through a link whose real folder has a space never sees it."""
+    config = tmp_path / "config"
+    real = tmp_path / "my proj"
+    real.mkdir()
+    project = tmp_path / "link"
+    project.symlink_to(real)
+    root = config / "pact-sessions"
+    swept = "my_proj"
+    (root / swept).mkdir(parents=True)
+    (root / swept / LEDGER).mkdir()  # the fault still stands
+    pact_context.prune_ledger_fault_path(root, swept).write_text(CAUSE + "\n", encoding="utf-8")
+    shown = _start_session(config, project, tmp_path)
+    assert str(root / swept / LEDGER) in shown and CAUSE in shown, shown
 
 
 def test_a_fixed_ledger_stops_the_notice_and_drops_the_record(start):

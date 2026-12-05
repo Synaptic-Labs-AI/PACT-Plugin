@@ -39,6 +39,8 @@ from __future__ import annotations
 import ast
 import pathlib
 
+import pytest
+
 from scripts.memory_api import PACTMemory  # noqa: E402
 
 
@@ -215,6 +217,44 @@ class TestEachPublicEntryPointCarriesTheScope:
             "these exempt methods open a connection: {0}. An exemption says "
             "the method reaches no store, and this one does".format(offenders)
         )
+
+
+_OPENS_NO_STORE = {
+    "last_cascade_skipped": lambda memory: memory.last_cascade_skipped,
+    "db_path": lambda memory: memory.db_path,
+    "track_file": lambda memory: memory.track_file("src/x.py"),
+    "detect_project_basename": lambda memory: PACTMemory.detect_project_basename(),
+}
+
+
+def test_each_exemption_that_says_it_opens_no_store_opens_none(tmp_path, monkeypatch):
+    """The reasons that say "opens no store" are run, in a repository with a
+    store beside it, with every store connection refused. RED WHEN one of
+    them reaches a store by any route, or a new exemption makes the claim
+    without a call here."""
+    from fixtures.identity_git import assert_outside_repository, make_repo
+    from scripts.database import db_connection, ensure_initialized
+    from scripts.database import sqlite3 as db_sqlite3
+
+    claimed = {name for name, reason in EXEMPT.items() if "opens no store" in reason}
+    assert claimed == set(_OPENS_NO_STORE)
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote="https://github.com/acme/widget.git")
+    store = tmp_path / "store.db"
+    with db_connection(store) as conn:
+        ensure_initialized(conn)
+    monkeypatch.chdir(repo)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    memory = PACTMemory(session_id="s", db_path=store)
+
+    def refused(*args, **kwargs):
+        raise AssertionError(f"a store was opened: {args!r}")
+
+    monkeypatch.setattr(db_sqlite3, "connect", refused)
+    with pytest.raises(AssertionError, match="a store was opened"):
+        memory.get_status()  # control: the refusal reaches a method that opens one
+    for name, call in _OPENS_NO_STORE.items():
+        call(memory)
 
 
 class TestNoDecoratedMethodIsAGenerator:

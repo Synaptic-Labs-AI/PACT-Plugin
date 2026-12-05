@@ -6,7 +6,12 @@ On a path holding a symlink loop, Python 3.12's Path.resolve raises
 RuntimeError, and 3.13's returns the path with every link before the loop
 resolved and the loop left as spelled, which is `os.path.realpath`'s
 answer. Each helper patches Path.resolve to one of these on any interpreter,
-so a test can run both cases wherever the suite runs. Used by the loop-site
+so a test can run both cases wherever the suite runs. Each helper leaves
+the Python it names as it is (it changes only the other one's answer), so
+on that Python the arm runs the interpreter's own resolve and the other arm
+runs a replica. The 3.13 replica was compared with CPython 3.13.18 on a
+path with a link before the loop: both give `os.path.realpath`'s answer.
+Used by the loop-site
 tests (test_hook_symlink_loop_sites.py, test_loop_safe_identity_sites.py,
 test_store_loop_safe_names.py, test_identity_resolver.py,
 test_backlog_store_resolved_loop.py) and by test_identity_suite_guards.py.

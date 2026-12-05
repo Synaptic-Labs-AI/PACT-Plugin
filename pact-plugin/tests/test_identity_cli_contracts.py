@@ -353,6 +353,7 @@ class TestTheRekeyRefusalContract:
         )
         assert code == 1
         assert envelope["error"] == "REKEY_REFUSED"
+        assert "was excluded" in envelope["message"], envelope
         assert _snapshot(store) == before
 
     def test_the_same_move_with_an_explicit_target_applies(
@@ -488,6 +489,7 @@ class TestTheRekeyRefusalContract:
             capfd,
         )
         assert code == 1 and envelope["error"] == "REKEY_REFUSED"
+        assert "is a canonical bucket" in envelope["message"], envelope
         assert _snapshot(store) == before
 
     def test_a_bucket_that_is_not_the_candidate_with_a_defaulted_target_is_refused(
@@ -500,6 +502,7 @@ class TestTheRekeyRefusalContract:
             capfd,
         )
         assert code == 1 and envelope["error"] == "REKEY_REFUSED"
+        assert "is not this checkout's legacy candidate" in envelope["message"], envelope
         assert _snapshot(store) == before
 
     def test_no_surface_renders_a_command_for_an_excluded_bucket(
@@ -599,10 +602,12 @@ class TestNoRekeyRefusalRendersAnAngleBracket:
         captured = capfd.readouterr()
         return exit_info.value.code, captured.out + captured.err
 
-    def _assert_plain(self, rendered):
-        """No marker anywhere; no `<` in any error message. Returns the
-        number of error envelopes read, so a caller can require one."""
-        assert "U+003C" not in rendered, rendered
+    def _assert_plain(self, rendered, warned=""):
+        """No marker anywhere; no `<` in any error message or in `warned`,
+        the warnings the command logged. Returns the number of error
+        envelopes read, so a caller can require one."""
+        assert "U+003C" not in rendered + warned, rendered + warned
+        assert "<" not in warned, warned
         errors = 0
         for line in rendered.splitlines():
             if line.startswith('{"ok": false'):
@@ -648,11 +653,14 @@ class TestNoRekeyRefusalRendersAnAngleBracket:
 
     @pytest.mark.parametrize("command", [["project-id", "show"], ["status"]])
     def test_the_show_and_status_remedies_for_an_excluded_bucket(
-        self, excluded_rig, store, capfd, command
+        self, excluded_rig, store, capfd, caplog, command
     ):
+        """The remedy is the exclusion warning; the envelope holds no sentence."""
         got, rendered = self._rendered([*command, "--db-path", str(store)], capfd)
+        warned = "\n".join(caplog.messages)
         assert got == 0, rendered
-        assert self._assert_plain(rendered) == 0
+        assert "No rekey command is printed" in warned, warned
+        assert self._assert_plain(rendered, warned) == 0
 
     @pytest.mark.parametrize("command", [["project-id", "show"], ["status"]])
     def test_the_show_and_status_remedies_for_a_declined_repository(
@@ -665,7 +673,7 @@ class TestNoRekeyRefusalRendersAnAngleBracket:
         assert got == 0, rendered
         assert "origin_unrepresentable" in rendered, rendered
         assert "no single project id can be read" in warned, warned
-        assert self._assert_plain(rendered + warned) == 0
+        assert self._assert_plain(rendered, warned) == 0
 
 
 def _rendered_help() -> dict:
@@ -1364,8 +1372,11 @@ class TestStatusNeverWritesIntoACorruptStore:
         healthy a check on another driver, or without the extension, still
         answers "ok".
         """
-        sqlite_vec = pytest.importorskip("sqlite_vec")
+        # Imported, not skipped on: a missing extension fails here by name,
+        # so this arm cannot read as a skip.
         import struct
+
+        import sqlite_vec
 
         from scripts import database, embedding_catchup, embeddings, memory_init
 
@@ -1469,7 +1480,8 @@ class TestStatusNeverWritesIntoACorruptStore:
         A store without a vector table is the shape where the pending query's
         connection used to CREATE vec_memories before the check.
         """
-        pytest.importorskip("sqlite_vec")
+        # Imported, not skipped on: a missing extension fails here by name.
+        import sqlite_vec  # noqa: F401
         from scripts import database, embedding_catchup, memory_init
 
         assert database.SQLITE_EXTENSIONS_ENABLED, "no extension loading: nothing to prove"
@@ -1969,6 +1981,12 @@ def _secretary_calibration_sql() -> str:
     return matches[0]
 
 
+def _secretary_binding_rule() -> str:
+    """The secretary agent file with its whitespace collapsed, for the
+    sentence that binds the count's `unverified` and `sessions`."""
+    return " ".join(SECRETARY.read_text(encoding="utf-8").split())
+
+
 class TestSyncReportsItsReadScope:
     """`sync` names every bucket this session reads, and the count uses it.
 
@@ -2020,7 +2038,14 @@ class TestSyncReportsItsReadScope:
         assert read_scope == envelope["result"]["read_scope"], (read_scope, envelope)
         # The bindings as the secretary's step 3 derives them from show: an
         # included-unverified bucket leaves the scope and is counted only for
-        # the sessions recorded here.
+        # the sessions recorded here. The lines below follow this sentence of
+        # the agent file, so a change to the rule there turns this red.
+        assert (
+            "If its `legacy_scope` has `included_unverified` true, remove that "
+            "`legacy_scope`'s `candidate` from `read_scope` and take it as "
+            "`unverified`, and take the output's `sessions_recorded_here` as "
+            "`sessions`"
+        ) in _secretary_binding_rule()
         legacy = show["result"]["legacy_scope"]
         assert legacy["included_unverified"] is True and legacy["candidate"] == "proj", legacy
         unverified = legacy["candidate"]
@@ -2492,7 +2517,8 @@ class TestADeclineCausePrintsOneRemedyOnEveryVerb:
                 assert head.endswith(tail), (token, override, printed, refusal)
                 assert fallback not in refusal, (token, override, refusal)
                 cells += 1
-        assert cells == 2 * len(memory_api._DECLINE_CAUSES)
+        # Control: an empty cause table would check no cell.
+        assert cells == 2 * len(memory_api._DECLINE_CAUSES) > 0
 
     @pytest.mark.requires_non_root
     def test_an_unreadable_repository_prints_one_remedy_on_every_verb(
@@ -2696,6 +2722,13 @@ class TestEachCliCommandAsksGitEachQuestionOnce:
                 questions.append((os.path.realpath(asked_in), tuple(args)))
             return done, questions
 
+        # The declared root holds a CLAUDE.md, so a sync that names it WRITES:
+        # the writing route asks its git questions, and they are counted.
+        # A plain linked worktree's CLAUDE.md is its main checkout's, so that
+        # checkout is the root its sync declares.
+        declared = main if layout == "linked worktree" else root
+        seeded = declared / "CLAUDE.md"
+        seeded.write_text("# r\n", encoding="utf-8")
         documents = {p: p.read_bytes() for p in identity_env.rglob("CLAUDE.md")}
         made, setup_questions = run(["setup"])
         assert made.returncode == 0, made.stderr
@@ -2707,22 +2740,26 @@ class TestEachCliCommandAsksGitEachQuestionOnce:
         # The memory every later route reads is saved from the checkout itself.
         saved, _ = run(["save", "--stdin", "--no-sync"], {"context": "arm one"}, where=root)
         memory_id = json.loads(saved.stdout)["result"]["memory_id"]
-        asked, repeated = {}, {}
+        asked, repeated, said = {}, {}, {}
         for name, argv, document in _EVERY_CLI_COMMAND:
-            done, questions = run([{"MEMID": memory_id, "START": str(root), "START_FILE": str(tracked)}.get(a, a) for a in argv], document)
+            done, questions = run([{"MEMID": memory_id, "START": str(declared), "START_FILE": str(tracked)}.get(a, a) for a in argv], document)
             refusal = _REFUSED_ROUTES.get(name)
             if refusal is None:
                 assert done.returncode == 0, (name, done.stderr)
             else:
                 assert (done.returncode, refusal[1] in done.stderr) == (refusal[0], True), (name, done.stderr)
             asked[name] = len(questions)
+            said[name] = done.stdout + done.stderr
             repeated[name] = sorted({q for q in questions if questions.count(q) > 1})
         # Control: every command asked git something, so a log that stayed
         # empty cannot pass for one that held no repeat.
         assert all(asked.values()), asked
         assert repeated == {name: [] for name, _, _ in _EVERY_CLI_COMMAND}, (asked, repeated)
-        # Control: no command wrote a CLAUDE.md under the test's tree.
-        assert {p: p.read_bytes() for p in identity_env.rglob("CLAUDE.md")} == documents
+        # Control: a sync wrote a seeded CLAUDE.md, and no command wrote any
+        # other under the test's tree.
+        after = {p: p.read_bytes() for p in identity_env.rglob("CLAUDE.md")}
+        written = sorted(p for p in after if after[p] != documents.get(p))
+        assert written == [seeded], (written, said["sync"], said["save"])
 
 
 def test_every_cli_command_is_in_the_git_question_census():
@@ -3783,3 +3820,58 @@ def test_a_no_op_apply_reports_a_dry_run(identity_env, store, monkeypatch, capfd
     )
     assert code == 0, result
     assert result["result"]["noop"] is True and result["result"]["dry_run"] is True, result
+
+
+def test_the_module_docstring_names_every_rekey_flag():
+    """The command list at the top of `cli.py` names each flag
+    `project-id rekey` takes, the ones that confirm a move among them."""
+    import argparse
+
+    from scripts import cli
+
+    def chosen(parser, name):
+        return next(
+            action.choices for action in parser._actions
+            if isinstance(action, argparse._SubParsersAction)
+        )[name]
+
+    rekey = chosen(chosen(cli.build_parser(), "project-id"), "rekey")
+    flags = sorted(
+        option for action in rekey._actions for option in action.option_strings
+        if option.startswith("--") and option not in ("--help", "--db-path")
+    )
+    assert "--only-placed-here" in flags  # control: the flags were read
+    assert [flag for flag in flags if flag not in cli.__doc__] == []
+
+
+def test_setup_reports_ready_when_its_repeat_initialises_the_store(tmp_path, monkeypatch, capfd):
+    """A first initialise that failed on a passing condition is followed by
+    one that succeeds: the store is ready, and setup says so."""
+    from scripts import cli
+
+    answers = iter([False, True])
+    monkeypatch.setattr(cli, "ensure_initialized", lambda db_path=None: next(answers))
+    code, envelope = _cli(["setup", "--db-path", str(tmp_path / "memory.db")], capfd)
+    assert (code, envelope["result"]["status"]) == (0, "ready"), envelope
+    assert list(answers) == []  # control: both answers were taken
+
+
+# The exact-text pins this module keeps: a function here that reads Python
+# source or a docstring and looks a literal up in it must be listed with why
+# a behaviour check cannot stand in for it.
+_KEPT_TEXT_PINS = {
+    "test_the_module_docstring_names_every_rekey_flag": (
+        "the command list at the top of cli.py is where a reader finds the rekey flags; the flags are read "
+        "from the parser and looked up in it, so a flag added without its line fails"
+    ),
+}
+
+def test_each_kept_text_pin_names_a_pin_here():
+    """Every function here that pins Python source or docstring text is in
+    `_KEPT_TEXT_PINS` with a reason, and every function listed there still
+    pins it."""
+    import sys
+
+    from fixtures.code_readers import kept_pin_mismatch
+
+    assert kept_pin_mismatch(sys.modules[__name__], _KEPT_TEXT_PINS) == {"unlisted": [], "stale": []}

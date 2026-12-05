@@ -260,6 +260,25 @@ class TestEachRepointedRelationCountsOnce:
         assert counters["relations_repointed"] == expected
         assert counters["files_conflicted"] == 2
 
+    @pytest.mark.parametrize("dry_run", [True, False], ids=["dry", "apply"])
+    def test_an_edge_the_target_already_holds_is_counted_and_not_doubled(self, tmp_path, dry_run):
+        """The count is of the edges the move re-points, taken before it, so
+        an edge that lands on an identical target edge is counted although
+        the store keeps one row for the two."""
+        from scripts.database import rekey_project
+
+        conn = _rekey_store(
+            tmp_path,
+            [("old_a", "old_b", "imports")],
+            [("new_a", "new_b", "imports")],
+        )
+        counters = rekey_project(conn, "proj", CANONICAL, dry_run=dry_run)
+        assert counters["relations_repointed"] == 1
+        if not dry_run:
+            assert [tuple(r) for r in conn.execute("SELECT * FROM file_relations")] == [
+                ("new_a", "new_b", "imports")
+            ]
+
     def test_a_target_relation_with_another_relationship_is_kept(self, tmp_path):
         """Why there is no `relations_conflicted`: the relation key includes
         the relationship, so a re-pointed edge never displaces one."""
@@ -927,6 +946,36 @@ class TestAReadDoesNotCreateAStore:
         get_connection(path).close()
         assert path.exists()
 
+    def test_the_first_read_with_no_default_store_creates_it_and_answers_empty(
+        self, tmp_path
+    ):
+        """The one read that creates: `list` with no store in the default
+        location builds the store and its schema, as the first memory
+        operation always has, and answers an empty list. Catches that first
+        read failing, or leaving a file with no tables behind."""
+        import os
+        import subprocess
+        import sys
+
+        import scripts.cli
+
+        home = tmp_path / "home"
+        home.mkdir()
+        done = subprocess.run(
+            [sys.executable, scripts.cli.__file__, "list"],
+            cwd=tmp_path,
+            env={"HOME": str(home), "PATH": os.environ["PATH"]},
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert done.returncode == 0, done.stderr
+        assert json.loads(done.stdout) == {"ok": True, "result": []}
+        store = home / ".claude" / "pact-memory" / "memory.db"
+        with closing(sqlite3.connect(str(store))) as conn:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+        assert "memories" in tables
+
 
 def _pre_ct_store(path: Path) -> Path:
     """A store from before v3.8.0: no reasoning_chains, agreements_reached
@@ -1044,6 +1093,24 @@ class TestThePruneLedgerIsBounded:
         # The window's whole lines: all of the last KEEP bytes but the one
         # partial line at its start.
         assert len(data) >= session_end._PRUNE_LEDGER_KEEP_BYTES - len(line) - 1, len(data)
+
+    def test_one_compaction_keeps_the_whole_window_not_its_last_line(self, tmp_path):
+        """The ledger read right after the append that compacts it. RED WHEN
+        the compaction keeps fewer lines than the window holds (one line, say),
+        which later appends hide by growing the file back."""
+        import session_end
+
+        slug = tmp_path / "slug"
+        ledger, line = self._ledger_one_line_below_compaction(slug)
+        crossing = line("s-cross")
+        full = ledger.read_bytes() + crossing.encode()
+        session_end._append_ledger_line(slug, crossing)
+        data = ledger.read_bytes()
+        keep, width = session_end._PRUNE_LEDGER_KEEP_BYTES, len(crossing)
+        assert len(data) < len(full), "precondition: the append compacted the ledger"
+        assert full.endswith(data), "the kept bytes are not the ledger's newest bytes"
+        assert full[len(full) - len(data) - 1:len(full) - len(data)] == b"\n", "cut inside a line"
+        assert keep - width <= len(data) <= keep, len(data)
 
     @staticmethod
     def _ledger_one_line_below_compaction(slug):
@@ -1288,10 +1355,12 @@ class TestThePruneLedgerIsBounded:
             real_time.sleep(min(seconds, 0.01))
 
         def fsync(fd):
-            if threading.get_ident() == main and "scratch" not in seen:
-                scratch = [
-                    p for p in slug.iterdir() if p.name.startswith(".pruned-sessions.jsonl.")
-                ]
+            # The cut-back's own flush: the first one made while its new file
+            # exists, whatever was flushed before it.
+            scratch = [
+                p for p in slug.iterdir() if p.name.startswith(".pruned-sessions.jsonl.")
+            ]
+            if threading.get_ident() == main and scratch and "scratch" not in seen:
                 seen["scratch"] = scratch
                 other = threading.Thread(
                     target=session_end._append_ledger_line,
@@ -1315,7 +1384,7 @@ class TestThePruneLedgerIsBounded:
             session_end._append_ledger_line(slug, line("trigger"))
             seen["other"].join(30)
 
-        assert len(seen["scratch"]) == 1
+        assert len(seen.get("scratch", [])) == 1, "no flush ran while the cut-back's file existed"
         assert seen["other_waited"] is True
         assert seen["scratch_kept"] is True
         assert not seen["other"].is_alive()

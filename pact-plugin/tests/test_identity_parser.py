@@ -37,6 +37,8 @@ CANONICAL = pi.OUTCOME_CANONICAL
 NO_PORTABLE = pi.OUTCOME_NO_PORTABLE_ORIGIN
 DECLINE = pi.OUTCOME_DECLINE
 
+needs_fifo = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+
 
 
 def _git_directory(path):
@@ -122,6 +124,17 @@ class TestTheOriginIsTheUrlGitFetches:
             return subprocess.CompletedProcess(command, 0, answer, b"")
 
         monkeypatch.setattr(pi.subprocess, "run", git_answers)
+        assert pi.read_origin(link) == pi.OriginRead(pi.ORIGIN_PRESENT, "git@own.example:o/own.git")
+
+    def test_git_itself_answers_for_a_git_dir_handed_through_a_symlink(self, tmp_path):
+        """The same read with no answer faked: git 2.43 names the config
+        under the link it was handed, and the origin is read as the
+        repository's own. RED WHEN a git dir reached through a symlink loses
+        its own origin."""
+        assert_outside_repository(tmp_path)
+        repo = make_repo(tmp_path / "repo", remote="git@own.example:o/own.git")
+        link = tmp_path / "link"
+        link.symlink_to(repo / ".git")
         assert pi.read_origin(link) == pi.OriginRead(pi.ORIGIN_PRESENT, "git@own.example:o/own.git")
 
     def test_an_answer_without_an_origin_for_each_value_is_unavailable(self, tmp_path, monkeypatch):
@@ -589,6 +602,7 @@ class TestAnUnparseableScpRemoteStillDeclines:
     def test_every_shared_refusal_declines(self, monkeypatch, os_name):
         from test_backlog_slug_from_remote import SHARED_REFUSALS
 
+        assert len(SHARED_REFUSALS) >= 5, "control: the shared corpus is read"
         monkeypatch.setattr(pi.os, "name", os_name)
         outcomes = {url: pi.classify_remote_origin(url) for url, _rule in SHARED_REFUSALS}
 
@@ -911,6 +925,7 @@ class TestGitDiscoveryHonoursACeilingAsGitDoes:
             (tmp_path / "top" / ".git").resolve()
         )
 
+    @needs_fifo
     def test_a_fifo_commondir_refuses_without_blocking(self, tmp_path):
         """A `commondir` that is a FIFO is read by the bounded reader, which
         never opens it: the folder is not a git directory. RED WHEN a
@@ -988,11 +1003,106 @@ class TestGitDiscoveryHonoursACeilingAsGitDoes:
         )
         assert answer.returncode != 0, answer.stdout
 
-    def test_a_dangling_marker_symlink_still_counts(self, tmp_path):
+    def test_a_dangling_marker_symlink_still_counts(self, tmp_path, monkeypatch):
+        """With no repository above it: git finds none, and the walk names the
+        link it passed, so the checkout is judged a broken marker rather
+        than a folder with no git at all."""
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
         (tmp_path / "top").mkdir()
         (tmp_path / "top" / ".git").symlink_to(tmp_path / "missing")
 
-        assert pi.find_git_marker(tmp_path / "top") is not None
+        assert pi.find_git_marker(tmp_path / "top") == Path(os.path.realpath(tmp_path)) / "top" / ".git"
+
+    @staticmethod
+    def _odd_marker(marker: Path, shape: str, monkeypatch) -> None:
+        """A `.git` of the named shape, none of them a repository."""
+        if shape == "dangling_link":
+            marker.symlink_to(marker.parent / "missing")
+        elif shape == "link_to_an_empty_folder":
+            (marker.parent / "empty").mkdir()
+            marker.symlink_to(marker.parent / "empty")
+        elif shape == "empty_folder":
+            marker.mkdir()
+        elif shape == "link_loop":
+            marker.symlink_to(marker)
+        elif shape == "fifo":
+            os.mkfifo(marker)
+        elif shape == "socket":
+            import socket
+
+            # Bound by a relative name: a socket path is at most 108 bytes.
+            monkeypatch.chdir(marker.parent)
+            with socket.socket(socket.AF_UNIX) as bound:
+                bound.bind(marker.name)
+        elif shape == "link_to_a_text_file":
+            (marker.parent / "text").write_text("hello\n", encoding="utf-8")
+            marker.symlink_to(marker.parent / "text")
+        else:
+            assert shape == "text_file", shape
+            marker.write_text("hello\n", encoding="utf-8")
+
+    @staticmethod
+    def _git_dir_git_finds(folder: Path, ceiling: Path):
+        """(return code, the git dir git answers with) for `folder`."""
+        from shared.project_scope import git_env_without_location
+
+        env = {**git_env_without_location(), "GIT_CEILING_DIRECTORIES": str(ceiling), "GIT_CONFIG_GLOBAL": os.devnull}
+        answer = subprocess.run(
+            ["git", "-C", str(folder), "rev-parse", "--absolute-git-dir"],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+        return answer.returncode, answer.stdout.strip()
+
+    @pytest.mark.parametrize("shape", ["dangling_link", "link_to_an_empty_folder", "empty_folder"])
+    def test_a_marker_git_walks_past_is_walked_past(self, tmp_path, monkeypatch, shape):
+        """git takes such a `.git` for nothing and keeps walking up, so the
+        marker is the one above it. RED WHEN the walk stops at a `.git`
+        link whose target is missing or is no git directory."""
+        base = Path(os.path.realpath(tmp_path))
+        proj = base / "proj"
+        subprocess.run(["git", "init", "-q", str(proj)], check=True)
+        (proj / "sub").mkdir()
+        self._odd_marker(proj / "sub" / ".git", shape, monkeypatch)
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(base))
+
+        assert self._git_dir_git_finds(proj / "sub", base) == (0, str(proj / ".git"))
+        assert pi.find_git_marker(proj / "sub") == proj / ".git"
+
+    @pytest.mark.parametrize("shape", [
+        "link_loop", pytest.param("fifo", marks=needs_fifo), "socket", "link_to_a_text_file", "text_file",
+    ])
+    def test_a_marker_git_stops_at_stays_the_marker(self, tmp_path, monkeypatch, shape):
+        """git stops at such a `.git` with an error and never reads the
+        repository above, so it stays the marker and the checkout is judged
+        by it. RED WHEN the walk passes a `.git` git refuses to pass."""
+        base = Path(os.path.realpath(tmp_path))
+        proj = base / "proj"
+        subprocess.run(["git", "init", "-q", str(proj)], check=True)
+        (proj / "sub").mkdir()
+        self._odd_marker(proj / "sub" / ".git", shape, monkeypatch)
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(base))
+
+        assert self._git_dir_git_finds(proj / "sub", base)[0] != 0
+        assert pi.find_git_marker(proj / "sub") == proj / "sub" / ".git"
+
+    @pytest.mark.parametrize("shape", ["dangling_link", "link_to_an_empty_folder"])
+    def test_a_redirect_above_a_passed_marker_is_still_a_redirect(self, tmp_path, monkeypatch, shape):
+        """The gitfile above names another repository's git directory, and
+        it is the one git follows from the subfolder. RED WHEN the walk
+        stops at the subfolder's link, so the gitfile is never judged and
+        the subfolder binds the other repository's id."""
+        assert_outside_repository(tmp_path)
+        base = Path(os.path.realpath(tmp_path))
+        victim = make_repo(base / "victim", remote="https://github.com/v/p.git")
+        proj = base / "proj"
+        (proj / "sub").mkdir(parents=True)
+        (proj / ".git").write_text(f"gitdir: {victim / '.git'}\n", encoding="utf-8")
+        self._odd_marker(proj / "sub" / ".git", shape, monkeypatch)
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(base))
+
+        assert self._git_dir_git_finds(proj / "sub", base) == (0, str(victim / ".git"))
+        assert pi._gitfile_redirect_detail(proj / "sub") is not None
+        assert pi.find_git_marker(proj / "sub") == proj / ".git"
 
     def test_a_forged_pointer_at_a_ceiling_start_is_still_a_redirect(
         self, tmp_path, monkeypatch
@@ -1132,6 +1242,9 @@ class TestAzureDevOpsServicesSpellingsShareOneId:
             ("git@ssh.dev.azure.com:v2/o/p/r", "ssh.dev.azure.com/v2/o/p/r"),
             ("https://dev.azure.com/o/p/r", "dev.azure.com/o/p/r"),
             ("https://a.b.visualstudio.com/p/_git/r", "a.b.visualstudio.com/p/_git/r"),
+            # The project left out: outside the bounded shapes, so not mapped.
+            ("https://org.visualstudio.com/_git/Repo", "org.visualstudio.com/_git/Repo"),
+            ("https://dev.azure.com/org/_git/Repo", "dev.azure.com/org/_git/Repo"),
         ],
     )
     def test_any_other_shape_keeps_the_generic_id(self, url, expected):
@@ -2139,12 +2252,36 @@ def _peak_bytes(read) -> tuple:
     """(what `read()` returns, the most memory it held at once)."""
     import tracemalloc
 
-    tracemalloc.start()
+    # A trace already running (`-X tracemalloc`) is used and left running,
+    # and only memory taken during the read counts.
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
+    tracemalloc.reset_peak()
+    held = tracemalloc.get_traced_memory()[0]
     try:
         answer = read()
-        return answer, tracemalloc.get_traced_memory()[1]
+        return answer, tracemalloc.get_traced_memory()[1] - held
     finally:
-        tracemalloc.stop()
+        if not was_tracing:
+            tracemalloc.stop()
+
+
+def test_the_peak_reader_leaves_a_running_trace_as_it_found_it():
+    """RED WHEN the helper stops a trace it did not start, or counts memory
+    held before the read as the read's peak."""
+    import tracemalloc
+
+    was_tracing = tracemalloc.is_tracing()
+    tracemalloc.start()
+    try:
+        held = bytearray(8 * 1024 * 1024)
+        answer, peak = _peak_bytes(lambda: "read")
+        assert tracemalloc.is_tracing()
+        assert answer == "read" and peak < len(held), peak
+    finally:
+        if not was_tracing:
+            tracemalloc.stop()
 
 
 class TestAnOversizedGitFileIsNotReadWhole:
@@ -2275,7 +2412,6 @@ def _wait_until_waiting_in_open(proc):
         time.sleep(0.01)
 
 
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
 class TestAGitFileThatIsNotARegularFileNamesNothing:
     """A `.git` or an admin `gitdir` that is a FIFO, a link to one, or a
     directory is read as naming nothing, as git reads only a regular file
@@ -2293,7 +2429,9 @@ class TestAGitFileThatIsNotARegularFileNamesNothing:
             path.mkdir()
         return path
 
-    @pytest.mark.parametrize("kind", ["fifo", "link", "dir"])
+    @pytest.mark.parametrize("kind", [
+        pytest.param("fifo", marks=needs_fifo), pytest.param("link", marks=needs_fifo), "dir",
+    ])
     def test_the_reader(self, tmp_path, kind):
         """In the same child a regular file is read first (control), so the
         reader is shown to read, not to answer None for anything."""
@@ -2312,6 +2450,7 @@ class TestAGitFileThatIsNotARegularFileNamesNothing:
         for path in (tmp_path / "real", tmp_path / ".git"):
             assert pi.read_git_file(path) == "gitdir: /x\n"
 
+    @needs_fifo
     def test_the_reader_never_opens_a_fifo(self, tmp_path):
         """A writer waiting on the FIFO is released only when a reader opens
         it, so a writer still waiting after the read shows it was not opened.
@@ -2333,6 +2472,7 @@ class TestAGitFileThatIsNotARegularFileNamesNothing:
             writer.kill()
             writer.wait()
 
+    @needs_fifo
     def test_a_fifo_put_in_place_after_the_type_check_is_not_read(self, tmp_path):
         """The type is checked again on the open descriptor, and the open does
         not wait: here the first check is shown a regular file and the path
@@ -2350,6 +2490,7 @@ class TestAGitFileThatIsNotARegularFileNamesNothing:
             "print(repr(pi.read_git_file(sys.argv[1])))", str(fifo), str(regular)
         ).splitlines() == [repr("gitdir: /x\n"), "None"]
 
+    @needs_fifo
     def test_an_override_file_swapped_for_a_fifo_is_refused(self, tmp_path):
         """The override reader checks the open descriptor too, and its open
         does not wait: its lstat is shown a regular file while the path is a
@@ -2374,6 +2515,7 @@ class TestAGitFileThatIsNotARegularFileNamesNothing:
         ).splitlines() == ["True", "not_regular"]
 
     @pytest.mark.parametrize("kind", ["fifo", "link"])
+    @needs_fifo
     def test_the_stores_gitfile_reader(self, tmp_path, kind):
         """Control first, in the same child: a regular gitfile names its
         target."""
@@ -2388,6 +2530,7 @@ class TestAGitFileThatIsNotARegularFileNamesNothing:
         ).splitlines() == [os.path.realpath(tmp_path / "store"), "None"]
 
     @pytest.mark.parametrize("kind", ["fifo", "link"])
+    @needs_fifo
     def test_the_stores_admin_gitdir_reader(self, tmp_path, kind):
         """Control first, in the same child: an admin dir whose regular
         `gitdir` names the root back is the root's."""
@@ -2407,6 +2550,7 @@ class TestAGitFileThatIsNotARegularFileNamesNothing:
         ).splitlines() == ["True", "False"]
 
     @pytest.mark.parametrize("kind", ["fifo", "link"])
+    @needs_fifo
     def test_the_read_gates_admin_gitdir_reader(self, tmp_path, kind):
         """A listed worktree whose admin `gitdir` is not a regular file is not
         a gate root (the listing is git's own, taken while it was one)."""
@@ -2434,8 +2578,8 @@ class TestAGitFileThatIsNotARegularFileNamesNothing:
 
     @pytest.mark.parametrize("kind", [
         "none",
-        "fifo",
-        pytest.param("link", id="link-refused-by-the-islink-check-before-any-read"),
+        pytest.param("fifo", marks=needs_fifo),
+        pytest.param("link", marks=needs_fifo, id="link-refused-by-the-islink-check-before-any-read"),
     ])
     def test_a_legacy_row_below_such_a_marker_does_not_hang_the_read(
         self, tmp_path, kind
@@ -3056,7 +3200,22 @@ class TestEveryOriginStateIsDocumented:
     def test_read_origin_names_every_no_origin_state(self):
         doc = " ".join(pi.read_origin.__doc__.split())
         for state in (pi.ORIGIN_ABSENT, pi.ORIGIN_INCLUDE_ONLY, pi.ORIGIN_CONFIG_UNREAD):
-            assert state.upper() in doc, state
+            # A whole word: ABSENT inside a longer word names no state.
+            assert re.search(rf"(?<![A-Z_]){state.upper()}(?![A-Z_])", doc), state
+
+
+class TestAPathHoldingANulByteIsUnreadable:
+    """No file has such a path, and the OS calls refuse it with a ValueError,
+    not an OSError."""
+
+    def test_the_override_reader_answers_unreadable(self):
+        """RED WHEN the ValueError escapes the reader."""
+        read = pi.read_override(Path("a\0b"))
+        assert (read.value, read.reason) == (None, "unreadable")
+
+    def test_resolution_declines_and_does_not_raise(self):
+        identity = pi.detect_id_for_root(Path("a\0b"), Path("a\0b"))
+        assert (identity.project_id, identity.source) == (None, "declined")
 
 
 # Config section headers, each written into a repository's own config with
@@ -4129,3 +4288,32 @@ def test_the_ownership_hint_is_read_quoted_or_as_written(tmp_path, monkeypatch, 
     monkeypatch.setattr(pi.subprocess, "run", run)
     assert pi.git_refuses_ownership(str(start)) is True
     assert pi.git_refuses_ownership(str(tmp_path)) is False
+
+
+# The exact-text pins this module keeps: a function here that reads Python
+# source or a docstring and looks a literal up in it must be listed with why
+# a behaviour check cannot stand in for it.
+_KEPT_TEXT_PINS = {
+    "TestEveryOriginStateIsDocumented.test_the_state_list_names_every_state": (
+        "the docstring is the list a caller reads the origin states from; the states are taken from the "
+        "code and looked up in it, so a state added without its entry fails"
+    ),
+    "TestEveryOriginStateIsDocumented.test_read_origin_names_every_no_origin_state": (
+        "read_origin's docstring is where its no-origin states are told apart; each state constant is "
+        "looked up in it"
+    ),
+    "test_the_classifier_docstring_states_the_host_rule_valid_host_applies": (
+        "the decline list in the docstring once named a narrower host rule than _valid_host applies; the "
+        "arm runs _valid_host and holds the sentence to its answer"
+    ),
+}
+
+def test_each_kept_text_pin_names_a_pin_here():
+    """Every function here that pins Python source or docstring text is in
+    `_KEPT_TEXT_PINS` with a reason, and every function listed there still
+    pins it."""
+    import sys
+
+    from fixtures.code_readers import kept_pin_mismatch
+
+    assert kept_pin_mismatch(sys.modules[__name__], _KEPT_TEXT_PINS) == {"unlisted": [], "stale": []}
