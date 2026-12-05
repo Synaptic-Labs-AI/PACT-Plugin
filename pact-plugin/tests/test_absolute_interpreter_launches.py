@@ -107,6 +107,9 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
   - the class-attribute scan reads class-body assignments, annotated
     assignments and walrus bindings; a class-body augmented assignment
     (``PY += sys.executable``) is not one of the forms it reads
+  - a shebang template held in a name is not followed: ``TEMPLATE = "#!{}"``
+    then ``write(TEMPLATE.format(sys.executable))`` is clean, because the
+    scan reads only a literal ``#!`` prefix in the expression itself
   - capture timing: the constant is absolute only when it is imported. A
     module imported AFTER a chdir in a relative-spelled process captures the
     working directory's spelling, which no import-time capture can prevent

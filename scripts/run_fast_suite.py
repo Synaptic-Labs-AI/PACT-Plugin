@@ -78,9 +78,11 @@ from fast_suite_selection import (  # noqa: E402  (path must precede import)
 # spelling passes through untouched; a relative one resolves its DIRECTORY
 # physically with os.path.realpath and keeps the basename, so a symlink-shaped
 # PATH entry matches kernel resolution while keeping the interpreter NAME.
-# The environment is not always preserved: a directory-symlink PATH entry
-# resolves physically into the venv, so the child may enter the venv
-# environment even though the parent did not.
+# Physical resolution is required, not cosmetic: the kernel follows a symlink
+# before `..`, so a lexical abspath would name a file that does not exist when
+# `..` crosses one. The environment is not always preserved: a
+# directory-symlink PATH entry resolves physically into the venv, so the child
+# may enter the venv environment even though the parent did not.
 # A bare name (`os.path.dirname` empty) is refused too: it would name
 # `<cwd>/<name>`.
 if (not isinstance(sys.executable, str) or not sys.executable

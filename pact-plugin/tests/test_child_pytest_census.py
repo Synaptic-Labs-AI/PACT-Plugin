@@ -1207,24 +1207,84 @@ def test_the_wrapper_refusal_names_the_program_and_the_remedy(monkeypatch):
         " or teach the census this program"), line
 
 
+def _load_census_fresh(name):
+    """A fresh census module loaded by explicit path, for import-time state."""
+    path = Path(census.__file__)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(spec.name, None)
+        raise
+    return module
+
+
 def test_a_physically_matching_nonstandard_interpreter_is_accepted(tmp_path):
-    """A renamed or copied interpreter that IS the process interpreter is not
-    a wrapper: the census judges physical identity, not the name regex."""
+    """A same-file name for the process interpreter is not a wrapper: the
+    census judges physical identity, not the name regex. The link targets
+    the import-time capture, which is absolute, so the test does not depend
+    on the process's own spelling."""
     link = tmp_path / "weird-interp"
-    link.symlink_to(sys.executable)
+    link.symlink_to(census._PROCESS_INTERPRETER)
     assert census._is_interpreter(str(link))
     assert census._miss(
         [str(link), "-m", "pytest", "-p", "no:randomly"], None, {}) is None
 
 
-def test_a_relative_process_spelling_still_matches_physically(
+def test_a_byte_identical_copy_is_refused(tmp_path):
+    """A copy is a different file with its own environment: only same-file
+    names (a symlink or hardlink) are accepted."""
+    copy = tmp_path / "copied-interp"
+    shutil.copy2(census._PROCESS_INTERPRETER, copy)
+    copy.chmod(0o755)
+    assert not census._is_interpreter(str(copy))
+    line = census._miss(
+        [str(copy), "-m", "pytest", "-p", "no:randomly"], None, {})
+    assert line is not None and "starts through" in line, line
+
+
+def test_a_relative_process_spelling_is_captured_absolutely(
         tmp_path, monkeypatch):
-    """The target environment: the process spells sys.executable relatively
-    while the captured absolute constant names the same physical file."""
+    """The target environment: at census import the process spells
+    sys.executable relatively; the capture resolves it against the start
+    directory, stays absolute, and a same-file link is accepted."""
     link = tmp_path / "weird-interp"
-    link.symlink_to(sys.executable)
-    monkeypatch.setattr(sys, "executable", os.path.relpath(sys.executable))
-    assert census._is_interpreter(str(link))
+    link.symlink_to(census._PROCESS_INTERPRETER)
+    monkeypatch.setattr(
+        sys, "executable", os.path.relpath(census._PROCESS_INTERPRETER))
+    fresh = _load_census_fresh("_census_relative_probe")
+    try:
+        assert os.path.isabs(fresh._PROCESS_INTERPRETER)
+        assert os.path.samefile(
+            fresh._PROCESS_INTERPRETER, census._PROCESS_INTERPRETER)
+        assert fresh._is_interpreter(str(link))
+        assert fresh._miss(
+            [str(link), "-m", "pytest", "-p", "no:randomly"], None, {}) is None
+    finally:
+        sys.modules.pop("_census_relative_probe", None)
+
+
+def test_a_relative_spelling_of_a_different_interpreter_is_refused(
+        tmp_path, monkeypatch):
+    """The control: the recaptured path follows the relative spelling, so a
+    same-file link for the ORIGINAL interpreter is no longer accepted."""
+    link = tmp_path / "weird-interp"
+    link.symlink_to(census._PROCESS_INTERPRETER)
+    other = tmp_path / "other-interp"
+    shutil.copy2(census._PROCESS_INTERPRETER, other)
+    other.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", os.path.relpath(other))
+    fresh = _load_census_fresh("_census_other_probe")
+    try:
+        assert os.path.samefile(fresh._PROCESS_INTERPRETER, other)
+        assert not fresh._is_interpreter(str(link))
+        line = fresh._miss(
+            [str(link), "-m", "pytest", "-p", "no:randomly"], None, {})
+        assert line is not None and "starts through" in line, line
+    finally:
+        sys.modules.pop("_census_other_probe", None)
 
 
 def test_a_different_program_with_the_same_basename_is_refused(tmp_path):

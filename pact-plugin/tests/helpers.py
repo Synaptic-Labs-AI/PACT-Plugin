@@ -38,9 +38,12 @@ from typing import Any
 # resolves its DIRECTORY physically with os.path.realpath and keeps the
 # basename, so intermediate symlinks and `..` in a symlink-shaped PATH entry
 # (`link/../bin/python3`, `link` a symlink) match kernel resolution while
-# keeping the interpreter NAME. The environment is not always preserved: a
-# directory-symlink PATH entry resolves physically into the venv, so the child
-# may enter the venv environment even though the parent did not.
+# keeping the interpreter NAME. Physical resolution is required, not
+# cosmetic: the kernel follows a symlink before `..`, so a lexical abspath
+# would name a file that does not exist when `..` crosses one. The environment
+# is not always preserved: a directory-symlink PATH entry resolves physically
+# into the venv, so the child may enter the venv environment even though the
+# parent did not.
 #
 # This refusal fires while conftest imports this module, so a broken
 # sys.executable makes the whole suite uncollectable rather than only the

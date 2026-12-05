@@ -72,8 +72,10 @@ refused whether or not it does:
   the Windows launcher `py` or `pyw`, any of these with `.exe`, or a word
   that resolves to the same physical file as the process interpreter (the
   absolute path captured at import is accepted even under a relative
-  `sys.executable` spelling, and a renamed interpreter still counts). Its
-  short and long options before `-m` are stepped over,
+  `sys.executable` spelling, and a symlink or hardlink name for that file is
+  accepted; a byte-identical copy is refused because it is a different file
+  with its own environment). Its short and long options before `-m` are
+  stepped over,
   including the values of `-W`, `-X` and `--check-hash-based-pycs`, and the
   launcher's `-3`, `-3.12`, `-3.12-arm64` and `-V:<tag>` (`-V:3.12`,
   `-V:Anaconda3/3.12`), each read as one option whose letters are not options.
@@ -1112,10 +1114,12 @@ def _same_file_as_process_interpreter(word):
 
     Physical identity, not spelling: a process started through a relative
     PATH entry spells sys.executable relatively while the captured absolute
-    constant names the same file, and a renamed or copied interpreter matches
-    no name regex. The comparison against the import-time capture does not
-    depend on a later chdir. A non-string, missing or unstattable word is not
-    an interpreter; no exception escapes.
+    constant names the same file, and a symlink or hardlink name matches no
+    name regex. A byte-identical copy is a different file with its own
+    environment (CPython computes its prefix from its location), so it is
+    refused. The comparison against the import-time capture does not depend
+    on a later chdir. A non-string, missing or unstattable word is not an
+    interpreter; no exception escapes.
     """
     if not isinstance(word, str) or not word:
         return False
