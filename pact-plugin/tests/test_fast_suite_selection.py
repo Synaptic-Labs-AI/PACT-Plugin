@@ -2578,6 +2578,35 @@ class TestChildPythonIsAnInterpreter:
             extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
         assert any("injects an unproven value" in site for site in sites), sites
 
+    @pytest.mark.parametrize("source", [
+        (
+            "import sys\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_shadow(value):\n"
+            "    global CHILD_PYTHON\n"
+            "    CHILD_PYTHON = value\n"
+            "def test_x(monkeypatch):\n"
+            "    monkeypatch.setattr(sys, 'executable', CHILD_PYTHON)\n"
+        ),
+        (
+            "import helpers\n"
+            "def test_shadow(value):\n"
+            "    global helpers\n"
+            "    helpers = value\n"
+            "def test_x(monkeypatch):\n"
+            "    monkeypatch.setattr('target', helpers.CHILD_PYTHON)\n"
+        ),
+    ], ids=["child-python-global", "helpers-global"])
+    def test_a_sibling_global_rebinding_stays_unproven(
+            self, core, tmp_path, source):
+        """The scope-chain walk cannot see a sibling function's global
+        rebinding; the file-wide check must disqualify it, mirroring the AST
+        guard's model."""
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("injects an unproven value" in site for site in sites), sites
+
     def test_a_shadowed_helpers_module_stays_unproven(self, core, tmp_path):
         """A parameter named helpers shadows the module import, so its
         CHILD_PYTHON attribute is not proven even though the spelling

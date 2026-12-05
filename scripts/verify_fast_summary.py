@@ -10,8 +10,11 @@ recorded and recomputed interpreters must share a physical DIRECTORY and a
 file-content identity. A byte-identical copy in one directory unifies for a
 readable regular file at or below the 64 MiB cap; above the cap or when the
 file cannot be read the identity is file-specific stat data, so a copy does
-not unify, and a non-regular file is identified by its own ``special:<mode>``
-sentinel. The fast-tests workflow runs the canary/run and verify steps in one
+not unify, and a non-regular file gets its own ``special:<mode>`` sentinel. The
+sentinel records only the file's mode, so two distinct non-regular files of one
+mode are indistinguishable; the expected side is the running interpreter, always
+a regular file, so this cannot become a false accept. The fast-tests workflow
+runs the canary/run and verify steps in one
 job, and setup-python supplies an absolute interpreter, so both resolve the
 same file; a relative PATH entry would not resolve identically across the two
 working directories, and the identity check refuses it by design.
@@ -334,7 +337,10 @@ def _content_identity(executable: str) -> str | None:
     size/mtime key across different inodes would over-unify distinct
     programs. A non-regular file (FIFO, device, socket, directory) is never
     opened -- a recorded FIFO would block and ``/dev/zero`` would exhaust
-    memory -- and gets the distinct ``special:<mode>`` sentinel. Regular files
+    memory -- and gets the distinct ``special:<mode>`` sentinel. That sentinel
+    is a MODE, not a file identity: two distinct non-regular files of one mode
+    compare equal. The interpreter comparison's expected side is always a
+    regular file, so a recorded non-regular path is still refused. Regular files
     are hashed in fixed-size chunks while the bytes read are counted; the read
     stops as soon as the running total passes the 64 MiB cap -- whatever size
     the file reported -- and the stat identity (device, inode, size, mtime) is
@@ -358,6 +364,7 @@ def _content_identity(executable: str) -> str | None:
         digest: str | None = None
     else:
         if not stat.S_ISREG(stat_result.st_mode):
+            # Mode only: distinct non-regular files of one mode share this.
             digest = f"special:{stat_result.st_mode}"
         else:
             try:
@@ -409,9 +416,11 @@ def _interpreter_identity(executable: str) -> tuple[str, str | None]:
     symlink-crossing ``..`` is not collapsed lexically. A missing or
     unstattable path yields ``None`` for the file identity and an unresolvable
     path the ``("<malformed>", None)`` pair, never an exception; a non-regular
-    file is identified by its ``special:<mode>`` sentinel instead of being
-    opened: a recorded artifact must fail the comparison, not crash the
-    verifier.
+    file gets its ``special:<mode>`` sentinel instead of being opened. The
+    sentinel records only the mode, so same-mode non-regular files are
+    indistinguishable; the expected side is the running interpreter (a regular
+    file), so a recorded non-regular path always fails the comparison. A
+    recorded artifact must fail the comparison, not crash the verifier.
     """
     if not isinstance(executable, str) or not executable:
         # dirname("") is "" and realpath("") is the cwd; that is not a

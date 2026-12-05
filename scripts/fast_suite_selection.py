@@ -3028,6 +3028,77 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                   if arg is not None]
         return names
 
+    def bound_names(target: ast.AST) -> set[str]:
+        """Every name an assignment-compatible target binds."""
+        if isinstance(target, ast.Name):
+            return {target.id}
+        if isinstance(target, (ast.Tuple, ast.List)):
+            names: set[str] = set()
+            for element in target.elts:
+                names |= bound_names(element)
+            return names
+        if isinstance(target, ast.Starred):
+            return bound_names(target.value)
+        return set()
+
+    def file_wide_rebinding(name: str) -> bool:
+        """True when ``name`` is rebound anywhere in the file.
+
+        The scope-chain walk cannot see a sibling function's global/nonlocal
+        rebinding, so the proof must be file-wide and fail-closed, mirroring
+        the AST guard's model. The establishing imports are not rebindings.
+        """
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Global, ast.Nonlocal)):
+                if name in node.names:
+                    return True
+            elif isinstance(node, ast.Assign):
+                if any(name in bound_names(target)
+                       for target in node.targets):
+                    return True
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign,
+                                   ast.NamedExpr)):
+                if name in bound_names(node.target):
+                    return True
+            elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+                if name in bound_names(node.target):
+                    return True
+            elif isinstance(node, ast.withitem):
+                if (node.optional_vars is not None
+                        and name in bound_names(node.optional_vars)):
+                    return True
+            elif isinstance(node, ast.ExceptHandler):
+                if node.name == name:
+                    return True
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+                if node.name == name:
+                    return True
+            elif isinstance(node, ast.MatchMapping):
+                if node.rest == name:
+                    return True
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                   ast.ClassDef)):
+                if node.name == name:
+                    return True
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    bound = (alias.asname or alias.name).split(".")[0]
+                    if bound != name:
+                        continue
+                    if (alias.name == "helpers"
+                            and alias.asname in (None, name)):
+                        continue
+                    return True
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if (alias.asname or alias.name) != name:
+                        continue
+                    if (node.module == "helpers"
+                            and alias.name == "CHILD_PYTHON"):
+                        continue
+                    return True
+        return False
+
     def helpers_binding_proven(expr: ast.AST) -> bool:
         """True when a CHILD_PYTHON spelling is the helpers import, not a
         shadow: the local name was imported from helpers (or its root is the
@@ -3043,6 +3114,10 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 return False
             name = expr.value.id
         else:
+            return False
+        # A sibling function can rebind a module-scope name; the scope-chain
+        # walk cannot see it, so the proof is file-wide and fail-closed.
+        if file_wide_rebinding(name):
             return False
         # A lambda body is attributed to the enclosing scope, so a parameter
         # of a lambda containing this expression is not in params(scope).
