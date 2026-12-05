@@ -20,7 +20,10 @@ file binds ``helpers`` with a module import and does not shadow it.
 THE GUARD REFUSES NINE SHAPES:
 
   direct      a launch whose program is raw ``sys.executable`` or a one-level
-              import alias of it (a same-file bound Name is ``alias`` below)
+              import alias of it, including the constant-string dynamic reads
+              (``getattr(sys, 'executable')``, ``sys.__dict__['executable']``,
+              ``vars(sys)['executable']``, ``__import__('sys').executable``;
+              a same-file bound Name is ``alias`` below)
   alias       the same, reached through one level of same-file name
               resolution (``PY = sys.executable``; ``cmd = [sys.executable,
               ...]``)
@@ -187,7 +190,11 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
   - multi-level aliasing of the interpreter import (for example a second
     binding of the module or of the imported name) is not resolved
   - launches that do not use the five subprocess functions above
-  - a launch reached through ``getattr`` or a re-export
+  - a launch reached through ``getattr`` or a re-export, and a PROGRAM-position
+    dynamic read with a non-literal key or a non-literal ``__import__``
+    argument (``getattr(sys, key)``, ``sys.__dict__[key]``, ``vars(sys)[key]``,
+    ``__import__(name).executable``). The ``getattr`` above names the launch
+    function, not the program expression
   - a raw interpreter binding defined in ANOTHER file and imported (for
     example ``constants.py: PYTHON = sys.executable``, then
     ``from constants import PYTHON`` and a launch): the importing file carries
@@ -259,23 +266,89 @@ class Violation:
 # ---------------------------------------------------------------------------
 
 
+def _is_string_literal(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+
+def _is_sys_binding(node: ast.AST, module_names: set[str]) -> bool:
+    return isinstance(node, ast.Name) and (
+        node.id == "sys" or node.id in module_names)
+
+
+def _is_sys_expression(node: ast.AST, module_names: set[str]) -> bool:
+    """A sys/module-alias Name or the literal ``__import__('sys')`` call."""
+    if _is_sys_binding(node, module_names):
+        return True
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "__import__"
+        and len(node.args) == 1
+        and _is_string_literal(node.args[0])
+        and node.args[0].value == "sys"
+    )
+
+
 def _is_raw_sys_executable(
     node: ast.AST, module_names: set[str], exec_names: set[str]
 ) -> bool:
     """Raw ``sys.executable`` or a one-level aliased spelling of it.
 
     ``import sys as s`` makes ``s.executable`` raw; ``from sys import
-    executable [as E]`` makes a bare ``executable``/``E`` raw. Only names
-    actually bound by those statements count, so an unrelated identifier is
-    not matched.
+    executable [as E]`` makes a bare ``executable``/``E`` raw. The
+    constant-string dynamic reads of the same attribute are raw too:
+    ``getattr(sys, 'executable')``, ``sys.__dict__['executable']``,
+    ``vars(sys)['executable']`` and ``__import__('sys').executable``. A
+    non-literal key or a non-literal ``__import__`` argument is not matched
+    (a documented blind spot). Only names actually bound by those statements
+    count, so an unrelated identifier is not matched.
     """
+    if isinstance(node, ast.Attribute) and node.attr == "executable":
+        if _is_sys_binding(node.value, module_names):
+            return True
+        base = node.value
+        if (
+            isinstance(base, ast.Call)
+            and isinstance(base.func, ast.Name)
+            and base.func.id == "__import__"
+            and len(base.args) == 1
+            and _is_string_literal(base.args[0])
+            and base.args[0].value == "sys"
+        ):
+            return True
+    if isinstance(node, ast.Name) and node.id in exec_names:
+        return True
     if (
-        isinstance(node, ast.Attribute)
-        and node.attr == "executable"
-        and isinstance(node.value, ast.Name)
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "getattr"
+        and len(node.args) >= 2
+        and _is_sys_expression(node.args[0], module_names)
+        and _is_string_literal(node.args[1])
+        and node.args[1].value == "executable"
     ):
-        return node.value.id == "sys" or node.value.id in module_names
-    return isinstance(node, ast.Name) and node.id in exec_names
+        return True
+    if (
+        isinstance(node, ast.Subscript)
+        and _is_string_literal(node.slice)
+        and node.slice.value == "executable"
+    ):
+        base = node.value
+        if (
+            isinstance(base, ast.Attribute)
+            and base.attr == "__dict__"
+            and _is_sys_expression(base.value, module_names)
+        ):
+            return True
+        if (
+            isinstance(base, ast.Call)
+            and isinstance(base.func, ast.Name)
+            and base.func.id == "vars"
+            and len(base.args) == 1
+            and _is_sys_expression(base.args[0], module_names)
+        ):
+            return True
+    return False
 
 
 def _is_os_path_call(node: ast.AST, name: str) -> bool:
@@ -925,7 +998,8 @@ def _sys_bindings(tree: ast.AST) -> tuple[set[str], set[str]]:
 
     One level only: ``import sys as s``, ``from sys import executable
     [as E]`` and ``from sys import *`` (which binds only ``executable``).
-    Multi-level aliasing, ``getattr`` and re-exports are blind spots.
+    Multi-level aliasing, a non-literal ``getattr`` key and re-exports are
+    blind spots.
     """
     modules: set[str] = set()
     executables: set[str] = set()
@@ -2809,11 +2883,14 @@ def find_violations(root: Path) -> list[Violation]:
 
 def _file_violations(
         path: Path, source_root: Path,
-        sanctioned: list[tuple[Path, str]] | None = None) -> list[Violation]:
+        sanctioned: list[tuple[Path, str]] | None = None,
+        analyzed: list[Path] | None = None) -> list[Violation]:
     """Violations in one file; ``source_root`` is the exemption root.
 
     ``sanctioned``, when given, collects ``(path, expression)`` for each
-    derived-relative program the launch-line marker sanctioned.
+    derived-relative program the launch-line marker sanctioned. ``analyzed``,
+    when given, collects every path that passed the token prefilter and was
+    handed to the full analysis.
     """
     try:
         source = path.read_text(encoding="utf-8")
@@ -2826,6 +2903,8 @@ def _file_violations(
             path, exc.lineno or 1, "error", f"SyntaxError: {exc.msg}", ())]
     if not any(token in source for token in _SCAN_TOKENS):
         return []
+    if analyzed is not None:
+        analyzed.append(path)
     return _violations_in_file(
         path, source, source_root, tree=tree, sanctioned=sanctioned)
 
@@ -2859,13 +2938,15 @@ def _discovered_out_of_root_files(plugin_root: Path) -> list[Path]:
     return found
 
 
-def _project_scan(plugin_root: Path) -> tuple[list[Violation], list[str]]:
+def _project_scan(
+        plugin_root: Path,
+) -> tuple[list[Violation], list[str], list[Path], list[Path]]:
     """One pass over the fast lane's test population.
 
-    Every file is parsed once; the same pass yields the refused sites and the
-    sanctioned derived-relative inventory. Both real-tree tests share this
-    result through a module-scoped fixture, so the module walks the tree
-    once.
+    Every file is parsed once; the same pass yields the refused sites, the
+    sanctioned derived-relative inventory, the scanned population and the
+    token-bearing analyzed set. Both real-tree tests share this result through
+    a module-scoped fixture, so the module walks the tree once.
     """
     tests_root = plugin_root / "tests"
     files = sorted(tests_root.rglob("*.py"))
@@ -2874,9 +2955,11 @@ def _project_scan(plugin_root: Path) -> tuple[list[Violation], list[str]]:
     files.extend(_discovered_out_of_root_files(plugin_root))
     violations: list[Violation] = []
     sanctioned: list[tuple[Path, str]] = []
+    analyzed: list[Path] = []
     for path in files:
         violations.extend(
-            _file_violations(path, tests_root, sanctioned=sanctioned))
+            _file_violations(
+                path, tests_root, sanctioned=sanctioned, analyzed=analyzed))
     return (
         sorted(
             violations,
@@ -2884,6 +2967,8 @@ def _project_scan(plugin_root: Path) -> tuple[list[Violation], list[str]]:
         sorted(
             f"{path.relative_to(plugin_root)}: {expression}"
             for path, expression in sanctioned),
+        files,
+        analyzed,
     )
 
 
@@ -3747,6 +3832,50 @@ _SEEDED = {
         "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n",
         "alias",
     ),
+    "dynamic_getattr": (
+        "import subprocess, sys\n"
+        "subprocess.run([getattr(sys, 'executable'), 'x.py'])\n",
+        "direct",
+    ),
+    "dynamic_getattr_alias": (
+        "import subprocess\n"
+        "import sys as s\n"
+        "subprocess.run([getattr(s, 'executable'), 'x.py'])\n",
+        "direct",
+    ),
+    "dynamic_dict": (
+        "import subprocess, sys\n"
+        "subprocess.run([sys.__dict__['executable'], 'x.py'])\n",
+        "direct",
+    ),
+    "dynamic_vars": (
+        "import subprocess, sys\n"
+        "subprocess.run([vars(sys)['executable'], 'x.py'])\n",
+        "direct",
+    ),
+    "dynamic_import": (
+        "import subprocess\n"
+        "subprocess.run([__import__('sys').executable, 'x.py'])\n",
+        "direct",
+    ),
+    "dynamic_getattr_import": (
+        "import subprocess\n"
+        "subprocess.run(\n"
+        "    [getattr(__import__('sys'), 'executable'), '-c', 'pass'])\n",
+        "direct",
+    ),
+    "dynamic_vars_import": (
+        "import subprocess\n"
+        "subprocess.run(\n"
+        "    [vars(__import__('sys'))['executable'], '-c', 'pass'])\n",
+        "direct",
+    ),
+    "dynamic_dict_import": (
+        "import subprocess\n"
+        "subprocess.run(\n"
+        "    [__import__('sys').__dict__['executable'], '-c', 'pass'])\n",
+        "direct",
+    ),
 }
 
 _LEGITIMATE = {
@@ -4105,6 +4234,28 @@ _LEGITIMATE = {
         "o.X = 'git'\n"
         "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n"
     ),
+    "dynamic_getattr_version_clean": (
+        "import subprocess, sys\n"
+        "subprocess.run([getattr(sys, 'version'), 'x.py'])\n"
+    ),
+    "dynamic_getattr_other_module_clean": (
+        "import subprocess, sys\n"
+        "import os\n"
+        "subprocess.run([getattr(os, 'executable'), 'x.py'])\n"
+    ),
+    "dynamic_dict_version_clean": (
+        "import subprocess, sys\n"
+        "subprocess.run([sys.__dict__['version'], 'x.py'])\n"
+    ),
+    "dynamic_import_os_clean": (
+        "import subprocess\n"
+        "subprocess.run([__import__('os').executable, 'x.py'])\n"
+    ),
+    "dynamic_getattr_import_os_clean": (
+        "import subprocess\n"
+        "subprocess.run(\n"
+        "    [getattr(__import__('os'), 'executable'), '-c', 'pass'])\n"
+    ),
 }
 
 
@@ -4114,8 +4265,13 @@ def _write_corpus(root: Path, files: dict[str, str]) -> None:
         (root / f"{name}.py").write_text(text, encoding="utf-8")
 
 
+_POPULATION_FLOOR = 190  # measured 208 token-bearing files at this head
+
+_PROJECT_SCAN = tuple[list[Violation], list[str], list[Path], list[Path]]
+
+
 @pytest.fixture(scope="module")
-def project_scan() -> tuple[list[Violation], list[str]]:
+def project_scan() -> _PROJECT_SCAN:
     """One full-tree pass shared by both real-tree tests.
 
     ``test_the_real_tree_is_clean`` and the inventory pin used to call
@@ -4124,12 +4280,19 @@ def project_scan() -> tuple[list[Violation], list[str]]:
     return _project_scan(TESTS_DIR.parent)
 
 
-def test_the_real_tree_is_clean(
-        project_scan: tuple[list[Violation], list[str]]) -> None:
-    # Non-vacuity: the tree must actually contain Python files to scan.
-    assert len(list(TESTS_DIR.rglob("*.py"))) > 0
-    violations, _sanctioned = project_scan
+def test_the_real_tree_is_clean(project_scan: _PROJECT_SCAN) -> None:
+    violations, _sanctioned, population, analyzed = project_scan
     assert violations == []
+    # Non-vacuity: discovery must keep the out-of-root skills modules in the
+    # scanned population, and the token prefilter must hand at least the
+    # measured 208 files (this head) to the analyzer. The skills modules are
+    # token-free, so they are population members, not analyzed ones; the floor
+    # leaves headroom for legitimate churn while a prefilter regression (which
+    # would analyze none) reddens.
+    names = {str(path.relative_to(TESTS_DIR.parent)) for path in population}
+    assert "skills/pact-handoff-harvest/test_skill_loading_harvest.py" in names
+    assert "skills/pact-agent-teams/test_skill_loading_agent_teams.py" in names
+    assert len(analyzed) >= _POPULATION_FLOOR, len(analyzed)
 
 
 _SANCTIONED_RELATIVE_LAUNCHES = [
@@ -4149,11 +4312,11 @@ _SANCTIONED_RELATIVE_LAUNCHES = [
 
 
 def test_the_sanctioned_relative_launch_inventory_is_pinned(
-        project_scan: tuple[list[Violation], list[str]]) -> None:
+        project_scan: _PROJECT_SCAN) -> None:
     """The marker is the only way a relative program spelling is accepted, so
     the complete inventory is pinned: a new sanctioned probe is a visible
     diff, never a quiet widening of the guard."""
-    _violations, sanctioned = project_scan
+    _violations, sanctioned, _population, _analyzed = project_scan
     assert sanctioned == _SANCTIONED_RELATIVE_LAUNCHES
 
 
