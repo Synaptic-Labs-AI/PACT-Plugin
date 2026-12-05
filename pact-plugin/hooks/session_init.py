@@ -110,6 +110,11 @@ from shared.pact_context import (
     init,
     is_lead,
     persist_context,
+    PRUNE_LEDGER_NAME,
+    _UNSAFE_SLUG_CHARS_RE,
+    prune_ledger_fault_path,
+    prune_ledger_writable,
+    read_prune_ledger_fault,
     resolve_lead_address,
     strip_pact_namespace,
 )
@@ -892,6 +897,40 @@ def _build_safety_net_context(
     )
 
 
+def _prune_ledger_fault_notice(project_dir: str) -> str | None:
+    """The notice for this project's prune ledger when the reaper recorded
+    that it cannot be written (`pact_context.read_prune_ledger_fault`): every
+    session folder past its age is kept until it can be. A record whose
+    ledger can be written again (`pact_context.prune_ledger_writable`) is
+    removed and gives no notice. Checks the resolved slug and the unresolved
+    basename, each with its unsafe characters replaced, as the reaper sweeps
+    both. Never raises."""
+    if not project_dir:
+        return None
+    with contextlib.suppress(Exception):
+        root = get_claude_config_dir() / "pact-sessions"
+        for slug in dict.fromkeys(
+            _UNSAFE_SLUG_CHARS_RE.sub("_", name)
+            for name in (project_slug(project_dir), Path(project_dir).name)
+        ):
+            cause = read_prune_ledger_fault(root, slug)
+            if cause and prune_ledger_writable(root, slug):
+                with contextlib.suppress(OSError):
+                    os.unlink(prune_ledger_fault_path(root, slug))
+                continue
+            if cause:
+                ledger = root / slug / PRUNE_LEDGER_NAME
+                return (
+                    f"PACT: the session prune ledger {str(ledger)!r} cannot be "
+                    f"written ({cause}), so this project's session folders past "
+                    "their age are kept, not deleted. To clear it, make that path "
+                    "a writable regular file in a writable folder (remove whatever "
+                    "is there if it is not a file, or free disk space); the next "
+                    "session end then prunes those folders and this notice stops."
+                )
+    return None
+
+
 def _unknown_role_launch_notice(source: str | None) -> str | None:
     """The user-facing notice for a frame with no PACT role, or None.
 
@@ -1591,6 +1630,9 @@ def main():
             dirs_tip = check_additional_directories()
             if dirs_tip:
                 system_messages.append(dirs_tip)
+            ledger_notice = _prune_ledger_fault_notice(project_dir)
+            if ledger_notice:
+                system_messages.append(ledger_notice)
 
         # 0b. One-time in-process teammateMode notice (#864 Phase 1, ADDITIVE).
         # Warn that unattended runs may stall in in-process mode and recommend

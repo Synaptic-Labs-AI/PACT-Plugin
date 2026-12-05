@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 import tempfile
 import time
@@ -33,6 +34,7 @@ from .session_state import (
 # resolve_agent_name Step 3.5 to recover a tmux teammate's friendly name.
 from .session_registry import resolve as _registry_resolve
 from .paths import get_claude_config_dir
+from .git_helpers import loopfree_resolve
 # constants is a leaf (imports only .paths), so this edge cannot cycle —
 # the REVERSE edge (constants -> pact_context) WOULD, via session_state, and
 # is exactly why the resolver below lives HERE rather than in constants.py.
@@ -250,8 +252,9 @@ def project_slug(project_dir: str) -> str:
     if not project_dir:
         return ""
     try:
-        return Path(project_dir).resolve().name
-    except (OSError, RuntimeError):
+        return loopfree_resolve(project_dir).name
+    except (OSError, RuntimeError, ValueError):
+        # ValueError: a path holding a NUL byte, which no syscall accepts.
         return Path(project_dir).name
 
 
@@ -1572,6 +1575,215 @@ def get_session_dir() -> str:
     return str(_build_session_path(slug, session_id))
 
 
+# The prune ledger: one file per project slug, beside its session folders
+# (`<config root>/pact-sessions/<slug>/PRUNE_LEDGER_NAME`). The session reaper
+# appends one JSON line per session folder it deletes, so the legacy-bucket
+# evidence a session folder carried outlives the folder. The reaper iterates
+# directories only, so it never reaps this file. The writer
+# (`session_end._record_pruned_session`) and the memory store's evidence reader
+# both name the file through this constant.
+PRUNE_LEDGER_NAME = "pruned-sessions.jsonl"
+
+# A slug whose prune ledger cannot be written keeps every session folder past
+# its age, since each is kept until its evidence line lands. The reaper then
+# records the cause in `<config root>/pact-sessions/PRUNE_LEDGER_FAULT_PREFIX
+# <slug>` (beside the slug folders, which may be the unwritable part), and
+# removes it once a line lands; SessionStart reads it (`read_prune_ledger_fault`)
+# and tells the user.
+PRUNE_LEDGER_FAULT_PREFIX = ".prune-ledger-fault-"
+_PRUNE_LEDGER_FAULT_MAX_BYTES = 1024
+
+
+def prune_ledger_fault_path(sessions_root: Path, slug: str) -> Path:
+    """The fault record of `slug`'s prune ledger under `sessions_root`."""
+    return Path(sessions_root) / (PRUNE_LEDGER_FAULT_PREFIX + slug)
+
+
+def read_prune_ledger_fault(sessions_root: Path, slug: str) -> str | None:
+    """The cause recorded for `slug`'s unwritable prune ledger, or None when
+    no record is there or it is not one: a regular file of at most 1 KiB whose
+    first line is printable text. Never raises."""
+    path = prune_ledger_fault_path(sessions_root, slug)
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        with open(path, "rb") as handle:
+            data = handle.read(_PRUNE_LEDGER_FAULT_MAX_BYTES + 1)
+    except (OSError, ValueError):
+        return None
+    if len(data) > _PRUNE_LEDGER_FAULT_MAX_BYTES:
+        return None
+    cause = data.decode("utf-8", "replace").split("\n", 1)[0].strip()
+    return cause if cause and cause.isprintable() else None
+
+def prune_ledger_writable(sessions_root: Path, slug: str) -> bool:
+    """Whether `slug`'s prune ledger can be written now, so a recorded fault
+    (`read_prune_ledger_fault`) no longer holds: the ledger is absent or a
+    regular file that opens for append, and its folder takes a new file and
+    a write. The trial file is removed; the ledger itself is not created or
+    changed. False on any doubt. Never raises."""
+    slug_dir = Path(sessions_root) / slug
+    ledger = slug_dir / PRUNE_LEDGER_NAME
+    try:
+        try:
+            if not stat.S_ISREG(os.lstat(ledger).st_mode):
+                return False
+            os.close(os.open(
+                ledger,
+                os.O_WRONLY | os.O_APPEND
+                | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+            ))
+        except FileNotFoundError:
+            pass
+        fd, trial = tempfile.mkstemp(dir=str(slug_dir), prefix=".prune-ledger-trial.")
+        try:
+            # About one ledger line, so a full disk answers False.
+            return os.write(fd, b"\n" * 512) == 512
+        finally:
+            os.close(fd)
+            os.unlink(trial)
+    except Exception:
+        return False
+
+
+# A session context file is a few hundred bytes; anything larger is not one.
+SESSION_CONTEXT_MAX_BYTES = 64 * 1024
+
+# A journal's first event is a small JSON line; a longer one reads as no date.
+_JOURNAL_FIRST_LINE_MAX_BYTES = 64 * 1024
+
+
+# The `source` values of a `session_start` that begins a session id:
+# `startup`, and `clear` and `fork`, which each continue under a new id and
+# so a new folder. None is a start written before the field existed.
+# `resume` and `compact` continue an id, so a journal that begins with one
+# began after the session did.
+_FIRST_START_SOURCES = (None, "startup", "clear", "fork")
+
+
+def _journal_first_start(folder) -> str | None:
+    """The `ts` of the first event in `<folder>/session-journal.jsonl`, when
+    it is a zone-aware ISO-8601 time, else None. Never raises.
+
+    A resume or a heal rewrites the context file's `started_at` but keeps
+    the session folder and appends to its journal, so the journal's first
+    event dates the session's first start when SessionStart wrote it AT a
+    first start (`_FIRST_START_SOURCES`). None when the first event is
+    anything else: a `session_start` whose source is a resume or a
+    compaction (the journal began after the session did), one a prompt
+    recorded because SessionStart recorded none, or any other event that
+    landed first after SessionStart's write failed; the session's real start
+    is then unknown, and a later date would read as newer than it is. Reads at most
+    `_JOURNAL_FIRST_LINE_MAX_BYTES` of a regular file (a symlink or FIFO is
+    refused, as for the context file).
+    """
+    path = os.path.join(folder, "session-journal.jsonl")
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        fd = os.open(
+            path,
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_CLOEXEC", 0),
+        )
+    except Exception:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        head = os.read(fd, _JOURNAL_FIRST_LINE_MAX_BYTES)
+        first = json.loads(head.split(b"\n", 1)[0].decode("utf-8"))
+        # ONLY SESSIONSTART'S OWN `session_start` AT A FIRST START DATES THE
+        # SESSION. One written at a prompt (`source: prompt`, from
+        # bootstrap_prompt_gate), at a resume or a compaction, with a source
+        # this list does not name, or any other first event dates a later
+        # moment, not the session's start.
+        if (
+            not isinstance(first, dict)
+            or first.get("type") != "session_start"
+            or first.get("source") not in _FIRST_START_SOURCES
+        ):
+            return None
+        ts = first.get("ts") if isinstance(first, dict) else None
+        if isinstance(ts, str) and datetime.fromisoformat(ts).tzinfo is not None:
+            return ts
+        return None
+    except Exception:
+        return None
+    finally:
+        os.close(fd)
+
+
+def read_session_record(folder) -> dict | None:
+    """`<folder>/pact-session-context.json` as a dict, or None. Never raises.
+
+    Its `started_at` is the EARLIER of the recorded value and the first
+    journal event's time (`_journal_first_start`), because a resume or a
+    heal records its own time there. A recorded value earlier than the
+    journal's first event is kept although the journal does not confirm it:
+    the earlier date is the safe one to compare with a repository's
+    creation. With no readable first journal event the start cannot be
+    checked, and `started_at` is removed: the record then names its
+    folder but dates nothing, so it never counts as evidence that a bucket
+    is this repository's (it can still place the session elsewhere). Both
+    readers compare it with a repository's `description` ctime.
+
+    The two readers that take a session folder's record as evidence (the
+    reaper's prune-ledger line and the memory store's session census) read it
+    here. Only a REGULAR file is read: a symlink is refused by lstat and by
+    O_NOFOLLOW, O_NONBLOCK keeps a FIFO from blocking the open, and a file
+    larger than `SESSION_CONTEXT_MAX_BYTES` is refused rather than read.
+    """
+    path = os.path.join(folder, "pact-session-context.json")
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        fd = os.open(
+            path,
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_CLOEXEC", 0),
+        )
+    except Exception:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = b""
+        while len(data) <= SESSION_CONTEXT_MAX_BYTES:
+            chunk = os.read(fd, SESSION_CONTEXT_MAX_BYTES + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+        if len(data) > SESSION_CONTEXT_MAX_BYTES:
+            return None
+        record = json.loads(data.decode("utf-8"))
+        if not isinstance(record, dict):
+            return None
+    except Exception:
+        return None
+    finally:
+        os.close(fd)
+    first = _journal_first_start(folder)
+    if first is None:
+        record.pop("started_at", None)
+        return record
+    recorded = record.get("started_at")
+    try:
+        recorded_time = datetime.fromisoformat(recorded) if isinstance(recorded, str) else None
+    except ValueError:
+        recorded_time = None
+    # A recorded start with no zone cannot be ordered against the journal's
+    # zone-aware one, so it is unusable and the journal's time dates the session.
+    if (
+        recorded_time is not None
+        and recorded_time.tzinfo is not None
+        and recorded_time < datetime.fromisoformat(first)
+    ):
+        return record
+    record["started_at"] = first
+    return record
+
+
 def reconstruct_session_dir(project_dir: str, session_id: str) -> str:
     """Reconstruct the absolute session directory from explicit context-file
     fields — the off-lead, frame-independent counterpart to get_session_dir().
@@ -2727,8 +2939,12 @@ def heal_context_if_missing(input_data: dict) -> bool:
     Content parity with session_init: session_id is persisted as
     str(raw_id) — RAW, exactly as session_init's main() persists it
     (init() sanitizes only the PATH segment, not the stored value).
-    started_at is heal time, not session start — its consumers are
-    journal-naming/display only (cosmetic), documented trade-off.
+    started_at is heal time, not session start. The legacy-bucket evidence
+    readers (read_session_record) date the session by the earlier of it and
+    the journal's first event, and give no evidence at all when the journal
+    has no readable first event or its first event is the `session_start` a
+    prompt recorded (SessionStart recorded none, as when a heal follows), so
+    the heal time cannot make an old session count as evidence.
 
     Two-healer race (bootstrap_marker_writer + bootstrap_prompt_gate fire
     on the same prompt; the platform runs same-event hooks in parallel):

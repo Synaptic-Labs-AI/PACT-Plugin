@@ -3,9 +3,10 @@ PACT Memory CLI Entry Point
 
 Location: pact-plugin/skills/pact-memory/scripts/cli.py
 
-Thin command-line facade over the PACTMemory API. Translates CLI arguments
-to PACTMemory method calls and serializes results as JSON. Contains zero
-business logic — all intelligence stays in memory_api.py.
+Command-line front end of the PACTMemory API. Translates CLI arguments to
+PACTMemory calls and serializes results as JSON envelopes. It also owns the
+command-line policy: the exit codes, the caller-path boundary, and the
+`project-id rekey` gates that decide which bucket moves may run.
 
 Used by:
 - SKILL.md: Documents CLI invocation for agents via ${CLAUDE_SKILL_DIR}
@@ -28,6 +29,18 @@ Commands:
     setup                Initialize/verify memory system
     project-file         Print this session's project memory file path, or
                          `unavailable: <reason>` (exit 3). Writes nothing.
+    sync                 Rebuild CLAUDE.md's Working Memory from this
+                         project's newest memories.
+    project-id show      Report the detected project id, how it was decided,
+                         and every populated bucket; this checkout's own
+                         bucket carries its rekey command.
+    project-id rekey --from=BUCKET [--to=ID] [--dry-run | --apply]
+                         Move every row of one bucket to an id. A dry run
+                         unless --apply is given; --candidates lists buckets.
+                         --only-placed-here moves only the rows this checkout
+                         placed; --from-another-repository and
+                         --into-another-repository confirm a move that
+                         crosses repositories.
 """
 
 from __future__ import annotations
@@ -35,6 +48,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
 import tempfile
 from contextlib import contextmanager
@@ -47,21 +61,56 @@ _SKILL_ROOT = str(Path(__file__).resolve().parent.parent)
 if _SKILL_ROOT not in sys.path:
     sys.path.insert(0, _SKILL_ROOT)
 
-from scripts.config import store_scope
+from scripts.config import (
+    MemoryDirOverrideError,
+    memory_dir_override,
+    resolve_db_path,
+    store_scope,
+)
 from scripts.database import (
     CALLER_FACING_CREATE_FIELDS,
     CALLER_FACING_UPDATE_FIELDS,
     AmbiguousPrefixError,
     PrefixTooShortError,
     escape_for_envelope,
+    folded_github_id,
+    origin_url_in_config,
 )
 from scripts.memory_api import (
+    PayloadIdRefusedError,
+    LegacyBucketWriteRefusedError,
     PACTMemory,
     ProjectIdentityUnresolvedError,
     ProjectScopeDisagreementError,
+    PLACED_MEMORIES,
+    SHARED_BUCKET_REASONS,
+    _UNPROVEN_WARNED,
+    _invalidate_legacy_scope_cache,
+    _read_only_connection,
+    _stable_read_only,
+    _store_present,
+    _store_stamp,
+    _LOCKED_READS_ONLY,
+    _unproven_cause,
+    detection_pass,
+    hidden_legacy_buckets,
+    legacy_notices_quiet,
+    project_id_show,
+    rekey_preview,
+    main_repo_root,
+    present_store_fault,
+    project_candidate_rows,
+    read_project_bucket_census,
+    render_rekey_command,
+)
+from scripts.project_identity import (
+    LOOPBACK_ORIGIN_DETAIL,
+    REMOTE_HELPER_DETAIL,
+    UNUSABLE_ORIGIN_DETAIL,
+    is_canonical,
+    ssh_alias_detail,
 )
 from scripts.setup_memory import ensure_initialized, get_setup_status
-
 
 # The stream the ERROR ENVELOPE is written to. None means "use sys.stderr",
 # which is the state outside a guarded window.
@@ -205,7 +254,8 @@ def _own_stderr_for_envelope():
     no thread today. Add a worker thread that logs, and its output joins the
     capture. Do not read this guard as a per-caller channel.
 
-    FAILS OPEN. If the descriptor cannot be duplicated, this yields without
+    FAILS OPEN. If the descriptor cannot be duplicated, or the capture file
+    cannot be created (an unusable temporary folder), this yields without
     guarding, so the command behaves as it did before rather than failing for
     a reason the caller cannot act on.
 
@@ -231,7 +281,12 @@ def _own_stderr_for_envelope():
         yield None
         return
 
-    capture = tempfile.TemporaryFile()
+    try:
+        capture = tempfile.TemporaryFile()
+    except OSError:
+        os.close(saved_fd)
+        yield None
+        return
     previous_envelope = _ENVELOPE_STREAM
     envelope_stream = os.fdopen(saved_fd, "w", buffering=1, closefd=False)
     replay = False
@@ -304,7 +359,7 @@ def _own_stderr_for_envelope():
         capture.close()
 
 
-def _success(result):
+def _success(result, **extra) -> NoReturn:
     """Print a success JSON envelope to stdout and exit 0.
 
     PAYLOADS ARE DATA, MESSAGES ARE DISPLAY. A success payload is a machine
@@ -330,9 +385,11 @@ def _success(result):
     `_neutralise_unwritable_std_streams`, called from the `__main__` block, is
     what closes the second case. Read the two together: this wrap keeps the
     exception out of the handler, and that step keeps the exit status intact.
+
+    `extra` adds top-level keys beside `result` (`_hidden_bucket_scope`).
     """
     _best_effort_report(
-        print, json.dumps({"ok": True, "result": result}, indent=2, default=str)
+        print, json.dumps({"ok": True, "result": result, **extra}, indent=2, default=str)
     )
     sys.exit(0)
 
@@ -530,6 +587,19 @@ def _scrub(msg: str) -> str:
     return msg
 
 
+def _scope_refusal(exc: BaseException) -> None:
+    """Exit with a scope refusal's envelope, its token by its kind: an
+    identity that does not resolve is `PROJECT_IDENTITY_UNRESOLVED` on every
+    command, and only a real `CLAUDE_PROJECT_DIR`/session-record
+    disagreement is `SCOPE_DISAGREEMENT`. Both exit 1."""
+    _error(
+        "PROJECT_IDENTITY_UNRESOLVED"
+        if isinstance(exc, ProjectIdentityUnresolvedError)
+        else "SCOPE_DISAGREEMENT",
+        _scope_disagreement_message(exc),
+    )
+
+
 def _scope_disagreement_message(exc: BaseException) -> str:
     """A scope-refusal message as RENDERED: its values made inert.
 
@@ -543,8 +613,11 @@ def _scope_disagreement_message(exc: BaseException) -> str:
     return escape_for_envelope(_scrub(str(exc)))
 
 
-def cmd_save(args, db_path=None):
-    """Handle the 'save' subcommand."""
+def _json_object_payload(args) -> dict:
+    """The JSON object a `save` or `update` was given, from the argument or
+    from stdin. Every refusal here is bad input and exits 2: no payload
+    (MISSING_INPUT), text that is not JSON (INVALID_JSON), and JSON that is
+    not an object (INVALID_INPUT). Opens no store."""
     if args.stdin or args.json_data == "-":
         # '-' is a stdin sentinel (Unix convention). Bare '-' is never
         # valid JSON, so accepting it as "read stdin" carries no data
@@ -556,19 +629,31 @@ def cmd_save(args, db_path=None):
                 "MISSING_INPUT",
                 f"{channel} received empty input; provide JSON via "
                 "--stdin or as an argument",
+                exit_code=2,
             )
-    elif args.json_data:
+    elif args.json_data and args.json_data.strip():
         raw = args.json_data
     else:
-        _error("MISSING_INPUT", "Provide JSON as argument or use --stdin")
+        # An empty or whitespace-only argument is no payload, as on stdin.
+        _error("MISSING_INPUT", "Provide JSON as argument or use --stdin", exit_code=2)
 
     try:
-        memory_dict = json.loads(raw)
+        payload = json.loads(raw)
     except json.JSONDecodeError as exc:
-        _error("INVALID_JSON", f"Failed to parse JSON: {exc}")
+        _error("INVALID_JSON", f"Failed to parse JSON: {exc}", exit_code=2)
 
-    if not isinstance(memory_dict, dict):
-        _error("INVALID_INPUT", "JSON input must be an object, not a list or scalar")
+    if not isinstance(payload, dict):
+        _error(
+            "INVALID_INPUT",
+            "JSON input must be an object, not a list or scalar",
+            exit_code=2,
+        )
+    return payload
+
+
+def cmd_save(args, db_path=None):
+    """Handle the 'save' subcommand."""
+    memory_dict = _json_object_payload(args)
 
     memory = PACTMemory(db_path=db_path)
     try:
@@ -588,21 +673,30 @@ def cmd_save(args, db_path=None):
         if claude_md_root:
             save_kwargs["claude_md_root"] = Path(claude_md_root)
         memory_id = memory.save(memory_dict, **save_kwargs)
-    except ProjectIdentityUnresolvedError as exc:
-        # THE SAME RENDERER as the disagreement arm below: one escaping
-        # discipline for every rendered refusal message.
-        _error("PROJECT_IDENTITY_UNRESOLVED", _scope_disagreement_message(exc))
+    except LegacyBucketWriteRefusedError as exc:
+        # A REFUSAL, EXIT 1, NOT BAD INPUT: whether this session may write the
+        # bucket depends on the store's evidence, and the same payload is
+        # accepted from a session that owns it. No field list and no
+        # field-validation note.
+        _error(
+            "LEGACY_BUCKET_WRITE_REFUSED", _scope_disagreement_message(exc), exit_code=1
+        )
     except ProjectScopeDisagreementError as exc:
-        # An env/session-record disagreement remains distinct from an
-        # unresolved identity, whose subclass is caught above.
-        _error("SCOPE_DISAGREEMENT", _scope_disagreement_message(exc))
+        # An unresolved identity (the subclass) and an env/session-record
+        # disagreement each get their own token (`_scope_refusal`).
+        _scope_refusal(exc)
+    except PayloadIdRefusedError as exc:
+        # Before the field-validation arm: no field list and no field note.
+        _error("INVALID_INPUT", escape_for_envelope(_scrub(str(exc))), exit_code=2)
     except ValueError as exc:
         _error(
             "ValueError",
             # Rendered inert: a ValueError on this path can embed a
             # caller-supplied identifier or field name.
-            f"{escape_for_envelope(_scrub(str(exc)))} (Note: 'id' and "
-            f"'created_at' are accepted on save and stripped before validation.)",
+            escape_for_envelope(_scrub(str(exc)))
+            # The id/created_at note explains a field-list refusal only.
+            + (" (Note: 'id' and 'created_at' are accepted on save and stripped "
+               "before validation.)" if hasattr(exc, "allowed_fields") else ""),
             exit_code=2,
             # Prefer the list the error itself carries, so this array and
             # the message's sentence are one computation. The constant is a
@@ -712,14 +806,61 @@ def cmd_search(args, db_path=None):
         args.query, current_file=current_file, limit=args.limit,
         sync_to_claude=False, **search_kwargs
     )
-    _success([r.to_dict() for r in results])
+    _success([r.to_dict() for r in results], **_hidden_bucket_scope(memory))
+
+
+def _hidden_bucket_scope(memory) -> dict:
+    """`{"legacy_scope": <record>}` when this read left an old folder-name
+    bucket out (`hidden_legacy_buckets`, the rule the stale Working Memory
+    section uses) or read one on session evidence alone
+    (`included_unverified`), and `{"earlier_ids": [{id, rekey}]}` when it left out a
+    bucket of this repository under an earlier canonical id, and
+    `{"identity_declined": {decline_reason, folder_bucket, memory_count}}`
+    when no project id resolved, so the read covered nothing
+    (`PACTMemory.identity_decline_report`), and
+    `{"pin_hidden_origin": {id, memory_count}}` when a pin left out the
+    bucket this checkout's origin names and no session places it here
+    (`PACTMemory.unplaced_origin_bucket`); else {}. The stderr notice says
+    the same; this puts it on stdout too, beside `result`, so a caller
+    reading only stdout sees why rows are missing."""
+    state = memory._legacy_scope_state
+    # A BUCKET READ ON SESSION EVIDENCE ALONE hides nothing and is named all
+    # the same: a row no session wrote may be another checkout's, and the
+    # caller reading `result` must be able to tell which rows to review.
+    extra = (
+        {"legacy_scope": state}
+        if hidden_legacy_buckets(state) or (state or {}).get("included_unverified")
+        else {}
+    )
+    # A CANONICAL BUCKET UNDER AN EARLIER ID of this repository is not read
+    # either; the stderr notice names it with its rekey command.
+    earlier = getattr(memory, "_earlier_canonical", None) or {}
+    if earlier:
+        extra["earlier_ids"] = [
+            {"id": bucket, "rekey": command} for bucket, command in sorted(earlier.items())
+        ]
+    # AN EMPTY RESULT BECAUSE NO ID RESOLVED is not an empty project.
+    declined = memory.identity_decline_report()
+    if isinstance(declined, dict):
+        extra["identity_declined"] = declined
+    # ROWS UNDER THE ID THE ORIGIN NAMES, WHICH A PIN LEAVES OUT and nothing
+    # places here: named with their count and, unlike an earlier id, no command.
+    unplaced = memory.unplaced_origin_bucket()
+    if isinstance(unplaced, dict):
+        extra["pin_hidden_origin"] = unplaced
+    # A BUCKET WHOSE ID DIFFERS FROM THIS CHECKOUT'S ONLY BY LETTER CASE, on a
+    # host not known to ignore case: named with its count and no command.
+    variants = memory.case_variant_buckets()
+    if variants:
+        extra["case_variant_ids"] = variants
+    return extra
 
 
 def cmd_list(args, db_path=None):
     """Handle the 'list' subcommand."""
     memory = PACTMemory(db_path=db_path)
     results = memory.list(limit=args.limit)
-    _success([r.to_dict() for r in results])
+    _success([r.to_dict() for r in results], **_hidden_bucket_scope(memory))
 
 
 def cmd_get(args, db_path=None):
@@ -738,9 +879,9 @@ def cmd_get(args, db_path=None):
         # still resolves), and `ProjectIdentityUnresolvedError` is this
         # class's subclass. The envelope and exit code match update/delete;
         # without this clause it would reach main()'s generic handler as
-        # SYSTEM_ERROR exit 2, which sends a caller looking for a bug in the
+        # SYSTEM_ERROR exit 3, which sends a caller looking for a bug in the
         # store instead of at its own project declaration.
-        _error("SCOPE_DISAGREEMENT", _scope_disagreement_message(exc))
+        _scope_refusal(exc)
     except PrefixTooShortError as exc:
         _error(
             "PREFIX_TOO_SHORT",
@@ -799,7 +940,38 @@ def cmd_setup(args, db_path=None):
             "details": status,
         })
     else:
-        _error("SETUP_FAILED", "Memory system initialization failed", exit_code=2)
+        # NAME THE CAUSE. `ensure_initialized` answers only False, so the
+        # step that failed is run once more for its error: whatever sqlite
+        # raised (not a database, a directory, read-only, locked, damaged
+        # pages) is reported as every other verb reports a store fault.
+        from scripts.database import initialize_database
+        from scripts.database import sqlite3 as db_sqlite3
+
+        try:
+            initialize_database(db_path)
+            # THE REPEAT CAN SUCCEED where the first run met a passing
+            # condition (a lock another process held): the store is then
+            # initialised, and that is what setup reports.
+            if ensure_initialized(db_path=db_path):
+                _success({
+                    "status": "ready",
+                    "message": "Memory system initialized successfully",
+                    "details": get_setup_status(),
+                })
+        except (db_sqlite3.DatabaseError, PermissionError) as exc:
+            # A PERMISSION FAULT GOES THE SAME WAY: a store folder this process
+            # may not search is named with what to check, as every verb names it.
+            _exit_store_fault(
+                exc, Path(db_path) if db_path else resolve_db_path(), "SETUP_FAILED"
+            )
+        except Exception as exc:  # noqa: BLE001 — reported, never raised past setup
+            _error(
+                "SETUP_FAILED",
+                "Memory system initialization failed: "
+                + escape_for_envelope(_scrub(str(exc))),
+                exit_code=3,
+            )
+        _error("SETUP_FAILED", "Memory system initialization failed", exit_code=3)
 
 
 def cmd_update(args, db_path=None):
@@ -808,36 +980,23 @@ def cmd_update(args, db_path=None):
     Accepts a full 32-char memory ID or a unique prefix. Ambiguous prefix
     refuses the update and surfaces an AMBIGUOUS_PREFIX envelope.
     """
-    if args.stdin or args.json_data == "-":
-        # Same '-' stdin sentinel as cmd_save; the two sites are verbatim
-        # twins by house style (see the do-not-centralize notes below).
-        raw = sys.stdin.read()
-        if not raw.strip():
-            channel = "--stdin" if args.stdin else "'-'"
-            _error(
-                "MISSING_INPUT",
-                f"{channel} received empty input; provide JSON via "
-                "--stdin or as an argument",
-            )
-    elif args.json_data:
-        raw = args.json_data
-    else:
-        _error("MISSING_INPUT", "Provide JSON as argument or use --stdin")
-
-    try:
-        updates = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        _error("INVALID_JSON", f"Failed to parse JSON: {exc}")
-
-    if not isinstance(updates, dict):
-        _error("INVALID_INPUT", "JSON input must be an object, not a list or scalar")
+    updates = _json_object_payload(args)
 
     memory = PACTMemory(db_path=db_path)
     try:
         resolved_id = memory.update(args.memory_id, updates, replace=args.replace)
     except ProjectScopeDisagreementError as exc:
         # Same deliberate refusal shape as cmd_save: both values + remedy.
-        _error("SCOPE_DISAGREEMENT", _scope_disagreement_message(exc))
+        _scope_refusal(exc)
+    except LegacyBucketWriteRefusedError as exc:
+        # Before the field-validation ValueError arm below, for the same
+        # envelope and exit code as cmd_save's.
+        _error(
+            "LEGACY_BUCKET_WRITE_REFUSED", _scope_disagreement_message(exc), exit_code=1
+        )
+    except PayloadIdRefusedError as exc:
+        # Before the field-validation arm: no field list and no field note.
+        _error("INVALID_INPUT", escape_for_envelope(_scrub(str(exc))), exit_code=2)
     except PrefixTooShortError as exc:
         # Order: PrefixTooShortError IS a ValueError; catch it before the
         # field-validation ValueError handler below.
@@ -873,8 +1032,10 @@ def cmd_update(args, db_path=None):
             "ValueError",
             # Rendered inert: a ValueError on this path can embed a
             # caller-supplied identifier or field name.
-            f"{escape_for_envelope(_scrub(str(exc)))} (Note: 'id' and "
-            f"'created_at' are stripped before update validation.)",
+            escape_for_envelope(_scrub(str(exc)))
+            # The id/created_at note explains a field-list refusal only.
+            + (" (Note: 'id' and 'created_at' are stripped before update "
+               "validation.)" if hasattr(exc, "allowed_fields") else ""),
             exit_code=2,
             # Prefer the list the error itself carries, so this array and
             # the message's sentence are one computation. The constant is a
@@ -898,7 +1059,14 @@ def cmd_update(args, db_path=None):
     # would either be absent or -- on a reused instance -- carry a PREVIOUS
     # save's outcome and misreport it as this update's. If `update` ever gains
     # a sync, add the field here rather than letting it inherit one.
-    result = {"memory_id": resolved_id}
+    result = {
+        "memory_id": resolved_id,
+        # THE QUARANTINE COUNT BELONGS IN THE ENVELOPE, not only in a stderr
+        # warning: it is the machine-readable half of "N links could not be
+        # re-tracked and stayed on their old project". Zero is the normal
+        # answer, so the field is always present.
+        "last_cascade_skipped": memory.last_cascade_skipped,
+    }
     embedding_status = memory.last_embedding_status
     if embedding_status is not None:
         result["embedding_status"] = embedding_status
@@ -914,7 +1082,9 @@ def cmd_sync(args, db_path=None):
     `wrote`. `empty` means project identity is unresolved or the project has
     no records; the file was not touched. `project_id` is the id the records
     were selected under, so an `empty` can be checked against the project the
-    caller expected.
+    caller expected. A bucket the read left out is named beside `result`
+    (`_hidden_bucket_scope`), as `list` and `search` name it, so a sync that
+    projects 0 rows says why on stdout.
     """
     memory = PACTMemory(db_path=db_path)
     sync_kwargs = {}
@@ -925,7 +1095,7 @@ def cmd_sync(args, db_path=None):
         memory_ids = memory.sync(**sync_kwargs)
     except ProjectScopeDisagreementError as exc:
         # Same deliberate refusal shape as cmd_save: both values + remedy.
-        _error("SCOPE_DISAGREEMENT", _scope_disagreement_message(exc))
+        _scope_refusal(exc)
     _success({
         "sync_status": memory.last_sync_status,
         "projected": len(memory_ids),
@@ -940,7 +1110,12 @@ def cmd_sync(args, db_path=None):
         # here would skip the fold, so an unusable detected value could reach
         # the envelope.
         "project_id": memory._project_id_for_envelope(),
-    })
+        # THE SCOPE THIS SESSION READS UNDER, on every outcome: the canonical
+        # (or other) id, then an admitted legacy bucket; `[]` with no
+        # identity. A consumer counting this project's records must count
+        # across all of it, not only `project_id`.
+        "read_scope": list(memory._read_project_scopes()),
+    }, **_hidden_bucket_scope(memory))
 
 
 def cmd_project_file(args, db_path=None) -> NoReturn:
@@ -973,6 +1148,1183 @@ def cmd_project_file(args, db_path=None) -> NoReturn:
     sys.exit(3)
 
 
+def _project_candidates(memory, db_path) -> list:
+    """Every NON-EMPTY project bucket, with its relation and its remedy.
+
+    A census, not a filtered list: only the operator can decide which legacy
+    bucket belongs to this repository, and hiding the ambiguous ones is what
+    leaves thousands of memories unreachable with no notice. A command is
+    rendered only for the rows `project_candidate_rows` can defend. The store
+    is read READ-ONLY (`read_project_bucket_census`), so an absent or
+    schema-less store answers an empty list and is NEVER created or given a
+    schema by this report; a present store that cannot be opened, or is not
+    a readable SQLite database, raises, and the CLI reports exit 3 with the
+    remedy named.
+    `memory` must already have computed its read scope, which is what names
+    the legacy candidate.
+    """
+    store = Path(db_path) if db_path else resolve_db_path()
+    return project_candidate_rows(
+        read_project_bucket_census(str(store)),
+        current_id=memory._project_scope(),
+        legacy_state=memory._legacy_scope_state,
+        earlier=getattr(memory, "_earlier_canonical", None),
+        declined_legacy=getattr(memory, "_declined_legacy", None),
+    )
+
+
+def _exit_store_fault(exc, store, error) -> NoReturn:
+    """Report a store that cannot serve the command: exit 3.
+
+    Every verb keeps one exit code for an OPERATIONAL fault (a locked store,
+    an integrity error, an I/O fault), so a corrupt store answers alike
+    whichever verb reaches it. Exit 2 stays the bad-input code. The message
+    names the store's remedy when it has one and is rendered inert, because
+    it echoes a path on a surface a caller prints.
+    """
+    # A PATH THIS PROCESS MAY NOT LOOK AT (a folder it cannot search) makes
+    # every question about it raise; that is the fault to report, with the
+    # remedy `_store_present` gives it, never an error of this reporter.
+    from scripts.database import sqlite3 as db_sqlite3
+
+    try:
+        is_folder = Path(store).is_dir()
+    except OSError:
+        is_folder = False
+    if is_folder:
+        # A CALLER MISTAKE, NOT A FAILING DISK: sqlite reports a directory as
+        # an I/O or open error, which sends the reader to the hardware.
+        message = (
+            f"the store path {str(store)!r} is a directory, not a store file "
+            f"({exc}). Name the store file itself, not the folder that holds "
+            "it; nothing was written."
+        )
+    else:
+        try:
+            message = present_store_fault(exc, str(store)) or str(exc)
+        except db_sqlite3.OperationalError as unreachable:
+            message = str(unreachable)
+    _error(error, escape_for_envelope(_scrub(message)), exit_code=3)
+
+
+def cmd_project_id(args, db_path=None) -> NoReturn:
+    """Handle the 'project-id' subcommand family.
+
+    `show` reports the detected identity, how it was decided (`source` and
+    `id_shape`), the resolved read scope, and the bucket census. It reads an
+    existing store only — a report must not bring a store into existence.
+    """
+    from scripts.database import sqlite3 as db_sqlite3
+
+    action = getattr(args, "project_id_action", None)
+    if action == "show":
+        with project_id_show():
+            try:
+                memory = PACTMemory(db_path=db_path)
+                read_scope = memory._read_project_scopes()
+                # `repo_root` IS THE IDENTITY ROOT: the root the winning rung resolved
+                # and the one the plausibility gate compared legacy rows against. A
+                # primary field named `repo_root` that named the PROCESS's repository
+                # would be the misdirection this field exists to remove; no earlier
+                # release had the field, so nothing depends on another meaning.
+                # `process_repo_root` is the root of the process's repository, which
+                # from a linked worktree is the main checkout, not the worktree; in a
+                # declared-repo session the two fields differ.
+                identity_root = memory._project_identity_root
+                process_root = main_repo_root()
+                _success({
+                    "project_id": memory._project_id_for_envelope(),
+                    "id_shape": memory._project_id_shape,
+                    "source": memory._project_id_source,
+                    "override_ignored": memory._override_ignored,
+                    # A remote-helper origin's folder-name id says what it shares
+                    # and how to isolate it, as the warning does.
+                    "identity_detail": (
+                        REMOTE_HELPER_DETAIL
+                        if memory._project_id_source == "remote helper"
+                        else UNUSABLE_ORIGIN_DETAIL
+                        if memory._project_id_source == "unusable origin"
+                        else LOOPBACK_ORIGIN_DETAIL
+                        if memory._project_id_source == "loopback origin"
+                        else ssh_alias_detail(_origin_url_of(memory))
+                        if memory._project_id_source == "origin remote"
+                        else None
+                    ),
+                    # STRUCTURED DECLINE REASON, not just the warning. A repository
+                    # chose the name a basename id would have used, so the refusal
+                    # names the cause and the override file that is its remedy; a
+                    # caller parsing this envelope never has to read stderr.
+                    "decline_reason": memory._decline_reason,
+                    "repo_root": str(identity_root) if identity_root is not None else None,
+                    "process_repo_root": (
+                        str(process_root) if process_root is not None else None
+                    ),
+                    "read_scope": list(read_scope),
+                    "legacy_scope": memory._legacy_scope_state,
+                    # The sessions whose rows of an `included_unverified` bucket
+                    # `sync` projects; [] for any other bucket state.
+                    "sessions_recorded_here": _unverified_sessions_here(memory),
+                    "candidates": _project_candidates(memory, db_path),
+                })
+            except db_sqlite3.DatabaseError as exc:
+                _exit_store_fault(
+                    exc, Path(db_path) if db_path else resolve_db_path(),
+                    "SYSTEM_ERROR",
+                )
+    if action == "rekey":
+        _project_id_rekey(args, db_path)
+    _missing_project_id_action()
+
+
+def _origin_url_of(memory: "PACTMemory") -> str | None:
+    """The first origin url of the identity root's repository config, or None
+    (for `project-id show`'s ssh-alias note; never printed)."""
+    root = memory._project_identity_root
+    if root is None:
+        return None
+    common = memory._legacy_gate_roots(root)[1]
+    if common is None:
+        return None
+    return origin_url_in_config(Path(common) / "config")
+
+
+def _empty_from_bucket(from_id: str) -> str:
+    """The one sentence for a `--from` that holds nothing, on a refusal, on
+    stderr and in the success envelope's `warnings`."""
+    return (
+        f"no rows are filed under --from={from_id!r}; nothing to move (a typo, "
+        "or already moved)."
+    )
+
+
+def _vectors_left_behind(pending: int, unread: bool) -> str:
+    """The sentence for an applied move whose search vectors stayed under the
+    old id. `unread` (the result's `vectors_unread`) means the vector table
+    could not be opened, so `pending` counts the moved memories, an upper
+    bound; otherwise it is the exact count of vectors whose move failed."""
+    one = pending == 1
+    subject = (
+        f"{pending} moved {'memory' if one else 'memories'} kept "
+        f"{'its' if one else 'their'} search vector under the old project id"
+    )
+    unfound = f"Semantic search will not find {'it' if one else 'them'} until"
+    if unread:
+        return (
+            f"Up to {subject} because the vector table could not be opened in "
+            f"this process. {unfound} the next memory command that can open "
+            "the vector table, which moves the stored vectors without "
+            "re-embedding."
+        )
+    return (
+        f"{subject} because {'its' if one else 'their'} move failed. {unfound} "
+        "a later memory command moves the stored "
+        f"{'vector' if one else 'vectors'}, which needs no re-embedding."
+    )
+
+
+_REKEY_ZERO_COUNTERS = (
+    "memories", "files_in_place", "files_conflicted", "links_repointed",
+    "links_conflicted", "relations_repointed", "vectors_moved",
+    "vectors_pending", "files_copied", "null_project_memories", "null_project_files",
+)
+
+
+class _RekeyCopyFailed(Exception):
+    """The dry run's temporary copy could not be made or written (an unusable
+    or full temporary folder). Its one argument is that folder, or None when
+    Python found no usable one. Not a `sqlite3.DatabaseError`, so
+    `_stable_read_only` does not repeat the read with locking, which would
+    leave `-wal`/`-shm` beside a store the dry run never needed to lock."""
+
+
+class _RekeyStoreMissing(Exception):
+    """The dry run's copy failed and the store could no longer be found (moved
+    or deleted while it ran). Its one argument is the store path. Not a
+    `sqlite3.DatabaseError`, so it is not repeated."""
+
+
+class _RekeyStoreFailed(Exception):
+    """The dry run's copy failed because the STORE no longer reads whole
+    (`_store_reads_whole`). Its one argument is the store path. Not a
+    `sqlite3.DatabaseError`, so `_stable_read_only` does not repeat the read
+    with locking beside a store that is failing."""
+
+
+# SQLite's messages for a file it cannot write, grow or open (SQLITE_IOERR,
+# SQLITE_FULL, SQLITE_CANTOPEN): faults of the copy's folder, never of a store
+# that moved during the read. Matched on the message because pysqlite3's
+# errors carry no `sqlite_errorcode`.
+_COPY_FAULT_MESSAGES = (
+    "disk I/O error", "database or disk is full", "unable to open database file",
+)
+
+
+def _rekey_on_copy(
+    store, from_id: str, to_id: str, dry_run: bool, own_target: bool, memory_ids=None
+) -> dict:
+    """`rekey_project`'s counters, computed on a COPY of `store` in a private
+    temporary folder, removed afterwards.
+
+    A rolled-back SAVEPOINT on the store itself still commits an empty
+    transaction, which rewrites the store's header and, on a WAL store,
+    creates `-wal` and `-shm` for the length of the run. The copy is read
+    through the read-only open (`_read_only_connection`), which on a settled
+    store takes no lock and creates no sidecar, so the store file is not
+    touched. Its caller wraps it in `_stable_read_only`, which repeats the
+    read with locking when the store moved under it. The copy is a file,
+    not an in-memory database, so a large store (vectors included) does not
+    have to fit in memory.
+    """
+    from scripts.database import rekey_project
+    from scripts.database import sqlite3 as db_sqlite3
+
+    source = _read_only_connection(str(store))
+    # The folder the copy went to, for the failure message. Before the
+    # folder exists it is the one Python already chose (`tempfile.tempdir`),
+    # or None when it found none: `gettempdir()` would raise again.
+    folder = None
+    try:
+        # A private folder (mode 0700), so the copy and any journal beside it
+        # go with it and no other user can read the store's rows.
+        with tempfile.TemporaryDirectory(prefix="pact-rekey-dry-run-") as scratch:
+            folder = str(Path(scratch).parent)
+            copy = db_sqlite3.connect(str(Path(scratch) / "copy.db"))
+            try:
+                source.backup(copy)
+                copy.row_factory = db_sqlite3.Row
+                copy.execute("PRAGMA foreign_keys=ON")
+                return rekey_project(
+                    copy, from_id, to_id, dry_run=dry_run,
+                    own_folder_name_target=own_target, memory_ids=memory_ids,
+                )
+            finally:
+                copy.close()
+    except OSError as exc:
+        raise _RekeyCopyFailed(folder or tempfile.tempdir) from exc
+    except db_sqlite3.DatabaseError as exc:
+        # A failing disk under the STORE raises the same messages, so the
+        # copy is blamed only when the store still reads whole.
+        if str(exc).startswith(_COPY_FAULT_MESSAGES):
+            whole = _store_reads_whole(store)
+            if whole is True:
+                raise _RekeyCopyFailed(folder or tempfile.tempdir) from exc
+            if whole is False:
+                raise _RekeyStoreFailed(str(store)) from exc
+            if whole == _STORE_MISSING:
+                raise _RekeyStoreMissing(str(store)) from exc
+            # The store changed during the check: re-raise, and
+            # `_stable_read_only` repeats the read with locking.
+        raise
+    finally:
+        source.close()
+
+
+_STORE_MISSING = "missing"
+
+
+def _store_reads_whole(store):
+    """Whether every page of `store` reads back through a fresh read-only
+    open (`PRAGMA quick_check` answers `ok`): True or False. None when that
+    open was immutable and the store changed while it was checked (its
+    `_store_stamp` differs or a journal appeared): an immutable read beside a
+    writer can read a torn page and answer "malformed", so such a check
+    decides nothing; the read then repeats with locking, where the open is
+    not immutable and its answer stands. `_STORE_MISSING` when the store
+    cannot be stat'ed before or after the check (moved or deleted): that
+    says nothing about its disk. None as well when the check itself could not
+    run (the store is locked or busy, or cannot be opened): that is a fault
+    of access, not of the pages, so it decides nothing either."""
+    from scripts.database import sqlite3 as db_sqlite3
+
+    before = _store_stamp(str(store))
+    if before is None:
+        return _STORE_MISSING
+    immutable = not _LOCKED_READS_ONLY.get() and not before[3]
+    try:
+        probe = _read_only_connection(str(store))
+        try:
+            whole = probe.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+        finally:
+            probe.close()
+    except db_sqlite3.DatabaseError as exc:
+        text = str(exc).lower()
+        undecided = (
+            "locked" in text or "busy" in text
+            or "unable to open database file" in text
+        )
+        whole = None if undecided else False
+    after = _store_stamp(str(store))
+    if after is None:
+        return _STORE_MISSING
+    if immutable and after != before:
+        return None
+    return whole
+
+
+def _no_files_table(exc: Exception) -> bool:
+    """Whether a store's OperationalError is its missing `files` table, the
+    one error a row count reads as zero rows; a disk I/O or lock error is
+    not, and is raised."""
+    return str(exc).startswith("no such table")
+
+
+def _unverified_sessions_here(memory) -> list:
+    """The sorted ids of the sessions recorded at this checkout that wrote the
+    `included_unverified` legacy bucket (`PACTMemory._sessions_recorded_here`,
+    as `sync` reads them), or [] when the bucket is in any other state."""
+    state = memory._legacy_scope_state or {}
+    if not state.get("included_unverified") or not state.get("candidate"):
+        return []
+    return sorted(memory._sessions_recorded_here(state["candidate"]))
+
+
+def _bucket_file_rows(store: Path, bucket: str, table: str = "files") -> int:
+    """How many rows of `table` (`files`, or `memories`) are filed under
+    `bucket`, read without writing (`_stable_read_only`). 0 for a store with
+    no such table yet; any other store error is raised."""
+    from scripts.database import sqlite3 as db_sqlite3
+
+    def count() -> int:
+        conn = _read_only_connection(str(store))
+        try:
+            return conn.execute(
+                f"SELECT COUNT(*) FROM {table} WHERE project_id = ?", (bucket,)
+            ).fetchone()[0]
+        except db_sqlite3.OperationalError as exc:
+            if not _no_files_table(exc):
+                raise
+            return 0
+        finally:
+            conn.close()
+
+    return _stable_read_only(str(store), count)
+
+
+def _placed_split(memory, store: Path, bucket: str) -> dict:
+    """`database.placed_memory_split` of `bucket` for this checkout's roots
+    and the sessions the census counts as recorded here
+    (`PACTMemory._sessions_recorded_here`, as `sync` reads them), read
+    without writing; every memory is left (`left_files_elsewhere` or
+    `left_no_files`) when the checkout has no identity root or the store is
+    absent."""
+    from scripts.database import placed_memory_split
+
+    root = memory._project_identity_root
+    roots, common = memory._legacy_gate_roots(root) if root is not None else ([], None)
+    if not _store_present(store):
+        return {"placed": [], "placed_by_session": 0, "left_no_files": 0, "left_files_elsewhere": 0}
+    # A LEGACY BUCKET WHOSE CENSUS THE READ SKIPPED (its file rows decide it
+    # foreign) is placed by file rows alone, as `project-id show` places it.
+    state = memory._legacy_scope_state or {}
+    skipped = state.get("candidate") == bucket and state.get("sessions") is None
+    here = frozenset() if skipped else frozenset(memory._sessions_recorded_here(bucket))
+
+    def split() -> dict:
+        conn = _read_only_connection(str(store))
+        try:
+            return placed_memory_split(conn, bucket, roots, common, here)
+        finally:
+            conn.close()
+
+    return _stable_read_only(str(store), split)
+
+
+def _bucket_rows_under(store: Path, bucket: str, roots: list, common=None) -> int:
+    """How many of `bucket`'s file rows lie in this checkout by the legacy
+    gate's own row rule (`database.bucket_rows_here`), read without writing.
+    0 for a store with no files table yet; any other store error is raised."""
+    from scripts.database import bucket_rows_here
+    from scripts.database import sqlite3 as db_sqlite3
+
+    def count() -> int:
+        conn = _read_only_connection(str(store))
+        try:
+            return bucket_rows_here(conn, bucket, roots, common)
+        except db_sqlite3.OperationalError as exc:
+            if not _no_files_table(exc):
+                raise
+            return 0
+        finally:
+            conn.close()
+
+    return _stable_read_only(str(store), count)
+
+
+def _bucket_rows(store: Path, bucket: str) -> int:
+    """How many memories `bucket` holds, read without writing; 0 for an
+    absent store or bucket (`read_project_bucket_census`)."""
+    census = read_project_bucket_census(str(store))
+    return census[bucket] if bucket in census else 0
+
+
+def _own_folder_name_target(memory, from_id: str, to_id: str) -> bool:
+    """Whether `to_id` is this session's OWN folder-name id and `from_id` its
+    legacy candidate, the one folder-name target a rekey may take.
+
+    A gated folder-name id whose pre-change name differs (a
+    `--separate-git-dir` checkout without a portable origin) has no canonical
+    id to move its old bucket into, so its own id is the target, provided it
+    is a usable id (`_project_id_for_write` raises otherwise). Any other
+    folder-name target is the misfile this command exists to prevent.
+    """
+    if (
+        to_id != memory.project_id
+        or is_canonical(to_id)
+        or from_id != memory._legacy_project_basename
+        or not memory._folder_name_gated()
+    ):
+        return False
+    try:
+        return memory._project_id_for_write() == to_id
+    except (ProjectScopeDisagreementError, ValueError):
+        return False
+
+
+def _excluded_cause(state: dict, bucket: str) -> str:
+    """Why the read excluded the legacy bucket, in the read warning's own
+    words (`_unproven_cause`): another checkout's file rows, or sessions
+    recorded only at another folder, whichever the verdict found."""
+    return _unproven_cause(
+        state.get("unproven_reason") or "foreign_rows",
+        {**(state.get("sessions") or {}), **(state.get("detail") or {})},
+        bucket,
+    )
+
+
+def _refuse_unresolved_rekey(memory, what: str) -> None:
+    """Exit with `PROJECT_IDENTITY_UNRESOLVED` (exit 1) for a rekey that needs
+    this checkout's id when none resolves. `what` names what cannot be done;
+    its `{pin}` becomes the pin remedy, offered only where one can work: an
+    override file the resolver named for this decline. Nothing was moved."""
+    override_path = (memory._decline_reason or {}).get("override_path")
+    pin = (
+        f" or write an explicit canonical id to {str(override_path)!r}"
+        if override_path
+        else ""
+    )
+    _error(
+        "PROJECT_IDENTITY_UNRESOLVED",
+        escape_for_envelope(
+            "no canonical project id resolves here, so " + what.format(pin=pin)
+            + " Nothing was moved."
+        ),
+    )
+
+
+def _check_rekey_arguments(args) -> None:
+    """Refuse a `project-id rekey` whose arguments are wrong in themselves
+    (exit 2), before any store is opened. Returns when they are usable, with
+    a github.com `--to` folded in place. The checks that need the store
+    (whether `--to` is this checkout's id, what `--from` holds) come later."""
+    if getattr(args, "candidates", False):
+        # PRESENCE, NOT TRUTH: `--from=` with an empty value is still an option.
+        if (
+            args.from_id is not None or args.to_id is not None
+            or args.apply or args.dry_run
+            or args.only_placed_here or args.into_another_repository
+            or args.from_another_repository
+        ):
+            _error(
+                "INVALID_INPUT",
+                "--candidates lists the buckets and takes no other option; "
+                "run it alone, then rekey one bucket with --from and --to.",
+                exit_code=2,
+            )
+        return
+
+    if args.dry_run and args.apply:
+        _error(
+            "INVALID_INPUT",
+            "--dry-run and --apply are mutually exclusive; --dry-run is the "
+            "default posture.",
+            exit_code=2,
+        )
+
+    if not args.from_id:
+        _error(
+            "INVALID_INPUT",
+            "rekey requires --from=BUCKET naming the bucket to move, or "
+            "--candidates to list the buckets.",
+            exit_code=2,
+        )
+
+    if args.to_id is not None and not args.to_id.strip():
+        # `--to=` given empty (an unset shell variable) is not an omitted
+        # `--to`: it never becomes the defaulted target.
+        _error(
+            "INVALID_INPUT",
+            "--to is empty, so it names no bucket. Nothing was moved.",
+            exit_code=2,
+        )
+    if args.only_placed_here and not args.to_id:
+        _error(
+            "INVALID_INPUT",
+            "--only-placed-here needs --to naming this checkout's own id. "
+            "Nothing was moved.",
+            exit_code=2,
+        )
+    if args.to_id:
+        # A github.com target is folded as a save or update payload's
+        # project_id is, so a case or www spelling names the bucket this
+        # repository's sessions read, and one no pin may hold is refused.
+        try:
+            args.to_id = folded_github_id(args.to_id, "--to")
+        except ValueError as exc:
+            _error("INVALID_INPUT", escape_for_envelope(f"{exc} Nothing was moved."), exit_code=2)
+
+
+def _check_arguments(args) -> None:
+    """Run the checks a command makes on its own arguments, without a store:
+    each refuses with exit 2. `main` runs them before it refuses an absent
+    `--db-path`, so a wrong argument is named whether or not the store is
+    there. A command with no such check passes."""
+    if args.command in ("save", "update"):
+        _json_object_payload(args)
+    elif args.command == "project-id":
+        action = getattr(args, "project_id_action", None)
+        if action == "rekey":
+            _check_rekey_arguments(args)
+        elif action != "show":
+            _missing_project_id_action()
+
+
+def _missing_project_id_action() -> NoReturn:
+    _error(
+        "MISSING_INPUT",
+        "project-id requires an action: show or rekey",
+        exit_code=2,
+    )
+
+
+def _project_id_rekey(args, db_path) -> NoReturn:
+    """Move one ENTIRE project bucket to a canonical id, or report the plan.
+
+    `--dry-run` is the default posture and is the same code path rolled back,
+    so the reported counters are what an apply would produce. `--from ==
+    --to` is a no-op success.
+
+    A DEFAULTED `--to` is the detected canonical id, and it is accepted only
+    for THIS checkout's own legacy candidate when it is verified (a file row
+    places it here): a defaulted target applied to any other bucket, or to
+    one read on session evidence alone, moves rows the session cannot show
+    are its own. Every other move names its target.
+
+    Exit codes: 0 for a clean plan or an applied move, 1 for a refusal (no
+    canonical identity, a defaulted target the gate does not support, or a
+    `--db-path` store that is not present), 2
+    for BAD INPUT only, and 3 for an OPERATIONAL failure (a locked store, an
+    integrity error, an I/O fault), with nothing moved.
+    """
+    from scripts.database import db_connection, rekey_project
+    from scripts.database import sqlite3 as db_sqlite3
+
+    _check_rekey_arguments(args)
+    if getattr(args, "candidates", False):
+        try:
+            memory = PACTMemory(db_path=db_path)
+            memory._read_project_scopes()
+            _success({"candidates": _project_candidates(memory, db_path)})
+        except db_sqlite3.DatabaseError as exc:
+            _exit_store_fault(
+                exc, Path(db_path) if db_path else resolve_db_path(),
+                "SYSTEM_ERROR",
+            )
+
+    from_id = args.from_id
+    store = Path(db_path) if db_path else resolve_db_path()
+    memory = PACTMemory(db_path=db_path)
+    if (
+        args.to_id
+        and args.to_id != from_id
+        and not is_canonical(args.to_id)
+        and not _own_folder_name_target(memory, from_id, args.to_id)
+    ):
+        # A SUPPLIED non-canonical target is caller input, refused on the
+        # bad-input channel. Moving rows into a basename bucket is the
+        # misfile this whole change exists to prevent. A target equal to
+        # --from moves nothing, so it gets the no-op answer instead. The one
+        # folder-name target allowed is this session's own
+        # (`_own_folder_name_target`).
+        _error(
+            "INVALID_INPUT",
+            escape_for_envelope(
+                "--to is not a canonical id. The target must "
+                "be host/owner/repo (see `project-id show`). Nothing was moved."
+            ),
+            exit_code=2,
+        )
+
+    target_defaulted = not args.to_id
+    to_id = args.to_id or memory.project_id
+    legacy_verdict = None
+    # Every envelope that answers `--from` equal to `--to` carries
+    # `noop: True`, whichever route answers it.
+    noop = from_id == to_id
+    # AN APPLIED MOVE IS A WRITE, refused on a CLAUDE_PROJECT_DIR/session-record
+    # disagreement as `save` is: "this checkout's own id" would otherwise be
+    # the environment's alone. A no-op writes nothing.
+    if args.apply and not noop:
+        from scripts.pact_session import (
+            env_record_project_dir_disagreement,
+            format_project_dir_disagreement,
+        )
+
+        disagreement = env_record_project_dir_disagreement()
+        if disagreement is not None:
+            _error(
+                "SCOPE_DISAGREEMENT",
+                escape_for_envelope(_scrub(format_project_dir_disagreement(*disagreement))),
+            )
+    try:
+        # AN APPLIED MOVE READS THE SCOPE QUIETLY: the legacy notices advise
+        # the very move this run performs, so printing them beside its result
+        # contradicts it. A dry run keeps them only when --from is this
+        # checkout's own legacy bucket (any case variant of its folder name);
+        # for another bucket they are about a bucket the run does not touch.
+        legacy_name = memory._legacy_project_basename
+        own_from = bool(legacy_name) and from_id.casefold() == legacy_name.casefold()
+        warned_before = set(_UNPROVEN_WARNED)
+        quiet = args.apply or not own_from
+        with legacy_notices_quiet() if quiet else rekey_preview(from_id, to_id):
+            memory._read_project_scopes()
+        # Whether THIS read disclosed --from's unattributed memories itself.
+        read_disclosed = any(
+            len(key) == 3 and key[1] == from_id
+            and key[2] in ("unattributed", "verified_unattributed", "unproven_unattributed")
+            for key in set(_UNPROVEN_WARNED) - warned_before
+        )
+    except db_sqlite3.DatabaseError as exc:
+        _exit_store_fault(exc, store, "REKEY_FAILED")
+    state = memory._legacy_scope_state or {}
+    own_legacy = from_id == memory._legacy_project_basename
+    if state.get("candidate") is not None and from_id == state["candidate"]:
+        legacy_verdict = (
+            "excluded" if state.get("excluded")
+            else "verified" if state.get("verified")
+            else "unproven" if state.get("unproven")
+            else "unverified"
+        )
+    if target_defaulted:
+        if not to_id or not is_canonical(to_id):
+            # No canonical identity resolves, so there is no defensible target:
+            # a detected BASENAME is exactly the bucket the move must leave.
+            _refuse_unresolved_rekey(
+                memory,
+                "the rekey target is unknown. Pass --to=host/owner/repo{pin}. A "
+                "folder-name target is never defaulted: moving rows into a "
+                "basename bucket is the misfile this command exists to "
+                "prevent. The one folder-name target accepted is this "
+                "session's own id, for its own legacy bucket, given "
+                "explicitly with --to.",
+            )
+    # A DEFAULTED TARGET EQUAL TO --from MOVES NOTHING. It is the no-op the
+    # docstring promises, not a defaulted move of a canonical bucket, so the
+    # refusals below, which guard what a defaulted move would claim, do not
+    # apply. The unresolved-identity refusal above still runs first.
+    if target_defaulted and not noop:
+        if is_canonical(from_id):
+            _error(
+                "REKEY_REFUSED",
+                escape_for_envelope(
+                    f"--from={from_id!r} is a canonical bucket; a canonical "
+                    "bucket moves only with an explicit --to. Nothing was moved."
+                ),
+            )
+        # THIS CHECKOUT'S OWN pre-upgrade name with no rows left under it
+        # (already moved) is a no-op, not a foreign bucket: re-running an
+        # applied rekey must stay a clean success.
+        # A BUCKET WITH NO MEMORY ROWS HAS NO LEGACY CANDIDATE (candidates
+        # are counted from memories), so its own-name re-run is a no-op only
+        # when nothing at all is filed under it. File rows left there were
+        # never judged, so a defaulted --to may not move them.
+        if (
+            legacy_verdict is None
+            and own_legacy
+            and _store_present(store)
+            and _bucket_file_rows(store, from_id)
+        ):
+            _error(
+                "REKEY_REFUSED",
+                escape_for_envelope(
+                    f"--from={from_id!r} holds file rows but no memories, so "
+                    "nothing verified it as this checkout's; pass --to "
+                    "explicitly after confirming the rows belong here. "
+                    "Nothing was moved."
+                ),
+            )
+        if legacy_verdict is None and not own_legacy and not (
+            _store_present(store)
+            and (
+                _bucket_file_rows(store, from_id, "memories")
+                or _bucket_file_rows(store, from_id)
+            )
+        ):
+            # THE BUCKET IS EMPTY, which is the first thing wrong with it: a
+            # mistyped --from is told so, not sent to pass --to for rows that
+            # do not exist.
+            _error(
+                "REKEY_REFUSED",
+                escape_for_envelope(_empty_from_bucket(from_id) + " Nothing was moved."),
+            )
+        if legacy_verdict is None and not own_legacy:
+            _error(
+                "REKEY_REFUSED",
+                escape_for_envelope(
+                    f"--from={from_id!r} is not this checkout's legacy "
+                    "candidate; pass --to explicitly after confirming the rows "
+                    "belong here. Nothing was moved."
+                ),
+            )
+        bucket_verdict = getattr(memory, "_legacy_verdict", None)
+        if (
+            legacy_verdict is not None
+            and bucket_verdict is not None
+            and not bucket_verdict.rekey_default
+        ):
+            # THE VERDICT REFUSES A DEFAULTED TARGET (`rekey_default`), as it
+            # refuses the read. The cause and the counts are the verdict's own
+            # (`_unproven_cause`), so this text and the read warning cannot
+            # disagree.
+            sessions = state.get("sessions")
+            cause = (
+                _unproven_cause(
+                    state["unproven_reason"],
+                    {**(sessions or {}), **(state.get("detail") or {})},
+                    from_id,
+                )
+                if state.get("unproven_reason")
+                else None
+            )
+            census = (
+                f" Of its memories, {sessions['here']} came from sessions "
+                f"recorded here, {sessions['subfolder']} from sessions "
+                "launched in a subfolder of this repository, "
+                f"{sessions['description_newer']} from sessions that started "
+                "before its `description` file last changed, "
+                f"{sessions['undated']} from sessions recorded here with no "
+                "confirmed start, "
+                f"{sessions['elsewhere']} from sessions recorded at another "
+                f"existing folder, and {sessions['unattributed']} from no "
+                "recorded session."
+                if sessions is not None
+                else ""
+            )
+            if cause is None:
+                # READ HERE, BUT NOT PLACED WHOLE: admitted on session evidence
+                # alone (`included_unverified`; only a `verified` bucket takes
+                # a defaulted target). A move carries every row, so the user
+                # names the target.
+                _error(
+                    "REKEY_REFUSED",
+                    escape_for_envelope(
+                        f"--from={from_id!r} is read here on session evidence "
+                        "alone: no file row places it here, so a defaulted --to "
+                        f"cannot claim the whole bucket.{census} "
+                        "Pass --to explicitly after confirming the rows belong "
+                        "here. Nothing was moved."
+                    ),
+                )
+            reading = (
+                "is unproven" if legacy_verdict == "unproven" else "was excluded"
+            )
+            _error(
+                "REKEY_REFUSED",
+                escape_for_envelope(
+                    f"--from={from_id!r} {reading}: {cause}, so it is not "
+                    f"read here and a defaulted --to cannot claim it.{census} "
+                    "Pass --to explicitly after confirming the rows belong "
+                    "here. Nothing was moved."
+                ),
+            )
+
+    own_id = memory.project_id
+    placed_split = None
+    if args.only_placed_here:
+        if own_id is None:
+            # NO ID RESOLVES, so there is no "own id" to compare --to with.
+            _refuse_unresolved_rekey(
+                memory,
+                "--only-placed-here moves memories into this checkout's own id, "
+                "which is unknown. Fix the identity (`project-id show` names the "
+                "remedy){pin}.",
+            )
+        if to_id != own_id:
+            _error(
+                "REKEY_REFUSED",
+                escape_for_envelope(
+                    f"--only-placed-here moves memories into this checkout's own "
+                    f"id only, and --to is not it ({own_id!r}). Nothing "
+                    "was moved."
+                ),
+                exit_code=1,
+            )
+        placed_split = _placed_split(memory, store, from_id)
+    foreign_source = None
+    canonical_foreign = False
+    undetected_earlier = ""
+    try:
+        # An older spelling of this checkout's own id (`github.com/Acme/Widget`,
+        # `github.com:443/...`) folds to it, so it is this checkout's bucket.
+        # The fold decides ownership only: the move reads the stored spelling.
+        from_as_id = folded_github_id(from_id, "--from")
+    except ValueError:
+        from_as_id = from_id
+    if (
+        to_id == own_id
+        and not noop
+        and not args.from_another_repository
+        and from_as_id != own_id
+    ):
+        candidate = state.get("candidate")
+        if legacy_verdict == "unproven" and state.get("unproven_reason") in SHARED_BUCKET_REASONS:
+            foreign_source = (
+                "holds rows placed in another checkout too ("
+                + _unproven_cause(
+                    state["unproven_reason"],
+                    {**(state.get("sessions") or {}), **(state.get("detail") or {})},
+                    from_id,
+                )
+                + "), and a rekey moves the whole bucket, that checkout's rows "
+                "with it"
+            )
+        elif legacy_verdict == "excluded":
+            foreign_source = (
+                "was excluded for this checkout (" + _excluded_cause(state, from_id) + ")"
+            )
+        elif (
+            candidate is not None
+            and state.get("excluded")
+            and from_id.casefold() == candidate.casefold()
+        ):
+            foreign_source = (
+                f"differs only by case from the legacy bucket {candidate!r}, "
+                "which was excluded for this checkout ("
+                + _excluded_cause(state, candidate) + ")"
+            )
+        elif from_id in (state.get("ambiguous") or []):
+            foreign_source = (
+                "is one of several buckets that match this checkout's folder "
+                "name only by case, so no read here can tell which, if any, "
+                "is this checkout's"
+            )
+        elif from_id == state.get("suppressed_candidate"):
+            foreign_source = (
+                "is this submodule's pre-upgrade bucket, whose name its "
+                "superproject chooses, so it is not read here"
+            )
+        elif not is_canonical(from_id) and _bucket_rows(store, from_id) and project_candidate_rows(
+            {from_id: 1},
+            current_id=memory._project_scope(),
+            legacy_state=state,
+            earlier=getattr(memory, "_earlier_canonical", None),
+            declined_legacy=getattr(memory, "_declined_legacy", None),
+        )[0]["relation"] == "other":
+            # `project-id show`'s own decision (`project_candidate_rows`): a
+            # folder-name bucket that is not this checkout's legacy bucket, a
+            # case variant of it or an earlier id of this repository.
+            foreign_source = (
+                "is not this checkout's legacy bucket, a case variant of it or "
+                "an earlier id of this repository: nothing places it here "
+                "(`project-id show` lists it as `other`, with no move)"
+            )
+            undetected_earlier = (
+                " It is also how to move this repository's own bucket under a "
+                "folder name it no longer has, such as a renamed folder's."
+            )
+        elif is_canonical(from_id) and from_id not in (
+            getattr(memory, "_earlier_canonical", None) or {}
+        ):
+            canonical_foreign = True
+            roots, common = (
+                memory._legacy_gate_roots(memory._project_identity_root)
+                if memory._project_identity_root is not None and _store_present(store)
+                else ([], None)
+            )
+            rows_here = _bucket_rows_under(store, from_id, roots, common) if roots else 0
+            foreign_source = (
+                "is a canonical id that is neither this checkout's nor a "
+                "detected earlier id of it "
+                + (
+                    "(its 1 file row here comes only from memories saved before "
+                    "this clone and does not show the rows are this repository's)"
+                    if rows_here == 1
+                    else f"(its {rows_here} file rows here come only from memories "
+                    "saved before this clone and do not show the rows are this "
+                    "repository's)"
+                    if rows_here
+                    else "(no file row here places it)"
+                )
+            )
+            undetected_earlier = (
+                " It is also how to move an earlier id of this repository that "
+                "could not be detected, such as the bucket of a renamed "
+                + (
+                    "repository cloned again, whose rows here predate this clone."
+                    if rows_here
+                    else "repository that has no file row here."
+                )
+            )
+    if foreign_source is not None and args.only_placed_here and not canonical_foreign:
+        # A LEGACY FOLDER-NAME BUCKET'S PLACED MEMORIES ARE THIS CHECKOUT'S by
+        # the gate's own rule, so the partial move needs no flag. Another
+        # repository's canonical bucket still does: its id names that owner.
+        foreign_source = None
+    if foreign_source is not None:
+        # A MOVE INTO THIS CHECKOUT'S ID OF A BUCKET THE READ RULES SAY IS NOT
+        # ITS OWN merges another repository's rows into this one and cannot be
+        # undone, so the dry run refuses too rather than report a clean plan.
+        # OFFERED ONLY WHEN IT MOVES SOMETHING, as the shared-bucket warning
+        # offers it: a bucket with no memory placed here has the whole move
+        # above as its only route.
+        if not args.only_placed_here and not _placed_split(memory, store, from_id)["placed"]:
+            partial = (
+                " --only-placed-here would move nothing: no memory of the "
+                "bucket is placed in this checkout (every file row in it, or "
+                "written by a session recorded here with no file row elsewhere)."
+            )
+        elif canonical_foreign:
+            partial = (
+                f" To move only {PLACED_MEMORIES}, pass --only-placed-here together with "
+                "--from-another-repository, only with that approval."
+            )
+        else:
+            # THE PRINTED COMMAND IS A DRY RUN, as every printed rekey command
+            # is, even when this run carried --apply.
+            partial = (
+                f" To move only {PLACED_MEMORIES}, preview it with "
+                + render_rekey_command(from_id, to_id, db_path=db_path, only_placed=True)
+                + " and add --apply only with the user's approval."
+            )
+        if args.only_placed_here:
+            partial = (
+                " With --only-placed-here, add --from-another-repository, only "
+                "with that approval: only the memories placed here then move."
+            )
+        _error(
+            "REKEY_REFUSED",
+            escape_for_envelope(
+                f"--from={from_id!r} {foreign_source}, so moving it into this "
+                f"checkout's id ({own_id!r}) would merge another repository's "
+                "rows here, and a rekey cannot be undone. Pass "
+                "--from-another-repository only with the user's explicit "
+                "approval that these rows belong to this repository."
+                f"{undetected_earlier}{partial} Nothing was moved."
+            ),
+        )
+    if (
+        args.apply
+        and not noop
+        and is_canonical(to_id)
+        and own_id is None
+    ):
+        # NO ID RESOLVES: whether --to is this checkout's id cannot be judged.
+        _refuse_unresolved_rekey(
+            memory,
+            "--apply cannot tell whether --to is this checkout's id. Fix the "
+            "identity (`project-id show` names the remedy){pin}.",
+        )
+    if (
+        args.apply
+        and not noop
+        and is_canonical(to_id)
+        and to_id != own_id
+        and not args.into_another_repository
+    ):
+        # AN APPLIED MOVE INTO ANOTHER REPOSITORY'S ID IS REFUSED: it files
+        # this bucket's rows under that repository and cannot be undone. A
+        # rename is a move into this checkout's own id (run it where the
+        # origin or pin already names the new id); a dry run still plans.
+        _error(
+            "REKEY_REFUSED",
+            escape_for_envelope(
+                f"--to is not this checkout's id ({own_id!r}), so "
+                "--apply would file these rows under another repository, and "
+                "a rekey cannot be undone. To rename this repository's bucket, "
+                "run from a checkout whose origin or pin names the new id. "
+                "Pass --into-another-repository only with the user's explicit "
+                "approval. Nothing was moved."
+            ),
+            exit_code=1,
+        )
+
+    if not _store_present(store):
+        # NOTHING TO MOVE AND NOTHING TO CREATE: a plan against a store that
+        # does not exist must not bring one into existence. ANSWERED ONLY
+        # AFTER THE TARGET GATES ABOVE, so an absent store refuses every
+        # input a present store refuses instead of reporting success.
+        _best_effort_report(
+            print,
+            escape_for_envelope(f"warning: {_empty_from_bucket(from_id)}"),
+            file=_envelope_stream(),
+        )
+        _success({
+            "from": from_id,
+            "to": to_id,
+            "dry_run": not args.apply or noop,
+            "store_absent": True,
+            "from_bucket_empty": True,
+            "warnings": [escape_for_envelope(_empty_from_bucket(from_id))],
+            "schema_absent": True,
+            **({"noop": True} if noop else {}),
+            "target_defaulted": target_defaulted,
+            "legacy_verdict": None,
+            **{key: 0 for key in _REKEY_ZERO_COUNTERS},
+            "vectors_unread": False,
+        })
+
+    # ON A PRESENT STORE `--from` EQUAL TO `--to` IS ANSWERED BY THE LIBRARY
+    # TOO, so the no-op envelope carries every counter a plan carries.
+    # A DRY RUN AND A NO-OP NEVER OPEN THE STORE FOR WRITING: they run on a
+    # temporary file copy read through the read-only open (`_rekey_on_copy`).
+    # Only an apply writes, and only an apply may convert a DELETE-mode store
+    # to WAL.
+    # A non-canonical target reaching here is an explicit --to that passed
+    # `_own_folder_name_target` above; a defaulted one is refused.
+    own_target = not is_canonical(to_id)
+    subset = placed_split["placed"] if placed_split is not None else None
+    try:
+        if args.apply and not noop:
+            with db_connection() as conn:
+                counters = rekey_project(
+                    conn, from_id, to_id, dry_run=False,
+                    own_folder_name_target=own_target, memory_ids=subset,
+                )
+        else:
+            counters = _stable_read_only(
+                str(store),
+                # A NO-OP --apply writes nothing, so it reports a dry run.
+                lambda: _rekey_on_copy(
+                    store, from_id, to_id, not args.apply or noop, own_target, subset
+                ),
+            )
+    except ValueError as exc:
+        # The module's bad-input channel: an id that cannot be bound is
+        # caller input, not a system fault. Rendered inert because it is
+        # echoed back on a surface the caller parses and prints.
+        _error(
+            "INVALID_INPUT",
+            escape_for_envelope(str(exc)),
+            exit_code=2,
+        )
+    except _RekeyCopyFailed as exc:
+        folder = exc.args[0] if exc.args else None
+        _error(
+            "REKEY_FAILED",
+            escape_for_envelope(_scrub(
+                "the dry run could not write its temporary copy of the store "
+                + (f"in {folder}" if folder else "because no usable temporary folder was found")
+                + f" (set TMPDIR to a writable folder with room for it): {exc.__cause__}"
+            )),
+            exit_code=3,
+        )
+    except _RekeyStoreMissing as exc:
+        _error(
+            "REKEY_FAILED",
+            escape_for_envelope(_scrub(
+                f"the store {exc.args[0]} could not be found while the dry run "
+                f"copied it (it was moved or deleted); nothing was changed: "
+                f"{exc.__cause__}"
+            )),
+            exit_code=3,
+        )
+    except _RekeyStoreFailed as exc:
+        _error(
+            "REKEY_FAILED",
+            escape_for_envelope(_scrub(
+                f"the store {exc.args[0]} failed an integrity check while the "
+                f"dry run copied it, so its disk may be failing: {exc.__cause__}"
+            )),
+            exit_code=3,
+        )
+    except db_sqlite3.DatabaseError as exc:
+        # OPERATIONAL FAILURE, NOT BAD INPUT: a locked store, an integrity
+        # error or an I/O fault says nothing about the caller's arguments.
+        _exit_store_fault(exc, store, "REKEY_FAILED")
+    if args.apply:
+        # The move changed the bucket set this process cached.
+        _invalidate_legacy_scope_cache()
+    # A PARTIAL MOVE (--only-placed-here) MOVES ONLY MEMORIES PLACED HERE, by
+    # their file rows or their recorded session, so the bucket-wide count of
+    # memories no session wrote says nothing about what it moved: no note.
+    unattributed = (
+        (state.get("sessions") or {}).get("unattributed", 0)
+        if legacy_verdict is not None and not noop and placed_split is None
+        else 0
+    )
+    unattributed_note = None
+    if unattributed and not counters.get("from_bucket_empty"):
+        # A MOVE OF ROWS NO RECORDED SESSION WROTE IS IN `warnings` ON EVERY
+        # RUN, a plan included, and SAID EXACTLY ONCE on stderr: the read's
+        # disclosure is quiet during --apply, so the rekey prints it then; a
+        # dry run prints it only when its read did not.
+        unattributed_note = (
+            f"{unattributed} of the memories in "
+            f"{shlex.quote('--from=' + from_id)} "
+            "came from no recorded session"
+            # Only an unproven bucket's rows lack every sign of this owner.
+            + (
+                ", so a different checkout with the same folder name may "
+                "have written them"
+                if legacy_verdict == "unproven"
+                else ""
+            )
+            + "; this rekey "
+            + ("moved" if args.apply else "would move")
+            + " them with the bucket."
+        )
+        if not read_disclosed:
+            _best_effort_report(
+                print,
+                escape_for_envelope(f"note: {unattributed_note}"),
+                file=_envelope_stream(),
+            )
+    # EACH WARNING IS SAID TWICE, on stderr and in the envelope's `warnings`,
+    # because a caller that parses stdout never sees stderr.
+    warnings = []
+    if counters.get("from_bucket_empty"):
+        warnings.append(_empty_from_bucket(from_id))
+    if args.apply and counters.get("vectors_pending", 0) > 0:
+        warnings.append(
+            _vectors_left_behind(
+                counters["vectors_pending"], bool(counters.get("vectors_unread"))
+            )
+        )
+    for warning in warnings:
+        _best_effort_report(
+            print,
+            escape_for_envelope(f"warning: {warning}"),
+            file=_envelope_stream(),
+        )
+    if unattributed_note is not None:
+        warnings.append(unattributed_note)  # stderr has it already, once
+    if placed_split is not None:
+        _best_effort_report(
+            print,
+            f"note: --only-placed-here moves only {PLACED_MEMORIES}, with their "
+            "vectors; memories keep their "
+            "ids, so no link to a memory is lost, and a file row a staying "
+            "memory also links is copied to the target and kept for it.",
+            file=_envelope_stream(),
+        )
+    _success({
+        **counters,
+        **({"warnings": [escape_for_envelope(w) for w in warnings]} if warnings else {}),
+        **({"noop": True} if noop else {}),
+        "target_defaulted": target_defaulted,
+        "legacy_verdict": legacy_verdict,
+        **(
+            {
+                "only_placed_here": True,
+                "placed_by_session": placed_split["placed_by_session"],
+                "left_no_files": placed_split["left_no_files"],
+                "left_files_elsewhere": placed_split["left_files_elsewhere"],
+            }
+            if placed_split is not None
+            else {}
+        ),
+    })
+
+
 def cmd_delete(args, db_path=None):
     """Handle the 'delete' subcommand.
 
@@ -984,7 +2336,7 @@ def cmd_delete(args, db_path=None):
         resolved_id = memory.delete(args.memory_id)
     except ProjectScopeDisagreementError as exc:
         # Same deliberate refusal shape as cmd_save: both values + remedy.
-        _error("SCOPE_DISAGREEMENT", _scope_disagreement_message(exc))
+        _scope_refusal(exc)
     except PrefixTooShortError as exc:
         _error("PREFIX_TOO_SHORT", str(exc), minimum=exc.minimum)
     except AmbiguousPrefixError as exc:
@@ -1063,6 +2415,12 @@ def build_parser():
         "--db-path",
         help=argparse.SUPPRESS,  # Hidden flag for testing
     )
+    # A nested action's own --db-path: with no default it leaves the value
+    # parsed before the action (`project-id --db-path X show`) in place.
+    action_parent = argparse.ArgumentParser(add_help=False)
+    action_parent.add_argument(
+        "--db-path", default=argparse.SUPPRESS, help=argparse.SUPPRESS
+    )
 
     prog = sys.argv[0]
     fmt = argparse.RawDescriptionHelpFormatter
@@ -1072,13 +2430,21 @@ def build_parser():
         "save": f'python3 "{prog}" save --stdin',
         "search": f'python3 "{prog}" search "query"',
         "list": f'python3 "{prog}" list',
-        "get": f'python3 "{prog}" get <memory-id>',
+        "get": f"python3 \"{prog}\" get '<memory-id>'",
         "status": f'python3 "{prog}" status',
         "setup": f'python3 "{prog}" setup',
-        "update": f'python3 "{prog}" update <memory-id> --stdin',
-        "delete": f'python3 "{prog}" delete <memory-id>',
+        "update": f"python3 \"{prog}\" update '<memory-id>' --stdin",
+        "delete": f"python3 \"{prog}\" delete '<memory-id>'",
         "sync": f'python3 "{prog}" sync',
         "project-file": f'python3 "{prog}" project-file',
+        "project-id": f'python3 "{prog}" project-id show',
+        # THE SHARED HELPER RENDERS IT, with the script path quoted as the
+        # other examples quote it (`example_prog`). Every placeholder is
+        # shell-quoted, here and above: an unquoted `<id>` is a redirection.
+        # A dry run is the default, so it names no --dry-run.
+        "project-id-rekey": render_rekey_command(
+            "<id>", "<canonical>", prog=prog, example_prog=True
+        ),
     }
 
     parser = _TeachParser(
@@ -1276,7 +2642,20 @@ def build_parser():
             "the section is a view of the store, so fix a record with update "
             "or delete and run sync again. When project identity is unresolved "
             "or the project has no memories, sync reports sync_status 'empty' "
-            "and leaves the file untouched."
+            "and leaves the file untouched, except that a resolved project with "
+            "no memories whose section's every entry names, by its Memory ID, a "
+            "row of a bucket this read hides for this checkout has the section "
+            "rewritten with none ('wrote'). When the project has memories but "
+            "no CLAUDE.md resolves, sync reports 'unresolved' and writes "
+            "nothing. An empty result is not proof the "
+            "project has no memories: run `project-id show`. Only this "
+            "checkout's own bucket that is not excluded carries a rekey "
+            "command; "
+            + render_rekey_command("<id>", "<canonical>")
+            + " names both ends and previews moving that bucket into the "
+            "canonical id; --apply, only with the user's explicit approval, "
+            "performs it. Never apply it for an excluded bucket or another "
+            "repository's id."
         ),
         parents=[parent],
         formatter_class=fmt,
@@ -1309,6 +2688,132 @@ def build_parser():
     )
     project_file_parser._teach_example = examples["project-file"]
 
+    # project-id
+    project_id_parser = subparsers.add_parser(
+        "project-id",
+        help="Show the project identity pact-memory keys this repository by",
+        parents=[parent],
+        description=(
+            "Report the detected project id, how it was decided (`source` and "
+            "`id_shape`), the read scope, and every populated bucket with the "
+            "literal command that moves it. Reads an existing store only; it "
+            "creates none."
+        ),
+        formatter_class=fmt,
+        epilog=_cli_examples(examples["project-id"]),
+    )
+    project_id_parser._teach_example = examples["project-id"]
+    project_id_actions = project_id_parser.add_subparsers(
+        dest="project_id_action", parser_class=_TeachParser
+    )
+    project_id_show_parser = project_id_actions.add_parser(
+        "show",
+        help="Show the detected identity and the bucket census",
+        parents=[action_parent],
+        description=(
+            "The detected project id, `source`, `id_shape`, any structured "
+            "`decline_reason` (with the override path that remedies it), the "
+            "resolved read scope, and every non-empty bucket with its memory "
+            "count and its relation to this checkout. Only this checkout's own "
+            "buckets carry a rekey command, which names both ends."
+        ),
+        formatter_class=fmt,
+        epilog=_cli_examples(examples["project-id"]),
+    )
+    project_id_show_parser._teach_example = examples["project-id"]
+
+    project_id_rekey_parser = project_id_actions.add_parser(
+        "rekey",
+        help="Move an entire project bucket to the canonical id",
+        parents=[action_parent],
+        description=(
+            "Move EVERY row filed under `--from` to `--to` in one "
+            "transaction: memories, file rows (merging the UNIQUE(path, "
+            "project_id) collision), graph links and vector partitions. "
+            "`--dry-run` is the default and reports the plan by running it "
+            "on a temporary copy of the store, which is then deleted. Name "
+            "both ends: an omitted `--to` "
+            "is accepted only when `--from` is this checkout's own legacy "
+            "bucket and it is verified (a file row places it here). Run --apply only "
+            "with the user's "
+            "explicit approval, and never for an excluded bucket or another "
+            "repository's id: the move merges rows and cannot be undone. A "
+            "move into this checkout's own id from either is refused, the dry "
+            "run included, unless --from-another-repository is passed. Exit "
+            "codes: 0 for a clean plan or an applied move, 1 for a refusal, 2 "
+            "for bad input, 3 for an operational failure (nothing moved)."
+        ),
+        formatter_class=fmt,
+        epilog=_cli_examples(examples["project-id-rekey"]),
+    )
+    project_id_rekey_parser._teach_example = examples["project-id-rekey"]
+    project_id_rekey_parser.add_argument(
+        "--from",
+        dest="from_id",
+        metavar="<id>",
+        help="The entire bucket to retire.",
+    )
+    project_id_rekey_parser.add_argument(
+        "--to",
+        dest="to_id",
+        metavar="<canonical>",
+        help=(
+            "Target canonical id. Name it: it defaults only for this "
+            "checkout's own legacy bucket, and only when that bucket is "
+            "verified (a file row places it here)."
+        ),
+    )
+    project_id_rekey_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report the plan without changing anything (the default).",
+    )
+    project_id_rekey_parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Perform the move; only with the user's explicit approval.",
+    )
+    project_id_rekey_parser.add_argument(
+        "--into-another-repository",
+        dest="into_another_repository",
+        action="store_true",
+        help=(
+            "Allow --apply into a canonical --to that is not this checkout's "
+            "own id; only with the user's explicit approval."
+        ),
+    )
+    project_id_rekey_parser.add_argument(
+        "--from-another-repository",
+        dest="from_another_repository",
+        action="store_true",
+        help=(
+            "Allow a move into this checkout's own id from a bucket that is "
+            "excluded here, a folder-name bucket nothing places here (one "
+            "`project-id show` lists as other, such as a renamed folder's old "
+            "bucket), or a canonical id that is neither this checkout's nor an "
+            "earlier id of it; only with the user's explicit approval."
+        ),
+    )
+    project_id_rekey_parser.add_argument(
+        "--only-placed-here",
+        dest="only_placed_here",
+        action="store_true",
+        help=(
+            "Move only the memories of --from placed in this checkout (every "
+            "file row in it, or written by a session recorded here with no file "
+            "row elsewhere), into this checkout's own --to; the rest stay. Needs no "
+            "--from-another-repository."
+        ),
+    )
+    project_id_rekey_parser.add_argument(
+        "--candidates",
+        action="store_true",
+        help=(
+            "List every populated bucket with its count; only this "
+            "checkout's own buckets carry a rekey command."
+        ),
+    )
+
     return parser
 
 
@@ -1324,6 +2829,7 @@ _COMMANDS = {
     "delete": cmd_delete,
     "sync": cmd_sync,
     "project-file": cmd_project_file,
+    "project-id": cmd_project_id,
 }
 
 # The commands that never open a store. They run before every store guard
@@ -1356,8 +2862,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if not args.command:
+        # A missing command is a usage error, exit 2 like any other.
         parser.print_help(sys.stderr)
-        sys.exit(1)
+        sys.exit(2)
 
     handler = _COMMANDS.get(args.command)
     if handler is None:
@@ -1372,8 +2879,20 @@ def main(argv=None):
             f"Unknown command: {escape_for_envelope(str(args.command))}",
         )
 
+    # A SET BUT UNUSABLE PACT_TEST_MEMORY_DIR IS REFUSED BEFORE ANY COMMAND
+    # RUNS: whoever set it meant to stay out of the home store, so nothing is
+    # resolved, opened or created on a guess about where it meant.
+    try:
+        memory_dir_override()
+    except MemoryDirOverrideError as exc:
+        _error("MEMORY_DIR_INVALID", escape_for_envelope(_scrub(str(exc))), exit_code=2)
+
+    # ONE DETECTION PASS PER COMMAND: the store's construction and the
+    # command's own work (a save's filing check and CLAUDE.md sync among
+    # them) read one set of git answers, each question asked once.
     if args.command in _COMMANDS_WITHOUT_A_STORE:
-        handler(args)
+        with detection_pass():
+            handler(args)
 
     db_path = Path(args.db_path) if args.db_path else None
 
@@ -1446,38 +2965,47 @@ def main(argv=None):
             # redden two arms that pin SYSTEM_ERROR for that input, so the
             # loud-and-non-destructive answer stays.
             #
-            # ⚠️ THE MESSAGE STATES THE OBSERVATION, NOT AN INFERENCE FROM IT,
-            # for the same reason the guard above does. `Path.exists()` answers
-            # False for a path that is ABSENT and for a path this process
-            # cannot STAT, so an unreadable parent directory reads the same as
-            # a typo. A message that asserts absence tells a caller with a
-            # permission fault to run `setup`, which does not repair one.
+            # ⚠️ THE MESSAGE STATES THE OBSERVATION: nothing was found at the
+            # path. `_store_present` answers False only for that. A PATH THAT
+            # CANNOT BE LOOKED AT (a parent directory this process may not
+            # search) IS NOT THIS REFUSAL: the question itself raises there,
+            # and that is a store fault (exit 3) with its own remedy, reported
+            # after a wrong argument as an absent store is. So the message
+            # sends no caller to check permissions, and says where a
+            # permission fault is reported instead.
+            caller_path_absent = False
             if (
                 db_path is not None
                 and args.command not in _COMMANDS_THAT_MAY_CREATE_A_CALLER_PATH
-                and not db_path.exists()
             ):
+                from scripts.database import sqlite3 as db_sqlite3
+
+                try:
+                    caller_path_absent = not _store_present(db_path)
+                except db_sqlite3.OperationalError:
+                    _check_arguments(args)
+                    raise
+            if caller_path_absent:
                 # The path is caller input echoed back on a rendered
                 # surface; `_scrub` redacts HOME and this makes the rest
                 # inert (a control or bidi character would otherwise reach
                 # the reader's terminal after the envelope is parsed).
+                # A WRONG ARGUMENT IS NAMED FIRST (exit 2): it is wrong whether
+                # or not the store is there, and it exits before any open.
+                _check_arguments(args)
                 shown = escape_for_envelope(_scrub(str(db_path)))
                 _error(
                     "DB_PATH_NOT_FOUND",
-                    f"--db-path '{shown}' did not answer as a store that is "
-                    f"present. The test is `Path.exists()`, which answers "
-                    f"False for a path that is absent AND for a path this "
-                    f"process cannot stat, so a permission fault on a parent "
-                    f"directory reads the same way. That one fact is the "
-                    f"whole of what it observed. This command opens a store "
-                    f"that is present and does not bring one into existence. "
-                    f"If the path is a typo, correct it. If the store should "
-                    f"be there, check that this process can read the parent "
-                    f"directory. To bring a store into existence at that "
+                    f"--db-path '{shown}' names a path where nothing was "
+                    f"found. This command opens a store that is present and "
+                    f"does not bring one into existence. If the path is a "
+                    f"typo, correct it. A path this process cannot look at "
+                    f"is reported as a store fault instead, never as this "
+                    f"refusal. To bring a store into existence at that "
                     f"path, run: setup --db-path '{shown}'",
                 )
 
-            with store_scope(db_path):
+            with store_scope(db_path), detection_pass():
                 handler(args, db_path=db_path)
     except SystemExit:
         raise  # Let _success/_error exits propagate
@@ -1486,7 +3014,21 @@ def main(argv=None):
         # the realpath form) from the message so absolute paths
         # (e.g. ~/.claude/pact-memory/... — illustrative example, not a live path) don't leak into stderr for
         # callers piping the JSON envelope into logs.
-        _error("SYSTEM_ERROR", _scrub(str(exc)), exit_code=2)
+        # Nothing that reaches this handler is bad input, so nothing here
+        # exits 2. A store fault (sqlite could not open, read or write the
+        # store) exits 3, whichever verb reached it, as the project-id verbs
+        # do, and names the store's remedy when it has one. Every other
+        # failure (a save whose read-back finds no row, or an unexpected
+        # internal error) exits 3 as well.
+        from scripts.database import sqlite3 as db_sqlite3
+
+        # A PERMISSION FAULT GOES THE SAME WAY: when it is the store's folder
+        # that cannot be searched, the reporter names that remedy; any other
+        # one keeps its own text.
+        if isinstance(exc, (db_sqlite3.DatabaseError, PermissionError)):
+            store = db_path if db_path is not None else resolve_db_path()
+            _exit_store_fault(exc, store, "SYSTEM_ERROR")
+        _error("SYSTEM_ERROR", escape_for_envelope(_scrub(str(exc))), exit_code=3)
 
 
 if __name__ == "__main__":

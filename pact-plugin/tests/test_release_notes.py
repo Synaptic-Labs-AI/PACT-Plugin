@@ -22,6 +22,7 @@ checks).
 """
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -107,6 +108,82 @@ def test_every_changelog_version_section_is_valid():
     for version in versions:
         code, reason, _, _ = _check(root, version, root / _CHANGELOG_REL)
         assert code == 0, f"CHANGELOG.md v{version}: {reason}"
+
+
+# A bullet that lost its line break: "- " straight after text. After the end
+# of a sentence or a closing mark (. : ) ] " *) it opens as a bullet does here,
+# with a letter, a digit, a backtick, a link's [, an _, a parenthesis, a double
+# quote or bold. After a word or a backtick it must open with a capital, bold,
+# a link or a backtick, so a suspended hyphen ("pre- and post-change", "x86- and
+# arm64", "`--flag`- b") is not one.
+_GLUED_BULLET = re.compile(
+    r"(?:(?<=[.:)\]\"*])- (?:[A-Za-z0-9`\[_(\"]|\*\*))"
+    r"|(?:(?<=[A-Za-z0-9`])- (?:[A-Z\[`]|\*\*))"
+)
+
+
+@pytest.mark.parametrize("line", [
+    "text ends here.- The id",
+    "text ends here.- **The id.** It is",
+    "the rule (see above)- `cli.py` reads it",
+    "What changes for you:- **Bold** first",
+    "a word- Next bullet",
+    'the "quoted"- Next bullet',
+    "text ends here.- lowercase start",
+    "text ends here.- 3 digits first",
+    "text ends here.- [a link](x) first",
+    "text ends here.- _italic_ first",
+    "text ends here.- (a parenthesis) first",
+    'text ends here.- "quoted" first',
+])
+def test_a_glued_bullet_is_caught(line):
+    assert _GLUED_BULLET.search(line), line
+
+
+@pytest.mark.parametrize("line", [
+    "- **The id.** It is",
+    "  - A nested bullet",
+    "a range - Not a bullet, a spaced dash",
+    "the --flag-- Name",
+    "well-known names",
+    "pre- and post-change reads",
+    "x86- and arm64 builds",
+    "a `--flag`- b option",
+])
+def test_an_ordinary_line_is_not_a_glued_bullet(line):
+    assert not _GLUED_BULLET.search(line), line
+
+
+def _prose_lines(lines):
+    """(number, line) for each line outside a fenced code block, fenced by
+    ``` or ~~~ (a fence closes on its own character). An indented code
+    block is not recognised and is read as prose, which can only add a false
+    alarm, never hide a glued bullet."""
+    fence = None
+    for number, line in enumerate(lines, 1):
+        marker = line.lstrip()[:3]
+        if marker in ("```", "~~~") and fence in (None, marker):
+            fence = None if fence else marker
+            continue
+        if fence is None:
+            yield number, line
+
+
+def test_a_fenced_line_is_not_scanned():
+    """Control: a line inside a code fence is not prose, so a dash in code
+    there is never read as a glued bullet."""
+    lines = ["text", "```", "echo a.- B", "```", "after.- B"]
+    assert [n for n, _line in _prose_lines(lines)] == [1, 5]
+    tilde = ["text", "~~~", "echo a.- B", "```", "still code", "~~~", "after.- B"]
+    assert [n for n, _line in _prose_lines(tilde)] == [1, 7]
+
+
+def test_no_changelog_bullet_is_glued_to_the_line_before():
+    """A list item that lost its line break renders inside the previous one."""
+    root = _require_checkout()
+    lines = (root / _CHANGELOG_REL).read_text(encoding="utf-8").splitlines()
+    glued = [n for n, line in _prose_lines(lines) if _GLUED_BULLET.search(line)]
+    assert glued == [], f"CHANGELOG.md lines with a bullet glued mid-line: {glued}"
 
 
 # v4.8.12's release body as it will be published: the per-version notes file
@@ -492,3 +569,15 @@ def test_checker_refuses_a_version_that_is_not_semver(tmp_path):
     changelog.write_bytes(_GOOD)
     code, reason, _, _ = _check(root, "1.2", changelog)
     assert code == 1 and "not X.Y.Z" in reason
+
+
+def test_the_changelog_says_a_tilde_path_gets_its_own_id():
+    """The release notes state that the `~` and no-`~` spellings of one
+    plain-ssh home path get two ids, as SKILL.md does
+    (test_memory_skill_prose_agreement.py pins the SKILL.md side)."""
+    root = _require_checkout()
+    changelog = (root / _CHANGELOG_REL).read_text(encoding="utf-8")
+    assert (
+        "So a path written with `~` gets a different id from the same directory "
+        "written without it"
+    ) in changelog

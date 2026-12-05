@@ -1,14 +1,19 @@
-"""Every `.resolve()` in project_scope.py is caught for a symlink loop.
+"""Every resolve in project_scope.py is loop-aware and caught for a loop.
 
 Location: pact-plugin/tests/test_project_scope_resolve_census.py
 
-`Path.resolve()` raises RuntimeError on a symlink loop before Python 3.13
-(OSError from 3.13). project_scope classifies directories for writers, so a
-raise there would crash a hook instead of answering "unknown". This census
-reads the module's syntax tree: each `.resolve()` call must sit in the body
-of a `try` that has a handler naming RuntimeError. A new call outside one
-turns this red; the loop itself is exercised on 3.13 by
-tests/test_scope_symlink_loop.py.
+`Path.resolve()` raises RuntimeError on a symlink loop on Python 3.12, and
+on 3.13 returns the looped path without raising (measured, 3.13.18).
+project_scope resolves through `git_helpers.loopfree_resolve`, which raises
+RuntimeError on a loop on every Python, and classifies directories for
+writers, so a raise there would crash a hook instead of answering
+"unknown". This census reads the module's syntax tree: no bare
+`.resolve()` call is left, each `loopfree_resolve` call sits in the
+body of a `try` that has a handler naming RuntimeError, and an
+`os.path.realpath` call, which never raises on a loop on any Python and
+returns the looped path, stands only where `REALPATH_SITES` says why a
+looped answer is harmless there. A new call of any kind outside the rule
+turns this red.
 """
 from __future__ import annotations
 
@@ -51,20 +56,103 @@ def _resolve_calls(tree) -> list[int]:
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "resolve"
-        and not node.args
+        # `p.resolve()`, and the unbound `Path.resolve(p)`, which takes it.
+        and (not node.args or ast.unparse(node.func.value) in ("Path", "pathlib.Path"))
     ]
+
+
+def _loopfree_calls(tree) -> list[int]:
+    return [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id == "loopfree_resolve")
+            or (isinstance(node.func, ast.Attribute) and node.func.attr == "loopfree_resolve")
+        )
+    ]
+
+
+# The functions that may keep `os.path.realpath`, with how many calls and why
+# a looped path there cannot pass a check it should fail.
+REALPATH_SITES = {
+    "_git_metadata_at_or_above": (
+        1, "the looped path is stat'ed next, which raises OSError on the loop, "
+           "and that handler answers True (metadata present): fail closed",
+    ),
+    "_record_worktree_identity": (
+        2, "a looped project_dir never reaches either call: the function returns "
+           "at its directory.is_dir() check, which is False for any path with a loop "
+           "in it, and for every other path realpath and loopfree_resolve agree",
+    ),
+}
+
+
+def _own_nodes(function):
+    """Every node in `function`'s body, not descending into a function
+    defined inside it, which is counted as its own."""
+    stack = list(ast.iter_child_nodes(function))
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            stack.extend(ast.iter_child_nodes(node))
+
+
+def _realpath_calls(tree) -> dict:
+    """{function: calls named realpath in it, however imported or aliased},
+    a nested function's calls counted for it alone."""
+    found: dict = {}
+    for function in ast.walk(tree):
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            count = sum(
+                isinstance(node, ast.Call) and (
+                    node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+                ) == "realpath"
+                for node in _own_nodes(function)
+            )
+            if count:
+                found[function.name] = count
+    return found
+
+
+def test_every_realpath_call_is_one_a_looped_answer_cannot_mislead():
+    """RED WHEN a function gains an `os.path.realpath` call `REALPATH_SITES`
+    does not list, or a listed site's count changes (a converted or stale
+    entry), so each looped answer the module keeps is one named here."""
+    found = _realpath_calls(ast.parse(SOURCE.read_text(encoding="utf-8")))
+    assert found == {name: count for name, (count, _why) in REALPATH_SITES.items()}, found
+    assert all(why for _count, why in REALPATH_SITES.values())
+
+
+def test_the_realpath_census_sees_a_call():
+    """Control: a call by its full name, nested in a function, is counted."""
+    tree = ast.parse("import os\ndef f(p):\n    return [os.path.realpath(p), os.path.realpath(p)]\n")
+    assert _realpath_calls(tree) == {"f": 2}
+
+
+def test_a_nested_functions_realpath_is_counted_once():
+    """Control: a call in a function defined inside another is the inner
+    function's alone. RED WHEN the census walks the nested body for the
+    outer function too."""
+    tree = ast.parse(
+        "import os\ndef outer(p):\n    def inner(q):\n        return os.path.realpath(q)\n"
+        "    return inner(p), os.path.realpath(p)\n"
+    )
+    assert _realpath_calls(tree) == {"outer": 1, "inner": 1}
 
 
 def test_every_resolve_call_is_caught_for_a_symlink_loop():
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-    calls = _resolve_calls(tree)
-    # Control: the census sees the calls it is about (nine at this writing,
-    # after the containment guard's home check was removed).
+    bare = _resolve_calls(tree)
+    calls = _loopfree_calls(tree)
+    # Control: the census sees the calls it is about.
     assert len(calls) >= 9, calls
+    assert bare == [], f"project_scope.py lines with a bare .resolve() (not loop-aware on 3.13): {bare}"
 
     unguarded = sorted(set(calls) - _guarded_lines(tree))
 
-    assert not unguarded, f"project_scope.py lines with an uncaught .resolve(): {unguarded}"
+    assert not unguarded, f"project_scope.py lines with an uncaught loopfree_resolve(): {unguarded}"
 
 
 def test_the_census_flags_a_resolve_outside_a_runtime_error_handler():
@@ -77,3 +165,21 @@ def test_the_census_flags_a_resolve_outside_a_runtime_error_handler():
     )
 
     assert sorted(set(_resolve_calls(tree)) - _guarded_lines(tree)) == [6, 9]
+
+
+def test_the_census_sees_the_other_spellings_of_each_call():
+    """Control: the unbound `Path.resolve(p)`, a `loopfree_resolve` reached
+    through its module, and a realpath imported by name or through an
+    aliased module are each found. RED WHEN a matcher reads only one
+    spelling."""
+    tree = ast.parse(
+        "from pathlib import Path\nfrom os.path import realpath\nimport os.path as osp\n"
+        "from shared import git_helpers\n"
+        "def f(p):\n"
+        "    Path.resolve(p)\n"
+        "    git_helpers.loopfree_resolve(p)\n"
+        "    return realpath(p), osp.realpath(p)\n"
+    )
+    assert _resolve_calls(tree) == [6]
+    assert _loopfree_calls(tree) == [7]
+    assert _realpath_calls(tree) == {"f": 2}

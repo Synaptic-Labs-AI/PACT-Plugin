@@ -211,13 +211,15 @@ def _session_dir_is_contained(session_dir: str) -> bool:
     """
     # Lazy dual-import (package path for hooks/tests, bare for direct-script).
     try:
+        from shared.git_helpers import loopfree_resolve
         from shared.paths import get_claude_config_dir
     except ImportError:  # pragma: no cover - exercised via direct-script run
+        from git_helpers import loopfree_resolve  # type: ignore[no-redef]
         from paths import get_claude_config_dir  # type: ignore[no-redef]
 
     try:
-        root = (get_claude_config_dir() / "pact-sessions").resolve()
-        candidate = Path(session_dir).resolve()
+        root = loopfree_resolve(get_claude_config_dir() / "pact-sessions")
+        candidate = loopfree_resolve(session_dir)
     except (OSError, RuntimeError, ValueError):
         return False
     return candidate == root or root in candidate.parents
