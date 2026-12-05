@@ -53,17 +53,19 @@ THE GUARD REFUSES NINE SHAPES:
               substitution or string concatenation carrying such a constant.
               The structural proof does not evaluate string composition, so
               that group is refused even when its literal prefix happens to
-              be absolute. An addition chain is judged by its LEFTMOST
-              operand: a list/tuple literal by its first element
-              (``[CHILD_PYTHON] + argv`` keeps the absolute program), a
-              leftmost accepted form as a string concatenation, and a
-              leftmost Name through its bindings; a later operand
-              (``argv + [CHILD_PYTHON]``) does not carry the program. The
-              scan reads the direct program through two same-file Name
-              bindings (``program = ...``, ``argv = [program, ...]``), a Name
-              unpacked from a same-file call's returned tuple, the leftmost
-              Name of a ``+`` chain, an index-0 container mutation, and a
-              call-site argument for a helper that launches it. An
+              be absolute. A ``+`` chain with ANY List/Tuple operand is list
+              assembly: only the leftmost container's first element (or the
+              leftmost Name's bindings) supplies argv[0], so
+              ``[CHILD_PYTHON] + argv`` and ``argv + [CHILD_PYTHON]`` stay
+              accepted. A chain with NO container operand is string
+              concatenation, and every operand is scanned for an accepted
+              form, wherever it sits. The scan reads the direct program
+              through two same-file Name bindings (``program = ...``,
+              ``argv = [program, ...]``), a Name unpacked from a same-file
+              call's returned tuple, a pytest-fixture parameter's same-file
+              fixture returns, the leftmost Name of a ``+`` chain, an
+              index-0 container mutation, and a call-site argument for a
+              helper that launches it. An
               ``os.path.join`` is relative when no component is provably
               absolute and one component carries a relative derivation
               (``os.pardir``, ``'..'``, or basename/relpath of an accepted
@@ -91,10 +93,12 @@ A launch is a call to ``run``/``Popen``/``call``/``check_call``/
 ``check_output`` bound by ``import subprocess [as X]`` or ``from subprocess
 import <name> [as local]``. The program is ``executable=`` when present,
 else the first positional argument or ``args=``; a list/tuple's first element
-is argv[0]. For a ``Name`` EVERY assignment to that name in the enclosing
-scope chain is inspected, not only the textually nearest one. Raw-reference
+is argv[0]. A literal ``**{...}`` keyword spread with constant string keys
+is read as the same launch keywords; a non-literal spread is not. Raw-reference
 detection follows same-file bindings for up to two hops, in the program,
-``executable=``, env and shebang positions alike.
+``executable=``, env and shebang positions alike. ``from sys import *`` binds
+the name ``executable`` (the one sys attribute modelled as an interpreter
+spelling).
 
 DOCUMENTED BLIND SPOTS (accepted, not closed):
   - an argv assembled by a function outside the same-file return resolution
@@ -129,6 +133,17 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     form, a ``*``/``**`` spread (the parameter map is then empty), an omitted
     default, and a parameter inside a larger expression
     (``return [prefix + prog, ...]``) are not resolved
+  - a same-file pytest fixture supplies a test parameter only while the
+    fixture is a FunctionDef with the same name and a decorator named
+    ``fixture`` (``@pytest.fixture``/``@fixture``, called or not). A fixture
+    injected under another name (``@pytest.fixture(name=...)``), an indirect
+    fixture, and a fixture whose return is an attribute or an unresolvable
+    global are not resolved
+  - launch keywords are read from explicit keywords and from a ``**`` dict
+    literal with constant string keys; a non-literal spread (``**kwargs``, a
+    name, a computed dict) is not read
+  - ``from sys import *`` binds only the name ``executable``; another sys
+    attribute imported by star (or an aliased import of one) is not modelled
   - the ``helpers.CHILD_PYTHON`` attribute form is accepted only while the
     file binds ``helpers`` with a module import and binds that name in no
     other way; the check is file-wide, like the bare-name allow-list, so a
@@ -150,12 +165,13 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     ``getattr(helpers, 'CHILD_PYTHON')`` used as a write target) is not
     followed; ``vars(helpers)[...] = ...`` IS modelled as an attribute write
   - the relative scan follows two same-file Name hops (including a Name
-    unpacked from a same-file call's returned tuple and the leftmost Name of
-    a ``+`` chain), an index-0 container mutation, and a call-site argument
-    for a same-file helper that launches it. A derived relative value reached
-    through a star/slice, another index, a dict-held program, an
-    attribute-held container, a deeper binding chain, a bare-Name return from
-    a helper, or a join component spread through ``*args`` is not followed
+    unpacked from a same-file call's returned tuple, a pytest-fixture
+    parameter's fixture returns, and the leftmost Name of a ``+`` chain), an
+    index-0 container mutation, and a call-site argument for a same-file
+    helper that launches it. A derived relative value reached through a
+    star/slice, another index, a dict-held program, an attribute-held
+    container, a deeper binding chain, a bare-Name return from a helper, or a
+    join component spread through ``*args`` is not followed
   - capture timing: the constant is absolute only when it is imported. A
     module imported AFTER a chdir in a relative-spelled process captures the
     working directory's spelling, which no import-time capture can prevent
@@ -385,6 +401,20 @@ def _is_relative_join(
         for argument in node.args)
 
 
+def _add_operands(node: ast.BinOp) -> list[ast.AST]:
+    """A ``+`` chain flattened left to right."""
+    operands: list[ast.AST] = []
+    stack: list[ast.AST] = [node]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, ast.BinOp) and isinstance(current.op, ast.Add):
+            stack.append(current.right)
+            stack.append(current.left)
+        else:
+            operands.append(current)
+    return operands
+
+
 def _is_relative_program(
     node: ast.AST,
     child_python_raw: bool = False,
@@ -419,20 +449,22 @@ def _is_relative_program(
                 node, child_python_raw, helpers_raw)
         if not isinstance(node.op, ast.Add):
             return False
-        leftmost = node
-        while isinstance(leftmost, ast.BinOp) and isinstance(
-                leftmost.op, ast.Add):
-            leftmost = leftmost.left
-        if isinstance(leftmost, (ast.List, ast.Tuple)):
-            head = leftmost.elts[0] if leftmost.elts else None
-            return head is not None and _is_relative_program(
-                head, child_python_raw, helpers_raw)
-        # Only the leftmost operand supplies the program. An accepted form in
-        # a later operand (``argv + [CHILD_PYTHON]``) does not carry argv[0]
-        # and must not be scanned; a name-held first element is followed by
-        # `_relative_candidates`.
+        operands = _add_operands(node)
+        if any(isinstance(operand, (ast.List, ast.Tuple))
+               for operand in operands):
+            # List assembly: only the leftmost container's first element
+            # supplies argv[0]; a later operand does not carry the program.
+            leftmost = operands[0]
+            if isinstance(leftmost, (ast.List, ast.Tuple)):
+                head = leftmost.elts[0] if leftmost.elts else None
+                return head is not None and _is_relative_program(
+                    head, child_python_raw, helpers_raw)
+            return _contains_accepted_absolute(
+                leftmost, child_python_raw, helpers_raw)
+        # String concatenation: any operand can make the resulting program
+        # non-provable, so scan the whole chain.
         return _contains_accepted_absolute(
-            leftmost, child_python_raw, helpers_raw)
+            node, child_python_raw, helpers_raw)
     return False
 
 
@@ -551,6 +583,11 @@ def _relative_candidates(
                     _relative_candidates(
                         element, binding_anchor, parents, tree, hops - 1))
         for element, element_anchor in _tuple_return_elements(
+                node.id, anchor, parents, tree):
+            found.extend(
+                _relative_candidates(
+                    element, element_anchor, parents, tree, hops - 1))
+        for element, element_anchor in _fixture_return_values(
                 node.id, anchor, parents, tree):
             found.extend(
                 _relative_candidates(
@@ -705,6 +742,22 @@ def _binding_raw_nodes(
                 helpers_raw=helpers_raw,
             )
         )
+    # A pytest-fixture parameter (`def test_x(py)` with a same-file
+    # `@pytest.fixture def py()`): inspect the fixture's returns.
+    for element, element_anchor in _fixture_return_values(
+            node.id, anchor, parents, tree):
+        found.extend(
+            _disallowed_raw(
+                element,
+                module_names,
+                exec_names,
+                parents,
+                element_anchor,
+                hops - 1,
+                child_python_raw=child_python_raw,
+                helpers_raw=helpers_raw,
+            )
+        )
     return found
 
 
@@ -804,8 +857,9 @@ def _subprocess_bindings(tree: ast.AST) -> tuple[set[str], set[str]]:
 def _sys_bindings(tree: ast.AST) -> tuple[set[str], set[str]]:
     """(module aliases, imported executable names) bound in this file.
 
-    One level only: ``import sys as s`` and ``from sys import executable
-    [as E]``. Multi-level aliasing, ``getattr`` and re-exports are blind spots.
+    One level only: ``import sys as s``, ``from sys import executable
+    [as E]`` and ``from sys import *`` (which binds only ``executable``).
+    Multi-level aliasing, ``getattr`` and re-exports are blind spots.
     """
     modules: set[str] = set()
     executables: set[str] = set()
@@ -818,6 +872,10 @@ def _sys_bindings(tree: ast.AST) -> tuple[set[str], set[str]]:
             for alias in node.names:
                 if alias.name == "executable":
                     executables.add(alias.asname or "executable")
+                elif alias.name == "*":
+                    # Only `executable` is modelled as an interpreter name;
+                    # another sys attribute imported by star is not.
+                    executables.add("executable")
     return modules, executables
 
 
@@ -1644,8 +1702,28 @@ def _process_env_raw_nodes(
     )
 
 
-def _program_expression(call: ast.Call) -> tuple[ast.AST | None, str]:
+def _launch_keywords(call: ast.Call) -> dict[str, ast.AST]:
+    """Keyword values, including a literal ``**`` dict spread.
+
+    A ``**{'args': ..., 'executable': ...}`` spread with constant string keys
+    is the same launch as the exploded keywords. A non-literal spread
+    (``**kwargs``, a name, a call) is not read.
+    """
     keywords = {k.arg: k.value for k in call.keywords if k.arg}
+    for keyword in call.keywords:
+        if keyword.arg is not None:
+            continue
+        value = keyword.value
+        if not isinstance(value, ast.Dict):
+            continue
+        for key, item in zip(value.keys, value.values):
+            if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                keywords.setdefault(key.value, item)
+    return keywords
+
+
+def _program_expression(call: ast.Call) -> tuple[ast.AST | None, str]:
+    keywords = _launch_keywords(call)
     if "executable" in keywords:
         executable = keywords["executable"]
         # A literal None is the documented "use argv[0]" value, not a
@@ -1726,6 +1804,92 @@ def _returned_program_values(
         if isinstance(program, ast.Name) and program.id in mapping:
             expanded.extend(
                 (argument, argument) for argument in mapping[program.id])
+    return expanded
+
+
+def _is_fixture_decorator(node: ast.AST) -> bool:
+    """``@pytest.fixture``, ``@fixture`` or a call of either."""
+    target = node.func if isinstance(node, ast.Call) else node
+    if isinstance(target, ast.Attribute):
+        return target.attr == "fixture"
+    return isinstance(target, ast.Name) and target.id == "fixture"
+
+
+def _fixture_definitions(tree: ast.AST) -> dict[str, ast.AST]:
+    """Same-file fixture-decorated functions by name, computed once per tree.
+
+    The walk is memoized on the parsed Module because the raw scan asks this
+    question for every resolved Name.
+    """
+    cached = getattr(tree, "_pact_fixture_definitions", None)
+    if cached is not None:
+        return cached
+    defined: dict[str, ast.AST] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if any(
+            _is_fixture_decorator(decorator)
+            for decorator in node.decorator_list
+        ):
+            defined[node.name] = node
+    setattr(tree, "_pact_fixture_definitions", defined)
+    return defined
+
+
+def _fixture_return_values(
+    name: str,
+    call: ast.AST,
+    parents: dict[ast.AST, ast.AST],
+    tree: ast.AST,
+) -> list[tuple[ast.AST, ast.AST]]:
+    """(expression, anchor) from a same-file fixture supplying a parameter.
+
+    A pytest test parameter named ``name`` is bound by pytest from a same-file
+    ``FunctionDef`` of that name decorated as a fixture. That fixture's
+    own-scope ``return`` expressions are inspected the way a helper call's
+    are, each anchored at its ``Return`` so names resolve in the FIXTURE's
+    scope. Only a parameter of an enclosing function qualifies; a plain local
+    named like a fixture is not a pytest injection. A fixture injected under
+    another name (``@pytest.fixture(name=...)``), an indirect fixture, and a
+    return that is an attribute or an unresolvable global are residuals.
+    """
+    if not isinstance(call, ast.AST):
+        return []
+    is_parameter = False
+    for scope in _enclosing_scopes(call, parents):
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        arguments = scope.args
+        declared = [
+            *arguments.posonlyargs,
+            *arguments.args,
+            *arguments.kwonlyargs,
+        ]
+        if arguments.vararg is not None:
+            declared.append(arguments.vararg)
+        if arguments.kwarg is not None:
+            declared.append(arguments.kwarg)
+        if any(argument.arg == name for argument in declared):
+            is_parameter = True
+            break
+    if not is_parameter:
+        return []
+    function = _fixture_definitions(tree).get(name)
+    if function is None:
+        return []
+    expanded: list[tuple[ast.AST, ast.AST]] = []
+    for node in _scope_nodes(function):
+        if not (isinstance(node, ast.Return) and node.value is not None):
+            continue
+        if isinstance(node.value, ast.Name):
+            expanded.extend(
+                (assignment.value, assignment)
+                for assignment in _assignments_in_scope(function)
+                if _assigned_to_name(assignment, node.value.id)
+            )
+        else:
+            expanded.append((node.value, node))
     return expanded
 
 
@@ -2209,7 +2373,7 @@ def _violations_in_file(
 
     for node in ast.walk(tree):
         if _is_launch_call(node, modules, functions):
-            keywords = {k.arg: k.value for k in node.keywords if k.arg}
+            keywords = _launch_keywords(node)
             program, origin = _program_expression(node)
             targets: list[tuple[ast.AST, str]] = []
             if program is not None:
@@ -3381,6 +3545,71 @@ _SEEDED = {
         "subprocess.run([program], cwd=cwd)\n",
         "alias",
     ),
+    "concat_right_dotdot": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run(['..' + CHILD_PYTHON])\n",
+        "relative",
+    ),
+    "concat_right_bin": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run(['bin/' + CHILD_PYTHON])\n",
+        "relative",
+    ),
+    "fixture_return_raw": (
+        "import subprocess, sys\n"
+        "import pytest\n"
+        "@pytest.fixture\n"
+        "def py():\n"
+        "    return sys.executable\n"
+        "def test_x(py, tmp_path):\n"
+        "    subprocess.run([py, 'x.py'], cwd=tmp_path)\n",
+        "alias",
+    ),
+    "fixture_return_bare_decorator": (
+        "import subprocess, sys\n"
+        "from pytest import fixture\n"
+        "@fixture\n"
+        "def py():\n"
+        "    return sys.executable\n"
+        "def test_x(py, tmp_path):\n"
+        "    subprocess.run([py, 'x.py'], cwd=tmp_path)\n",
+        "alias",
+    ),
+    "fixture_return_called_decorator": (
+        "import subprocess, sys\n"
+        "import pytest\n"
+        "@pytest.fixture()\n"
+        "def py():\n"
+        "    return sys.executable\n"
+        "def test_x(py, tmp_path):\n"
+        "    subprocess.run([py, 'x.py'], cwd=tmp_path)\n",
+        "alias",
+    ),
+    "spread_args_dict": (
+        "import subprocess, sys\n"
+        "subprocess.run(**{'args': [sys.executable]})\n",
+        "direct",
+    ),
+    "spread_executable_dict": (
+        "import subprocess, sys\n"
+        "subprocess.run(['x'], **{'executable': sys.executable})\n",
+        "executable",
+    ),
+    "sys_star_direct": (
+        "import subprocess\n"
+        "from sys import *\n"
+        "subprocess.run([executable])\n",
+        "direct",
+    ),
+    "sys_star_two_hop": (
+        "import subprocess\n"
+        "from sys import *\n"
+        "PY = executable\n"
+        "subprocess.run([PY])\n",
+        "alias",
+    ),
 }
 
 _LEGITIMATE = {
@@ -3689,6 +3918,32 @@ _LEGITIMATE = {
         "    return CHILD_PYTHON, '/tmp'\n"
         "program, cwd = _launch()\n"
         "subprocess.run([program], cwd=cwd)\n"
+    ),
+    "fixture_return_child_python_clean": (
+        "import subprocess\n"
+        "import pytest\n"
+        "from helpers import CHILD_PYTHON\n"
+        "@pytest.fixture\n"
+        "def py():\n"
+        "    return CHILD_PYTHON\n"
+        "def test_x(py, tmp_path):\n"
+        "    subprocess.run([py, 'x.py'], cwd=tmp_path)\n"
+    ),
+    "fixture_ordinary_param_clean": (
+        "import subprocess, sys\n"
+        "def py():\n"
+        "    return sys.executable\n"
+        "def test_x(py, tmp_path):\n"
+        "    subprocess.run([py, 'x.py'], cwd=tmp_path)\n"
+    ),
+    "spread_other_keys_clean": (
+        "import subprocess, sys\n"
+        "subprocess.run(**{'env': {}})\n"
+    ),
+    "other_star_import_clean": (
+        "import subprocess\n"
+        "from fractions import *\n"
+        "subprocess.run([executable])\n"
     ),
 }
 

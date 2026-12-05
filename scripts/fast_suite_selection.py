@@ -601,7 +601,7 @@ def load_manifest(path: Path, plugin_root: Path | None = None,
         if exclusion.path in guard_set:
             errors.append(
                 f"exclusions: {exclusion.path!r} is also a guard file. The "
-                f"ten guards are always retained."
+                f"eleven guards are always retained."
             )
 
     if errors:

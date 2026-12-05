@@ -636,7 +636,7 @@ def _write(path, text="def test_ok():\n    assert True\n"):
 
 
 def _build_rig(tmp_path):
-    """A valid manifest rig: 24 exclusions, 10 guards, every path existing."""
+    """A valid manifest rig: 24 exclusions, 11 guards, every path existing."""
     root = tmp_path / "rig"
     (root / ".claude-plugin").mkdir(parents=True)
     (root / ".claude-plugin" / "marketplace.json").write_text("{}", encoding="utf-8")
