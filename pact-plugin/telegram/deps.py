@@ -27,20 +27,19 @@ from pathlib import Path
 # whatever directory a chdir'ing caller left behind. An already-absolute
 # spelling passes through BYTE-IDENTICALLY; a relative one resolves its
 # DIRECTORY physically with os.path.realpath and keeps the basename.
-if not isinstance(sys.executable, str) or not sys.executable:
-    raise RuntimeError(
-        "cannot install telegram dependencies: sys.executable is "
-        f"{sys.executable!r}, which has no absolute form. An empty value "
-        "would name the working directory; a non-string value fails inside "
-        "os.path.isabs. Refusing at import rather than launching the wrong "
-        "path."
-    )
-_ABSOLUTE_PYTHON = (
-    sys.executable
-    if os.path.isabs(sys.executable)
-    else os.path.join(
-        os.path.realpath(os.path.dirname(sys.executable)),
-        os.path.basename(sys.executable),
+#
+# A broken sys.executable does NOT raise here: check_dependencies() must stay
+# usable in an embedded host. The refusal is LAZY, at the install site.
+_ABSOLUTE_PYTHON: str | None = (
+    None
+    if not isinstance(sys.executable, str) or not sys.executable
+    else (
+        sys.executable
+        if os.path.isabs(sys.executable)
+        else os.path.join(
+            os.path.realpath(os.path.dirname(sys.executable)),
+            os.path.basename(sys.executable),
+        )
     )
 )
 
@@ -86,6 +85,14 @@ def install_dependencies(quiet: bool = False) -> tuple[bool, str]:
         Tuple of (success: bool, message: str). The message contains
         pip output on failure or a success confirmation.
     """
+    # Lazy refusal: importing this module (and checking dependencies) stays
+    # possible in an embedded host with no absolute interpreter; only the
+    # install path refuses, before any subprocess launch.
+    if _ABSOLUTE_PYTHON is None:
+        return False, (
+            "cannot install telegram dependencies: sys.executable is "
+            f"{sys.executable!r}, which has no absolute form")
+
     # Outside constraints-ci.txt by design: a consumer-side runtime install
     # (run by the telegram-setup command on the user's machine). CI never
     # executes it, and its tests mock subprocess.run, so the CI pins neither

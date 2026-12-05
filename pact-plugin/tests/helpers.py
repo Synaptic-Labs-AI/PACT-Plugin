@@ -21,8 +21,9 @@ from typing import Any
 
 
 # CANONICAL interpreter-resolution block; the shipped mirrors are
-# pact-plugin/scripts/archive_pin.py, scripts/run_fast_suite.py and
-# scripts/verify_full_collection.py -- correct here first.
+# pact-plugin/scripts/archive_pin.py, scripts/run_fast_suite.py,
+# scripts/verify_full_collection.py, skills/pact-memory/scripts/memory_init.py
+# and telegram/deps.py -- correct here first.
 # The running interpreter as an absolute path, captured at import.
 # A process found through a relative PATH entry spells sys.executable relative
 # to its start directory; a child launched by that spelling from another cwd

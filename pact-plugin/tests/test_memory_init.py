@@ -3779,3 +3779,105 @@ class TestTheEmbeddingAttemptMarkerPathIsLengthBounded:
         assert result["message"] == "Could not create session marker", result
         assert result["status"] == "skipped", result
         marker.touch.assert_called_once_with()
+
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+MEMORY_PACKAGE_ROOT = PLUGIN_ROOT / "skills" / "pact-memory"
+
+
+def _printed(stdout: str, label: str) -> str:
+    prefix = label + " "
+    for line in stdout.splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix):]
+    raise AssertionError(f"child never printed {label!r}: {stdout!r}")
+
+
+def test_an_embedded_host_can_import_with_an_empty_executable():
+    """The refusal is lazy: a process with an empty sys.executable imports
+    memory_init and memory_api instead of raising at import (base behaviour)."""
+    env = env_without_pytest_vars()
+    env["PYTHONPATH"] = (
+        str(MEMORY_PACKAGE_ROOT) + os.pathsep + env.get("PYTHONPATH", ""))
+    code = (
+        "import sys\n"
+        "sys.executable = ''\n"
+        "import scripts.memory_init\n"
+        "import scripts.memory_api\n"
+        "print('IMPORTED')\n")
+    proc = subprocess.run(
+        [str(CHILD_PYTHON), "-c", code], cwd=str(PLUGIN_ROOT),
+        capture_output=True, text=True, timeout=120, env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert "IMPORTED" in proc.stdout
+
+
+def test_install_refuses_without_launching_when_executable_is_broken(
+        monkeypatch):
+    """The lazy refusal returns the structured error and never launches pip."""
+    import builtins
+    from scripts import memory_init
+
+    monkeypatch.delenv("CI", raising=False)
+    original_import = builtins.__import__
+
+    def mock_import(name, *args, **kwargs):
+        if name in ("pysqlite3", "sqlite_vec", "model2vec"):
+            raise ImportError(name)
+        return original_import(name, *args, **kwargs)
+
+    launched = []
+    monkeypatch.setattr(memory_init, "_ABSOLUTE_PYTHON", None)
+    monkeypatch.setattr(builtins, "__import__", mock_import)
+    monkeypatch.setattr(
+        memory_init.subprocess, "run",
+        lambda *args, **kwargs: launched.append(args))
+    result = memory_init.check_and_install_dependencies()
+    assert result["installed"] is False, result
+    assert "no absolute form" in result["error"], result
+    assert launched == []
+
+
+def test_a_relative_process_spelling_launches_by_the_absolute_constant():
+    """A child found through a relative PATH entry still launches pip by the
+    captured absolute constant."""
+    relative_bin = os.path.relpath(
+        os.path.dirname(CHILD_PYTHON), start=str(PLUGIN_ROOT))
+    assert not os.path.isabs(relative_bin)
+    env = env_without_pytest_vars()
+    env.pop("CI", None)
+    env["PATH"] = relative_bin + os.pathsep + env.get("PATH", "")
+    env["PYTHONPATH"] = (
+        str(MEMORY_PACKAGE_ROOT) + os.pathsep + env.get("PYTHONPATH", ""))
+    code = (
+        "import builtins, sys\n"
+        "import scripts.memory_init as m\n"
+        "original = builtins.__import__\n"
+        "def mock_import(name, *args, **kwargs):\n"
+        "    if name in ('pysqlite3', 'sqlite_vec', 'model2vec'):\n"
+        "        raise ImportError(name)\n"
+        "    return original(name, *args, **kwargs)\n"
+        "builtins.__import__ = mock_import\n"
+        "captured = []\n"
+        "class _Launched(Exception):\n"
+        "    pass\n"
+        "def _capture(argv, **kwargs):\n"
+        "    captured.append(list(argv))\n"
+        "    raise _Launched()\n"
+        "m.subprocess.run = _capture\n"
+        "try:\n"
+        "    m.check_and_install_dependencies()\n"
+        "except _Launched:\n"
+        "    pass\n"
+        "print('EXECUTABLE', sys.executable)\n"
+        "print('ARGV0', captured[0][0])\n")
+    proc = subprocess.run(
+        [os.path.basename(CHILD_PYTHON), "-c", code],
+        cwd=str(PLUGIN_ROOT), capture_output=True, text=True, timeout=120,
+        env=env)
+    assert proc.returncode == 0, proc.stderr
+    executable = _printed(proc.stdout, "EXECUTABLE")
+    assert not os.path.isabs(executable), proc.stdout
+    argv0 = _printed(proc.stdout, "ARGV0")
+    assert os.path.isabs(argv0), argv0
+    assert os.path.samefile(argv0, CHILD_PYTHON), argv0

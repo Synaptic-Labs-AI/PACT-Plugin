@@ -92,6 +92,10 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     binding of the module or of the imported name) is not resolved
   - launches that do not use the five subprocess functions above
   - a launch reached through ``getattr`` or a re-export
+  - a raw interpreter binding defined in ANOTHER file and imported (for
+    example ``constants.py: PYTHON = sys.executable``, then
+    ``from constants import PYTHON`` and a launch): the importing file carries
+    neither scan token, so the two-token prefilter skips it entirely
   - the process-environment scan covers string-keyed ``os.environ[...]`` /
     ``environ[...]`` assignments, ``os.environ.setdefault`` calls, and
     ``monkeypatch.setenv`` / ``os.putenv`` calls with a constant string key,

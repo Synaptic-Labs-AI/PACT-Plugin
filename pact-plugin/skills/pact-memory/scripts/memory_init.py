@@ -39,20 +39,21 @@ from pathlib import Path
 # whatever directory a chdir'ing caller left behind. An already-absolute
 # spelling passes through BYTE-IDENTICALLY; a relative one resolves its
 # DIRECTORY physically with os.path.realpath and keeps the basename.
-if not isinstance(sys.executable, str) or not sys.executable:
-    raise RuntimeError(
-        "cannot install memory dependencies: sys.executable is "
-        f"{sys.executable!r}, which has no absolute form. An empty value "
-        "would name the working directory; a non-string value fails inside "
-        "os.path.isabs. Refusing at import rather than launching the wrong "
-        "path."
-    )
-_ABSOLUTE_PYTHON = (
-    sys.executable
-    if os.path.isabs(sys.executable)
-    else os.path.join(
-        os.path.realpath(os.path.dirname(sys.executable)),
-        os.path.basename(sys.executable),
+#
+# A broken sys.executable does NOT raise here: an embedded-CPython host can
+# have an empty or non-string value and still import the memory stack. The
+# refusal is LAZY, at the install site, so reads and writes keep working when
+# no pip child would ever run.
+_ABSOLUTE_PYTHON: str | None = (
+    None
+    if not isinstance(sys.executable, str) or not sys.executable
+    else (
+        sys.executable
+        if os.path.isabs(sys.executable)
+        else os.path.join(
+            os.path.realpath(os.path.dirname(sys.executable)),
+            os.path.basename(sys.executable),
+        )
     )
 )
 
@@ -165,6 +166,18 @@ def check_and_install_dependencies() -> dict:
     if _ci_is_declared():
         return {'status': 'skipped_ci', 'installed': [], 'failed': [],
                 'skipped': list(missing)}
+
+    # Lazy refusal: only a host that actually needs an install and cannot
+    # name an absolute interpreter is refused; importing the module and
+    # reading/writing memory stay possible without one.
+    if _ABSOLUTE_PYTHON is None:
+        return {
+            'status': 'error',
+            'installed': False,
+            'error': (
+                "cannot install memory dependencies: sys.executable is "
+                f"{sys.executable!r}, which has no absolute form"),
+        }
 
     # Attempt installation
     for pkg in missing:

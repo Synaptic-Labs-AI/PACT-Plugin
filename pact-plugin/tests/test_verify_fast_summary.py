@@ -977,6 +977,9 @@ def test_a_different_program_in_the_interpreter_directory_is_refused(
     link = tmp_path / "bin-link"
     os.symlink(os.path.dirname(CHILD_PYTHON), link)
     recording = os.path.join(str(link), "pytest")
+    assert os.path.exists(recording), (
+        "the interpreter directory has no 'pytest' binary, so this arm cannot "
+        "prove a different existing program: " + recording)
     assert os.path.realpath(os.path.dirname(recording)) == os.path.realpath(
         os.path.dirname(CHILD_PYTHON))
     assert os.path.realpath(recording) != os.path.realpath(CHILD_PYTHON)

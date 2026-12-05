@@ -8,8 +8,12 @@ Tests cover:
 4. get_optional_dependency_status: voice transcription availability
 """
 
+import os
 import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+from helpers import CHILD_PYTHON, env_without_pytest_vars
 
 from telegram.deps import (
     check_dependencies,
@@ -205,3 +209,84 @@ class TestGetOptionalDependencyStatus:
             status = get_optional_dependency_status()
 
         assert status["voice_transcription"] is False
+
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _printed(stdout: str, label: str) -> str:
+    prefix = label + " "
+    for line in stdout.splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix):]
+    raise AssertionError(f"child never printed {label!r}: {stdout!r}")
+
+
+def test_an_embedded_host_can_import_with_an_empty_executable():
+    """The refusal is lazy: a process with an empty sys.executable imports
+    telegram.deps instead of raising at import (base behaviour)."""
+    env = env_without_pytest_vars()
+    env["PYTHONPATH"] = str(PLUGIN_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    code = (
+        "import sys\n"
+        "sys.executable = ''\n"
+        "import telegram.deps\n"
+        "print('IMPORTED')\n")
+    proc = subprocess.run(
+        [str(CHILD_PYTHON), "-c", code], cwd=str(PLUGIN_ROOT),
+        capture_output=True, text=True, timeout=120, env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert "IMPORTED" in proc.stdout
+
+
+def test_install_refuses_without_launching_when_executable_is_broken(
+        monkeypatch):
+    """The lazy refusal returns the structured error and never launches pip."""
+    import telegram.deps as deps
+
+    launched = []
+    monkeypatch.setattr(deps, "_ABSOLUTE_PYTHON", None)
+    monkeypatch.setattr(
+        deps.subprocess, "run",
+        lambda *args, **kwargs: launched.append(args))
+    success, message = deps.install_dependencies()
+    assert success is False
+    assert "no absolute form" in message, message
+    assert launched == []
+
+
+def test_a_relative_process_spelling_launches_by_the_absolute_constant():
+    """A child found through a relative PATH entry still launches pip by the
+    captured absolute constant."""
+    relative_bin = os.path.relpath(
+        os.path.dirname(CHILD_PYTHON), start=str(PLUGIN_ROOT))
+    assert not os.path.isabs(relative_bin)
+    env = env_without_pytest_vars()
+    env["PATH"] = relative_bin + os.pathsep + env.get("PATH", "")
+    env["PYTHONPATH"] = str(PLUGIN_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    code = (
+        "import sys\n"
+        "import telegram.deps as d\n"
+        "captured = []\n"
+        "class _Launched(Exception):\n"
+        "    pass\n"
+        "def _capture(argv, **kwargs):\n"
+        "    captured.append(list(argv))\n"
+        "    raise _Launched()\n"
+        "d.subprocess.run = _capture\n"
+        "try:\n"
+        "    d.install_dependencies()\n"
+        "except _Launched:\n"
+        "    pass\n"
+        "print('EXECUTABLE', sys.executable)\n"
+        "print('ARGV0', captured[0][0])\n")
+    proc = subprocess.run(
+        [os.path.basename(CHILD_PYTHON), "-c", code],
+        cwd=str(PLUGIN_ROOT), capture_output=True, text=True, timeout=120,
+        env=env)
+    assert proc.returncode == 0, proc.stderr
+    executable = _printed(proc.stdout, "EXECUTABLE")
+    assert not os.path.isabs(executable), proc.stdout
+    argv0 = _printed(proc.stdout, "ARGV0")
+    assert os.path.isabs(argv0), argv0
+    assert os.path.samefile(argv0, CHILD_PYTHON), argv0
