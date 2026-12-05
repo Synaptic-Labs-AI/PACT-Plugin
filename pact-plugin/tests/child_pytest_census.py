@@ -326,7 +326,8 @@ import pytest
 REMEDY = 'add "-p", "no:randomly" to the child argv'
 # The major.minor versions whose plugin loading the census replays.
 REPLAYED_VERSIONS = {"pytest": "9.2", "pytest-randomly": "5.1"}
-WRAPPER_REMEDY = ("launch pytest directly, as in sys.executable -m pytest -p no:randomly, "
+WRAPPER_REMEDY = ("launch pytest by the absolute interpreter path captured at import, "
+                  "as in helpers.CHILD_PYTHON -m pytest -p no:randomly, "
                   "or teach the census this program")
 WORKEROUTPUT_KEY = "child_pytest_census_misses"
 AUTOLOAD_ENV = "PYTEST_DISABLE_PLUGIN_AUTOLOAD"

@@ -1201,7 +1201,8 @@ def test_the_wrapper_refusal_names_the_program_and_the_remedy(monkeypatch):
         "t.py::x (call): pytest child [/usr/bin/timeout 60 python3 -m pytest -p no:randomly]"
         " (cwd /rig) starts through /usr/bin/timeout, which the census does not read,"
         " and `python3` may be the command it runs (family [wrapper]);"
-        " launch pytest directly, as in sys.executable -m pytest -p no:randomly,"
+        " launch pytest by the absolute interpreter path captured at import,"
+        " as in helpers.CHILD_PYTHON -m pytest -p no:randomly,"
         " or teach the census this program"), line
 
 

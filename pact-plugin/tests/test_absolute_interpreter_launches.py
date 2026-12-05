@@ -1190,6 +1190,13 @@ def _container_mutation_values(
     return found
 
 
+def _add_operands(node: ast.AST) -> list[ast.AST]:
+    """The operands of a nested Add chain, in source order."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return [*_add_operands(node.left), *_add_operands(node.right)]
+    return [node]
+
+
 def _shebang_raw_nodes(
     node: ast.AST,
     module_names: set[str],
@@ -1227,22 +1234,32 @@ def _shebang_raw_nodes(
                 )
         return found
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left, right = node.left, node.right
-        starts = (
-            isinstance(left, ast.Constant)
-            and isinstance(left.value, str)
-            and left.value.startswith("#!")
-        )
-        if starts:
-            return _disallowed_raw(
-                right,
-                module_names,
-                exec_names,
-                parents,
-                node,
-                child_python_raw=child_python_raw,
-                helpers_raw=helpers_raw,
-            )
+        operands = _add_operands(node)
+        prefix = ""
+        index = 0
+        while index < len(operands):
+            operand = operands[index]
+            if (isinstance(operand, ast.Constant)
+                    and isinstance(operand.value, str)):
+                prefix += operand.value
+                index += 1
+                continue
+            break
+        if prefix.startswith("#!"):
+            found: list[ast.AST] = []
+            for operand in operands[index:]:
+                found.extend(
+                    _disallowed_raw(
+                        operand,
+                        module_names,
+                        exec_names,
+                        parents,
+                        node,
+                        child_python_raw=child_python_raw,
+                        helpers_raw=helpers_raw,
+                    )
+                )
+            return found
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
         left, right = node.left, node.right
         starts = (
@@ -1739,6 +1756,12 @@ _SEEDED = {
         "Path('script').write_text(f'#!{sys.executable}\\nprint(1)\\n')\n",
         "shebang",
     ),
+    "shebang_concat_chain": (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "Path('runner').write_text('#!' + ' ' + sys.executable + '\\n')\n",
+        "shebang",
+    ),
     "env": (
         "import os, subprocess, sys\n"
         "env = dict(os.environ)\n"
@@ -2208,6 +2231,11 @@ _LEGITIMATE = {
         "def _interpreter():\n"
         "    return CHILD_PYTHON\n"
         "subprocess.run([_interpreter(), '-m', 'pytest'], cwd='/tmp')\n"
+    ),
+    "shebang_concat_chain_clean": (
+        "from pathlib import Path\n"
+        "from helpers import CHILD_PYTHON\n"
+        "Path('runner').write_text('#!' + ' ' + CHILD_PYTHON + '\\n')\n"
     ),
     "interpreter_helper_local_clean": (
         "import subprocess\n"
