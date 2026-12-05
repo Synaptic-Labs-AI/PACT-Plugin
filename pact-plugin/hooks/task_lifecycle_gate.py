@@ -321,6 +321,7 @@ try:
         emit_task_metadata_snapshot,
     )
     from shared.task_utils import is_teachback_subject as _is_teachback_subject
+    from shared.task_utils import normalize_task_id as _norm_id
     from shared.task_utils import (
         iter_team_task_jsons,
         open_blocker_ids,
@@ -1393,9 +1394,9 @@ def _wait_arm_advisory(
         "Its completion notification re-invokes you: exit 0 deliverable "
         "landed, 3 deadline expired with it absent, 4 could not watch at "
         "all. An already-delivered target exits 0 immediately. A second arm "
-        "while its watcher is live exits 4 with DUPLICATE, the holder's pid "
-        "and its covered revision — do not retry; if you did not launch "
-        "that process, wait for it to exit and re-arm. An absent HANDOFF "
+        "from this session while its watcher is live exits 4 with DUPLICATE, "
+        "its covered revision and, when readable, the holder's pid — do not "
+        "retry: that watcher's exit notifies you. An absent HANDOFF "
         "exits 4 at once when a blocker is open, and on the second read when "
         "a blocker record is unreadable. When the user may be away, also "
         "schedule a recurring `CronCreate` check keyed on the deliverable, "
@@ -1473,20 +1474,6 @@ def _owner_resolves_to_lead(owner: str, team_name: str) -> bool:
         return False
     except Exception:
         return False
-
-
-def _norm_id(value: object) -> str:
-    """A task id as the store compares it: an int (not bool) or a non-empty
-    string becomes its stripped string form; anything else names no task
-    and becomes "". The store mixes id types, so ids are compared only in
-    this form."""
-    if isinstance(value, bool):
-        return ""
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, str):
-        return value.strip()
-    return ""
 
 
 def _norm_ids(*sources: object) -> list:

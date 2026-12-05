@@ -1868,3 +1868,244 @@ def test_symlink_retarget_changes_both_lock_keys(tmp_path):
     )
     assert len(before) == 2 and len(after) == 2
     assert not set(before) & set(after)
+
+
+# --- a momentary holder is not a duplicate ----------------------------------
+
+
+def _injected_holder(monkeypatch, path, config, *, release, unlink=False):
+    """Hold `path`'s lock the way another process would, and replace the
+    watcher's pause with a step that (with `release`) lets go of it, as the
+    session-end reaper does after its instant on a stale lock file (with
+    `unlink`, removing the file as the reaper does). Returns the pauses
+    taken and the stack that still holds the lock when not released."""
+    from contextlib import ExitStack
+
+    holder = ExitStack()
+    holder.enter_context(state_file.hold_lock_nonblocking(path, config))
+    pauses = []
+
+    def _pause(seconds):
+        pauses.append(seconds)
+        assert len(pauses) <= 3, "the watcher keeps retrying a held lock"
+        if release:
+            if unlink:
+                os.unlink(path)
+            holder.close()
+
+    monkeypatch.setattr(pact_wait.time, "sleep", _pause)
+    return pauses, holder
+
+
+@pytest.mark.parametrize("unlink", [False, True])
+def test_momentary_lock_holder_does_not_refuse_the_watch(
+    tmp_path, monkeypatch, capsys, unlink
+):
+    """Real lock file: a holder that lets go within the pause (the reaper's
+    instant on a stale lock) is not reported as a duplicate; the watch runs
+    and then holds the lock itself."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    pauses, _holder = _injected_holder(
+        monkeypatch, path, config, release=True, unlink=unlink
+    )
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 5, tasks_base_dir=str(tasks_base)
+    ) == pact_wait.EXIT_FIRED
+    assert pauses == [pact_wait._CONTENDED_RETRY_PAUSE_SECONDS]
+    assert "DUPLICATE" not in capsys.readouterr().err
+    assert json.loads(path.read_text(encoding="utf-8"))["pid"] == os.getpid()
+
+
+def test_holder_still_present_after_the_pause_is_a_duplicate(
+    tmp_path, monkeypatch, capsys
+):
+    """Matched control: a holder that keeps the lock through the one pause
+    is a duplicate, refused after exactly that pause and no polling."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    pauses, holder = _injected_holder(monkeypatch, path, config, release=False)
+    with holder:
+        assert pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", 5, tasks_base_dir=str(tasks_base)
+        ) == pact_wait.EXIT_TERMINAL
+    assert pauses == [pact_wait._CONTENDED_RETRY_PAUSE_SECONDS]
+    assert pact_wait._CONTENDED_RETRY_PAUSE_SECONDS <= 0.5
+    assert "pact-wait DUPLICATE" in capsys.readouterr().err
+
+
+def test_real_reaper_pass_over_a_stale_lock_does_not_refuse_a_watcher(
+    tmp_path, monkeypatch, capsys
+):
+    """The real reaper and the real watcher on one stale lock file: the
+    watcher's first try lands while the reaper holds the flock, its pause
+    spans the reaper's unlink and release, and it then watches."""
+    import session_end
+    from contextlib import contextmanager
+
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    path.parent.mkdir(parents=True)
+    path.write_text("", encoding="utf-8")
+    stale = time.time() - 40 * 86400
+    os.utime(path, (stale, stale))
+    original = state_file.hold_lock_nonblocking
+    watcher_pausing = threading.Event()
+    reaper_done = threading.Event()
+    result = []
+
+    def _pause(_seconds):
+        watcher_pausing.set()
+        assert reaper_done.wait(timeout=10)
+
+    monkeypatch.setattr(pact_wait.time, "sleep", _pause)
+    watcher = threading.Thread(target=lambda: result.append(
+        pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", 5, tasks_base_dir=str(tasks_base)
+        )
+    ))
+
+    @contextmanager
+    def arm_while_reaper_holds(lock_path, base, **kwargs):
+        with original(lock_path, base, **kwargs) as lock_fd:
+            if kwargs.get("create") is False:
+                watcher.start()
+                assert watcher_pausing.wait(timeout=10)
+            yield lock_fd
+
+    monkeypatch.setattr(state_file, "hold_lock_nonblocking", arm_while_reaper_holds)
+    try:
+        assert session_end.cleanup_old_filler_state(
+            state_base_dir=str(path.parent)
+        ) == (1, 0)
+    finally:
+        reaper_done.set()
+        if watcher.ident is not None:
+            watcher.join(timeout=10)
+    assert result == [pact_wait.EXIT_FIRED]
+    assert "DUPLICATE" not in capsys.readouterr().err
+
+
+# --- exclusion is per launching session -------------------------------------
+
+
+def _launcher_env(config, session, pid):
+    env = {k: v for k, v in os.environ.items() if k not in pact_wait._LAUNCHER_ENV}
+    env["CLAUDE_CONFIG_DIR"] = str(config)
+    if session is not None:
+        env.update(CLAUDE_CODE_SESSION_ID=session, CLAUDE_PID=pid)
+    return env
+
+
+def _watch(tasks_base, env, deadline, *, wait=True):
+    command = [
+        sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+        "--team", "team-a", "--task", "7", "--predicate", "handoff",
+        "--tasks-base-dir", str(tasks_base), "--deadline", str(deadline),
+    ]
+    if wait:
+        return subprocess.run(
+            command, capture_output=True, text=True, env=env, timeout=30, check=False,
+        )
+    return subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+    )
+
+
+def _await_incumbent_lock(monkeypatch, config, tasks_base, session, pid):
+    """Block until the incumbent launched with this identity holds its lock."""
+    for name in pact_wait._LAUNCHER_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    if session is not None:
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
+        monkeypatch.setenv("CLAUDE_PID", pid)
+    lock_path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    give_up = time.monotonic() + 10
+    while True:
+        try:
+            with state_file.hold_lock_nonblocking(lock_path, config):
+                pass
+        except state_file.AlreadyLocked:
+            return
+        assert time.monotonic() < give_up, "incumbent never took its lock"
+        time.sleep(0.02)
+
+
+@pytest.mark.parametrize(
+    "contender,expected,phrase",
+    [
+        (("session-one", "101"), pact_wait.EXIT_TERMINAL, "launched from this same session"),
+        (("session-two", "202"), pact_wait.EXIT_EXPIRED, "pact-wait EXPIRED"),
+        (("session-one", "303"), pact_wait.EXIT_EXPIRED, "pact-wait EXPIRED"),
+    ],
+    ids=["same-launcher", "other-session", "same-session-new-process"],
+)
+def test_duplicate_exclusion_is_per_launching_session(
+    tmp_path, monkeypatch, contender, expected, phrase
+):
+    """Real watcher processes on one target: the same launcher's second arm
+    is a DUPLICATE; a different launcher runs its own watch (here to its
+    short deadline), and the incumbent still fires."""
+    config, tasks_base = tmp_path / "config", tmp_path / "tasks"
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    incumbent = _watch(
+        tasks_base, _launcher_env(config, "session-one", "101"), 20, wait=False
+    )
+    try:
+        _await_incumbent_lock(monkeypatch, config, tasks_base, "session-one", "101")
+        second = _watch(tasks_base, _launcher_env(config, *contender), 0.5)
+        assert second.returncode == expected, second.stderr
+        assert phrase in second.stderr
+        assert ("DUPLICATE" in second.stderr) is (expected == pact_wait.EXIT_TERMINAL)
+        _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
+        stdout, stderr = incumbent.communicate(timeout=20)
+        assert incumbent.returncode == pact_wait.EXIT_FIRED, stderr
+    finally:
+        if incumbent.poll() is None:
+            incumbent.terminate()
+            incumbent.communicate(timeout=5)
+
+
+def test_unidentified_launchers_share_one_key_and_the_line_says_so(
+    tmp_path, monkeypatch
+):
+    """With no session identity in the environment the key carries no
+    launcher: a second watcher is refused, and the line does not claim the
+    holder is this session's own."""
+    config, tasks_base = tmp_path / "config", tmp_path / "tasks"
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    env = _launcher_env(config, None, None)
+    incumbent = _watch(tasks_base, env, 20, wait=False)
+    try:
+        _await_incumbent_lock(monkeypatch, config, tasks_base, None, None)
+        second = _watch(tasks_base, env, 0.5)
+        assert second.returncode == pact_wait.EXIT_TERMINAL, second.stderr
+        assert "DUPLICATE" in second.stderr
+        assert "launcher unidentified" in second.stderr
+        assert "wait for it to exit and re-arm" in second.stderr
+        assert "this same session" not in second.stderr
+    finally:
+        incumbent.terminate()
+        incumbent.communicate(timeout=5)
+
+
+def test_launcher_identity_reads_only_the_two_session_variables(monkeypatch):
+    for name in pact_wait._LAUNCHER_ENV:
+        monkeypatch.delenv(name, raising=False)
+    assert pact_wait._launcher_identity() is None
+    monkeypatch.setenv("CLAUDE_PID", " 42 ")
+    assert pact_wait._launcher_identity() == ["", "42"]
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "abc")
+    assert pact_wait._launcher_identity() == ["abc", "42"]

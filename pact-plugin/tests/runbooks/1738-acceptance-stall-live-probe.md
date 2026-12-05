@@ -42,7 +42,8 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
 3. At the third counted non-resolution call, require exit-0 hook JSON with
    top-level `continue:false`, a `stopReason` equal to the denial reason, and a
    denied PreToolUse call. The reason must name every pending task id with its
-   owner. The count is per pending set and persists across turns and user
+   owner and end with the ways out: accept or reject with the paired wake,
+   delete the task, or stop its owner. The count is per pending set and persists across turns and user
    prompts; `AskUserQuestion` and `ToolSearch` are not counted. Require the
    filler hook's independent denial evidence when its exact filler shape is
    used; do not require filler suppression.
@@ -64,8 +65,10 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    its task under the state key `acceptance_wakes`; the `acceptance_stall`
    section is not written. Each paired wake, a `SendMessage` to that task's
    owner whose text names `Task #<id>`, is allowed without changing the count,
-   and the identical message sent again stays allowed. A message to another
-   recipient, or one that does not name the task, is counted.
+   and the identical message sent again stays allowed until a different
+   message is sent to that owner; after that the old wake text is counted. A
+   message to another recipient, or one that does not name the task, is
+   counted.
 3. A failed acceptance leaves the signature and stopped latch unchanged. A
    successful acceptance changes the target set. Rejection-current selection
    removes the rejected submission until revision 2 arrives with new content.
@@ -86,15 +89,26 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    byte-identical state. A `TaskUpdate` with `status="deleted"` on a pending
    gate, and a shutdown request or `TaskStop` aimed at a pending gate's owner,
    are allowed; the same calls aimed at any other task or member are counted.
+   The gate recognises the owner by its bare name, by the agent id the team
+   config records for it, and by its in-process agent id. Record the exact
+   `task_id` or `shell_id` value the live `TaskStop` carried and whether the
+   call was counted; an id in any other shape is counted, and is a finding.
 
 ## 4. Watcher exclusion and reachability arms
 
 1. Arm one absent HANDOFF target, then attempt the same team/task/predicate
-   while it is live. The contender exits 4 before polling. Its stderr line
-   starts `pact-wait DUPLICATE` and carries the raw team, sanitized task,
-   predicate, covered revision, and the holder's pid and lock time; the pid must
-   equal the incumbent's. The incumbent's deadline is unchanged. Different
-   teams, tasks, and predicates remain independent.
+   from the same session while it is live. The contender exits 4 before
+   polling, about 0.2 s later than an uncontended arm starts. Its stderr line
+   starts `pact-wait DUPLICATE`, carries the raw team, sanitized task,
+   predicate, covered revision, and the live holder's pid and lock time, and
+   says the holder was launched from this same session; the pid must equal the
+   incumbent's. The incumbent's deadline is unchanged. Different teams, tasks,
+   and predicates remain independent. A different session (another session id
+   or another `claude` process) arming the same target runs its own watcher.
+   With neither `CLAUDE_CODE_SESSION_ID` nor `CLAUDE_PID` in the environment,
+   a second arm is refused and the line says the launcher is unidentified.
+   Where a separate-process teammate is available, record the two values its
+   shell reports beside the lead's.
 2. Reject revision 1 while the incumbent remains live. A same-identity contender
    still rejects and reports covered revision 2. Write revised content with
    `revision_number=2`; the incumbent fires. After fire, expiry, terminal
@@ -105,7 +119,8 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    during polling exits 4. A corrupt, unreadable, or oversized blocker record
    is reachability-unknown: the watcher tolerates it for one read and exits 4
    naming the unknown ids on the second consecutive read. A blocker whose
-   record does not exist counts as closed for the watcher. On the lifecycle
+   record does not exist, or whose status is `deleted`, counts as closed for
+   the watcher. On the lifecycle
    side, a write whose arm is withheld only by unreadable blockers (including
    one added by that write whose record is missing) produces the
    `wait_arm_withheld_unreadable_blockers` advisory. After unblock, a fresh arm
@@ -176,7 +191,8 @@ Neither the acceptances nor the waivers rewrite any RED row as a PASS.
 - All four runs predate the later hook changes: per-task wake credits, the
   stop text naming pending tasks, the uncounted tools and owner stops, the
   shared rejection predicate, the config-dir state root, the holder record,
-  and the unlocked-watch fallback. They are evidence for the hooks at their
+  the unlocked-watch fallback, the owner-stop id shapes, wake-credit
+  retirement, the per-session lock key, and the contended-lock retry. They are evidence for the hooks at their
   own source HEADs only, not for the final head.
 
 ### Final-head live probe (pending)
@@ -186,11 +202,13 @@ means not run.
 
 | Run date (UTC) | Source HEAD / version | Operator / subject | Arm | Result | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| | | | 2. Terminal + drain, stop text names pending tasks | | |
-| | | | 3.1-3.4 Role control, ordered accept/reject/revision sequence | | |
+| | | | 2. Terminal + drain, stop text names pending tasks and the ways out | | |
+| | | | 3.1-3.4 Role control, ordered accept/reject/revision sequence, wake re-send before and after another message | | |
 | | | | 3.5 Batched accepts then wakes | | |
 | | | | 3.6 Accept + wake in one message | | |
-| | | | 3.7 Uncounted tools, delete, owner stop | | |
-| | | | 4. Watcher exclusion and reachability | | |
+| | | | 3.7 Uncounted tools, delete, owner stop (the id `TaskStop` carried) | | |
+| | | | 4.1 Same-session duplicate refused; another session runs its own watcher | | |
+| | | | 4.1 Separate-process teammate's session id and process id | | |
+| | | | 4.2-4.6 Revision follow, reachability, launch forms, residue, lock unavailable | | |
 | | | | 5. Stock control | | |
 | | | | Restore + stock smokes | | |

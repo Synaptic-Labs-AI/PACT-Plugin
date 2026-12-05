@@ -919,3 +919,35 @@ def test_oversized_blocker_is_unknown(tmp_path):
 
     assert result.open_ids == ()
     assert result.unknown_ids == ("1",)
+
+
+@pytest.mark.parametrize(
+    "status,open_ids",
+    [("deleted", ()), ("completed", ()), ("pending", ("1",)), ("in_progress", ("1",))],
+)
+def test_deleted_blocker_record_is_closed(tmp_path, status, open_ids):
+    """A blocker record that still exists with status deleted gates nothing,
+    like a completed one; a live one stays open."""
+    import json
+    from task_utils import open_blocker_ids
+
+    team = tmp_path / "team-a"
+    team.mkdir()
+    (team / "1.json").write_text(json.dumps({"id": "1", "status": status}))
+    evaluation = open_blocker_ids(
+        {"blockedBy": ["1"]}, "team-a", tasks_base_dir=str(tmp_path)
+    )
+    assert evaluation.open_ids == open_ids
+    assert evaluation.unknown_ids == ()
+
+
+def test_one_task_id_normaliser_serves_the_evaluator_and_the_lifecycle_gate():
+    import task_lifecycle_gate
+    import task_utils
+    from shared.task_utils import normalize_task_id
+
+    assert task_lifecycle_gate._norm_id is normalize_task_id
+    assert not hasattr(task_utils, "_blocker_id")
+    assert [normalize_task_id(v) for v in (7, " 7 ", True, None, "")] == [
+        "7", "7", "", "", "",
+    ]

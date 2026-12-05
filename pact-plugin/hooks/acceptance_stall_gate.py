@@ -6,8 +6,10 @@ Used by: hooks.json as an all-tool PreToolUse entry; the state shares
 wait_filler_gate.py's locked per-session file. Acceptance and rejection remain
 lead actions; this hook only counts non-resolution calls and stops the turn.
 
-The shared package is imported only after the cheap frame checks, because the
-hook runs on every tool call of every session and most frames are not a lead's.
+The hook runs on every tool call of every session, so a frame of another event,
+an uncounted tool, or a frame whose agent_type is not a lead spelling exits
+before the shared package is imported. A frame with a lead agent_type, or with
+none, pays for that import.
 """
 
 from __future__ import annotations
@@ -148,10 +150,37 @@ def is_resolution(
     return resolution_decision(tool_name, tool_input, pending) is not None
 
 
+def _names_pending_owner(
+    target: object, pending: list[PendingTeachback], team: str
+) -> bool:
+    """True iff `target` is a pending gate's owner under a spelling this hook
+    can attribute: the bare name, the agent id the team config records for
+    that member, or the in-process agent id built from the name. Any other id
+    (a background-task id, for one) cannot be tied to a member here."""
+    if not isinstance(target, str):
+        return False
+    target = target.strip()
+    owners = {entry.owner.strip() for entry in pending}
+    if target in owners or any(
+        re.fullmatch(re.escape(f"a{owner}-") + "[0-9a-f]{16}", target)
+        for owner in owners
+    ):
+        return True
+    from shared import pact_context
+
+    return any(
+        isinstance(member.get("name"), str)
+        and member["name"] in owners
+        and member.get("agentId") == target
+        for member in pact_context.iter_team_members(team)
+    )
+
+
 def is_owner_stop(
     tool_name: object,
     tool_input: object,
     pending: list[PendingTeachback],
+    team: str = "",
 ) -> bool:
     """True for a shutdown request or a stop aimed at a pending gate's owner."""
     if not isinstance(tool_input, dict):
@@ -165,9 +194,7 @@ def is_owner_stop(
         target = tool_input.get("to")
     else:
         return False
-    return isinstance(target, str) and target.strip() in {
-        entry.owner.strip() for entry in pending
-    }
+    return _names_pending_owner(target, pending, team)
 
 
 def _valid_stall(value: object) -> bool:
@@ -373,6 +400,26 @@ def _matching_wake(
     return None
 
 
+def _without_answered_credits(credits: dict, team: str, tool_input: object) -> dict:
+    """The credits left after a message that is not a credited wake: those of
+    its recipient whose wake was already sent are retired, so that wake's text
+    stops being free once the lead has moved on to another message. A credit
+    whose wake was never sent is kept."""
+    recipient = tool_input.get("to") if isinstance(tool_input, dict) else None
+    if not isinstance(recipient, str):
+        return credits
+    return {
+        task_id: credit
+        for task_id, credit in credits.items()
+        if not (
+            _credit_shape(credit)
+            and credit["team"] == team
+            and credit["owner"].strip() == recipient.strip()
+            and credit.get("message_sha256") is not None
+        )
+    }
+
+
 def _advance_persisted(
     frame: dict,
     team: str,
@@ -397,12 +444,23 @@ def _advance_persisted(
                     True,
                     False,
                 )
+            kept = _without_answered_credits(credits, team, wake_input)
             if not pending:
-                return json.dumps(data), False, False
+                if kept == credits:
+                    return json.dumps(data), False, False
+                return (
+                    _with_section_key(data, section, agent_key, _WAKE_FIELD, kept),
+                    True,
+                    False,
+                )
 
         current = section.get("acceptance_stall")
         new, terminal = advance_stall(current, team=team, signature=signature)
-        if new == current:
+        # A denied message was never sent, so it retires nothing.
+        if wake_input is not None and not terminal and kept != credits:
+            section = dict(section)
+            section[_WAKE_FIELD] = kept
+        elif new == current:
             return json.dumps(data), False, terminal
         return (
             _with_section_key(data, section, agent_key, "acceptance_stall", new),
@@ -426,7 +484,8 @@ def terminal_reason(pending: list[PendingTeachback]) -> str:
         "PACT acceptance-stall: ended this turn after 3 non-resolution calls "
         "with valid teachbacks awaiting acceptance. The denied call did not run. "
         f"Pending: {named}. "
-        "Accept or reject each pending teachback and send its paired wake."
+        "Accept or reject each pending teachback and send its paired wake, "
+        "or delete the task or stop its owner."
     )
 
 
@@ -459,9 +518,10 @@ def main() -> int:
             return 0
         agent_type = frame.get("agent_type")
         lead_typed = isinstance(agent_type, str) and agent_type in _LEAD_AGENT_TYPES
-        # A subagent or in-process teammate frame carries an agent_id and a
-        # teammate frame a non-lead agent_type; the lead's own frame has neither.
-        if frame.get("agent_id") or (agent_type and not lead_typed):
+        # Teammate and subagent frames name a non-lead agent_type. Role is
+        # decided on agent_type alone: some teammate frames carry no other
+        # identity field.
+        if agent_type and not lead_typed:
             print(_ALLOW_OUTPUT)
             return 0
 
@@ -471,7 +531,7 @@ def main() -> int:
         if not identity.store_team:
             print(_ALLOW_OUTPUT)
             return 0
-        if not lead_typed and not pact_context.is_lead_session_frame(
+        if not pact_context.is_lead(frame) and not pact_context.is_lead_session_frame(
             frame, identity.member_team
         ):
             print(_ALLOW_OUTPUT)
@@ -483,7 +543,7 @@ def main() -> int:
             _record_decision(frame, identity.store_team, *decision)
             print(_ALLOW_OUTPUT)
             return 0
-        if is_owner_stop(tool_name, tool_input, pending):
+        if is_owner_stop(tool_name, tool_input, pending, identity.member_team):
             print(_ALLOW_OUTPUT)
             return 0
         if not pending and not (

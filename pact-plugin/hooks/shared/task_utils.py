@@ -741,7 +741,11 @@ class BlockerEvaluation(NamedTuple):
     unknown_ids: tuple[str, ...]
 
 
-def _blocker_id(value: object) -> str:
+def normalize_task_id(value: object) -> str:
+    """A task id as the store compares it: an int (not bool) or a non-empty
+    string becomes its stripped string form; anything else names no task
+    and becomes "". The store mixes id types, so ids are compared only in
+    this form."""
     if isinstance(value, bool):
         return ""
     if isinstance(value, int):
@@ -753,7 +757,7 @@ def _blocker_ids(source: object) -> list[str]:
     if not isinstance(source, list):
         return []
     return list(dict.fromkeys(
-        value for item in source if (value := _blocker_id(item))
+        value for item in source if (value := normalize_task_id(item))
     ))
 
 
@@ -822,7 +826,7 @@ def open_blocker_ids(
     added_ids = _blocker_ids(added)
     ids = list(dict.fromkeys(existing + added_ids))
     done_ids = {
-        value for item in done if (value := _blocker_id(item))
+        value for item in done if (value := normalize_task_id(item))
     } if isinstance(done, (set, frozenset, list, tuple)) else set()
     ids = [task_id for task_id in ids if task_id not in done_ids]
     team_dir = task_dir_for(store_team, tasks_base_dir=tasks_base_dir)
@@ -842,7 +846,7 @@ def open_blocker_ids(
                 unknown_ids.append(task_id)
         elif status != "ok":
             unknown_ids.append(task_id)
-        elif record.get("status") != "completed":
+        elif record.get("status") not in ("completed", "deleted"):
             open_ids.append(task_id)
     return BlockerEvaluation(tuple(open_ids), tuple(unknown_ids))
 

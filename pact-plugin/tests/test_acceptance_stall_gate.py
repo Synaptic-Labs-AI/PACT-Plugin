@@ -4,10 +4,11 @@ The hook runs as a subprocess against real team, task and state files, and
 each guard clause in the hook has an arm here that fails when it is removed.
 
 REVERT-CARDINALITY NON-VACUITY: reverting the non-lead agent_type exit in an
-isolated copy fails exactly two arms, and no others:
-test_stopped_role_control_precedes_acceptance_and_preserves_state, which
-catches the teammate-shaped call writing the previously byte-identical stopped
-state, and the teammate arm of the shared-import probe.
+isolated copy fails these arms and no others:
+test_stopped_role_control_precedes_acceptance_and_preserves_state and the two
+in-process arms of test_teammate_and_subagent_frames_are_never_the_lead, which
+catch the teammate-shaped call writing the previously byte-identical stopped
+state, and the teammate and subagent arms of the shared-import probe.
 """
 
 from __future__ import annotations
@@ -33,7 +34,10 @@ TERMINAL_PREFIX = (
     "with valid teachbacks awaiting acceptance. The denied call did not run. "
     "Pending: "
 )
-TERMINAL_SUFFIX = ". Accept or reject each pending teachback and send its paired wake."
+TERMINAL_SUFFIX = (
+    ". Accept or reject each pending teachback and send its paired wake, "
+    "or delete the task or stop its owner."
+)
 
 
 def _write_json(path: Path, value: object) -> None:
@@ -74,11 +78,16 @@ class Seam:
         members = [
             {
                 "name": f"coder-{index}",
+                "agentId": f"coder-{index}@{TEAM}",
                 "agentType": "pact-backend-coder",
             }
             for index in range(1, 6)
         ]
-        members.append({"name": "secretary", "agentType": "pact-secretary"})
+        members.append({
+            "name": "secretary",
+            "agentId": f"secretary@{TEAM}",
+            "agentType": "pact-secretary",
+        })
         _write_json(
             self.config / "teams" / TEAM / "config.json",
             {"leadSessionId": LEAD_SESSION, "members": members},
@@ -894,8 +903,13 @@ def test_deleting_a_pending_gate_is_a_resolution(seam):
         ("SendMessage", {"to": "coder-1", "message": {"type": "shutdown_request"}}),
         ("TaskStop", {"task_id": "coder-1"}),
         ("TaskStop", {"shell_id": "coder-1"}),
+        ("TaskStop", {"task_id": f"coder-1@{TEAM}"}),
+        ("TaskStop", {"task_id": "acoder-1-0123456789abcdef"}),
+        ("SendMessage", {"to": f"coder-1@{TEAM}", "message": {"type": "shutdown_request"}}),
     ],
-    ids=["shutdown-request", "task-stop", "task-stop-by-shell-id"],
+    ids=["shutdown-request", "task-stop", "task-stop-by-shell-id",
+         "task-stop-by-team-agent-id", "task-stop-by-in-process-agent-id",
+         "shutdown-request-by-team-agent-id"],
 )
 def test_stopping_a_pending_owner_is_allowed_while_stopped(seam, tool_name, tool_input):
     before = seam.seed_stopped()
@@ -909,8 +923,14 @@ def test_stopping_a_pending_owner_is_allowed_while_stopped(seam, tool_name, tool
         ("SendMessage", {"to": "secretary", "message": {"type": "shutdown_request"}}),
         ("SendMessage", {"to": "coder-1", "message": {"type": "plan_approval_response"}}),
         ("TaskStop", {"task_id": "b1234567"}),
+        ("TaskStop", {"task_id": f"secretary@{TEAM}"}),
+        ("TaskStop", {"task_id": "coder-1@another-team"}),
+        ("TaskStop", {"task_id": "acoder-1-0123456789abcdefX"}),
+        ("TaskStop", {"task_id": "asecretary-0123456789abcdef"}),
     ],
-    ids=["shutdown-of-non-owner", "other-structured-message", "stop-of-non-owner"],
+    ids=["shutdown-of-non-owner", "other-structured-message", "stop-of-non-owner",
+         "team-agent-id-of-non-owner", "agent-id-in-another-team",
+         "malformed-in-process-agent-id", "in-process-agent-id-of-non-owner"],
 )
 def test_stops_aimed_elsewhere_stay_contained(seam, tool_name, tool_input):
     seam.seed_stopped()
@@ -918,6 +938,63 @@ def test_stops_aimed_elsewhere_stay_contained(seam, tool_name, tool_input):
 
 
 # --- paired wakes in any order ------------------------------------------------
+
+
+def test_sent_wake_stops_being_free_after_another_message_to_that_owner(seam):
+    """The identical wake stays free as a retry, until a different message to
+    its recipient shows the lead has moved on; then it is an ordinary message."""
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    seam.land("101", status="completed")
+    for _ in range(2):
+        _allow(seam.invoke("SendMessage", seam.wake_input()))
+    assert "acceptance_stall" not in json.loads(seam.state_path.read_text())[LEAD_TYPE]
+    _allow(seam.invoke("SendMessage", {"to": "coder-1", "message": "unrelated note"}))
+    assert seam.stall()["count"] == 1
+    _allow(seam.invoke("SendMessage", seam.wake_input()))
+    assert seam.stall()["count"] == 2
+
+
+def test_unsent_wake_survives_another_message_to_that_owner(seam):
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    seam.land("101", status="completed")
+    _allow(seam.invoke("SendMessage", {"to": "coder-1", "message": "unrelated note"}))
+    assert seam.stall()["count"] == 1
+    _allow(seam.invoke("SendMessage", seam.wake_input()))
+    assert seam.stall()["count"] == 1
+
+
+def test_message_to_someone_else_retires_no_credit(seam):
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    seam.land("101", status="completed")
+    _allow(seam.invoke("SendMessage", seam.wake_input()))
+    _allow(seam.invoke("SendMessage", {"to": "coder-2", "message": "unrelated note"}))
+    assert seam.stall()["count"] == 1
+    _allow(seam.invoke("SendMessage", seam.wake_input()))
+    assert seam.stall()["count"] == 1
+
+
+def test_denied_message_retires_no_credit(seam):
+    """While stopped, a different message to the woken owner is denied and so
+    was never sent; the identical wake stays a free retry."""
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    seam.land("101", status="completed")
+    _allow(seam.invoke("SendMessage", seam.wake_input()))
+    _allow(seam.invoke())
+    _allow(seam.invoke())
+    _terminal(seam.invoke())
+    _terminal(seam.invoke("SendMessage", {"to": "coder-1", "message": "unrelated note"}))
+    _allow(seam.invoke("SendMessage", seam.wake_input()))
+
+
+def test_sent_wake_is_retired_with_no_teachback_pending(seam):
+    for number in range(2, 6):
+        (seam.tasks_dir / f"{100 + number}.json").unlink()
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    seam.land("101", status="completed")
+    _allow(seam.invoke("SendMessage", seam.wake_input()))
+    _allow(seam.invoke("SendMessage", {"to": "coder-1", "message": "unrelated note"}))
+    credits = json.loads(seam.state_path.read_text())[LEAD_TYPE]["acceptance_wakes"]
+    assert credits == {}
 
 
 def test_batched_accepts_then_batched_wakes_are_all_free(seam):
@@ -963,15 +1040,42 @@ def test_wake_reference_is_case_insensitive_but_bound_to_the_exact_id(seam):
 # --- frames that are not the lead's ------------------------------------------
 
 
-def test_subagent_frame_without_agent_type_is_not_the_lead(seam):
-    """A subagent in the lead's session shares its session id; its agent_id is
-    what tells it apart when no agent_type is present."""
-    subagent = {"agent_id": "a41556261a05e62df"}
-    _allow(seam.invoke(role="plain", extra=subagent))
-    assert not seam.state_path.exists()
-    _allow(seam.invoke(role="plain"))  # the same frame without it is the lead
+OWN_SESSION = "cccccccc-0000-4000-8000-000000000103"
+
+
+@pytest.mark.parametrize(
+    "session_id, identity",
+    [
+        # In the lead's process the frame shares the lead's session id.
+        (LEAD_SESSION, {"agent_type": "coder-1", "agent_id": "acoder-1-0123456789abcdef"}),
+        (LEAD_SESSION, {"agent_type": "general-purpose", "agent_id": "a41556261a05e62df"}),
+        # In its own process it has its own session id and no agent_id.
+        (OWN_SESSION, {"agent_type": "pact-test-engineer"}),
+        (OWN_SESSION, {"agent_type": "pact-test-engineer", "team_name": TEAM}),
+    ],
+    ids=["in-process-teammate", "in-process-subagent", "own-process-teammate",
+         "own-process-teammate-naming-the-team"],
+)
+def test_teammate_and_subagent_frames_are_never_the_lead(seam, session_id, identity):
+    """While the lead is stopped, a non-lead agent_type is allowed again and
+    again and leaves the state untouched, in either process layout."""
+    before = seam.seed_stopped()
+    for _ in range(4):
+        _allow(seam.invoke(role="plain", session_id=session_id, extra=identity))
+    assert seam.state_path.read_bytes() == before
+    _terminal(seam.invoke())
+
+
+def test_agent_id_presence_does_not_decide_the_role(seam):
+    """An untyped frame in the lead's session is counted as the lead with or
+    without an agent_id: own-process frames never carry one, so its presence
+    says nothing about role."""
+    _allow(seam.invoke(role="plain", extra={"agent_id": "a41556261a05e62df"}))
     state = json.loads(seam.state_path.read_text(encoding="utf-8"))
     assert state[""]["acceptance_stall"]["count"] == 1
+    _allow(seam.invoke(role="plain"))
+    state = json.loads(seam.state_path.read_text(encoding="utf-8"))
+    assert state[""]["acceptance_stall"]["count"] == 2
 
 
 def test_local_lead_spellings_match_the_shared_set():
@@ -996,13 +1100,19 @@ print("shared" in sys.modules, file=sys.stderr)
     "frame_kwargs, loads_shared",
     [
         ({"role": "teammate"}, "False"),
-        ({"role": "plain", "extra": {"agent_id": "a41556261a05e62df"}}, "False"),
+        (
+            {"role": "plain", "extra": {
+                "agent_type": "general-purpose", "agent_id": "a41556261a05e62df",
+            }},
+            "False",
+        ),
         ({"tool_name": "AskUserQuestion"}, "False"),
         ({}, "True"),
+        ({"role": "plain"}, "True"),
     ],
-    ids=["teammate", "subagent", "uncounted-tool", "lead"],
+    ids=["teammate", "subagent", "uncounted-tool", "lead", "untyped"],
 )
-def test_frames_that_cannot_be_the_lead_exit_before_the_shared_import(
+def test_non_lead_agent_types_and_uncounted_tools_exit_before_the_shared_import(
     seam, frame_kwargs, loads_shared
 ):
     kwargs = {"tool_name": "TaskGet", "tool_input": {"taskId": "101"}, **frame_kwargs}
@@ -1156,8 +1266,9 @@ def test_second_different_message_naming_the_decided_task_is_counted(seam):
     follow_up = {"to": "coder-1", "message": "Task #101: one more thing"}
     _allow(seam.invoke("SendMessage", follow_up))
     assert seam.stall()["count"] == 1
-    _allow(seam.invoke("SendMessage", seam.wake_input()))  # the recorded wake again
-    assert seam.stall()["count"] == 1
+    # The follow-up retired the credit, so the recorded wake now counts too.
+    _allow(seam.invoke("SendMessage", seam.wake_input()))
+    assert seam.stall()["count"] == 2
 
 
 def test_wake_after_the_decided_gate_changed_owner_is_counted(seam):

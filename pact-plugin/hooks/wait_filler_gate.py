@@ -166,9 +166,10 @@ WAIT_CONDITIONS = {
 ARM_THEN = (
     "the watcher exits 0 when the deliverable lands, 3 when the deadline "
     "passes without it, 4 when it cannot watch at all; a DUPLICATE exit "
-    "means another process, named by pid in that line, already watches the "
-    "target — do not arm another; if you did not launch that process, wait "
-    "for it to exit and re-arm"
+    "means a watcher this session launched earlier already watches the "
+    "target, and that line names its pid when it can be read — do not arm "
+    "another: its exit notifies you; if that line says the launcher is "
+    "unidentified, wait for that process to exit and re-arm"
 )
 _TIER3_HEADER = (
     "FILLER-LOCK: this exact call has been denied {count} times this "

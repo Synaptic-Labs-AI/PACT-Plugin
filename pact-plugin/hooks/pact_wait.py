@@ -42,12 +42,22 @@ Duplicate exclusion is the flock held on each lock file for the life of the
 watch, released on every return or exception. The lock file's content (the
 holder's pid and the UTC time it took the lock) is written for the DUPLICATE
 diagnostic only and decides nothing; lock existence is not liveness. A lock
+found held is tried once more after a 0.2 s pause before the arm is refused,
+so the reaper's momentary hold on a stale lock file is not read as a watcher;
+a true duplicate is refused 0.2 s later than it otherwise would be. A lock
 file left behind is removed by the filler-state TTL reaper once it is old and
 unheld. Exclusion is auxiliary to the wait: when a lock file cannot be created
 or opened, the watcher says so on stderr and polls without it.
 
-What the two locks cover: a second watcher for the same task and predicate
-armed through the same team-directory path, including after that directory
+Exclusion is per launching session: the lock keys include the session id and
+process id the harness puts in the environment of every command a session
+runs, so two sessions watching one target each run their own watcher and each
+gets its own wake, while one session arming the same watch twice is refused.
+With neither variable set the keys carry no launcher and any second watcher
+is refused; the DUPLICATE line says which case it is.
+
+What the two locks cover, for one launcher: a second watcher for the same task
+and predicate armed through the same team-directory path, including after that directory
 was deleted and recreated; and one armed through another name that resolves
 to the same directory at that moment. Not covered: a team name that is a
 symlink retargeted to a different directory while a watch runs (neither key
@@ -107,6 +117,12 @@ _TRANSIENT_FAILURES = (
     wait_target.EVAL_TARGET_CORRUPT,
     wait_target.EVAL_TARGET_REACHABILITY_UNKNOWN,
 )
+
+# A lock found held is tried once more after this pause before the arm is
+# refused as a duplicate. The session-end reaper holds a stale lock file's
+# flock for the instant it takes to unlink it; a watcher holds its lock for
+# the whole watch, so it is still there after the pause and the reaper is not.
+_CONTENDED_RETRY_PAUSE_SECONDS = 0.2
 
 # Bound on the holder record read back for the DUPLICATE diagnostic.
 _HOLDER_RECORD_MAX_BYTES = 256
@@ -190,11 +206,26 @@ def _team_directory_identity(team_name: str, tasks_base_dir: str | None) -> list
     return ["invalid", team_name]
 
 
+# Environment variables the harness gives every command an agent session
+# runs: the session's id and the pid of its process. Together they name the
+# session whose turn a watcher's exit starts.
+_LAUNCHER_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID")
+
+
+def _launcher_identity() -> list | None:
+    """The session that launched this watcher, or None when the environment
+    names none. Two sessions watching one target each need their own wake,
+    so each gets its own lock key; one session re-arming keeps one key."""
+    values = [os.environ.get(name, "").strip() for name in _LAUNCHER_ENV]
+    return values if any(values) else None
+
+
 def _lock_path_for_identity(identity: list, task_id: str, predicate_name: str):
-    serialized = json.dumps(
-        [identity, sanitize_task_id(task_id), predicate_name],
-        separators=(",", ":"),
-    )
+    key = [identity, sanitize_task_id(task_id), predicate_name]
+    launcher = _launcher_identity()
+    if launcher is not None:
+        key.append(launcher)
+    serialized = json.dumps(key, separators=(",", ":"))
     digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
     return get_claude_config_dir() / "pact-filler-state" / f"wait-{digest}.lock"
 
@@ -379,22 +410,47 @@ def _holder_text(path) -> str:
     return f"holder pid {pid}, lock taken {locked_at}"
 
 
+def _take_watcher_lock(path, root) -> ExitStack:
+    """Take one watcher lock and return the stack that releases it.
+
+    A lock found held is tried once more after
+    _CONTENDED_RETRY_PAUSE_SECONDS; state_file.AlreadyLocked is raised only
+    when it is held both times. A lock taken on a file whose name was
+    unlinked or re-created between the open and the lock is dropped and the
+    open repeated once; a second mismatch raises OSError."""
+    paused = replaced = False
+    while True:
+        held = ExitStack()
+        try:
+            lock_fd = held.enter_context(
+                state_file.hold_lock_nonblocking(path, root)
+            )
+            if _names_locked_file(lock_fd, path):
+                _record_holder(lock_fd)
+                return held
+        except state_file.AlreadyLocked:
+            if paused:
+                raise
+            paused = True
+            time.sleep(_CONTENDED_RETRY_PAUSE_SECONDS)
+            continue
+        except BaseException:
+            held.close()
+            raise
+        held.close()
+        if replaced:
+            raise OSError(
+                f"watcher lock {path} was replaced while it was being taken"
+            )
+        replaced = True
+
+
 @contextmanager
 def _hold_watcher_lock(path, root):
     """Hold one watcher lock for the life of the watch, yielding `path`.
-
-    Raises state_file.AlreadyLocked when another process holds it. A lock
-    taken on a file whose name was unlinked or re-created between the open
-    and the lock is dropped and the open repeated once; a second mismatch
-    raises OSError."""
-    for _attempt in range(2):
-        with state_file.hold_lock_nonblocking(path, root) as lock_fd:
-            if not _names_locked_file(lock_fd, path):
-                continue
-            _record_holder(lock_fd)
-            yield path
-            return
-    raise OSError(f"watcher lock {path} was replaced while it was being taken")
+    Raises as _take_watcher_lock does, before the body runs."""
+    with _take_watcher_lock(path, root):
+        yield path
 
 
 def wait_for_deliverable(
@@ -434,14 +490,22 @@ def wait_for_deliverable(
                 team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
             )
             covered_text = "unknown" if covered is None else str(covered)
+            whose = (
+                "launched from this same session; no polling started here "
+                "and that watcher's deadline is unchanged. Its exit notifies "
+                "this session — do not arm another"
+                if _launcher_identity() is not None
+                else "launcher unidentified (the environment names no "
+                "session); no polling started here and that watcher's "
+                "deadline is unchanged. Its exit notifies whoever launched "
+                "it: if you did not launch that process, nothing will wake "
+                "you for this target — wait for it to exit and re-arm"
+            )
             print(
                 f"pact-wait DUPLICATE: task {sanitized} (raw team {team_name}, "
                 f"predicate '{predicate_name}', covered_revision={covered_text}) "
-                f"is already watched by another process ({_holder_text(path)}); "
-                "no polling started here and that watcher's deadline is "
-                "unchanged. Its exit notifies whoever launched it: if you "
-                "did not launch that process, nothing will wake you for this "
-                "target — wait for it to exit and re-arm",
+                f"is already watched by another process ({_holder_text(path)}) "
+                f"{whose}",
                 file=sys.stderr,
             )
             return EXIT_TERMINAL
