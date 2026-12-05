@@ -5004,6 +5004,13 @@ def test_arm_supply_on_work_task_wiring(tmp_path, monkeypatch, pact_context):
         status="pending",
         owner="backend-coder",  # PostToolUse: the owner write is on disk
     )
+    _seed_task_a(
+        tmp_path,
+        "test-team",
+        "A",
+        subject="backend-coder: TEACHBACK for hook core",
+        status="completed",
+    )
     payload = {
         "tool_name": "TaskUpdate",
         "tool_input": {
@@ -5118,15 +5125,15 @@ def test_no_wiring_arm_while_a_blocker_is_open(
     assert arms == []
 
 
-def test_no_wiring_arm_when_this_write_adds_an_open_blocker(
+def test_no_wiring_arm_when_the_added_blocker_is_missing(
     tmp_path, monkeypatch, pact_context
 ):
-    """The composite owner+addBlockedBy write gates the task in the same
-    write, so the blocker named in addBlockedBy holds the arm too."""
+    """An explicitly added missing blocker is reachability-unknown and holds
+    the arm; an existing pending blocker holds it too."""
     arms = _wire_work_task(
         tmp_path, monkeypatch, pact_context, [], addBlockedBy=["A"]
     )
-    assert len(arms) == 1  # A has no record yet: nothing gates the task
+    assert arms == []
     _seed_task_a(
         tmp_path, "test-team", "A",
         subject="backend-coder: TEACHBACK for hook core", status="pending",
@@ -5138,11 +5145,10 @@ def test_no_wiring_arm_when_this_write_adds_an_open_blocker(
 
 
 @pytest.mark.parametrize("status", ["completed", None])
-def test_wiring_arm_when_every_blocker_is_closed_or_unreadable(
+def test_wiring_arm_when_every_blocker_is_closed_or_drained_missing(
     tmp_path, monkeypatch, pact_context, status
 ):
-    """A completed blocker no longer gates the task, and a blocker with no
-    readable record can never complete: the wiring arm is supplied."""
+    """A completed or drained-missing blocker is closed; wiring can arm."""
     arms = _wire_work_task(tmp_path, monkeypatch, pact_context, [("A", status)])
     assert len(arms) == 1
     assert "--predicate handoff" in arms[0] and "--task B" in arms[0]
@@ -5277,6 +5283,56 @@ def test_lead_rejection_write_supplies_the_arm_for_the_revision(
     assert "deliverable rejected" in arms[0]
     assert f"--predicate {predicate}" in arms[0] and "--task 9" in arms[0]
     assert "--team test-team" in arms[0]
+
+
+@pytest.mark.parametrize("blocker_state", ["open", "unknown"])
+def test_rejection_arm_with_an_unreachable_handoff_supplies_no_arm(
+    tmp_path, monkeypatch, pact_context, blocker_state
+):
+    """A rejected HANDOFF is absent until revision; an open or unreadable
+    blocker therefore suppresses the arm instead of supplying an exit-4 watch."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    pact_context(team_name="test-team", session_id="test-session")
+    _seed_task_a(
+        tmp_path, "test-team", "A", subject="blocker", status="in_progress"
+    )
+    if blocker_state == "unknown":
+        (tmp_path / ".claude" / "tasks" / "test-team" / "A.json").write_text(
+            "{bad", encoding="utf-8"
+        )
+    _seed_task_a(
+        tmp_path, "test-team", "9", subject="implement hook core",
+        status="in_progress", owner="backend-coder", blockedBy=["A"],
+    )
+    advisories = tlg.evaluate_lifecycle(
+        _rejection_frame("9", {"handoff_rejection": dict(_REJECTION)})
+    )
+    assert not any(rule == "wait_arm_supply" for rule, _msg in advisories)
+
+
+def test_rejection_arm_with_a_present_handoff_wins_over_a_blocker(
+    tmp_path, monkeypatch, pact_context
+):
+    """A revised deliverable already on disk remains immediately watchable even
+    when a blocker is later added; deliverable presence precedes reachability."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    pact_context(team_name="test-team", session_id="test-session")
+    _seed_task_a(
+        tmp_path, "test-team", "A", subject="blocker", status="in_progress"
+    )
+    _seed_task_a(
+        tmp_path, "test-team", "9", subject="implement hook core",
+        status="in_progress", owner="backend-coder", blockedBy=["A"],
+        metadata={
+            "revision_number": 2,
+            "handoff": {"produced": "revision two"},
+            "handoff_rejection": {"revision_number": 1},
+        },
+    )
+    advisories = tlg.evaluate_lifecycle(
+        _rejection_frame("9", {"handoff_rejection": dict(_REJECTION)})
+    )
+    assert any(rule == "wait_arm_supply" for rule, _msg in advisories)
 
 
 def test_rejection_arm_is_lead_only_and_keyed_on_this_write(
@@ -6213,10 +6269,9 @@ _MEMBERS = [
 ]
 
 
-def test_a_list_valued_blocker_file_does_not_fail_the_gate(tmp_path):
-    """Through the real hook: a blocker whose task file holds a JSON list is
-    no record, so it gates nothing; the wiring write arms the work task
-    instead of failing the whole gate for the turn."""
+def test_a_list_valued_blocker_is_unknown_without_failing_the_gate(tmp_path):
+    """Through the real hook: a non-object blocker makes reachability unknown.
+    The wiring write supplies no arm and the gate reports no runtime failure."""
     sid = "aaaa1111-0000-4000-8000-000000000001"
     env, config = _hook_world(
         tmp_path, ctx_team="s-team", session_id=sid, tasks=["s-team"],
@@ -6235,7 +6290,7 @@ def test_a_list_valued_blocker_file_does_not_fail_the_gate(tmp_path):
         "tool_response": {"success": True, "taskId": "B", "updatedFields": ["owner"]},
     })
     assert "runtime failure" not in context, context
-    assert "--task B --predicate handoff" in context, context
+    assert "--task B --predicate handoff" not in context, context
 
 
 def test_config_under_session_id8_arms_against_the_uuid_store(tmp_path):
@@ -6338,3 +6393,126 @@ def test_first_submission_without_a_rejection_is_not_flagged(
                        {"handoff": {"produced": "v1"}}, {"handoff": {"produced": "v1"}},
                        agent_type="pact-backend-coder")
     assert "revised_deliverable_without_raised_revision" not in rules
+
+
+# --- unreadable blockers: the withheld arm is explained, never silent --------
+
+_WITHHELD = "no wait-watcher arm command is supplied for Task B"
+
+
+def _wiring_context(tmp_path, blocker_body):
+    """Through the real hook: the lead wires work task B, blocked by X whose
+    record on disk is `blocker_body` (None leaves X absent)."""
+    sid = "aaaa1111-0000-4000-8000-000000000001"
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    env, config = _hook_world(
+        tmp_path, ctx_team="s-team", session_id=sid, tasks=["s-team"],
+        configs={"s-team": {"leadSessionId": sid, "members": _MEMBERS}},
+    )
+    store = config / "tasks" / "s-team"
+    (store / "B.json").write_text(json.dumps({
+        "id": "B", "subject": "implement x", "status": "pending",
+        "owner": "backend-coder", "blockedBy": ["X"],
+    }))
+    if blocker_body is not None:
+        (store / "X.json").write_text(blocker_body)
+    return _run_lifecycle_hook(env, {
+        "session_id": sid, "agent_type": "PACT:pact-orchestrator",
+        "hook_event_name": "PostToolUse", "tool_name": "TaskUpdate",
+        "tool_input": {"taskId": "B", "owner": "backend-coder"},
+        "tool_response": {"success": True, "taskId": "B", "updatedFields": ["owner"]},
+    })
+
+
+@pytest.mark.parametrize("blocker_body", ["{torn", json.dumps([1])])
+def test_unreadable_blocker_withholds_the_arm_and_names_the_blocker(
+    tmp_path, blocker_body
+):
+    context = _wiring_context(tmp_path, blocker_body)
+    assert "--task B --predicate handoff" not in context, context
+    assert _WITHHELD in context, context
+    assert "blocker record(s) X could not be read" in context, context
+
+
+def test_readable_blockers_never_produce_the_withheld_advisory(tmp_path):
+    """Matched controls: a completed blocker arms, an open one stays silent
+    as before; neither is reported as unreadable."""
+    armed = _wiring_context(
+        tmp_path / "done", json.dumps({"id": "X", "status": "completed"})
+    )
+    assert "--task B --predicate handoff" in armed, armed
+    assert _WITHHELD not in armed, armed
+    held = _wiring_context(
+        tmp_path / "open", json.dumps({"id": "X", "status": "pending"})
+    )
+    assert "--task B --predicate handoff" not in held, held
+    assert _WITHHELD not in held, held
+
+
+def test_rejected_handoff_behind_an_unreadable_blocker_explains_the_withheld_arm(
+    tmp_path, monkeypatch, pact_context
+):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    pact_context(team_name="test-team", session_id="test-session")
+    _seed_task_a(
+        tmp_path, "test-team", "B",
+        subject="implement hook core", status="in_progress", owner="backend-coder",
+        blockedBy=["X"],
+        metadata={
+            "handoff": {"produced": "p"},
+            "handoff_rejection": {"revision_number": 1},
+        },
+    )
+    store = tmp_path / ".claude" / "tasks" / "test-team"
+    (store / "X.json").write_text("{torn", encoding="utf-8")
+    unreadable: dict = {}
+    arms = tlg.arm_candidates(
+        "TaskUpdate",
+        {"taskId": "B", "metadata": {"handoff_rejection": {"revision_number": 1}}},
+        {}, "test-team", unreadable=unreadable,
+    )
+    assert arms == []
+    assert unreadable == {"B": ["X"]}
+
+
+# --- blocker records come from the store as named, like the watcher ----------
+
+
+@pytest.mark.parametrize(
+    "named_status,folded_status,armed,watcher",
+    [
+        ("pending", "completed", False, "target_blocked"),
+        ("completed", "pending", True, "not_present"),
+    ],
+)
+def test_blockers_are_read_from_the_named_store_so_the_arm_matches_the_watcher(
+    tmp_path, monkeypatch, named_status, folded_status, armed, watcher
+):
+    """A store named with capitals beside a lowercase sibling: the blocker
+    that counts is the one in the store the arm command names, which is the
+    one the watcher reads. Reading the folded sibling instead would supply
+    an arm the watcher refuses, or withhold one it would run."""
+    from shared import wait_target
+
+    tasks = tmp_path / "tasks"
+    for team in ("S-Team", "s-team"):
+        (tasks / team).mkdir(parents=True)
+    if len(list(tasks.iterdir())) != 2:
+        pytest.skip("needs a case-sensitive filesystem")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    (tasks / "S-Team" / "B.json").write_text(json.dumps({
+        "id": "B", "subject": "implement x", "status": "pending",
+        "owner": "backend-coder", "blockedBy": ["X"],
+    }))
+    (tasks / "S-Team" / "X.json").write_text(
+        json.dumps({"id": "X", "status": named_status})
+    )
+    (tasks / "s-team" / "X.json").write_text(
+        json.dumps({"id": "X", "status": folded_status})
+    )
+    monkeypatch.setattr(tlg, "is_pact_specialist_owner", lambda *_a, **_k: True)
+    arms = tlg.arm_candidates(
+        "TaskUpdate", {"taskId": "B", "owner": "backend-coder"}, {}, "S-Team"
+    )
+    assert bool(arms) is armed, arms
+    assert wait_target.evaluate_target("S-Team", "B", "handoff") == watcher

@@ -11,9 +11,14 @@ name-pattern gate, skip symlinks, never rmtree non-files.
 
 import os
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
+
+import session_end
 from session_end import cleanup_old_filler_state
+from shared import state_file
 
 
 def _touch(root: Path, name: str, age_days: float) -> Path:
@@ -101,3 +106,161 @@ def test_default_root_resolves_under_claude_config_dir(
     reaped, _skipped = cleanup_old_filler_state()
     assert reaped == 1
     assert not (tmp_path / "pact-filler-state" / "stale.json").exists()
+
+
+def test_stale_watcher_lock_uses_the_same_ttl_and_live_watch_cannot_age_out(tmp_path):
+    import pact_wait
+    import session_end
+
+    root = tmp_path / "pact-filler-state"
+    stale = _touch(root, "wait-stale.lock", age_days=40)
+    fresh = _touch(root, "wait-fresh.lock", age_days=1)
+    reaped, skipped = cleanup_old_filler_state(state_base_dir=str(root))
+    assert (reaped, skipped) == (1, 0)
+    assert not stale.exists()
+    assert fresh.exists()
+    assert (
+        pact_wait.MAX_DEADLINE_SECONDS
+        < session_end._FILLER_STATE_MAX_AGE_DAYS * 86400
+    )
+
+
+def test_backdated_live_lock_survives_cleanup_and_rejects_a_contender(tmp_path):
+    root = tmp_path / "pact-filler-state"
+    stale = _touch(root, "wait-live.lock", age_days=40)
+
+    with state_file.hold_lock_nonblocking(stale, root) as incumbent_fd:
+        incumbent = os.fstat(incumbent_fd)
+        reaped, skipped = cleanup_old_filler_state(state_base_dir=str(root))
+        assert (reaped, skipped) == (0, 1)
+        assert stale.exists()
+        with pytest.raises(state_file.AlreadyLocked):
+            with state_file.hold_lock_nonblocking(stale, root):
+                raise AssertionError("a second watcher acquired the same identity")
+        current = stale.stat()
+        assert (current.st_dev, current.st_ino) == (
+            incumbent.st_dev,
+            incumbent.st_ino,
+        )
+
+    assert cleanup_old_filler_state(state_base_dir=str(root)) == (1, 0)
+    assert not stale.exists()
+
+
+def test_replaced_watcher_lock_identity_is_not_unlinked(tmp_path, monkeypatch):
+    root = tmp_path / "pact-filler-state"
+    stale = _touch(root, "wait-replaced.lock", age_days=40)
+    original = state_file.hold_lock_nonblocking
+
+    @contextmanager
+    def replace_after_lock(path, base, **kwargs):
+        with original(path, base, **kwargs) as lock_fd:
+            path.unlink()
+            _touch(root, path.name, age_days=1)
+            yield lock_fd
+
+    monkeypatch.setattr(
+        session_end.state_file, "hold_lock_nonblocking", replace_after_lock
+    )
+    assert cleanup_old_filler_state(state_base_dir=str(root)) == (0, 1)
+    assert stale.exists()
+    assert stale.stat().st_mtime > time.time() - 2 * 86400
+
+
+def _spy_on_lock(monkeypatch):
+    """Record every lock the reaper takes, still taking it for real."""
+    original = state_file.hold_lock_nonblocking
+    taken = []
+
+    @contextmanager
+    def recording(path, base, **kwargs):
+        taken.append(Path(path).name)
+        with original(path, base, **kwargs) as lock_fd:
+            yield lock_fd
+
+    monkeypatch.setattr(session_end.state_file, "hold_lock_nonblocking", recording)
+    return taken
+
+
+def test_fresh_watcher_lock_is_never_locked_by_the_reaper(tmp_path, monkeypatch):
+    """Only a lock file already past the TTL is locked: locking a fresh one
+    would make a watcher arming at that moment see its lock as held."""
+    root = tmp_path / "pact-filler-state"
+    fresh = _touch(root, "wait-fresh.lock", age_days=1)
+    stale = _touch(root, "wait-stale.lock", age_days=40)
+    taken = _spy_on_lock(monkeypatch)
+    assert cleanup_old_filler_state(state_base_dir=str(root)) == (1, 0)
+    assert taken == ["wait-stale.lock"]
+    assert fresh.exists() and not stale.exists()
+
+
+def test_watcher_arming_during_cleanup_of_a_fresh_lock_is_not_rejected(
+    tmp_path, monkeypatch
+):
+    """While the reaper is inside its pass over a fresh lock file, a watcher
+    taking that lock succeeds."""
+    root = tmp_path / "pact-filler-state"
+    fresh = _touch(root, "wait-fresh.lock", age_days=1)
+    real_stat = Path.stat
+    outcomes = []
+
+    def arm_during_stat(self, *args, **kwargs):
+        if self.name == fresh.name and not outcomes:
+            outcomes.append("arming")
+            with state_file.hold_lock_nonblocking(fresh, root):
+                outcomes.append("armed")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", arm_during_stat)
+    assert cleanup_old_filler_state(state_base_dir=str(root)) == (0, 0)
+    assert outcomes == ["arming", "armed"]
+
+
+def test_lock_renewed_before_the_reaper_locks_it_is_kept(tmp_path, monkeypatch):
+    """A watcher that took and released a stale lock between the reaper's
+    age probe and its lock has renewed the file; the age is read again
+    under the lock, so the file stays."""
+    root = tmp_path / "pact-filler-state"
+    stale = _touch(root, "wait-renewed.lock", age_days=40)
+    original = state_file.hold_lock_nonblocking
+
+    @contextmanager
+    def renew_then_lock(path, base, **kwargs):
+        os.utime(path)
+        with original(path, base, **kwargs) as lock_fd:
+            yield lock_fd
+
+    monkeypatch.setattr(session_end.state_file, "hold_lock_nonblocking", renew_then_lock)
+    assert cleanup_old_filler_state(state_base_dir=str(root)) == (0, 0)
+    assert stale.exists()
+
+
+def test_lock_file_gone_before_the_reaper_locks_it_is_not_recreated(
+    tmp_path, monkeypatch
+):
+    """The lock file is removed between the reaper's age probe and its lock.
+    The reaper counts it as skipped and leaves no file behind."""
+    root = tmp_path / "pact-filler-state"
+    stale = _touch(root, "wait-gone.lock", age_days=40)
+    original = state_file.hold_lock_nonblocking
+
+    @contextmanager
+    def unlink_then_lock(path, base, **kwargs):
+        path.unlink()
+        with original(path, base, **kwargs) as lock_fd:
+            yield lock_fd
+
+    monkeypatch.setattr(session_end.state_file, "hold_lock_nonblocking", unlink_then_lock)
+    assert cleanup_old_filler_state(state_base_dir=str(root)) == (0, 1)
+    assert not stale.exists()
+
+
+def test_only_lock_files_get_the_held_lock_exemption(tmp_path):
+    """A stale state file is reaped whether or not something holds a lock on
+    it; the live-holder skip belongs to watcher lock files alone."""
+    root = tmp_path / "pact-filler-state"
+    stale = _touch(root, "wait-notes.json", age_days=40)
+    with state_file.hold_lock_nonblocking(stale, root):
+        assert cleanup_old_filler_state(state_base_dir=str(root)) == (1, 0)
+    assert not stale.exists()
+

@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 
+import shared.teachback_schema as schema
 from shared.teachback_schema import (
     TEACHBACK_OBJECT_FIELDS,
     TEACHBACK_REASONING_RECONSTRUCTION_REQUIRED_MIN,
@@ -392,6 +393,41 @@ class TestValidatorPurity:
         # Should return malformed reason, not raise
         result = validate_reasoning_reconstruction(weird_input)
         assert result == "malformed_reasoning_reconstruction"
+
+
+# ============================================================================
+# Public five-field validators — shared by lifecycle and acceptance containment
+# ============================================================================
+
+
+def _valid_submission() -> dict:
+    return {
+        "understanding": "u",
+        "most_likely_wrong": "m",
+        "least_confident_item": "l",
+        "first_action": "f",
+        "variety_acknowledgment": {"rationale_articulates_this_dispatch": "yes"},
+    }
+
+
+class TestPublicSubmissionValidators:
+    def test_valid_five_field_submission_is_accepted(self):
+        assert schema.validate_teachback_submit(_valid_submission()) is None
+
+    def test_missing_field_keeps_the_lifecycle_message(self):
+        submission = _valid_submission()
+        del submission["first_action"]
+        assert schema.validate_teachback_submit(submission) == (
+            "metadata.teachback_submit missing required fields: first_action"
+        )
+
+    def test_variety_ack_validator_keeps_the_lifecycle_message(self):
+        assert schema.validate_variety_acknowledgment({
+            "rationale_articulates_this_dispatch": "no"
+        }) == (
+            "concern field required (non-empty string) when "
+            "rationale_articulates_this_dispatch != 'yes'"
+        )
 
 
 # ============================================================================

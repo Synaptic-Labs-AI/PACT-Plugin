@@ -34,7 +34,7 @@ if str(_hooks_dir) not in sys.path:
     sys.path.insert(0, str(_hooks_dir))
 
 from shared.error_output import hook_error_json
-from shared import check_pr_state
+from shared import check_pr_state, state_file
 import shared.pact_context as pact_context
 from shared.pact_context import (
     _UNSAFE_SLUG_CHARS_RE,
@@ -242,13 +242,13 @@ _SESSION_MAX_AGE_DAYS = 30
 # past this threshold.
 _PAUSED_SESSION_MAX_AGE_DAYS = 180
 
-# TTL for the filler-gradient counter files (issue #1657). Separate
-# constant from _SESSION_MAX_AGE_DAYS (same split rationale as the
+# TTL for filler-gradient counters, acceptance-stall state, and watcher locks.
+# Separate constant from _SESSION_MAX_AGE_DAYS (same split rationale as the
 # teams/tasks TTL fields): the counter state is bounded by session count
 # and a file is a few hundred bytes, but 30 days still caps the
-# accumulation. The dirname is owned by hooks/wait_filler_gate.py; held
-# locally here because session_end must not import a PreToolUse hook
-# module to learn a string.
+# accumulation. The dirname is shared by wait_filler_gate.py,
+# acceptance_stall_gate.py, and pact_wait.py; held locally here because
+# session_end must not import a PreToolUse hook module to learn a string.
 _FILLER_STATE_MAX_AGE_DAYS = 30
 _FILLER_STATE_DIRNAME = "pact-filler-state"
 
@@ -874,12 +874,12 @@ def cleanup_old_filler_state(
     max_age_days: int = _FILLER_STATE_MAX_AGE_DAYS,
 ) -> tuple[int, int]:
     """
-    Remove stale per-session filler-gradient counter files under
-    <config>/pact-filler-state/ (issue #1657).
+    Remove stale filler-gradient, acceptance-stall, and watcher-lock files under
+    <config>/pact-filler-state/.
 
-    The root is PACT-OWNED — only wait_filler_gate.py's state writes
-    create files there — so unlike cleanup_old_teams there is NO
-    name-pattern gate: every regular file in the root is a counter file.
+    The root is PACT-OWNED — wait_filler_gate.py, acceptance_stall_gate.py,
+    and pact_wait.py create files there — so unlike cleanup_old_teams there is
+    NO name-pattern gate: every regular file in the root is covered state.
     What stays guarded:
     - Symlinks are skipped (lstat semantics via `entry.is_symlink()`):
       a planted link is never followed and never unlinked.
@@ -889,6 +889,14 @@ def cleanup_old_filler_state(
     - Age probe is the FILE's own mtime: state_file writes replace the
       file atomically on every update, so mtime tracks the last touch
       exactly — no child-mtime walk is needed (unlike the teams reaper).
+    - Watcher locks (`wait-*.lock`) younger than the TTL are left alone
+      without being opened or locked, so this reaper never makes a watcher
+      arming at the same moment see its lock as held. One past the TTL is
+      reaped only while holding its own inode's nonblocking flock. A live
+      holder skips cleanup; after acquiring, the reaper rechecks that the
+      pathname still names the same regular file and that it is still past
+      the TTL before unlinking. This prevents a stale pathname from being
+      removed beneath a live watcher and recreated for a second lock.
 
     Best-effort: never raises. Swallows OSError per-entry and outer.
 
@@ -899,7 +907,8 @@ def cleanup_old_filler_state(
 
     Returns:
         (reaped, skipped) — `reaped` counts attempted unlinks,
-        `skipped` counts entries whose age probe (stat) raised OSError.
+        `skipped` counts live watcher locks and regular files whose lock,
+        identity, or age probe failed.
     """
     if state_base_dir is None:
         state_base_dir = os.path.join(
@@ -918,6 +927,37 @@ def cleanup_old_filler_state(
             if entry.is_symlink():
                 continue
             if not entry.is_file():
+                continue
+            if entry.name.startswith("wait-") and entry.name.endswith(".lock"):
+                try:
+                    unlocked_age_days = (
+                        time.time() - entry.stat(follow_symlinks=False).st_mtime
+                    ) / 86400
+                    if unlocked_age_days <= max_age_days:
+                        continue
+                    with state_file.hold_lock_nonblocking(
+                        entry, base, create=False
+                    ) as lock_fd:
+                        locked = os.fstat(lock_fd)
+                        current = entry.stat(follow_symlinks=False)
+                        if not stat.S_ISREG(locked.st_mode) or not stat.S_ISREG(
+                            current.st_mode
+                        ):
+                            continue
+                        if (locked.st_dev, locked.st_ino) != (
+                            current.st_dev,
+                            current.st_ino,
+                        ):
+                            skipped += 1
+                            continue
+                        age_days = (time.time() - locked.st_mtime) / 86400
+                        if age_days > max_age_days:
+                            entry.unlink()
+                            reaped += 1
+                except state_file.AlreadyLocked:
+                    skipped += 1
+                except OSError:
+                    skipped += 1
                 continue
             try:
                 age_days = (time.time() - entry.stat().st_mtime) / 86400

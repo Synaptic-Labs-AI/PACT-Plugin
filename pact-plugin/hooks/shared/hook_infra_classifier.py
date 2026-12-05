@@ -81,6 +81,10 @@ SEAM_DEPENDENT_HOOKS: frozenset[str] = frozenset({
     # ~/.claude/teams/<team>/background_work.json — task-dir resolution AND
     # team config, so it meets the criterion above outright.
     "track_files",
+    # acceptance_stall_gate: lead-role admission, real task-store selection,
+    # and locked filler-state writes all cross integration seams. Its terminal
+    # output and notification drain also require a real-session probe.
+    "acceptance_stall_gate",
     # wait_filler_gate: the background-launch advisory reads team config and the
     # session registry to tell a teammate from an Agent-tool subagent. That path
     # never denies and fails open, so it is L2-only.
@@ -148,6 +152,7 @@ L3_LIVE_PROBE_HOOKS: frozenset[str] = frozenset({
     "missed_wake_scan", "teammate_idle", "agent_handoff_emitter",
     "task_lifecycle_gate", "stop_background_gate", "validate_handoff",
     "session_init", "postcompact_archive", "bootstrap_gate",
+    "acceptance_stall_gate",
 })
 
 # Seam-dependent hooks ASSESSED in the CODE-phase fails-silent check and HELD at
@@ -251,7 +256,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
     "agent_handoff_emitter": frozenset({
         "agent_handoff_marker", "canonical_json", "constants",
         "pact_context", "paths",
-        "session_journal", "session_registry", "session_state",
+        "session_journal", "session_registry", "session_state", "state_file",
         "task_metadata_snapshot", "task_utils",
     }),  # task_metadata_snapshot reached via the teammate-frame snapshot
          # seam (emit_task_metadata_snapshot); its own transitive edges
@@ -295,7 +300,8 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
          # captured, and a failure to load reads as no marker.
     "session_end": frozenset({
         "constants", "error_output", "gh_helpers", "pact_context", "paths",
-        "session_journal", "session_registry", "session_state", "task_utils",
+        "session_journal", "session_registry", "session_state", "state_file",
+        "task_utils",
     }),  # gh_helpers reached via `from shared import check_pr_state`, a name
          # the package re-exports from it.
     "postcompact_archive": frozenset({
@@ -457,6 +463,13 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "session_state", "state_file", "task_utils",
         "actor_identity", "cloud_roster",  # cloud roster (#1670): intentional_wait's owner fallback
         "wait_target",  # the tier-3 arm-command builder (lazy import)
+    }),
+    "acceptance_stall_gate": frozenset({
+        "subagent_meta",  # background_work's module-level edge
+        "background_launch", "background_work", "constants", "intentional_wait",
+        "pact_context", "paths", "session_journal", "session_registry",
+        "session_state", "state_file", "task_utils", "teachback_schema",
+        "variety_scorer", "actor_identity", "cloud_roster", "wait_target",
     }),
     "pin_caps_gate": frozenset({
         "subagent_meta",  # background_work's module-level edge

@@ -25,6 +25,7 @@ Functions:
     iter_team_task_jsons: Yield parsed task JSONs from a team dir (path-traversal safe)
     read_task_json: Read the raw task JSON by id + team_name (path-traversal safe)
     is_teachback_subject: True iff a subject matches the canonical Teachback shape
+    open_blocker_ids: Classify confirmed-open and unreadable HANDOFF blockers
 """
 
 from __future__ import annotations
@@ -32,13 +33,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, NamedTuple
 
 from shared.pact_context import get_session_id, get_team_name
 import shared.pact_context as _pact_context_module
 from shared.session_state import is_safe_path_component
 from shared.paths import get_claude_config_dir
+from shared.state_file import open_contained_directory
 
 
 def get_task_list(tasks_base_dir: str | None = None) -> list[dict[str, Any]] | None:
@@ -731,6 +734,123 @@ def read_task_json(
             return {}
 
     return {}
+
+
+class BlockerEvaluation(NamedTuple):
+    open_ids: tuple[str, ...]
+    unknown_ids: tuple[str, ...]
+
+
+def normalize_task_id(value: object) -> str:
+    """A task id as the store compares it: an int (not bool) or a non-empty
+    string becomes its stripped string form; anything else names no task
+    and becomes "". The store mixes id types, so ids are compared only in
+    this form."""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _blocker_ids(source: object) -> list[str]:
+    if not isinstance(source, list):
+        return []
+    return list(dict.fromkeys(
+        value for item in source if (value := normalize_task_id(item))
+    ))
+
+
+# Bounds one read of a polled task file. Far above any task the platform
+# writes, so a large but valid task stays readable.
+TASK_FILE_MAX_BYTES = 64 * 1024 * 1024
+
+
+def read_regular_file(
+    path: Path, root: Path, *, max_bytes: int | None = None
+) -> str | None:
+    """Read a regular file below root without following the final symlink.
+
+    The parent walk and final open share one descriptor-relative operation. A
+    bounded read uses max_bytes + 1 bytes and raises ValueError on overflow.
+    """
+    path = Path(path)
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
+    directory = open_contained_directory(path, Path(root))
+    try:
+        descriptor = os.open(path.name, flags, dir_fd=directory)
+    finally:
+        os.close(directory)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return None
+        os.set_blocking(descriptor, True)
+        with os.fdopen(descriptor, "rb") as handle:
+            descriptor = -1
+            raw = handle.read() if max_bytes is None else handle.read(max_bytes + 1)
+        if max_bytes is not None and len(raw) > max_bytes:
+            raise ValueError(f"over {max_bytes} bytes")
+        return raw.decode("utf-8")
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+
+
+def _read_blocker_record(path: Path) -> tuple[str, dict]:
+    """Read one raw-store blocker without collapsing missing and corrupt."""
+    try:
+        raw = read_regular_file(
+            path, path.parent.parent, max_bytes=TASK_FILE_MAX_BYTES
+        )
+    except FileNotFoundError:
+        return "missing", {}
+    except (OSError, ValueError):
+        return "unknown", {}
+    if raw is None:
+        return "unknown", {}
+    try:
+        task = json.loads(raw)
+        return ("ok", task) if isinstance(task, dict) else ("unknown", {})
+    except (ValueError, RecursionError):
+        return "unknown", {}
+
+
+def open_blocker_ids(
+    task: dict,
+    store_team: str,
+    *,
+    added: object = None,
+    done: frozenset[str] = frozenset(),
+    tasks_base_dir: str | None = None,
+) -> BlockerEvaluation:
+    """Classify blockers by readiness, preserving drained-missing semantics."""
+    existing = _blocker_ids(task.get("blockedBy")) if isinstance(task, dict) else []
+    added_ids = _blocker_ids(added)
+    ids = list(dict.fromkeys(existing + added_ids))
+    done_ids = {
+        value for item in done if (value := normalize_task_id(item))
+    } if isinstance(done, (set, frozenset, list, tuple)) else set()
+    ids = [task_id for task_id in ids if task_id not in done_ids]
+    team_dir = task_dir_for(store_team, tasks_base_dir=tasks_base_dir)
+    open_ids = []
+    unknown_ids = []
+    for task_id in ids:
+        if team_dir is None:
+            unknown_ids.append(task_id)
+            continue
+        sanitized = sanitize_task_id(task_id)
+        if not sanitized:
+            unknown_ids.append(task_id)
+            continue
+        status, record = _read_blocker_record(team_dir / f"{sanitized}.json")
+        if status == "missing":
+            if task_id in added_ids:
+                unknown_ids.append(task_id)
+        elif status != "ok":
+            unknown_ids.append(task_id)
+        elif record.get("status") not in ("completed", "deleted"):
+            open_ids.append(task_id)
+    return BlockerEvaluation(tuple(open_ids), tuple(unknown_ids))
 
 
 # Canonical Teachback Task subject pattern: `<teammate-name>: TEACHBACK

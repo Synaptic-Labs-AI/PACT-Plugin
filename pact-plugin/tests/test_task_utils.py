@@ -839,3 +839,134 @@ def test_read_task_json_returns_empty_for_a_non_object_file(tmp_path, body):
     team_dir.mkdir()
     (team_dir / "7.json").write_text(body, encoding="utf-8")
     assert read_task_json("7", "team-a", tasks_base_dir=str(tmp_path)) == {}
+
+
+# --- shared blocker reachability -------------------------------------------
+
+
+def _evaluate_blockers(task, base, *, added=None, done=frozenset()):
+    from task_utils import open_blocker_ids
+
+    return open_blocker_ids(
+        task,
+        "team-a",
+        added=added,
+        done=done,
+        tasks_base_dir=str(base),
+    )
+
+
+def test_blockers_distinguish_open_completed_and_drained_missing(tmp_path):
+    team = tmp_path / "team-a"
+    team.mkdir()
+    (team / "1.json").write_text(json.dumps({"status": "in_progress"}))
+    (team / "2.json").write_text(json.dumps({"status": "completed"}))
+    result = _evaluate_blockers({"blockedBy": [1, "2", "3", "1"]}, tmp_path)
+    assert result.open_ids == ("1",)
+    assert result.unknown_ids == ()
+
+
+def test_added_missing_blocker_is_unknown_but_done_closes_it(tmp_path):
+    (tmp_path / "team-a").mkdir()
+    result = _evaluate_blockers({}, tmp_path, added=["9"])
+    assert result.open_ids == ()
+    assert result.unknown_ids == ("9",)
+    result = _evaluate_blockers({}, tmp_path, added=["9"], done=frozenset({"9"}))
+    assert result.unknown_ids == ()
+
+
+def test_corrupt_or_non_object_existing_blocker_is_unknown(tmp_path):
+    team = tmp_path / "team-a"
+    team.mkdir()
+    (team / "1.json").write_text("{bad", encoding="utf-8")
+    (team / "2.json").write_text("[]", encoding="utf-8")
+    result = _evaluate_blockers({"blockedBy": ["1", "2"]}, tmp_path)
+    assert result.open_ids == ()
+    assert result.unknown_ids == ("1", "2")
+
+
+def test_symlinked_blocker_is_unknown_without_reading_its_target(tmp_path):
+    team = tmp_path / "team-a"
+    team.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"status": "completed"}), encoding="utf-8")
+    (team / "1.json").symlink_to(outside)
+    result = _evaluate_blockers({"blockedBy": ["1"]}, tmp_path)
+    assert result.open_ids == ()
+    assert result.unknown_ids == ("1",)
+
+
+def test_unsafe_store_path_makes_every_blocker_unknown(tmp_path):
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
+    (tmp_path / "team-a").symlink_to(outside, target_is_directory=True)
+    result = _evaluate_blockers(
+        {"blockedBy": ["1"]}, tmp_path, added=["2"]
+    )
+    assert result.open_ids == ()
+    assert result.unknown_ids == ("1", "2")
+
+
+def test_large_valid_blocker_is_read(tmp_path):
+    team = tmp_path / "team-a"
+    team.mkdir()
+    (team / "1.json").write_text(
+        json.dumps(
+            {"status": "in_progress", "padding": "x" * (2 * 1024 * 1024)}
+        ),
+        encoding="utf-8",
+    )
+
+    result = _evaluate_blockers({"blockedBy": ["1"]}, tmp_path)
+
+    assert result.open_ids == ("1",)
+    assert result.unknown_ids == ()
+
+
+def test_oversized_blocker_is_unknown(tmp_path, monkeypatch):
+    import task_utils
+
+    monkeypatch.setattr(task_utils, "TASK_FILE_MAX_BYTES", 1024 * 1024)
+    team = tmp_path / "team-a"
+    team.mkdir()
+    (team / "1.json").write_text(
+        json.dumps({"status": "in_progress", "padding": "x" * (1024 * 1024)}),
+        encoding="utf-8",
+    )
+
+    result = _evaluate_blockers({"blockedBy": ["1"]}, tmp_path)
+
+    assert result.open_ids == ()
+    assert result.unknown_ids == ("1",)
+
+
+@pytest.mark.parametrize(
+    "status,open_ids",
+    [("deleted", ()), ("completed", ()), ("pending", ("1",)), ("in_progress", ("1",))],
+)
+def test_deleted_blocker_record_is_closed(tmp_path, status, open_ids):
+    """A blocker record that still exists with status deleted gates nothing,
+    like a completed one; a live one stays open."""
+    import json
+    from task_utils import open_blocker_ids
+
+    team = tmp_path / "team-a"
+    team.mkdir()
+    (team / "1.json").write_text(json.dumps({"id": "1", "status": status}))
+    evaluation = open_blocker_ids(
+        {"blockedBy": ["1"]}, "team-a", tasks_base_dir=str(tmp_path)
+    )
+    assert evaluation.open_ids == open_ids
+    assert evaluation.unknown_ids == ()
+
+
+def test_one_task_id_normaliser_serves_the_evaluator_and_the_lifecycle_gate():
+    import task_lifecycle_gate
+    import task_utils
+    from shared.task_utils import normalize_task_id
+
+    assert task_lifecycle_gate._norm_id is normalize_task_id
+    assert not hasattr(task_utils, "_blocker_id")
+    assert [normalize_task_id(v) for v in (7, " 7 ", True, None, "")] == [
+        "7", "7", "", "", "",
+    ]

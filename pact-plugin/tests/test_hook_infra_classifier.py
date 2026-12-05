@@ -409,6 +409,9 @@ COVERED_L2 = {
     # reading team config and the session registry. COVERED, not BACKLOG, for
     # the same reason as track_files above.
     "wait_filler_gate": "test_launch_advisory_population.py",
+    # The acceptance-stall test runs the real hook against real team/task/state
+    # files, including role exclusion and the full resolution/revision sequence.
+    "acceptance_stall_gate": "test_acceptance_stall_gate.py",
     # stop_background_gate joined SEAM_DEPENDENT_HOOKS with the Stop turn-end
     # gate. Its non-mocked L2 test drives the production hook against a real
     # team config, task store, background-work registry and session registry.

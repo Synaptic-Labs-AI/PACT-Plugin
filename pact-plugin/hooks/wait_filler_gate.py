@@ -54,8 +54,8 @@ completion wakes no one, gets no arm command: it SETs
 metadata.intentional_wait naming the lead and ends the turn. An Agent-tool
 subagent gets no arm command: it ends the turn and reports. A frame with
 no PACT team gets the no-command text. The tier-3 verdict is ALWAYS a
-denial: no hook can end a turn, so an allowed inert no-op only ever
-manufactured the next one.
+denial. acceptance_stall_gate.py owns the separate terminal-turn response;
+an allowed inert no-op only ever manufactured the next one.
 
 STATE: one JSON file per session_id at
 <CLAUDE_CONFIG_DIR>/pact-filler-state/<session_id>.json, agent_type
@@ -165,7 +165,12 @@ WAIT_CONDITIONS = {
 # branch.
 ARM_THEN = (
     "the watcher exits 0 when the deliverable lands, 3 when the deadline "
-    "passes without it, 4 when it cannot watch at all"
+    "passes without it, 4 when it cannot watch at all; a DUPLICATE exit "
+    "means a live watcher already covers the target, and that line names "
+    "its pid when it can be read: if you armed that watcher, do not arm "
+    "another, its exit notifies you; if you did not, run the command that "
+    "line ends with as one tracked background task and re-arm when it "
+    "completes"
 )
 _TIER3_HEADER = (
     "FILLER-LOCK: this exact call has been denied {count} times this "
@@ -294,7 +299,7 @@ def render_outlet(entry: dict) -> str:
             + _ACTIONS[action].replace("{resolver}", entry["resolver"])
         )
         if then is not None:
-            sentence += f" — {ARM_THEN} — and {then}"
+            sentence += f" — {ARM_THEN} — and, for the watcher you armed, {then}"
         parts.append(sentence + ".")
     return " ".join(parts)
 

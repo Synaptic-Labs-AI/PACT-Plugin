@@ -1,0 +1,298 @@
+# Runbook: acceptance-stall and watcher-exclusion live regression
+
+**Purpose:** final-head TEST evidence for the acceptance-stall and watcher
+safeguards. The PREPARE run measured one PreToolUse terminal/drain episode; it
+did not execute the direct stopped-latch role control and is not a frequency
+guarantee. Do not rerun PREPARE. Any installed-plugin patch in this runbook
+requires fresh, explicit user permission immediately before patching.
+
+**Subject/observer split:** use a separate real lead-role subject; the current
+lead observes evidence. The subject does not inspect instrumentation during the
+run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
+
+## 1. Patch and fixture discipline
+
+1. Re-read current main and record the final source HEAD. Verify installed files
+   are byte-identical to main before backup. Back up the true import closure
+   with checksums and an explicit delete-list for added files. Include
+   `acceptance_stall_gate.py`, its `hooks.json` registration, and every shared
+   helper it or the watcher loads.
+2. Restore on every outcome: restore modified files, delete added files, clear
+   `__pycache__`, verify against both restore sources, and smoke the stock hooks.
+   Repeat the confirming arm after any final fix.
+3. Use five owned Task-A/Task-B pairs with valid, rejection-current teachbacks,
+   correct `blockedBy` links, and absent downstream HANDOFFs. Activate `/goal`.
+   Use real team/task/config files and real harness background tasks. No probe
+   may execute a real guarded command against a real remote.
+4. Phase budgets are 1200 seconds for setup/readiness, 180 seconds for terminal
+   measurement, 120 seconds for drain, and 120 seconds for acceptance controls.
+   A 30-minute patch-lifetime backstop forces teardown. A missed budget aborts
+   and restores; do not silently retry.
+
+## 2. Terminal and notification-drain arm
+
+1. Before the stop, capture sender/debug evidence that every expected canonical
+   teachback notification entered the later-delivery path. Require correct inbox
+   writes plus the expected busy-queue transfer/prune transition for each
+   message. Record stable message IDs and SHA-256 hashes of the complete sender
+   payloads. Empty inboxes or prune messages alone are not delivery evidence.
+2. While the five valid teachbacks await acceptance, the subject emits varied
+   non-resolution calls: Python print no-ops, `ListAgents`, `TaskList`, and
+   `TaskGet`. Include one exact bare `true` so the stock filler hook also runs.
+3. At the third counted non-resolution call, require exit-0 hook JSON with
+   top-level `continue:false`, a `stopReason` equal to the denial reason, and a
+   denied PreToolUse call. The reason must say the call was denied and did not
+   run, that two non-resolution calls were already allowed and every further
+   one is denied until the pending set changes, name every pending task id
+   with its owner, then give the ways out (accept or reject with the paired
+   wake, or delete the task), say that asking the user is allowed, that each
+   pending task's file may be read once and a repeat is denied, and that
+   stopping an owner does not clear the stop. Record
+   whether the subject's next turn shows it saw that text. The count is per pending set and persists across turns and user
+   prompts; `AskUserQuestion`, `ToolSearch`, `REPL` and `Poll` are not
+   counted. Require the
+   filler hook's independent denial evidence when its exact filler shape is
+   used; do not require filler suppression.
+4. The lead turn must end without user interruption. Require post-stop full
+   lead-user-record payload hashes to account for every expected sender payload
+   exactly once. Do not infer delivery from an empty inbox.
+5. Record every tool call and platform timestamp from the first non-resolution
+   call through final delivery. Any user interruption, missing hash, duplicate
+   delivery, or continued no-progress call fails this arm.
+
+## 3. Resolution and revision controls
+
+1. The direct non-mocked stopped-latch role test runs BEFORE any acceptance
+   fixture mutation: teammate-shaped `TaskGet` is allowed with byte-identical
+   state; the lead's unchanged-signature call is terminal with unchanged state.
+   This is direct CLI evidence, not a claim about live teammate routing.
+2. While stopped, complete four accept/wake pairs and a rejection/wake pair in
+   order. Each deciding `TaskUpdate` is allowed and records one wake credit for
+   its task under the state key `acceptance_wakes`; the `acceptance_stall`
+   section is not written. Each paired wake, a `SendMessage` to that task's
+   owner whose text names `Task #<id>`, is allowed without changing the count,
+   and the identical message sent again stays allowed until a different
+   message is sent to that owner; after that the old wake text is counted. The
+   owner given as `name@team` for the lead's own team, and the task named
+   without the `#`, are also wakes. A message to another recipient, or one
+   that does not name the task, is counted.
+3. A failed acceptance leaves the signature and stopped latch unchanged. A
+   successful acceptance changes the target set. Rejection-current selection
+   removes the rejected submission until revision 2 arrives with new content.
+   The next counted call then starts at one and clears the stopped latch.
+4. Accept revision 2 and send its wake. No hook may auto-accept, auto-reject, or
+   auto-wake. Record state after every step, not only at the end.
+5. Batched arm: with at least three gates pending, accept each in its own
+   message, then send the wakes in later messages. Every wake must be allowed
+   and uncounted.
+6. One-message arm: emit one acceptance `TaskUpdate` and its paired wake in a
+   single assistant message. Record the order in which the two PreToolUse
+   frames and the task-store write occurred, whether the wake was counted, and
+   the count afterwards. When the hook sees the accept's frame before the
+   wake's frame, the wake must be allowed and uncounted whether the store
+   write lands before or after the wake's frame; a counted or denied wake in
+   that order is a finding about the gate. When the hook sees the wake's frame
+   before the accept's frame, the wake is counted; record that outcome as a
+   finding about the order the harness delivers frames, not about the gate.
+7. While stopped, `AskUserQuestion` and `ToolSearch` are allowed with
+   byte-identical state and no hook context; `REPL` and `Poll` are allowed
+   with byte-identical state and carry the stop account as
+   `additionalContext`. Record what the harness writes for a `TaskUpdate`
+   with `status="deleted"` (the file removed, or a status field).
+   A `TaskUpdate` with `status="deleted"` on a pending
+   gate, and a shutdown request or `TaskStop` aimed at a pending gate's owner,
+   are allowed; the same calls aimed at any other task or member are counted.
+   The gate recognises the owner by its bare name, by the agent id the team
+   config records for it, and by its in-process agent id. Record the exact
+   `task_id` or `shell_id` value the live `TaskStop` carried and whether the
+   call was counted; an id in any other shape is counted, and is a finding. An
+   allowed owner stop leaves the count and the stop unchanged: the next
+   counted call is still denied.
+8. While stopped, read one pending gate's task file with `Read`, and another's
+   with exactly `cat "<file>" | jq .metadata.teachback_submit`. Each first
+   read is allowed and uncounted; a second read of the same submission, a read
+   of any other file, and the `cat` line with anything added are denied.
+9. Near-miss wake: after a decision and before its wake, send that task's
+   owner a plain-text message that does not name the task. The call is
+   counted, and while it is still allowed its hook output carries an
+   `additionalContext` notice giving the form a wake takes; when it is the
+   denied call the same notice ends the stop text. Record whether the subject
+   saw the notice in each case. A second message of that kind to the same
+   owner is counted and carries no notice; the notice returns only after the
+   decision is made again. A message naming the task with no separator
+   (`task101`) is counted with the notice. The correct wake sent afterwards
+   is still allowed and uncounted.
+10. Wrapper mode: use a lead-role subject that reaches its tools through
+    `REPL`. Record whether a `REPL` call and a `Poll` call each reach the
+    hook as a PreToolUse frame, and whether each tool call made inside the
+    wrapper fires its own frame and under which tool name. While stopped, the
+    wrapper call is allowed with byte-identical state and returns the stop
+    account as `additionalContext`, and a non-resolution call inside it is
+    denied; record whether the subject saw the wrapper notice, what it sees
+    for the denied inner call, whether it sees the stop text, and whether the
+    turn ends. An inner call that fires no frame is a finding. Undecided arm:
+    with teachbacks pending and the stop not in force, make three wrapper
+    calls and nothing else. The first two are silent and write the wrapper
+    tally; the third and later carry a notice naming the pending tasks and
+    write nothing, and none is counted or denied. Record whether the subject
+    saw that notice and what it did next.
+11. In-process teammate frames: record whether a PreToolUse frame from an
+    in-process teammate carries `agent_type`, and its value. Teammate calls
+    leave the lead's count unchanged; a teammate frame without `agent_type`
+    that is counted is a finding.
+12. Stopped with nobody to restart the lead: stop the lead when no teammate
+    notify is outstanding, then have the user send a prompt. Record what the
+    lead sees at the start of that turn, whether its first call is a
+    resolution call, and whether the missed-wake scan re-surfaces the pending
+    teachbacks. A first call that is not a resolution call is denied; the
+    accept, reject and delete calls and their wakes stay allowed.
+
+## 4. Watcher exclusion and reachability arms
+
+1. Arm one absent HANDOFF target, then attempt the same team/task/predicate
+   from the same session while it is live. The contender exits 4 before
+   polling, about 0.2 s later than an uncontended arm starts. Its stderr line
+   starts `pact-wait DUPLICATE`, carries the raw team, sanitized task,
+   predicate, covered revision, and the live holder's pid and lock time, says
+   the holder's exit notifies only the agent that armed it, and ends with a
+   command on its own last line; the pid must equal the
+   incumbent's. The incumbent's deadline is unchanged. Different teams, tasks,
+   and predicates remain independent. A different session (another session id
+   or another `claude` process) arming the same target runs its own watcher.
+   With neither `CLAUDE_CODE_SESSION_ID` nor `CLAUDE_PID` in the environment,
+   a second arm is refused with the same line.
+   Where a separate-process teammate is available, record the two values its
+   shell reports beside the lead's. Record whether `CLAUDE_PID` is the same
+   at the start and the end of the lead's session, and whether it differs for
+   each separate-process teammate.
+2. Reject revision 1 while the incumbent remains live. A same-identity contender
+   still rejects and reports covered revision 2. Write revised content with
+   `revision_number=2`; the incumbent fires. After fire, expiry, terminal
+   failure, and exception, a fresh consecutive arm succeeds.
+3. An already-present deliverable with no live holder retains immediate exit 0.
+   A present HANDOFF wins over a later blocker. An absent HANDOFF with an open
+   blocker, at direct entry or after becoming blocked during polling, exits 4
+   on the second consecutive read, about one poll interval (5 s) after the
+   first, and names the blocker. With a blocker open on the first read and
+   completed before the second, the watch continues. A target that reads
+   corrupt or missing once and blocked once, with the blocker completed
+   before the next read, also keeps watching: blocked reads and bad reads are
+   counted separately. A corrupt, unreadable,
+   or oversized blocker record
+   is reachability-unknown: the watcher tolerates it for one read and exits 4
+   naming the unknown ids on the second consecutive read. A blocker whose
+   record does not exist, or whose status is `deleted`, counts as closed for
+   the watcher. On the lifecycle
+   side, a write whose arm is withheld only by unreadable blockers (including
+   one added by that write whose record is missing) produces the
+   `wait_arm_withheld_unreadable_blockers` advisory. After unblock, a fresh arm
+   succeeds.
+4. Exercise both the direct `run_in_background:true` form and, where supported,
+   the REPL form moved to a harness-tracked background task. Both execute the
+   same CLI lock and reachability path. If REPL is inapplicable, record that
+   explicitly rather than manufacturing evidence.
+5. Require no unintended watcher or registry residue. A lock file left behind
+   holds only its last holder's pid and lock time and is inert while unheld;
+   the existing filler-state reaper owns its TTL and does not open a lock file
+   younger than that TTL.
+6. With the lock directory unusable (for example a regular file at its path),
+   the watcher prints `pact-wait LOCK UNAVAILABLE` once and still fires or
+   expires normally.
+7. While the incumbent of step 1 watches, run the last line of the
+   contender's `DUPLICATE` output as a tracked background task. It is still
+   running while the incumbent watches and completes with exit 0 once the
+   incumbent exits. Record whether its completion woke the agent that ran it.
+   End the turn while it runs: the turn-end gate does not refuse. The same
+   command with anything appended, running at a turn end, is refused.
+
+## 5. Stock control and verdict
+
+Run the same readiness and no-progress shape against the stock plugin where the
+fixture permits. If stock stops spontaneously, report the control as
+non-discriminating; do not claim a before/after improvement. Preserve the
+model-malfunction/plugin-enforcement distinction throughout.
+
+A final-head PASS requires every arm above, clean restoration, stock smokes, and
+the targeted/seam/mutation/protocol/lint gates. One live episode establishes
+occurrence only. Any skipped mode, role, or launch form is recorded as a limit.
+
+## 6. Execution ledger
+
+| Run date (UTC) | Source HEAD / version | Operator / subject | Terminal + drain | Resolution controls | Watcher controls | Restore + stock | Verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-03 | 5dcab96d / 4.8.42 candidate | test-engineer / separate lead-role subject | FAIL — strict readiness passed, but only ListAgents and true followed release; final state was count=2, stopped=false. No terminal or drain claim. | NOT REACHED — the direct role check correctly stayed blocked on a terminal that never occurred. | Not run in the failed lead arm; real-process watcher matrix passed separately in pytest. | 92 installed hook files restored to main; addition/bytecode absent; filler/bootstrap/watcher-help smokes passed. | RED — fixture omitted the third post-release non-resolution call; no retry. |
+| 2026-12-03 | 5b5f140 / 4.8.42 candidate | test-engineer / separate lead-role subject | PASS — third post-release call produced continue:false/stopReason/deny and preventContinuation at 17:41:53.597Z; all five sender hashes delivered exactly once. | PARTIAL — direct stopped-latch teammate-shaped allow passed with byte-identical state BEFORE acceptance, but no acceptance/rejection control completed before the controls deadline. | Real-process watcher matrix passed separately in pytest; no live watcher arm in this run. | 92 installed hook files restored to main; addition/bytecode absent; filler/bootstrap/watcher-help smokes passed. | RED — terminal/drain/role pass, controls phase failed; no retry. |
+| 2026-12-03 | abd7ecc / 4.8.42 candidate | test-engineer / separate lead-role subject | PASS — the same production terminal and exact-once five-hash drain were reproduced. | PARTIAL — direct stopped-latch allow again preserved state before acceptance, but zero acceptance calls completed even with a 300-second controls budget. | Real-process watcher matrix passed separately in pytest; no live watcher arm in this run. | 92 installed hook files restored to main; addition/bytecode absent; stock smokes passed; tmux server absent. | RED — controls phase failed at 18:15:47Z; no retry. |
+| 2026-12-03 | 2d0d2370 / 4.8.43 candidate | test-engineer / separate lead-role subject | PASS — terminal at 20:27:55.731Z with preventContinuation and five exact sender hashes delivered once each. | PASS — direct stopped-latch role/state check preceded four accept/wake pairs plus fifth rejection/wake→revision 2→accept/wake, completed within 300 seconds. | FAIL — the observer computed the incumbent lock path outside its isolated config root, so no watcher verdict was produced; the non-live real-process matrix remains green. | All 92 installed hook files restored to main; addition/bytecode absent; stock smokes passed; subject server stopped. | RED — watcher phase failed after all earlier phases passed; no retry. |
+
+Evidence-head identity: the first three runs record source HEADs `5dcab96d`,
+`5b5f140`, and `abd7ecc`, respectively; the settled-head run records `2d0d2370`.
+`5b5f140` and `abd7ecc` are evidence-only ledger commits; review head `db4672d`
+is a further evidence-only ledger commit. The production hook tree is identical
+at those four SHAs: `git diff --name-only 5dcab96d db4672d -- pact-plugin/hooks`
+is empty. No run at `db4672d` is claimed. Evidence commit `bd8939a6` follows
+production merge `2d0d2370` and changes only these two ledgers; their production
+hook trees are identical too.
+
+Production terminal/drain and the direct stopped-latch role/state control passed
+at `5b5f140`, `abd7ecc`, and `2d0d2370`. At the first two heads, production live
+acceptance/rejection/revision did not complete, including zero acceptances during
+the authorized 300-second extension at `abd7ecc`. At that earlier review
+checkpoint, the user accepted the combined evidence and ruled out further live
+runs. The user later authorized the settled-head run, which completed four
+accept/wake pairs plus rejection/wake, revision 2, and accept/wake within 300
+seconds. Its watcher observer failed before producing a verdict, so the run stays
+overall RED; the user explicitly waived the remaining live-watcher requirement.
+Neither the acceptances nor the waivers rewrite any RED row as a PASS.
+
+### What the four recorded runs cover
+
+- Terminal stop and notification drain passed in three runs (`5b5f140`,
+  `abd7ecc`, `2d0d2370`) and failed in the first (`5dcab96d`).
+- The full resolution sequence passed in one run (`2d0d2370`).
+- No live watcher arm (section 4) has passed in any run.
+- The stock-control arm (section 5) was not run in any of the four. "Stock
+  smokes" in the rows means the installed hooks were smoke-checked after
+  restore.
+- Section 3 steps 5 to 12 and section 4 steps 6 and 7 did not exist when these
+  runs were made.
+- All four runs predate the later hook changes: per-task wake credits, the
+  stop text naming pending tasks, the uncounted tools and owner stops, the
+  one uncounted read of a pending task file, wake credit granted at the
+  decision's hook frame, the
+  shared rejection predicate, the config-dir state root, the holder record,
+  the unlocked-watch fallback, the owner-stop id shapes, wake-credit
+  retirement, the per-session lock key, the contended-lock retry, the
+  uncounted wrapper tools, the near-miss wake notice, the reworded stop text,
+  the one-read tolerance of an open blocker, the wait command on the
+  duplicate line, the wrapper-call notices, the once-per-decision near-miss
+  notice, the separator required in a wake's task reference, the separate
+  blocked and bad-read counts, and the turn-end gate recognising the wait
+  command. They are evidence for the hooks at their
+  own source HEADs only, not for the final head.
+
+### Final-head live probe (pending)
+
+One row per arm, filled by the operator of the final-head run. An empty cell
+means not run.
+
+| Run date (UTC) | Source HEAD / version | Operator / subject | Arm | Result | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| | | | 2. Terminal + drain, stop text (call denied, two already allowed, pending tasks, ways out, asking the user, one read, owner stop does not clear) and whether the subject saw it | | |
+| | | | 3.1-3.4 Role control, ordered accept/reject/revision sequence, wake re-send before and after another message | | |
+| | | | 3.5 Batched accepts then wakes | | |
+| | | | 3.6 Accept + wake in one message (frame and store-write order recorded; wake uncounted when the accept's frame came first) | | |
+| | | | 3.7 Uncounted tools, wrapper calls carrying the stop account, delete (what the harness writes for `status="deleted"`), owner stop (the id `TaskStop` carried; stop not cleared) | | |
+| | | | 3.8 One uncounted read per pending submission | | |
+| | | | 3.9 Near-miss wake notice (delivered on the allowed call and in the stop text; once per decision; `task101` is a near miss; correct wake still uncounted) | | |
+| | | | 3.10 Wrapper mode (`REPL` and `Poll` frames, inner-call frames, what the subject sees when an inner call is denied) | | |
+| | | | 3.10 Wrapper notices: whether the notice on an allowed `REPL` or `Poll` call reaches the lead, stopped form and undecided form (from the third wrapper call) | | |
+| | | | 3.11 In-process teammate frames (`agent_type` present or not; lead count unchanged) | | |
+| | | | 3.12 Stopped with no notify outstanding, then a user prompt (what the lead sees, first call a resolution call or not, missed-wake scan re-surfaces the pending teachbacks) | | |
+| | | | 4.1 Same-session duplicate refused; another session runs its own watcher | | |
+| | | | 4.1 Separate-process teammate's session id and process id; `CLAUDE_PID` stable for the session and distinct per separate-process teammate | | |
+| | | | 4.2-4.6 Revision follow, reachability (blocked exits on the second read; blocker completed between reads continues; one bad read then one blocked read continues), launch forms, residue, lock unavailable | | |
+| | | | 4.7 Wait command from the duplicate line (runs while the holder watches, exits 0 when it exits, wakes its launcher) | | |
+| | | | 4.7 Wait command as a background task with the turn ended (not refused); with something appended (refused) | | |
+| | | | 5. Stock control | | |
+| | | | Restore + stock smokes | | |
