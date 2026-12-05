@@ -120,7 +120,7 @@ def test_an_already_absolute_spelling_passes_through_byte_identically() -> None:
         "print('EXECUTABLE', sys.executable)\n"
         "print('VALUE', archive_pin._ABSOLUTE_PYTHON)\n"
     )
-    proc = _run_child(relative, code)
+    proc = _run_child(relative, code)  # guard-allow-relative-program
 
     assert proc.returncode == 0, proc.stderr
     executable = _printed(proc.stdout, "EXECUTABLE")
@@ -302,7 +302,7 @@ def test_the_relative_branch_resolves_the_physical_directory(
         "print('PHYSICAL', os.path.join(os.path.realpath(dirname), name))\n"
         "print('LEXICAL', os.path.join(os.path.abspath(dirname), name))\n"
     )
-    proc = _run_child(name, code, cwd=child_dir, env=env)
+    proc = _run_child(name, code, cwd=child_dir, env=env)  # guard-allow-relative-program
 
     assert proc.returncode == 0, proc.stderr
     executable = _printed(proc.stdout, "EXECUTABLE")

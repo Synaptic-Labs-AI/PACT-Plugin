@@ -115,8 +115,9 @@ def check_and_install_dependencies() -> dict:
     Returns:
         dict with status, installed, and failed packages. A host that needs an
         install but whose ``sys.executable`` has no absolute form gets
-        ``{'status': 'error', 'installed': [], 'failed': [<one entry per
-        missing package naming the interpreter refusal>], 'error': ...}``.
+        ``{'status': 'error', 'installed': [], 'failed': [], 'error': ...}``:
+        the refusal is programmatic only, because the ``failed`` channel is
+        logged to stderr and would break the CLI's structured-JSON contract.
     """
     packages = [
         ('pysqlite3', 'pysqlite3'),  # CRITICAL: enables SQLite extension loading
@@ -187,15 +188,13 @@ def check_and_install_dependencies() -> dict:
         return {
             'status': 'error',
             'installed': [],
-            # The failed channel is how ensure_memory_ready reports every
-            # failed install ("Failed to install: ..."), so the refusal
-            # travels through that same generic channel. This is not an
-            # exception to the CI-drift branch's silence rule: that branch
-            # returns ABOVE, before an install is attempted, so no install
-            # failure could have emitted on it.
-            'failed': [
-                f"{pkg} (no absolute interpreter path)" for pkg in missing
-            ],
+            # The refusal stays OUT of the failed channel: ensure_memory_ready
+            # logs that channel to stderr ("Failed to install: ..."), and this
+            # module's stderr stays quiet -- the CI-drift branch above is
+            # silent for the same measured reason. `status` and `error` carry
+            # the refusal to programmatic callers; `failed` stays empty, as on
+            # the branch that attempted nothing.
+            'failed': [],
             'error': (
                 "cannot install memory dependencies: sys.executable is "
                 f"{sys.executable!r}, which has no absolute form"),

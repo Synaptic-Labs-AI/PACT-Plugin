@@ -308,9 +308,9 @@ def test_real_one_selected_non_guard_file_retains_four_worker_evidence(tmp_path)
     expected_files = sorted([*GUARD_FILES, "tests/test_alpha.py"])
     assert canary["canary"]["expected_files"] == expected_files
     assert summary["run"]["command"][-4:] == ["-n", "4", "--dist", "loadfile"]
-    assert record["collected"] == 14
-    assert record["items_before_modifyitems"] == 14
-    assert record["items_after_modifyitems"] == 14
+    assert record["collected"] == 15
+    assert record["items_before_modifyitems"] == 15
+    assert record["items_after_modifyitems"] == 15
 
 
 def test_real_collection_hook_narrowing_is_refused(tmp_path):

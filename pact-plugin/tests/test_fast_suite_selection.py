@@ -42,8 +42,8 @@ SELECTION_MACHINERY = (
     "constraints-ci.in",
     "pyproject.toml",
 )
-# The exact ten discovery/isolation guards the manifest pins. The loader
-# rejects any other set, so this constant is the contract, not a sample.
+# The exact eleven pinned guards the manifest pins. The loader rejects any
+# other set, so this constant is the contract, not a sample.
 GUARD_FILES = (
     "tests/test_ci_collection_scope.py",
     "tests/test_import_hygiene.py",
@@ -55,6 +55,7 @@ GUARD_FILES = (
     "tests/test_memory_store_isolation.py",
     "skills/pact-handoff-harvest/test_skill_loading_harvest.py",
     "skills/pact-agent-teams/test_skill_loading_agent_teams.py",
+    "tests/test_absolute_interpreter_launches.py",
 )
 
 DISCOVERED = frozenset({
@@ -698,7 +699,7 @@ def test_valid_rig_loads(core, tmp_path):
     root, _, document = _build_rig(tmp_path)
     manifest = core.load_manifest(_write_manifest(root, document))
     assert len(manifest.exclusions) == 24
-    assert len(manifest.guard_files) == 10
+    assert len(manifest.guard_files) == 11
 
 
 def test_explicit_repo_root_loads_an_outside_manifest(core, tmp_path):

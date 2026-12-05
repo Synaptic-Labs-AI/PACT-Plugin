@@ -24,7 +24,10 @@ from typing import Any
 # pact-plugin/scripts/archive_pin.py, scripts/run_fast_suite.py,
 # scripts/verify_full_collection.py,
 # pact-plugin/skills/pact-memory/scripts/memory_init.py and
-# pact-plugin/telegram/deps.py -- correct here first.
+# pact-plugin/telegram/deps.py -- correct here first. The two test-census
+# captures (pact-plugin/tests/child_pytest_census.py and
+# pact-plugin/tests/clock_shift/clock_shift_census.py) carry the same
+# derivation in _PROCESS_INTERPRETER and are parity-pinned with the rest.
 # The running interpreter as an absolute path, captured at import.
 # A process found through a relative PATH entry spells sys.executable relative
 # to its start directory; a child launched by that spelling from another cwd

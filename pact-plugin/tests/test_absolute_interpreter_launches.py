@@ -55,14 +55,21 @@ THE GUARD REFUSES NINE SHAPES:
               that group is refused even when its literal prefix happens to
               be absolute. A LIST concatenation is judged by its first
               element: ``[CHILD_PYTHON] + argv`` keeps the absolute program
-              and stays accepted. The direct program, the first element of a
-              same-file argv binding, an index-0 container mutation, and a
-              call-site argument for a helper that launches it are read. A
-              launch whose relative program IS the measurement carries the
-              marker ``# guard-allow-relative-program`` on one of its lines;
-              the marker sanctions only this category for that call, never a
-              raw reference, and the complete sanctioned inventory is pinned
-              by test.
+              and stays accepted. The scan reads the direct program through
+              two same-file Name bindings (``program = ...``,
+              ``argv = [program, ...]``) and a Name unpacked from a same-file
+              call's returned tuple, an index-0 container mutation, and a
+              call-site argument for a helper that launches it. An
+              ``os.path.join`` is relative when no component is provably
+              absolute and one component carries a relative derivation
+              (``os.pardir``, ``'..'``, or basename/relpath of an accepted
+              form); a ``/``-prefixed literal, an accepted form or a dirname
+              of one is a provably absolute component. A launch whose
+              relative program IS the measurement carries the marker
+              ``# guard-allow-relative-program`` on one of its lines; the
+              marker sanctions only this category for that call, never a raw
+              reference, and the complete sanctioned inventory is pinned by
+              test.
 
 ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name only while the file
 establishes it -- an allow-listed ``from helpers import CHILD_PYTHON``, or
@@ -131,11 +138,13 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
   - an attribute write reached through a dynamic ``getattr`` (for example
     ``getattr(helpers, 'CHILD_PYTHON')`` used as a write target) is not
     followed; ``vars(helpers)[...] = ...`` IS modelled as an attribute write
-  - the relative scan reads the direct program, the first element of a
-    same-file argv binding, an index-0 container mutation, and a call-site
-    argument for a same-file helper that launches it. A derived relative
-    value reached through a star/slice, another index, a dict-held program,
-    an attribute-held container, or a deeper call chain is not followed
+  - the relative scan follows two same-file Name hops (including a Name
+    unpacked from a same-file call's returned tuple), an index-0 container
+    mutation, and a call-site argument for a same-file helper that launches
+    it. A derived relative value reached through a star/slice, another index,
+    a dict-held program, an attribute-held container, a deeper binding chain,
+    a bare-Name return from a helper, or a join component spread through
+    ``*args`` is not followed
   - capture timing: the constant is absolute only when it is imported. A
     module imported AFTER a chdir in a relative-spelled process captures the
     working directory's spelling, which no import-time capture can prevent
@@ -295,6 +304,76 @@ def _contains_accepted_absolute(
     )
 
 
+def _is_os_path_join(node: ast.AST) -> bool:
+    return _is_os_path_call(node, "join")
+
+
+def _is_provably_absolute_component(
+    node: ast.AST,
+    child_python_raw: bool = False,
+    helpers_raw: bool = False,
+) -> bool:
+    """A join component that proves the joined value absolute.
+
+    A ``/``-prefixed string literal, an accepted absolute form (which
+    includes ``os.path.dirname(<accepted>)``), or a nested join with at least
+    one such component. ``os.path.join`` returns a joined path unchanged from
+    its last absolute component, so one is enough.
+    """
+    if (isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and node.value.startswith("/")):
+        return True
+    if _is_accepted_absolute(node, child_python_raw, helpers_raw):
+        return True
+    if _is_os_path_join(node):
+        return any(
+            _is_provably_absolute_component(
+                argument, child_python_raw, helpers_raw)
+            for argument in node.args)
+    return False
+
+
+def _is_relative_component(
+    node: ast.AST,
+    child_python_raw: bool = False,
+    helpers_raw: bool = False,
+) -> bool:
+    """A join component that carries a relative derivation of an accepted
+    form: ``os.pardir``, ``'..'``, ``os.path.basename``/``relpath`` of an
+    accepted form, or a nested join that is itself relative."""
+    if (isinstance(node, ast.Attribute)
+            and node.attr == "pardir"
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "os"):
+        return True
+    if isinstance(node, ast.Constant) and node.value == "..":
+        return True
+    if _is_os_path_join(node):
+        return _is_relative_join(node, child_python_raw, helpers_raw)
+    return _is_relative_program(node, child_python_raw, helpers_raw)
+
+
+def _is_relative_join(
+    node: ast.AST,
+    child_python_raw: bool = False,
+    helpers_raw: bool = False,
+) -> bool:
+    """True when a join has no provably absolute component and at least one
+    relative derivation among its components."""
+    if not _is_os_path_join(node) or not node.args:
+        return False
+    if any(
+        _is_provably_absolute_component(
+            argument, child_python_raw, helpers_raw)
+        for argument in node.args
+    ):
+        return False
+    return any(
+        _is_relative_component(argument, child_python_raw, helpers_raw)
+        for argument in node.args)
+
+
 def _is_relative_program(
     node: ast.AST,
     child_python_raw: bool = False,
@@ -310,9 +389,13 @@ def _is_relative_program(
     accepted. A LIST concatenation is judged by its first element instead:
     ``[CHILD_PYTHON] + argv`` keeps the absolute program and is accepted,
     while ``[f'{CHILD_PYTHON}/x'] + argv`` is refused through that element.
-    A call that merely wraps the constant (``str(<accepted>)``) is not
-    judged; only the named forms are.
+    An ``os.path.join`` is relative when it has no provably absolute
+    component and at least one component is a relative derivation of an
+    accepted form. A call that merely wraps the constant
+    (``str(<accepted>)``) is not judged; only the named forms are.
     """
+    if _is_os_path_join(node):
+        return _is_relative_join(node, child_python_raw, helpers_raw)
     if _is_os_path_call(node, "basename") or _is_os_path_call(node, "relpath"):
         return bool(node.args) and _contains_accepted_absolute(
             node.args[0], child_python_raw, helpers_raw)
@@ -362,6 +445,91 @@ def _sanctions_relative_program(source_lines: list[str], call: ast.AST) -> bool:
     )
 
 
+def _tuple_return_elements(
+    name: str,
+    call: ast.AST,
+    parents: dict[ast.AST, ast.AST],
+    tree: ast.AST,
+) -> list[tuple[ast.AST, ast.AST]]:
+    """(element, Return anchor) for ``name`` unpacked from a same-file call.
+
+    ``program, cwd, entry = _launch(...)`` binds each name to the same-index
+    element of every tuple/list the helper returns. The Return node is the
+    anchor, so names inside the element resolve in the HELPER's scope, never
+    the caller's. A helper with several same-name definitions resolves to the
+    last, like the other same-file walks; a bare-Name return is not indexed.
+    """
+    found: list[tuple[ast.AST, ast.AST]] = []
+    for scope in _enclosing_scopes(call, parents):
+        for statement in _assignments_in_scope(scope):
+            if not isinstance(statement, ast.Assign):
+                continue
+            value = statement.value
+            if not (
+                isinstance(value, ast.Call)
+                and isinstance(value.func, ast.Name)
+            ):
+                continue
+            index: int | None = None
+            for target in statement.targets:
+                if not isinstance(target, (ast.Tuple, ast.List)):
+                    continue
+                for position, element in enumerate(target.elts):
+                    if isinstance(element, ast.Name) and element.id == name:
+                        index = position
+            if index is None:
+                continue
+            definitions = [
+                node
+                for node in ast.walk(tree)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name == value.func.id
+            ]
+            if not definitions:
+                continue
+            for node in ast.walk(definitions[-1]):
+                if (
+                    isinstance(node, ast.Return)
+                    and isinstance(node.value, (ast.Tuple, ast.List))
+                    and index < len(node.value.elts)
+                ):
+                    found.append((node.value.elts[index], node))
+    return found
+
+
+def _relative_candidates(
+    node: ast.AST,
+    anchor: ast.AST,
+    parents: dict[ast.AST, ast.AST],
+    tree: ast.AST,
+    hops: int,
+) -> list[ast.AST]:
+    """Program expressions to judge, through same-file Name bindings.
+
+    Follows ``name = <program>`` and ``argv = [<program>, ...]`` bindings and
+    a Name unpacked from a same-file call's return tuple, for ``hops``
+    levels. Mirrors the raw scan's bounded binding walk; a deeper chain, a
+    dict-held program, an attribute-held container and a star/slice are the
+    documented residuals.
+    """
+    found: list[ast.AST] = [node]
+    if hops <= 0 or not isinstance(node, ast.Name):
+        return found
+    for binding, binding_anchor in _bindings_for_name(
+            node.id, anchor, parents):
+        element = _program_element(binding)
+        if element is not None:
+            found.extend(
+                _relative_candidates(
+                    element, binding_anchor, parents, tree, hops - 1))
+    for element, element_anchor in _tuple_return_elements(
+            node.id, anchor, parents, tree):
+        found.extend(
+            _relative_candidates(
+                element, element_anchor, parents, tree, hops - 1))
+    return found
+
+
 def _relative_program_violations(
     path: Path,
     program: ast.AST,
@@ -377,31 +545,30 @@ def _relative_program_violations(
 ) -> list[Violation]:
     """Refused derived-relative programs for one launch call.
 
-    Reads the direct program element, the first element of every same-file
-    argv binding of that name, the first element of a same-file
-    zero-argument helper's return, and an index-0 container mutation before
-    the call. The marker is read from the launch call's own lines, so it
-    sanctions the launch it annotates and nothing else.
+    Reads the direct program element through two same-file binding hops
+    (including a Name unpacked from a same-file call's return tuple), the
+    first element of a same-file zero-argument helper's return, and an
+    index-0 container mutation before the call. The marker is read from the
+    launch call's own lines, so it sanctions the launch it annotates and
+    nothing else.
     """
-    candidates: list[ast.AST] = []
     element = _program_element(program)
     if element is None:
         return []
-    candidates.append(element)
-    if isinstance(element, ast.Name):
-        for binding, _anchor in _bindings_for_name(element.id, launch, parents):
-            bound = _program_element(binding)
-            if bound is not None:
-                candidates.append(bound)
-    for returned, _helper_anchor in _returned_program_values(element, tree):
+    candidates = _relative_candidates(element, launch, parents, tree, hops=2)
+    for returned, helper_anchor in _returned_program_values(element, tree):
         returned_element = _program_element(returned)
         if returned_element is not None:
-            candidates.append(returned_element)
+            candidates.extend(
+                _relative_candidates(
+                    returned_element, helper_anchor, parents, tree, hops=2))
     container = _container_name(element)
     if container is not None:
         for mutated, _mutation_anchor in _container_program_mutation_values(
                 container, launch, parents):
-            candidates.append(mutated)
+            candidates.extend(
+                _relative_candidates(
+                    mutated, launch, parents, tree, hops=2))
     violations: list[Violation] = []
     seen: set[tuple[int, int]] = set()
     for expression in candidates:
@@ -2135,19 +2302,29 @@ def _violations_in_file(
                 )
             )
         element = _program_element(argument)
-        if element is not None and _is_relative_program(
-                element, child_python_raw, helpers_raw):
+        if element is None:
+            continue
+        seen: set[tuple[int, int]] = set()
+        for candidate in _relative_candidates(
+                element, argument, parents, tree, hops=2):
+            if not _is_relative_program(
+                    candidate, child_python_raw, helpers_raw):
+                continue
+            key = (candidate.lineno, candidate.col_offset)
+            if key in seen:
+                continue
+            seen.add(key)
             if _sanctions_relative_program(source_lines, argument):
                 if sanctioned is not None:
-                    sanctioned.append((path, ast.unparse(element)))
+                    sanctioned.append((path, ast.unparse(candidate)))
             else:
                 found.append(
                     Violation(
                         path,
-                        element.lineno,
+                        candidate.lineno,
                         "relative",
-                        f"{ast.unparse(element)}",
-                        ((element.lineno, element.col_offset),),
+                        f"{ast.unparse(candidate)}",
+                        ((candidate.lineno, candidate.col_offset),),
                     )
                 )
 
@@ -2358,6 +2535,34 @@ def _discovered_out_of_root_files(plugin_root: Path) -> list[Path]:
     return found
 
 
+def _project_scan(plugin_root: Path) -> tuple[list[Violation], list[str]]:
+    """One pass over the fast lane's test population.
+
+    Every file is parsed once; the same pass yields the refused sites and the
+    sanctioned derived-relative inventory. Both real-tree tests share this
+    result through a module-scoped fixture, so the module walks the tree
+    once.
+    """
+    tests_root = plugin_root / "tests"
+    files = sorted(tests_root.rglob("*.py"))
+    if not files:
+        raise ScanError(f"zero Python files under {tests_root}")
+    files.extend(_discovered_out_of_root_files(plugin_root))
+    violations: list[Violation] = []
+    sanctioned: list[tuple[Path, str]] = []
+    for path in files:
+        violations.extend(
+            _file_violations(path, tests_root, sanctioned=sanctioned))
+    return (
+        sorted(
+            violations,
+            key=lambda item: (str(item.path), item.line, item.category)),
+        sorted(
+            f"{path.relative_to(plugin_root)}: {expression}"
+            for path, expression in sanctioned),
+    )
+
+
 def find_project_violations(plugin_root: Path) -> list[Violation]:
     """Every refused site in the fast lane's test population.
 
@@ -2366,37 +2571,19 @@ def find_project_violations(plugin_root: Path) -> list[Violation]:
     elsewhere under ``pact-plugin/``. The ``tests/`` root stays the
     definition-site exemption root for every file.
     """
-    tests_root = plugin_root / "tests"
-    files = sorted(tests_root.rglob("*.py"))
-    if not files:
-        raise ScanError(f"zero Python files under {tests_root}")
-    files.extend(_discovered_out_of_root_files(plugin_root))
-    violations: list[Violation] = []
-    for path in files:
-        violations.extend(_file_violations(path, tests_root))
-    return sorted(violations, key=lambda item: (str(item.path), item.line, item.category))
+    return _project_scan(plugin_root)[0]
 
 
 def find_sanctioned_project(plugin_root: Path) -> list[str]:
     """The sanctioned derived-relative launches, as ``path: expression``.
 
-    Reads the same population as ``find_project_violations``. The launch-line
-    marker suppresses only the ``relative`` refusal, so this inventory is the
+    Shares ``_project_scan``'s single pass, so the population and the parse
+    are the same ones the violation scan reads. The launch-line marker
+    suppresses only the ``relative`` refusal, so this inventory is the
     complete set of deliberate relative program spellings in the tree. It is
     pinned by test: adding a marker is a visible change, never a quiet one.
     """
-    tests_root = plugin_root / "tests"
-    files = sorted(tests_root.rglob("*.py"))
-    if not files:
-        raise ScanError(f"zero Python files under {tests_root}")
-    files.extend(_discovered_out_of_root_files(plugin_root))
-    sanctioned: list[tuple[Path, str]] = []
-    for path in files:
-        _file_violations(path, tests_root, sanctioned=sanctioned)
-    return sorted(
-        f"{path.relative_to(plugin_root)}: {expression}"
-        for path, expression in sanctioned
-    )
+    return _project_scan(plugin_root)[1]
 
 
 def scan(root: Path) -> list[str]:
@@ -3041,6 +3228,47 @@ _SEEDED = {
         "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n",
         "alias",
     ),
+    "relative_two_hop_argv": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "program = os.path.basename(CHILD_PYTHON)\n"
+        "argv = [program, '-m', 'pytest']\n"
+        "subprocess.run(argv)\n",
+        "relative",
+    ),
+    "relative_join": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "relative_bin = os.path.join(os.pardir, 'venvbin')\n"
+        "subprocess.run(\n"
+        "    [os.path.join(relative_bin, os.path.basename(CHILD_PYTHON))])\n",
+        "relative",
+    ),
+    "relative_join_pardir": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run(\n"
+        "    [os.path.join(os.pardir, os.path.basename(CHILD_PYTHON))])\n",
+        "relative",
+    ),
+    "relative_join_nested": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run(\n"
+        "    [os.path.join(\n"
+        "        os.path.join('rel', os.path.basename(CHILD_PYTHON)), 'x')])\n",
+        "relative",
+    ),
+    "tuple_unpack_program": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def _launch():\n"
+        "    name = os.path.basename(CHILD_PYTHON)\n"
+        "    return name, '/tmp'\n"
+        "program, cwd = _launch()\n"
+        "subprocess.run([program, '-c', 'x'], cwd=cwd)\n",
+        "relative",
+    ),
 }
 
 _LEGITIMATE = {
@@ -3300,6 +3528,25 @@ _LEGITIMATE = {
         "vars(other)['CHILD_PYTHON'] = '/usr/bin/python3'\n"
         "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n"
     ),
+    "join_absolute_literal": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run(\n"
+        "    [os.path.join('/usr/bin', os.path.basename(CHILD_PYTHON))])\n"
+    ),
+    "join_plain_relative": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([os.path.join('rel', 'x')])\n"
+    ),
+    "tuple_return_absolute": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def _launch():\n"
+        "    return str(CHILD_PYTHON), '/tmp'\n"
+        "program, cwd = _launch()\n"
+        "subprocess.run([program], cwd=cwd)\n"
+    ),
 }
 
 
@@ -3309,25 +3556,45 @@ def _write_corpus(root: Path, files: dict[str, str]) -> None:
         (root / f"{name}.py").write_text(text, encoding="utf-8")
 
 
-def test_the_real_tree_is_clean() -> None:
+@pytest.fixture(scope="module")
+def project_scan() -> tuple[list[Violation], list[str]]:
+    """One full-tree pass shared by both real-tree tests.
+
+    ``test_the_real_tree_is_clean`` and the inventory pin used to call
+    independent entry points, walking the population twice per fast run.
+    """
+    return _project_scan(TESTS_DIR.parent)
+
+
+def test_the_real_tree_is_clean(
+        project_scan: tuple[list[Violation], list[str]]) -> None:
     # Non-vacuity: the tree must actually contain Python files to scan.
     assert len(list(TESTS_DIR.rglob("*.py"))) > 0
-    assert scan_project(TESTS_DIR.parent) == []
+    violations, _sanctioned = project_scan
+    assert violations == []
 
 
 _SANCTIONED_RELATIVE_LAUNCHES = [
+    "tests/test_archive_pin_interpreter.py: os.path.basename(CHILD_PYTHON)",
+    "tests/test_archive_pin_interpreter.py: os.path.join(os.pardir, os.path.relpath(real, start=str(PLUGIN_ROOT.parent)))",
+    "tests/test_interpreter_block_parity.py: os.path.basename(CHILD_PYTHON)",
+    "tests/test_interpreter_block_parity.py: os.path.join(os.pardir, os.path.relpath(CHILD_PYTHON, start=str(PLUGIN_ROOT.parent)))",
     "tests/test_memory_init.py: os.path.basename(CHILD_PYTHON)",
     "tests/test_script_interpreter_pins.py: os.path.basename(CHILD_PYTHON)",
     "tests/test_telegram_deps.py: os.path.basename(CHILD_PYTHON)",
     "tests/test_verify_fast_summary.py: os.path.basename(CHILD_PYTHON)",
+    "tests/test_verify_fast_summary.py: os.path.basename(CHILD_PYTHON)",
+    "tests/test_verify_fast_summary.py: os.path.join(relative_bin, os.path.basename(CHILD_PYTHON))",
 ]
 
 
-def test_the_sanctioned_relative_launch_inventory_is_pinned() -> None:
+def test_the_sanctioned_relative_launch_inventory_is_pinned(
+        project_scan: tuple[list[Violation], list[str]]) -> None:
     """The marker is the only way a relative program spelling is accepted, so
     the complete inventory is pinned: a new sanctioned probe is a visible
     diff, never a quiet widening of the guard."""
-    assert find_sanctioned_project(TESTS_DIR.parent) == _SANCTIONED_RELATIVE_LAUNCHES
+    _violations, sanctioned = project_scan
+    assert sanctioned == _SANCTIONED_RELATIVE_LAUNCHES
 
 
 def test_the_relative_sanction_marker_covers_only_its_launch(

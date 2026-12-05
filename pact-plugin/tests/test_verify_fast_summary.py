@@ -68,6 +68,7 @@ GUARD_FILES = (
     "tests/test_memory_store_isolation.py",
     "skills/pact-handoff-harvest/test_skill_loading_harvest.py",
     "skills/pact-agent-teams/test_skill_loading_agent_teams.py",
+    "tests/test_absolute_interpreter_launches.py",
 )
 SELECTION_MACHINERY = (
     "scripts/fast_suite_selection.py",
@@ -326,7 +327,7 @@ def _run(summary_path, canary_path, base_sha, root, manifest,
         env.update(env_updates)
     return subprocess.run(
         command, capture_output=True, text=True, env=env, timeout=timeout,
-        **run_options)
+        **run_options)  # guard-allow-relative-program
 
 
 def test_the_valid_baseline_is_green(tmp_path, rig):
@@ -1178,7 +1179,7 @@ def test_an_absolute_unnormalized_recorded_spelling_is_not_a_mismatch(
 
     # MEASURE the spelling the child reports rather than assuming the prefix.
     probe = subprocess.run(
-        [program, "-c", "import sys; print(sys.executable)"],
+        [program, "-c", "import sys; print(sys.executable)"],  # guard-allow-relative-program
         cwd=str(plugin_root), capture_output=True, text=True, timeout=120)
     assert probe.returncode == 0, probe.stderr
     recorded = probe.stdout.strip()

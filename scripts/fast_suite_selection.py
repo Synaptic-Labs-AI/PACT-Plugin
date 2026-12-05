@@ -72,14 +72,14 @@ _EXCLUSION_KEYS = frozenset({
     "path", "displayed_seconds", "tests", "mechanism", "production_seams",
 })
 
-# The ten discovery/isolation guards are ALWAYS retained, and the loader pins
-# their IDENTITIES, not merely their number. A count-only check is a hole with
-# exactly the shape it looks like it closes: a manifest could name ten other
-# files as guards and move a real guard into `exclusions`, and the
+# The eleven pinned guards are ALWAYS retained, and the loader pins their
+# IDENTITIES, not merely their number. A count-only check is a hole with
+# exactly the shape it looks like it closes: a manifest could name eleven
+# other files as guards and move a real guard into `exclusions`, and the
 # guard-in-exclusions rule -- which only tests membership against the
 # substituted list -- would accept it. The fast lane would then silently skip
-# the module that protects instruction-file content. Ten entries is not the
-# property; the RIGHT ten is. Changing this set is a reviewed change to the
+# the module that protects instruction-file content. Eleven entries is not the
+# property; the RIGHT eleven is. Changing this set is a reviewed change to the
 # manifest AND this constant, in the same commit.
 EXPECTED_GUARD_FILES = frozenset({
     "tests/test_ci_collection_scope.py",
@@ -92,6 +92,7 @@ EXPECTED_GUARD_FILES = frozenset({
     "tests/test_memory_store_isolation.py",
     "skills/pact-handoff-harvest/test_skill_loading_harvest.py",
     "skills/pact-agent-teams/test_skill_loading_agent_teams.py",
+    "tests/test_absolute_interpreter_launches.py",
 })
 
 EXPECTED_EXCLUSION_COUNT = 24
@@ -432,8 +433,8 @@ def _validate_guard_files(entries: object, plugin_root: Path,
         unexpected = sorted(seen - EXPECTED_GUARD_FILES)
         errors.append(
             "guard_files: the guard set changed. Missing: "
-            f"{missing}. Unexpected: {unexpected}. The ten discovery/"
-            "isolation guards are always retained; substituting another file "
+            f"{missing}. Unexpected: {unexpected}. The eleven pinned "
+            "guards are always retained; substituting another file "
             "lets a real guard be moved into exclusions without tripping the "
             "membership rule. Update EXPECTED_GUARD_FILES only in a reviewed "
             "manifest change."

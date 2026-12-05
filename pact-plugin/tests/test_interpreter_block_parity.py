@@ -3,9 +3,11 @@
 ``pact-plugin/tests/helpers.py`` defines ``CHILD_PYTHON``; the shipped scripts
 (``archive_pin.py``, ``run_fast_suite.py``, ``verify_full_collection.py``) and
 runtime installers (``skills/pact-memory/scripts/memory_init.py``,
-``telegram/deps.py``) define ``_ABSOLUTE_PYTHON``. The six blocks share one
-formula, but a drift in one mirror stays invisible while its spelling never
-diverges from the others.
+``telegram/deps.py``) define ``_ABSOLUTE_PYTHON``. The two test-census
+captures (``child_pytest_census.py`` and ``clock_shift/clock_shift_census.py``)
+define ``_PROCESS_INTERPRETER`` with the same derivation and are pinned here
+too. The blocks share one formula, but a drift in one mirror stays invisible
+while its spelling never diverges from the others.
 
 This module launches one child per spelling -- clean absolute, relative PATH
 entry, a relative argv[0] with a slash (which makes CPython report an
@@ -38,6 +40,8 @@ BLOCKS = {
     "verify_full_collection": REPO_ROOT / "scripts" / "verify_full_collection.py",
     "memory_init": PLUGIN_ROOT / "skills" / "pact-memory" / "scripts" / "memory_init.py",
     "telegram_deps": PLUGIN_ROOT / "telegram" / "deps.py",
+    "clock_shift_census": PLUGIN_ROOT / "tests" / "clock_shift" / "clock_shift_census.py",
+    "child_pytest_census": PLUGIN_ROOT / "tests" / "child_pytest_census.py",
 }
 ATTRIBUTES = {
     "helpers": "CHILD_PYTHON",
@@ -46,7 +50,25 @@ ATTRIBUTES = {
     "verify_full_collection": "_ABSOLUTE_PYTHON",
     "memory_init": "_ABSOLUTE_PYTHON",
     "telegram_deps": "_ABSOLUTE_PYTHON",
+    "clock_shift_census": "_PROCESS_INTERPRETER",
+    "child_pytest_census": "_PROCESS_INTERPRETER",
 }
+
+
+def test_the_parity_set_names_every_mirror() -> None:
+    """The six blocks and the two test-census captures are the set. Removing
+    one from BLOCKS would silently drop it from every spelling arm."""
+    assert set(BLOCKS) == {
+        "helpers",
+        "archive_pin",
+        "run_fast_suite",
+        "verify_full_collection",
+        "memory_init",
+        "telegram_deps",
+        "clock_shift_census",
+        "child_pytest_census",
+    }
+    assert set(ATTRIBUTES) == set(BLOCKS)
 
 
 def _probe_source() -> str:
@@ -109,13 +131,18 @@ def test_the_blocks_agree_under_every_spelling(
     # import (memory_init -> pact_session) resolves that way at runtime; the
     # imports themselves stay by explicit path.
     block_dirs = sorted({str(path.parent) for path in BLOCKS.values()})
+    # child_pytest_census imports pytest at module level. Under the
+    # symlink-crossing PATH spelling the child does not find its own
+    # site-packages from argv[0], so name the parent's explicitly; this
+    # changes module resolution only, not the interpreter the child runs.
+    site_packages = str(Path(pytest.__file__).resolve().parents[1])
     existing = env.get("PYTHONPATH")
     env["PYTHONPATH"] = os.pathsep.join(
-        block_dirs + ([existing] if existing else []))
+        block_dirs + [site_packages] + ([existing] if existing else []))
     if path_entry is not None:
         env["PATH"] = path_entry + os.pathsep + env.get("PATH", "")
     proc = subprocess.run(
-        [program, "-c", _probe_source()], cwd=str(cwd),
+        [program, "-c", _probe_source()], cwd=str(cwd),  # guard-allow-relative-program
         capture_output=True, text=True, timeout=120, env=env)
 
     assert proc.returncode == 0, proc.stderr
