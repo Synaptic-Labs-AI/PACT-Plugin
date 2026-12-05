@@ -574,7 +574,7 @@ def test_checker_refuses_a_version_that_is_not_semver(tmp_path):
 def test_the_changelog_says_a_tilde_path_gets_its_own_id():
     """The release notes state that the `~` and no-`~` spellings of one
     plain-ssh home path get two ids, as SKILL.md does
-    (test_remediation_skill_prose.py pins the SKILL.md side)."""
+    (test_memory_skill_prose_agreement.py pins the SKILL.md side)."""
     root = _require_checkout()
     changelog = (root / _CHANGELOG_REL).read_text(encoding="utf-8")
     assert (

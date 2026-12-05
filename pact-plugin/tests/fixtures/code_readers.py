@@ -10,9 +10,9 @@ that can reach a function by a computed name (`dynamic_access_forms`,
 `dynamic_reaches`, `named_anchor_strings`), the callees whose value is a
 call result (`call_result_callees`) and the strings a chooser can return
 (`chooser_elements`). Used by test_identity_rung_parity.py,
-test_identity_scanners.py, test_remediation_identity_resolver.py,
-test_remediation_identity_parser.py, test_remediation_skill_prose.py,
-test_remediation_test_honesty.py, test_route_analyser.py,
+test_identity_scanners.py, test_identity_resolver.py,
+test_identity_parser.py, test_memory_skill_prose_agreement.py,
+test_identity_suite_guards.py, test_route_analyser.py,
 test_dynamic_access_forms.py and fixtures/route_analyser.py. These are
 direct-import helpers, not pytest fixtures.
 

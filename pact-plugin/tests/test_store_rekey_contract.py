@@ -1,6 +1,6 @@
 """`rekey_project`'s transaction, schema and counter contract.
 
-Location: pact-plugin/tests/test_remediation_store_rekey.py.
+Location: pact-plugin/tests/test_store_rekey_contract.py.
 
 The rekey is the only row-rewriting surface in the memory store
 (`skills/pact-memory/scripts/database.py::rekey_project`; the CLI verb is

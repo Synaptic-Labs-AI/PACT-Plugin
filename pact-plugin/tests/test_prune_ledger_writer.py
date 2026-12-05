@@ -1,6 +1,6 @@
 """The prune ledger's writer: a reaped session keeps its legacy evidence.
 
-Location: pact-plugin/tests/test_remediation_prune_ledger.py.
+Location: pact-plugin/tests/test_prune_ledger_writer.py.
 
 A legacy memory bucket whose file rows are all relative is admitted only on a
 recorded session from this repository, and the session reaper

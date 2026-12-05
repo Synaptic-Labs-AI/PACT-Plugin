@@ -1,5 +1,5 @@
 """
-Location: pact-plugin/tests/test_remediation_identity_parser.py
+Location: pact-plugin/tests/test_identity_parser.py
 Summary: Arms for the repository-identity parser (`project_identity.py`): which
          origin value is read and from which config, how a remote string is
          classified, how submodule and redirect shapes are recognised, and

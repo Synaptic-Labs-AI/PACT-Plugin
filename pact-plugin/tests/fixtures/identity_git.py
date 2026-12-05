@@ -126,7 +126,7 @@ def start_after_description(project_dir: Path) -> str:
     that rounding, or some seeding tests fail (how many varies from run to
     run). It must stay below the time a re-clone takes to write a new
     description, or a seed followed by a re-clone would date after the new
-    one too, and the re-clone arms in test_remediation_identity_resolver.py
+    one too, and the re-clone arms in test_identity_resolver.py
     would read evidence that is not there. The description is found through
     the git common dir, so a linked worktree dates against the shared one.
     """

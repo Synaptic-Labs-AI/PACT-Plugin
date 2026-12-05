@@ -27,7 +27,7 @@ import pytest
 from shared.backlog import _slug_from_remote_url
 
 # The inputs refused for a security reason, by the slug here and by the
-# memory id (`test_remediation_identity_parser` checks the id on them too).
+# memory id (`test_identity_parser` checks the id on them too).
 SHARED_REFUSALS = (
     ("https://evil.com\\@github.com/o/n", "backslash + @ ambiguity (the measured case)"),
     ("git@host:owner\\repo", "a backslash in the path"),

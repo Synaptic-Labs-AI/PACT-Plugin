@@ -1,6 +1,6 @@
 """The union read scope's normalisation, and one path guard beside it.
 
-Location: pact-plugin/tests/test_remediation_store_scope.py.
+Location: pact-plugin/tests/test_store_read_scope_normalisation.py.
 
 `database.normalise_project_scopes` and `search._scope_or_none` normalise the
 scope every store, graph and search seam reads

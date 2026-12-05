@@ -1,6 +1,6 @@
 """The session-evidence check's slug-folder listing is a speedup, not the answer.
 
-Location: pact-plugin/tests/test_remediation_session_evidence_listing.py.
+Location: pact-plugin/tests/test_session_evidence_listing.py.
 `memory_api._legacy_session_census` lists every slug folder under the
 sessions root once per call, not only the gate roots', and treats a listed
 entry as a live session folder. Only an ABSENT entry, or a present one with no

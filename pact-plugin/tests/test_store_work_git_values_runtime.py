@@ -2,7 +2,7 @@
 
 Location: pact-plugin/tests/test_store_work_git_values_runtime.py.
 
-The route census in test_remediation_skill_prose.py proves by reading code
+The route census in test_memory_skill_prose_agreement.py proves by reading code
 that no store-work value reaches a git command's argv, cwd or environment.
 It does not follow a value written into a container item, or the result of a
 callable outside the project (`copy.copy`, `getattr`, `max`, ...). This test

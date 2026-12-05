@@ -1118,7 +1118,7 @@ def test_g1_a_cwd_marker_folder_with_foreign_evidence_still_saves(tmp_path, tmp_
 
 def test_c1_an_unmoved_store_runs_one_census_per_save(tmp_path, monkeypatch, capfd):
     """A save with an unmoved store decides the canonical legacy candidate
-    once (the moved-store re-decision is pinned in test_legacy_gate_remediation)."""
+    once (the moved-store re-decision is pinned in test_legacy_gate_read_scope)."""
     assert_outside_repository(tmp_path)
     layout = row_6(tmp_path, True)
     _seed(layout)

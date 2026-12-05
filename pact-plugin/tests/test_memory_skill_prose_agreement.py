@@ -1,7 +1,7 @@
 """
 Agent-facing prose that must agree with what the pact-memory code emits.
 
-Location: pact-plugin/tests/test_remediation_skill_prose.py
+Location: pact-plugin/tests/test_memory_skill_prose_agreement.py
 
 The pact-memory SKILL.md and the secretary's agent file are loaded into agent
 sessions as instructions. When they describe an envelope field or an exit code
