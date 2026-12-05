@@ -975,13 +975,22 @@ def test_a_different_program_in_the_interpreter_directory_is_refused(
     root, plugin, manifest = rig
     summary, canary, base_sha = _artifacts(root, plugin, manifest)
     link = tmp_path / "bin-link"
-    os.symlink(os.path.dirname(CHILD_PYTHON), link)
-    recording = os.path.join(str(link), "pytest")
-    assert os.path.exists(recording), (
-        "the interpreter directory has no 'pytest' binary, so this arm cannot "
-        "prove a different existing program: " + recording)
+    interpreter_dir = os.path.dirname(CHILD_PYTHON)
+    os.symlink(interpreter_dir, link)
+    recording = None
+    for candidate in ("pytest", "pip", "pip3"):
+        path = os.path.join(interpreter_dir, candidate)
+        if not os.path.isfile(path) or os.path.samefile(path, CHILD_PYTHON):
+            continue
+        recording = os.path.join(str(link), candidate)
+        break
+    if recording is None:
+        pytest.skip(
+            "no console program (pytest/pip/pip3) exists as a regular file "
+            f"beside the interpreter at {interpreter_dir!r}, so this arm "
+            "cannot prove a different existing program on this layout")
     assert os.path.realpath(os.path.dirname(recording)) == os.path.realpath(
-        os.path.dirname(CHILD_PYTHON))
+        interpreter_dir)
     assert os.path.realpath(recording) != os.path.realpath(CHILD_PYTHON)
     _mutate(canary,
             lambda d: d["canary"]["command"].__setitem__(0, recording))
@@ -1137,8 +1146,14 @@ def test_an_absolute_unnormalized_recorded_spelling_is_not_a_mismatch(
     root, plugin, manifest = rig
     summary, canary, base_sha = _artifacts(root, plugin, manifest)
     plugin_root = Path(__file__).resolve().parents[1]
-    relative_bin = os.path.relpath(
-        os.path.dirname(CHILD_PYTHON), start=str(plugin_root))
+    # Step out to the plugin root's parent first, so the spelling ALWAYS
+    # carries `..`: a relpath from the plugin root is clean when the
+    # interpreter sits under pact-plugin/, and the child would then report a
+    # normalized absolute path and this premise would red in a valid layout.
+    relative_bin = os.path.join(
+        os.pardir,
+        os.path.relpath(
+            os.path.dirname(CHILD_PYTHON), start=str(plugin_root.parent)))
     program = os.path.join(relative_bin, os.path.basename(CHILD_PYTHON))
     assert not os.path.isabs(program)
 
@@ -1210,6 +1225,61 @@ def test_a_large_regular_file_is_identified_by_stat_not_read(tmp_path):
     identity = identity_module._content_identity(str(big))
     assert identity is not None
     assert identity.startswith("stat:"), identity
+
+
+def test_the_hash_read_stops_at_the_byte_cap(tmp_path, monkeypatch):
+    """The cap bounds the bytes READ, not only the reported size: a file that
+    reports st_size 0 and streams data must be identified by stat, with the
+    read stopped once the running total passes 64 MiB."""
+    identity_module = _identity_module()
+    streaming = tmp_path / "streaming-interpreter"
+    streaming.write_bytes(b"")
+    real_stat = os.stat
+    real_open = open
+    read_total = {"bytes": 0}
+
+    class _StatResult:
+        pass
+
+    def fake_stat(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        if os.path.realpath(path) != os.path.realpath(str(streaming)):
+            return result
+        fake = _StatResult()
+        fake.st_mode = result.st_mode
+        fake.st_dev = result.st_dev
+        fake.st_ino = result.st_ino
+        fake.st_size = 0
+        fake.st_mtime_ns = result.st_mtime_ns
+        return fake
+
+    class _EndlessStream:
+        def read(self, size=-1):
+            if size is None or size < 0:
+                size = 65536
+            read_total["bytes"] += size
+            if read_total["bytes"] > 4 * 64 * 1024 * 1024:
+                raise AssertionError("the read did not stop at the cap")
+            return b"\0" * size
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_open(path, *args, **kwargs):
+        if os.path.realpath(path) == os.path.realpath(str(streaming)):
+            return _EndlessStream()
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(identity_module.os, "stat", fake_stat)
+    monkeypatch.setattr("builtins.open", fake_open)
+    identity = identity_module._content_identity(str(streaming))
+    assert identity is not None
+    assert identity.startswith("stat:"), identity
+    assert read_total["bytes"] > 64 * 1024 * 1024, read_total
+    assert read_total["bytes"] <= 64 * 1024 * 1024 + 65536, read_total
 
 
 def test_a_recorded_large_file_is_refused_without_reading_it(tmp_path, rig):

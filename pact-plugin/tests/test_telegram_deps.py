@@ -255,6 +255,24 @@ def test_install_refuses_without_launching_when_executable_is_broken(
     assert launched == []
 
 
+def test_all_installed_short_circuits_before_the_refusal(monkeypatch, tmp_path):
+    """A host with every dependency present and no requirements file still
+    gets the 'already installed' answer, even with no absolute interpreter."""
+    import telegram.deps as deps
+
+    monkeypatch.setattr(deps, "_ABSOLUTE_PYTHON", None)
+    monkeypatch.setattr(deps, "REQUIREMENTS_FILE", tmp_path / "absent.txt")
+    monkeypatch.setattr(deps, "check_dependencies", lambda: [])
+    launched = []
+    monkeypatch.setattr(
+        deps.subprocess, "run",
+        lambda *args, **kwargs: launched.append(args))
+    success, message = deps.install_dependencies()
+    assert success is True
+    assert message == "All dependencies already installed."
+    assert launched == []
+
+
 def test_a_relative_process_spelling_launches_by_the_absolute_constant():
     """A child found through a relative PATH entry still launches pip by the
     captured absolute constant."""

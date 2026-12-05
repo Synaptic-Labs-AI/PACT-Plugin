@@ -1,4 +1,4 @@
-"""Behavioral parity pin across the four interpreter-resolution blocks.
+"""Behavioral parity pin across the six interpreter-resolution blocks.
 
 ``pact-plugin/tests/helpers.py`` defines ``CHILD_PYTHON``; the shipped scripts
 (``archive_pin.py``, ``run_fast_suite.py``, ``verify_full_collection.py``) and

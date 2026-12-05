@@ -85,14 +85,6 @@ def install_dependencies(quiet: bool = False) -> tuple[bool, str]:
         Tuple of (success: bool, message: str). The message contains
         pip output on failure or a success confirmation.
     """
-    # Lazy refusal: importing this module (and checking dependencies) stays
-    # possible in an embedded host with no absolute interpreter; only the
-    # install path refuses, before any subprocess launch.
-    if _ABSOLUTE_PYTHON is None:
-        return False, (
-            "cannot install telegram dependencies: sys.executable is "
-            f"{sys.executable!r}, which has no absolute form")
-
     # Outside constraints-ci.txt by design: a consumer-side runtime install
     # (run by the telegram-setup command on the user's machine). CI never
     # executes it, and its tests mock subprocess.run, so the CI pins neither
@@ -114,6 +106,15 @@ def install_dependencies(quiet: bool = False) -> tuple[bool, str]:
         if not missing:
             return True, "All dependencies already installed."
         pip_args.extend(missing)
+
+    # Lazy refusal: importing this module (and checking dependencies) stays
+    # possible in an embedded host with no absolute interpreter, and a host
+    # whose dependencies are already satisfied returns above. Only an install
+    # that would actually launch refuses, before the subprocess.
+    if _ABSOLUTE_PYTHON is None:
+        return False, (
+            "cannot install telegram dependencies: sys.executable is "
+            f"{sys.executable!r}, which has no absolute form")
 
     try:
         result = subprocess.run(

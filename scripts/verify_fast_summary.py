@@ -326,10 +326,12 @@ def _content_identity(executable: str) -> str | None:
     programs. A non-regular file (FIFO, device, socket, directory) is never
     opened -- a recorded FIFO would block and ``/dev/zero`` would exhaust
     memory -- and gets the distinct ``special:<mode>`` sentinel. Regular files
-    are hashed in fixed-size chunks up to a 64 MiB cap; above it the stat
-    identity (device, inode, size, mtime) is used instead, so a recorded
-    multi-gigabyte file cannot exhaust memory. A missing, unstattable or
-    malformed path yields ``None``; no input raises.
+    are hashed in fixed-size chunks while the bytes read are counted; the read
+    stops as soon as the running total passes the 64 MiB cap -- whatever size
+    the file reported -- and the stat identity (device, inode, size, mtime) is
+    used instead, so a file that reports a small size but streams data cannot
+    exhaust memory. A missing, unstattable or malformed path yields ``None``;
+    no input raises.
     """
     try:
         resolved = os.path.realpath(executable)
@@ -352,11 +354,23 @@ def _content_identity(executable: str) -> str | None:
                         f"{stat_result.st_size}:{stat_result.st_mtime_ns}")
                 else:
                     hasher = hashlib.sha256()
+                    read_total = 0
+                    capped = False
                     with open(resolved, "rb") as handle:
                         for chunk in iter(
                                 lambda: handle.read(_HASH_CHUNK), b""):
+                            read_total += len(chunk)
+                            if read_total > _MAX_HASH_BYTES:
+                                capped = True
+                                break
                             hasher.update(chunk)
-                    digest = hasher.hexdigest()
+                    if capped:
+                        digest = (
+                            f"stat:{stat_result.st_dev}:{stat_result.st_ino}:"
+                            f"{stat_result.st_size}:"
+                            f"{stat_result.st_mtime_ns}")
+                    else:
+                        digest = hasher.hexdigest()
             except OSError:
                 digest = (
                     f"stat:{stat_result.st_dev}:{stat_result.st_ino}:"

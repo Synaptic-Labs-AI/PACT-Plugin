@@ -103,7 +103,9 @@ def check_and_install_dependencies() -> dict:
     Check for pact-memory dependencies and auto-install if missing.
 
     Returns:
-        dict with status, installed, and failed packages
+        dict with status, installed, and failed packages. A host that needs an
+        install but whose ``sys.executable`` has no absolute form gets
+        ``{'status': 'error', 'installed': [], 'failed': [], 'error': ...}``.
     """
     packages = [
         ('pysqlite3', 'pysqlite3'),  # CRITICAL: enables SQLite extension loading
@@ -173,7 +175,8 @@ def check_and_install_dependencies() -> dict:
     if _ABSOLUTE_PYTHON is None:
         return {
             'status': 'error',
-            'installed': False,
+            'installed': [],
+            'failed': [],
             'error': (
                 "cannot install memory dependencies: sys.executable is "
                 f"{sys.executable!r}, which has no absolute form"),

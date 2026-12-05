@@ -3833,7 +3833,8 @@ def test_install_refuses_without_launching_when_executable_is_broken(
         memory_init.subprocess, "run",
         lambda *args, **kwargs: launched.append(args))
     result = memory_init.check_and_install_dependencies()
-    assert result["installed"] is False, result
+    assert result["installed"] == [], result
+    assert result["failed"] == [], result
     assert "no absolute form" in result["error"], result
     assert launched == []
 
