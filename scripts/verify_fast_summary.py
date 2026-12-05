@@ -7,12 +7,14 @@ with every xdist worker reporting and all outcome/skip arithmetic intact.
 Absent evidence is a failure, never a zero. Full-suite skip-allowlist findings
 remain advisory because this lane deliberately runs a selected subset. The
 recorded and recomputed interpreters must share a physical DIRECTORY and a
-file-content identity (a byte-identical copy in one directory unifies even
-though its inode differs). The fast-tests workflow runs the canary/run and
-verify steps in one job, and setup-python supplies an absolute interpreter, so
-both resolve the same file; a relative PATH entry would not resolve identically
-across the two working directories, and the identity check refuses it by
-design.
+file-content identity. A byte-identical copy in one directory unifies for a
+readable regular file at or below the 64 MiB cap; above the cap or when the
+file cannot be read the identity is file-specific stat data, so a copy does
+not unify, and a non-regular file is identified by its own ``special:<mode>``
+sentinel. The fast-tests workflow runs the canary/run and verify steps in one
+job, and setup-python supplies an absolute interpreter, so both resolve the
+same file; a relative PATH entry would not resolve identically across the two
+working directories, and the identity check refuses it by design.
 """
 
 from __future__ import annotations
