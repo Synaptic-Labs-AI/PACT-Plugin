@@ -23,8 +23,10 @@ PreToolUse hook. This script measures; it does not decide.
     at import, a non-string or empty sys.executable is refused by raising,
     before any verdict, because no absolute interpreter path can be formed
     and the working directory is not a substitute. That is a broken
-    interpreter, not a pin verdict. Every launched invocation still always
-    exits 0 with a JSON verdict.
+    interpreter, not a pin verdict. Every invocation that produces a verdict
+    exits 0 with the JSON on stdout; a non-zero exit means no verdict was
+    produced (an argparse usage error or the import-time interpreter
+    refusal) and is treated as UNEVALUABLE.
     The COMMAND refuses, in prose, on the reported verdict.
 
 That split is why a fail-open here does not become a fail-open DECISION. A
@@ -38,7 +40,8 @@ Usage:
   python3 .../pact-memory/scripts/cli.py setup --db-path /tmp/test.db
   python3 archive_pin.py --index 0 --db-path /tmp/test.db
 
-Output (stdout, JSON, exit 0 for every launched invocation). `outcome`,
+Output (stdout, JSON; exit 0 whenever a verdict is produced -- a non-zero
+exit means no verdict). `outcome`,
 `heading`, `claude_md_path` and `delete_string` are present as KEYS in every
 verdict; when a value is null that is governed by the invariant below, not by
 a per-failure enumeration. `heading` is NEVER derived from the requested
@@ -1477,7 +1480,9 @@ def build_verdict(index: int, *, db_path) -> dict:
 
 
 def main(argv=None) -> int:
-    """Entry point. ALWAYS returns 0; the verdict is carried in-band."""
+    """Entry point. Returns 0 whenever a verdict is produced; a non-zero exit
+    (an argparse usage error, or the import-time interpreter refusal) means no
+    verdict was produced."""
     parser = argparse.ArgumentParser(
         prog="archive_pin",
         description=(

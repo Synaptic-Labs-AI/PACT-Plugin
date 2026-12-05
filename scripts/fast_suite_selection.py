@@ -2326,12 +2326,18 @@ _IO_BUILTINS = frozenset({
 _TMP_FIXTURES = frozenset({
     "tmp_path", "tmp_path_factory", "tmpdir", "tmpdir_factory",
 })
+# Program spellings that name the running interpreter: sys.executable, the
+# helpers constant bare or module-qualified, and its import-resolved form.
+_INTERPRETER_PROGRAMS = frozenset({
+    "sys.executable", "CHILD_PYTHON", "helpers.CHILD_PYTHON",
+})
 # Attribute reads and calls on I/O modules that pass no location.
 _ZERO_ARG_CONFINED = frozenset({
     "os.sep", "os.pathsep", "os.linesep", "os.name", "os.environ.copy",
     "os.environ", "os.devnull", "os.curdir",
     "sys.executable", "sys.platform", "sys.version_info", "sys.modules",
     "sys.maxsize", "sys.stdout", "sys.stderr", "sys.stdin",
+    "CHILD_PYTHON", "helpers.CHILD_PYTHON",
     "tempfile.mkdtemp", "tempfile.mkstemp", "tempfile.TemporaryDirectory",
     "tempfile.NamedTemporaryFile", "tempfile.TemporaryFile",
     "tempfile.gettempdir", "io.StringIO", "io.BytesIO",
@@ -2679,6 +2685,12 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         code under test read whatever it likes below it."""
         if climbs_out(expr):
             return False
+        # A whole expression that is a zero-argument confined value (for
+        # example sys.executable, CHILD_PYTHON or helpers.CHILD_PYTHON)
+        # passes no location and is confined by definition.
+        canonical_expr = canonical(expr)
+        if canonical_expr is not None and canonical_expr in _ZERO_ARG_CONFINED:
+            return True
         inner_parents = {id(child): node for node in ast.walk(expr)
                          for child in ast.iter_child_nodes(node)}
         for sub in ast.walk(expr):
@@ -3356,7 +3368,8 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 reasons.append(f"{node.lineno}:unproven keyword {key}= "
                                f"{dotted}()")
                 return
-        python = bool(elements) and canonical(elements[0]) == "sys.executable"
+        python = bool(elements) and (
+            canonical(elements[0]) in _INTERPRETER_PROGRAMS)
         # A python run with no script or module operand (only options such as
         # --version) reads nothing relative to the cwd.
         python_without_operand = python and all(

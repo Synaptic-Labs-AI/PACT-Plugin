@@ -32,9 +32,10 @@ import sys
 import threading
 from pathlib import Path
 
-# CANONICAL interpreter-resolution block; mirrors pact-plugin/tests/helpers.py
-# (correct there first) and the shipped scripts. The interpreter that launched
-# this process, made absolute ONCE. Captured at import: a call-time resolution
+# Mirror of the canonical interpreter-resolution block in
+# pact-plugin/tests/helpers.py; correct it there first.
+# The interpreter that launched this process, made absolute ONCE. Captured at
+# import: a call-time resolution
 # would resolve a relative sys.executable (relative PATH entry) against
 # whatever directory a chdir'ing caller left behind. An already-absolute
 # spelling passes through BYTE-IDENTICALLY; a relative one resolves its
@@ -105,7 +106,8 @@ def check_and_install_dependencies() -> dict:
     Returns:
         dict with status, installed, and failed packages. A host that needs an
         install but whose ``sys.executable`` has no absolute form gets
-        ``{'status': 'error', 'installed': [], 'failed': [], 'error': ...}``.
+        ``{'status': 'error', 'installed': [], 'failed': [<one entry per
+        missing package naming the interpreter refusal>], 'error': ...}``.
     """
     packages = [
         ('pysqlite3', 'pysqlite3'),  # CRITICAL: enables SQLite extension loading
@@ -176,7 +178,11 @@ def check_and_install_dependencies() -> dict:
         return {
             'status': 'error',
             'installed': [],
-            'failed': [],
+            # The failed channel is what ensure_memory_ready logs, so the
+            # refusal must travel through it or the broken host sees nothing.
+            'failed': [
+                f"{pkg} (no absolute interpreter path)" for pkg in missing
+            ],
             'error': (
                 "cannot install memory dependencies: sys.executable is "
                 f"{sys.executable!r}, which has no absolute form"),

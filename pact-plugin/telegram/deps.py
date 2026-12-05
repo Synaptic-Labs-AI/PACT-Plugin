@@ -20,9 +20,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-# CANONICAL interpreter-resolution block; mirrors pact-plugin/tests/helpers.py
-# (correct there first) and the shipped scripts. The interpreter that launched
-# this process, made absolute ONCE. Captured at import: a call-time resolution
+# Mirror of the canonical interpreter-resolution block in
+# pact-plugin/tests/helpers.py; correct it there first.
+# The interpreter that launched this process, made absolute ONCE. Captured at
+# import: a call-time resolution
 # would resolve a relative sys.executable (relative PATH entry) against
 # whatever directory a chdir'ing caller left behind. An already-absolute
 # spelling passes through BYTE-IDENTICALLY; a relative one resolves its

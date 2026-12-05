@@ -2384,6 +2384,46 @@ def _classify(core, tmp_path, source, rel="tests/test_probe.py", extra=None):
     return core.ScanIndex(plugin).scan(rel).unproven
 
 
+class TestChildPythonIsAnInterpreter:
+    """CHILD_PYTHON holds the absolute interpreter path and passes no
+    location, exactly like sys.executable, so a launch by it is proven.
+    The change can only remove a fail-safe over-run: an unconfined program
+    name must stay unproven."""
+
+    @pytest.mark.parametrize("program,imports", [
+        ("CHILD_PYTHON", "from helpers import CHILD_PYTHON\n"),
+        ("helpers.CHILD_PYTHON", "import helpers\n"),
+    ])
+    def test_a_child_python_launch_is_proven(
+            self, core, tmp_path, program, imports):
+        source = (
+            "import subprocess\n"
+            + imports
+            + "def test_x(tmp_path):\n"
+            + f"    subprocess.run([{program}, '-m', 'pytest', '-q'], "
+            "cwd=tmp_path)\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    def test_the_sys_executable_twin_stays_proven(self, core, tmp_path):
+        source = (
+            "import subprocess, sys\n"
+            "def test_x(tmp_path):\n"
+            "    subprocess.run([sys.executable, '-m', 'pytest', '-q'], "
+            "cwd=tmp_path)\n")
+        assert _classify(core, tmp_path, source) == ()
+
+    def test_an_unconfined_program_is_still_unproven(self, core, tmp_path):
+        source = (
+            "import subprocess\n"
+            "def test_x(tmp_path, program):\n"
+            "    subprocess.run([program, '-m', 'pytest'], cwd=tmp_path)\n")
+        sites = _classify(core, tmp_path, source)
+        assert any("unproven argv" in site for site in sites), sites
+
+
 class TestNewKindsDefaultBroad:
     """C1: an access the rules do not know is unproven, never cleared."""
 

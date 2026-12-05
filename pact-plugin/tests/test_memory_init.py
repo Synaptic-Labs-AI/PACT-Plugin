@@ -3834,9 +3834,46 @@ def test_install_refuses_without_launching_when_executable_is_broken(
         lambda *args, **kwargs: launched.append(args))
     result = memory_init.check_and_install_dependencies()
     assert result["installed"] == [], result
-    assert result["failed"] == [], result
+    assert result["failed"], result
+    assert all(
+        "no absolute interpreter path" in entry
+        for entry in result["failed"]), result
+    assert any("pysqlite3" in entry for entry in result["failed"]), result
     assert "no absolute form" in result["error"], result
     assert launched == []
+
+
+def test_ensure_memory_ready_reports_the_refusal_through_failed(monkeypatch):
+    """The broken-host refusal reaches ensure_memory_ready's logging channel
+    (deps['failed']), not just the error key."""
+    import builtins
+    from scripts import memory_init
+
+    monkeypatch.delenv("CI", raising=False)
+    original_import = builtins.__import__
+
+    def mock_import(name, *args, **kwargs):
+        if name in ("pysqlite3", "sqlite_vec", "model2vec"):
+            raise ImportError(name)
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(memory_init, "_ABSOLUTE_PYTHON", None)
+    monkeypatch.setattr(builtins, "__import__", mock_import)
+    monkeypatch.setattr(
+        memory_init, "maybe_migrate_embeddings", lambda: {"status": "ok"})
+    monkeypatch.setattr(
+        memory_init, "maybe_embed_pending", lambda: {"status": "ok"})
+    memory_init.reset_initialization()
+    try:
+        result = memory_init.ensure_memory_ready()
+        deps_result = result["deps"]
+        assert deps_result["status"] == "error", deps_result
+        assert deps_result["failed"], deps_result
+        assert all(
+            "no absolute interpreter path" in entry
+            for entry in deps_result["failed"]), deps_result
+    finally:
+        memory_init.reset_initialization()
 
 
 def test_a_relative_process_spelling_launches_by_the_absolute_constant():
@@ -3935,7 +3972,7 @@ def test_the_install_refuses_in_a_child_with_an_empty_executable():
         "result = m.check_and_install_dependencies()\n"
         "print('STATUS', result['status'])\n"
         "print('INSTALLED', len(result['installed']))\n"
-        "print('FAILED', len(result['failed']))\n"
+        "print('FAILED', '|'.join(result['failed']))\n"
         "print('ERROR', result['error'])\n"
         "print('LAUNCHED', len(launched))\n",
         env_updates={"CI": ""},
@@ -3943,7 +3980,10 @@ def test_the_install_refuses_in_a_child_with_an_empty_executable():
     assert proc.returncode == 0, proc.stderr
     assert _printed(proc.stdout, "STATUS") == "error"
     assert _printed(proc.stdout, "INSTALLED") == "0"
-    assert _printed(proc.stdout, "FAILED") == "0"
+    failed = _printed(proc.stdout, "FAILED")
+    assert "no absolute interpreter path" in failed, failed
+    for package in ("pysqlite3", "sqlite-vec", "model2vec"):
+        assert package in failed, (package, failed)
     assert "no absolute form" in _printed(proc.stdout, "ERROR")
     assert _printed(proc.stdout, "LAUNCHED") == "0"
 
