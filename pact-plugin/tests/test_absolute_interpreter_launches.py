@@ -83,7 +83,10 @@ THE GUARD REFUSES NINE SHAPES:
               at ``m == 0``; at ``m >= 1`` index 0 is the absolute prefix and
               other indices are the tail; an absent or negative ``m`` is
               unlimited, so index 0 is '' and every literal index is
-              relative. The scan reads the direct program
+              relative. A literal ``maxsplit=`` keyword replaces the
+              positional value; a non-literal keyword is unmodelled and
+              keeps the fail-closed unlimited path. The scan reads the direct
+              program
               through two same-file Name bindings (``program = ...``,
               ``argv = [program, ...]``), a Name unpacked from a same-file
               call's returned tuple, a pytest-fixture parameter's same-file
@@ -216,11 +219,13 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     split/rsplit derivations are recognized only for ``os.path.split`` and
     the string methods ``split``/``rsplit`` with a literal ``'/'``
     separator, an optional literal integer maxsplit, and a literal index; a
-    non-literal index, separator or maxsplit is not followed, and an
-    ``os.path`` call rooted at a non-literal ``__import__`` argument is not
-    recognized. At ``maxsplit == 0`` any literal index is treated as the
-    whole string, so an index outside the single-element list is not
-    separately refused. A bare Name
+    non-literal index, separator or positional maxsplit is not followed; a
+    non-literal ``maxsplit=`` keyword follows the unlimited path, and a call
+    carrying both a positional and a keyword maxsplit (a runtime TypeError)
+    is modelled by the keyword. An ``os.path`` call rooted at a non-literal
+    ``__import__`` argument is not recognized. At ``maxsplit == 0`` any
+    literal index is treated as the whole string, so an index outside the
+    single-element list is not separately refused. A bare Name
     counts as an accepted absolute form only when every same-file binding of
     it is accepted; a mixed binding is not accepted, and a name chained
     through a second name bound to an accepted form is not followed. A
@@ -669,8 +674,11 @@ def _is_relative_program(
     ``<accepted>.rsplit('/', m)[i]`` is clean at ``m == 0``; at ``m >= 1``
     index 0 is the absolute prefix and other indices are the tail; an absent
     or negative ``m`` is unlimited, so index 0 is '' and every literal index
-    is relative. A call that merely wraps the constant
-    (``str(<accepted>)``) is not judged; only the named forms are.
+    is relative. ``m`` may be positional or the literal ``maxsplit=``
+    keyword; a literal keyword replaces the positional value, and a
+    non-literal keyword is unmodelled and keeps the fail-closed unlimited
+    path. A call that merely wraps the constant (``str(<accepted>)``) is not
+    judged; only the named forms are.
     """
     if _is_os_path_join(node):
         return _is_relative_join(
@@ -725,7 +733,19 @@ def _is_relative_program(
             and len(value.args) <= 2
         ):
             return False
-        if len(value.args) == 1:
+        # maxsplit may be positional or the literal ``maxsplit=`` keyword. A
+        # literal keyword wins; a NON-literal keyword is unmodelled and keeps
+        # the fail-closed unlimited path (None), never a clean result. Both
+        # present is a runtime TypeError, so no launch reaches it.
+        has_keyword = any(
+            keyword.arg == "maxsplit" for keyword in value.keywords)
+        if has_keyword:
+            maxsplit = next(
+                (_literal_int(keyword.value)
+                 for keyword in value.keywords
+                 if keyword.arg == "maxsplit"),
+                None)
+        elif len(value.args) == 1:
             maxsplit = None  # absent means unlimited
         else:
             maxsplit = _literal_int(value.args[1])
@@ -4360,6 +4380,27 @@ _SEEDED = {
         "    [__import__('os').path.basename(CHILD_PYTHON)])\n",
         "relative",
     ),
+    "relative_rsplit_kw_maxsplit_one_tail": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run(\n"
+        "    [CHILD_PYTHON.rsplit('/', maxsplit=1)[-1]])\n",
+        "relative",
+    ),
+    "relative_split_kw_maxsplit_negative_index_zero": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run(\n"
+        "    [CHILD_PYTHON.split('/', maxsplit=-1)[0]])\n",
+        "relative",
+    ),
+    "relative_nonliteral_kw_maxsplit": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "m = 1\n"
+        "subprocess.run([CHILD_PYTHON.rsplit('/', maxsplit=m)[0]])\n",
+        "relative",
+    ),
     "relative_ifexp_name_chain": (
         "import os, subprocess\n"
         "from helpers import CHILD_PYTHON\n"
@@ -4815,6 +4856,17 @@ _LEGITIMATE = {
         "import subprocess\n"
         "from helpers import CHILD_PYTHON\n"
         "subprocess.run([CHILD_PYTHON.rsplit('/', 1)[0]])\n"
+    ),
+    "rsplit_kw_maxsplit_one_index_zero_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([CHILD_PYTHON.rsplit('/', maxsplit=1)[0]])\n"
+    ),
+    "split_kw_maxsplit_zero_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([CHILD_PYTHON.split('/', maxsplit=0)[0]])\n"
+        "subprocess.run([CHILD_PYTHON.split('/', maxsplit=0)[-1]])\n"
     ),
     "split_maxsplit_zero_clean": (
         "import subprocess\n"
