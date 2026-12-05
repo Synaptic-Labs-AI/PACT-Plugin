@@ -25,10 +25,11 @@ belong to argument parsing and crashes):
     4  TERMINAL — the watch cannot do its job at all: an unknown
        predicate, an unusable team/task target, a live duplicate, an absent
        blocked or reachability-unknown HANDOFF, or a task file that is absent,
-       unreadable or unparseable on two consecutive reads. A blocked
-       HANDOFF ends the watch on the first read; reachability-unknown
-       (a blocker record that cannot be read) is tolerated for one read,
-       like the task file itself
+       unreadable or unparseable on two consecutive reads. A blocked or
+       reachability-unknown HANDOFF (a blocker that is open, or whose
+       record cannot be read) is tolerated for one read, like the task
+       file itself: a blocker's completion may still be landing on disk
+       when the watcher is armed
     2  usage error — missing/invalid CLI arguments (argparse; caller bug,
        surfaces before any watching starts)
     1  unexpected runtime error — an uncaught exception escapes with its
@@ -54,7 +55,11 @@ process id the harness puts in the environment of every command a session
 runs, so two sessions watching one target each run their own watcher and each
 gets its own wake, while one session arming the same watch twice is refused.
 With neither variable set the keys carry no launcher and any second watcher
-is refused; the DUPLICATE line says which case it is.
+is refused. A session and the in-process agents it runs share one
+environment, hence one key: a DUPLICATE does not say which of them armed the
+running watcher, so its line gives a reader who did not arm it a command
+that returns when that watcher exits, to run as its own background wait
+before re-arming.
 
 What the two locks cover, for one launcher: a second watcher for the same task
 and predicate armed through the same team-directory path, including after that directory
@@ -75,6 +80,7 @@ import json
 import math
 import os
 import re
+import shlex
 import stat
 import sys
 import time
@@ -105,13 +111,14 @@ MAX_DEADLINE_SECONDS = 86400.0
 _FIXED_FAILURES = (
     wait_target.EVAL_UNKNOWN_PREDICATE,
     wait_target.EVAL_TARGET_INVALID,
-    wait_target.EVAL_TARGET_BLOCKED,
 )
 # Outcomes a concurrent rewrite can produce for one read: TERMINAL only
 # when they persist for MAX_CONSECUTIVE_BAD_READS consecutive reads. A
 # blocker record caught mid-rewrite reads as reachability-unknown exactly as
-# the task file caught mid-rewrite reads as corrupt.
+# the task file caught mid-rewrite reads as corrupt, and a blocker whose
+# completion is still landing on disk reads as open.
 _TRANSIENT_FAILURES = (
+    wait_target.EVAL_TARGET_BLOCKED,
     wait_target.EVAL_TARGET_MISSING,
     wait_target.EVAL_TARGET_UNREADABLE,
     wait_target.EVAL_TARGET_CORRUPT,
@@ -275,15 +282,8 @@ def _watcher_lock_paths(
     )))
 
 
-def _reachability_details(
-    team_name: str, task_id: str, tasks_base_dir: str | None
-) -> str:
-    """Read the latest blocker state only to explain a terminal outcome."""
-    evaluation = wait_target.reachability_for_target(
-        team_name, task_id, tasks_base_dir=tasks_base_dir
-    )
-    if evaluation is None:
-        return "latest_target=unreadable"
+def _reachability_details(evaluation) -> str:
+    """The blocker state the deciding read saw, for a terminal outcome."""
     return (
         f"open_ids={list(evaluation.open_ids)}; "
         f"unknown_ids={list(evaluation.unknown_ids)}"
@@ -301,8 +301,10 @@ def _poll_deliverable(
 ) -> int:
     bad_streak = 0
     while True:
+        seen: dict = {}
         outcome = wait_target.evaluate_target(
-            team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
+            team_name, task_id, predicate_name,
+            tasks_base_dir=tasks_base_dir, seen=seen,
         )
         if outcome == wait_target.EVAL_PRESENT:
             print(
@@ -311,15 +313,9 @@ def _poll_deliverable(
             )
             return EXIT_FIRED
         if outcome in _FIXED_FAILURES:
-            detail = ""
-            if outcome == wait_target.EVAL_TARGET_BLOCKED:
-                detail = "; " + _reachability_details(
-                    team_name, task_id, tasks_base_dir
-                )
             print(
                 f"pact-wait TERMINAL: cannot watch task {task_id} "
-                f"(team {team_name}, predicate '{predicate_name}'): {outcome}"
-                f"{detail}",
+                f"(team {team_name}, predicate '{predicate_name}'): {outcome}",
                 file=sys.stderr,
             )
             return EXIT_TERMINAL
@@ -327,15 +323,13 @@ def _poll_deliverable(
             bad_streak += 1
             if bad_streak >= MAX_CONSECUTIVE_BAD_READS:
                 detail = ""
-                if outcome == wait_target.EVAL_TARGET_REACHABILITY_UNKNOWN:
-                    detail = "; " + _reachability_details(
-                        team_name, task_id, tasks_base_dir
-                    )
+                if "reachability" in seen:
+                    detail = "; " + _reachability_details(seen["reachability"])
                 print(
                     f"pact-wait TERMINAL: cannot watch task {task_id} "
                     f"(team {team_name}, predicate '{predicate_name}'): "
                     f"{outcome} on {bad_streak} consecutive reads — "
-                    f"broken, not mid-rewrite{detail}",
+                    f"persistent, not mid-rewrite{detail}",
                     file=sys.stderr,
                 )
                 return EXIT_TERMINAL
@@ -352,6 +346,20 @@ def _poll_deliverable(
             )
             return EXIT_EXPIRED
         time.sleep(min(poll_interval, remaining))
+
+
+# Blocks until the lock on the named file is released, then returns.
+_AWAIT_HOLDER_CODE = (
+    "import fcntl,sys;fcntl.flock(open(sys.argv[1]),fcntl.LOCK_SH)"
+)
+
+
+def _await_holder_command(path) -> str:
+    """A command that returns when the watcher holding `path` exits. Run as
+    a tracked background task it gives its launcher the wake the holder's
+    own exit gives only to the agent that armed the holder. It waits on the
+    held lock itself, so it works when the holder's pid cannot be read."""
+    return f"python3 -c {shlex.quote(_AWAIT_HOLDER_CODE)} {shlex.quote(str(path))}"
 
 
 def _names_locked_file(lock_fd: int, path) -> bool:
@@ -490,22 +498,17 @@ def wait_for_deliverable(
                 team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
             )
             covered_text = "unknown" if covered is None else str(covered)
-            whose = (
-                "launched from this same session; no polling started here "
-                "and that watcher's deadline is unchanged. Its exit notifies "
-                "this session — do not arm another"
-                if _launcher_identity() is not None
-                else "launcher unidentified (the environment names no "
-                "session); no polling started here and that watcher's "
-                "deadline is unchanged. Its exit notifies whoever launched "
-                "it: if you did not launch that process, nothing will wake "
-                "you for this target — wait for it to exit and re-arm"
-            )
             print(
                 f"pact-wait DUPLICATE: task {sanitized} (raw team {team_name}, "
                 f"predicate '{predicate_name}', covered_revision={covered_text}) "
-                f"is already watched by another process ({_holder_text(path)}) "
-                f"{whose}",
+                f"is already watched by another process ({_holder_text(path)}); "
+                "no polling started here and that watcher's deadline is "
+                "unchanged. Its exit notifies only the agent that armed it: "
+                "if you armed it, do not arm another; if you did not, its "
+                "exit will not wake you — run the command below as one "
+                "tracked background task (it returns when that watcher "
+                "exits), end your turn, and re-arm when it completes:\n"
+                f"{_await_holder_command(path)}",
                 file=sys.stderr,
             )
             return EXIT_TERMINAL

@@ -28,7 +28,8 @@ Public surface:
     EVAL_TARGET_CORRUPT     task file read but not a JSON object
     EVAL_TARGET_BLOCKED     absent HANDOFF with confirmed-open blockers
     EVAL_TARGET_REACHABILITY_UNKNOWN  absent HANDOFF with unreadable blockers
-                            (one read; the CLI ends the watch on the second)
+                            (each is one read; the CLI ends the watch when
+                            either persists to the second)
     EVAL_UNKNOWN_PREDICATE  predicate_name not in PREDICATES
 - handoff_present(task) — `handoff` predicate: metadata.handoff with a
   non-empty `produced` string, or a list holding one, not the one a
@@ -40,8 +41,8 @@ Public surface:
   lifecycle gate's revision advisories read through it.
 - covered_revision(task, predicate_name) and covered_revision_for_target(...)
   — the revision currently awaited, for duplicate diagnostics only.
-- evaluate_target(team_name, task_id, predicate_name, tasks_base_dir=None)
-  — ONE pass: resolve, read, parse, evaluate.
+- evaluate_target(team_name, task_id, predicate_name, tasks_base_dir=None,
+  seen=None) — ONE pass: resolve, read, parse, evaluate.
 - WATCHER_PATH, TASK_ID_PLACEHOLDER, arm_command(...) —
   the ONE builder of the watcher arm command every emitter uses.
 - is_wait_watcher_command(command) — the ONE classifier of a running
@@ -140,18 +141,6 @@ def covered_revision_for_target(
     return covered_revision(task, predicate_name) if task is not None else None
 
 
-def reachability_for_target(
-    team_name: str,
-    task_id: str,
-    tasks_base_dir: str | None = None,
-):
-    """Evaluate blockers against the same raw target the watcher evaluates."""
-    task = _read_target_for_diagnostic(team_name, task_id, tasks_base_dir)
-    if task is None:
-        return None
-    return open_blocker_ids(task, team_name, tasks_base_dir=tasks_base_dir)
-
-
 def _awaiting_revision(metadata: dict[str, Any], rejection_key: str) -> bool:
     """True while the deliverable on disk is the one the lead REJECTED.
 
@@ -240,6 +229,7 @@ def evaluate_target(
     task_id: str,
     predicate_name: str,
     tasks_base_dir: str | None = None,
+    seen: dict | None = None,
 ) -> str:
     """ONE evaluation pass of the watched deliverable; returns an EVAL_*
     outcome. Polling (when to call this again) is the CLI's concern.
@@ -259,6 +249,9 @@ def evaluate_target(
         predicate_name: A PREDICATES key; anything else resolves to
             EVAL_UNKNOWN_PREDICATE (never raises).
         tasks_base_dir: Override for the tasks base dir (testing only).
+        seen: Out-parameter. When a dict is passed and this pass evaluated
+            blockers, the BlockerEvaluation it decided on is stored under
+            "reachability", so a caller reports what this read saw.
     """
     check = PREDICATES.get(predicate_name) if isinstance(predicate_name, str) else None
     if check is None:
@@ -315,6 +308,8 @@ def evaluate_target(
     reachability = open_blocker_ids(
         task, team_name, tasks_base_dir=tasks_base_dir
     )
+    if seen is not None:
+        seen["reachability"] = reachability
     if reachability.open_ids:
         return EVAL_TARGET_BLOCKED
     if reachability.unknown_ids:

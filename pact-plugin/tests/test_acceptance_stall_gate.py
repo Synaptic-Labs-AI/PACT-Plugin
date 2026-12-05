@@ -30,16 +30,23 @@ TEAM = "session-acceptance-stall"
 LEAD_SESSION = "aaaaaaaa-0000-4000-8000-000000000101"
 LEAD_TYPE = "PACT:pact-orchestrator"
 TERMINAL_PREFIX = (
-    "PACT acceptance-stall: this turn is ended. 3 non-resolution calls were "
-    "made while valid teachbacks await acceptance, and each further one is "
-    "denied until they are decided. The denied call did not run. "
+    "PACT acceptance-stall: this call was denied and did not run, and this "
+    "turn is ended. 2 non-resolution calls were already allowed while these "
+    "valid teachbacks await acceptance, and every further one is denied until "
+    "the pending set changes. "
     "Pending: "
 )
 TERMINAL_SUFFIX = (
     ". Accept or reject each pending teachback and send its paired wake, "
-    "or delete the task. One read of each pending task's file stays "
-    "allowed when its payload is no longer in context. Stopping a task's "
-    "owner is allowed but does not clear this stop."
+    "or delete the task. Asking the user is allowed. Each pending task's "
+    "file may be read once (Read, or the documented cat piped to "
+    "jq .metadata.teachback_submit); a repeat is denied. Stopping a "
+    "task's owner is allowed but does not clear this stop."
+)
+NOTICE_SUFFIX = (
+    " and was counted as a non-resolution call. A wake is a SendMessage whose "
+    "recipient is the task owner's name and whose message is plain text "
+    'naming the task as "Task #<id>"; in that form it is not counted.'
 )
 
 
@@ -310,7 +317,7 @@ def _allow(proc: subprocess.CompletedProcess) -> None:
     assert _output(proc) == {"suppressOutput": True}
 
 
-def _terminal(proc: subprocess.CompletedProcess) -> str:
+def _terminal(proc: subprocess.CompletedProcess, notice: str = "") -> str:
     output = _output(proc)
     reason = output.get("stopReason")
     assert output == {
@@ -323,8 +330,26 @@ def _terminal(proc: subprocess.CompletedProcess) -> str:
         },
     }
     assert reason.startswith(TERMINAL_PREFIX)
-    assert reason.endswith(TERMINAL_SUFFIX)
+    assert reason.endswith(TERMINAL_SUFFIX + notice)
     return reason
+
+
+def _notice(owner: str, *task_ids: str) -> str:
+    named = ", ".join(f"Task #{task_id}" for task_id in task_ids)
+    return (
+        f"PACT acceptance-stall: this message to {owner} is not the paired "
+        f"wake for {named}" + NOTICE_SUFFIX
+    )
+
+
+def _noticed(proc: subprocess.CompletedProcess, notice: str) -> None:
+    """An allowed, counted message that tells the lead the wake form."""
+    assert _output(proc) == {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "additionalContext": notice,
+        },
+    }
 
 
 def _fail_open(proc: subprocess.CompletedProcess) -> None:
@@ -471,10 +496,10 @@ def test_wake_is_bound_to_the_decision_task_across_two_pending_gates(seam):
     seam.write_task(gate)
 
     unrelated = {"to": "coder-1", "message": "same-owner status"}
-    _allow(seam.invoke("SendMessage", unrelated))
+    _noticed(seam.invoke("SendMessage", unrelated), _notice("coder-1", "101"))
     assert seam.stall()["count"] == 1
     wrong_task = {"to": "coder-1", "message": "Task #102 resolution wake"}
-    _allow(seam.invoke("SendMessage", wrong_task))
+    _noticed(seam.invoke("SendMessage", wrong_task), _notice("coder-1", "101"))
     assert seam.stall()["count"] == 2
 
     wake = seam.wake_input()
@@ -899,14 +924,173 @@ def test_stop_reason_bounds_the_named_list():
     assert ", and 3 more" in reason
 
 
-@pytest.mark.parametrize("tool_name", ["AskUserQuestion", "ToolSearch"])
-def test_escalation_and_tool_loading_are_never_counted_or_denied(seam, tool_name):
-    _allow(seam.invoke(tool_name, {"query": "select:TaskUpdate"}))
+UNCOUNTED = ["AskUserQuestion", "ToolSearch", "REPL", "Poll"]
+
+
+def test_uncounted_tools_are_the_escalation_loading_and_wrapper_tools():
+    import acceptance_stall_gate
+
+    assert acceptance_stall_gate._UNCOUNTED_TOOLS == frozenset(UNCOUNTED)
+
+
+@pytest.mark.parametrize("role", ["lead", "plain"])
+@pytest.mark.parametrize("tool_name", UNCOUNTED)
+def test_escalation_loading_and_wrapper_tools_are_never_counted_or_denied(
+    seam, tool_name, role
+):
+    """A wrapper's inner calls fire their own frames, so the wrapper call is
+    neither counted nor denied, before the stop or after it."""
+    for _ in range(4):
+        _allow(seam.invoke(tool_name, {"code": "anything"}, role=role))
     assert not seam.state_path.exists()
     before = seam.seed_stopped()
-    _allow(seam.invoke(tool_name, {"query": "select:TaskUpdate"}))
+    for _ in range(4):
+        _allow(seam.invoke(tool_name, {"code": "anything"}, role=role))
     assert seam.state_path.read_bytes() == before
     _terminal(seam.invoke("TaskList", {}))  # the stop itself is still in force
+
+
+def _stopped_lead_needs(seam: Seam) -> dict:
+    """Every call a stopped lead needs to resolve or escalate the stall, by
+    what it is for. Each must be allowed while the stop is in force."""
+    path = str(seam.tasks_dir / "101.json")
+    shutdown = {"type": "shutdown_request"}
+    return {
+        "accept": ("TaskUpdate", seam.accept_input("101")),
+        "reject": ("TaskUpdate", seam.reject_input("101")),
+        "delete": ("TaskUpdate", seam.delete_input("101")),
+        "read-tool": ("Read", {"file_path": path}),
+        "read-shell": ("Bash", _cat(path)),
+        "stop-owner-task": ("TaskStop", {"task_id": "coder-1"}),
+        "stop-owner-message": ("SendMessage", {"to": "coder-1", "message": shutdown}),
+        "ask-user": ("AskUserQuestion", {"questions": []}),
+        "load-tool": ("ToolSearch", {"query": "select:TaskUpdate"}),
+        "wrapper-run": ("REPL", {"code": "await tools.TaskUpdate({})"}),
+        "wrapper-wait": ("Poll", {}),
+    }
+
+
+@pytest.mark.parametrize("need", [
+    "accept", "reject", "delete", "read-tool", "read-shell", "stop-owner-task",
+    "stop-owner-message", "ask-user", "load-tool", "wrapper-run", "wrapper-wait",
+])
+def test_every_call_a_stopped_lead_needs_is_allowed(seam, need):
+    seam.seed_stopped()
+    _allow(seam.invoke(*_stopped_lead_needs(seam)[need]))
+
+
+def test_paired_wake_is_allowed_while_stopped_in_each_accepted_form(seam):
+    """The wake is the one needed call that depends on an earlier one: it is
+    free once its decision's frame was seen, with the stop still in force."""
+    forms = {
+        "101": {"to": "coder-1", "message": "Task #101 accepted"},
+        "102": {"to": f"coder-2@{TEAM}", "message": "Task #102 accepted"},
+        "103": {"to": "coder-3", "message": "accepted task 103, go on"},
+    }
+    seam.seed_stopped()
+    for task_id in forms:
+        _allow(seam.invoke("TaskUpdate", seam.accept_input(task_id)))
+    stopped = seam.stall()
+    for wake in forms.values():
+        _allow(seam.invoke("SendMessage", wake))
+    assert seam.stall() == stopped
+    assert all(
+        credit.get("message_sha256") for credit in seam.section()["acceptance_wakes"].values()
+    )
+    _terminal(seam.invoke("TaskList", {}))
+
+
+def test_stop_text_matches_behaviour_on_the_trip_and_on_later_calls(seam):
+    """Each factual claim in the stop text, beside what the hook does: on the
+    call that trips the stop, on a later call of that turn, and on the first
+    call of a later turn. The hook keeps no turn state, so the last two are
+    the same input to it; both are made."""
+    import re as regex
+
+    allowed = 0
+    while "continue" not in (output := _output(seam.invoke("TaskList", {}))):
+        assert output == {"suppressOutput": True}
+        allowed += 1
+    tripping = output["stopReason"]
+    stopped = seam.state_path.read_bytes()
+    later_same_turn = _terminal(seam.invoke("Bash", {"command": "true"}))
+    next_turn = _terminal(seam.invoke("TaskGet", {"taskId": "102"}))
+    assert tripping == later_same_turn == next_turn
+    assert seam.state_path.read_bytes() == stopped  # nothing further is counted
+
+    # "this call was denied ..., and this turn is ended" is the output shape
+    # _terminal asserts. "N non-resolution calls were already allowed":
+    claimed = regex.search(r"(\d+) non-resolution calls were already allowed", tripping)
+    assert int(claimed.group(1)) == allowed
+    assert "3 non-resolution calls" not in tripping
+    # "Asking the user is allowed."
+    assert "Asking the user is allowed." in tripping
+    _allow(seam.invoke("AskUserQuestion", {"questions": []}))
+    # "... may be read once (Read, or the documented cat ...); a repeat is denied."
+    assert "may be read once" in tripping and "a repeat is denied" in tripping
+    path = str(seam.tasks_dir / "101.json")
+    _allow(seam.invoke("Read", {"file_path": path}))
+    _terminal(seam.invoke("Read", {"file_path": path}))
+    _terminal(seam.invoke("Bash", _cat(path)))
+    _allow(seam.invoke("Bash", _cat(str(seam.tasks_dir / "102.json"))))
+    # "Stopping a task's owner is allowed but does not clear this stop."
+    _allow(seam.invoke("TaskStop", {"task_id": "coder-1"}))
+    assert _terminal(seam.invoke()) == tripping
+    # "Accept or reject ... and send its paired wake, or delete the task", and
+    # "every further one is denied until the pending set changes".
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    _allow(seam.invoke("SendMessage", seam.wake_input("coder-1")))
+    assert _terminal(seam.invoke()) == tripping  # the store does not show it yet
+    seam.land("101", status="completed")
+    _allow(seam.invoke())  # the pending set changed
+    _allow(seam.invoke("TaskUpdate", seam.reject_input("102")))
+    _allow(seam.invoke("TaskUpdate", seam.delete_input("103")))
+
+
+# --- near-miss wakes ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "accepted, carry on",
+        {"type": "plan_approval_response", "request_id": "1", "approve": True},
+        "accepted #101",
+        "accepted task 1011",
+    ],
+    ids=["no-task", "structured-object", "hash-without-task", "longer-id"],
+)
+def test_counted_message_to_an_owner_with_an_unsent_wake_names_the_form(seam, message):
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    near_miss = {"to": "coder-1", "message": message}
+    _noticed(seam.invoke("SendMessage", near_miss), _notice("coder-1", "101"))
+    assert seam.stall()["count"] == 1
+    assert "message_sha256" not in seam.section()["acceptance_wakes"]["101"]
+    _noticed(seam.invoke("SendMessage", near_miss), _notice("coder-1", "101"))
+    _terminal(seam.invoke("SendMessage", near_miss), " " + _notice("coder-1", "101"))
+    _allow(seam.invoke("SendMessage", seam.wake_input("coder-1")))  # still free
+
+
+@pytest.mark.parametrize(
+    "recipient",
+    ["coder-1@another-team", "coder-2", f"coder-2@{TEAM}", f"@{TEAM}"],
+)
+def test_message_to_anyone_but_the_owner_spends_no_credit_and_gets_no_notice(
+    seam, recipient
+):
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    _allow(seam.invoke("SendMessage", {"to": recipient, "message": "Task #101 accepted"}))
+    assert seam.stall()["count"] == 1
+    assert "message_sha256" not in seam.section()["acceptance_wakes"]["101"]
+
+
+def test_no_notice_once_the_wake_was_sent_or_without_a_decision(seam):
+    unrelated = {"to": "coder-1", "message": "unrelated status"}
+    _allow(seam.invoke("SendMessage", unrelated))  # no decision yet
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    _allow(seam.invoke("SendMessage", seam.wake_input("coder-1")))
+    _allow(seam.invoke("SendMessage", unrelated))  # the wake was sent
+    assert seam.stall()["count"] == 2
 
 
 def test_deleting_a_pending_gate_is_a_resolution(seam):
@@ -980,7 +1164,8 @@ def test_sent_wake_stops_being_free_after_another_message_to_that_owner(seam):
 def test_unsent_wake_survives_another_message_to_that_owner(seam):
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
     seam.land("101", status="completed")
-    _allow(seam.invoke("SendMessage", {"to": "coder-1", "message": "unrelated note"}))
+    unrelated = {"to": "coder-1", "message": "unrelated note"}
+    _noticed(seam.invoke("SendMessage", unrelated), _notice("coder-1", "101"))
     assert seam.stall()["count"] == 1
     _allow(seam.invoke("SendMessage", seam.wake_input()))
     assert seam.stall()["count"] == 1
@@ -1053,7 +1238,7 @@ def test_wake_reference_is_case_insensitive_but_bound_to_the_exact_id(seam):
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
     seam.land("101", status="completed")
     longer_id = {"to": "coder-1", "message": "accepted task #1011"}
-    _allow(seam.invoke("SendMessage", longer_id))
+    _noticed(seam.invoke("SendMessage", longer_id), _notice("coder-1", "101"))
     assert seam.stall()["count"] == 1
     lower_case = {"to": "coder-1", "message": "teachback accepted on task #101."}
     _allow(seam.invoke("SendMessage", lower_case))
@@ -1532,3 +1717,17 @@ def test_message_retires_only_the_credits_of_its_own_team(seam):
     }}})
     _allow(seam.invoke("SendMessage", {"to": "coder-1", "message": "status"}))
     assert list(seam.section()["acceptance_wakes"]) == ["901"]
+
+
+def test_one_read_is_bound_on_the_default_config_root(tmp_path):
+    """With CLAUDE_CONFIG_DIR unset the store is under ~/.claude: the documented
+    shell spelling and the resolved path are both the bound read."""
+    world = Seam(tmp_path, config_name=".claude", export_config=False)
+    for number in (1, 2):
+        world.add_gate(number)
+    world.seed_stopped()
+    documented = "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" + f"/tasks/{TEAM}/101.json"
+    _allow(world.invoke("Bash", _cat(documented)))
+    _terminal(world.invoke("Bash", _cat(documented)))
+    _allow(world.invoke("Bash", _cat(str(world.tasks_dir / "102.json"))))
+    _terminal(world.invoke("Bash", _cat(str(world.tasks_dir / "102.json"))))

@@ -145,6 +145,7 @@ KNOWN_MODULE_PATH_USES = Counter({
 # builds the path for a READ, builds the path persist_context writes
 # (build_context_cache), or is message text.
 KNOWN_NAME_SITES = Counter({
+    ("hooks/acceptance_stall_gate.py", "may_resolve_a_team"): 1,  # existence read
     ("hooks/dispatch_gate.py", "<module>"): 2,                   # message text
     ("hooks/dispatch_gate.py", "evaluate_dispatch"): 3,          # message text
     ("hooks/session_init.py", "_saved_context"): 1,              # read

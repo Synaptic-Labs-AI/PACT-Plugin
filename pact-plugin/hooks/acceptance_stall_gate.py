@@ -33,10 +33,16 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 # Mirrors shared.pact_context.LEAD_AGENT_TYPES so a teammate frame exits before
 # the shared package is imported; a test pins the two together.
 _LEAD_AGENT_TYPES = frozenset({"PACT:pact-orchestrator", "pact-orchestrator"})
-# These hand control to the user or load a tool definition (the accept/reject
-# tool itself may need loading), so they are never counted and never denied.
-_UNCOUNTED_TOOLS = frozenset({"AskUserQuestion", "ToolSearch"})
+# Never counted and never denied. AskUserQuestion hands control to the user and
+# ToolSearch loads a tool definition (the accept/reject tool itself may need
+# loading). REPL and Poll are wrappers: each tool call made inside one fires
+# its own frame and is judged there, and a lead that reaches every tool through
+# a wrapper could decide nothing if the wrapper itself were denied.
+_UNCOUNTED_TOOLS = frozenset({"AskUserQuestion", "ToolSearch", "REPL", "Poll"})
 _DECISIONS = ("accepted", "rejected", "deleted")
+# The documented shell spelling of the config root, as a pattern: it is matched
+# against a command the lead typed and is never shown to anyone.
+_SHELL_ROOT_PATTERN = r"\$\{CLAUDE_CONFIG_DIR:-\$HOME/\.claude\}"
 
 
 class PendingTeachback(NamedTuple):
@@ -66,7 +72,10 @@ def may_resolve_a_team(frame: dict) -> bool:
     context file, the frame's own team_name, or a teammate-registry row.
     False means no store can resolve, so nothing could be counted. Any doubt
     answers True and the full check runs. The name@team agent_id route is
-    left out: the lead's own frame carries no agent_id."""
+    left out because no hook may read agent_id to decide a role: a frame whose
+    only team route is its agent_id exits uncounted, and an untyped frame that
+    resolves by one of the three routes is counted as the lead whether or not
+    it carries an agent_id."""
     if isinstance(frame.get("team_name"), str):
         return True
     session_id = frame.get("session_id")
@@ -420,9 +429,10 @@ def _matching_wake(
 ) -> tuple[str, str] | None:
     """The credited task this message wakes and the message hash, or None.
 
-    A wake goes to the decided task's owner, names "Task #<id>" and follows a
-    decision whose frame this hook saw. Once a wake is recorded, only the same
-    message again is credited, so a retry after a send failure stays free.
+    A wake goes to the decided task's owner, names the task ("Task #<id>"; the
+    hash may be left out) and follows a decision whose frame this hook saw.
+    Once a wake is recorded, only the same message again is credited, so a
+    retry after a send failure stays free.
     """
     if not isinstance(tool_input, dict):
         return None
@@ -443,7 +453,7 @@ def _matching_wake(
             or credit.get("message_sha256") not in (None, digest)
         ):
             continue
-        reference = rf"\btask #{re.escape(task_id)}\b"
+        reference = rf"\btask\s?#?{re.escape(task_id)}\b"
         if re.search(reference, message, re.IGNORECASE) is None:
             continue
         if _decision_uncontradicted(team, task_id, credit):
@@ -469,6 +479,49 @@ def _without_answered_credits(credits: dict, team: str, tool_input: object) -> d
             and credit.get("message_sha256") is not None
         )
     }
+
+
+def _recipient_name(tool_input: object, teams: tuple[str, ...]) -> object:
+    """The message with its recipient as a bare member name: "name@team" for
+    one of this lead's own team names is the same member."""
+    recipient = tool_input.get("to") if isinstance(tool_input, dict) else None
+    if not isinstance(recipient, str):
+        return tool_input
+    name = recipient.strip()
+    for team in teams:
+        if team and name.endswith("@" + team):
+            return dict(tool_input, to=name[: -len(team) - 1])
+    return tool_input
+
+
+def _unsent_wakes(credits: dict, team: str, tool_input: object) -> list[str]:
+    """The decided tasks of this message's recipient whose wake is unsent."""
+    recipient = tool_input.get("to") if isinstance(tool_input, dict) else None
+    if not isinstance(recipient, str):
+        return []
+    return [
+        task_id
+        for task_id, credit in credits.items()
+        if _credit_shape(credit)
+        and credit["team"] == team
+        and credit["owner"].strip() == recipient.strip()
+        and credit.get("message_sha256") is None
+        and _decision_uncontradicted(team, task_id, credit)
+    ]
+
+
+def near_miss_notice(recipient: object, task_ids: list[str]) -> str:
+    """What to tell the lead about a counted message to an owner whose wake is
+    still unsent: the form a wake has to take."""
+    owner = " ".join(str(recipient).split())[:60]
+    named = ", ".join(f"Task #{task_id[:40]}" for task_id in task_ids[:3])
+    return (
+        f"PACT acceptance-stall: this message to {owner} is not the paired "
+        f"wake for {named} and was counted as a non-resolution call. A wake "
+        "is a SendMessage whose recipient is the task owner's name and whose "
+        'message is plain text naming the task as "Task #<id>"; in that form '
+        "it is not counted."
+    )
 
 
 def pending_read(
@@ -498,12 +551,12 @@ def pending_read(
                 return entry
             continue
         command = tool_input.get("command")
-        spellings = ["${CLAUDE_CONFIG_DIR:-$HOME/.claude}" + tail]
+        spellings = [_SHELL_ROOT_PATTERN + re.escape(tail)]
         if not set(path) & unquotable:
-            spellings.append(path)
+            spellings.append(re.escape(path))
         if isinstance(command, str) and any(
             re.fullmatch(
-                r'\s*cat\s+"' + re.escape(spelling)
+                r'\s*cat\s+"' + spelling
                 + r'''"\s*\|\s*jq\s+('?)\.metadata\.teachback_submit\1\s*''',
                 command,
             )
@@ -540,34 +593,39 @@ def _advance_persisted(
     team: str,
     pending: list[PendingTeachback],
     wake_input: object = None,
-) -> bool:
+) -> tuple[bool, list[str]]:
+    """Count this call unless it is a credited wake. Returns whether the call
+    is denied, and for a counted message the recipient's decided tasks whose
+    wake is still unsent."""
     signature = _signature(pending)
 
     def apply(data: dict, section: dict, agent_key: str):
+        unsent: list[str] = []
         if wake_input is not None:
             credits = _credits(section)
             match = _matching_wake(team, wake_input, credits)
             if match is not None:
                 task_id, digest = match
                 if credits[task_id].get("message_sha256") == digest:
-                    return json.dumps(data), False, False
+                    return json.dumps(data), False, (False, unsent)
                 credits[task_id] = dict(credits[task_id], message_sha256=digest)
                 return (
                     _with_section_key(
                         data, section, agent_key, _WAKE_FIELD, credits
                     ),
                     True,
-                    False,
+                    (False, unsent),
                 )
             kept = _without_answered_credits(credits, team, wake_input)
             if not pending:
                 if kept == credits:
-                    return json.dumps(data), False, False
+                    return json.dumps(data), False, (False, unsent)
                 return (
                     _with_section_key(data, section, agent_key, _WAKE_FIELD, kept),
                     True,
-                    False,
+                    (False, unsent),
                 )
+            unsent = _unsent_wakes(credits, team, wake_input)
 
         current = section.get("acceptance_stall")
         new, terminal = advance_stall(current, team=team, signature=signature)
@@ -576,11 +634,11 @@ def _advance_persisted(
             section = dict(section)
             section[_WAKE_FIELD] = kept
         elif new == current:
-            return json.dumps(data), False, terminal
+            return json.dumps(data), False, (terminal, unsent)
         return (
             _with_section_key(data, section, agent_key, "acceptance_stall", new),
             True,
-            terminal,
+            (terminal, unsent),
         )
 
     return _update_state(frame, apply)
@@ -596,19 +654,21 @@ def terminal_reason(pending: list[PendingTeachback]) -> str:
     if more > 0:
         named += f", and {more} more"
     return (
-        "PACT acceptance-stall: this turn is ended. 3 non-resolution calls were "
-        "made while valid teachbacks await acceptance, and each further one is "
-        "denied until they are decided. The denied call did not run. "
+        "PACT acceptance-stall: this call was denied and did not run, and this "
+        f"turn is ended. {_MAX_NON_RESOLUTION - 1} non-resolution calls were "
+        "already allowed while these valid teachbacks await acceptance, and "
+        "every further one is denied until the pending set changes. "
         f"Pending: {named}. "
         "Accept or reject each pending teachback and send its paired wake, "
-        "or delete the task. One read of each pending task's file stays "
-        "allowed when its payload is no longer in context. Stopping a task's "
-        "owner is allowed but does not clear this stop."
+        "or delete the task. Asking the user is allowed. Each pending task's "
+        "file may be read once (Read, or the documented cat piped to "
+        "jq .metadata.teachback_submit); a repeat is denied. Stopping a "
+        "task's owner is allowed but does not clear this stop."
     )
 
 
-def _terminal(pending: list[PendingTeachback]) -> None:
-    reason = terminal_reason(pending)
+def _terminal(pending: list[PendingTeachback], notice: str = "") -> None:
+    reason = terminal_reason(pending) + (f" {notice}" if notice else "")
     print(json.dumps({
         "continue": False,
         "stopReason": reason,
@@ -676,14 +736,24 @@ def main() -> int:
         ):
             print(_ALLOW_OUTPUT)
             return 0
-        terminal = _advance_persisted(
-            frame,
-            identity.store_team,
-            pending,
-            wake_input=tool_input if tool_name == "SendMessage" else None,
+        wake_input = None
+        if tool_name == "SendMessage":
+            wake_input = _recipient_name(
+                tool_input, (identity.store_team, identity.member_team)
+            )
+        terminal, unsent = _advance_persisted(
+            frame, identity.store_team, pending, wake_input=wake_input
         )
+        notice = near_miss_notice(wake_input.get("to"), unsent) if unsent else ""
         if terminal:
-            _terminal(pending)
+            _terminal(pending, notice)
+        elif notice:
+            print(json.dumps({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "additionalContext": notice,
+                },
+            }))
         else:
             print(_ALLOW_OUTPUT)
         return 0

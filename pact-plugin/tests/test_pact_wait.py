@@ -27,6 +27,7 @@ contract — a crash must never masquerade as EXPIRED):
 import argparse
 import json
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -1416,7 +1417,53 @@ def test_fire_and_expiry_both_release_the_identity(tmp_path):
     ) == pact_wait.EXIT_FIRED
 
 
-def test_newly_blocked_poll_is_terminal_and_unblock_rearm_succeeds(
+def test_blocker_open_on_one_read_then_done_does_not_end_the_watch(
+    tmp_path, monkeypatch, capsys
+):
+    """A watcher armed while the blocker's completion is still landing reads
+    it open once: that read is tolerated and the watch runs on."""
+    blocker = _write_task(tmp_path, "team-a", "1", {"status": "in_progress"})
+    _write_task(tmp_path, "team-a", "7", {"blockedBy": ["1"], "metadata": {}})
+    sleeps = _step_file_between_polls(
+        monkeypatch, blocker, [json.dumps({"status": "completed"})]
+    )
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 0.05,
+        tasks_base_dir=str(tmp_path), poll_interval=0.01,
+    ) == pact_wait.EXIT_EXPIRED
+    assert len(sleeps) >= 2
+    assert "target_blocked" not in capsys.readouterr().err
+
+
+def test_blocked_diagnostic_reports_the_deciding_read(
+    tmp_path, monkeypatch, capsys
+):
+    """The blocker completes right after the read that ends the watch: the
+    line still names what that read saw, not a later state."""
+    blocker = _write_task(tmp_path, "team-a", "1", {"status": "in_progress"})
+    _write_task(tmp_path, "team-a", "7", {"blockedBy": ["1"], "metadata": {}})
+    monkeypatch.setattr(pact_wait.time, "sleep", lambda _seconds: None)
+    real, reads = wait_target.evaluate_target, []
+
+    def _evaluate(*args, **kwargs):
+        outcome = real(*args, **kwargs)
+        reads.append(outcome)
+        if len(reads) == 2:
+            blocker.write_text(json.dumps({"status": "completed"}), encoding="utf-8")
+        return outcome
+
+    monkeypatch.setattr(wait_target, "evaluate_target", _evaluate)
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 5,
+        tasks_base_dir=str(tmp_path), poll_interval=0.01,
+    ) == pact_wait.EXIT_TERMINAL
+    assert reads == [wait_target.EVAL_TARGET_BLOCKED] * 2
+    diagnostic = capsys.readouterr().err
+    assert "target_blocked on 2 consecutive reads" in diagnostic
+    assert "open_ids=['1']" in diagnostic
+
+
+def test_blocked_on_two_reads_is_terminal_and_unblock_rearm_succeeds(
     tmp_path, monkeypatch, capsys
 ):
     _write_task(tmp_path, "team-a", "1", {"status": "in_progress"})
@@ -1427,9 +1474,9 @@ def test_newly_blocked_poll_is_terminal_and_unblock_rearm_succeeds(
         "team-a", "7", "handoff", 5,
         tasks_base_dir=str(tmp_path), poll_interval=0.1,
     ) == pact_wait.EXIT_TERMINAL
-    assert len(sleeps) == 1
+    assert len(sleeps) == 2
     diagnostic = capsys.readouterr().err
-    assert "target_blocked" in diagnostic
+    assert "target_blocked on 2 consecutive reads" in diagnostic
     assert "open_ids=['1']" in diagnostic
 
     _write_task(tmp_path, "team-a", "1", {"status": "completed"})
@@ -2065,7 +2112,7 @@ def _await_incumbent_lock(monkeypatch, config, tasks_base, session, pid):
 @pytest.mark.parametrize(
     "contender,expected,phrase",
     [
-        (("session-one", "101"), pact_wait.EXIT_TERMINAL, "launched from this same session"),
+        (("session-one", "101"), pact_wait.EXIT_TERMINAL, "if you armed it, do not arm another"),
         (("session-two", "202"), pact_wait.EXIT_EXPIRED, "pact-wait EXPIRED"),
         (("session-one", "303"), pact_wait.EXIT_EXPIRED, "pact-wait EXPIRED"),
     ],
@@ -2097,12 +2144,10 @@ def test_duplicate_exclusion_is_per_launching_session(
             incumbent.communicate(timeout=5)
 
 
-def test_unidentified_launchers_share_one_key_and_the_line_says_so(
-    tmp_path, monkeypatch
-):
+def test_unidentified_launchers_share_one_key(tmp_path, monkeypatch):
     """With no session identity in the environment the key carries no
-    launcher: a second watcher is refused, and the line does not claim the
-    holder is this session's own."""
+    launcher: a second watcher is refused, and the line tells a reader who
+    did not arm the holder what to do."""
     config, tasks_base = tmp_path / "config", tmp_path / "tasks"
     _write_task(tasks_base, "team-a", "7", {"metadata": {}})
     env = _launcher_env(config, None, None)
@@ -2112,12 +2157,46 @@ def test_unidentified_launchers_share_one_key_and_the_line_says_so(
         second = _watch(tasks_base, env, 0.5)
         assert second.returncode == pact_wait.EXIT_TERMINAL, second.stderr
         assert "DUPLICATE" in second.stderr
-        assert "launcher unidentified" in second.stderr
-        assert "wait for it to exit and re-arm" in second.stderr
-        assert "this same session" not in second.stderr
+        assert "holder pid " in second.stderr
+        assert "Its exit notifies only the agent that armed it" in second.stderr
+        assert "if you did not, its exit will not wake you" in second.stderr
     finally:
         incumbent.terminate()
         incumbent.communicate(timeout=5)
+
+
+def test_duplicate_line_ends_with_a_wait_that_returns_when_the_holder_exits(
+    tmp_path, monkeypatch
+):
+    """The last line of a DUPLICATE is a command: run through a shell it is
+    still running while the holder watches and returns once the holder has
+    exited, so a reader who did not arm the holder gets a wake of its own."""
+    config, tasks_base = tmp_path / "config", tmp_path / "tasks"
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    env = _launcher_env(config, "session-one", "101")
+    incumbent = _watch(tasks_base, env, 20, wait=False)
+    waiter = None
+    try:
+        _await_incumbent_lock(monkeypatch, config, tasks_base, "session-one", "101")
+        second = _watch(tasks_base, env, 0.5)
+        assert second.returncode == pact_wait.EXIT_TERMINAL, second.stderr
+        command = second.stderr.rstrip("\n").rsplit("\n", 1)[-1]
+        assert command.startswith("python3 -c "), second.stderr
+        waiter = subprocess.Popen(
+            command.replace("python3", shlex.quote(sys.executable), 1),
+            shell=True, stderr=subprocess.PIPE, text=True,
+        )
+        with pytest.raises(subprocess.TimeoutExpired):
+            waiter.wait(timeout=1.5)
+        _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
+        incumbent.communicate(timeout=20)
+        assert incumbent.returncode == pact_wait.EXIT_FIRED
+        assert waiter.wait(timeout=10) == 0, waiter.stderr.read()
+    finally:
+        for proc in (incumbent, waiter):
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                proc.communicate(timeout=5)
 
 
 def test_launcher_identity_reads_only_the_two_session_variables(monkeypatch):
