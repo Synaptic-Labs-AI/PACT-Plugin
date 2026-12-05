@@ -2780,6 +2780,38 @@ class TestChildPythonIsAnInterpreter:
             extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
         assert any("unproven argv" in site for site in sites), sites
 
+    def test_an_aliased_module_attribute_write_stays_unproven(
+            self, core, tmp_path):
+        """`import helpers as h; h.CHILD_PYTHON = ...` writes the same module
+        attribute, so the file-wide proof must refuse the launch."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            "import helpers as h\n"
+            "h.CHILD_PYTHON = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_an_unrelated_module_alias_write_stays_proven(
+            self, core, tmp_path):
+        """The clean twin: a write through an unrelated module's alias does
+        not touch helpers, so the launch stays proven."""
+        source = (
+            "import os as o\n"
+            "import subprocess\n"
+            "import helpers\n"
+            "o.X = 1\n"
+            "def test_x():\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
     def test_a_vars_write_on_another_name_stays_proven(self, core, tmp_path):
         """The clean twin: a vars write on a different name does not touch
         the helpers attribute, so the launch stays proven."""

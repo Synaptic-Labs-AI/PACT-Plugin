@@ -3053,18 +3053,31 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             return bound_names(target.value)
         return set()
 
-    def _attribute_write(target: ast.AST, name: str) -> bool:
-        """True when ``target`` writes an attribute of the name's object.
+    def module_aliases(name: str) -> set[str]:
+        """Same-file names bound to ``name`` by ``import <name> as <alias>``."""
+        aliases: set[str] = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Import):
+                continue
+            for alias in node.names:
+                if alias.name == name and alias.asname:
+                    aliases.add(alias.asname)
+        return aliases
 
-        Covers a plain attribute target, a ``name.__dict__[...]`` target and
-        a ``vars(name)[...]`` target; every spelling reaches the same module
-        attribute, and a dynamic subscript key can name any attribute.
+    def _attribute_write(target: ast.AST, names: set[str]) -> bool:
+        """True when ``target`` writes an attribute of any of ``names``.
+
+        ``names`` holds the module root and every same-file alias bound by
+        ``import <module> as <alias>``. Covers a plain attribute target, a
+        ``name.__dict__[...]`` target and a ``vars(name)[...]`` target; every
+        spelling reaches the same module attribute, and a dynamic subscript
+        key can name any attribute.
         """
         if (isinstance(target, ast.Subscript)
                 and isinstance(target.value, ast.Attribute)
                 and target.value.attr == "__dict__"
                 and isinstance(target.value.value, ast.Name)
-                and target.value.value.id == name):
+                and target.value.value.id in names):
             return True
         if (isinstance(target, ast.Subscript)
                 and isinstance(target.value, ast.Call)
@@ -3072,14 +3085,14 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 and target.value.func.id == "vars"
                 and len(target.value.args) == 1
                 and isinstance(target.value.args[0], ast.Name)
-                and target.value.args[0].id == name):
+                and target.value.args[0].id in names):
             return True
         return (isinstance(target, ast.Attribute)
                 and isinstance(target.value, ast.Name)
-                and target.value.id == name)
+                and target.value.id in names)
 
-    def _indirect_attribute_write(node: ast.AST, name: str) -> bool:
-        """A call spelling of an attribute write on the name's object.
+    def _indirect_attribute_write(node: ast.AST, names: set[str]) -> bool:
+        """A call spelling of an attribute write on any of ``names``.
 
         ``X.setattr(name, '<constant>', ...)`` and
         ``name.__dict__.update(...)`` both reach the same module attribute;
@@ -3093,7 +3106,7 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         if (is_setattr
                 and len(node.args) >= 2
                 and isinstance(node.args[0], ast.Name)
-                and node.args[0].id == name
+                and node.args[0].id in names
                 and isinstance(node.args[1], ast.Constant)
                 and isinstance(node.args[1].value, str)):
             return True
@@ -3103,7 +3116,7 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             and isinstance(func.value, ast.Attribute)
             and func.value.attr == "__dict__"
             and isinstance(func.value.value, ast.Name)
-            and func.value.value.id == name
+            and func.value.value.id in names
         )
 
     def _globals_write(target: ast.AST) -> bool:
@@ -3121,30 +3134,32 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         the AST guard's model. The establishing imports are not rebindings.
         An attribute write on the name's object counts too, including the
         ``X.setattr(name, '<constant>', ...)`` and
-        ``name.__dict__.update(...)`` call spellings, as does a
-        ``globals()[...]`` write: the proofs read attribute spellings, and
-        these writes change what they supply.
+        ``name.__dict__.update(...)`` call spellings, and a write through any
+        same-file alias bound by ``import <name> as <alias>`` reaches the
+        same object. A ``globals()[...]`` write counts as well: the proofs
+        read attribute spellings, and these writes change what they supply.
         """
+        write_names = {name} | module_aliases(name)
         for node in ast.walk(tree):
             if isinstance(node, (ast.Global, ast.Nonlocal)):
                 if name in node.names:
                     return True
             elif isinstance(node, ast.Assign):
                 if any(name in bound_names(target)
-                       or _attribute_write(target, name)
+                       or _attribute_write(target, write_names)
                        or _globals_write(target)
                        for target in node.targets):
                     return True
             elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
                 if (name in bound_names(node.target)
-                        or _attribute_write(node.target, name)
+                        or _attribute_write(node.target, write_names)
                         or _globals_write(node.target)):
                     return True
             elif isinstance(node, ast.NamedExpr):
                 if name in bound_names(node.target):
                     return True
             elif isinstance(node, ast.Call):
-                if _indirect_attribute_write(node, name):
+                if _indirect_attribute_write(node, write_names):
                     return True
             elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
                 if name in bound_names(node.target):
@@ -3263,7 +3278,7 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 if name in bound_names(node.target):
                     return False
             elif isinstance(node, ast.Call):
-                if _indirect_attribute_write(node, name):
+                if _indirect_attribute_write(node, {name}):
                     return False
             elif isinstance(node, (ast.For, ast.AsyncFor,
                                    ast.comprehension)):

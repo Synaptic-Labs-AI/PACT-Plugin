@@ -44,7 +44,7 @@ THE GUARD REFUSES NINE SHAPES:
               a call that is neither a recognized launch nor an accepted path
               consumer (``backlog._run_capture([sys.executable, ...])``)
   class       a class-body assignment whose value carries a raw interpreter
-   attribute  reference and is later read as ``C.PY``
+   attribute  reference; the assignment alone is refused, read or not
   match       a match whose subject carries a raw interpreter reference and
    capture    whose cases bind names (``match sys.executable: case PY:``)
   relative    a program-position expression that derives a relative spelling
@@ -167,7 +167,9 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     scan reads only a literal ``#!`` prefix in the expression itself
   - an attribute write reached through a dynamic ``getattr`` (for example
     ``getattr(helpers, 'CHILD_PYTHON')`` used as a write target) is not
-    followed; ``vars(helpers)[...] = ...`` IS modelled as an attribute write
+    followed; ``vars(helpers)[...] = ...`` IS modelled as an attribute write,
+    as is a write through a same-file alias bound by
+    ``import helpers as <alias>``
   - the relative scan follows two same-file Name hops (including a Name
     unpacked from a same-file call's returned tuple, a pytest-fixture
     parameter's fixture returns, and the leftmost Name of a ``+`` chain), an
@@ -493,6 +495,14 @@ def _is_relative_program(
     if _is_os_path_call(node, "basename") or _is_os_path_call(node, "relpath"):
         return bool(node.args) and _contains_accepted_absolute(
             node.args[0], child_python_raw, helpers_raw, resolve)
+    if (isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "format"):
+        # str.format is the same composition class as an f-string, a %
+        # substitution or a concatenation: an accepted form anywhere in the
+        # receiver or the arguments makes the programme non-provable.
+        return _contains_accepted_absolute(
+            node, child_python_raw, helpers_raw, resolve)
     if isinstance(node, ast.JoinedStr):
         return _contains_accepted_absolute(
             node, child_python_raw, helpers_raw, resolve)
@@ -1047,22 +1057,36 @@ def _target_names(node: ast.AST) -> list[str]:
     return names
 
 
-def _attribute_write_target(target: ast.AST, name: str) -> bool:
-    """A write to an attribute of ``name``.
+def _module_aliases(tree: ast.AST, module: str) -> set[str]:
+    """Same-file names bound to ``module`` by ``import <module> as <alias>``."""
+    aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Import):
+            continue
+        for alias in node.names:
+            if alias.name == module and alias.asname:
+                aliases.add(alias.asname)
+    return aliases
+
+
+def _attribute_write_target(target: ast.AST, names: set[str]) -> bool:
+    """A write to an attribute of any of ``names``.
 
     Covers a plain ``name.attr`` target, ``name.__dict__[...]`` and
-    ``vars(name)[...]``. The subscript forms refuse every key: a dynamic key
-    can name any attribute, so the allow-list cannot survive it.
+    ``vars(name)[...]``. ``names`` holds the module root and every same-file
+    alias bound by ``import <module> as <alias>``. The subscript forms refuse
+    every key: a dynamic key can name any attribute, so the allow-list cannot
+    survive it.
     """
     if (isinstance(target, ast.Attribute)
             and isinstance(target.value, ast.Name)
-            and target.value.id == name):
+            and target.value.id in names):
         return True
     if (isinstance(target, ast.Subscript)
             and isinstance(target.value, ast.Attribute)
             and target.value.attr == "__dict__"
             and isinstance(target.value.value, ast.Name)
-            and target.value.value.id == name):
+            and target.value.value.id in names):
         return True
     return (isinstance(target, ast.Subscript)
             and isinstance(target.value, ast.Call)
@@ -1070,7 +1094,7 @@ def _attribute_write_target(target: ast.AST, name: str) -> bool:
             and target.value.func.id == "vars"
             and len(target.value.args) == 1
             and isinstance(target.value.args[0], ast.Name)
-            and target.value.args[0].id == name)
+            and target.value.args[0].id in names)
 
 
 def _dynamic_global_target(target: ast.AST) -> bool:
@@ -1081,8 +1105,9 @@ def _dynamic_global_target(target: ast.AST) -> bool:
             and target.value.func.id == "globals")
 
 
-def _setattr_write(node: ast.AST, name: str) -> bool:
-    """``setattr(name, ...)`` or ``X.setattr(name, ...)``: an attribute write."""
+def _setattr_write(node: ast.AST, names: set[str]) -> bool:
+    """``setattr(name, ...)`` or ``X.setattr(name, ...)``: an attribute write
+    on any of ``names`` (the module root or one of its aliases)."""
     if not isinstance(node, ast.Call):
         return False
     func = node.func
@@ -1094,13 +1119,13 @@ def _setattr_write(node: ast.AST, name: str) -> bool:
         is_setattr
         and len(node.args) >= 2
         and isinstance(node.args[0], ast.Name)
-        and node.args[0].id == name
+        and node.args[0].id in names
         and isinstance(node.args[1], ast.Constant)
         and isinstance(node.args[1].value, str)
     )
 
 
-def _dict_update_write(node: ast.AST, name: str) -> bool:
+def _dict_update_write(node: ast.AST, names: set[str]) -> bool:
     """``name.__dict__.update(...)`` writes module attributes; any key."""
     return (
         isinstance(node, ast.Call)
@@ -1109,7 +1134,7 @@ def _dict_update_write(node: ast.AST, name: str) -> bool:
         and isinstance(node.func.value, ast.Attribute)
         and node.func.value.attr == "__dict__"
         and isinstance(node.func.value.value, ast.Name)
-        and node.func.value.value.id == name
+        and node.func.value.value.id in names
     )
 
 
@@ -1125,8 +1150,10 @@ def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
     ``vars(name)[...] =``, ``setattr(name, '<constant>', ...)``,
     ``X.setattr(name, '<constant>', ...)`` or ``name.__dict__.update(...)``)
     is a binding form too, and a ``globals()[...] =`` write may bind any
-    name.
+    name. A write through a same-file alias of the module (``import module as
+    alias``) is the same attribute write and counts the same way.
     """
+    attribute_names = {name} | _module_aliases(tree, name)
     forms: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1182,7 +1209,7 @@ def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
                     isinstance(target, ast.Name) and target.id == name
                 ) and name in _target_names(target):
                     forms.append("unpacking")
-                if _attribute_write_target(target, name):
+                if _attribute_write_target(target, attribute_names):
                     forms.append("attribute write")
                 if _dynamic_global_target(target):
                     forms.append("dynamic global write")
@@ -1191,14 +1218,14 @@ def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
             if isinstance(target, ast.Name) and target.id == name:
                 if isinstance(node, ast.AugAssign):
                     forms.append("augassign")
-            elif _attribute_write_target(target, name):
+            elif _attribute_write_target(target, attribute_names):
                 forms.append("attribute write")
             if _dynamic_global_target(target):
                 forms.append("dynamic global write")
         elif isinstance(node, ast.Call):
-            if _setattr_write(node, name):
+            if _setattr_write(node, attribute_names):
                 forms.append("setattr write")
-            if _dict_update_write(node, name):
+            if _dict_update_write(node, attribute_names):
                 forms.append("dict update write")
         elif isinstance(node, ast.Import):
             for alias in node.names:
@@ -3691,6 +3718,35 @@ _SEEDED = {
         "_run_child(os.path.basename(real), 'x')\n",
         "relative",
     ),
+    "relative_format_argument": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run(\n"
+        "    ['{}'.format(os.path.basename(CHILD_PYTHON)), 'x.py'])\n",
+        "relative",
+    ),
+    "relative_format_receiver": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run(['{}'.format(CHILD_PYTHON)])\n",
+        "relative",
+    ),
+    "alias_attribute_write": (
+        "import subprocess\n"
+        "import helpers\n"
+        "import helpers as h\n"
+        "h.CHILD_PYTHON = 'git'\n"
+        "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "alias_setattr_write": (
+        "import subprocess\n"
+        "import helpers\n"
+        "import helpers as h\n"
+        "setattr(h, 'CHILD_PYTHON', 'git')\n"
+        "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
 }
 
 _LEGITIMATE = {
@@ -4037,6 +4093,17 @@ _LEGITIMATE = {
         "real = CHILD_PYTHON\n"
         "real = 'git'\n"
         "subprocess.run([os.path.basename(real)])\n"
+    ),
+    "format_no_accepted_clean": (
+        "import subprocess\n"
+        "subprocess.run(['{}'.format('x')])\n"
+    ),
+    "alias_write_other_module_clean": (
+        "import subprocess\n"
+        "import helpers\n"
+        "import other as o\n"
+        "o.X = 'git'\n"
+        "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n"
     ),
 }
 
