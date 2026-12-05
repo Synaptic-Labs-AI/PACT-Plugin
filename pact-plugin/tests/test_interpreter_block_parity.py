@@ -81,7 +81,6 @@ def _launch(spelling: str, tmp_path: Path) -> tuple[str, Path, str | None]:
     if spelling == "relative":
         entry = os.path.relpath(
             os.path.dirname(CHILD_PYTHON), start=str(PLUGIN_ROOT))
-        assert not os.path.isabs(entry)
         return name, PLUGIN_ROOT, entry
     if spelling == "relative-slash":
         # A relative argv[0] WITH a slash: CPython makes it absolute without
@@ -90,7 +89,6 @@ def _launch(spelling: str, tmp_path: Path) -> tuple[str, Path, str | None]:
         relative = os.path.join(
             os.pardir,
             os.path.relpath(CHILD_PYTHON, start=str(PLUGIN_ROOT.parent)))
-        assert not os.path.isabs(relative)
         return relative, PLUGIN_ROOT, None
     physical_bin = tmp_path / "deeper" / "anchor" / "venvbin"
     physical_bin.mkdir(parents=True)

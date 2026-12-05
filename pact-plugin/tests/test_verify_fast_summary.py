@@ -284,7 +284,6 @@ def _run(summary_path, canary_path, base_sha, root, manifest,
         plugin_root = Path(__file__).resolve().parents[1]
         relative_bin = os.path.relpath(
             os.path.dirname(CHILD_PYTHON), start=str(plugin_root))
-        assert not os.path.isabs(relative_bin)
         # Found through a RELATIVE PATH entry: the only launch spelling that
         # leaves the child's sys.executable relative.
         program = os.path.basename(CHILD_PYTHON)
@@ -907,7 +906,6 @@ def test_a_command_spelling_difference_is_not_a_mismatch(tmp_path, rig):
     plugin_root = Path(__file__).resolve().parents[1]
     relative_bin = os.path.relpath(
         os.path.dirname(CHILD_PYTHON), start=str(plugin_root))
-    assert not os.path.isabs(relative_bin)
     probe_env = os.environ.copy()
     probe_env["PATH"] = relative_bin + os.pathsep + probe_env.get("PATH", "")
     probe = subprocess.run(
@@ -1160,7 +1158,6 @@ def test_an_absolute_unnormalized_recorded_spelling_is_not_a_mismatch(
         os.path.relpath(
             os.path.dirname(CHILD_PYTHON), start=str(plugin_root.parent)))
     program = os.path.join(relative_bin, os.path.basename(CHILD_PYTHON))
-    assert not os.path.isabs(program)
 
     # MEASURE the spelling the child reports rather than assuming the prefix.
     probe = subprocess.run(

@@ -17,7 +17,7 @@ same-file bindings for up to two hops, so ``abspath(PY)``, ``dirname(PY)``,
 import; in-scope launches must use it, or ``helpers.CHILD_PYTHON`` while the
 file binds ``helpers`` with a module import and does not shadow it.
 
-THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
+THE GUARD REFUSES EIGHT SHAPES (all measured in this tree at the sweep):
 
   direct      a launch whose program is raw ``sys.executable`` or a one-level
               import alias of it (a same-file bound Name is ``alias`` below)
@@ -40,6 +40,13 @@ THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
               own cwd). The mapping is read from a dict literal, a name bound
               to one, subscript writes, and ``.update({...})``/``|=`` merges;
               mutation-only scopes are walked outward until a rebinding
+  delegation  a raw interpreter reference in a list/tuple argument passed to
+              a call that is neither a recognized launch nor an accepted path
+              consumer (``backlog._run_capture([sys.executable, ...])``)
+  class       a class-body assignment whose value carries a raw interpreter
+   attribute  reference and is later read as ``C.PY``
+  match       a match whose subject carries a raw interpreter reference and
+   capture    whose cases bind names (``match sys.executable: case PY:``)
 
 ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name only while the file
 establishes it -- an allow-listed ``from helpers import CHILD_PYTHON``, or
@@ -90,9 +97,16 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     file binds ``helpers`` with a module import and binds that name in no
     other way; the check is file-wide, like the bare-name allow-list, so a
     parameter or local named ``helpers`` in ANY function disables the form
-    for the WHOLE file. An assignment to the attribute itself is not
-    modeled, and ``import helpers as h`` / ``h.CHILD_PYTHON`` is not an
-    accepted spelling (the alias form stays a blind spot)
+    for the WHOLE file. ``import helpers as h`` / ``h.CHILD_PYTHON`` is not
+    an accepted spelling (the alias form stays a blind spot)
+  - delegation is scanned only in list/tuple arguments to a call that is not
+    a recognized launch or an accepted path consumer: a raw reference passed
+    as a scalar positional or a keyword argument to such a call is not
+    covered, and a raw reference reached through a same-file alias has no
+    token in the argument expression and is not followed
+  - the class-attribute scan reads class-body assignments, annotated
+    assignments and walrus bindings; a class-body augmented assignment
+    (``PY += sys.executable``) is not one of the forms it reads
   - capture timing: the constant is absolute only when it is imported. A
     module imported AFTER a chdir in a relative-spelled process captures the
     working directory's spelling, which no import-time capture can prevent
@@ -1577,6 +1591,78 @@ def _launch_helper_arguments(
 # ---------------------------------------------------------------------------
 
 
+def _dotted_name(node: ast.AST) -> str | None:
+    """'os.path.dirname' for an attribute chain rooted at a Name."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _is_launchish(node: ast.Call, modules: set[str], functions: set[str]) -> bool:
+    """A recognized process launch, including the os exec/spawn family."""
+    if _is_launch_call(node, modules, functions):
+        return True
+    func = node.func
+    return (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "os"
+        and (
+            func.attr.startswith("exec")
+            or func.attr.startswith("spawn")
+            or func.attr.startswith("posix_spawn")
+        )
+    )
+
+
+_DELEGATION_CONSUMERS = frozenset({"str"})
+
+
+def _delegation_consumer(func: ast.AST) -> bool:
+    """A callee whose argument is an accepted path consumer, not a launch."""
+    dotted = _dotted_name(func)
+    return dotted is not None and (
+        dotted in _DELEGATION_CONSUMERS or dotted.startswith("os.path.")
+    )
+
+
+def _contains_interpreter_token(
+    node: ast.AST, module_names: set[str], exec_names: set[str]
+) -> bool:
+    """A cheap pre-check so the delegation walk runs on candidates only.
+
+    A bare alias (``f(PY)`` with ``PY = sys.executable``) has no token in
+    the argument expression and stays a documented blind spot; without this
+    gate every call argument in every scanned file would pay the binding
+    resolution walk.
+    """
+    for sub in ast.walk(node):
+        if _is_raw_sys_executable(sub, module_names, exec_names):
+            return True
+        if isinstance(sub, ast.Name) and sub.id == "CHILD_PYTHON":
+            return True
+        if isinstance(sub, ast.Attribute) and sub.attr == "CHILD_PYTHON":
+            return True
+    return False
+
+
+def _pattern_captures(pattern: ast.AST) -> bool:
+    """True when a match pattern binds at least one name."""
+    for node in ast.walk(pattern):
+        if isinstance(node, ast.MatchAs) and node.name:
+            return True
+        if isinstance(node, ast.MatchStar) and node.name:
+            return True
+        if isinstance(node, ast.MatchMapping) and node.rest:
+            return True
+    return False
+
+
 def _violations_in_file(
         path: Path, source: str, root: Path,
         tree: ast.AST | None = None) -> list[Violation]:
@@ -1776,6 +1862,131 @@ def _violations_in_file(
                     ((raw_node.lineno, raw_node.col_offset),),
                 )
             )
+
+    # A raw reference passed to a call that is neither a recognized launch nor
+    # an accepted path consumer is a delegation refusal: the callee may start
+    # the program (``backlog._run_capture([sys.executable, ...])``).
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if _is_launchish(node, modules, functions):
+            continue
+        if _delegation_consumer(node.func):
+            continue
+        # Only a container argument is program-like. A scalar first argument
+        # is how ordinary consumers call (``isinstance(sys.executable, str)``,
+        # an error message, ``os.path.realpath(sys.executable)``), and the
+        # real tree shows the scalar rule over-flags all of them.
+        targets: list[ast.AST] = []
+        for argument in node.args:
+            if isinstance(argument, (ast.List, ast.Tuple)):
+                targets.extend(argument.elts)
+        for target in targets:
+            if not _contains_interpreter_token(
+                    target, sys_modules, sys_executables):
+                continue
+            raw = _disallowed_raw(
+                target,
+                sys_modules,
+                sys_executables,
+                parents,
+                node,
+                child_python_raw=child_python_raw,
+                helpers_raw=helpers_raw,
+            )
+            if raw:
+                found.append(
+                    Violation(
+                        path,
+                        raw[0].lineno,
+                        "delegation",
+                        f"{ast.unparse(target)}",
+                        tuple(
+                            (raw_node.lineno, raw_node.col_offset)
+                            for raw_node in raw
+                        ),
+                    )
+                )
+
+    # A class-body assignment holding a raw reference launders it through an
+    # attribute (``class C: PY = sys.executable`` then ``C.PY``).
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        # Every assignment executed by the class body (nested functions
+        # excluded), so a conditional class-body binding is covered too.
+        for statement in _assignments_in_scope(node):
+            value = getattr(statement, "value", None)
+            if value is None:
+                continue
+            raw = _disallowed_raw(
+                value,
+                sys_modules,
+                sys_executables,
+                parents,
+                statement,
+                child_python_raw=child_python_raw,
+                helpers_raw=helpers_raw,
+            )
+            if raw:
+                found.append(
+                    Violation(
+                        path,
+                        statement.lineno,
+                        "class attribute",
+                        f"{node.name}: {ast.unparse(statement)}",
+                        tuple(
+                            (raw_node.lineno, raw_node.col_offset)
+                            for raw_node in raw
+                        ),
+                    )
+                )
+
+    # A match whose subject is raw and whose cases capture names hands the
+    # reference to the capture (``match sys.executable: case PY:``).
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Match):
+            continue
+        raw = _disallowed_raw(
+            node.subject,
+            sys_modules,
+            sys_executables,
+            parents,
+            node,
+            child_python_raw=child_python_raw,
+            helpers_raw=helpers_raw,
+        )
+        if not raw:
+            continue
+        if any(_pattern_captures(case.pattern) for case in node.cases):
+            found.append(
+                Violation(
+                    path,
+                    node.lineno,
+                    "match capture",
+                    f"match {ast.unparse(node.subject)}",
+                    tuple(
+                        (raw_node.lineno, raw_node.col_offset)
+                        for raw_node in raw
+                    ),
+                )
+            )
+
+    # A delegation site already served by the argv/env/shebang rules is not
+    # reported twice: the existing category keeps the finding.
+    served = {
+        span
+        for violation in found
+        if violation.category != "delegation"
+        for span in violation.spans
+    }
+    if served:
+        found = [
+            violation
+            for violation in found
+            if violation.category != "delegation"
+            or not all(span in served for span in violation.spans)
+        ]
 
     unique: dict[tuple[int, str, tuple[tuple[int, int], ...]], Violation] = {}
     for violation in found:
@@ -2080,6 +2291,25 @@ _SEEDED = {
         "globals()['CHILD_PYTHON'] = sys.executable\n"
         "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
         "alias",
+    ),
+    "delegation": (
+        "import sys\n"
+        "backlog._run_capture([sys.executable, '-c', 'pass'])\n",
+        "delegation",
+    ),
+    "class_attribute": (
+        "import subprocess, sys\n"
+        "class C:\n"
+        "    PY = sys.executable\n"
+        "subprocess.run([C.PY, 'x'])\n",
+        "class attribute",
+    ),
+    "match_capture": (
+        "import subprocess, sys\n"
+        "match sys.executable:\n"
+        "    case PY:\n"
+        "        subprocess.run([PY, 'x'])\n",
+        "match capture",
     ),
     "star_import_child_python": (
         "import subprocess\n"
@@ -2565,6 +2795,24 @@ _LEGITIMATE = {
         "import subprocess\n"
         "from helpers import CHILD_PYTHON\n"
         "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
+    ),
+    "delegation_clean": (
+        "from helpers import CHILD_PYTHON\n"
+        "backlog._run_capture([CHILD_PYTHON, '-c', 'pass'])\n"
+    ),
+    "class_attribute_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "class C:\n"
+        "    PY = CHILD_PYTHON\n"
+        "subprocess.run([C.PY, 'x'])\n"
+    ),
+    "match_capture_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "match 'x':\n"
+        "    case PY:\n"
+        "        subprocess.run([CHILD_PYTHON, 'x'])\n"
     ),
     "container_insert_clean": (
         "import subprocess\n"

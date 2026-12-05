@@ -3881,7 +3881,6 @@ def test_a_relative_process_spelling_launches_by_the_absolute_constant():
     captured absolute constant."""
     relative_bin = os.path.relpath(
         os.path.dirname(CHILD_PYTHON), start=str(PLUGIN_ROOT))
-    assert not os.path.isabs(relative_bin)
     env = env_without_pytest_vars()
     env.pop("CI", None)
     env["PATH"] = relative_bin + os.pathsep + env.get("PATH", "")

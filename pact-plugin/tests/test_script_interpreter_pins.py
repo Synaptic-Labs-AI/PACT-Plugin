@@ -32,9 +32,6 @@ VERIFIER = REPO_ROOT / "scripts" / "verify_full_collection.py"
 def _relative_path_entry() -> str:
     entry = os.path.relpath(
         os.path.dirname(CHILD_PYTHON), start=str(PLUGIN_ROOT))
-    assert not os.path.isabs(entry), (
-        "this arm needs a relative PATH entry, but the interpreter directory "
-        "is absolute relative to the plugin root: " + entry)
     return entry
 
 

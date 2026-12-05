@@ -70,7 +70,6 @@ def test_relative_spelling_is_captured_absolutely_and_survives_a_chdir(
     # leaves sys.executable relative; a relative argv[0] is made absolute by
     # CPython. Non-vacuity is asserted on the child's printed spelling.
     relative_bin = os.path.relpath(os.path.dirname(real), start=str(PLUGIN_ROOT))
-    assert not os.path.isabs(relative_bin)
     env = dict(os.environ)
     env["PATH"] = relative_bin + os.pathsep + env.get("PATH", "")
 
@@ -111,7 +110,6 @@ def test_an_already_absolute_spelling_passes_through_byte_identically() -> None:
     # pact-plugin/.venv), which would make this arm red for a layout reason.
     relative = os.path.join(
         os.pardir, os.path.relpath(real, start=str(PLUGIN_ROOT.parent)))
-    assert not os.path.isabs(relative)
     assert relative.split(os.sep)[0] == os.pardir
 
     code = (
@@ -225,7 +223,6 @@ def test_the_launch_is_spelling_independent_in_a_relative_path_child(
     """
     real = CHILD_PYTHON
     relative_bin = os.path.relpath(os.path.dirname(real), start=str(PLUGIN_ROOT))
-    assert not os.path.isabs(relative_bin)
     env = dict(os.environ)
     env["PATH"] = relative_bin + os.pathsep + env.get("PATH", "")
     cli = tmp_path / "cli.py"

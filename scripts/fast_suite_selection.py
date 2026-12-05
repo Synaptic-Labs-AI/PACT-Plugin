@@ -3169,7 +3169,7 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         return False
 
     def _file_wide_child_python_alias_uncached(name: str) -> bool:
-        """True when every file-wide binding of ``name`` supplies exactly
+        """True when every file-wide assignment of ``name`` supplies exactly
         ``helpers.CHILD_PYTHON`` and ``helpers`` is not rebound.
 
         This proves the same-file ASSIGNMENT form (``CHILD_PYTHON =
