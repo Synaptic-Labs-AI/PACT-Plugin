@@ -64,8 +64,12 @@ THE GUARD REFUSES NINE SHAPES:
               literal is skipped and the next container is judged. A chain
               with NO container operand is string concatenation, and every
               operand is scanned for an accepted form, wherever it sits. An
-              ``IfExp`` in program position is refused when EITHER arm is a
-              relative derivation. ``Path(<accepted>).name`` and
+              ``IfExp`` in program position is judged arm by arm in program
+              position: a List/Tuple arm by its first element, an empty
+              literal arm as supplying nothing (the other arm is then the
+              only supplier), and a bare arm as written; either non-empty arm
+              carrying a relative derivation refuses it.
+              ``Path(<accepted>).name`` and
               ``Path(<accepted>).stem`` (``Path`` or ``pathlib.Path``) keep
               one component and are refused; ``.parent`` keeps the whole
               prefix and is not. The scan reads the direct program
@@ -183,10 +187,13 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     ``import helpers as <alias>``
   - the relative scan follows two same-file Name hops (including a Name
     unpacked from a same-file call's returned tuple, a pytest-fixture
-    parameter's fixture returns, and the leftmost Name of a ``+`` chain after
-    any leading empty literal), an index-0 container mutation, the first
-    element an EMPTY container receives from ``append``/``extend``/``+=``,
-    and a call-site argument for a same-file helper that launches it. The
+    parameter's fixture returns, the leftmost Name of a ``+`` chain after any
+    leading empty literal, and a Name in either ``IfExp`` arm), an index-0
+    container mutation, the first element an EMPTY container receives from
+    ``append``/``extend``/``+=``, and a call-site argument for a same-file
+    helper that launches it. An ``IfExp`` arm whose program element is not a
+    Name is judged as written; a derivation hidden inside a non-Name wrapper
+    (``str(real)``) in an arm is not followed. The
     empty-container state is tracked per enclosing scope in source order; a
     scope starts unknown, a rebinding is read only when it occurs in that
     scope, and a loop's iteration count is not modelled (source order is).
@@ -595,7 +602,10 @@ def _is_relative_program(
     accepted form. Leading EMPTY literal containers are skipped before the
     leftmost-container rule is applied, because a container that is empty
     before the assembly takes argv[0] from the first element it receives.
-    An ``IfExp`` is judged by both arms: either arm can supply the program.
+    An ``IfExp`` is judged arm by arm in program position: a literal
+    container arm by its first element, an empty literal arm as supplying
+    nothing, and a bare arm as written; either non-empty arm being a relative
+    derivation refuses it.
     ``Path(<accepted>).name`` and ``Path(<accepted>).stem`` keep one
     component and are refused; ``.parent`` keeps the absolute prefix and is
     not. A call that merely wraps the constant (``str(<accepted>)``) is not
@@ -608,13 +618,19 @@ def _is_relative_program(
         return bool(node.args) and _contains_accepted_absolute(
             node.args[0], child_python_raw, helpers_raw, resolve)
     if isinstance(node, ast.IfExp):
-        # Either arm can supply argv[0], so a derivation in one arm is
-        # enough regardless of the runtime condition.
-        return (
-            _is_relative_program(
-                node.body, child_python_raw, helpers_raw, resolve)
-            or _is_relative_program(
-                node.orelse, child_python_raw, helpers_raw, resolve)
+        # Each arm supplies argv[0] when it runs: a literal container arm is
+        # judged by its first element, an empty literal arm supplies nothing
+        # (the other arm is then the only supplier), and a bare arm is judged
+        # as written.
+        elements = (
+            _program_element(node.body),
+            _program_element(node.orelse),
+        )
+        return any(
+            element is not None
+            and _is_relative_program(
+                element, child_python_raw, helpers_raw, resolve)
+            for element in elements
         )
     if isinstance(node, ast.Attribute) and node.attr in ("name", "stem"):
         # Path(<accepted>).name / .stem drop every directory component;
@@ -766,11 +782,12 @@ def _relative_candidates(
     """Program expressions to judge, through same-file Name bindings.
 
     Follows ``name = <program>`` and ``argv = [<program>, ...]`` bindings, a
-    Name unpacked from a same-file call's return tuple, and the leftmost Name
-    of a ``+`` chain after any leading empty literal (that position is the
-    operand that supplies the program), for ``hops`` levels. Mirrors the raw
-    scan's bounded binding walk; a deeper chain, a dict-held program, an
-    attribute-held container and a star/slice are the documented residuals.
+    Name unpacked from a same-file call's return tuple, the leftmost Name of
+    a ``+`` chain after any leading empty literal (that position is the
+    operand that supplies the program), and a Name in either ``IfExp`` arm,
+    for ``hops`` levels. Mirrors the raw scan's bounded binding walk; a
+    deeper chain, a dict-held program, an attribute-held container and a
+    star/slice are the documented residuals.
     """
     found: list[ast.AST] = [node]
     if hops <= 0:
@@ -809,6 +826,16 @@ def _relative_candidates(
                     found.extend(
                         _relative_candidates(
                             element, binding_anchor, parents, tree, hops - 1))
+    elif isinstance(node, ast.IfExp):
+        # A Name in either arm can be bound to a derivation. A non-Name arm
+        # is judged in program position by _is_relative_program; adding it
+        # here would report the same site twice.
+        for arm in (node.body, node.orelse):
+            element = _program_element(arm)
+            if isinstance(element, ast.Name):
+                found.extend(
+                    _relative_candidates(
+                        element, anchor, parents, tree, hops - 1))
     return found
 
 
@@ -4133,6 +4160,47 @@ _SEEDED = {
         "    [os.path.basename(CHILD_PYTHON) if flag else 'git'])\n",
         "relative",
     ),
+    "relative_ifexp_list_inline": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "flag = True\n"
+        "subprocess.run(\n"
+        "    [os.path.basename(CHILD_PYTHON)] if flag else ['git', 'x'])\n",
+        "relative",
+    ),
+    "relative_ifexp_list_name": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "flag = True\n"
+        "real = os.path.basename(CHILD_PYTHON)\n"
+        "subprocess.run([real] if flag else ['git'])\n",
+        "relative",
+    ),
+    "relative_ifexp_list_path_name": (
+        "import subprocess\n"
+        "from pathlib import Path\n"
+        "from helpers import CHILD_PYTHON\n"
+        "flag = True\n"
+        "subprocess.run(\n"
+        "    [Path(CHILD_PYTHON).name] if flag else ['git'])\n",
+        "relative",
+    ),
+    "relative_ifexp_list_relpath": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "flag = True\n"
+        "subprocess.run(\n"
+        "    [os.path.relpath(CHILD_PYTHON)] if flag else ['git'])\n",
+        "relative",
+    ),
+    "relative_ifexp_empty_first_arm": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "flag = True\n"
+        "subprocess.run(\n"
+        "    [] if flag else [os.path.basename(CHILD_PYTHON)])\n",
+        "relative",
+    ),
     "relative_path_name": (
         "import subprocess\n"
         "from pathlib import Path\n"
@@ -4551,6 +4619,24 @@ _LEGITIMATE = {
         "from helpers import CHILD_PYTHON\n"
         "flag = True\n"
         "subprocess.run([CHILD_PYTHON if flag else 'git'])\n"
+    ),
+    "ifexp_list_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "flag = True\n"
+        "subprocess.run(['git'] if flag else ['git', 'x'])\n"
+    ),
+    "ifexp_list_accepted_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "flag = True\n"
+        "subprocess.run([CHILD_PYTHON] if flag else ['git'])\n"
+    ),
+    "ifexp_empty_arm_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "flag = True\n"
+        "subprocess.run([] if flag else ['git'])\n"
     ),
     "path_parent_clean": (
         "import subprocess\n"
