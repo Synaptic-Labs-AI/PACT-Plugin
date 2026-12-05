@@ -3882,3 +3882,83 @@ def test_a_relative_process_spelling_launches_by_the_absolute_constant():
     argv0 = _printed(proc.stdout, "ARGV0")
     assert os.path.isabs(argv0), argv0
     assert os.path.samefile(argv0, CHILD_PYTHON), argv0
+
+
+def _memory_child(code: str, env_updates: dict | None = None):
+    env = env_without_pytest_vars()
+    env["PYTHONPATH"] = (
+        str(MEMORY_PACKAGE_ROOT) + os.pathsep + env.get("PYTHONPATH", ""))
+    if env_updates:
+        env.update(env_updates)
+    return subprocess.run(
+        [str(CHILD_PYTHON), "-c", code], cwd=str(PLUGIN_ROOT),
+        capture_output=True, text=True, timeout=120, env=env)
+
+
+def test_the_constant_is_none_for_an_empty_executable_in_a_child():
+    """The DERIVATION itself yields None for '' -- a bare abspath or a
+    deleted empty/non-string branch reds here."""
+    proc = _memory_child(
+        "import sys\n"
+        "sys.executable = ''\n"
+        "import scripts.memory_init as m\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_constant_is_none_for_a_non_string_executable_in_a_child():
+    proc = _memory_child(
+        "import sys\n"
+        "sys.executable = None\n"
+        "import scripts.memory_init as m\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_install_refuses_in_a_child_with_an_empty_executable():
+    """The child's own derivation drives the refusal (no monkeypatched
+    constant), and no subprocess is launched."""
+    proc = _memory_child(
+        "import builtins, sys\n"
+        "sys.executable = ''\n"
+        "original = builtins.__import__\n"
+        "def mock_import(name, *args, **kwargs):\n"
+        "    if name in ('pysqlite3', 'sqlite_vec', 'model2vec'):\n"
+        "        raise ImportError(name)\n"
+        "    return original(name, *args, **kwargs)\n"
+        "builtins.__import__ = mock_import\n"
+        "import scripts.memory_init as m\n"
+        "launched = []\n"
+        "m.subprocess.run = lambda *a, **k: launched.append(a)\n"
+        "result = m.check_and_install_dependencies()\n"
+        "print('STATUS', result['status'])\n"
+        "print('INSTALLED', len(result['installed']))\n"
+        "print('FAILED', len(result['failed']))\n"
+        "print('ERROR', result['error'])\n"
+        "print('LAUNCHED', len(launched))\n",
+        env_updates={"CI": ""},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert _printed(proc.stdout, "STATUS") == "error"
+    assert _printed(proc.stdout, "INSTALLED") == "0"
+    assert _printed(proc.stdout, "FAILED") == "0"
+    assert "no absolute form" in _printed(proc.stdout, "ERROR")
+    assert _printed(proc.stdout, "LAUNCHED") == "0"
+
+
+def test_all_present_short_circuits_before_the_refusal(monkeypatch):
+    """All three dependencies importable and nothing to install: the 'ok'
+    result returns before the refusal, so moving the refusal above the
+    nothing-missing early return would red."""
+    from scripts import memory_init
+
+    monkeypatch.setattr(memory_init, "_ABSOLUTE_PYTHON", None)
+    launched = []
+    monkeypatch.setattr(
+        memory_init.subprocess, "run",
+        lambda *args, **kwargs: launched.append(args))
+    result = memory_init.check_and_install_dependencies()
+    assert result == {"status": "ok", "installed": [], "failed": []}, result
+    assert launched == []

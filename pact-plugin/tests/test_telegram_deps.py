@@ -273,6 +273,57 @@ def test_all_installed_short_circuits_before_the_refusal(monkeypatch, tmp_path):
     assert launched == []
 
 
+def _deps_child(code: str):
+    env = env_without_pytest_vars()
+    env["PYTHONPATH"] = str(PLUGIN_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    return subprocess.run(
+        [str(CHILD_PYTHON), "-c", code], cwd=str(PLUGIN_ROOT),
+        capture_output=True, text=True, timeout=120, env=env)
+
+
+def test_the_constant_is_none_for_an_empty_executable_in_a_child():
+    """The DERIVATION itself yields None for '' -- a bare abspath or a
+    deleted empty/non-string branch reds here."""
+    proc = _deps_child(
+        "import sys\n"
+        "sys.executable = ''\n"
+        "import telegram.deps as d\n"
+        "print('VALUE', d._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_constant_is_none_for_a_non_string_executable_in_a_child():
+    proc = _deps_child(
+        "import sys\n"
+        "sys.executable = None\n"
+        "import telegram.deps as d\n"
+        "print('VALUE', d._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_install_refuses_in_a_child_with_an_empty_executable():
+    """The child's own derivation drives the refusal (no monkeypatched
+    constant), and no subprocess is launched."""
+    proc = _deps_child(
+        "import pathlib, sys\n"
+        "sys.executable = ''\n"
+        "import telegram.deps as d\n"
+        "d.REQUIREMENTS_FILE = pathlib.Path('/nonexistent/requirements.txt')\n"
+        "d.check_dependencies = lambda: ['x']\n"
+        "launched = []\n"
+        "d.subprocess.run = lambda *a, **k: launched.append(a)\n"
+        "success, message = d.install_dependencies()\n"
+        "print('SUCCESS', success)\n"
+        "print('MESSAGE', message)\n"
+        "print('LAUNCHED', len(launched))\n")
+    assert proc.returncode == 0, proc.stderr
+    assert _printed(proc.stdout, "SUCCESS") == "False"
+    assert "no absolute form" in _printed(proc.stdout, "MESSAGE")
+    assert _printed(proc.stdout, "LAUNCHED") == "0"
+
+
 def test_a_relative_process_spelling_launches_by_the_absolute_constant():
     """A child found through a relative PATH entry still launches pip by the
     captured absolute constant."""

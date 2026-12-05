@@ -10,8 +10,10 @@ the index of a pin in the `evictable_pins` list that `check_pin_caps.py
 CLAUDE.md, saves it to pact-memory via the memory CLI, re-fetches the saved
 record by the returned `memory_id`, and asserts that the pin block is
 present in the fetched record. It emits a three-outcome verdict as JSON on
-stdout and, once imported and launched, always exits 0. The one non-verdict
-exit is the import-time interpreter refusal described below.
+stdout. Every successful run exits 0; a non-zero exit means no verdict was
+produced and is treated as UNEVALUABLE -- an argparse usage error and the
+import-time interpreter refusal described below are examples, not an
+exhaustive list.
 
 **It never deletes anything.** The eviction Edit stays with the command, so
 the destructive act remains visible to the curator and to the pin_caps_gate

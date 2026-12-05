@@ -108,9 +108,10 @@ def install_dependencies(quiet: bool = False) -> tuple[bool, str]:
         pip_args.extend(missing)
 
     # Lazy refusal: importing this module (and checking dependencies) stays
-    # possible in an embedded host with no absolute interpreter, and a host
-    # whose dependencies are already satisfied returns above. Only an install
-    # that would actually launch refuses, before the subprocess.
+    # possible in an embedded host with no absolute interpreter. When there is
+    # no requirements file and the dependency check finds nothing missing, the
+    # fallback above has already returned "already installed"; only an install
+    # that would actually launch pip refuses, before the subprocess.
     if _ABSOLUTE_PYTHON is None:
         return False, (
             "cannot install telegram dependencies: sys.executable is "
