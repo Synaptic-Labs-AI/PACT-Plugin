@@ -3909,7 +3909,7 @@ def test_a_relative_process_spelling_launches_by_the_absolute_constant():
         "print('EXECUTABLE', sys.executable)\n"
         "print('ARGV0', captured[0][0])\n")
     proc = subprocess.run(
-        [os.path.basename(CHILD_PYTHON), "-c", code],
+        [os.path.basename(CHILD_PYTHON), "-c", code],  # guard-allow-relative-program
         cwd=str(PLUGIN_ROOT), capture_output=True, text=True, timeout=120,
         env=env)
     assert proc.returncode == 0, proc.stderr

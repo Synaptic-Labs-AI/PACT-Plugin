@@ -1266,6 +1266,21 @@ def test_a_relative_process_spelling_is_captured_absolutely(
         sys.modules.pop("_census_relative_probe", None)
 
 
+def test_a_bare_name_process_spelling_captures_none(monkeypatch):
+    """A bare name has no directory component, so ``realpath("")`` would
+    fabricate ``<cwd>/<name>``; the capture refuses it. Spelling equality
+    with sys.executable and the interpreter name regex still classify a
+    bare-name launch."""
+    monkeypatch.setattr(sys, "executable", "python3")
+    fresh = _load_census_fresh("_census_bare_probe")
+    try:
+        assert fresh._PROCESS_INTERPRETER is None
+        assert fresh._is_interpreter("python3")
+        assert fresh._is_interpreter("python3.12")
+    finally:
+        sys.modules.pop("_census_bare_probe", None)
+
+
 def test_a_relative_spelling_of_a_different_interpreter_is_refused(
         tmp_path, monkeypatch):
     """The control: the recaptured path follows the relative spelling, so a

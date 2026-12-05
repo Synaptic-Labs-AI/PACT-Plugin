@@ -909,7 +909,7 @@ def test_a_command_spelling_difference_is_not_a_mismatch(tmp_path, rig):
     probe_env = os.environ.copy()
     probe_env["PATH"] = relative_bin + os.pathsep + probe_env.get("PATH", "")
     probe = subprocess.run(
-        [os.path.basename(CHILD_PYTHON), "-c",
+        [os.path.basename(CHILD_PYTHON), "-c",  # guard-allow-relative-program
          "import sys; print(sys.executable)"],
         cwd=str(plugin_root), capture_output=True, text=True, timeout=120,
         env=probe_env)

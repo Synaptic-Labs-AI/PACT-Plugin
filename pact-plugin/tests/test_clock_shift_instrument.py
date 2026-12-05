@@ -921,3 +921,19 @@ def test_a_relative_process_spelling_recognises_the_absolute_physical_path(
         assert fresh._state["python_children"] == 1
     finally:
         sys.modules.pop("_clock_census_relative_probe", None)
+
+
+def test_a_bare_name_process_spelling_captures_none(monkeypatch):
+    """A bare name has no directory component, so ``realpath("")`` would
+    fabricate ``<cwd>/<name>``; the capture refuses it. The launch still
+    classifies by the python-prefixed basename and by spelling equality."""
+    monkeypatch.setattr(sys, "executable", "python3")
+    fresh = _clock_census_fresh("_clock_census_bare_probe")
+    try:
+        assert fresh._PROCESS_INTERPRETER is None
+        fresh._check(
+            "python3", ["python3", "-c", "x"], None, _missing_shift_environment())
+        assert len(fresh._state["misses"]) == 1
+        assert fresh._state["python_children"] == 1
+    finally:
+        sys.modules.pop("_clock_census_bare_probe", None)

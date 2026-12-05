@@ -3055,14 +3055,23 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
     def _attribute_write(target: ast.AST, name: str) -> bool:
         """True when ``target`` writes an attribute of the name's object.
 
-        Covers a plain attribute target and a ``name.__dict__[...]`` target;
-        both spellings reach the same module attribute.
+        Covers a plain attribute target, a ``name.__dict__[...]`` target and
+        a ``vars(name)[...]`` target; every spelling reaches the same module
+        attribute, and a dynamic subscript key can name any attribute.
         """
         if (isinstance(target, ast.Subscript)
                 and isinstance(target.value, ast.Attribute)
                 and target.value.attr == "__dict__"
                 and isinstance(target.value.value, ast.Name)
                 and target.value.value.id == name):
+            return True
+        if (isinstance(target, ast.Subscript)
+                and isinstance(target.value, ast.Call)
+                and isinstance(target.value.func, ast.Name)
+                and target.value.func.id == "vars"
+                and len(target.value.args) == 1
+                and isinstance(target.value.args[0], ast.Name)
+                and target.value.args[0].id == name):
             return True
         return (isinstance(target, ast.Attribute)
                 and isinstance(target.value, ast.Name)

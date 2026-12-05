@@ -41,7 +41,7 @@ def _run_child(code: str, cwd: Path = PLUGIN_ROOT,
     entry = _relative_path_entry() if path_entry is None else path_entry
     env["PATH"] = entry + os.pathsep + env.get("PATH", "")
     return subprocess.run(
-        [os.path.basename(CHILD_PYTHON), "-c", code],
+        [os.path.basename(CHILD_PYTHON), "-c", code],  # guard-allow-relative-program
         cwd=str(cwd), capture_output=True, text=True, timeout=120,
         env=env)
 

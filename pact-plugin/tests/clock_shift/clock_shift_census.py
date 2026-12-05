@@ -105,10 +105,16 @@ def _capture_process_interpreter():
     A process started through a relative PATH entry spells sys.executable
     relatively; resolving it at import, before any chdir, is the same doctrine
     the interpreter blocks use. A non-string or empty sys.executable yields
-    None rather than an import-time crash.
+    None rather than an import-time crash. A BARE name yields None too: it has
+    no directory component, so ``realpath("")`` would resolve to the working
+    directory and fabricate ``<cwd>/<name>`` -- the input the canonical block
+    refuses. Such a launch stays classifiable by the name-prefix clause and
+    by spelling equality with ``sys.executable``.
     """
     executable = sys.executable
     if not isinstance(executable, str) or not executable:
+        return None
+    if not os.path.dirname(executable):
         return None
     if os.path.isabs(executable):
         return executable

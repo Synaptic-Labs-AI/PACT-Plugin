@@ -187,8 +187,12 @@ def check_and_install_dependencies() -> dict:
         return {
             'status': 'error',
             'installed': [],
-            # The failed channel is what ensure_memory_ready logs, so the
-            # refusal must travel through it or the broken host sees nothing.
+            # The failed channel is how ensure_memory_ready reports every
+            # failed install ("Failed to install: ..."), so the refusal
+            # travels through that same generic channel. This is not an
+            # exception to the CI-drift branch's silence rule: that branch
+            # returns ABOVE, before an install is attempted, so no install
+            # failure could have emitted on it.
             'failed': [
                 f"{pkg} (no absolute interpreter path)" for pkg in missing
             ],

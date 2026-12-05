@@ -1091,10 +1091,17 @@ def _capture_process_interpreter():
     The census loads at session start, before fixtures chdir, so a relative
     sys.executable (a relative PATH entry) resolves against the start
     directory here. An embedded or copied rig with a non-string or empty
-    sys.executable yields None rather than an import-time crash.
+    sys.executable yields None rather than an import-time crash. A BARE name
+    yields None too: it has no directory component, so ``realpath("")`` would
+    resolve to the working directory and fabricate ``<cwd>/<name>`` -- the
+    input the canonical block refuses. Such a launch stays classifiable by
+    spelling equality with ``sys.executable`` and by the interpreter name
+    regex.
     """
     executable = sys.executable
     if not isinstance(executable, str) or not executable:
+        return None
+    if not os.path.dirname(executable):
         return None
     if os.path.isabs(executable):
         return executable

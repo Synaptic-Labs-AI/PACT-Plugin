@@ -2764,6 +2764,37 @@ class TestChildPythonIsAnInterpreter:
             extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
         assert any("unproven argv" in site for site in sites), sites
 
+    def test_a_vars_write_stays_unproven(self, core, tmp_path):
+        """`vars(helpers)[...] = ...` writes a module attribute for any key,
+        so the file-wide proof must refuse the attribute launch."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            "key = 'CHILD_PYTHON'\n"
+            "vars(helpers)[key] = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_vars_write_on_another_name_stays_proven(self, core, tmp_path):
+        """The clean twin: a vars write on a different name does not touch
+        the helpers attribute, so the launch stays proven."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            "class _C:\n"
+            "    pass\n"
+            "vars(_C)['CHILD_PYTHON'] = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
     def test_a_dynamic_global_write_stays_unproven(self, core, tmp_path):
         """A `globals()[...]` write can bind any name, so the file-wide
         proof must refuse the bare spelling."""
