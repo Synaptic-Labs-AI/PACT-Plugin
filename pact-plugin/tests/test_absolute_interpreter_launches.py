@@ -511,6 +511,41 @@ def _target_names(node: ast.AST) -> list[str]:
     return names
 
 
+def _attribute_write_target(target: ast.AST, name: str) -> bool:
+    """A write to an attribute of ``name``, plain or ``name.__dict__[...]``."""
+    if (isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == name):
+        return True
+    return (isinstance(target, ast.Subscript)
+            and isinstance(target.value, ast.Attribute)
+            and target.value.attr == "__dict__"
+            and isinstance(target.value.value, ast.Name)
+            and target.value.value.id == name)
+
+
+def _dynamic_global_target(target: ast.AST) -> bool:
+    """A write through ``globals()[...]``: it can bind any name."""
+    return (isinstance(target, ast.Subscript)
+            and isinstance(target.value, ast.Call)
+            and isinstance(target.value.func, ast.Name)
+            and target.value.func.id == "globals")
+
+
+def _setattr_write(node: ast.AST, name: str) -> bool:
+    """``setattr(name, '<constant>', ...)``: a dynamic attribute write."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "setattr"
+        and len(node.args) >= 2
+        and isinstance(node.args[0], ast.Name)
+        and node.args[0].id == name
+        and isinstance(node.args[1], ast.Constant)
+        and isinstance(node.args[1].value, str)
+    )
+
+
 def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
     """Binding forms of ``name`` other than its allow-listed import.
 
@@ -518,7 +553,10 @@ def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
     (``CHILD_PYTHON``); every other binding form invalidates the allow-list
     because the value it supplies is not visible to that scan. The
     allow-listed imports are ``from helpers import CHILD_PYTHON`` for the
-    bare constant and ``import helpers`` for the module root.
+    bare constant and ``import helpers`` for the module root. An attribute
+    write on ``name`` (``name.attr =``, ``name.__dict__[...] =`` or
+    ``setattr(name, '<constant>', ...)``) is a binding form too, and a
+    ``globals()[...] =`` write may bind any name.
     """
     forms: list[str] = []
     for node in ast.walk(tree):
@@ -575,9 +613,21 @@ def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
                     isinstance(target, ast.Name) and target.id == name
                 ) and name in _target_names(target):
                     forms.append("unpacking")
-        elif isinstance(node, ast.AugAssign):
-            if isinstance(node.target, ast.Name) and node.target.id == name:
-                forms.append("augassign")
+                if _attribute_write_target(target, name):
+                    forms.append("attribute write")
+                if _dynamic_global_target(target):
+                    forms.append("dynamic global write")
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            target = node.target
+            if isinstance(target, ast.Name) and target.id == name:
+                if isinstance(node, ast.AugAssign):
+                    forms.append("augassign")
+            elif _attribute_write_target(target, name):
+                forms.append("attribute write")
+            if _dynamic_global_target(target):
+                forms.append("dynamic global write")
+        elif isinstance(node, ast.Call) and _setattr_write(node, name):
+            forms.append("setattr write")
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 bound = alias.asname or alias.name.split(".")[0]
@@ -923,12 +973,19 @@ def _enclosing_parameter_arguments(
 
 def _env_values(
     env: ast.AST | None, call: ast.Call, parents: dict[ast.AST, ast.AST], tree: ast.AST
-) -> list[ast.AST]:
-    """Expressions that supply a launch's environment, one level deep."""
+) -> list[tuple[ast.AST, ast.AST]]:
+    """(value, anchor) expressions that supply a launch's environment.
+
+    The anchor is where the value's names resolve: the launch call for
+    helper-body values, and the call-site argument node itself for an
+    argument forwarded through a helper, so a caller-local name is resolved
+    in the caller's scope rather than the helper's. Helper-scope mutations
+    are combined with the forwarded arguments, never replaced by them.
+    """
     if env is None:
         return []
     if isinstance(env, ast.Dict):
-        return list(env.values)
+        return [(value, call) for value in env.values]
     if isinstance(env, ast.Call) and isinstance(env.func, ast.Name):
         body = _function_body_values(env, tree)
         if body:
@@ -937,18 +994,20 @@ def _env_values(
                 _call_parameter_arguments(env, definition)
                 if definition is not None else {}
             )
-            expanded: list[ast.AST] = []
+            expanded: list[tuple[ast.AST, ast.AST]] = []
             for value in body:
                 if isinstance(value, ast.Name) and value.id in mapping:
-                    expanded.extend(mapping[value.id])
+                    expanded.extend(
+                        (argument, argument) for argument in mapping[value.id])
                 else:
-                    expanded.append(value)
+                    expanded.append((value, call))
             return expanded
     if isinstance(env, ast.Name):
-        from_parameter = _enclosing_parameter_arguments(
-            env.id, call, parents, tree)
-        if from_parameter:
-            return from_parameter
+        from_parameter = [
+            (argument, argument)
+            for argument in _enclosing_parameter_arguments(
+                env.id, call, parents, tree)
+        ]
         mutations: list[ast.AST] = []
         call_position = _position(call)
         for scope in _enclosing_scopes(call, parents):
@@ -981,11 +1040,18 @@ def _env_values(
                     for binding in bindings
                     for value in (binding, *_function_body_values(binding, tree))
                 ]
-                return [*values, *mutations]
+                return [
+                    *from_parameter,
+                    *((value, call) for value in values),
+                    *((mutation, call) for mutation in mutations),
+                ]
         if mutations:
             # Mutations do not rebind: an inner raw-less update must not hide
             # an outer raw mutation on the same mapping.
-            return mutations
+            return [
+                *from_parameter,
+                *((mutation, call) for mutation in mutations),
+            ]
         only = [
             node
             for scope in _enclosing_scopes(call, parents)
@@ -994,8 +1060,14 @@ def _env_values(
         ]
         if len(only) == 1:
             value = only[0].value  # type: ignore[attr-defined]
-            return [value, *_function_body_values(value, tree)]
-    return [env]
+            return [
+                *from_parameter,
+                (value, call),
+                *((body, call) for body in _function_body_values(value, tree)),
+            ]
+        if from_parameter:
+            return from_parameter
+    return [(env, call)]
 
 
 def _environ_subscript(node: ast.AST) -> bool:
@@ -1628,13 +1700,13 @@ def _violations_in_file(
                     )
                 )
             env = keywords.get("env")
-            for value in _env_values(env, node, parents, tree):
+            for value, anchor in _env_values(env, node, parents, tree):
                 for raw_node in _disallowed_raw(
                     value,
                     sys_modules,
                     sys_executables,
                     parents,
-                    node,
+                    anchor,
                     child_python_raw=child_python_raw,
                     helpers_raw=helpers_raw,
                 ):
@@ -1955,6 +2027,59 @@ _SEEDED = {
         "    subprocess.run(['bash', '-c', 'x'], env=env)\n"
         "_run(env={'PATH': os.path.dirname(sys.executable)})\n",
         "env",
+    ),
+    "env_helper_mutation_subscript": (
+        "import os, subprocess, sys\n"
+        "def _run(env):\n"
+        "    env['PATH'] = os.path.dirname(sys.executable) + ':/usr/bin'\n"
+        "    subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        "_run(env={'PATH': '/usr/bin'})\n",
+        "env",
+    ),
+    "env_helper_mutation_update": (
+        "import os, subprocess, sys\n"
+        "def _run(env):\n"
+        "    env.update({'PATH': os.path.dirname(sys.executable)})\n"
+        "    subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        "_run(env={'PATH': '/usr/bin'})\n",
+        "env",
+    ),
+    "env_helper_caller_local": (
+        "import os, subprocess, sys\n"
+        "def _run(env):\n"
+        "    subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        "def test_x():\n"
+        "    extra = {'PATH': os.path.dirname(sys.executable)}\n"
+        "    _run(env=extra)\n",
+        "env",
+    ),
+    "attribute_write_helpers": (
+        "import subprocess, sys\n"
+        "import helpers\n"
+        "helpers.CHILD_PYTHON = sys.executable\n"
+        "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "attribute_write_helpers_dict": (
+        "import subprocess, sys\n"
+        "import helpers\n"
+        "helpers.__dict__['CHILD_PYTHON'] = sys.executable\n"
+        "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "attribute_write_setattr": (
+        "import subprocess, sys\n"
+        "import helpers\n"
+        "setattr(helpers, 'CHILD_PYTHON', sys.executable)\n"
+        "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "dynamic_global_write": (
+        "import subprocess, sys\n"
+        "from helpers import CHILD_PYTHON\n"
+        "globals()['CHILD_PYTHON'] = sys.executable\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
     ),
     "star_import_child_python": (
         "import subprocess\n"
@@ -2408,6 +2533,38 @@ _LEGITIMATE = {
         "def _run(env):\n"
         "    subprocess.run(['bash', '-c', 'x'], env=env)\n"
         "_run(env={'PATH': '/usr/bin'})\n"
+    ),
+    "env_helper_mutation_subscript_clean": (
+        "import os, subprocess\n"
+        "def _run(env):\n"
+        "    env['PATH'] = '/usr/bin'\n"
+        "    subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        "_run(env={'PATH': '/usr/bin'})\n"
+    ),
+    "env_helper_mutation_update_clean": (
+        "import os, subprocess\n"
+        "def _run(env):\n"
+        "    env.update({'PATH': '/usr/bin'})\n"
+        "    subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        "_run(env={'PATH': '/usr/bin'})\n"
+    ),
+    "env_helper_caller_local_clean": (
+        "import os, subprocess\n"
+        "def _run(env):\n"
+        "    subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        "def test_x():\n"
+        "    extra = {'PATH': '/usr/bin'}\n"
+        "    _run(env=extra)\n"
+    ),
+    "attribute_write_clean": (
+        "import subprocess\n"
+        "import helpers\n"
+        "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n"
+    ),
+    "dynamic_global_write_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
     ),
     "container_insert_clean": (
         "import subprocess\n"

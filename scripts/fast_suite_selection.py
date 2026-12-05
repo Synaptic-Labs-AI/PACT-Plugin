@@ -2875,6 +2875,9 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             else:
                 stack.append((child, scope))
     bindings_cache: dict[int, dict[str, list[ast.AST | None]]] = {}
+    rebinding_cache: dict[str, bool] = {}
+    alias_cache: dict[str, bool] = {}
+    helpers_proven_cache: dict[int, bool] = {}
 
     def bindings_of(scope: ast.AST) -> dict[str, list[ast.AST | None]]:
         if id(scope) not in bindings_cache:
@@ -3065,14 +3068,22 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 and isinstance(target.value, ast.Name)
                 and target.value.id == name)
 
-    def file_wide_rebinding(name: str) -> bool:
+    def _globals_write(target: ast.AST) -> bool:
+        """A write through ``globals()[...]``: it can bind any name."""
+        return (isinstance(target, ast.Subscript)
+                and isinstance(target.value, ast.Call)
+                and isinstance(target.value.func, ast.Name)
+                and target.value.func.id == "globals")
+
+    def _file_wide_rebinding_uncached(name: str) -> bool:
         """True when ``name`` is rebound anywhere in the file.
 
         The scope-chain walk cannot see a sibling function's global/nonlocal
         rebinding, so the proof must be file-wide and fail-closed, mirroring
         the AST guard's model. The establishing imports are not rebindings.
-        An attribute write on the name's object counts too: the proofs read
-        attribute spellings, and the write changes what they supply.
+        An attribute write on the name's object counts too, as does a
+        ``globals()[...]`` write: the proofs read attribute spellings, and
+        these writes change what they supply.
         """
         for node in ast.walk(tree):
             if isinstance(node, (ast.Global, ast.Nonlocal)):
@@ -3081,11 +3092,13 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             elif isinstance(node, ast.Assign):
                 if any(name in bound_names(target)
                        or _attribute_write(target, name)
+                       or _globals_write(target)
                        for target in node.targets):
                     return True
             elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
                 if (name in bound_names(node.target)
-                        or _attribute_write(node.target, name)):
+                        or _attribute_write(node.target, name)
+                        or _globals_write(node.target)):
                     return True
             elif isinstance(node, ast.NamedExpr):
                 if name in bound_names(node.target):
@@ -3141,6 +3154,11 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                     return True
         return False
 
+    def file_wide_rebinding(name: str) -> bool:
+        if name not in rebinding_cache:
+            rebinding_cache[name] = _file_wide_rebinding_uncached(name)
+        return rebinding_cache[name]
+
     def _parameter_shadow(name: str) -> bool:
         """True when any function or lambda parameter is named ``name``."""
         for node in ast.walk(tree):
@@ -3150,15 +3168,18 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 return True
         return False
 
-    def file_wide_child_python_alias(name: str) -> bool:
+    def _file_wide_child_python_alias_uncached(name: str) -> bool:
         """True when every file-wide binding of ``name`` supplies exactly
         ``helpers.CHILD_PYTHON`` and ``helpers`` is not rebound.
 
-        Mirrors the AST guard's allow-list: ``import helpers`` and ``from
-        helpers import CHILD_PYTHON`` are establishing imports, not
-        rebindings; any other binding form, or any assignment whose value is
-        not the attribute, disproves the alias. Fail-closed: one binding the
-        proof cannot see refuses the name.
+        This proves the same-file ASSIGNMENT form (``CHILD_PYTHON =
+        helpers.CHILD_PYTHON``). A pure ``from helpers import CHILD_PYTHON``
+        is not this helper's form: ``helpers_binding_proven`` proves that
+        spelling, and callers consult it. Mirrors the AST guard's allow-list:
+        the establishing imports are not rebindings; any other binding form,
+        or any assignment whose value is not the attribute, disproves the
+        alias. Fail-closed: one binding the proof cannot see refuses the
+        name.
         """
         if file_wide_rebinding("helpers") or _parameter_shadow("helpers"):
             return False
@@ -3179,6 +3200,8 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                     return False
             elif isinstance(node, ast.Assign):
                 for target in node.targets:
+                    if _globals_write(target):
+                        return False
                     if name not in bound_names(target):
                         continue
                     if not (isinstance(target, ast.Name)
@@ -3188,6 +3211,8 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                         return False
                     bound = True
             elif isinstance(node, ast.AnnAssign):
+                if _globals_write(node.target):
+                    return False
                 if name in bound_names(node.target):
                     if (not isinstance(node.target, ast.Name)
                             or node.value is None
@@ -3196,6 +3221,8 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                         return False
                     bound = True
             elif isinstance(node, ast.AugAssign):
+                if _globals_write(node.target):
+                    return False
                 if name in bound_names(node.target):
                     return False
             elif isinstance(node, ast.NamedExpr):
@@ -3234,7 +3261,12 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                     return False
         return bound
 
-    def helpers_binding_proven(expr: ast.AST) -> bool:
+    def file_wide_child_python_alias(name: str) -> bool:
+        if name not in alias_cache:
+            alias_cache[name] = _file_wide_child_python_alias_uncached(name)
+        return alias_cache[name]
+
+    def _helpers_binding_proven_uncached(expr: ast.AST) -> bool:
         """True when a CHILD_PYTHON spelling is the helpers import, not a
         shadow: the local name was imported from helpers (or its root is the
         helpers module) and no scope from here to module rebinds it."""
@@ -3271,6 +3303,12 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             if current is module_scope:
                 return True
             current = enclosing.get(id(current), module_scope)
+
+    def helpers_binding_proven(expr: ast.AST) -> bool:
+        key = id(expr)
+        if key not in helpers_proven_cache:
+            helpers_proven_cache[key] = _helpers_binding_proven_uncached(expr)
+        return helpers_proven_cache[key]
 
     tmp_fixture_cache: dict[str, bool] = {}
 

@@ -2736,6 +2736,18 @@ class TestChildPythonIsAnInterpreter:
             extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
         assert any("unproven argv" in site for site in sites), sites
 
+    def test_a_dynamic_global_write_stays_unproven(self, core, tmp_path):
+        """A `globals()[...]` write can bind any name, so the file-wide
+        proof must refuse the bare spelling."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "globals()['CHILD_PYTHON'] = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(core, tmp_path, source)
+        assert any("unproven argv" in site for site in sites), sites
+
     def test_a_bare_name_assignment_is_not_an_attribute_write(
             self, core, tmp_path):
         """The clean twin: binding the attribute to a bare name writes no
