@@ -163,6 +163,22 @@ def test_non_string_executable_is_refused_with_the_clear_message() -> None:
         "the refusal did not fire before os.path.isabs: " + proc.stderr)
 
 
+def test_bare_name_executable_is_refused_at_import() -> None:
+    """A bare name has no directory component; the refusal must fire rather
+    than naming <cwd>/python3."""
+    code = (
+        "import sys\n"
+        "sys.executable = 'python3'\n"
+        "import archive_pin\n"
+    )
+    proc = _run_child(CHILD_PYTHON, code)
+
+    assert proc.returncode != 0
+    assert "cannot launch the memory CLI" in proc.stderr
+    assert "which has no absolute form" in proc.stderr
+    assert "'python3'" in proc.stderr
+
+
 def test_the_launch_names_the_captured_constant(
         tmp_path: Path, monkeypatch) -> None:
     """The launch seam builds argv[0] from ``_ABSOLUTE_PYTHON``, not from a

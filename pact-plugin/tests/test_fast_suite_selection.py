@@ -2469,6 +2469,31 @@ class TestChildPythonIsAnInterpreter:
             extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
         assert any("unproven argv" in site for site in sites), sites
 
+    @pytest.mark.parametrize("source", [
+        (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x():\n"
+            "    (lambda CHILD_PYTHON: subprocess.run("
+            "[CHILD_PYTHON, '--version']))('sometool')\n"
+        ),
+        (
+            "import subprocess, helpers\n"
+            "def test_x():\n"
+            "    (lambda helpers: subprocess.run("
+            "[helpers.CHILD_PYTHON, '--version']))(object())\n"
+        ),
+    ], ids=["child-python-parameter", "helpers-parameter"])
+    def test_a_lambda_parameter_shadow_stays_unproven(
+            self, core, tmp_path, source):
+        """A lambda is not a registered scope, so the provenance check must
+        see its parameters through the ancestor chain; the def twins are the
+        control."""
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
     def test_a_shadowed_helpers_module_stays_unproven(self, core, tmp_path):
         """A parameter named helpers shadows the module import, so its
         CHILD_PYTHON attribute is not proven even though the spelling

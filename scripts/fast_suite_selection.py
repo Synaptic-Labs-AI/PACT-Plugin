@@ -2846,6 +2846,12 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
     scope_of: dict[int, ast.AST] = {}
     nodes_by_scope: dict[int, list[ast.AST]] = {id(tree): []}
     enclosing: dict[int, ast.AST] = {}
+    # Lambdas are not scopes in this pass, so provenance needs the ancestor
+    # chain to see a lambda parameter that shadows an imported name.
+    parents: dict[int, ast.AST] = {
+        id(child): node for node in ast.walk(tree)
+        for child in ast.iter_child_nodes(node)
+    }
     scopes: list[ast.AST] = [tree]
     stack: list[tuple[ast.AST, ast.AST]] = [(tree, tree)]
     while stack:
@@ -3027,6 +3033,15 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             name = expr.value.id
         else:
             return False
+        # A lambda body is attributed to the enclosing scope, so a parameter
+        # of a lambda containing this expression is not in params(scope).
+        node = expr
+        while id(node) in parents:
+            parent = parents[id(node)]
+            if isinstance(parent, ast.Lambda) and node is parent.body:
+                if name in params(parent):
+                    return False
+            node = parent
         current = scope
         while True:
             if (name in params(current) or name in bindings_of(current)
