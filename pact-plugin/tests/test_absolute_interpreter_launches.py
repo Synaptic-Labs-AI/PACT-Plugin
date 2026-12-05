@@ -118,14 +118,17 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     calls through aliases/attributes, ``*args``/``**kwargs`` spreads,
     defaults, deeper forwarding, recursion, and multiple same-name
     definitions are not followed
-  - files outside ``pact-plugin/tests/`` are not scanned. Measured today,
-    ``pact-plugin/skills/pact-handoff-harvest/test_skill_loading_harvest.py``
-    and
-    ``pact-plugin/skills/pact-agent-teams/test_skill_loading_agent_teams.py``
-    contain no ``subprocess`` or ``sys.executable``. Widening the root is a
-    separate change: it would also scan every skill script and move the
-    ``<scan_root>/helpers.py`` definition-site exemption
+  - non-test scripts under ``pact-plugin/`` outside the fast lane's test
+    population are not scanned. The population is ``pact-plugin/tests/`` plus
+    every test module the selector discovers elsewhere; the two skills test
+    modules are included, and neither contains ``subprocess`` or
+    ``sys.executable`` at the sweep
   - runtime-generated code
+
+The population is the working tree: every ``*.py`` under
+``pact-plugin/tests/`` plus every test module the fast lane's ``discover()``
+finds elsewhere under ``pact-plugin/``. An untracked test file under the scan
+root is scanned too, unlike index-based census tests; CI checkouts are clean.
 
 An unparsable or undecodable file is reported as an ``error`` entry, never
 skipped. ``scan()`` raises ``ScanError`` on a root with zero Python files, so a
@@ -135,6 +138,8 @@ wrong root is a refusal and never a green.
 from __future__ import annotations
 
 import ast
+import importlib.util
+import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -1344,9 +1349,19 @@ def _violations_in_file(
         if _is_launch_call(node, modules, functions):
             keywords = {k.arg: k.value for k in node.keywords if k.arg}
             program, origin = _program_expression(node)
+            targets: list[tuple[ast.AST, str]] = []
             if program is not None:
+                targets.append((program, origin))
+            if origin == "executable":
+                # `executable=` replaces argv[0]; the positional list / args=
+                # value is still the executed argv, so it is scanned too.
+                args_program = node.args[0] if node.args else keywords.get("args")
+                if args_program is not None:
+                    targets.append((args_program, "positional"))
+            reported: set[tuple[int, int]] = set()
+            for target, target_origin in targets:
                 raw: list[ast.AST] = []
-                for value in _program_values(program):
+                for value in _program_values(target):
                     raw.extend(
                         _disallowed_raw(
                             value,
@@ -1386,25 +1401,35 @@ def _violations_in_file(
                                     helpers_raw=helpers_raw,
                                 )
                             )
-                raw_nodes = list(
-                    {(raw_node.lineno, raw_node.col_offset): raw_node for raw_node in raw}.values()
+                raw_nodes = [
+                    raw_node
+                    for raw_node in {
+                        (raw_node.lineno, raw_node.col_offset): raw_node
+                        for raw_node in raw
+                    }.values()
+                    if (raw_node.lineno, raw_node.col_offset) not in reported
+                ]
+                if not raw_nodes:
+                    continue
+                reported.update(
+                    (raw_node.lineno, raw_node.col_offset)
+                    for raw_node in raw_nodes)
+                category = "executable" if target_origin == "executable" else (
+                    "direct" if _contains_raw(
+                        target, sys_modules, sys_executables) else "alias"
                 )
-                if raw_nodes:
-                    category = "executable" if origin == "executable" else (
-                        "direct" if _contains_raw(program, sys_modules, sys_executables) else "alias"
+                found.append(
+                    Violation(
+                        path,
+                        raw_nodes[0].lineno,
+                        category,
+                        f"{ast.unparse(target)}",
+                        tuple(
+                            (raw_node.lineno, raw_node.col_offset)
+                            for raw_node in raw_nodes
+                        ),
                     )
-                    found.append(
-                        Violation(
-                            path,
-                            raw_nodes[0].lineno,
-                            category,
-                            f"{ast.unparse(program)}",
-                            tuple(
-                                (raw_node.lineno, raw_node.col_offset)
-                                for raw_node in raw_nodes
-                            ),
-                        )
-                    )
+                )
             env = keywords.get("env")
             for value in _env_values(env, node, parents, tree):
                 for raw_node in _disallowed_raw(
@@ -1509,23 +1534,71 @@ def find_violations(root: Path) -> list[Violation]:
         raise ScanError(f"zero Python files under {root}")
     violations: list[Violation] = []
     for path in files:
-        try:
-            source = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            violations.append(
-                Violation(path, 1, "error", f"{type(exc).__name__}: {exc}", ())
-            )
+        violations.extend(_file_violations(path, root))
+    return sorted(violations, key=lambda item: (str(item.path), item.line, item.category))
+
+
+def _file_violations(path: Path, source_root: Path) -> list[Violation]:
+    """Violations in one file; ``source_root`` is the exemption root."""
+    try:
+        source = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return [Violation(path, 1, "error", f"{type(exc).__name__}: {exc}", ())]
+    try:
+        tree = ast.parse(source, filename=str(path))
+    except SyntaxError as exc:
+        return [Violation(
+            path, exc.lineno or 1, "error", f"SyntaxError: {exc.msg}", ())]
+    if not any(token in source for token in _SCAN_TOKENS):
+        return []
+    return _violations_in_file(path, source, source_root, tree=tree)
+
+
+_SELECTION_PATH = (
+    Path(__file__).resolve().parents[2] / "scripts" / "fast_suite_selection.py"
+)
+
+
+def _discovered_out_of_root_files(plugin_root: Path) -> list[Path]:
+    """Test modules the fast lane discovers outside ``pact-plugin/tests/``.
+
+    The selector's ``discover()`` is the SSOT for the fast-lane population,
+    so the guard scans the same files instead of freezing a list.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "_pact_guard_fast_selection", _SELECTION_PATH)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(spec.name, None)
+        raise
+    found: list[Path] = []
+    for relative in sorted(module.discover(plugin_root.parent)):
+        parts = Path(relative).parts
+        if parts and parts[0] == "tests":
             continue
-        try:
-            tree = ast.parse(source, filename=str(path))
-        except SyntaxError as exc:
-            violations.append(
-                Violation(path, exc.lineno or 1, "error", f"SyntaxError: {exc.msg}", ())
-            )
-            continue
-        if not any(token in source for token in _SCAN_TOKENS):
-            continue
-        violations.extend(_violations_in_file(path, source, root, tree=tree))
+        found.append(plugin_root / relative)
+    return found
+
+
+def find_project_violations(plugin_root: Path) -> list[Violation]:
+    """Every refused site in the fast lane's test population.
+
+    The population is the working tree: every ``*.py`` under
+    ``pact-plugin/tests/`` plus every test module the selector discovers
+    elsewhere under ``pact-plugin/``. The ``tests/`` root stays the
+    definition-site exemption root for every file.
+    """
+    tests_root = plugin_root / "tests"
+    files = sorted(tests_root.rglob("*.py"))
+    if not files:
+        raise ScanError(f"zero Python files under {tests_root}")
+    files.extend(_discovered_out_of_root_files(plugin_root))
+    violations: list[Violation] = []
+    for path in files:
+        violations.extend(_file_violations(path, tests_root))
     return sorted(violations, key=lambda item: (str(item.path), item.line, item.category))
 
 
@@ -1534,6 +1607,14 @@ def scan(root: Path) -> list[str]:
     return [
         f"{violation.path}:{violation.line}: {violation.category}: {violation.detail}"
         for violation in find_violations(root)
+    ]
+
+
+def scan_project(plugin_root: Path) -> list[str]:
+    """``scan`` over the fast lane's whole test population."""
+    return [
+        f"{violation.path}:{violation.line}: {violation.category}: {violation.detail}"
+        for violation in find_project_violations(plugin_root)
     ]
 
 
@@ -1651,6 +1732,18 @@ _SEEDED = {
         "import subprocess\n"
         "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
         "alias",
+    ),
+    "executable_with_args_fstring": (
+        "import subprocess, sys\n"
+        "subprocess.run(args=['bash', '-c', f'{sys.executable} run.py'], "
+        "executable='/bin/bash')\n",
+        "direct",
+    ),
+    "executable_with_args_direct": (
+        "import subprocess, sys\n"
+        "subprocess.run(['bash', '-c', sys.executable], "
+        "executable='/bin/bash')\n",
+        "direct",
     ),
     "alias_import": (
         "import subprocess\n"
@@ -1929,6 +2022,12 @@ _LEGITIMATE = {
         "import helpers\n"
         "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n"
     ),
+    "args_with_executable_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run(args=['bash', '-c', f'{CHILD_PYTHON} run.py'], "
+        "executable='/bin/bash')\n"
+    ),
     "bash_launch": (
         "import subprocess\n"
         "subprocess.run(['bash', '-c', 'x'])\n"
@@ -2047,7 +2146,27 @@ def _write_corpus(root: Path, files: dict[str, str]) -> None:
 def test_the_real_tree_is_clean() -> None:
     # Non-vacuity: the tree must actually contain Python files to scan.
     assert len(list(TESTS_DIR.rglob("*.py"))) > 0
-    assert scan(TESTS_DIR) == []
+    assert scan_project(TESTS_DIR.parent) == []
+
+
+def test_an_out_of_root_discovered_test_module_is_scanned(tmp_path: Path) -> None:
+    """The fast lane discovers skills tests too; a raw launch there is caught
+    with the tests/ root still supplying the definition-site exemption."""
+    plugin = tmp_path / "repo" / "pact-plugin"
+    (plugin / "tests").mkdir(parents=True)
+    (plugin / "tests" / "helpers.py").write_text(
+        "CHILD_PYTHON = '/usr/bin/python3'\n", encoding="utf-8")
+    (plugin / "tests" / "test_ok.py").write_text(
+        "def test_ok():\n    assert True\n", encoding="utf-8")
+    (plugin / "skills" / "x").mkdir(parents=True)
+    (plugin / "skills" / "x" / "test_raw.py").write_text(
+        "import subprocess, sys\n"
+        "subprocess.run([sys.executable, 'x.py'])\n", encoding="utf-8")
+    report = find_project_violations(plugin)
+    assert any(
+        violation.path.name == "test_raw.py" and violation.category == "direct"
+        for violation in report
+    ), report
 
 
 def test_the_token_prefilter_keeps_errors_and_violations(tmp_path: Path) -> None:

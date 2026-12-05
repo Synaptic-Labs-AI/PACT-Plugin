@@ -163,9 +163,11 @@ def _command(selection, cwd, mode, **options):
     """``build_argv`` with the interpreter as an absolute path.
 
     The verifier is a child process and recomputes both commands with its
-    own ``sys.executable``. The rig starts every child by the absolute path
-    and records that path, so the recorded command and the recomputed one
-    agree in their first word however this process was started.
+    own ``sys.executable``. The rig normally starts the child by the absolute
+    path; the ``path-entry`` mode starts it by a bare name through a relative
+    PATH entry, leaving the child's ``sys.executable`` relative. The recorded
+    artifact is abspath'd either way, so its first word is a stable absolute
+    spelling the verifier's identity transform can reconcile.
     """
     argv = build_argv(selection, cwd, mode, **options)
     return [os.path.abspath(argv[0]), *argv[1:]]
@@ -1334,12 +1336,13 @@ def test_content_identity_of_a_malformed_path_is_none(value):
     assert identity_module._content_identity(value) is None
 
 
-def test_interpreter_identity_of_a_non_string_is_the_malformed_pair():
+@pytest.mark.parametrize("value", [123, ""], ids=["non-string", "empty"])
+def test_interpreter_identity_of_a_malformed_path_is_the_malformed_pair(value):
     """``_interpreter_identity`` documents a no-raise sentinel: a non-string
-    executable makes ``os.path.dirname`` raise TypeError, which must map to
-    the documented ``("<malformed>", None)`` pair."""
+    makes ``os.path.dirname`` raise TypeError, and an empty value would name
+    the cwd; both map to the documented ``("<malformed>", None)`` pair."""
     identity_module = _identity_module()
-    assert identity_module._interpreter_identity(123) == ("<malformed>", None)
+    assert identity_module._interpreter_identity(value) == ("<malformed>", None)
 
 
 def test_a_recorded_non_string_argv0_is_refused_named_not_with_a_traceback(
