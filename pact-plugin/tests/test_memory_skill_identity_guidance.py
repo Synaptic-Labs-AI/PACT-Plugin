@@ -333,3 +333,142 @@ class TestADeclinedIdentityIsReportedOnStdout:
         """RED WHEN the CLI tells the reader to unset core.worktree and the
         skill does not say who may run it."""
         assert "When a remedy names core.worktree, the user changes the setting, not an agent." in _body(SKILL)
+
+class TestWhatAReadDoesToSearchVectors:
+    def test_the_texts_name_every_vector_change_a_read_makes(self):
+        """RED WHEN a read's catch-up changes the vector table in a way the
+        release notes or the skill leave out."""
+        source = (SKILL_DIR / "scripts" / "embedding_catchup.py").read_text(encoding="utf-8")
+        assert "def _move_stranded_vectors(" in source
+        assert "def _remove_vectors_without_memory(" in source
+        # Each change is bounded to the projects the read covers.
+        assert source.count("scope = catchup_projects_bound()") >= 3
+        notes = _release_section()
+        assert (
+            "a read changes only search vectors, and only for its own projects: "
+            "it adds missing ones, moves ones a rekey left under the old id and "
+            "removes ones whose memory is gone"
+        ) in notes
+        assert "a read only adds missing vectors" not in notes
+        assert (
+            "a read can add vector rows, move them to a rekeyed id and remove "
+            "ones whose memory is gone"
+        ) in _body(SKILL)
+
+HARVEST = PLUGIN_ROOT / "skills" / "pact-handoff-harvest" / "SKILL.md"
+
+
+def _store_bar(path: Path) -> str:
+    text = path.read_text(encoding="utf-8")
+    # Split, so this module does not itself hold a marker and read as a copy.
+    begin, end = "<!-- PACT_STORE_BAR_" + "BEGIN -->", "<!-- PACT_STORE_BAR_" + "END -->"
+    assert text.count(begin) == 1 and text.count(end) == 1, path.name
+    return _flatten(text.split(begin, 1)[1].split(end, 1)[0])
+
+
+class TestTheStoreBarNamesItsExceptions:
+    def test_the_bar_allows_a_printed_rekey_command(self):
+        """RED WHEN the bar forbids every --db-path and the section below it
+        tells the reader to run a printed command that carries one."""
+        assert "its --db-path included. Never add --db-path to a command yourself." in _body(SKILL)
+        assert (
+            "The one exception is a project-id rekey command the CLI prints "
+            "for you: when you run it, run it exactly as printed, its "
+            "--db-path included."
+        ) in _store_bar(SKILL)
+
+    def test_the_bar_allows_project_id_show(self):
+        """RED WHEN the bar forbids every CLI verb and the section below it
+        tells the reader to run one."""
+        assert "The one exception is project-id show" in _body(SKILL)
+        assert (
+            "The one CLI verb outside this rule is project-id show: it "
+            "creates and changes no store."
+        ) in _store_bar(SKILL)
+
+
+class TestTheHarvestSyncStepsReportWhatTheBriefingReports:
+    REPORT = (
+        "or its output carries a legacy_scope or an earlier_ids list beside "
+        "result, report that legacy_scope or earlier_ids entry and the rekey "
+        "command it names to the team-lead; do not run that command yourself."
+    )
+    NULL_ID = (
+        "A null project_id means no project identity resolved: run the "
+        "pact-memory project-id show command and"
+    )
+
+    def test_both_harvest_sync_steps_carry_the_briefing_instructions(self):
+        """RED WHEN a sync run from a harvest step drops a report the same
+        sync run from the briefing step makes."""
+        briefing = _body(SECRETARY)
+        assert self.REPORT in briefing and self.NULL_ID in briefing  # control
+        harvest = _body(HARVEST)
+        assert harvest.count("On empty, record the envelope's project_id beside sync_status") == 2
+        assert harvest.count(self.REPORT) == 2
+        assert harvest.count(self.NULL_ID) == 2
+
+    COMMANDLESS = (
+        "When its output carries pin_hidden_origin or case_variant_ids "
+        "beside result, report that entry to the team-lead too; it names no "
+        "command, so do not build one."
+    )
+
+    def test_every_sync_step_reports_each_record_a_sync_can_carry(self):
+        """RED WHEN a sync can put a left-out bucket on stdout under a key a
+        sync step does not tell its reader to report."""
+        cli = (SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8")
+        scope = cli.split("def _hidden_bucket_scope(", 1)[1].split("\ndef ", 1)[0]
+        for key in ('"legacy_scope"', '"earlier_ids"', '"pin_hidden_origin"', '"case_variant_ids"'):
+            assert key in scope, key
+        assert _body(SECRETARY).count(self.COMMANDLESS) == 1
+        assert _body(HARVEST).count(self.COMMANDLESS) == 2
+
+
+class TestTheReleaseNotesListEveryFolderNameOrigin:
+    def test_an_ftp_origin_is_listed(self):
+        """RED WHEN an origin kind that keeps the folder name is missing from
+        the release notes' list of them."""
+        from scripts import project_identity
+
+        for url in ("ftp://host.example/o/r.git", "ftps://host.example/o/r.git"):
+            assert project_identity.classify_remote_origin(url)[0] == "no_portable_origin"
+        assert "ftp origin" in _body(SKILL)  # control: the skill names it
+        assert "an ftp:// or ftps:// remote" in _release_section()
+
+class TestABucketThatDiffersOnlyByLetterCase:
+    def test_the_skill_and_the_notes_name_the_record_and_the_remedy(self):
+        """RED WHEN a read leaves out a bucket for its letter case and the
+        reader is not told what the stdout record means or what to do."""
+        cli = (SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8")
+        api = (SKILL_DIR / "scripts" / "memory_api.py").read_text(encoding="utf-8")
+        assert 'extra["case_variant_ids"] = variants' in cli
+        assert "only by letter case, so it is NOT in this read scope" in api
+        body = _body(SKILL)
+        assert (
+            "On a host other than github.com, a path whose letter case differs "
+            "is another such spelling."
+        ) in body
+        assert (
+            "list, search and sync carry it on stdout as case_variant_ids: a "
+            "list of {id, memory_count}, absent when there is none."
+        ) in body
+        assert "No rekey command is offered for it; do not build one." in body
+        notes = _release_section()
+        assert "so two clones whose remotes differ only in case get different ids" in notes
+        assert "in case_variant_ids (id, memory_count) on stdout for list, search and sync" in notes
+
+
+class TestASavePrintsNoLeftOutBucketNotice:
+    def test_the_skill_and_the_notes_say_where_a_save_carries_the_record(self):
+        from scripts import memory_api
+
+        assert hasattr(memory_api, "_LEGACY_NOTICES_QUIET")
+        assert (
+            "A save prints none of these lines; its envelope carries the "
+            "record in project_scope.legacy_scope."
+        ) in _body(SKILL)
+        assert (
+            "A save does not print these notices; its envelope carries the "
+            "legacy_scope record."
+        ) in _release_section()

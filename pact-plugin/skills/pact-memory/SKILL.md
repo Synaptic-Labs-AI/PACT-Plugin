@@ -31,11 +31,14 @@ delete a record) goes through the pact-memory CLI. YOU DO NOT SELECT A
 STORE. Do not name a store by `--db-path`, by an environment variable, or by
 one more route somebody adds later. Let the CLI resolve it. A store you
 select is not the store the memory of the team lives in, so a save there is
-lost rather than shared. STORE INSPECTION is different: a row count, a
-column audit, or a schema check on the file. To inspect, do not run a CLI
-verb, do not import a module below `skills/pact-memory/scripts/`, and do not
-open the store read-write. In ONE command, against ONE resolved path, check
-that `memory.db-wal` and `memory.db-shm` are both absent by their full
+lost rather than shared. The one exception is a `project-id rekey` command
+the CLI prints for you: when you run it, run it exactly as printed, its
+`--db-path` included. STORE INSPECTION is different: a row count, a column
+audit, or a schema check on the file. To inspect, do not run a CLI verb, do
+not import a module below `skills/pact-memory/scripts/`, and do not open the
+store read-write. The one CLI verb outside this rule is `project-id show`:
+it creates and changes no store. In ONE command, against ONE resolved path,
+check that `memory.db-wal` and `memory.db-shm` are both absent by their full
 names, then open with `mode=ro` and `immutable=1`. Without `immutable=1` the
 open fails. If a sidecar is present, stop and report. The read does not load
 the vector extension, so it cannot answer a question about `vec_memories`.
@@ -68,7 +71,8 @@ included. Never add `--db-path` to a command yourself.
 ### What you must not do, and why
 
 - Do not run a pact-memory CLI verb to inspect the store: a read can add
-  vector rows, and the first read of an absent default store creates it. A
+  vector rows, move them to a rekeyed id and remove ones whose memory is
+  gone, and the first read of an absent default store creates it. A
   CLI run also reaches the same functions an import reaches, so it defeats
   the next rule. The one exception is `project-id show`: it reports the read
   scope and each populated project id with its memory count, and it creates
@@ -427,7 +431,7 @@ set, exactly one of `included`, `excluded` and `unproven` is true:
   process, with the cause. That line goes to stderr; `list`, `search` and `sync` also put
   the bucket's `legacy_scope` record on stdout, beside `result`, whenever a
   bucket is left out, and an `earlier_ids` list (`id`, `rekey`) for a bucket
-  of this repository under an earlier canonical id. Its rows move only with that command and `--apply`,
+  of this repository under an earlier canonical id. A `save` prints none of these lines; its envelope carries the record in `project_scope.legacy_scope`. Its rows move only with that command and `--apply`,
   which needs the user's explicit approval.
 
 ### Choosing a Project Identity
@@ -448,7 +452,8 @@ set, exactly one of `included`, `excluded` and `unproven` is true:
   These spellings of one repository get different ids, and a pin naming one
   id joins them: an ssh host alias, a git `insteadOf` alias, a url with a
   port that is not its scheme's default, and a plain ssh path written with and
-  without `~`. On a plain ssh server (not a forge), `alice@box:proj`,
+  without `~`. On a host other than `github.com`, a path whose letter case
+  differs is another such spelling. On a plain ssh server (not a forge), `alice@box:proj`,
   `bob@box:proj` and `box:/proj` all give `box/proj` though they can be
   three repositories; a pin gives each its own id.
   It must be a regular file: a FIFO or a symlink in that position is refused, and an
@@ -490,6 +495,13 @@ may be using it. Do not
 build a rekey command for it; tell the user, and pass
 `--from-another-repository` only on the user's explicit approval that the
 rows are this repository's.
+
+A populated bucket whose id differs from this checkout's only by letter case
+is not read. A read names it once on stderr, and `list`, `search` and `sync`
+carry it on stdout as `case_variant_ids`: a list of `{id, memory_count}`,
+absent when there is none. No rekey command is offered for it; do not build
+one. Tell the user: when the two ids are one repository, the user pins every
+checkout to one id, or approves a move with `--from-another-repository`.
 
 On `update`, an omitted `project_id` leaves the row's project unchanged and an explicit `null` is refused; on `save`, `null` or omission auto-detects. A valid non-empty `project_id` re-keys the row: the memory's file links are re-pointed to a `(path, new project)` file row created on demand, and its vector is re-stored under the new project. A file link whose recorded path cannot be re-tracked stays on the old project, is counted in the `update` envelope's `last_cascade_skipped`, and does not stop the rest of the re-key. The old file row, its `file_relations` included, stays with the old project and still counts in its file total. A `session_id` value changes the row's session only, moving no links or vectors. Supplied identifiers on either verb must satisfy the rule stated under `save` in Memory Structure.
 

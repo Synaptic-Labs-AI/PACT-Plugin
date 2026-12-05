@@ -125,6 +125,16 @@ def test_a_write_to_the_default_store_in_an_unsearchable_folder_is_a_store_fault
     _store_fault(_cli(repo, home, WRITES[write]), "~/.claude/pact-memory/memory.db")
 
 
+@pytest.mark.parametrize("flag", [False, True], ids=["default store", "store path"])
+def test_setup_against_an_unsearchable_folder_is_a_store_fault(rig, flag):
+    repo, home, default_store, caller_store, lock = rig
+    store = caller_store if flag else default_store
+    lock(store)
+    result = _cli(repo, home, ["setup", *(["--db-path", str(store)] if flag else [])])
+    shown = str(store) if flag else "~/.claude/pact-memory/memory.db"
+    assert _store_fault(result, shown)["error"] == "SETUP_FAILED", result.stderr
+
+
 def test_a_wrong_argument_is_named_before_the_unsearchable_folder(rig):
     repo, home, _default, caller_store, lock = rig
     lock(caller_store)

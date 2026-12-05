@@ -1292,6 +1292,35 @@ def _may_be_earlier_name(bucket: str, scope: str) -> bool:
     return theirs[1:-1] == ours[1:-1] or theirs[-1] == ours[-1]
 
 
+def _note_case_variant_id(store: str, bucket: str, scope: str, memories: int) -> None:
+    """Name, once per process, a populated canonical bucket whose id differs
+    from this checkout's only by letter case
+    (`PACTMemory._case_variant_ids`). It is not read and gets no command:
+    only a github.com remote's path is lower-cased in the id, so on any other
+    host the two spellings may be two repositories."""
+    if _LEGACY_NOTICES_QUIET.get():
+        return
+    key = ("canonical_case", store, bucket, scope)
+    if key in _CASE_VARIANT_WARNED:
+        return
+    _CASE_VARIANT_WARNED.add(key)
+    logger.warning(
+        "project bucket %r holds %d memor%s and differs from this checkout's "
+        "id %r only by letter case, so it is NOT in this read scope: ids are "
+        "compared exactly and only a github.com remote's path is lower-cased, "
+        "so on another host the two spellings may be two repositories. If "
+        "they are one repository, give every checkout one id "
+        "by writing it to `<git-common-dir>/pact-project-id` in each (a pin). "
+        "No rekey command is offered: moving the bucket takes "
+        "`--from-another-repository`, only with the user's approval that the "
+        "rows are this repository's.",
+        bucket,
+        memories,
+        "y" if memories == 1 else "ies",
+        scope,
+    )
+
+
 def _note_earlier_canonical(
     store: str, bucket: str, scope: str, memories: int, linked: int,
     command: Optional[str], in_submodules: int = 0, by_sessions: int = 0,
@@ -4712,6 +4741,51 @@ class PACTMemory:
         return verdict
 
     @_with_store_scope
+    def case_variant_buckets(self) -> List[Dict[str, Any]]:
+        """`[{"id", "memory_count"}]` for each populated canonical bucket
+        whose id differs from this checkout's only by letter case, as the
+        last read found them; [] when there is none. None is read and none
+        has a rekey command."""
+        found = getattr(self, "_case_variants", None) or {}
+        return [{"id": bucket, "memory_count": found[bucket]} for bucket in sorted(found)]
+
+    def _case_variant_ids(self, scope: str, named: Any, conn: Any = None) -> Dict[str, int]:
+        """{bucket: memory count} for each populated canonical bucket that
+        equals `scope` when case is ignored and is not `scope`, each named
+        once per process (`_note_case_variant_id`). `named` holds the
+        buckets another notice of this read already names. An absent store,
+        one with no schema and one that cannot be read answer {}; a read
+        creates nothing."""
+        host = scope.split("/", 1)[0]
+        store = str(self._db_path or resolve_db_path())
+        if conn is None and _store_stat_key(store) is None:
+            return {}
+        found: Dict[str, int] = {}
+        try:
+            with _legacy_probe_context(store, conn) as (connection, _reason):
+                if connection is None:
+                    return {}
+                # ONE HOST'S IDS, a range the project index serves: the host
+                # is lower-cased in every id, so a case variant shares it.
+                for bucket, count in connection.execute(
+                    "SELECT project_id, COUNT(*) FROM memories "
+                    "WHERE project_id >= ? AND project_id < ? AND project_id != ? "
+                    "GROUP BY project_id",
+                    (host + "/", host + "0", scope),
+                ):
+                    if (
+                        bucket not in named
+                        and is_canonical(bucket)
+                        and bucket.casefold() == scope.casefold()
+                    ):
+                        found[bucket] = count
+        except (sqlite3.Error, OSError):
+            return {}
+        for bucket in sorted(found):
+            _note_case_variant_id(store, bucket, scope, found[bucket])
+        return found
+
+    @_with_store_scope
     def unplaced_origin_bucket(self) -> Optional[Dict[str, Any]]:
         """`{"id", "memory_count"}` for the bucket this checkout's own origin
         names while a pin gives the checkout another id and nothing places
@@ -5244,6 +5318,7 @@ class PACTMemory:
         self._legacy_verdict = None
         self._earlier_canonical = {}
         self._unplaced_origin = None
+        self._case_variants = {}
         self._read_gate_roots = None
         self._declined_legacy = None
         scope = self._project_scope()
@@ -5255,6 +5330,13 @@ class PACTMemory:
             # transferred or respelled) is not read, but it is named once
             # with its rekey command (`_earlier_canonical_buckets`).
             self._earlier_canonical = self._earlier_canonical_buckets(scope, conn)
+            # A BUCKET WHOSE ID DIFFERS ONLY BY LETTER CASE is not read either
+            # and is named once, unless a notice above already names it.
+            self._case_variants = self._case_variant_ids(
+                scope,
+                {*self._earlier_canonical, *(self._unplaced_origin or ())[:1]},
+                conn,
+            )
         else:
             # A FOLDER-NAME ID'S OWN BUCKET IS NOT JUDGED: it is read and saved
             # into as before this change, shared with any same-name folder.
@@ -6270,8 +6352,12 @@ class PACTMemory:
             # describes the save, so a check that raises (other than a store
             # fault, which the write would meet too) is recorded as
             # `check_failed` and never fails the save.
+            # QUIET: the notices are about what a READ leaves out, and this
+            # save's envelope carries the same record (`legacy_scope`), so a
+            # save does not print them on stderr; the next read does.
             try:
-                self._read_project_scopes(conn)
+                with legacy_notices_quiet():
+                    self._read_project_scopes(conn)
             except sqlite3.DatabaseError:
                 raise
             except Exception as exc:

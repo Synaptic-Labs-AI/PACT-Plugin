@@ -32,11 +32,14 @@ delete a record) goes through the pact-memory CLI. YOU DO NOT SELECT A
 STORE. Do not name a store by `--db-path`, by an environment variable, or by
 one more route somebody adds later. Let the CLI resolve it. A store you
 select is not the store the memory of the team lives in, so a save there is
-lost rather than shared. STORE INSPECTION is different: a row count, a
-column audit, or a schema check on the file. To inspect, do not run a CLI
-verb, do not import a module below `skills/pact-memory/scripts/`, and do not
-open the store read-write. In ONE command, against ONE resolved path, check
-that `memory.db-wal` and `memory.db-shm` are both absent by their full
+lost rather than shared. The one exception is a `project-id rekey` command
+the CLI prints for you: when you run it, run it exactly as printed, its
+`--db-path` included. STORE INSPECTION is different: a row count, a column
+audit, or a schema check on the file. To inspect, do not run a CLI verb, do
+not import a module below `skills/pact-memory/scripts/`, and do not open the
+store read-write. The one CLI verb outside this rule is `project-id show`:
+it creates and changes no store. In ONE command, against ONE resolved path,
+check that `memory.db-wal` and `memory.db-shm` are both absent by their full
 names, then open with `mode=ro` and `immutable=1`. Without `immutable=1` the
 open fails. If a sidecar is present, stop and report. The read does not load
 the vector extension, so it cannot answer a question about `vec_memories`.
@@ -656,7 +659,7 @@ Save using the CLI with proper structure:
 
 ### Step 7.5: Propagate (only when dispatched)
 
-If the dispatch carries the propagate sentence (see Propagation above), run `sync` now, once. It rebuilds the Working Memory section from the store: the newest three records of this project, each under its own date. Skip it when another workflow's step sent you into this one: that workflow propagates after its own last mutation, and a rebuild taken before that shows the store as it was, not as it ends. A later `save` of your own, such as Step 10's calibration record, is not that and does not skip this step. Record the returned `sync_status` and `memory_ids` for Step 9. On `empty`, record the envelope's `project_id` beside `sync_status`; a `project_id` that is not the project you expected is a misconfiguration to report to the team-lead, not an empty project. If the dispatch does not carry the sentence, skip this step.
+If the dispatch carries the propagate sentence (see Propagation above), run `sync` now, once. It rebuilds the Working Memory section from the store: the newest three records of this project, each under its own date. Skip it when another workflow's step sent you into this one: that workflow propagates after its own last mutation, and a rebuild taken before that shows the store as it was, not as it ends. A later `save` of your own, such as Step 10's calibration record, is not that and does not skip this step. Record the returned `sync_status` and `memory_ids` for Step 9. When `sync` shows `projected: 0`, or its output carries a `legacy_scope` or an `earlier_ids` list beside `result`, report that `legacy_scope` or `earlier_ids` entry and the `rekey` command it names to the team-lead; do not run that command yourself. When its output carries `pin_hidden_origin` or `case_variant_ids` beside `result`, report that entry to the team-lead too; it names no command, so do not build one. On `empty`, record the envelope's `project_id` beside `sync_status`. A null `project_id` means no project identity resolved: run the pact-memory `project-id show` command and report its `decline_reason`. A `project_id` that is not the project you expected is a misconfiguration to report to the team-lead, not an empty project. If the dispatch does not carry the sentence, skip this step.
 
 ### Step 8: Update Processed Task Tracking
 
@@ -775,7 +778,7 @@ Review all memories saved during this session by listing recent pact-memory entr
 
 ### Step 4: Reconcile Working Memory
 
-The Working Memory section is a view of the store, rebuilt by the pact-memory `sync` command and by nothing else you run: `save --no-sync`, `update` and `delete` change the store and leave the section as it was. Fix the record, then rebuild the view: if an entry the section shows is wrong or superseded, correct or delete its record in Step 3, never the section text. If the dispatch carries the propagate sentence (see Propagation above for what else can carry it), run `sync` now, after the Step 3 merges and prunes, so the section shows the store as consolidated: the newest three records of this project, each under its own date, deleted records gone. Record `sync_status` and `memory_ids` for Step 6. On `empty`, record the envelope's `project_id` beside `sync_status`; a `project_id` that is not the project you expected is a misconfiguration to report to the team-lead, not an empty project. If the dispatch does not carry the sentence, skip this step and report it in Step 6.
+The Working Memory section is a view of the store, rebuilt by the pact-memory `sync` command and by nothing else you run: `save --no-sync`, `update` and `delete` change the store and leave the section as it was. Fix the record, then rebuild the view: if an entry the section shows is wrong or superseded, correct or delete its record in Step 3, never the section text. If the dispatch carries the propagate sentence (see Propagation above for what else can carry it), run `sync` now, after the Step 3 merges and prunes, so the section shows the store as consolidated: the newest three records of this project, each under its own date, deleted records gone. Record `sync_status` and `memory_ids` for Step 6. When `sync` shows `projected: 0`, or its output carries a `legacy_scope` or an `earlier_ids` list beside `result`, report that `legacy_scope` or `earlier_ids` entry and the `rekey` command it names to the team-lead; do not run that command yourself. When its output carries `pin_hidden_origin` or `case_variant_ids` beside `result`, report that entry to the team-lead too; it names no command, so do not build one. On `empty`, record the envelope's `project_id` beside `sync_status`. A null `project_id` means no project identity resolved: run the pact-memory `project-id show` command and report its `decline_reason`. A `project_id` that is not the project you expected is a misconfiguration to report to the team-lead, not an empty project. If the dispatch does not carry the sentence, skip this step and report it in Step 6.
 
 ### Step 5: Save Orchestration Retrospective
 

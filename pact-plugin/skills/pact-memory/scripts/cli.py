@@ -844,6 +844,11 @@ def _hidden_bucket_scope(memory) -> dict:
     unplaced = memory.unplaced_origin_bucket()
     if isinstance(unplaced, dict):
         extra["pin_hidden_origin"] = unplaced
+    # A BUCKET WHOSE ID DIFFERS FROM THIS CHECKOUT'S ONLY BY LETTER CASE, on a
+    # host not known to ignore case: named with its count and no command.
+    variants = memory.case_variant_buckets()
+    if variants:
+        extra["case_variant_ids"] = variants
     return extra
 
 
@@ -940,7 +945,9 @@ def cmd_setup(args, db_path=None):
 
         try:
             initialize_database(db_path)
-        except db_sqlite3.DatabaseError as exc:
+        except (db_sqlite3.DatabaseError, PermissionError) as exc:
+            # A PERMISSION FAULT GOES THE SAME WAY: a store folder this process
+            # may not search is named with what to check, as every verb names it.
             _exit_store_fault(
                 exc, Path(db_path) if db_path else resolve_db_path(), "SETUP_FAILED"
             )
@@ -2232,11 +2239,11 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         else 0
     )
     unattributed_note = None
-    if unattributed and not counters.get("from_bucket_empty") and not read_disclosed:
-        # A MOVE OF ROWS NO RECORDED SESSION WROTE IS SAID EXACTLY ONCE on
-        # stderr: the read's disclosure is quiet during --apply, so the rekey
-        # states it then; a dry run states it only when its read did not. The
-        # same sentence joins the result's `warnings` below.
+    if unattributed and not counters.get("from_bucket_empty"):
+        # A MOVE OF ROWS NO RECORDED SESSION WROTE IS IN `warnings` ON EVERY
+        # RUN, a plan included, and SAID EXACTLY ONCE on stderr: the read's
+        # disclosure is quiet during --apply, so the rekey prints it then; a
+        # dry run prints it only when its read did not.
         unattributed_note = (
             f"{unattributed} of the memories in "
             f"{shlex.quote('--from=' + from_id)} "
@@ -2252,11 +2259,12 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             + ("moved" if args.apply else "would move")
             + " them with the bucket."
         )
-        _best_effort_report(
-            print,
-            escape_for_envelope(f"note: {unattributed_note}"),
-            file=_envelope_stream(),
-        )
+        if not read_disclosed:
+            _best_effort_report(
+                print,
+                escape_for_envelope(f"note: {unattributed_note}"),
+                file=_envelope_stream(),
+            )
     # EACH WARNING IS SAID TWICE, on stderr and in the envelope's `warnings`,
     # because a caller that parses stdout never sees stderr.
     warnings = []
@@ -2275,7 +2283,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             file=_envelope_stream(),
         )
     if unattributed_note is not None:
-        warnings.append(unattributed_note)  # printed above, as a note
+        warnings.append(unattributed_note)  # stderr has it already, once
     if placed_split is not None:
         _best_effort_report(
             print,
@@ -2944,15 +2952,14 @@ def main(argv=None):
             # redden two arms that pin SYSTEM_ERROR for that input, so the
             # loud-and-non-destructive answer stays.
             #
-            # ⚠️ THE MESSAGE STATES THE OBSERVATION, NOT AN INFERENCE FROM IT,
-            # for the same reason the guard above does. `Path.exists()` answers
-            # False for a path that is ABSENT and for a path this process
-            # cannot STAT, so an unreadable parent directory reads the same as
-            # a typo. A message that asserts absence tells a caller with a
-            # permission fault to run `setup`, which does not repair one.
-            # A PATH THAT CANNOT BE LOOKED AT IS NEITHER: the question itself
-            # raises there, and that is a store fault (exit 3) with its own
-            # remedy, reported after a wrong argument as an absent store is.
+            # ⚠️ THE MESSAGE STATES THE OBSERVATION: nothing was found at the
+            # path. `_store_present` answers False only for that. A PATH THAT
+            # CANNOT BE LOOKED AT (a parent directory this process may not
+            # search) IS NOT THIS REFUSAL: the question itself raises there,
+            # and that is a store fault (exit 3) with its own remedy, reported
+            # after a wrong argument as an absent store is. So the message
+            # sends no caller to check permissions, and says where a
+            # permission fault is reported instead.
             caller_path_absent = False
             if (
                 db_path is not None
@@ -2976,16 +2983,12 @@ def main(argv=None):
                 shown = escape_for_envelope(_scrub(str(db_path)))
                 _error(
                     "DB_PATH_NOT_FOUND",
-                    f"--db-path '{shown}' did not answer as a store that is "
-                    f"present. The test is `Path.exists()`, which answers "
-                    f"False for a path that is absent AND for a path this "
-                    f"process cannot stat, so a permission fault on a parent "
-                    f"directory reads the same way. That one fact is the "
-                    f"whole of what it observed. This command opens a store "
-                    f"that is present and does not bring one into existence. "
-                    f"If the path is a typo, correct it. If the store should "
-                    f"be there, check that this process can read the parent "
-                    f"directory. To bring a store into existence at that "
+                    f"--db-path '{shown}' names a path where nothing was "
+                    f"found. This command opens a store that is present and "
+                    f"does not bring one into existence. If the path is a "
+                    f"typo, correct it. A path this process cannot look at "
+                    f"is reported as a store fault instead, never as this "
+                    f"refusal. To bring a store into existence at that "
                     f"path, run: setup --db-path '{shown}'",
                 )
 

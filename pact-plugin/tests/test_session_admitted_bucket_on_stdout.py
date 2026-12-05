@@ -6,15 +6,21 @@ Location: pact-plugin/tests/test_session_admitted_bucket_on_stdout.py
   with the same folder name wrote, so `list`, `search` and `sync` put its
   `legacy_scope` record on stdout beside `result`, as they do for a bucket
   the read left out. A bucket placed by its file rows adds no key.
-- A rekey that moved memories no recorded session wrote says so in the
-  result's `warnings`, and still once on stderr.
+- A rekey that moved, or on a dry run would move, memories no recorded
+  session wrote says so in the result's `warnings`, and once on stderr or in
+  the read's own notice.
 
-The arms drive `cli.main` in-process inside a throwaway repository.
+The arms drive `cli.main` in-process inside a throwaway repository; the
+rekey-plan arms run the CLI as a child process, where no earlier read in the
+same process has already made the disclosure.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -134,3 +140,58 @@ def test_a_rekey_of_rows_their_sessions_wrote_has_no_such_warning(checkout, capf
     assert code == 0 and envelope["result"]["memories"] == 1, (envelope, err)
     assert "warnings" not in envelope["result"], envelope
     assert "came from no recorded session" not in err, err
+
+
+CLI = Path(__file__).resolve().parent.parent / "skills" / "pact-memory" / "scripts" / "cli.py"
+
+
+def _child(repo: Path, home: Path, argv: list) -> subprocess.CompletedProcess:
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    return subprocess.run(
+        [sys.executable, str(CLI), *[str(arg) for arg in argv]],
+        cwd=str(repo), env=env, capture_output=True, text=True, timeout=120,
+    )
+
+
+def _file_rows_place_it(repo, store, config):
+    _rows(store, [("m1", None), ("m2", None)], file_path=str(repo.resolve() / "src" / "a.py"))
+    return [], 2, ""
+
+
+def _a_session_admits_it(repo, store, config):
+    _rows(store, [("m1", "here-1"), ("m2", None)])
+    seed_session_evidence(config, repo, "here-1")
+    return ["--to=github.com/o/proj"], 1, ""
+
+
+def _nothing_places_it(repo, store, config):
+    _rows(store, [("m1", None), ("m2", None)])
+    return ["--to=github.com/o/proj"], 2, (
+        ", so a different checkout with the same folder name may have written them"
+    )
+
+
+@pytest.mark.parametrize(
+    "bucket", [_file_rows_place_it, _a_session_admits_it, _nothing_places_it],
+    ids=["file rows place it", "a session admits it", "nothing places it"],
+)
+@pytest.mark.parametrize("apply", [False, True], ids=["plan", "apply"])
+def test_a_rekey_in_its_own_process_warns_of_rows_no_session_wrote(checkout, bucket, apply):
+    """A plan says it as an applied move does: the sentence is in `warnings`
+    whether or not the read behind the plan printed its own notice."""
+    repo, store, config = checkout
+    target, unattributed, cause = bucket(repo, store, config)
+    argv = ["project-id", "rekey", "--from=proj", *target, "--db-path", store]
+    result = _child(repo, config.parent, argv + (["--apply"] if apply else []))
+    assert result.returncode == 0, result.stderr
+    note = (
+        f"{unattributed} of the memories in --from=proj came from no recorded session"
+        f"{cause}; this rekey {'moved' if apply else 'would move'} them with the bucket."
+    )
+    assert note in json.loads(result.stdout)["result"]["warnings"], result.stdout
+    assert result.stderr.count("came from no recorded session") == 1, result.stderr

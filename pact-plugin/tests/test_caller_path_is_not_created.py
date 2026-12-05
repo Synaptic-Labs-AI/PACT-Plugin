@@ -584,29 +584,23 @@ class TestTheEmptyStringIsNotACallerPath:
 
 
 class TestTheRefusalMessageStatesWhatItObserved:
-    """THE MESSAGE MUST NOT ASSERT ABSENCE, BECAUSE THE TEST CANNOT SEE IT.
+    """THE MESSAGE SAYS WHAT WAS OBSERVED AND WHERE THE OTHER CAUSE GOES.
 
-    `Path.exists()` answers False for a path that is ABSENT and for a path the
-    process cannot STAT. A permission fault on a parent directory therefore
-    reads the same as a typo, and a message that asserts the store is not
-    there sends such a caller to `setup`, which does not repair one.
+    The refusal fires only when nothing was found at the path. A path the
+    process cannot look at (a parent directory it may not search) raises in
+    the presence question and is reported as a store fault with exit 3, so
+    it cannot produce this refusal. The message therefore must not send the
+    caller to check a parent directory's permissions, and it says that such
+    a path is reported as a store fault instead.
 
-    THE PREMISE ABOVE IS MEASURED, NOT ASSUMED, AND THE MEASUREMENT IS NOT
-    IN THIS FILE. A store that is present below a parent directory at mode
-    0o000 makes `Path.exists()` answer False, and the CLI then reports
-    DB_PATH_NOT_FOUND for a store that IS there. `Path.exists()` delegates to
-    `os.path.exists`, which returns False for an OSError rather than raising
-    it. That is why the message names the stat case, and it is what lets this
-    arm stub the predicate rather than build the condition.
-
-    THIS ARM REPRODUCES THE CONDITION AND NOT THE CAUSE. It makes the
-    predicate answer False while the store IS present. That is the semantics
-    that matter, and it is environment-independent. A mode change on a parent
-    directory does not hold when the suite runs as root, and would give a
-    silent pass there.
+    THIS ARM DRIVES THE PREDICATE, NOT THE FILESYSTEM. It makes the presence
+    question answer False for one path, which is environment-independent. A
+    mode change on a parent directory does not hold when the suite runs as
+    root. The exit-3 route for an unsearchable folder is measured in
+    `test_memory_cli_unreachable_store_folder.py`.
     """
 
-    def test_the_message_does_not_claim_the_store_is_absent(
+    def test_the_message_names_where_an_unreachable_path_is_reported(
         self, tmp_path, monkeypatch, capfd
     ):
         store = _make_store(tmp_path / "present.db")
@@ -625,10 +619,15 @@ class TestTheRefusalMessageStatesWhatItObserved:
         envelope = json.loads(capfd.readouterr().err)
         assert envelope["error"] == "DB_PATH_NOT_FOUND"
         message = envelope["message"]
-        assert "cannot stat" in message, (
-            f"the message does not tell the caller that the test it failed "
-            f"also fails for a path this process cannot stat, so a permission "
-            f"fault reads as a typo: {message!r}"
+        assert "reported as a store fault instead" in message, (
+            f"the message does not tell the caller that a path this process "
+            f"cannot look at is reported as a store fault, not as this "
+            f"refusal: {message!r}"
+        )
+        assert "parent directory" not in message, (
+            f"the message sends the caller to check a parent directory, a "
+            f"cause that exits as a store fault and cannot reach this "
+            f"refusal: {message!r}"
         )
         assert "No store at" not in message, (
             f"the message asserts absence, which is an inference the "
