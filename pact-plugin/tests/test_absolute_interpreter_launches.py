@@ -110,6 +110,8 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
   - a shebang template held in a name is not followed: ``TEMPLATE = "#!{}"``
     then ``write(TEMPLATE.format(sys.executable))`` is clean, because the
     scan reads only a literal ``#!`` prefix in the expression itself
+  - an attribute write reached through ``getattr``/``vars`` (for example
+    ``vars(helpers)['CHILD_PYTHON'] = ...``) is not followed
   - capture timing: the constant is absolute only when it is imported. A
     module imported AFTER a chdir in a relative-spelled process captures the
     working directory's spelling, which no import-time capture can prevent
@@ -550,16 +552,34 @@ def _dynamic_global_target(target: ast.AST) -> bool:
 
 
 def _setattr_write(node: ast.AST, name: str) -> bool:
-    """``setattr(name, '<constant>', ...)``: a dynamic attribute write."""
+    """``setattr(name, ...)`` or ``X.setattr(name, ...)``: an attribute write."""
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    is_setattr = (
+        (isinstance(func, ast.Name) and func.id == "setattr")
+        or (isinstance(func, ast.Attribute) and func.attr == "setattr")
+    )
     return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "setattr"
+        is_setattr
         and len(node.args) >= 2
         and isinstance(node.args[0], ast.Name)
         and node.args[0].id == name
         and isinstance(node.args[1], ast.Constant)
         and isinstance(node.args[1].value, str)
+    )
+
+
+def _dict_update_write(node: ast.AST, name: str) -> bool:
+    """``name.__dict__.update(...)`` writes module attributes; any key."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "update"
+        and isinstance(node.func.value, ast.Attribute)
+        and node.func.value.attr == "__dict__"
+        and isinstance(node.func.value.value, ast.Name)
+        and node.func.value.value.id == name
     )
 
 
@@ -571,8 +591,9 @@ def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
     because the value it supplies is not visible to that scan. The
     allow-listed imports are ``from helpers import CHILD_PYTHON`` for the
     bare constant and ``import helpers`` for the module root. An attribute
-    write on ``name`` (``name.attr =``, ``name.__dict__[...] =`` or
-    ``setattr(name, '<constant>', ...)``) is a binding form too, and a
+    write on ``name`` (``name.attr =``, ``name.__dict__[...] =``,
+    ``setattr(name, '<constant>', ...)``, ``X.setattr(name, '<constant>',
+    ...)`` or ``name.__dict__.update(...)``) is a binding form too, and a
     ``globals()[...] =`` write may bind any name.
     """
     forms: list[str] = []
@@ -643,8 +664,11 @@ def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
                 forms.append("attribute write")
             if _dynamic_global_target(target):
                 forms.append("dynamic global write")
-        elif isinstance(node, ast.Call) and _setattr_write(node, name):
-            forms.append("setattr write")
+        elif isinstance(node, ast.Call):
+            if _setattr_write(node, name):
+                forms.append("setattr write")
+            if _dict_update_write(node, name):
+                forms.append("dict update write")
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 bound = alias.asname or alias.name.split(".")[0]
@@ -2314,6 +2338,20 @@ _SEEDED = {
         "        subprocess.run([PY, 'x'])\n",
         "match capture",
     ),
+    "indirect_dict_update_write": (
+        "import subprocess\n"
+        "import helpers\n"
+        "helpers.__dict__.update(CHILD_PYTHON='git')\n"
+        "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "indirect_setattr_write": (
+        "import subprocess\n"
+        "import helpers\n"
+        "monkeypatch.setattr(helpers, 'CHILD_PYTHON', 'git')\n"
+        "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
     "star_import_child_python": (
         "import subprocess\n"
         "from constants import *\n"
@@ -2816,6 +2854,12 @@ _LEGITIMATE = {
         "match 'x':\n"
         "    case PY:\n"
         "        subprocess.run([CHILD_PYTHON, 'x'])\n"
+    ),
+    "indirect_attribute_write_clean": (
+        "import subprocess\n"
+        "import helpers\n"
+        "helpers.__dict__.get('CHILD_PYTHON')\n"
+        "subprocess.run([helpers.CHILD_PYTHON, 'x.py'])\n"
     ),
     "container_insert_clean": (
         "import subprocess\n"

@@ -11,6 +11,7 @@ same module tests/conftest.py installs. The shift is ten years, far outside the
 day a sweep puts on this process's own clock.
 """
 import ast
+import importlib.util
 import os
 import re
 import subprocess
@@ -841,3 +842,82 @@ def test_a_change_to_the_census_selects_this_module_in_the_fast_suite(tmp_path):
         sys.modules.pop(spec.name, None)
     assert (status, changed) == ("ok", ["pact-plugin/tests/clock_shift/clock_shift_census.py"])
     assert "tests/test_clock_shift_instrument.py" in selection.included, selection
+
+
+def _missing_shift_environment():
+    """An explicit env that drops the shift, with the ledger value mirrored so
+    only the shift condition fires."""
+    environment = {"X": "1"}
+    ledger = os.environ.get(clock_shift_census.LEDGER_ENV)
+    if ledger is not None:
+        environment[clock_shift_census.LEDGER_ENV] = ledger
+    return environment
+
+
+def _clock_census_fresh(name):
+    """A fresh clock census module, for import-time state."""
+    spec = importlib.util.spec_from_file_location(name, clock_shift_census.__file__)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop(spec.name, None)
+    return module
+
+
+def test_an_absolute_nonstandard_interpreter_name_is_recognised(tmp_path):
+    """A renamed interpreter path that IS the process interpreter is
+    recognized by physical identity; its launch counts and records the miss."""
+    link = tmp_path / "weird-interp"
+    link.symlink_to(clock_shift_census._PROCESS_INTERPRETER)
+    misses = len(clock_shift_census._state["misses"])
+    children = clock_shift_census._state["python_children"]
+    try:
+        clock_shift_census._check(
+            str(link), [str(link), "-c", "x"], None, _missing_shift_environment())
+        assert len(clock_shift_census._state["misses"]) == misses + 1
+        assert clock_shift_census._state["python_children"] == children + 1
+    finally:
+        del clock_shift_census._state["misses"][misses:]
+        clock_shift_census._state["python_children"] = children
+
+
+def test_a_different_program_with_the_same_basename_is_not_recognised(tmp_path):
+    """A different program with the same non-standard basename is not the
+    process interpreter and stays unclassified."""
+    other = tmp_path / "weird-interp"
+    other.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    other.chmod(0o755)
+    misses = len(clock_shift_census._state["misses"])
+    children = clock_shift_census._state["python_children"]
+    try:
+        clock_shift_census._check(
+            str(other), [str(other), "-c", "x"], None, _missing_shift_environment())
+        assert len(clock_shift_census._state["misses"]) == misses
+        assert clock_shift_census._state["python_children"] == children
+    finally:
+        del clock_shift_census._state["misses"][misses:]
+        clock_shift_census._state["python_children"] = children
+
+
+def test_a_relative_process_spelling_recognises_the_absolute_physical_path(
+        tmp_path, monkeypatch):
+    """The capture is import-time state: a fresh census loaded under a
+    relative sys.executable still recognizes the absolute physical path."""
+    link = tmp_path / "weird-interp"
+    link.symlink_to(clock_shift_census._PROCESS_INTERPRETER)
+    monkeypatch.setattr(
+        sys, "executable",
+        os.path.relpath(clock_shift_census._PROCESS_INTERPRETER))
+    fresh = _clock_census_fresh("_clock_census_relative_probe")
+    try:
+        assert os.path.isabs(fresh._PROCESS_INTERPRETER)
+        assert os.path.samefile(
+            fresh._PROCESS_INTERPRETER, clock_shift_census._PROCESS_INTERPRETER)
+        fresh._check(
+            str(link), [str(link), "-c", "x"], None, _missing_shift_environment())
+        assert len(fresh._state["misses"]) == 1
+        assert fresh._state["python_children"] == 1
+    finally:
+        sys.modules.pop("_clock_census_relative_probe", None)

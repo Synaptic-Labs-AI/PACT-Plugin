@@ -1063,6 +1063,23 @@ def test_interpreter_identity_is_the_directory_and_content(tmp_path):
     assert missing_identity != source_identity
 
 
+def test_absent_file_identity_never_compares_equal(tmp_path):
+    """Two different missing names in one directory have the same directory
+    and no file identity, so their tuples compare equal; the comparison rule
+    refuses every pair with an unevidenced side."""
+    identity_module = _identity_module()
+    directory = tmp_path / "d"
+    directory.mkdir()
+    first = identity_module._interpreter_identity(str(directory / "python3"))
+    second = identity_module._interpreter_identity(
+        str(directory / "not-the-interpreter"))
+    assert first == second
+    assert not identity_module._identity_is_evidenced(first)
+    assert not identity_module._identity_is_evidenced(second)
+    assert identity_module._identity_is_evidenced(
+        identity_module._interpreter_identity(CHILD_PYTHON))
+
+
 def test_an_execute_only_interpreter_keeps_an_identity(tmp_path):
     """An execute-only (mode 0111) interpreter is valid for execve but cannot
     be read, so the content hash cannot be taken. The stat fallback must
@@ -1195,6 +1212,23 @@ def test_a_malformed_recorded_path_fails_named_not_with_a_traceback(
     assert proc.returncode == 1, proc.stderr
     assert "VERIFY-FAILURE" in proc.stderr, proc.stderr
     assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+
+
+def test_an_unstattable_recorded_argv0_is_refused(tmp_path, rig):
+    """A recorded argv[0] with no file identity is refused as absent
+    evidence, never compared as a zero."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    missing = str(tmp_path / "missing-python")
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, missing))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, missing))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 1, proc.stderr
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
+    assert "absent evidence" in proc.stderr, proc.stderr
     assert "Traceback" not in proc.stderr, proc.stderr
 
 

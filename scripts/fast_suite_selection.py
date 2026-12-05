@@ -3068,6 +3068,34 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 and isinstance(target.value, ast.Name)
                 and target.value.id == name)
 
+    def _indirect_attribute_write(node: ast.AST, name: str) -> bool:
+        """A call spelling of an attribute write on the name's object.
+
+        ``X.setattr(name, '<constant>', ...)`` and
+        ``name.__dict__.update(...)`` both reach the same module attribute;
+        the update form refuses every key (fail-closed).
+        """
+        func = node.func
+        is_setattr = (
+            (isinstance(func, ast.Name) and func.id == "setattr")
+            or (isinstance(func, ast.Attribute) and func.attr == "setattr")
+        )
+        if (is_setattr
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id == name
+                and isinstance(node.args[1], ast.Constant)
+                and isinstance(node.args[1].value, str)):
+            return True
+        return (
+            isinstance(func, ast.Attribute)
+            and func.attr == "update"
+            and isinstance(func.value, ast.Attribute)
+            and func.value.attr == "__dict__"
+            and isinstance(func.value.value, ast.Name)
+            and func.value.value.id == name
+        )
+
     def _globals_write(target: ast.AST) -> bool:
         """A write through ``globals()[...]``: it can bind any name."""
         return (isinstance(target, ast.Subscript)
@@ -3081,7 +3109,9 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         The scope-chain walk cannot see a sibling function's global/nonlocal
         rebinding, so the proof must be file-wide and fail-closed, mirroring
         the AST guard's model. The establishing imports are not rebindings.
-        An attribute write on the name's object counts too, as does a
+        An attribute write on the name's object counts too, including the
+        ``X.setattr(name, '<constant>', ...)`` and
+        ``name.__dict__.update(...)`` call spellings, as does a
         ``globals()[...]`` write: the proofs read attribute spellings, and
         these writes change what they supply.
         """
@@ -3104,13 +3134,7 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 if name in bound_names(node.target):
                     return True
             elif isinstance(node, ast.Call):
-                if (isinstance(node.func, ast.Name)
-                        and node.func.id == "setattr"
-                        and len(node.args) >= 2
-                        and isinstance(node.args[0], ast.Name)
-                        and node.args[0].id == name
-                        and isinstance(node.args[1], ast.Constant)
-                        and isinstance(node.args[1].value, str)):
+                if _indirect_attribute_write(node, name):
                     return True
             elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
                 if name in bound_names(node.target):
@@ -3227,6 +3251,9 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                     return False
             elif isinstance(node, ast.NamedExpr):
                 if name in bound_names(node.target):
+                    return False
+            elif isinstance(node, ast.Call):
+                if _indirect_attribute_write(node, name):
                     return False
             elif isinstance(node, (ast.For, ast.AsyncFor,
                                    ast.comprehension)):

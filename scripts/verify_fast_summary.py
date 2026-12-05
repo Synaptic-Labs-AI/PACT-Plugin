@@ -349,7 +349,9 @@ def _content_identity(executable: str) -> str | None:
     the file reported -- and the stat identity (device, inode, size, mtime) is
     used instead, so a file that reports a small size but streams data cannot
     exhaust memory. A missing, unstattable or malformed path yields ``None``;
-    no input raises.
+    no input raises. A ``None`` identity is never comparison evidence: the
+    interpreter comparison refuses every pair in which either side carries
+    it.
     """
     if not isinstance(executable, str) or not executable:
         # A non-string or empty value is malformed: realpath("") is the cwd,
@@ -402,6 +404,21 @@ def _content_identity(executable: str) -> str | None:
     return digest
 
 
+def _identity_is_evidenced(identity) -> bool:
+    """True when an interpreter identity carries a file identity.
+
+    A missing or unstattable path has none. Two such identities in one
+    directory compare equal as tuples, so the command comparison refuses any
+    pair in which either side is unevidenced: absent evidence is a failure,
+    never a zero.
+    """
+    return (
+        isinstance(identity, tuple)
+        and len(identity) == 2
+        and identity[1] is not None
+    )
+
+
 def _interpreter_identity(executable: str) -> tuple[str, str | None]:
     """The interpreter's identity: (physical directory, file identity).
 
@@ -423,7 +440,9 @@ def _interpreter_identity(executable: str) -> tuple[str, str | None]:
     sentinel records only the mode, so same-mode non-regular files are
     indistinguishable; the expected side is the running interpreter (a regular
     file), so a recorded non-regular path always fails the comparison. A
-    recorded artifact must fail the comparison, not crash the verifier.
+    recorded artifact must fail the comparison, not crash the verifier. The
+    comparison also refuses any pair in which either side's file identity is
+    ``None``: absent evidence is a failure, never a zero.
     """
     if (not isinstance(executable, str) or not executable
             or not os.path.dirname(executable)):
@@ -548,31 +567,51 @@ def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path
     ]
     expected_canary[0] = _interpreter_identity(expected_canary_program)
     expected_run[0] = _interpreter_identity(expected_run_program)
-    if canary_command != expected_canary:
-        index, recorded_value, expected_value = _first_command_difference(
-            canary_command, expected_canary)
-        if index == 0:
+    canary_identity_absent = not (
+        _identity_is_evidenced(canary_command[0])
+        and _identity_is_evidenced(expected_canary[0]))
+    if canary_identity_absent or canary_command != expected_canary:
+        if canary_identity_absent:
             detail = (
-                f"recorded canary argv[0] {recorded_canary_program!r} != "
-                f"independently constructed {expected_canary_program!r}")
+                f"interpreter identity is absent for the canary argv[0] "
+                f"(recorded {recorded_canary_program!r}, independently "
+                f"constructed {expected_canary_program!r}); absent evidence "
+                f"is a failure, never a zero")
         else:
-            detail = (
-                f"recorded canary differs at argv[{index}]: recorded "
-                f"{recorded_value!r} != independently constructed "
-                f"{expected_value!r}")
+            index, recorded_value, expected_value = _first_command_difference(
+                canary_command, expected_canary)
+            if index == 0:
+                detail = (
+                    f"recorded canary argv[0] {recorded_canary_program!r} != "
+                    f"independently constructed {expected_canary_program!r}")
+            else:
+                detail = (
+                    f"recorded canary differs at argv[{index}]: recorded "
+                    f"{recorded_value!r} != independently constructed "
+                    f"{expected_value!r}")
         raise VerificationFailure("CANARY-COMMAND-MISMATCH", detail)
-    if run_command != expected_run:
-        index, recorded_value, expected_value = _first_command_difference(
-            run_command, expected_run)
-        if index == 0:
+    run_identity_absent = not (
+        _identity_is_evidenced(run_command[0])
+        and _identity_is_evidenced(expected_run[0]))
+    if run_identity_absent or run_command != expected_run:
+        if run_identity_absent:
             detail = (
-                f"recorded run argv[0] {recorded_run_program!r} != "
-                f"independently constructed {expected_run_program!r}")
+                f"interpreter identity is absent for the run argv[0] "
+                f"(recorded {recorded_run_program!r}, independently "
+                f"constructed {expected_run_program!r}); absent evidence "
+                f"is a failure, never a zero")
         else:
-            detail = (
-                f"recorded run differs at argv[{index}]: recorded "
-                f"{recorded_value!r} != independently constructed "
-                f"{expected_value!r}")
+            index, recorded_value, expected_value = _first_command_difference(
+                run_command, expected_run)
+            if index == 0:
+                detail = (
+                    f"recorded run argv[0] {recorded_run_program!r} != "
+                    f"independently constructed {expected_run_program!r}")
+            else:
+                detail = (
+                    f"recorded run differs at argv[{index}]: recorded "
+                    f"{recorded_value!r} != independently constructed "
+                    f"{expected_value!r}")
         raise VerificationFailure("RUN-COMMAND-MISMATCH", detail)
 
 
