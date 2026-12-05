@@ -37,8 +37,10 @@ from typing import Any
 # An already-absolute spelling is kept BYTE-IDENTICAL. A relative spelling
 # resolves its DIRECTORY physically with os.path.realpath and keeps the
 # basename, so intermediate symlinks and `..` in a symlink-shaped PATH entry
-# (`link/../bin/python3`, `link` a symlink) match kernel resolution while the
-# venv's own interpreter name, and so its environment, is preserved.
+# (`link/../bin/python3`, `link` a symlink) match kernel resolution while
+# keeping the interpreter NAME. The environment is not always preserved: a
+# directory-symlink PATH entry resolves physically into the venv, so the child
+# may enter the venv environment even though the parent did not.
 #
 # This refusal fires while conftest imports this module, so a broken
 # sys.executable makes the whole suite uncollectable rather than only the

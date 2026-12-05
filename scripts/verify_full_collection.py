@@ -55,8 +55,10 @@ from pathlib import Path
 # sys.executable (relative PATH entry) would not resolve. An already-absolute
 # spelling passes through untouched; a relative one resolves its DIRECTORY
 # physically with os.path.realpath and keeps the basename, so a symlink-shaped
-# PATH entry matches kernel resolution while the venv's interpreter name, and
-# so its environment, is preserved.
+# PATH entry matches kernel resolution while keeping the interpreter NAME.
+# The environment is not always preserved: a directory-symlink PATH entry
+# resolves physically into the venv, so the child may enter the venv
+# environment even though the parent did not.
 # A bare name (`os.path.dirname` empty) is refused too: it would name
 # `<cwd>/<name>`.
 if (not isinstance(sys.executable, str) or not sys.executable

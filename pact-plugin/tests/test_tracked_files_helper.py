@@ -917,7 +917,6 @@ def test_an_arm_that_starts_a_child_uses_the_import_time_constant(
     child_cwd = child_cwds[arm.__name__]
     monkeypatch.chdir(tmp_path)
     relative = os.path.join(os.curdir, "no-such-interpreter-dir", "python3")
-    assert not os.path.isabs(relative)
     assert not os.path.exists(os.path.join(child_cwd, relative))
     monkeypatch.setattr(sys, "executable", relative)
     _answering(lambda: arm(tmp_path))

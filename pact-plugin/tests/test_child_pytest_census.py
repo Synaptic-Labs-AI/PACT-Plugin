@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -1204,6 +1205,47 @@ def test_the_wrapper_refusal_names_the_program_and_the_remedy(monkeypatch):
         " launch pytest by the absolute interpreter path captured at import,"
         " as in helpers.CHILD_PYTHON -m pytest -p no:randomly,"
         " or teach the census this program"), line
+
+
+def test_a_physically_matching_nonstandard_interpreter_is_accepted(tmp_path):
+    """A renamed or copied interpreter that IS the process interpreter is not
+    a wrapper: the census judges physical identity, not the name regex."""
+    link = tmp_path / "weird-interp"
+    link.symlink_to(sys.executable)
+    assert census._is_interpreter(str(link))
+    assert census._miss(
+        [str(link), "-m", "pytest", "-p", "no:randomly"], None, {}) is None
+
+
+def test_a_relative_process_spelling_still_matches_physically(
+        tmp_path, monkeypatch):
+    """The target environment: the process spells sys.executable relatively
+    while the captured absolute constant names the same physical file."""
+    link = tmp_path / "weird-interp"
+    link.symlink_to(sys.executable)
+    monkeypatch.setattr(sys, "executable", os.path.relpath(sys.executable))
+    assert census._is_interpreter(str(link))
+
+
+def test_a_different_program_with_the_same_basename_is_refused(tmp_path):
+    """A different program with the same basename as the accepted link is not
+    the process interpreter, so it stays a wrapper refusal."""
+    other = tmp_path / "weird-interp"
+    other.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    other.chmod(0o755)
+    assert not census._is_interpreter(str(other))
+    line = census._miss(
+        [str(other), "-m", "pytest", "-p", "no:randomly"], None, {})
+    assert line is not None and "starts through" in line, line
+
+
+def test_a_standard_named_interpreter_is_still_accepted():
+    assert census._is_interpreter("python3.12")
+
+
+def test_a_missing_word_is_refused_without_a_traceback(tmp_path):
+    missing = tmp_path / "no-such-interp"
+    assert not census._is_interpreter(str(missing))
 
 
 def test_a_blocked_launch_through_such_a_program_is_refused_before_it_starts(census_state):

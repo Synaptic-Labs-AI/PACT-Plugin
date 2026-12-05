@@ -69,8 +69,11 @@ refused whether or not it does:
   `-m coverage run ...` forms. An interpreter is a word named `python`, `pypy`,
   `ipython`, `graalpy` or `pyston`, each optionally with a version and one letter
   (`python3`, `python3.12`, `python3.12t`, `pythonw`, `pypy3.10`, `ipython3`),
-  the Windows launcher `py` or `pyw`, any of these with `.exe`, or
-  sys.executable. Its short and long options before `-m` are stepped over,
+  the Windows launcher `py` or `pyw`, any of these with `.exe`, or a word
+  that resolves to the same physical file as the process interpreter (the
+  absolute path captured at import is accepted even under a relative
+  `sys.executable` spelling, and a renamed interpreter still counts). Its
+  short and long options before `-m` are stepped over,
   including the values of `-W`, `-X` and `--check-hash-based-pycs`, and the
   launcher's `-3`, `-3.12`, `-3.12-arm64` and `-V:<tag>` (`-V:3.12`,
   `-V:Anaconda3/3.12`), each read as one option whose letters are not options.
@@ -1079,7 +1082,61 @@ def _is_pytest_script(word):
     return bool(_PYTEST_PROGRAM.match(_command_name(word))) or parts[-2:] == ["pytest", "__main__.py"]
 
 
+def _capture_process_interpreter():
+    """The process interpreter's absolute path, captured once at import.
+
+    The census loads at session start, before fixtures chdir, so a relative
+    sys.executable (a relative PATH entry) resolves against the start
+    directory here. An embedded or copied rig with a non-string or empty
+    sys.executable yields None rather than an import-time crash.
+    """
+    executable = sys.executable
+    if not isinstance(executable, str) or not executable:
+        return None
+    if os.path.isabs(executable):
+        return executable
+    try:
+        return os.path.join(
+            os.path.realpath(os.path.dirname(executable)),
+            os.path.basename(executable),
+        )
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+_PROCESS_INTERPRETER = _capture_process_interpreter()
+
+
+def _same_file_as_process_interpreter(word):
+    """True when `word` names the process interpreter's physical file.
+
+    Physical identity, not spelling: a process started through a relative
+    PATH entry spells sys.executable relatively while the captured absolute
+    constant names the same file, and a renamed or copied interpreter matches
+    no name regex. The comparison against the import-time capture does not
+    depend on a later chdir. A non-string, missing or unstattable word is not
+    an interpreter; no exception escapes.
+    """
+    if not isinstance(word, str) or not word:
+        return False
+    executable = sys.executable
+    if isinstance(executable, str) and word == executable:
+        return True
+    if _PROCESS_INTERPRETER is None:
+        return False
+    if word == _PROCESS_INTERPRETER:
+        return True
+    try:
+        return os.path.samefile(word, _PROCESS_INTERPRETER)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def _is_interpreter(word):
+    if not isinstance(word, str):
+        return False
+    if _same_file_as_process_interpreter(word):
+        return True
     name = _command_name(word)
     return bool(_INTERPRETER.match(name)) or name in _LAUNCHERS or word == sys.executable
 

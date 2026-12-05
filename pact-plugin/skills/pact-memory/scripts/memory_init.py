@@ -39,7 +39,10 @@ from pathlib import Path
 # would resolve a relative sys.executable (relative PATH entry) against
 # whatever directory a chdir'ing caller left behind. An already-absolute
 # spelling passes through BYTE-IDENTICALLY; a relative one resolves its
-# DIRECTORY physically with os.path.realpath and keeps the basename.
+# DIRECTORY physically with os.path.realpath and keeps the basename, so the
+# interpreter NAME is preserved. The environment is not always preserved: a
+# directory-symlink PATH entry resolves physically into the venv, so the
+# child may enter the venv environment even though the parent did not.
 #
 # A broken sys.executable does NOT raise here: an embedded-CPython host can
 # have an empty or non-string value and still import the memory stack. The

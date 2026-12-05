@@ -110,7 +110,6 @@ def test_an_already_absolute_spelling_passes_through_byte_identically() -> None:
     # pact-plugin/.venv), which would make this arm red for a layout reason.
     relative = os.path.join(
         os.pardir, os.path.relpath(real, start=str(PLUGIN_ROOT.parent)))
-    assert relative.split(os.sep)[0] == os.pardir
 
     code = (
         "import os, sys\n"

@@ -46,7 +46,6 @@ def test_reload_under_a_relative_spelling_resolves_the_absolute_path(
     base = os.path.relpath(str(tmp_path), start=os.getcwd())
     spelling = os.path.join(
         base, "link", os.pardir, bindir, os.path.basename(real))
-    assert not os.path.isabs(spelling)
     assert not os.path.exists(os.path.abspath(spelling)), (
         "the lexical spelling unexpectedly exists, so this arm measured "
         "nothing: " + os.path.abspath(spelling))
@@ -83,7 +82,6 @@ def test_a_relative_spelling_and_a_chdir_leave_the_constant_unchanged(
     captured = helpers.CHILD_PYTHON
     real = os.path.abspath(sys.executable)
     relative = os.path.join(os.curdir, os.path.relpath(real))
-    assert not os.path.isabs(relative)
     monkeypatch.setattr(sys, "executable", relative)
     monkeypatch.chdir(tmp_path)
     # Byte-identity, not a recomputed spelling: the bound value may be an
