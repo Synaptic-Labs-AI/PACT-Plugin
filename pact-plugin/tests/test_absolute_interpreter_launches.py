@@ -250,14 +250,14 @@ def _binding_raw_nodes(
     if hops <= 0 or not isinstance(node, ast.Name):
         return []
     found: list[ast.AST] = []
-    for binding in _bindings_for_name(node.id, anchor, parents):
+    for binding, binding_anchor in _bindings_for_name(node.id, anchor, parents):
         found.extend(
             _disallowed_raw(
                 binding,
                 module_names,
                 exec_names,
                 parents,
-                anchor,
+                binding_anchor,
                 hops - 1,
                 child_python_raw=child_python_raw,
                 helpers_raw=helpers_raw,
@@ -420,8 +420,11 @@ def _assignments_in_scope(scope: ast.AST) -> list[ast.AST]:
             current = stack.pop()
             if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                 continue
-            if isinstance(current, ast.Assign) or (
-                isinstance(current, ast.AnnAssign) and current.value is not None
+            if (
+                isinstance(current, ast.Assign)
+                or (isinstance(current, ast.AnnAssign)
+                    and current.value is not None)
+                or isinstance(current, ast.NamedExpr)
             ):
                 found.append(current)
             stack.extend(ast.iter_child_nodes(current))
@@ -431,6 +434,8 @@ def _assignments_in_scope(scope: ast.AST) -> list[ast.AST]:
 def _assigned_to_name(node: ast.AST, name: str) -> bool:
     if isinstance(node, ast.Assign):
         return any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
+    if isinstance(node, ast.NamedExpr):
+        return isinstance(node.target, ast.Name) and node.target.id == name
     return (
         isinstance(node, ast.AnnAssign)
         and isinstance(node.target, ast.Name)
@@ -685,24 +690,50 @@ def _env_update_values(
     return found
 
 
+def _parameter_default(scope: ast.AST, name: str) -> ast.AST | None:
+    """The default expression binding parameter ``name`` in ``scope``, if any."""
+    if not isinstance(
+        scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+    ):
+        return None
+    arguments = scope.args
+    positional = [*arguments.posonlyargs, *arguments.args]
+    first_default = len(positional) - len(arguments.defaults)
+    for index, argument in enumerate(positional):
+        if argument.arg == name and index >= first_default:
+            return arguments.defaults[index - first_default]
+    for argument, default in zip(arguments.kwonlyargs, arguments.kw_defaults):
+        if argument.arg == name:
+            return default
+    return None
+
+
 def _bindings_for_name(
     name: str, call: ast.AST, parents: dict[ast.AST, ast.AST]
-) -> list[ast.AST]:
-    """EVERY plain assignment to ``name`` in the enclosing scope chain.
+) -> list[tuple[ast.AST, ast.AST]]:
+    """(value, anchor) for every binding of ``name`` in the scope chain.
 
-    Container mutations (subscript assignments, ``+=`` with a list/tuple
-    literal, and ``.insert``/``.append``/``.extend``/``.remove``) are
-    inspected separately by ``_container_mutation_values``. Conservative by
-    design: a raw binding in any branch is a violation even when another
-    branch binds the name to CHILD_PYTHON. A false positive costs one
-    conversion; a false negative costs the class.
+    Assignments, annotated assignments and walrus targets bind a value.
+    A parameter default binds the parameter inside the function when the
+    caller omits the argument, so it counts too; it is evaluated in the
+    function's ENCLOSING scope, so it is anchored at the function definition,
+    while an assignment is anchored at the launch call. Container mutations
+    (subscript assignments, ``+=`` with a list/tuple literal, and
+    ``.insert``/``.append``/``.extend``/``.remove``) are inspected separately
+    by ``_container_mutation_values``. Conservative by design: a raw binding
+    in any branch is a violation even when another branch binds the name to
+    CHILD_PYTHON. A false positive costs one conversion; a false negative
+    costs the class.
     """
-    return [
-        node.value  # type: ignore[attr-defined]
-        for scope in _enclosing_scopes(call, parents)
-        for node in _assignments_in_scope(scope)
-        if _assigned_to_name(node, name)
-    ]
+    found: list[tuple[ast.AST, ast.AST]] = []
+    for scope in _enclosing_scopes(call, parents):
+        for node in _assignments_in_scope(scope):
+            if _assigned_to_name(node, name):
+                found.append((node.value, call))  # type: ignore[attr-defined]
+        default = _parameter_default(scope, name)
+        if default is not None:
+            found.append((default, scope))
+    return found
 
 
 def _function_body_values(call: ast.AST, tree: ast.AST) -> list[ast.AST]:
@@ -1745,6 +1776,25 @@ _SEEDED = {
         "executable='/bin/bash')\n",
         "direct",
     ),
+    "walrus": (
+        "import subprocess, sys\n"
+        "if (PY := sys.executable):\n"
+        "    subprocess.run([PY, 'x.py'])\n",
+        "alias",
+    ),
+    "parameter_default": (
+        "import subprocess, sys\n"
+        "def _run(program=sys.executable):\n"
+        "    subprocess.run([program, 'x.py'])\n",
+        "alias",
+    ),
+    "parameter_default_two_hop": (
+        "import subprocess, sys\n"
+        "PY = sys.executable\n"
+        "def _run(program=PY):\n"
+        "    subprocess.run([program, 'x.py'])\n",
+        "alias",
+    ),
     "alias_import": (
         "import subprocess\n"
         "from sys import executable\n"
@@ -2027,6 +2077,18 @@ _LEGITIMATE = {
         "from helpers import CHILD_PYTHON\n"
         "subprocess.run(args=['bash', '-c', f'{CHILD_PYTHON} run.py'], "
         "executable='/bin/bash')\n"
+    ),
+    "walrus_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "if (PY := CHILD_PYTHON):\n"
+        "    subprocess.run([PY, 'x.py'])\n"
+    ),
+    "parameter_default_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def _run(program=CHILD_PYTHON):\n"
+        "    subprocess.run([program, 'x.py'])\n"
     ),
     "bash_launch": (
         "import subprocess\n"
