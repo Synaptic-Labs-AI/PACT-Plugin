@@ -55,13 +55,17 @@ from typing import Any
 # host and refuse lazily at their install sites, so do not propagate this
 # eager raise into those two.
 # A bare name (`os.path.dirname` empty) is refused too: it would name
-# `<cwd>/<name>`.
+# `<cwd>/<name>`. A value containing NUL is refused whatever its spelling:
+# an ABSOLUTE NUL passes os.path.isabs and would be stored, then raise at
+# launch.
 if (not isinstance(sys.executable, str) or not sys.executable
-        or not os.path.dirname(sys.executable)):
+        or not os.path.dirname(sys.executable)
+        or "\x00" in sys.executable):
     raise RuntimeError(
         "helpers.CHILD_PYTHON needs a non-empty absolute sys.executable; "
         f"got {sys.executable!r}. A bare name has no directory component "
-        "and would name the working directory."
+        "and would name the working directory. A value containing NUL "
+        "cannot be used as a path."
     )
 try:
     CHILD_PYTHON = (

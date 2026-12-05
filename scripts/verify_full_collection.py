@@ -62,17 +62,20 @@ from pathlib import Path
 # directory-symlink PATH entry resolves physically into the venv, so the child
 # may enter the venv environment even though the parent did not.
 # A bare name (`os.path.dirname` empty) is refused too: it would name
-# `<cwd>/<name>`. A value that passes the component check but cannot be
-# resolved (an embedded NUL raises ValueError in realpath) is refused by the
-# wrapped resolution below.
+# `<cwd>/<name>`, and a value containing NUL is refused whatever its
+# spelling: an ABSOLUTE NUL passes os.path.isabs and would be stored, then
+# raise at launch. A value that passes the component check but cannot be
+# resolved (a NUL in the relative branch raises ValueError in realpath) is
+# refused by the wrapped resolution below.
 if (not isinstance(sys.executable, str) or not sys.executable
-        or not os.path.dirname(sys.executable)):
+        or not os.path.dirname(sys.executable)
+        or "\x00" in sys.executable):
     raise RuntimeError(
         "cannot run the full-collection guard: sys.executable is "
         f"{sys.executable!r}, which has no absolute form. An empty value or "
         "a bare name would name the working directory; a non-string value "
-        "fails inside os.path.isabs. Refusing at import rather than "
-        "launching the wrong path."
+        "fails inside os.path.isabs; a value containing NUL cannot be used "
+        "as a path. Refusing at import rather than launching the wrong path."
     )
 try:
     _ABSOLUTE_PYTHON = (

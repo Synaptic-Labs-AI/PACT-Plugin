@@ -72,7 +72,13 @@ THE GUARD REFUSES NINE SHAPES:
               ``Path(<accepted>).name`` and
               ``Path(<accepted>).stem`` (``Path`` or ``pathlib.Path``) keep
               one component and are refused; ``.parent`` keeps the whole
-              prefix and is not. The scan reads the direct program
+              prefix and is not. ``os.path.split(<accepted>)[i]``,
+              ``<accepted>.split('/', m)[j]`` and
+              ``<accepted>.rsplit('/', m)[j]`` are basename derivations at a
+              non-zero literal index; the string methods take a literal
+              ``'/'`` separator and an optional literal integer maxsplit.
+              Index 0 keeps the absolute prefix and is not refused. The scan
+              reads the direct program
               through two same-file Name bindings (``program = ...``,
               ``argv = [program, ...]``), a Name unpacked from a same-file
               call's returned tuple, a pytest-fixture parameter's same-file
@@ -201,7 +207,12 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     ``reverse`` make argv[0] unprovable; a slice or other subscript
     assignment is not modelled. ``Path`` is recognized only through a direct
     ``Path``/``pathlib.Path`` constructor for ``.name``/``.stem``; a Path
-    held in a name, a ``PurePath`` or another path class is not. A bare Name
+    held in a name, a ``PurePath`` or another path class is not. The
+    split/rsplit derivations are recognized only for ``os.path.split`` and
+    the string methods ``split``/``rsplit`` with a literal ``'/'``
+    separator, an optional literal integer maxsplit, and a literal non-zero
+    index; a non-literal index or separator, and a non-literal maxsplit, are
+    not followed. A bare Name
     counts as an accepted absolute form only when every same-file binding of
     it is accepted; a mixed binding is not accepted, and a name chained
     through a second name bound to an accepted form is not followed. A
@@ -581,6 +592,25 @@ def _is_path_constructor(node: ast.AST) -> bool:
     )
 
 
+def _literal_int(node: ast.AST) -> int | None:
+    """A literal integer, including a negated one; bools are not ints here."""
+    if (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, int)
+        and not isinstance(node.value, bool)
+    ):
+        return node.value
+    if (
+        isinstance(node, ast.UnaryOp)
+        and isinstance(node.op, ast.USub)
+        and isinstance(node.operand, ast.Constant)
+        and isinstance(node.operand.value, int)
+        and not isinstance(node.operand.value, bool)
+    ):
+        return -node.operand.value
+    return None
+
+
 def _is_relative_program(
     node: ast.AST,
     child_python_raw: bool = False,
@@ -608,8 +638,12 @@ def _is_relative_program(
     derivation refuses it.
     ``Path(<accepted>).name`` and ``Path(<accepted>).stem`` keep one
     component and are refused; ``.parent`` keeps the absolute prefix and is
-    not. A call that merely wraps the constant (``str(<accepted>)``) is not
-    judged; only the named forms are.
+    not. ``os.path.split(<accepted>)[i]``, ``<accepted>.split('/', m)[j]``
+    and ``<accepted>.rsplit('/', m)[j]`` are basename derivations at a
+    non-zero literal index, where the string methods take a literal ``'/'``
+    separator and an optional literal integer maxsplit; index 0 keeps the
+    absolute prefix and is not judged. A call that merely wraps the constant
+    (``str(<accepted>)``) is not judged; only the named forms are.
     """
     if _is_os_path_join(node):
         return _is_relative_join(
@@ -642,6 +676,36 @@ def _is_relative_program(
             and _contains_accepted_absolute(
                 constructor.args[0], child_python_raw, helpers_raw, resolve)
         )
+    if isinstance(node, ast.Subscript):
+        # split(x)[i] and rsplit(sep, 1)[j] are basename derivations at a
+        # non-zero literal index; index 0 keeps the absolute prefix.
+        index = _literal_int(node.slice)
+        if index is None or index == 0:
+            return False
+        value = node.value
+        if _is_os_path_call(value, "split"):
+            return bool(value.args) and _contains_accepted_absolute(
+                value.args[0], child_python_raw, helpers_raw, resolve)
+        if (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Attribute)
+            and value.func.attr in ("split", "rsplit")
+            and value.args
+            and _is_string_literal(value.args[0])
+            and value.args[0].value == "/"
+            and (
+                len(value.args) == 1
+                or (
+                    len(value.args) == 2
+                    and isinstance(value.args[1], ast.Constant)
+                    and isinstance(value.args[1].value, int)
+                    and not isinstance(value.args[1].value, bool)
+                )
+            )
+        ):
+            return _contains_accepted_absolute(
+                value.func.value, child_python_raw, helpers_raw, resolve)
+        return False
     if (isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "format"):
@@ -4201,6 +4265,30 @@ _SEEDED = {
         "    [] if flag else [os.path.basename(CHILD_PYTHON)])\n",
         "relative",
     ),
+    "relative_split_index_one": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([os.path.split(CHILD_PYTHON)[1]])\n",
+        "relative",
+    ),
+    "relative_split_index_minus_one": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([os.path.split(CHILD_PYTHON)[-1]])\n",
+        "relative",
+    ),
+    "relative_rsplit_basename": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([CHILD_PYTHON.rsplit('/', 1)[-1]])\n",
+        "relative",
+    ),
+    "relative_split_method_basename": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([CHILD_PYTHON.split('/')[-1]])\n",
+        "relative",
+    ),
     "relative_path_name": (
         "import subprocess\n"
         "from pathlib import Path\n"
@@ -4637,6 +4725,26 @@ _LEGITIMATE = {
         "from helpers import CHILD_PYTHON\n"
         "flag = True\n"
         "subprocess.run([] if flag else ['git'])\n"
+    ),
+    "split_index_zero_clean": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([os.path.split(CHILD_PYTHON)[0]])\n"
+    ),
+    "rsplit_index_zero_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([CHILD_PYTHON.rsplit('/', 1)[0]])\n"
+    ),
+    "split_method_index_zero_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([CHILD_PYTHON.split('/')[0]])\n"
+    ),
+    "subscript_not_split_clean": (
+        "import subprocess, sys\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([sys.argv[1], 'x'])\n"
     ),
     "path_parent_clean": (
         "import subprocess\n"

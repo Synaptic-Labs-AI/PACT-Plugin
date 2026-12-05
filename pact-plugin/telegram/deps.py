@@ -38,14 +38,18 @@ from pathlib import Path
 # A broken sys.executable does NOT raise here: check_dependencies() must stay
 # usable in an embedded host. The refusal is LAZY, at the install site.
 # A bare name (`os.path.dirname` empty) is refused too: it would name
-# `<cwd>/<name>`. A value that passes the component check but cannot be
-# resolved (an embedded NUL raises ValueError in realpath) is refused too,
-# rather than escaping as a bare exception from the resolution call.
+# `<cwd>/<name>`, and a value containing NUL is refused whatever its
+# spelling: an ABSOLUTE NUL passes os.path.isabs and would be stored, then
+# raise at launch. A value that passes the component check but cannot be
+# resolved (a NUL in the relative branch raises ValueError in realpath) is
+# refused too, rather than escaping as a bare exception from the resolution
+# call.
 try:
     _ABSOLUTE_PYTHON: str | None = (
         None
         if (not isinstance(sys.executable, str) or not sys.executable
-            or not os.path.dirname(sys.executable))
+            or not os.path.dirname(sys.executable)
+            or "\x00" in sys.executable)
         else (
             sys.executable
             if os.path.isabs(sys.executable)

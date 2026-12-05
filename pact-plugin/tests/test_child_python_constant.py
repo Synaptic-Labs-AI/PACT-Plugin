@@ -94,10 +94,12 @@ def test_a_broken_or_unresolvable_executable_is_refused_at_import(
         monkeypatch) -> None:
     """A bare name would make os.path.dirname('python3') empty and the
     realpath join name the working directory, so it is refused too. A NUL
-    makes os.path.realpath raise ValueError, which must surface as the same
-    documented refusal rather than a bare resolution error."""
+    makes os.path.realpath raise ValueError when the spelling is relative,
+    and an ABSOLUTE NUL passes os.path.isabs and would otherwise be stored;
+    both must surface as the same documented refusal rather than a bare
+    resolution error or a stored unusable path."""
     original = sys.executable
-    for bad in ("", None, "python3", "a\x00b/bin/python3"):
+    for bad in ("", None, "python3", "a\x00b/bin/python3", "/a\x00b/bin/python3"):
         monkeypatch.setattr(sys, "executable", bad)
         try:
             with pytest.raises(RuntimeError):

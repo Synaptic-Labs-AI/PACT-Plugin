@@ -251,8 +251,8 @@ def test_the_relative_branch_resolves_the_physical_directory(
 
 
 @pytest.mark.parametrize(
-    "broken", ["", None, "python3", "a\x00b/bin/python3"],
-    ids=["empty", "non-string", "bare-name", "nul"])
+    "broken", ["", None, "python3", "a\x00b/bin/python3", "/a\x00b/bin/python3"],
+    ids=["empty", "non-string", "bare-name", "nul", "absolute-nul"])
 @pytest.mark.parametrize("script,label", [
     (RUNNER, "cannot launch the fast suite"),
     (VERIFIER, "cannot run the full-collection guard"),

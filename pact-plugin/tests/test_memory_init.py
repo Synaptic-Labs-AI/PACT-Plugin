@@ -3967,11 +3967,25 @@ def test_the_constant_is_none_for_a_bare_name_executable_in_a_child():
 
 
 def test_the_constant_is_none_for_a_nul_executable_without_raising_in_a_child():
-    """A NUL passes the empty/bare-name check and makes os.path.realpath
-    raise ValueError; the lazy capture must still import and yield None."""
+    """A RELATIVE NUL makes os.path.realpath raise ValueError; the lazy
+    capture must still import and yield None."""
     proc = _memory_child(
         "import sys\n"
         "sys.executable = 'a\\x00b/bin/python3'\n"
+        "import scripts.memory_init as m\n"
+        "print('IMPORTED')\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert "IMPORTED" in proc.stdout, proc.stdout
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_constant_is_none_for_an_absolute_nul_executable_in_a_child():
+    """An ABSOLUTE NUL passes os.path.isabs and the passthrough would store
+    it; the component check must yield None instead."""
+    proc = _memory_child(
+        "import sys\n"
+        "sys.executable = '/a\\x00b/bin/python3'\n"
         "import scripts.memory_init as m\n"
         "print('IMPORTED')\n"
         "print('VALUE', m._ABSOLUTE_PYTHON)\n")
