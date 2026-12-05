@@ -63,14 +63,25 @@ if (not isinstance(sys.executable, str) or not sys.executable
         f"got {sys.executable!r}. A bare name has no directory component "
         "and would name the working directory."
     )
-CHILD_PYTHON = (
-    sys.executable
-    if os.path.isabs(sys.executable)
-    else os.path.join(
-        os.path.realpath(os.path.dirname(sys.executable)),
-        os.path.basename(sys.executable),
+try:
+    CHILD_PYTHON = (
+        sys.executable
+        if os.path.isabs(sys.executable)
+        else os.path.join(
+            os.path.realpath(os.path.dirname(sys.executable)),
+            os.path.basename(sys.executable),
+        )
     )
-)
+except (OSError, ValueError, TypeError) as exc:
+    # A value that passes the component check but cannot be resolved (an
+    # embedded NUL raises ValueError in realpath) is still a refusal, never
+    # a bare exception from the resolution call. The cause is embedded in
+    # the message and the chain is suppressed, so the documented refusal is
+    # the only exception rendered.
+    raise RuntimeError(
+        "helpers.CHILD_PYTHON needs a sys.executable that resolves to a "
+        f"filesystem path; got {sys.executable!r} ({exc})."
+    ) from None
 
 
 # =============================================================================

@@ -176,6 +176,25 @@ def test_bare_name_executable_is_refused_at_import() -> None:
     assert "'python3'" in proc.stderr
 
 
+def test_nul_executable_is_refused_with_the_documented_type() -> None:
+    """A NUL passes the component check and makes os.path.realpath raise
+    ValueError; the wrapped resolution must surface the documented refusal
+    instead of a bare ValueError."""
+    code = (
+        "import sys\n"
+        "sys.executable = 'a\\x00b/bin/python3'\n"
+        "import archive_pin\n"
+    )
+    proc = _run_child(CHILD_PYTHON, code)
+
+    assert proc.returncode != 0
+    assert "cannot launch the memory CLI" in proc.stderr
+    assert "which has no absolute form" in proc.stderr
+    assert repr("a\x00b/bin/python3") in proc.stderr
+    assert "RuntimeError" in proc.stderr
+    assert "ValueError" not in proc.stderr
+
+
 def test_the_launch_names_the_captured_constant(
         tmp_path: Path, monkeypatch) -> None:
     """The launch seam builds argv[0] from ``_ABSOLUTE_PYTHON``, not from a

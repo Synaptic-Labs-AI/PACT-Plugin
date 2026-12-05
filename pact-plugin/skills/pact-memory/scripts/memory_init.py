@@ -52,20 +52,25 @@ from pathlib import Path
 # refusal is LAZY, at the install site, so reads and writes keep working when
 # no pip child would ever run.
 # A bare name (`os.path.dirname` empty) is refused too: it would name
-# `<cwd>/<name>`.
-_ABSOLUTE_PYTHON: str | None = (
-    None
-    if (not isinstance(sys.executable, str) or not sys.executable
-        or not os.path.dirname(sys.executable))
-    else (
-        sys.executable
-        if os.path.isabs(sys.executable)
-        else os.path.join(
-            os.path.realpath(os.path.dirname(sys.executable)),
-            os.path.basename(sys.executable),
+# `<cwd>/<name>`. A value that passes the component check but cannot be
+# resolved (an embedded NUL raises ValueError in realpath) is refused too,
+# rather than escaping as a bare exception from the resolution call.
+try:
+    _ABSOLUTE_PYTHON: str | None = (
+        None
+        if (not isinstance(sys.executable, str) or not sys.executable
+            or not os.path.dirname(sys.executable))
+        else (
+            sys.executable
+            if os.path.isabs(sys.executable)
+            else os.path.join(
+                os.path.realpath(os.path.dirname(sys.executable)),
+                os.path.basename(sys.executable),
+            )
         )
     )
-)
+except (OSError, ValueError, TypeError):
+    _ABSOLUTE_PYTHON = None
 
 # Configure logging
 logger = logging.getLogger(__name__)

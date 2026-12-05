@@ -84,7 +84,9 @@ from fast_suite_selection import (  # noqa: E402  (path must precede import)
 # directory-symlink PATH entry resolves physically into the venv, so the child
 # may enter the venv environment even though the parent did not.
 # A bare name (`os.path.dirname` empty) is refused too: it would name
-# `<cwd>/<name>`.
+# `<cwd>/<name>`. A value that passes the component check but cannot be
+# resolved (an embedded NUL raises ValueError in realpath) is refused by the
+# wrapped resolution below.
 if (not isinstance(sys.executable, str) or not sys.executable
         or not os.path.dirname(sys.executable)):
     raise RuntimeError(
@@ -94,14 +96,23 @@ if (not isinstance(sys.executable, str) or not sys.executable
         "fails inside os.path.isabs. Refusing at import rather than "
         "launching the wrong path."
     )
-_ABSOLUTE_PYTHON = (
-    sys.executable
-    if os.path.isabs(sys.executable)
-    else os.path.join(
-        os.path.realpath(os.path.dirname(sys.executable)),
-        os.path.basename(sys.executable),
+try:
+    _ABSOLUTE_PYTHON = (
+        sys.executable
+        if os.path.isabs(sys.executable)
+        else os.path.join(
+            os.path.realpath(os.path.dirname(sys.executable)),
+            os.path.basename(sys.executable),
+        )
     )
-)
+except (OSError, ValueError, TypeError) as exc:
+    # The cause is embedded in the message and the chain is suppressed, so
+    # the documented refusal is the only exception rendered.
+    raise RuntimeError(
+        "cannot launch the fast suite: sys.executable is "
+        f"{sys.executable!r}, which has no absolute form: {exc}. Refusing "
+        "at import rather than launching the wrong path."
+    ) from None
 
 SCHEMA_VERSION = 2
 _TAIL_LINES = 400

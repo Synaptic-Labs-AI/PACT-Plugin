@@ -57,17 +57,25 @@ THE GUARD REFUSES NINE SHAPES:
               The structural proof does not evaluate string composition, so
               that group is refused even when its literal prefix happens to
               be absolute. A ``+`` chain with ANY List/Tuple operand is list
-              assembly: only the leftmost container's first element (or the
-              leftmost Name's bindings) supplies argv[0], so
-              ``[CHILD_PYTHON] + argv`` and ``argv + [CHILD_PYTHON]`` stay
-              accepted. A chain with NO container operand is string
-              concatenation, and every operand is scanned for an accepted
-              form, wherever it sits. The scan reads the direct program
+              assembly: only the leftmost NON-EMPTY container's first element
+              (or the leftmost non-empty position's Name bindings) supplies
+              argv[0], so ``[CHILD_PYTHON] + argv`` and
+              ``argv + [CHILD_PYTHON]`` stay accepted while a leading empty
+              literal is skipped and the next container is judged. A chain
+              with NO container operand is string concatenation, and every
+              operand is scanned for an accepted form, wherever it sits. An
+              ``IfExp`` in program position is refused when EITHER arm is a
+              relative derivation. ``Path(<accepted>).name`` and
+              ``Path(<accepted>).stem`` (``Path`` or ``pathlib.Path``) keep
+              one component and are refused; ``.parent`` keeps the whole
+              prefix and is not. The scan reads the direct program
               through two same-file Name bindings (``program = ...``,
               ``argv = [program, ...]``), a Name unpacked from a same-file
               call's returned tuple, a pytest-fixture parameter's same-file
-              fixture returns, the leftmost Name of a ``+`` chain, an
-              index-0 container mutation, and a call-site argument for a
+              fixture returns, the leftmost Name of a ``+`` chain after any
+              leading empty literal, an index-0 container mutation, the
+              first element an EMPTY container receives from
+              ``append``/``extend``/``+=``, and a call-site argument for a
               helper that launches it. A bare Name counts as an accepted
               absolute form when EVERY same-file binding of it is an accepted
               form (zero bindings or any non-accepted binding does not), so
@@ -175,15 +183,25 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     ``import helpers as <alias>``
   - the relative scan follows two same-file Name hops (including a Name
     unpacked from a same-file call's returned tuple, a pytest-fixture
-    parameter's fixture returns, and the leftmost Name of a ``+`` chain), an
-    index-0 container mutation, and a call-site argument for a same-file
-    helper that launches it. A bare Name counts as an accepted absolute form
-    only when every same-file binding of it is accepted; a mixed binding is
-    not accepted, and a name chained through a second name bound to an
-    accepted form is not followed. A derived relative value reached through a
-    star/slice, another index, a dict-held program, an attribute-held
-    container, a deeper binding chain, a bare-Name return from a helper, or a
-    join component spread through ``*args`` is not followed
+    parameter's fixture returns, and the leftmost Name of a ``+`` chain after
+    any leading empty literal), an index-0 container mutation, the first
+    element an EMPTY container receives from ``append``/``extend``/``+=``,
+    and a call-site argument for a same-file helper that launches it. The
+    empty-container state is tracked per enclosing scope in source order; a
+    scope starts unknown, a rebinding is read only when it occurs in that
+    scope, and a loop's iteration count is not modelled (source order is).
+    ``clear()`` returns the state to empty; ``pop``, ``remove``, ``sort`` and
+    ``reverse`` make argv[0] unprovable; a slice or other subscript
+    assignment is not modelled. ``Path`` is recognized only through a direct
+    ``Path``/``pathlib.Path`` constructor for ``.name``/``.stem``; a Path
+    held in a name, a ``PurePath`` or another path class is not. A bare Name
+    counts as an accepted absolute form only when every same-file binding of
+    it is accepted; a mixed binding is not accepted, and a name chained
+    through a second name bound to an accepted form is not followed. A
+    derived relative value reached through a star/slice, another index, a
+    dict-held program, an attribute-held container, a deeper binding chain, a
+    bare-Name return from a helper, or a join component spread through
+    ``*args`` is not followed
   - capture timing: the constant is absolute only when it is imported. A
     module imported AFTER a chdir in a relative-spelled process captures the
     working directory's spelling, which no import-time capture can prevent
@@ -541,6 +559,21 @@ def _add_operands(node: ast.BinOp) -> list[ast.AST]:
     return operands
 
 
+def _is_path_constructor(node: ast.AST) -> bool:
+    """``Path(...)`` or ``pathlib.Path(...)``."""
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id == "Path"
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr == "Path"
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "pathlib"
+    )
+
+
 def _is_relative_program(
     node: ast.AST,
     child_python_raw: bool = False,
@@ -559,8 +592,14 @@ def _is_relative_program(
     while ``[f'{CHILD_PYTHON}/x'] + argv`` is refused through that element.
     An ``os.path.join`` is relative when it has no provably absolute
     component and at least one component is a relative derivation of an
-    accepted form. A call that merely wraps the constant
-    (``str(<accepted>)``) is not judged; only the named forms are.
+    accepted form. Leading EMPTY literal containers are skipped before the
+    leftmost-container rule is applied, because a container that is empty
+    before the assembly takes argv[0] from the first element it receives.
+    An ``IfExp`` is judged by both arms: either arm can supply the program.
+    ``Path(<accepted>).name`` and ``Path(<accepted>).stem`` keep one
+    component and are refused; ``.parent`` keeps the absolute prefix and is
+    not. A call that merely wraps the constant (``str(<accepted>)``) is not
+    judged; only the named forms are.
     """
     if _is_os_path_join(node):
         return _is_relative_join(
@@ -568,6 +607,25 @@ def _is_relative_program(
     if _is_os_path_call(node, "basename") or _is_os_path_call(node, "relpath"):
         return bool(node.args) and _contains_accepted_absolute(
             node.args[0], child_python_raw, helpers_raw, resolve)
+    if isinstance(node, ast.IfExp):
+        # Either arm can supply argv[0], so a derivation in one arm is
+        # enough regardless of the runtime condition.
+        return (
+            _is_relative_program(
+                node.body, child_python_raw, helpers_raw, resolve)
+            or _is_relative_program(
+                node.orelse, child_python_raw, helpers_raw, resolve)
+        )
+    if isinstance(node, ast.Attribute) and node.attr in ("name", "stem"):
+        # Path(<accepted>).name / .stem drop every directory component;
+        # .parent keeps the absolute prefix and is not this shape.
+        constructor = node.value
+        return (
+            _is_path_constructor(constructor)
+            and bool(constructor.args)
+            and _contains_accepted_absolute(
+                constructor.args[0], child_python_raw, helpers_raw, resolve)
+        )
     if (isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "format"):
@@ -588,13 +646,20 @@ def _is_relative_program(
         operands = _add_operands(node)
         if any(isinstance(operand, (ast.List, ast.Tuple))
                for operand in operands):
-            # List assembly: only the leftmost container's first element
-            # supplies argv[0]; a later operand does not carry the program.
-            leftmost = operands[0]
+            # List assembly: only the leftmost NON-EMPTY container's first
+            # element supplies argv[0]. A leading empty literal contributes
+            # no element, so the next operand supplies index 0.
+            index = 0
+            while (index < len(operands)
+                   and isinstance(operands[index], (ast.List, ast.Tuple))
+                   and not operands[index].elts):
+                index += 1
+            if index >= len(operands):
+                return False
+            leftmost = operands[index]
             if isinstance(leftmost, (ast.List, ast.Tuple)):
-                head = leftmost.elts[0] if leftmost.elts else None
-                return head is not None and _is_relative_program(
-                    head, child_python_raw, helpers_raw, resolve)
+                return _is_relative_program(
+                    leftmost.elts[0], child_python_raw, helpers_raw, resolve)
             return _contains_accepted_absolute(
                 leftmost, child_python_raw, helpers_raw, resolve)
         # String concatenation: any operand can make the resulting program
@@ -702,10 +767,10 @@ def _relative_candidates(
 
     Follows ``name = <program>`` and ``argv = [<program>, ...]`` bindings, a
     Name unpacked from a same-file call's return tuple, and the leftmost Name
-    of a ``+`` chain (which is the operand that supplies the program), for
-    ``hops`` levels. Mirrors the raw scan's bounded binding walk; a deeper
-    chain, a dict-held program, an attribute-held container and a star/slice
-    are the documented residuals.
+    of a ``+`` chain after any leading empty literal (that position is the
+    operand that supplies the program), for ``hops`` levels. Mirrors the raw
+    scan's bounded binding walk; a deeper chain, a dict-held program, an
+    attribute-held container and a star/slice are the documented residuals.
     """
     found: list[ast.AST] = [node]
     if hops <= 0:
@@ -729,11 +794,14 @@ def _relative_candidates(
                 _relative_candidates(
                     element, element_anchor, parents, tree, hops - 1))
     elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        leftmost = node
-        while isinstance(leftmost, ast.BinOp) and isinstance(
-                leftmost.op, ast.Add):
-            leftmost = leftmost.left
-        if isinstance(leftmost, ast.Name):
+        operands = _add_operands(node)
+        index = 0
+        while (index < len(operands)
+               and isinstance(operands[index], (ast.List, ast.Tuple))
+               and not operands[index].elts):
+            index += 1
+        if index < len(operands) and isinstance(operands[index], ast.Name):
+            leftmost = operands[index]
             for binding, binding_anchor in _bindings_for_name(
                     leftmost.id, anchor, parents):
                 element = _program_element(binding)
@@ -761,8 +829,9 @@ def _relative_program_violations(
 
     Reads the direct program element through two same-file binding hops
     (including a Name unpacked from a same-file call's return tuple), the
-    first element of a same-file helper's return, and an
-    index-0 container mutation before the call. The marker is read from the
+    first element of a same-file helper's return, and an index-0 container
+    mutation or the first element an EMPTY container receives from
+    ``append``/``extend``/``+=`` before the call. The marker is read from the
     launch call's own lines, so it sanctions the launch it annotates and
     nothing else.
     """
@@ -2146,6 +2215,141 @@ def _container_mutation_values(
     return found
 
 
+_CONTAINER_EMPTY = "empty"
+_CONTAINER_NONEMPTY = "nonempty"
+_CONTAINER_UNKNOWN = "unknown"
+
+
+def _zero_subscript_target(target: ast.AST, name: str) -> bool:
+    """``name[0]`` as an assignment target."""
+    return (
+        isinstance(target, ast.Subscript)
+        and isinstance(target.value, ast.Name)
+        and target.value.id == name
+        and isinstance(target.slice, ast.Constant)
+        and target.slice.value == 0
+    )
+
+
+def _container_literal_state(value: ast.AST | None) -> str:
+    """Provable emptiness after a rebinding: a literal's element count."""
+    if isinstance(value, (ast.List, ast.Tuple)):
+        return _CONTAINER_EMPTY if not value.elts else _CONTAINER_NONEMPTY
+    return _CONTAINER_UNKNOWN
+
+
+def _container_state_after(
+    name: str,
+    statement: ast.AST,
+    state: str,
+    found: list[tuple[ast.AST, ast.AST]],
+) -> str:
+    """Advance the empty/nonempty/unknown state for one statement.
+
+    A value is appended to ``found`` when the statement supplies argv[0]:
+    always for an ``insert(0, ...)`` or a ``name[0]`` write, and for
+    ``append``/``extend``/``+=`` only when the state BEFORE the mutation
+    proves the container was empty.
+    """
+    if isinstance(statement, ast.Assign):
+        targets = statement.targets
+        if any(
+            isinstance(target, ast.Name) and target.id == name
+            for target in targets
+        ):
+            return _container_literal_state(statement.value)
+        if any(_zero_subscript_target(target, name) for target in targets):
+            found.append((statement.value, statement))
+            return _CONTAINER_NONEMPTY
+        if any(
+            isinstance(target, ast.Subscript)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == name
+            for target in targets
+        ):
+            return _CONTAINER_NONEMPTY
+        return state
+    if isinstance(statement, ast.AnnAssign):
+        if statement.value is None:
+            return state
+        if isinstance(statement.target, ast.Name) and statement.target.id == name:
+            return _container_literal_state(statement.value)
+        if _zero_subscript_target(statement.target, name):
+            found.append((statement.value, statement))
+            return _CONTAINER_NONEMPTY
+        if (
+            isinstance(statement.target, ast.Subscript)
+            and isinstance(statement.target.value, ast.Name)
+            and statement.target.value.id == name
+        ):
+            return _CONTAINER_NONEMPTY
+        return state
+    if isinstance(statement, ast.AugAssign):
+        target = statement.target
+        if isinstance(target, ast.Name) and target.id == name:
+            if (
+                isinstance(statement.op, ast.Add)
+                and isinstance(statement.value, (ast.List, ast.Tuple))
+            ):
+                if state == _CONTAINER_EMPTY and statement.value.elts:
+                    found.append((statement.value.elts[0], statement))
+                return (
+                    _CONTAINER_NONEMPTY
+                    if statement.value.elts
+                    else state
+                )
+            # Any other in-place op can change or empty the contents.
+            return _CONTAINER_UNKNOWN
+        if _zero_subscript_target(target, name):
+            found.append((statement.value, statement))
+            return _CONTAINER_NONEMPTY
+        if (
+            isinstance(target, ast.Subscript)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == name
+        ):
+            return _CONTAINER_NONEMPTY
+        return state
+    if (
+        isinstance(statement, ast.Call)
+        and isinstance(statement.func, ast.Attribute)
+        and isinstance(statement.func.value, ast.Name)
+        and statement.func.value.id == name
+    ):
+        attribute = statement.func.attr
+        if (
+            attribute == "insert"
+            and len(statement.args) >= 2
+            and isinstance(statement.args[0], ast.Constant)
+            and statement.args[0].value == 0
+        ):
+            found.append((statement.args[1], statement))
+            return _CONTAINER_NONEMPTY
+        if attribute == "append" and statement.args:
+            if state == _CONTAINER_EMPTY:
+                found.append((statement.args[0], statement))
+            return _CONTAINER_NONEMPTY
+        if attribute == "extend" and statement.args:
+            argument = statement.args[0]
+            if isinstance(argument, (ast.List, ast.Tuple)):
+                if state == _CONTAINER_EMPTY and argument.elts:
+                    found.append((argument.elts[0], statement))
+                return (
+                    _CONTAINER_NONEMPTY if argument.elts else state)
+            return (
+                _CONTAINER_NONEMPTY
+                if state == _CONTAINER_NONEMPTY
+                else _CONTAINER_UNKNOWN)
+        if attribute == "clear":
+            return _CONTAINER_EMPTY
+        if attribute in ("remove", "pop", "sort", "reverse"):
+            # These can change or remove argv[0]; a later append must not be
+            # read as supplying index 0.
+            return _CONTAINER_UNKNOWN
+        return state
+    return state
+
+
 def _container_program_mutation_values(
     name: str,
     call: ast.AST,
@@ -2153,48 +2357,29 @@ def _container_program_mutation_values(
 ) -> list[tuple[ast.AST, ast.AST]]:
     """(value, anchor) pairs written into argv[0] of ``name`` before ``call``.
 
-    Only ``name[0] = ...``, ``name[0] += ...`` and ``name.insert(0, ...)``
-    reach the program position; the other mutations the raw scan reads cannot
-    supply argv[0]. Positions after the call are not read.
+    A container provably EMPTY before a mutation takes argv[0] from that
+    mutation's first element, so ``argv = []; argv.append(x)`` supplies
+    ``x``, as do ``extend([x, ...])`` and ``+= [x, ...]`` with elements on
+    an empty container; ``insert(0, ...)`` and ``name[0] =`` always supply
+    index 0. The state is tracked per enclosing scope in source order and a
+    scope starts UNKNOWN, so a mutation is never attributed to a binding
+    outside the scope being read. ``clear`` returns to empty; ``pop``,
+    ``remove``, ``sort`` and ``reverse`` make argv[0] unprovable. Positions
+    after the call are not read.
     """
     found: list[tuple[ast.AST, ast.AST]] = []
     call_position = (call.lineno, call.col_offset)
+
+    def order(node: ast.AST) -> tuple[int, int]:
+        # Context nodes (Load/Store) carry no position; they are inert here.
+        return (getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
+
     for scope in _enclosing_scopes(call, parents):
-        for statement in _scope_nodes(scope):
-            position = (
-                getattr(statement, "lineno", call.lineno),
-                getattr(statement, "col_offset", call.col_offset),
-            )
-            if position >= call_position:
+        state = _CONTAINER_UNKNOWN
+        for statement in sorted(_scope_nodes(scope), key=order):
+            if order(statement) >= call_position:
                 continue
-            if isinstance(statement, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                targets = (
-                    statement.targets
-                    if isinstance(statement, ast.Assign)
-                    else [statement.target]
-                )
-                if statement.value is None:
-                    continue
-                if any(
-                    isinstance(target, ast.Subscript)
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id == name
-                    and isinstance(target.slice, ast.Constant)
-                    and target.slice.value == 0
-                    for target in targets
-                ):
-                    found.append((statement.value, statement))
-            elif (
-                isinstance(statement, ast.Call)
-                and isinstance(statement.func, ast.Attribute)
-                and statement.func.attr == "insert"
-                and isinstance(statement.func.value, ast.Name)
-                and statement.func.value.id == name
-                and len(statement.args) >= 2
-                and isinstance(statement.args[0], ast.Constant)
-                and statement.args[0].value == 0
-            ):
-                found.append((statement.args[1], statement))
+            state = _container_state_after(name, statement, state, found)
     return found
 
 
@@ -2860,6 +3045,24 @@ def _violations_in_file(
 _SCAN_TOKENS = ("executable", "CHILD_PYTHON")
 
 
+def _carries_scan_token(source: str, tree: ast.AST) -> bool:
+    """True when the raw source or a DECODED string constant names a token.
+
+    A string spelled with a unicode escape (``'\\u0065xecutable'``) carries
+    no token in the source text but its VALUE does, and the analysis reads
+    constant values. Testing only the raw source would skip such a file
+    before the analysis that can see it.
+    """
+    if any(token in source for token in _SCAN_TOKENS):
+        return True
+    return any(
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and any(token in node.value for token in _SCAN_TOKENS)
+        for node in ast.walk(tree)
+    )
+
+
 def find_violations(root: Path) -> list[Violation]:
     """Every refused site under ``root``, sorted by path and line.
 
@@ -2869,8 +3072,8 @@ def find_violations(root: Path) -> list[Violation]:
     -- a bare ``CHILD_PYTHON`` whose same-file bindings are not provably
     accepted absolute forms -- carries ``CHILD_PYTHON`` at the binding site.
     The source is ALWAYS parsed -- an unparsable file stays an ``error``
-    violation, never a skip -- and only files carrying a token get the full
-    analysis.
+    violation, never a skip -- and only files carrying a token in the raw
+    source or in a decoded string constant get the full analysis.
     """
     files = sorted(root.rglob("*.py"))
     if not files:
@@ -2901,7 +3104,7 @@ def _file_violations(
     except SyntaxError as exc:
         return [Violation(
             path, exc.lineno or 1, "error", f"SyntaxError: {exc.msg}", ())]
-    if not any(token in source for token in _SCAN_TOKENS):
+    if not _carries_scan_token(source, tree):
         return []
     if analyzed is not None:
         analyzed.append(path)
@@ -3876,6 +4079,78 @@ _SEEDED = {
         "    [__import__('sys').__dict__['executable'], '-c', 'pass'])\n",
         "direct",
     ),
+    "relative_empty_list_concat": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([] + [os.path.basename(CHILD_PYTHON), 'x.py'])\n",
+        "relative",
+    ),
+    "relative_empty_concat_name": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "argv = [os.path.basename(CHILD_PYTHON)]\n"
+        "subprocess.run([] + argv)\n",
+        "relative",
+    ),
+    "relative_empty_append": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "argv = []\n"
+        "argv.append(os.path.basename(CHILD_PYTHON))\n"
+        "subprocess.run(argv)\n",
+        "relative",
+    ),
+    "relative_empty_extend": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "argv = []\n"
+        "argv.extend([os.path.basename(CHILD_PYTHON), 'x.py'])\n"
+        "subprocess.run(argv)\n",
+        "relative",
+    ),
+    "relative_cleared_append": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "argv = ['git']\n"
+        "argv.clear()\n"
+        "argv.append(os.path.basename(CHILD_PYTHON))\n"
+        "subprocess.run(argv)\n",
+        "relative",
+    ),
+    "relative_empty_iadd": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "argv = []\n"
+        "argv += [os.path.basename(CHILD_PYTHON), 'x.py']\n"
+        "subprocess.run(argv)\n",
+        "relative",
+    ),
+    "relative_ifexp": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "flag = True\n"
+        "subprocess.run(\n"
+        "    [os.path.basename(CHILD_PYTHON) if flag else 'git'])\n",
+        "relative",
+    ),
+    "relative_path_name": (
+        "import subprocess\n"
+        "from pathlib import Path\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([Path(CHILD_PYTHON).name])\n",
+        "relative",
+    ),
+    "relative_path_stem": (
+        "import pathlib, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([pathlib.Path(CHILD_PYTHON).stem])\n",
+        "relative",
+    ),
+    "dynamic_escaped_executable": (
+        "import subprocess, sys\n"
+        "subprocess.run([getattr(sys, '\\u0065xecutable'), 'x.py'])\n",
+        "direct",
+    ),
 }
 
 _LEGITIMATE = {
@@ -4256,6 +4531,37 @@ _LEGITIMATE = {
         "subprocess.run(\n"
         "    [getattr(__import__('os'), 'executable'), '-c', 'pass'])\n"
     ),
+    "empty_mutation_nonempty_clean": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "argv = ['git']\n"
+        "argv.append(os.path.basename(CHILD_PYTHON))\n"
+        "subprocess.run(argv)\n"
+    ),
+    "empty_mutation_after_append_clean": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "argv = []\n"
+        "argv.append('git')\n"
+        "argv.append(os.path.basename(CHILD_PYTHON))\n"
+        "subprocess.run(argv)\n"
+    ),
+    "ifexp_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "flag = True\n"
+        "subprocess.run([CHILD_PYTHON if flag else 'git'])\n"
+    ),
+    "path_parent_clean": (
+        "import subprocess\n"
+        "from pathlib import Path\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([Path(CHILD_PYTHON).parent])\n"
+    ),
+    "escaped_non_program_clean": (
+        "import subprocess, sys\n"
+        "subprocess.run([getattr(sys, '\\u0076ersion'), 'x.py'])\n"
+    ),
 }
 
 
@@ -4431,6 +4737,37 @@ def test_the_token_prefilter_keeps_errors_and_violations(tmp_path: Path) -> None
         ("direct", "c_raw.py"),
         ("alias", "d_child.py"),
     ], reported
+
+
+def test_the_token_prefilter_reads_decoded_string_constants(
+        tmp_path: Path) -> None:
+    """A token present only as a decoded escape still selects the file.
+
+    ``e_escaped.py`` spells the attribute with ``\\u0065xecutable``: its
+    source text carries no scan token while the constant VALUE does, and the
+    analysis reads values, so the prefilter must too. The control carries the
+    same escape shape with a non-token value and stays unanalyzed.
+    """
+    corpus = tmp_path / "prefilter_decoded"
+    corpus.mkdir()
+    (corpus / "e_escaped.py").write_text(
+        "import subprocess, sys\n"
+        "subprocess.run([getattr(sys, '\\u0065xecutable'), 'x.py'])\n",
+        encoding="utf-8",
+    )
+    (corpus / "f_escaped_control.py").write_text(
+        "import subprocess, sys\n"
+        "subprocess.run([getattr(sys, '\\u0076ersion'), 'x.py'])\n",
+        encoding="utf-8",
+    )
+    analyzed: list[Path] = []
+    for path in sorted(corpus.glob("*.py")):
+        _file_violations(path, corpus, analyzed=analyzed)
+    assert [path.name for path in analyzed] == ["e_escaped.py"]
+    assert [
+        (violation.category, violation.path.name)
+        for violation in find_violations(corpus)
+    ] == [("direct", "e_escaped.py")]
 
 
 @pytest.mark.parametrize("name", sorted(_SEEDED))

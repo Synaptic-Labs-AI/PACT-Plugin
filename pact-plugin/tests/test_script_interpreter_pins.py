@@ -251,19 +251,23 @@ def test_the_relative_branch_resolves_the_physical_directory(
 
 
 @pytest.mark.parametrize(
-    "broken", ["", None, "python3"], ids=["empty", "non-string", "bare-name"])
+    "broken", ["", None, "python3", "a\x00b/bin/python3"],
+    ids=["empty", "non-string", "bare-name", "nul"])
 @pytest.mark.parametrize("script,label", [
     (RUNNER, "cannot launch the fast suite"),
     (VERIFIER, "cannot run the full-collection guard"),
 ], ids=["fast-suite", "full-collection"])
 def test_a_broken_executable_is_refused_at_import(
         script: Path, label: str, broken: str | None) -> None:
-    """A sys.executable with no absolute form is refused when the script is
-    imported, before it can build a child argv from the working directory.
+    """A sys.executable with no absolute form, or one that passes the
+    component check but cannot be resolved (a NUL), is refused when the
+    script is imported, before it can build a child argv from the working
+    directory.
 
     The refusal is an import-time raise, so its traceback is expected; this
     arm asserts the named message and the script's own path, not the absence
-    of a traceback.
+    of a traceback. The NUL value would otherwise escape as a bare ValueError
+    from os.path.realpath, so the type is pinned too.
     """
     code = (
         "import importlib.util\n"
@@ -283,3 +287,5 @@ def test_a_broken_executable_is_refused_at_import(
     assert repr(broken) in proc.stderr, proc.stderr
     assert str(script) in proc.stderr, proc.stderr
     assert "IMPORTED" not in proc.stdout, proc.stdout
+    assert "RuntimeError" in proc.stderr, proc.stderr
+    assert "ValueError" not in proc.stderr, proc.stderr
