@@ -14,7 +14,8 @@ The raw spelling includes its one-level import aliases: ``import sys as s``
 same-file bindings for up to two hops, so ``abspath(PY)``, ``dirname(PY)``,
 ``#!{PY}`` and ``executable=PY`` are in the class wherever they appear.
 ``tests/helpers.py`` exports ``CHILD_PYTHON``, the absolute path captured at
-import; in-scope launches must use it, or ``helpers.CHILD_PYTHON``.
+import; in-scope launches must use it, or ``helpers.CHILD_PYTHON`` while the
+file binds ``helpers`` with a module import and does not shadow it.
 
 THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
 
@@ -43,7 +44,8 @@ THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
 ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name, while every same-file
 assignment of that name is a provably accepted absolute form (the real
 ``<scan_root>/helpers.py`` is exempt because it defines the constant; a
-same-named file elsewhere is not), ``helpers.CHILD_PYTHON``, and
+same-named file elsewhere is not), ``helpers.CHILD_PYTHON`` only while the
+file binds ``helpers`` by module import and binds it in no other way, and
 ``os.path.dirname(<accepted absolute form>)``.
 ``os.path.abspath(<raw sys.executable>)`` is refused: it absolutizes at call
 time, so a launch after a chdir resolves against the wrong directory.
@@ -83,8 +85,13 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     lambdas, other-module functions, a return of a global name, an
     attribute-held local (``self.path``), and a local bound by a
     non-assignment form are not resolved
-  - an assignment to the ``helpers.CHILD_PYTHON`` attribute is not modeled;
-    that attribute form is accepted by name
+  - the ``helpers.CHILD_PYTHON`` attribute form is accepted only while the
+    file binds ``helpers`` with a module import and binds that name in no
+    other way; the check is file-wide, like the bare-name allow-list, so a
+    parameter or local named ``helpers`` in ANY function disables the form
+    for the WHOLE file. An assignment to the attribute itself is not
+    modeled, and ``import helpers as h`` / ``h.CHILD_PYTHON`` is not an
+    accepted spelling (the alias form stays a blind spot)
   - capture timing: the constant is absolute only when it is imported. A
     module imported AFTER a chdir in a relative-spelled process captures the
     working directory's spelling, which no import-time capture can prevent
@@ -188,12 +195,19 @@ def _contains_raw(node: ast.AST, module_names: set[str], exec_names: set[str]) -
     )
 
 
-def _is_accepted_absolute(node: ast.AST, child_python_raw: bool = False) -> bool:
+def _is_accepted_absolute(
+    node: ast.AST,
+    child_python_raw: bool = False,
+    helpers_raw: bool = False,
+) -> bool:
     """True when every raw sys.executable in ``node`` is made absolute.
 
     ``child_python_raw`` is the file-level flag for a same-file assignment to
     the bare name ``CHILD_PYTHON`` whose value is not a provably accepted
     absolute form; when set, the name is not an accepted form.
+    ``helpers_raw`` is the file-level flag for an attribute spelling whose
+    ``helpers`` root is not a module import or is rebound or shadowed
+    anywhere in the file; when set, the attribute is not an accepted form.
     """
     if isinstance(node, ast.Name) and node.id == "CHILD_PYTHON":
         return not child_python_raw
@@ -203,9 +217,10 @@ def _is_accepted_absolute(node: ast.AST, child_python_raw: bool = False) -> bool
         and isinstance(node.value, ast.Name)
         and node.value.id == "helpers"
     ):
-        return True
+        return not helpers_raw
     if _is_os_path_call(node, "dirname") and node.args:
-        return _is_accepted_absolute(node.args[0], child_python_raw)
+        return _is_accepted_absolute(
+            node.args[0], child_python_raw, helpers_raw)
     return False
 
 
@@ -217,6 +232,7 @@ def _binding_raw_nodes(
     anchor: ast.AST,
     hops: int,
     child_python_raw: bool = False,
+    helpers_raw: bool = False,
 ) -> list[ast.AST]:
     """Raw references reached through a Name's same-file bindings, one hop."""
     if hops <= 0 or not isinstance(node, ast.Name):
@@ -232,6 +248,7 @@ def _binding_raw_nodes(
                 anchor,
                 hops - 1,
                 child_python_raw=child_python_raw,
+                helpers_raw=helpers_raw,
             )
         )
     return found
@@ -245,6 +262,7 @@ def _disallowed_raw(
     anchor: ast.AST,
     hops: int = 2,
     child_python_raw: bool = False,
+    helpers_raw: bool = False,
 ) -> list[ast.AST]:
     """Raw interpreter references in ``node`` not wrapped in an absolute form.
 
@@ -254,8 +272,10 @@ def _disallowed_raw(
     class. ``hops`` bounds the binding chain (two), leaving three or more
     hops unresolved. ``child_python_raw`` invalidates the bare-name
     ``CHILD_PYTHON`` allow-list for a file that assigns the name a raw value.
+    ``helpers_raw`` invalidates the ``helpers.CHILD_PYTHON`` attribute form
+    for a file whose ``helpers`` root is not an unshadowed module import.
     """
-    if _is_accepted_absolute(node, child_python_raw):
+    if _is_accepted_absolute(node, child_python_raw, helpers_raw):
         return []
     found: list[ast.AST] = []
     if _is_raw_sys_executable(node, module_names, exec_names):
@@ -268,6 +288,16 @@ def _disallowed_raw(
         # The file binds the name in a form the value scan cannot see; the
         # bare name itself is the violation.
         found.append(node)
+    elif (
+        helpers_raw
+        and isinstance(node, ast.Attribute)
+        and node.attr == "CHILD_PYTHON"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "helpers"
+    ):
+        # The file does not establish `helpers` as the imported module; the
+        # attribute spelling itself is the violation.
+        found.append(node)
     else:
         found.extend(
             _binding_raw_nodes(
@@ -278,6 +308,7 @@ def _disallowed_raw(
                 anchor,
                 hops,
                 child_python_raw=child_python_raw,
+                helpers_raw=helpers_raw,
             )
         )
     for child in ast.iter_child_nodes(node):
@@ -290,6 +321,7 @@ def _disallowed_raw(
                 anchor,
                 hops,
                 child_python_raw=child_python_raw,
+                helpers_raw=helpers_raw,
             )
         )
     return found
@@ -406,19 +438,19 @@ def _subscribed_to_name(node: ast.AST, name: str) -> bool:
     )
 
 
-def _assigned_child_python_values(tree: ast.AST) -> list[ast.AST]:
-    """Values assigned to the bare name ``CHILD_PYTHON`` anywhere in this file."""
+def _assigned_values(tree: ast.AST, name: str) -> list[ast.AST]:
+    """Values assigned to the bare name ``name`` anywhere in this file."""
     values: list[ast.AST] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == "CHILD_PYTHON"
+            isinstance(target, ast.Name) and target.id == name
             for target in node.targets
         ):
             values.append(node.value)
         elif (
             isinstance(node, ast.AnnAssign)
             and isinstance(node.target, ast.Name)
-            and node.target.id == "CHILD_PYTHON"
+            and node.target.id == name
             and node.value is not None
         ):
             values.append(node.value)
@@ -438,17 +470,19 @@ def _target_names(node: ast.AST) -> list[str]:
     return names
 
 
-def _child_python_other_binding_forms(tree: ast.AST) -> list[str]:
-    """Binding forms of bare ``CHILD_PYTHON`` other than a plain assignment.
+def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
+    """Binding forms of ``name`` other than its allow-listed import.
 
-    A plain ``CHILD_PYTHON = <accepted absolute>`` stays clean; every other
-    binding form invalidates the bare-name allow-list because the value it
-    supplies is not visible to the assignment scan.
+    A plain same-file assignment stays subject to the separate value scan
+    (``CHILD_PYTHON``); every other binding form invalidates the allow-list
+    because the value it supplies is not visible to that scan. The
+    allow-listed imports are ``from helpers import CHILD_PYTHON`` for the
+    bare constant and ``import helpers`` for the module root.
     """
     forms: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if node.name == "CHILD_PYTHON":
+            if node.name == name:
                 forms.append("def name")
             arguments = node.args
             declared = [
@@ -460,7 +494,7 @@ def _child_python_other_binding_forms(tree: ast.AST) -> list[str]:
                 declared.append(arguments.vararg)
             if arguments.kwarg is not None:
                 declared.append(arguments.kwarg)
-            if any(argument.arg == "CHILD_PYTHON" for argument in declared):
+            if any(argument.arg == name for argument in declared):
                 forms.append("parameter")
         elif isinstance(node, ast.Lambda):
             arguments = node.args
@@ -473,57 +507,78 @@ def _child_python_other_binding_forms(tree: ast.AST) -> list[str]:
                 declared.append(arguments.vararg)
             if arguments.kwarg is not None:
                 declared.append(arguments.kwarg)
-            if any(argument.arg == "CHILD_PYTHON" for argument in declared):
+            if any(argument.arg == name for argument in declared):
                 forms.append("parameter")
-        elif isinstance(node, ast.ClassDef) and node.name == "CHILD_PYTHON":
+        elif isinstance(node, ast.ClassDef) and node.name == name:
             forms.append("class name")
         elif isinstance(node, (ast.For, ast.AsyncFor)):
-            if "CHILD_PYTHON" in _target_names(node.target):
+            if name in _target_names(node.target):
                 forms.append("for target")
         elif isinstance(node, ast.withitem):
-            if node.optional_vars is not None and "CHILD_PYTHON" in _target_names(
+            if node.optional_vars is not None and name in _target_names(
                 node.optional_vars
             ):
                 forms.append("with-as")
         elif isinstance(node, ast.NamedExpr):
-            if isinstance(node.target, ast.Name) and node.target.id == "CHILD_PYTHON":
+            if isinstance(node.target, ast.Name) and node.target.id == name:
                 forms.append("walrus")
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             for generator in node.generators:
-                if "CHILD_PYTHON" in _target_names(generator.target):
+                if name in _target_names(generator.target):
                     forms.append("comprehension target")
-        elif isinstance(node, ast.ExceptHandler) and node.name == "CHILD_PYTHON":
+        elif isinstance(node, ast.ExceptHandler) and node.name == name:
             forms.append("except-as")
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 if not (
-                    isinstance(target, ast.Name) and target.id == "CHILD_PYTHON"
-                ) and "CHILD_PYTHON" in _target_names(target):
+                    isinstance(target, ast.Name) and target.id == name
+                ) and name in _target_names(target):
                     forms.append("unpacking")
         elif isinstance(node, ast.AugAssign):
-            if isinstance(node.target, ast.Name) and node.target.id == "CHILD_PYTHON":
+            if isinstance(node.target, ast.Name) and node.target.id == name:
                 forms.append("augassign")
         elif isinstance(node, ast.Import):
-            if any(alias.asname == "CHILD_PYTHON" for alias in node.names):
-                forms.append("import alias")
-        elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
-                if (alias.asname or alias.name) != "CHILD_PYTHON":
+                bound = alias.asname or alias.name.split(".")[0]
+                if bound != name:
                     continue
                 if (
-                    node.module == "helpers"
+                    name == "helpers"
+                    and alias.name == "helpers"
+                    and alias.asname in (None, "helpers")
+                ):
+                    continue
+                forms.append("import binding")
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if (alias.asname or alias.name) != name:
+                    continue
+                if (
+                    name == "CHILD_PYTHON"
+                    and node.module == "helpers"
                     and alias.name == "CHILD_PYTHON"
                     and alias.asname in (None, "CHILD_PYTHON")
                 ):
                     continue
                 forms.append("import binding")
-        elif isinstance(node, ast.MatchAs) and node.name == "CHILD_PYTHON":
+        elif isinstance(node, ast.MatchAs) and node.name == name:
             forms.append("match-as")
-        elif isinstance(node, ast.MatchStar) and node.name == "CHILD_PYTHON":
+        elif isinstance(node, ast.MatchStar) and node.name == name:
             forms.append("match-star")
-        elif isinstance(node, ast.MatchMapping) and node.rest == "CHILD_PYTHON":
+        elif isinstance(node, ast.MatchMapping) and node.rest == name:
             forms.append("match-rest")
     return forms
+
+
+def _helpers_module_imported(tree: ast.AST) -> bool:
+    """True when the file binds the literal name ``helpers`` to its module."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if (alias.name == "helpers"
+                        and alias.asname in (None, "helpers")):
+                    return True
+    return False
 
 
 def _env_update_values(scope: ast.AST, name: str, before_line: int) -> list[ast.AST]:
@@ -754,6 +809,7 @@ def _process_env_raw_nodes(
     exec_names: set[str],
     parents: dict[ast.AST, ast.AST],
     child_python_raw: bool = False,
+    helpers_raw: bool = False,
 ) -> list[ast.AST]:
     """Raw interpreter references written into the PROCESS environment.
 
@@ -794,6 +850,7 @@ def _process_env_raw_nodes(
         parents,
         anchor,
         child_python_raw=child_python_raw,
+        helpers_raw=helpers_raw,
     )
 
 
@@ -975,6 +1032,7 @@ def _shebang_raw_nodes(
     exec_names: set[str],
     parents: dict[ast.AST, ast.AST],
     child_python_raw: bool = False,
+    helpers_raw: bool = False,
 ) -> list[ast.AST]:
     """Raw interpreter references interpolated after a literal ``#!`` in text."""
     if isinstance(node, ast.JoinedStr):
@@ -1000,6 +1058,7 @@ def _shebang_raw_nodes(
                         parents,
                         node,
                         child_python_raw=child_python_raw,
+                        helpers_raw=helpers_raw,
                     )
                 )
         return found
@@ -1018,6 +1077,7 @@ def _shebang_raw_nodes(
                 parents,
                 node,
                 child_python_raw=child_python_raw,
+                helpers_raw=helpers_raw,
             )
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
         left, right = node.left, node.right
@@ -1042,6 +1102,7 @@ def _shebang_raw_nodes(
                         parents,
                         node,
                         child_python_raw=child_python_raw,
+                        helpers_raw=helpers_raw,
                     )
                 )
             return found
@@ -1063,6 +1124,7 @@ def _shebang_raw_nodes(
                     parents,
                     node,
                     child_python_raw=child_python_raw,
+                    helpers_raw=helpers_raw,
                 )
             )
         for keyword in node.keywords:
@@ -1074,6 +1136,7 @@ def _shebang_raw_nodes(
                     parents,
                     node,
                     child_python_raw=child_python_raw,
+                    helpers_raw=helpers_raw,
                 )
             )
         return found
@@ -1180,14 +1243,23 @@ def _violations_in_file(
     # The real definition site, ``<scan_root>/helpers.py``, is exempt; a
     # same-named file elsewhere under the scan root is not.
     is_helpers_definition = path.resolve() == (root / "helpers.py").resolve()
+    # The attribute spelling is accepted only while the file binds the
+    # literal name ``helpers`` with a module import and binds it in no other
+    # way. File-wide, like the bare-name allow-list below: one shadowed
+    # ``helpers`` anywhere disables the form for the whole file.
+    helpers_raw = (
+        not _helpers_module_imported(tree)
+        or bool(_other_binding_forms(tree, "helpers"))
+        or bool(_assigned_values(tree, "helpers"))
+    )
     child_python_raw = False if is_helpers_definition else (
-        bool(_child_python_other_binding_forms(tree))
+        bool(_other_binding_forms(tree, "CHILD_PYTHON"))
         or any(
             # Only a provably accepted absolute form keeps the name usable;
             # a non-raw value of unknown provenance is as untrusted as a raw
             # one for this allow-list.
-            not _is_accepted_absolute(value)
-            for value in _assigned_child_python_values(tree)
+            not _is_accepted_absolute(value, helpers_raw=helpers_raw)
+            for value in _assigned_values(tree, "CHILD_PYTHON")
         )
     )
     found: list[Violation] = []
@@ -1207,6 +1279,7 @@ def _violations_in_file(
                             parents,
                             node,
                             child_python_raw=child_python_raw,
+                            helpers_raw=helpers_raw,
                         )
                     )
                     for returned, helper_anchor in _returned_program_values(
@@ -1219,6 +1292,7 @@ def _violations_in_file(
                                 parents,
                                 helper_anchor,
                                 child_python_raw=child_python_raw,
+                                helpers_raw=helpers_raw,
                             )
                         )
                     container = _container_name(value)
@@ -1233,6 +1307,7 @@ def _violations_in_file(
                                     parents,
                                     mutation_anchor,
                                     child_python_raw=child_python_raw,
+                                    helpers_raw=helpers_raw,
                                 )
                             )
                 raw_nodes = list(
@@ -1263,6 +1338,7 @@ def _violations_in_file(
                     parents,
                     node,
                     child_python_raw=child_python_raw,
+                    helpers_raw=helpers_raw,
                 ):
                     found.append(
                         Violation(
@@ -1279,6 +1355,7 @@ def _violations_in_file(
             sys_executables,
             parents,
             child_python_raw=child_python_raw,
+            helpers_raw=helpers_raw,
         )
         for raw_node in raw_shebang:
             found.append(
@@ -1298,6 +1375,7 @@ def _violations_in_file(
             sys_executables,
             parents,
             child_python_raw=child_python_raw,
+            helpers_raw=helpers_raw,
         ):
             found.append(
                 Violation(
@@ -1317,6 +1395,7 @@ def _violations_in_file(
             parents,
             argument,
             child_python_raw=child_python_raw,
+            helpers_raw=helpers_raw,
         ):
             found.append(
                 Violation(
@@ -1455,6 +1534,13 @@ _SEEDED = {
         "import sys as s\n"
         "subprocess.run([s.executable, 'x.py'])\n",
         "direct",
+    ),
+    "helpers_shadow": (
+        "import subprocess\n"
+        "from types import SimpleNamespace\n"
+        "helpers = SimpleNamespace(CHILD_PYTHON='python3')\n"
+        "subprocess.run([helpers.CHILD_PYTHON, 'x.py'], cwd='/tmp')\n",
+        "alias",
     ),
     "alias_import": (
         "import subprocess\n"

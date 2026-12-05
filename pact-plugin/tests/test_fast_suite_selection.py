@@ -2497,6 +2497,38 @@ class TestChildPythonIsAnInterpreter:
             extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
         assert sites == (), sites
 
+    def test_a_nested_dirname_of_the_constant_is_proven(self, core, tmp_path):
+        """The constant is confined in ANY position: a PATH built from
+        os.path.dirname(CHILD_PYTHON) reads no location and is proven."""
+        source = (
+            "import os, subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x(tmp_path):\n"
+            "    env = os.environ.copy()\n"
+            "    env['PATH'] = os.pathsep.join("
+            "[os.path.dirname(CHILD_PYTHON), env.get('PATH', '')])\n"
+            "    subprocess.run(['bash', 'x'], env=env, cwd=tmp_path)\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    def test_a_popen_result_bound_from_the_constant_is_confined(
+            self, core, tmp_path):
+        """The constant nested in a launch argv keeps the derived process
+        handle confined, so a later os.kill(done.pid, 0) is proven."""
+        source = (
+            "import os, subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x():\n"
+            "    done = subprocess.Popen([CHILD_PYTHON, '--version'])\n"
+            "    done.wait()\n"
+            "    os.kill(done.pid, 0)\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
 
 class TestNewKindsDefaultBroad:
     """C1: an access the rules do not know is unproven, never cleared."""

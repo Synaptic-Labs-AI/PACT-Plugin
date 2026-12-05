@@ -2570,7 +2570,8 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         repository path outside the plugin.
     Confined values: tmp fixtures and tempfile results, __file__ anchors
     inside the plugin (not at an injection site), confined strings,
-    sys.executable, and values built only from those.
+    sys.executable, an imported ``helpers.CHILD_PYTHON`` constant, and values
+    built only from those.
     """
     repo_root = plugin_root.parent
     reasons: list[str] = []
@@ -2701,7 +2702,29 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             return True
         inner_parents = {id(child): node for node in ast.walk(expr)
                          for child in ast.iter_child_nodes(node)}
+        # A PROVEN constant is confined in ANY position, not only when it is
+        # the whole expression: os.path.dirname(CHILD_PYTHON) and a Popen
+        # result built from it must keep their analysis. Accepting an
+        # attribute spelling also covers its root Name, which the walk would
+        # otherwise reject as a bare module object.
+        proven_spellings = set()
         for sub in ast.walk(expr):
+            if isinstance(sub, (ast.Name, ast.Attribute)):
+                spelling = canonical(sub)
+                if spelling in ("CHILD_PYTHON", "helpers.CHILD_PYTHON"):
+                    if helpers_binding_proven(sub):
+                        proven_spellings.add(id(sub))
+                        if (isinstance(sub, ast.Attribute)
+                                and isinstance(sub.value, ast.Name)):
+                            proven_spellings.add(id(sub.value))
+        for sub in ast.walk(expr):
+            if id(sub) in proven_spellings:
+                continue
+            if isinstance(sub, (ast.Name, ast.Attribute)):
+                spelling = canonical(sub)
+                if spelling in ("CHILD_PYTHON", "helpers.CHILD_PYTHON"):
+                    # A shadowing binding is not the constant anywhere.
+                    return False
             if isinstance(sub, (ast.Name, ast.Attribute)) and io_rooted(sub):
                 parent = inner_parents.get(id(sub))
                 if not ((isinstance(parent, ast.Attribute)

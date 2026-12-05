@@ -1481,8 +1481,9 @@ def build_verdict(index: int, *, db_path) -> dict:
 
 def main(argv=None) -> int:
     """Entry point. Returns 0 whenever a verdict is produced; a non-zero exit
-    (an argparse usage error, or the import-time interpreter refusal) means no
-    verdict was produced."""
+    means no verdict was produced -- for example, an argparse usage error, the
+    import-time interpreter refusal, or an uncaught exception before a verdict
+    exists."""
     parser = argparse.ArgumentParser(
         prog="archive_pin",
         description=(
