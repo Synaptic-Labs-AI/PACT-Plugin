@@ -84,6 +84,7 @@ from scripts.memory_api import (
     _invalidate_legacy_scope_cache,
     _read_only_connection,
     _stable_read_only,
+    _store_present,
     _store_stamp,
     _LOCKED_READS_ONLY,
     _unproven_cause,
@@ -807,7 +808,8 @@ def cmd_search(args, db_path=None):
 def _hidden_bucket_scope(memory) -> dict:
     """`{"legacy_scope": <record>}` when this read left an old folder-name
     bucket out (`hidden_legacy_buckets`, the rule the stale Working Memory
-    section uses), and `{"earlier_ids": [{id, rekey}]}` when it left out a
+    section uses) or read one on session evidence alone
+    (`included_unverified`), and `{"earlier_ids": [{id, rekey}]}` when it left out a
     bucket of this repository under an earlier canonical id, and
     `{"identity_declined": {decline_reason, folder_bucket, memory_count}}`
     when no project id resolved, so the read covered nothing
@@ -818,7 +820,14 @@ def _hidden_bucket_scope(memory) -> dict:
     the same; this puts it on stdout too, beside `result`, so a caller
     reading only stdout sees why rows are missing."""
     state = memory._legacy_scope_state
-    extra = {"legacy_scope": state} if hidden_legacy_buckets(state) else {}
+    # A BUCKET READ ON SESSION EVIDENCE ALONE hides nothing and is named all
+    # the same: a row no session wrote may be another checkout's, and the
+    # caller reading `result` must be able to tell which rows to review.
+    extra = (
+        {"legacy_scope": state}
+        if hidden_legacy_buckets(state) or (state or {}).get("included_unverified")
+        else {}
+    )
     # A CANONICAL BUCKET UNDER AN EARLIER ID of this repository is not read
     # either; the stderr notice names it with its rekey command.
     earlier = getattr(memory, "_earlier_canonical", None) or {}
@@ -1153,7 +1162,16 @@ def _exit_store_fault(exc, store, error) -> NoReturn:
     names the store's remedy when it has one and is rendered inert, because
     it echoes a path on a surface a caller prints.
     """
-    if Path(store).is_dir():
+    # A PATH THIS PROCESS MAY NOT LOOK AT (a folder it cannot search) makes
+    # every question about it raise; that is the fault to report, with the
+    # remedy `_store_present` gives it, never an error of this reporter.
+    from scripts.database import sqlite3 as db_sqlite3
+
+    try:
+        is_folder = Path(store).is_dir()
+    except OSError:
+        is_folder = False
+    if is_folder:
         # A CALLER MISTAKE, NOT A FAILING DISK: sqlite reports a directory as
         # an I/O or open error, which sends the reader to the hardware.
         message = (
@@ -1162,7 +1180,10 @@ def _exit_store_fault(exc, store, error) -> NoReturn:
             "it; nothing was written."
         )
     else:
-        message = present_store_fault(exc, str(store)) or str(exc)
+        try:
+            message = present_store_fault(exc, str(store)) or str(exc)
+        except db_sqlite3.OperationalError as unreachable:
+            message = str(unreachable)
     _error(error, escape_for_envelope(_scrub(message)), exit_code=3)
 
 
@@ -1470,7 +1491,7 @@ def _placed_split(memory, store: Path, bucket: str) -> dict:
 
     root = memory._project_identity_root
     roots, common = memory._legacy_gate_roots(root) if root is not None else ([], None)
-    if not store.exists():
+    if not _store_present(store):
         return {"placed": [], "placed_by_session": 0, "left_no_files": 0, "left_files_elsewhere": 0}
     # A LEGACY BUCKET WHOSE CENSUS THE READ SKIPPED (its file rows decide it
     # foreign) is placed by file rows alone, as `project-id show` places it.
@@ -1799,7 +1820,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         if (
             legacy_verdict is None
             and own_legacy
-            and store.exists()
+            and _store_present(store)
             and _bucket_file_rows(store, from_id)
         ):
             _error(
@@ -1812,7 +1833,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 ),
             )
         if legacy_verdict is None and not own_legacy and not (
-            store.exists()
+            _store_present(store)
             and (
                 _bucket_file_rows(store, from_id, "memories")
                 or _bucket_file_rows(store, from_id)
@@ -1996,7 +2017,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             canonical_foreign = True
             roots, common = (
                 memory._legacy_gate_roots(memory._project_identity_root)
-                if memory._project_identity_root is not None and store.exists()
+                if memory._project_identity_root is not None and _store_present(store)
                 else ([], None)
             )
             rows_here = _bucket_rows_under(store, from_id, roots, common) if roots else 0
@@ -2106,7 +2127,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             exit_code=1,
         )
 
-    if not store.exists():
+    if not _store_present(store):
         # NOTHING TO MOVE AND NOTHING TO CREATE: a plan against a store that
         # does not exist must not bring one into existence. ANSWERED ONLY
         # AFTER THE TARGET GATES ABOVE, so an absent store refuses every
@@ -2210,27 +2231,30 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         if legacy_verdict is not None and not noop and placed_split is None
         else 0
     )
+    unattributed_note = None
     if unattributed and not counters.get("from_bucket_empty") and not read_disclosed:
-        # A MOVE OF ROWS NO RECORDED SESSION WROTE IS SAID EXACTLY ONCE: the
-        # read's disclosure is quiet during --apply, so the rekey states it
-        # then; a dry run states it only when its read did not.
+        # A MOVE OF ROWS NO RECORDED SESSION WROTE IS SAID EXACTLY ONCE on
+        # stderr: the read's disclosure is quiet during --apply, so the rekey
+        # states it then; a dry run states it only when its read did not. The
+        # same sentence joins the result's `warnings` below.
+        unattributed_note = (
+            f"{unattributed} of the memories in "
+            f"{shlex.quote('--from=' + from_id)} "
+            "came from no recorded session"
+            # Only an unproven bucket's rows lack every sign of this owner.
+            + (
+                ", so a different checkout with the same folder name may "
+                "have written them"
+                if legacy_verdict == "unproven"
+                else ""
+            )
+            + "; this rekey "
+            + ("moved" if args.apply else "would move")
+            + " them with the bucket."
+        )
         _best_effort_report(
             print,
-            escape_for_envelope(
-                f"note: {unattributed} of the memories in "
-                f"{shlex.quote('--from=' + from_id)} "
-                "came from no recorded session"
-                # Only an unproven bucket's rows lack every sign of this owner.
-                + (
-                    ", so a different checkout with the same folder name may "
-                    "have written them"
-                    if legacy_verdict == "unproven"
-                    else ""
-                )
-                + "; this rekey "
-                + ("moved" if args.apply else "would move")
-                + " them with the bucket."
-            ),
+            escape_for_envelope(f"note: {unattributed_note}"),
             file=_envelope_stream(),
         )
     # EACH WARNING IS SAID TWICE, on stderr and in the envelope's `warnings`,
@@ -2250,6 +2274,8 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             escape_for_envelope(f"warning: {warning}"),
             file=_envelope_stream(),
         )
+    if unattributed_note is not None:
+        warnings.append(unattributed_note)  # printed above, as a note
     if placed_split is not None:
         _best_effort_report(
             print,
@@ -2924,11 +2950,22 @@ def main(argv=None):
             # cannot STAT, so an unreadable parent directory reads the same as
             # a typo. A message that asserts absence tells a caller with a
             # permission fault to run `setup`, which does not repair one.
+            # A PATH THAT CANNOT BE LOOKED AT IS NEITHER: the question itself
+            # raises there, and that is a store fault (exit 3) with its own
+            # remedy, reported after a wrong argument as an absent store is.
+            caller_path_absent = False
             if (
                 db_path is not None
                 and args.command not in _COMMANDS_THAT_MAY_CREATE_A_CALLER_PATH
-                and not db_path.exists()
             ):
+                from scripts.database import sqlite3 as db_sqlite3
+
+                try:
+                    caller_path_absent = not _store_present(db_path)
+                except db_sqlite3.OperationalError:
+                    _check_arguments(args)
+                    raise
+            if caller_path_absent:
                 # The path is caller input echoed back on a rendered
                 # surface; `_scrub` redacts HOME and this makes the rest
                 # inert (a control or bidi character would otherwise reach
@@ -2969,7 +3006,10 @@ def main(argv=None):
         # internal error) exits 3 as well.
         from scripts.database import sqlite3 as db_sqlite3
 
-        if isinstance(exc, db_sqlite3.DatabaseError):
+        # A PERMISSION FAULT GOES THE SAME WAY: when it is the store's folder
+        # that cannot be searched, the reporter names that remedy; any other
+        # one keeps its own text.
+        if isinstance(exc, (db_sqlite3.DatabaseError, PermissionError)):
             store = db_path if db_path is not None else resolve_db_path()
             _exit_store_fault(exc, store, "SYSTEM_ERROR")
         _error("SYSTEM_ERROR", escape_for_envelope(_scrub(str(exc))), exit_code=3)

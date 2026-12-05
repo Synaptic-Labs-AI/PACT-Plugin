@@ -205,9 +205,10 @@ def vector_search(
         # callers inherit the guarantee.
         #
         # `project_id is None` KEEPS ITS WHOLE-STORE MEANING: an unscoped
-        # search asks for every partition, and filtering there would silently
-        # narrow a documented scope.
-        if scopes is None or not rows:
+        # search asks for every partition, so its hits are confirmed only to
+        # HAVE a memory row. A vector can outlive its memory (a delete made
+        # where the vector table could not be opened), and that id is no hit.
+        if not rows:
             return rows
 
         # A DISCARDED HIT MUST NOT COST A SLOT. The SQL LIMIT runs before this
@@ -215,8 +216,9 @@ def vector_search(
         # leave the caller short of results the store can supply. Widen the
         # fetch until enough confirmed hits exist, the store is exhausted, or
         # the cap is reached.
-        scope_predicate, scope_params = project_scope_predicate(
-            "project_id", scopes
+        scope_predicate, scope_params = (
+            ("1", ()) if scopes is None
+            else project_scope_predicate("project_id", scopes)
         )
         fetch = limit
         while True:

@@ -271,6 +271,58 @@ class TestADeclinedIdentityIsReportedOnStdout:
         ) in body
         assert "folder_bucket is this checkout's folder-name bucket, which no read sees" in body
 
+    def test_the_skill_says_when_the_folder_bucket_is_null(self, tmp_path):
+        """RED WHEN the report's bucket can be null and the skill describes it
+        only as a bucket name."""
+        from scripts.memory_api import PACTMemory
+
+        memory = object.__new__(PACTMemory)
+        memory._legacy_project_basename = "widget"
+        memory._db_path = tmp_path / "memory.db"
+        # No pin remedies the decline.
+        memory._decline_reason = {"override_path": None}
+        assert memory._declined_bucket_census()[0] is None
+        # A pin would remedy it, and the bucket holds no memories.
+        memory._decline_reason = {"override_path": str(tmp_path / "pact-project-id")}
+        assert memory._declined_bucket_census()[0] is None
+        source = (SKILL_DIR / "scripts" / "memory_api.py").read_text(encoding="utf-8")
+        assert '"memory_count": census.get(bucket, 0) if bucket else 0' in source
+        assert '"decline_reason": copy.deepcopy(self._decline_reason)' in source
+        assert (
+            "folder_bucket is null and memory_count is 0 when that bucket holds "
+            "no memories or when decline_reason.override_path is null"
+        ) in _body(SKILL)
+        assert "decline_reason is null when no cause was recorded" in _body(SKILL)
+
+    def test_the_rekey_rules_say_the_warnings_list_can_be_absent(self):
+        """RED WHEN the result omits the key and the skill reads as if it
+        were always there."""
+        source = (SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8")
+        assert 'if warnings else {}' in source
+        rules = _between(SKILL, "`project-id rekey` rules:", "Decline remedies.")
+        assert "The result has no warnings key when there is no warning." in rules
+
+    def test_a_bucket_read_on_session_evidence_is_named_on_stdout(self):
+        """RED WHEN a read returns rows another checkout may have written and
+        the skill does not say which stdout record names their bucket."""
+        source = (SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8")
+        assert 'or (state or {}).get("included_unverified")' in source
+        assert (
+            "list, search and sync put the legacy_scope record of an "
+            "included_unverified bucket on stdout, beside result; a verified "
+            "bucket adds no key."
+        ) in _body(SKILL)
+
+    def test_the_rekey_rules_name_the_no_recorded_session_warning(self):
+        source = (SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8")
+        assert '"came from no recorded session"' in source
+        assert "warnings.append(unattributed_note)" in source
+        rules = _between(SKILL, "`project-id rekey` rules:", "Decline remedies.")
+        assert (
+            "When the rekey says that memories in --from came from no recorded "
+            "session, that sentence is in warnings too"
+        ) in rules
+
     def test_the_rekey_rules_name_the_warnings_list(self):
         source = (SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8")
         assert '"warnings"' in source

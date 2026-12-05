@@ -1752,10 +1752,6 @@ class TestEveryRouteEntryConditionIsARoute:
         ("call", "<call to no function cli: state.get>"): (
             "reads the legacy-bucket state the store recorded at construction, for the rekey verdict"
         ),
-        ("call", "<call to no function cli: store.exists>"): (
-            "a method of the store path rekey resolves (resolve_db_path), checked before the store "
-            "is opened"
-        ),
         ("call", "<call to no function cli: db_sqlite3.connect>"): (
             "opens the temporary file copy a rekey dry run computes on; it asks git nothing"
         ),

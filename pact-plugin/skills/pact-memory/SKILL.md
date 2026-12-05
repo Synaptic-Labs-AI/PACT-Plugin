@@ -308,7 +308,9 @@ identity before interpreting them. `list` and `search` then carry
 `identity_declined` on stdout beside `result`:
 `{decline_reason, folder_bucket, memory_count}`. `folder_bucket` is this
 checkout's folder-name bucket, which no read sees, and `memory_count` is the
-number of memories in it.
+number of memories in it. `folder_bucket` is `null` and `memory_count` is 0
+when that bucket holds no memories or when `decline_reason.override_path` is
+`null`. `decline_reason` is `null` when no cause was recorded.
 
 For prefixes, the scope also decides discovery: a prefix resolves within the caller's project, so a prefix matching only another project's row is not found, and an `AMBIGUOUS_PREFIX` match list contains no other project's rows or context snippets. A full 32-character ID remains project-blind: `get`, `update` and `delete` accept a full ID stored under any project, which is the by-id capability, not a scoped read.
 
@@ -377,7 +379,7 @@ Addressing mode, not the verb name, decides scope: `list`, `search` and `search_
 - An omitted `--to` is accepted only when `--from` is this checkout's own legacy candidate and the bucket is verified (a file row places it here); any other bucket needs an explicit `--to`, or the move is refused with `REKEY_REFUSED`.
 - A move into this checkout's own id from a bucket excluded here, or from a canonical id that is neither this checkout's nor an earlier id of it, is refused with `REKEY_REFUSED`, the dry run included, unless `--from-another-repository` is passed. So is a move from a folder-name bucket `project-id show` lists as `other` with no move, such as a renamed folder's old bucket. Other moves the CLI cannot place in this repository are refused the same way, with the cause and the remedy in the message.
 - `--only-placed-here`, with `--to` naming this checkout's own id, moves only the memories of `--from` placed in this checkout: every file row in it, or written by a session recorded here with no file row elsewhere; the others stay. `project-id show` and the shared-bucket warning print this command when it would move a memory.
-- `vectors_pending` counts the moved memories whose search vector stayed under the old id. When `vectors_unread` is true the vector table could not be opened and the count is an upper bound: some of those memories may never have had a vector. The CLI prints a warning, also in the result's `warnings` list, when the count is above 0. Semantic search does not find those memories until the next memory command that can open the vector table, which moves the stored vectors. Do not run the rekey again for it.
+- `vectors_pending` counts the moved memories whose search vector stayed under the old id. When `vectors_unread` is true the vector table could not be opened and the count is an upper bound: some of those memories may never have had a vector. The CLI prints a warning, also in the result's `warnings` list, when the count is above 0. The result has no `warnings` key when there is no warning. When the rekey says that memories in `--from` came from no recorded session, that sentence is in `warnings` too; review those memories with the user. Semantic search does not find those memories until the next memory command that can open the vector table, which moves the stored vectors. Do not run the rekey again for it.
 - `--candidates` lists the buckets as `show` does and takes no other option.
 - Exit codes: 0 clean plan or applied move, 1 refused (`REKEY_REFUSED`; `PROJECT_IDENTITY_UNRESOLVED` when no canonical identity resolves; `DB_PATH_NOT_FOUND` when `--db-path` names a store that is not present, and nothing is created), 2 bad input (`INVALID_INPUT`, such as a `--to` that is not a canonical id), 3 operational failure (nothing moved). An `--apply` whose canonical `--to` is not this checkout's own id is refused (`REKEY_REFUSED`, exit 1); a dry run still plans it.
 
@@ -416,7 +418,9 @@ set, exactly one of `included`, `excluded` and `unproven` is true:
   (`session_evidence` is `true`). A bucket holding memories no recorded
   session wrote (`sessions.unattributed`) is read with a warning
   (`included_unverified`) or an informational line (`verified`), once per
-  process.
+  process. `list`, `search` and `sync` put the `legacy_scope` record of an
+  `included_unverified` bucket on stdout, beside `result`; a `verified`
+  bucket adds no key.
 - `excluded`: evidence places it elsewhere and nothing places it here. It is
   not read and no rekey command is printed anywhere.
 - `unproven`: it is not read, and its `rekey` command is printed once per

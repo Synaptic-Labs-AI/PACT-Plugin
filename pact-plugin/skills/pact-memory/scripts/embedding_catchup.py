@@ -358,6 +358,55 @@ def _move_stranded_vectors(project_id: Optional[str] = None) -> int:
     return moved
 
 
+def _vectors_without_memory(
+    conn: Any, project_id: Optional[str], limit: int
+) -> List[str]:
+    """Ids of up to `limit` vector rows whose memory row is gone, in
+    `project_id` when given and in the projects a read covers."""
+    query = (
+        "SELECT v.memory_id FROM vec_memories v "
+        "LEFT JOIN memories m ON m.id = v.memory_id WHERE m.id IS NULL"
+    )
+    params: List[Any] = []
+    if project_id is not None:
+        query += " AND v.project_id = ?"
+        params.append(project_id)
+    scope = catchup_projects_bound()
+    if scope is not None:
+        if not scope:
+            return []
+        query += f" AND v.project_id IN ({', '.join('?' for _ in scope)})"
+        params.extend(scope)
+    return [row[0] for row in conn.execute(query + " LIMIT ?", (*params, limit))]
+
+
+def _remove_vectors_without_memory(project_id: Optional[str], limit: int) -> int:
+    """Remove up to `limit` vector rows whose memory row is gone (a delete
+    made where the vector table could not be opened leaves one). No model
+    runs. EACH REMOVAL RE-CHECKS IN ITS OWN STATEMENT that the memory is
+    still absent, so a memory saved after the scan keeps its vector. A store
+    that fails its integrity check is not written. Returns how many were
+    removed; a failure removes none and never raises."""
+    removed = 0
+    try:
+        with db_connection() as conn:
+            load_sqlite_vec(conn)
+            found = _vectors_without_memory(conn, project_id, limit)
+            if not found or _store_integrity_fault() is not None:
+                return 0
+            for memory_id in found:
+                removed += conn.execute(
+                    "DELETE FROM vec_memories WHERE memory_id = ? "
+                    "AND NOT EXISTS (SELECT 1 FROM memories WHERE id = ?)",
+                    (memory_id, memory_id),
+                ).rowcount
+            conn.commit()
+    except Exception as exc:  # noqa: BLE001 - housekeeping; the next pass retries
+        logger.debug(f"Vectors without a memory not removed: {exc}")
+        return 0
+    return removed
+
+
 def embed_single_memory(memory_id: str) -> bool:
     """
     Generate and store embedding for a single memory by ID.
@@ -548,6 +597,9 @@ def embed_pending_memories(
         # why it could not be, so a caller can tell "no work" from "no answer".
         "unembedded_unknown": None,
     }
+
+    # Housekeeping that needs no model, so it runs whatever the RAM is.
+    _remove_vectors_without_memory(project_id, limit)
 
     # Check RAM before starting
     available_ram = get_available_ram_mb()

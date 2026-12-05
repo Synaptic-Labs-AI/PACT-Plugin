@@ -583,6 +583,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_main_root_ignores_unrelated_loop.py",
         "tests/test_marker_folder_sites.py",
         "tests/test_memory_cli_refusal_reporting.py",
+        "tests/test_memory_cli_unreachable_store_folder.py",
         "tests/test_memory_module_boundaries.py",
         "tests/test_memory_scope_and_directory_inputs.py",
         "tests/test_memory_skill_identity_guidance.py",
@@ -620,6 +621,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_route_analyser.py",
         "tests/test_same_owner_checkout.py",
         "tests/test_save_scope_check_fail_soft.py",
+        "tests/test_session_admitted_bucket_on_stdout.py",
         "tests/test_session_evidence_faults.py",
         "tests/test_session_evidence_listing.py",
         "tests/test_session_identity_detail.py",
@@ -641,7 +643,9 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_sync_one_detection_pass.py",
         "tests/test_unset_core_worktree_checkout.py",
         "tests/test_user_setting_and_listing_reads.py",
+        "tests/test_vectors_without_a_memory.py",
         "tests/test_working_memory_section_spacing.py",
+        "tests/test_wrap_up_push_remote_slug.py",
         "tests/test_write_invalidates_earlier_id_answers.py",
     )
     # The LLM-loaded files this change edited, where no planning reference
