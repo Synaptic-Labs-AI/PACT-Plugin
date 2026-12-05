@@ -1097,10 +1097,9 @@ def test_an_execute_only_interpreter_keeps_an_identity(tmp_path):
     except PermissionError:
         pass
     else:
-        if os.geteuid() == 0:
-            pytest.skip("running as root: mode 0111 does not prevent reading, "
-                        "so the unreadable premise cannot hold")
-        raise AssertionError("mode 0111 did not prevent reading")
+        pytest.skip("the file is readable despite mode 0111 (CAP_DAC_OVERRIDE, "
+                    "an ACL or a permissive mount), so the unreadable premise "
+                    "cannot hold and the arm would measure nothing")
     identity = identity_module._interpreter_identity(str(source))
     assert identity[1] is not None
     assert identity[1].startswith("stat:")

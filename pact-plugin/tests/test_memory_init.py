@@ -2092,7 +2092,7 @@ class TestVerifyCiEnvironmentScript:
                             lambda name: str(other_dir / "python3"))
         assert verify.check_environment(
             {}, path=[], baseline={}).interpreter_mismatch is not None
-        beside = os.path.join(os.path.dirname(sys.executable), "python3")
+        beside = os.path.join(os.path.dirname(sys.executable), "python3")  # guard-allow-raw-binding
         monkeypatch.setattr(verify.shutil, "which", lambda name: beside)
         assert verify.check_environment({}, path=[], baseline={}).interpreter_mismatch is None
         monkeypatch.setattr(verify.shutil, "which", lambda name: None)

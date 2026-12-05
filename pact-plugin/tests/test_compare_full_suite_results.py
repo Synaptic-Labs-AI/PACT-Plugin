@@ -1461,7 +1461,7 @@ import sys
 
 def test_starts_an_unblocked_child():
     try:
-        subprocess.run([sys.executable, "-m", "pytest", "--version"], check=False)
+        subprocess.run([{python}, "-m", "pytest", "--version"], check=False)
     except Exception:
         pass
 
@@ -1472,6 +1472,16 @@ def test_prints_a_census_shaped_line():
 """
 
 
+def test_the_generated_rig_launches_by_the_passed_interpreter() -> None:
+    """The generated rig embeds the absolute interpreter the parent passes
+    instead of a raw sys.executable spelling."""
+    python = repr(str(CHILD_PYTHON))
+    assert "sys.executable" not in RIG_TESTS
+    assert "{python}" in RIG_TESTS
+    rendered = RIG_TESTS.format(shape="SHAPE", python=python)
+    assert python in rendered and "sys.executable" not in rendered
+
+
 @pytest.mark.parametrize("parallel", [(), ("-n", "2")], ids=["serial", "xdist"])
 def test_real_census_output_lands_in_the_session_finish_span(tmp_path, parallel):
     """Real pytest output: the census header is read where pytest writes it, and a
@@ -1480,7 +1490,9 @@ def test_real_census_output_lands_in_the_session_finish_span(tmp_path, parallel)
     rig.mkdir()
     (rig / "conftest.py").write_text(RIG_CONFTEST, encoding="utf-8")
     shape = CHILD_CENSUS_HEADER.replace(": 1 ", ": 9 ")
-    (rig / "test_rig.py").write_text(RIG_TESTS.format(shape=shape), encoding="utf-8")
+    (rig / "test_rig.py").write_text(
+        RIG_TESTS.format(shape=shape, python=repr(str(CHILD_PYTHON))),
+        encoding="utf-8")
     env = {**child_env(), "PYTHONPATH": str(Path(__file__).parent)}
     completed = subprocess.run(
         [CHILD_PYTHON, "-m", "pytest", "-ra", "-p", "no:cacheprovider",
@@ -1523,7 +1535,9 @@ def test_real_logging_error_before_the_census_keeps_it_in_the_span(tmp_path, par
     rig.mkdir()
     (rig / "conftest.py").write_text(LOGGING_ERROR_RIG_CONFTEST, encoding="utf-8")
     shape = CHILD_CENSUS_HEADER.replace(": 1 ", ": 9 ")
-    (rig / "test_rig.py").write_text(RIG_TESTS.format(shape=shape), encoding="utf-8")
+    (rig / "test_rig.py").write_text(
+        RIG_TESTS.format(shape=shape, python=repr(str(CHILD_PYTHON))),
+        encoding="utf-8")
     env = {**child_env(), "PYTHONPATH": str(Path(__file__).parent)}
     completed = subprocess.run(
         [CHILD_PYTHON, "-m", "pytest", "-ra", "-p", "no:cacheprovider",

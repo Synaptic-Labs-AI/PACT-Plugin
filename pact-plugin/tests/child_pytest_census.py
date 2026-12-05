@@ -1098,7 +1098,7 @@ def _capture_process_interpreter():
     spelling equality with ``sys.executable`` and by the interpreter name
     regex.
     """
-    executable = sys.executable
+    executable = sys.executable  # guard-allow-raw-binding
     if not isinstance(executable, str) or not executable:
         return None
     if not os.path.dirname(executable):
@@ -1134,7 +1134,7 @@ def _same_file_as_process_interpreter(word):
     """
     if not isinstance(word, str) or not word:
         return False
-    executable = sys.executable
+    executable = sys.executable  # guard-allow-raw-binding
     if isinstance(executable, str) and word == executable:
         return True
     if _PROCESS_INTERPRETER is None:

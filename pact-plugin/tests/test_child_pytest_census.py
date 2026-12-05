@@ -1840,7 +1840,7 @@ import sys
 
 def test_swallows_the_census_error():
     try:
-        subprocess.run([sys.executable, "-m", "pytest", "--version"{flag}],
+        subprocess.run([{python}, "-m", "pytest", "--version"{flag}],
                        capture_output=True, timeout=60)
     except Exception:
         pass
@@ -1883,7 +1883,8 @@ def _run_rig(tmp_path, flag):
     (tmp_path / "conftest.py").write_text(
         _RIG_CONFTEST.format(conftest=str(_CONFTEST)), encoding="utf-8")
     (tmp_path / "test_swallow.py").write_text(
-        _RIG_TESTS.format(flag=flag), encoding="utf-8")
+        _RIG_TESTS.format(
+            flag=flag, python=repr(str(CHILD_PYTHON))), encoding="utf-8")
     env = _child_env()
     proc = subprocess.run(
         [PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", *_BLOCK, "-n", "2",
@@ -1938,7 +1939,7 @@ import pytest
 @pytest.hookimpl(tryfirst=True)
 def pytest_sessionfinish(session):
     try:
-        subprocess.run([sys.executable, "-m", "pytest", "--version"],
+        subprocess.run([{python}, "-m", "pytest", "--version"],
                        capture_output=True, timeout=60)
         outcome = "ran"
     except Exception as exc:
@@ -1987,7 +1988,9 @@ def test_a_session_with_or_without_the_tests_conftest_refuses_an_unblocked_child
     plugin_root = Path(__file__).resolve().parents[1]
     _require_unless_absent_off_ci(plugin_root / _SKILLS_TEST)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    (tmp_path / "child_census_launch_probe.py").write_text(_UNBLOCKED_PROBE, encoding="utf-8")
+    (tmp_path / "child_census_launch_probe.py").write_text(
+        _UNBLOCKED_PROBE.format(python=repr(str(CHILD_PYTHON))),
+        encoding="utf-8")
     marker = tmp_path / "outcome"
     env = _session_env()
     assert not [name for name in env if name.startswith("GITHUB_")], sorted(env)
@@ -2022,7 +2025,7 @@ def pytest_runtest_call(item):
     target = os.environ["CHILD_CENSUS_PROBE_TARGET"]
     if item.nodeid != target and not item.nodeid.endswith("/" + target):
         return
-    argv = [sys.executable, "-m", "pytest", "--version"]
+    argv = [{python}, "-m", "pytest", "--version"]
     if os.environ.get("CHILD_CENSUS_PROBE_BLOCK"):
         argv += ["-p", "no:randomly"]
     try:
@@ -2033,6 +2036,19 @@ def pytest_runtest_call(item):
     with open(os.environ["CHILD_CENSUS_PROBE_MARKER"], "w", encoding="utf-8") as handle:
         handle.write("%s %s" % (os.environ.get("PYTEST_XDIST_WORKER", "-"), outcome))
 """
+
+
+def test_generated_rigs_launch_by_the_passed_interpreter() -> None:
+    """The generated probe suites embed the absolute interpreter the parent
+    passes instead of a raw sys.executable spelling."""
+    python = repr(str(CHILD_PYTHON))
+    for template, rendered in (
+        (_RIG_TESTS, _RIG_TESTS.format(flag="", python=python)),
+        (_UNBLOCKED_PROBE, _UNBLOCKED_PROBE.format(python=python)),
+        (_XDIST_PROBE, _XDIST_PROBE.format(python=python)),
+    ):
+        assert "sys.executable" not in template
+        assert python in rendered
 
 
 @pytest.mark.parametrize("blocked", [False, True], ids=["unblocked", "blocked"])
@@ -2048,7 +2064,9 @@ def test_under_xdist_the_real_root_conftest_fails_a_swallowed_miss(tmp_path, blo
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     pytest.importorskip("xdist")
     plugin_root = Path(__file__).resolve().parents[1]
-    (tmp_path / "child_census_xdist_probe.py").write_text(_XDIST_PROBE, encoding="utf-8")
+    (tmp_path / "child_census_xdist_probe.py").write_text(
+        _XDIST_PROBE.format(python=repr(str(CHILD_PYTHON))),
+        encoding="utf-8")
     marker = tmp_path / "outcome"
     env = _session_env()
     assert not [name for name in env if name.startswith("GITHUB_")], sorted(env)

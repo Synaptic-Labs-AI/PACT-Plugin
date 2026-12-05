@@ -1319,7 +1319,7 @@ import pytest
 @pytest.mark.skipif(os.environ.get("HOME_CENSUS_RIG_GATE") != "run",
                     reason="rig: runs only where its gate is open")
 def test_gated_launch_without_home():
-    subprocess.run([sys.executable, "-c",
+    subprocess.run([{python}, "-c",
                     "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()",
                     os.environ["HOME_CENSUS_RIG_MARKER"]],
                    env={"PATH": os.defpath})
@@ -1330,6 +1330,14 @@ def test_plain():
 '''
 
 
+def test_the_gated_rig_launches_by_the_passed_interpreter() -> None:
+    """The generated gated fixture embeds the absolute interpreter the parent
+    passes instead of a raw sys.executable spelling."""
+    python = repr(str(CHILD_PYTHON))
+    assert "sys.executable" not in _GATED_RIG_TESTS
+    assert python in _GATED_RIG_TESTS.replace("{python}", python)
+
+
 @pytest.mark.parametrize("gate", ["closed", "run"])
 def test_a_gated_test_is_judged_where_it_runs_and_stopped_before_its_child(tmp_path, gate):
     """A test that does not run in one session is judged in a session where it
@@ -1338,7 +1346,9 @@ def test_a_gated_test_is_judged_where_it_runs_and_stopped_before_its_child(tmp_p
     Open gate: refused, the run fails, and the child's marker is never made."""
     (tmp_path / "conftest.py").write_text(
         _RIG_CONFTEST.format(conftest=str(_CONFTEST)), encoding="utf-8")
-    (tmp_path / "test_gated.py").write_text(_GATED_RIG_TESTS, encoding="utf-8")
+    (tmp_path / "test_gated.py").write_text(
+        _GATED_RIG_TESTS.replace("{python}", repr(str(CHILD_PYTHON))),
+        encoding="utf-8")
     marker = tmp_path / "child-started"
     env = _child_environ()
     env.update(HOME_CENSUS_RIG_GATE=gate, HOME_CENSUS_RIG_MARKER=str(marker))

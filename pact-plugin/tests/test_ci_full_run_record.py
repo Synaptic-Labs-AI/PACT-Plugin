@@ -91,7 +91,7 @@ def test_a_nested_session_runs_while_the_outer_one_is_open():
     if os.environ.get("RIG_NESTED_UNCLAIMED") == "1":
         env.pop("{owner}", None)
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+        [{python}, "-m", "pytest", "-q", "-p", "no:cacheprovider",
          "-p", "no:randomly",
          str(plugin_root / "inner_case.py")],
         cwd=str(plugin_root), capture_output=True, text=True, env=env,
@@ -100,7 +100,9 @@ def test_a_nested_session_runs_while_the_outer_one_is_open():
     expect_written = os.environ.get("RIG_NESTED_UNCLAIMED") == "1"
     assert RECORD.exists() is expect_written, (
         "nested session record state was not the expected one")
-'''.replace("{owner}", OWNER_ENV).replace("{record_name}", RECORD_NAME)
+'''.replace("{owner}", OWNER_ENV).replace(
+    "{record_name}", RECORD_NAME).replace(
+    "{python}", repr(str(CHILD_PYTHON)))
 
 INNER_CASE = '''\
 def test_inner_one():
@@ -290,7 +292,7 @@ import sys
 
 def test_swallows_a_census_refusal():
     try:
-        subprocess.run([sys.executable, "-m", "pytest", "--version"],
+        subprocess.run([{python}, "-m", "pytest", "--version"],
                        capture_output=True, timeout=60)
     except Exception:
         pass
@@ -298,12 +300,26 @@ def test_swallows_a_census_refusal():
 '''
 
 
+def test_generated_suites_launch_by_the_passed_interpreter() -> None:
+    """The generated suites embed the absolute interpreter the parent passes
+    instead of a raw sys.executable spelling, so the fixture is not safe only
+    because its parent happens to launch it correctly."""
+    python = repr(str(CHILD_PYTHON))
+    assert "sys.executable" not in NESTING_SUITE
+    assert python in NESTING_SUITE
+    assert "sys.executable" not in SWALLOWED_MISS_SUITE
+    assert "{python}" in SWALLOWED_MISS_SUITE
+    rendered = SWALLOWED_MISS_SUITE.format(tail="", python=python)
+    assert python in rendered and "sys.executable" not in rendered
+
+
 def test_the_record_carries_the_status_a_census_raised(tmp_path):
     """MUTANT: the recorder writes the status pytest passed to sessionfinish, or
     runs before the census. Every test passed, the census raised the session to
     1, and the record must say 1 where the process exits 1."""
     root, plugin_root, workspace = _rig(
-        tmp_path, SWALLOWED_MISS_SUITE.format(tail=""), CENSUS_CONFTEST)
+        tmp_path, SWALLOWED_MISS_SUITE.format(
+            tail="", python=repr(str(CHILD_PYTHON))), CENSUS_CONFTEST)
     proc = _run(plugin_root, workspace)
     output = proc.stdout + proc.stderr
     assert "CHILD PYTEST CENSUS: 1 " in output and "1 passed" in output, output
@@ -317,7 +333,8 @@ def test_an_interrupted_session_keeps_its_status_in_the_record(tmp_path):
     session exits 2 and its record must say 2, census miss or not."""
     tail = "\n\ndef test_interrupts():\n    raise KeyboardInterrupt\n"
     root, plugin_root, workspace = _rig(
-        tmp_path, SWALLOWED_MISS_SUITE.format(tail=tail), CENSUS_CONFTEST)
+        tmp_path, SWALLOWED_MISS_SUITE.format(
+            tail=tail, python=repr(str(CHILD_PYTHON))), CENSUS_CONFTEST)
     proc = _run(plugin_root, workspace)
     output = proc.stdout + proc.stderr
     assert "CHILD PYTEST CENSUS: 1 " in output, output

@@ -28,11 +28,11 @@ def test_child_python_is_the_running_interpreter() -> None:
 def test_reload_under_a_relative_spelling_resolves_the_absolute_path(
     monkeypatch, tmp_path: Path,
 ) -> None:
-    original = sys.executable
-    real = os.path.abspath(original)
-    real_dir = os.path.dirname(real)
-    bindir = os.path.basename(real_dir)
-    physical = os.path.join(os.path.realpath(real_dir), os.path.basename(real))
+    original = sys.executable  # guard-allow-raw-binding
+    real = os.path.abspath(original)  # guard-allow-raw-binding
+    real_dir = os.path.dirname(real)  # guard-allow-raw-binding
+    bindir = os.path.basename(real_dir)  # guard-allow-raw-binding
+    physical = os.path.join(os.path.realpath(real_dir), os.path.basename(real))  # guard-allow-raw-binding
     # A symlink to the interpreter's directory plus a `..`-crossing relative
     # spelling: the kernel resolves `link` and then `..` against its target,
     # while lexical normalization cancels them and names a path that does not
@@ -44,7 +44,7 @@ def test_reload_under_a_relative_spelling_resolves_the_absolute_path(
     link = tmp_path / "link"
     os.symlink(real_dir, link)
     base = os.path.relpath(str(tmp_path), start=os.getcwd())
-    spelling = os.path.join(
+    spelling = os.path.join(  # guard-allow-raw-binding
         base, "link", os.pardir, bindir, os.path.basename(real))
     assert not os.path.exists(os.path.abspath(spelling)), (
         "the lexical spelling unexpectedly exists, so this arm measured "
@@ -65,7 +65,7 @@ def test_a_chdir_after_import_does_not_change_the_value(monkeypatch, tmp_path: P
     # a call-time abspath would also pass this arm. The discriminating arm is
     # test_reload_under_a_relative_spelling_resolves_the_absolute_path.
     before = helpers.CHILD_PYTHON
-    real = os.path.abspath(sys.executable)
+    real = os.path.abspath(sys.executable)  # guard-allow-raw-binding
     monkeypatch.chdir(tmp_path)
     assert helpers.CHILD_PYTHON == before
     assert os.path.samefile(helpers.CHILD_PYTHON, real)
@@ -80,8 +80,8 @@ def test_a_relative_spelling_and_a_chdir_leave_the_constant_unchanged(
     # test_reload_under_a_relative_spelling_resolves_the_absolute_path, which
     # reloads under the relative spelling.
     captured = helpers.CHILD_PYTHON
-    real = os.path.abspath(sys.executable)
-    relative = os.path.join(os.curdir, os.path.relpath(real))
+    real = os.path.abspath(sys.executable)  # guard-allow-raw-binding
+    relative = os.path.join(os.curdir, os.path.relpath(real))  # guard-allow-raw-binding
     monkeypatch.setattr(sys, "executable", relative)
     monkeypatch.chdir(tmp_path)
     # Byte-identity, not a recomputed spelling: the bound value may be an
@@ -98,7 +98,7 @@ def test_a_broken_or_unresolvable_executable_is_refused_at_import(
     and an ABSOLUTE NUL passes os.path.isabs and would otherwise be stored;
     both must surface as the same documented refusal rather than a bare
     resolution error or a stored unusable path."""
-    original = sys.executable
+    original = sys.executable  # guard-allow-raw-binding
     for bad in ("", None, "python3", "a\x00b/bin/python3", "/a\x00b/bin/python3"):
         monkeypatch.setattr(sys, "executable", bad)
         try:

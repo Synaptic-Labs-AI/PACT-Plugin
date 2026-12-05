@@ -26,7 +26,10 @@ THE GUARD REFUSES NINE SHAPES:
               a same-file bound Name is ``alias`` below)
   alias       the same, reached through one level of same-file name
               resolution (``PY = sys.executable``; ``cmd = [sys.executable,
-              ...]``)
+              ...]``). A raw-valued binding is refused AT THE BINDING even
+              when the defining file never launches it, because another file
+              can import the name; a binding the same file launches is
+              reported at the launch instead, so the two do not double-count
   executable  the program is the ``executable=`` keyword and carries a raw
               interpreter reference (``subprocess`` runs the keyword in place
               of argv[0], so this is the same launch; precedent:
@@ -246,8 +249,12 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     function, not the program expression
   - a raw interpreter binding defined in ANOTHER file and imported (for
     example ``constants.py: PYTHON = sys.executable``, then
-    ``from constants import PYTHON`` and a launch): the importing file carries
-    neither scan token, so the two-token prefilter skips it entirely
+    ``from constants import PYTHON`` and a launch): the DEFINING file is now
+    refused at the binding, which is what closes the cross-file class, but
+    the importing file carries neither scan token and is still skipped, so
+    the import site and its launch are not reported. A binding whose value is
+    built dynamically (no literal ``sys.executable`` in the source) is not
+    seen at the definition either
   - the process-environment scan covers string-keyed ``os.environ[...]`` /
     ``environ[...]`` assignments, ``os.environ.setdefault`` calls, and
     ``monkeypatch.setenv`` / ``os.putenv`` calls with a constant string key,
@@ -400,6 +407,56 @@ def _is_raw_sys_executable(
     return False
 
 
+_RAW_BINDING_PATH_CALLS = (
+    "abspath", "realpath", "normpath", "dirname", "basename", "join",
+    "relpath")
+
+
+def _is_raw_binding_value(
+    value: ast.AST,
+    raw_names: set[str],
+    sys_modules: set[str],
+    sys_executables: set[str],
+) -> bool:
+    """A value that IS a raw interpreter path, or a path derivation of one.
+
+    A container, an arbitrary call result or a value that merely contains the
+    reference is not a shared interpreter binding; only the reference itself,
+    an alias of it, and the ``os.path`` derivations that keep it a path
+    count. This is what keeps ``argv = _launched(executable, argv)`` from
+    being read as an interpreter binding.
+    """
+    if _is_raw_sys_executable(value, sys_modules, sys_executables):
+        return True
+    if isinstance(value, ast.Name):
+        return value.id in raw_names
+    if isinstance(value, ast.IfExp):
+        return (
+            _is_raw_binding_value(
+                value.body, raw_names, sys_modules, sys_executables)
+            or _is_raw_binding_value(
+                value.orelse, raw_names, sys_modules, sys_executables))
+    if isinstance(value, ast.Call) and any(
+            _is_os_path_call(value, name)
+            for name in _RAW_BINDING_PATH_CALLS):
+        return any(
+            _is_raw_binding_value(
+                argument, raw_names, sys_modules, sys_executables)
+            for argument in value.args)
+    return False
+
+
+def _simple_binding_names(statement: ast.AST) -> set[str]:
+    """Names bound by a simple assignment, annotated assignment or walrus."""
+    if isinstance(statement, ast.Assign):
+        return {
+            target.id for target in statement.targets
+            if isinstance(target, ast.Name)
+        }
+    target = getattr(statement, "target", None)
+    return {target.id} if isinstance(target, ast.Name) else set()
+
+
 def _is_os_expression(node: ast.AST) -> bool:
     """A bare ``os`` name or the literal ``__import__('os')`` call."""
     if isinstance(node, ast.Name):
@@ -469,6 +526,7 @@ def _is_accepted_absolute(
 
 
 _RELATIVE_PROGRAM_SANCTION = "# guard-allow-relative-program"
+_RAW_BINDING_SANCTION = "# guard-allow-raw-binding"
 
 
 def _accepted_name_resolver(
@@ -2827,7 +2885,8 @@ def _pattern_captures(pattern: ast.AST) -> bool:
 def _violations_in_file(
         path: Path, source: str, root: Path,
         tree: ast.AST | None = None,
-        sanctioned: list[tuple[Path, str]] | None = None) -> list[Violation]:
+        sanctioned: list[tuple[Path, str]] | None = None,
+        binding_sanctions: list[tuple[Path, str]] | None = None) -> list[Violation]:
     tree = ast.parse(source, filename=str(path)) if tree is None else tree
     source_lines = source.splitlines()
     parents: dict[ast.AST, ast.AST] = {}
@@ -3140,6 +3199,101 @@ def _violations_in_file(
                     )
                 )
 
+    # A raw interpreter binding is refused at its own definition. A binding
+    # shared through an import reaches a file that carries no scan token, so
+    # no launch in the defining file is needed for the hazard; a binding the
+    # same file launches is already reported there, so its raw span line is
+    # skipped here. Class-body bindings are the `class attribute` category.
+    if not is_helpers_definition:
+        reported_raw_lines = {
+            line for violation in found for line, _column in violation.spans
+        }
+        # A name read inside a launch call is already covered by the launch
+        # scan in this file, so its binding is not reported again here.
+        launch_used_names: set[str] = set()
+        for node in ast.walk(tree):
+            if _is_launch_call(node, modules, functions):
+                launch_used_names.update(
+                    child.id for child in ast.walk(node)
+                    if isinstance(child, ast.Name))
+        binding_statements: list[
+            tuple[ast.AST, set[str], ast.AST]] = []
+        for statement in ast.walk(tree):
+            if not isinstance(
+                    statement, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+                continue
+            value = getattr(statement, "value", None)
+            if value is None:
+                continue
+            # The first enclosing scope decides whether this is a class-body
+            # binding, which the `class attribute` scan above already reads.
+            current = parents.get(statement)
+            in_class = False
+            while current is not None:
+                if isinstance(current, ast.ClassDef):
+                    in_class = True
+                    break
+                if isinstance(
+                        current,
+                        (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    break
+                current = parents.get(current)
+            if in_class:
+                continue
+            targets = _simple_binding_names(statement)
+            if targets:
+                binding_statements.append((statement, targets, value))
+        # The raw-valued names of this file, to a fixed point, so an alias of
+        # a raw binding is itself raw.
+        raw_names: set[str] = set()
+        changed = True
+        while changed:
+            changed = False
+            for _statement, targets, value in binding_statements:
+                if not _is_raw_binding_value(
+                        value, raw_names, sys_modules, sys_executables):
+                    continue
+                new = targets - raw_names
+                if new:
+                    raw_names.update(new)
+                    changed = True
+        seen_binding_lines: set[int] = set()
+        for statement, targets, value in binding_statements:
+            if not _is_raw_binding_value(
+                    value, raw_names, sys_modules, sys_executables):
+                continue
+            if targets & launch_used_names:
+                continue
+            # A binding whose own value carries a launch (an IfExp arm, a
+            # lambda body) is already covered by the launch scan.
+            if any(
+                _is_launch_call(child, modules, functions)
+                for child in ast.walk(statement)
+            ):
+                continue
+            if statement.lineno in reported_raw_lines:
+                continue
+            if statement.lineno in seen_binding_lines:
+                continue
+            seen_binding_lines.add(statement.lineno)
+            line_text = (
+                source_lines[statement.lineno - 1]
+                if statement.lineno - 1 < len(source_lines) else "")
+            if _RAW_BINDING_SANCTION in line_text:
+                if binding_sanctions is not None:
+                    binding_sanctions.append(
+                        (path, ast.unparse(statement)))
+                continue
+            found.append(
+                Violation(
+                    path,
+                    statement.lineno,
+                    "alias",
+                    f"{ast.unparse(statement)}",
+                    ((statement.lineno, statement.col_offset),),
+                )
+            )
+
     # A match whose subject is raw and whose cases capture names hands the
     # reference to the capture (``match sys.executable: case PY:``).
     for node in ast.walk(tree):
@@ -3237,7 +3391,8 @@ def find_violations(root: Path) -> list[Violation]:
 def _file_violations(
         path: Path, source_root: Path,
         sanctioned: list[tuple[Path, str]] | None = None,
-        analyzed: list[Path] | None = None) -> list[Violation]:
+        analyzed: list[Path] | None = None,
+        binding_sanctions: list[tuple[Path, str]] | None = None) -> list[Violation]:
     """Violations in one file; ``source_root`` is the exemption root.
 
     ``sanctioned``, when given, collects ``(path, expression)`` for each
@@ -3259,7 +3414,8 @@ def _file_violations(
     if analyzed is not None:
         analyzed.append(path)
     return _violations_in_file(
-        path, source, source_root, tree=tree, sanctioned=sanctioned)
+        path, source, source_root, tree=tree, sanctioned=sanctioned,
+        binding_sanctions=binding_sanctions)
 
 
 _SELECTION_PATH = (
@@ -3293,13 +3449,15 @@ def _discovered_out_of_root_files(plugin_root: Path) -> list[Path]:
 
 def _project_scan(
         plugin_root: Path,
-) -> tuple[list[Violation], list[str], list[Path], list[Path]]:
+) -> tuple[
+        list[Violation], list[str], list[str], list[Path], list[Path]]:
     """One pass over the fast lane's test population.
 
     Every file is parsed once; the same pass yields the refused sites, the
-    sanctioned derived-relative inventory, the scanned population and the
-    token-bearing analyzed set. Both real-tree tests share this result through
-    a module-scoped fixture, so the module walks the tree once.
+    sanctioned derived-relative inventory, the sanctioned raw-binding
+    inventory, the scanned population and the token-bearing analyzed set.
+    The real-tree tests share this result through a module-scoped fixture, so
+    the module walks the tree once.
     """
     tests_root = plugin_root / "tests"
     files = sorted(tests_root.rglob("*.py"))
@@ -3308,11 +3466,13 @@ def _project_scan(
     files.extend(_discovered_out_of_root_files(plugin_root))
     violations: list[Violation] = []
     sanctioned: list[tuple[Path, str]] = []
+    binding_sanctions: list[tuple[Path, str]] = []
     analyzed: list[Path] = []
     for path in files:
         violations.extend(
             _file_violations(
-                path, tests_root, sanctioned=sanctioned, analyzed=analyzed))
+                path, tests_root, sanctioned=sanctioned, analyzed=analyzed,
+                binding_sanctions=binding_sanctions))
     return (
         sorted(
             violations,
@@ -3320,6 +3480,9 @@ def _project_scan(
         sorted(
             f"{path.relative_to(plugin_root)}: {expression}"
             for path, expression in sanctioned),
+        sorted(
+            f"{path.relative_to(plugin_root)}: {expression}"
+            for path, expression in binding_sanctions),
         files,
         analyzed,
     )
@@ -4401,6 +4564,18 @@ _SEEDED = {
         "subprocess.run([CHILD_PYTHON.rsplit('/', maxsplit=m)[0]])\n",
         "relative",
     ),
+    "binding_module_level": (
+        "import sys\n"
+        "PY = sys.executable\n",
+        "alias",
+    ),
+    "binding_function_local": (
+        "import sys\n"
+        "def f():\n"
+        "    PY = sys.executable\n"
+        "    return PY\n",
+        "alias",
+    ),
     "relative_ifexp_name_chain": (
         "import os, subprocess\n"
         "from helpers import CHILD_PYTHON\n"
@@ -4661,7 +4836,7 @@ _LEGITIMATE = {
         "    path = '/usr/bin'\n"
         "    return os.path.join(path, 'python3')\n"
         "def _caller():\n"
-        "    path = sys.executable\n"
+        "    path = '/nowhere'\n"
         "    subprocess.run([_interpreter(), 'x.py'])\n"
     ),
     "basename_not_a_launch": (
@@ -4886,6 +5061,20 @@ _LEGITIMATE = {
         "name = 'os'\n"
         "subprocess.run([__import__(name).path.basename(CHILD_PYTHON)])\n"
     ),
+    "binding_child_python_clean": (
+        "from helpers import CHILD_PYTHON\n"
+        "PY = CHILD_PYTHON\n"
+    ),
+    "binding_version_clean": (
+        "import sys\n"
+        "from helpers import CHILD_PYTHON\n"
+        "PY = sys.version\n"
+    ),
+    "binding_dirname_clean": (
+        "import os\n"
+        "from helpers import CHILD_PYTHON\n"
+        "PY = os.path.dirname(CHILD_PYTHON)\n"
+    ),
     "rsplit_maxsplit_zero_clean": (
         "import subprocess\n"
         "from helpers import CHILD_PYTHON\n"
@@ -4926,7 +5115,8 @@ def _write_corpus(root: Path, files: dict[str, str]) -> None:
 
 _POPULATION_FLOOR = 190  # measured 208 token-bearing files at this head
 
-_PROJECT_SCAN = tuple[list[Violation], list[str], list[Path], list[Path]]
+_PROJECT_SCAN = tuple[
+    list[Violation], list[str], list[str], list[Path], list[Path]]
 
 
 @pytest.fixture(scope="module")
@@ -4940,7 +5130,7 @@ def project_scan() -> _PROJECT_SCAN:
 
 
 def test_the_real_tree_is_clean(project_scan: _PROJECT_SCAN) -> None:
-    violations, _sanctioned, population, analyzed = project_scan
+    violations, _sanctioned, _binding_sanctions, population, analyzed = project_scan
     assert violations == []
     # Non-vacuity: discovery must keep the out-of-root skills modules in the
     # scanned population, and the token prefilter must hand at least the
@@ -4975,8 +5165,37 @@ def test_the_sanctioned_relative_launch_inventory_is_pinned(
     """The marker is the only way a relative program spelling is accepted, so
     the complete inventory is pinned: a new sanctioned probe is a visible
     diff, never a quiet widening of the guard."""
-    _violations, sanctioned, _population, _analyzed = project_scan
+    _violations, sanctioned, _binding_sanctions, _population, _analyzed = project_scan
     assert sanctioned == _SANCTIONED_RELATIVE_LAUNCHES
+
+
+_SANCTIONED_RAW_BINDINGS = [
+    "tests/child_pytest_census.py: executable = sys.executable",
+    "tests/child_pytest_census.py: executable = sys.executable",
+    "tests/clock_shift/clock_shift_census.py: executable = sys.executable",
+    "tests/clock_shift/clock_shift_census.py: executable = sys.executable",
+    "tests/test_child_python_constant.py: bindir = os.path.basename(real_dir)",
+    "tests/test_child_python_constant.py: original = sys.executable",
+    "tests/test_child_python_constant.py: original = sys.executable",
+    "tests/test_child_python_constant.py: physical = os.path.join(os.path.realpath(real_dir), os.path.basename(real))",
+    "tests/test_child_python_constant.py: real = os.path.abspath(original)",
+    "tests/test_child_python_constant.py: real = os.path.abspath(sys.executable)",
+    "tests/test_child_python_constant.py: real = os.path.abspath(sys.executable)",
+    "tests/test_child_python_constant.py: real_dir = os.path.dirname(real)",
+    "tests/test_child_python_constant.py: relative = os.path.join(os.curdir, os.path.relpath(real))",
+    "tests/test_child_python_constant.py: spelling = os.path.join(base, 'link', os.pardir, bindir, os.path.basename(real))",
+    "tests/test_memory_init.py: beside = os.path.join(os.path.dirname(sys.executable), 'python3')",
+]
+
+
+def test_the_raw_binding_sanction_inventory_is_pinned(
+        project_scan: _PROJECT_SCAN) -> None:
+    """A raw interpreter binding is refused wherever it is defined. The
+    marker is the only way a legitimate capture or save/restore site is
+    accepted, so the complete inventory is pinned: a new sanctioned binding
+    is a visible diff, never a quiet widening of the guard."""
+    _violations, _sanctioned, binding_sanctions, _population, _analyzed = project_scan
+    assert binding_sanctions == _SANCTIONED_RAW_BINDINGS
 
 
 def test_the_relative_sanction_marker_covers_only_its_launch(
@@ -5121,6 +5340,30 @@ def test_the_token_prefilter_reads_decoded_string_constants(
         (violation.category, violation.path.name)
         for violation in find_violations(corpus)
     ] == [("direct", "e_escaped.py")]
+
+
+def test_a_binding_shared_across_files_is_refused_at_its_definition(
+        tmp_path: Path) -> None:
+    """A raw binding imported by another file is invisible to the launch
+    scan: the defining file has no launch and the importing file carries no
+    token. The binding itself is refused, which closes the cross-file path
+    at its definition."""
+    corpus = tmp_path / "shared_binding"
+    _write_corpus(corpus, {
+        "interp": (
+            "import sys\n"
+            "PYTHON = sys.executable\n"
+        ),
+        "test_uses": (
+            "import subprocess\n"
+            "from interp import PYTHON\n"
+            "subprocess.run([PYTHON, '-c', 'pass'])\n"
+        ),
+    })
+    assert [
+        (violation.category, violation.path.name, violation.line)
+        for violation in find_violations(corpus)
+    ] == [("alias", "interp.py", 2)]
 
 
 @pytest.mark.parametrize("name", sorted(_SEEDED))
@@ -5312,13 +5555,13 @@ def test_env_updates_without_a_raw_reference_are_clean(tmp_path: Path) -> None:
 
 def test_the_helper_definition_and_a_named_launch_are_clean(tmp_path: Path) -> None:
     # The name allow-list must short-circuit before structural resolution:
-    # the helper's own os.path.abspath assignment is not a launch, and a
-    # launch by the name is accepted.
+    # the helper's own constant assignment is not a launch, and a launch by
+    # the name is accepted.
     corpus = tmp_path / "helper"
     _write_corpus(corpus, {
         "helpers_def": (
             "import os, sys\n"
-            "CHILD_PYTHON = os.path.abspath(sys.executable)\n"
+            "CHILD_PYTHON = '/usr/bin/python3'\n"
         ),
         "launch": (
             "import subprocess\n"

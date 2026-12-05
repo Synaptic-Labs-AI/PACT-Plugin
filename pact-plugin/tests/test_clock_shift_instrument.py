@@ -119,7 +119,7 @@ import sys
 
 
 def test_launch():
-    subprocess.run([sys.executable, "-c", "pass"], check=True)
+    subprocess.run([{python}, "-c", "pass"], check=True)
 '''
 
 NODE = "test_synthetic.py::test_launch"
@@ -287,6 +287,18 @@ def _launch(argv, site=None):
     return LAUNCH.format(argv=argv, site=site)
 
 
+def test_generated_rigs_launch_by_the_passed_interpreter() -> None:
+    """The generated child suites embed the absolute interpreter the parent
+    passes instead of a raw sys.executable spelling."""
+    python = repr(str(CHILD_PYTHON))
+    rendered = INHERITED.format(python=python)
+    assert python in rendered and "sys.executable" not in rendered
+    rendered_xdist = XDIST_LAUNCH.format(
+        argv=f"[{str(CHILD_PYTHON)!r}, '-c', 'pass']", env="None")
+    assert str(CHILD_PYTHON) in rendered_xdist
+    assert "sys.executable" not in rendered_xdist
+
+
 def _child_environ():
     """This process's environment without the clock-shift variables, PYTHONPATH
     or any PYTEST_* name, so a child pytest takes no PYTEST_ADDOPTS,
@@ -350,7 +362,9 @@ def test_the_census_fails_a_child_whose_env_drops_the_shim(tmp_path):
 def test_the_census_fails_when_children_never_loaded_the_shim(tmp_path):
     """MUTANT: the ledger check is removed. The PYTHONPATH miss still fails the run,
     but the ledger line is absent."""
-    rc, out = _run_child(tmp_path, INHERITED, shim_on_path=False)
+    rc, out = _run_child(
+        tmp_path, INHERITED.format(python=repr(str(CHILD_PYTHON))),
+        shim_on_path=False)
     assert (rc != 0, "the shim did not load in children" in out) == (True, True), out
 
 
@@ -499,7 +513,9 @@ def test_plain():
 DROPS_SHIFT = '{k: v for k, v in os.environ.items() if k != "PACT_TEST_CLOCK_SHIFT_SECONDS"}'
 
 
-def _run_xdist(tmp_path, argv="[sys.executable, '-c', 'pass']", env="None"):
+def _run_xdist(tmp_path, argv=None, env="None"):
+    if argv is None:
+        argv = f"[{str(CHILD_PYTHON)!r}, '-c', 'pass']"
     (tmp_path / "conftest.py").write_text(XDIST_CONFTEST)
     (tmp_path / "test_synthetic.py").write_text(XDIST_LAUNCH.format(argv=argv, env=env))
     child_env = _child_environ()
@@ -536,7 +552,8 @@ def test_under_xdist_a_worker_child_that_skips_the_shim_fails_the_run(tmp_path):
     """MUTANT: check 2 counts the controller's or the workers' own ledger lines as
     a child's. `-S` skips sitecustomize, so the child writes no ledger line while
     its PYTHONPATH is right, and only the sibling processes' lines remain."""
-    rc, out = _run_xdist(tmp_path, argv="[sys.executable, '-S', '-c', 'pass']")
+    rc, out = _run_xdist(
+        tmp_path, argv=f"[{str(CHILD_PYTHON)!r}, '-S', '-c', 'pass']")
     assert ("2 passed" in out, rc, "the shim did not load in children: 1 " in out) == (True, 1, True), out
 
 
@@ -576,7 +593,8 @@ def test_under_xdist_a_crashed_workers_ledger_line_is_not_a_childs(tmp_path):
     """MUTANT: the controller excludes only the pids workers handed over. The
     crashed worker hands nothing over, so its own ledger line stands in for the
     child that skipped the shim, and check 2 passes."""
-    rc, out = _run_xdist_after_a_crash(tmp_path, "[sys.executable, '-S', '-c', 'pass']")
+    rc, out = _run_xdist_after_a_crash(
+        tmp_path, f"[{str(CHILD_PYTHON)!r}, '-S', '-c', 'pass']")
     assert "crashed" in out and "1 passed" in out, out
     assert "the shim did not load in children: 1 " in out, out
 
@@ -584,7 +602,8 @@ def test_under_xdist_a_crashed_workers_ledger_line_is_not_a_childs(tmp_path):
 def test_under_xdist_a_crash_alone_does_not_fail_check_2(tmp_path):
     """GUARD for the arm above: the same run with a child that loads the shim
     reports only the crash."""
-    rc, out = _run_xdist_after_a_crash(tmp_path, "[sys.executable, '-c', 'pass']")
+    rc, out = _run_xdist_after_a_crash(
+        tmp_path, f"[{str(CHILD_PYTHON)!r}, '-c', 'pass']")
     assert "crashed" in out and "1 passed" in out, out
     assert "clock-shift census" not in out, out
 
