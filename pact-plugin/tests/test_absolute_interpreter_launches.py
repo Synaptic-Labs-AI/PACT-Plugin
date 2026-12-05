@@ -41,12 +41,13 @@ THE GUARD REFUSES FIVE SHAPES (all measured in this tree at the sweep):
               to one, subscript writes, and ``.update({...})``/``|=`` merges;
               mutation-only scopes are walked outward until a rebinding
 
-ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name, while every same-file
-assignment of that name is a provably accepted absolute form (the real
-``<scan_root>/helpers.py`` is exempt because it defines the constant; a
-same-named file elsewhere is not), ``helpers.CHILD_PYTHON`` only while the
-file binds ``helpers`` by module import and binds it in no other way, and
-``os.path.dirname(<accepted absolute form>)``.
+ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name only while the file
+establishes it -- an allow-listed ``from helpers import CHILD_PYTHON``, or
+every same-file assignment of that name is a provably accepted absolute form
+(the real ``<scan_root>/helpers.py`` is exempt because it defines the
+constant; a same-named file elsewhere is not) -- ``helpers.CHILD_PYTHON``
+only while the file binds ``helpers`` by module import and binds it in no
+other way, and ``os.path.dirname(<accepted absolute form>)``.
 ``os.path.abspath(<raw sys.executable>)`` is refused: it absolutizes at call
 time, so a launch after a chdir resolves against the wrong directory.
 
@@ -570,6 +571,23 @@ def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
     return forms
 
 
+def _child_python_established(tree: ast.AST, helpers_raw: bool) -> bool:
+    """True when the file supplies the bare name itself: an allow-listed
+    ``from helpers import CHILD_PYTHON``, or a same-file assignment whose
+    value is a provably accepted absolute form. A star import establishes
+    nothing the scan can see."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "helpers":
+            for alias in node.names:
+                if (alias.name == "CHILD_PYTHON"
+                        and alias.asname in (None, "CHILD_PYTHON")):
+                    return True
+    return any(
+        _is_accepted_absolute(value, helpers_raw=helpers_raw)
+        for value in _assigned_values(tree, "CHILD_PYTHON")
+    )
+
+
 def _helpers_module_imported(tree: ast.AST) -> bool:
     """True when the file binds the literal name ``helpers`` to its module."""
     for node in ast.walk(tree):
@@ -581,12 +599,22 @@ def _helpers_module_imported(tree: ast.AST) -> bool:
     return False
 
 
-def _env_update_values(scope: ast.AST, name: str, before_line: int) -> list[ast.AST]:
-    """Values merged into ``name`` by ``.update(...)`` or ``|=`` before a launch.
+def _position(node: ast.AST) -> tuple[int, int]:
+    """Source position, so two statements on one line still order correctly."""
+    return (node.lineno, node.col_offset)
 
-    ``env = os.environ.copy()`` then ``env.update({...})`` (or ``env |= {...}``)
-    is a common way to assemble a child environment without ever rebinding the
-    name; the merge values are the only place the raw spelling can appear.
+
+def _env_update_values(
+    scope: ast.AST, name: str, before: tuple[int, int]
+) -> list[ast.AST]:
+    """Values merged into ``name`` by ``.update(...)``, ``|=`` or a subscript
+    write before a launch.
+
+    ``env = os.environ.copy()`` then ``env.update({...})``, ``env |= {...}``,
+    or ``env['PATH'] += ...`` is a common way to assemble a child environment
+    without ever rebinding the name; the merge values are the only place the
+    raw spelling can appear. ``before`` is the call's position, so a mutation
+    on the call's own line still orders by column.
     """
     if isinstance(scope, ast.Lambda):
         statements: list[ast.AST] = [scope.body]
@@ -608,7 +636,7 @@ def _env_update_values(scope: ast.AST, name: str, before_line: int) -> list[ast.
                 and current.func.attr == "update"
                 and isinstance(current.func.value, ast.Name)
                 and current.func.value.id == name
-                and current.lineno < before_line
+                and _position(current) < before
             ):
                 for argument in current.args:
                     found.extend(
@@ -627,13 +655,21 @@ def _env_update_values(scope: ast.AST, name: str, before_line: int) -> list[ast.
                 and isinstance(current.op, ast.BitOr)
                 and isinstance(current.target, ast.Name)
                 and current.target.id == name
-                and current.lineno < before_line
+                and _position(current) < before
             ):
                 found.extend(
                     current.value.values
                     if isinstance(current.value, ast.Dict)
                     else [current.value]
                 )
+            elif (
+                isinstance(current, ast.AugAssign)
+                and isinstance(current.target, ast.Subscript)
+                and isinstance(current.target.value, ast.Name)
+                and current.target.value.id == name
+                and _position(current) < before
+            ):
+                found.append(current.value)
             stack.extend(ast.iter_child_nodes(current))
     return found
 
@@ -676,6 +712,36 @@ def _function_body_values(call: ast.AST, tree: ast.AST) -> list[ast.AST]:
     for node in ast.walk(definitions[-1]):
         if isinstance(node, ast.Return) and node.value is not None:
             body.append(node.value)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "update"
+            and isinstance(node.func.value, ast.Name)
+        ):
+            # env.update({...}) inside a same-file env helper.
+            for argument in node.args:
+                body.extend(
+                    argument.values
+                    if isinstance(argument, ast.Dict)
+                    else [argument]
+                )
+            for keyword in node.keywords:
+                body.extend(
+                    keyword.value.values
+                    if isinstance(keyword.value, ast.Dict)
+                    else [keyword.value]
+                )
+        elif (
+            isinstance(node, ast.AugAssign)
+            and isinstance(node.op, ast.BitOr)
+            and isinstance(node.target, ast.Name)
+        ):
+            # env |= {...} inside a same-file env helper.
+            body.extend(
+                node.value.values
+                if isinstance(node.value, ast.Dict)
+                else [node.value]
+            )
     return body
 
 
@@ -693,18 +759,21 @@ def _env_values(
             return body
     if isinstance(env, ast.Name):
         mutations: list[ast.AST] = []
+        call_position = _position(call)
         for scope in _enclosing_scopes(call, parents):
             plain = [
                 node
                 for node in _assignments_in_scope(scope)
-                if _assigned_to_name(node, env.id) and node.lineno < call.lineno
+                if _assigned_to_name(node, env.id)
+                and _position(node) < call_position
             ]
             mutations.extend(
                 node.value  # type: ignore[attr-defined]
                 for node in _assignments_in_scope(scope)
-                if _subscribed_to_name(node, env.id) and node.lineno < call.lineno
+                if _subscribed_to_name(node, env.id)
+                and _position(node) < call_position
             )
-            mutations.extend(_env_update_values(scope, env.id, call.lineno))
+            mutations.extend(_env_update_values(scope, env.id, call_position))
             if plain:
                 # A rebinding starts a new mapping; mutations seen so far all
                 # apply to this object, so stop at this scope. EVERY plain
@@ -1253,7 +1322,8 @@ def _violations_in_file(
         or bool(_assigned_values(tree, "helpers"))
     )
     child_python_raw = False if is_helpers_definition else (
-        bool(_other_binding_forms(tree, "CHILD_PYTHON"))
+        not _child_python_established(tree, helpers_raw)
+        or bool(_other_binding_forms(tree, "CHILD_PYTHON"))
         or any(
             # Only a provably accepted absolute form keeps the name usable;
             # a non-raw value of unknown provenance is as untrusted as a raw
@@ -1540,6 +1610,40 @@ _SEEDED = {
         "from types import SimpleNamespace\n"
         "helpers = SimpleNamespace(CHILD_PYTHON='python3')\n"
         "subprocess.run([helpers.CHILD_PYTHON, 'x.py'], cwd='/tmp')\n",
+        "alias",
+    ),
+    "env_same_line": (
+        "import os, subprocess, sys\n"
+        "env = os.environ.copy(); env['PATH'] = "
+        "os.path.dirname(sys.executable); "
+        "subprocess.run(['bash', '-c', 'x'], env=env)\n",
+        "env",
+    ),
+    "env_augmented_subscript": (
+        "import os, subprocess, sys\n"
+        "env = os.environ.copy()\n"
+        "env['PATH'] += os.path.dirname(sys.executable)\n"
+        "subprocess.run(['bash', '-c', 'x'], env=env)\n",
+        "env",
+    ),
+    "env_helper_update": (
+        "import os, subprocess, sys\n"
+        "def make_env():\n"
+        "    env = os.environ.copy()\n"
+        "    env.update({'PATH': os.path.dirname(sys.executable)})\n"
+        "    return env\n"
+        "subprocess.run(['bash', '-c', 'x'], env=make_env())\n",
+        "env",
+    ),
+    "star_import_child_python": (
+        "import subprocess\n"
+        "from constants import *\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "unbound_child_python": (
+        "import subprocess\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
         "alias",
     ),
     "alias_import": (

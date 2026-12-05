@@ -45,10 +45,14 @@ from typing import Any
 # mirror: memory_init.py and telegram/deps.py stay importable in an embedded
 # host and refuse lazily at their install sites, so do not propagate this
 # eager raise into those two.
-if not isinstance(sys.executable, str) or not sys.executable:
+# A bare name (`os.path.dirname` empty) is refused too: it would name
+# `<cwd>/<name>`.
+if (not isinstance(sys.executable, str) or not sys.executable
+        or not os.path.dirname(sys.executable)):
     raise RuntimeError(
-        "helpers.CHILD_PYTHON needs a non-empty string sys.executable; "
-        f"got {sys.executable!r}"
+        "helpers.CHILD_PYTHON needs a non-empty absolute sys.executable; "
+        f"got {sys.executable!r}. A bare name has no directory component "
+        "and would name the working directory."
     )
 CHILD_PYTHON = (
     sys.executable

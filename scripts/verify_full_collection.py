@@ -57,13 +57,16 @@ from pathlib import Path
 # physically with os.path.realpath and keeps the basename, so a symlink-shaped
 # PATH entry matches kernel resolution while the venv's interpreter name, and
 # so its environment, is preserved.
-if not isinstance(sys.executable, str) or not sys.executable:
+# A bare name (`os.path.dirname` empty) is refused too: it would name
+# `<cwd>/<name>`.
+if (not isinstance(sys.executable, str) or not sys.executable
+        or not os.path.dirname(sys.executable)):
     raise RuntimeError(
         "cannot run the full-collection guard: sys.executable is "
-        f"{sys.executable!r}, which has no absolute form. An empty value "
-        "would name the working directory; a non-string value fails inside "
-        "os.path.isabs. Refusing at import rather than launching the wrong "
-        "path."
+        f"{sys.executable!r}, which has no absolute form. An empty value or "
+        "a bare name would name the working directory; a non-string value "
+        "fails inside os.path.isabs. Refusing at import rather than "
+        "launching the wrong path."
     )
 _ABSOLUTE_PYTHON = (
     sys.executable

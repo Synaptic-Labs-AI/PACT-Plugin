@@ -400,11 +400,12 @@ def _interpreter_identity(executable: str) -> tuple[str, str | None]:
     mtime) identifies the file instead: symlink and hardlink names still
     unify, but a byte-identical copy does not, because copy unification is
     unobservable without read permission. Both names resolve physically, so a
-    symlink-crossing ``..`` is not collapsed lexically. A missing,
-    unstattable, non-regular or malformed path yields a sentinel (``None``
-    for the file identity, or the ``("<malformed>", None)`` pair when the path
-    itself cannot be resolved), never an exception: a recorded artifact must
-    fail the comparison, not crash the verifier.
+    symlink-crossing ``..`` is not collapsed lexically. A missing or
+    unstattable path yields ``None`` for the file identity and an unresolvable
+    path the ``("<malformed>", None)`` pair, never an exception; a non-regular
+    file is identified by its ``special:<mode>`` sentinel instead of being
+    opened: a recorded artifact must fail the comparison, not crash the
+    verifier.
     """
     try:
         directory = os.path.realpath(os.path.dirname(executable))

@@ -31,9 +31,12 @@ from pathlib import Path
 #
 # A broken sys.executable does NOT raise here: check_dependencies() must stay
 # usable in an embedded host. The refusal is LAZY, at the install site.
+# A bare name (`os.path.dirname` empty) is refused too: it would name
+# `<cwd>/<name>`.
 _ABSOLUTE_PYTHON: str | None = (
     None
-    if not isinstance(sys.executable, str) or not sys.executable
+    if (not isinstance(sys.executable, str) or not sys.executable
+        or not os.path.dirname(sys.executable))
     else (
         sys.executable
         if os.path.isabs(sys.executable)

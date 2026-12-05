@@ -349,8 +349,11 @@ def test_the_rig_records_and_verifies_a_climbing_spelling(
         tmp_path, rig, monkeypatch, capsys, builder, verifier_run):
     """A recorded climbing spelling verifies against the independently built one.
 
-    Both artifact builders record commands with the import-time
-    ``CHILD_PYTHON``, and the verifier runs as a child and in this process.
+    Both artifact builders record commands with a call-time
+    ``os.path.abspath`` of this process's ``sys.executable`` (via
+    ``build_argv``), not the import-time ``CHILD_PYTHON``; the verifier runs
+    as a child and in this process, and its identity transform reconciles the
+    recorded and recomputed spellings.
     After building the artifacts, this arm replaces the RECORDED argv[0] in
     both documents with an absolute climbing spelling
     (``<dir>/../<dirbasename>/<name>``) written after the builder runs, so

@@ -3954,6 +3954,18 @@ def test_the_constant_is_none_for_a_non_string_executable_in_a_child():
     assert _printed(proc.stdout, "VALUE") == "None"
 
 
+def test_the_constant_is_none_for_a_bare_name_executable_in_a_child():
+    """A bare name has no directory component; the realpath join would name
+    the working directory, so the lazy constant is None."""
+    proc = _memory_child(
+        "import sys\n"
+        "sys.executable = 'python3'\n"
+        "import scripts.memory_init as m\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
 def test_the_install_refuses_in_a_child_with_an_empty_executable():
     """The child's own derivation drives the refusal (no monkeypatched
     constant), and no subprocess is launched."""

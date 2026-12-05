@@ -92,9 +92,12 @@ def test_a_relative_spelling_and_a_chdir_leave_the_constant_unchanged(
     assert os.path.samefile(helpers.CHILD_PYTHON, real)
 
 
-def test_a_non_string_or_empty_executable_is_refused_at_import(monkeypatch) -> None:
+def test_a_non_string_empty_or_bare_executable_is_refused_at_import(
+        monkeypatch) -> None:
+    """A bare name would make os.path.dirname('python3') empty and the
+    realpath join name the working directory, so it is refused too."""
     original = sys.executable
-    for bad in ("", None):
+    for bad in ("", None, "python3"):
         monkeypatch.setattr(sys, "executable", bad)
         try:
             with pytest.raises(RuntimeError):

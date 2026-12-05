@@ -45,9 +45,12 @@ from pathlib import Path
 # have an empty or non-string value and still import the memory stack. The
 # refusal is LAZY, at the install site, so reads and writes keep working when
 # no pip child would ever run.
+# A bare name (`os.path.dirname` empty) is refused too: it would name
+# `<cwd>/<name>`.
 _ABSOLUTE_PYTHON: str | None = (
     None
-    if not isinstance(sys.executable, str) or not sys.executable
+    if (not isinstance(sys.executable, str) or not sys.executable
+        or not os.path.dirname(sys.executable))
     else (
         sys.executable
         if os.path.isabs(sys.executable)
