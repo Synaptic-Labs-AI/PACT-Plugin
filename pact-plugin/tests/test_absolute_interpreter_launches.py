@@ -72,13 +72,15 @@ THE GUARD REFUSES NINE SHAPES:
               ``Path(<accepted>).name`` and
               ``Path(<accepted>).stem`` (``Path`` or ``pathlib.Path``) keep
               one component and are refused; ``.parent`` keeps the whole
-              prefix and is not. ``os.path.split(<accepted>)[i]``,
-              ``<accepted>.split('/', m)[j]`` and
-              ``<accepted>.rsplit('/', m)[j]`` are basename derivations at a
-              non-zero literal index; the string methods take a literal
-              ``'/'`` separator and an optional literal integer maxsplit.
-              Index 0 keeps the absolute prefix and is not refused. The scan
-              reads the direct program
+              prefix and is not. ``os.path.split(<accepted>)[i]`` keeps the
+              absolute directory at index 0 and is the basename elsewhere.
+              ``<accepted>.split('/', m)[i]`` is clean only at ``m == 0``
+              (the whole string); otherwise every literal index is relative,
+              since index 0 is ''. ``<accepted>.rsplit('/', m)[i]`` is clean
+              at ``m == 0``; at ``m >= 1`` index 0 is the absolute prefix and
+              other indices are the tail; an absent or negative ``m`` is
+              unlimited, so index 0 is '' and every literal index is
+              relative. The scan reads the direct program
               through two same-file Name bindings (``program = ...``,
               ``argv = [program, ...]``), a Name unpacked from a same-file
               call's returned tuple, a pytest-fixture parameter's same-file
@@ -210,9 +212,11 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     held in a name, a ``PurePath`` or another path class is not. The
     split/rsplit derivations are recognized only for ``os.path.split`` and
     the string methods ``split``/``rsplit`` with a literal ``'/'``
-    separator, an optional literal integer maxsplit, and a literal non-zero
-    index; a non-literal index or separator, and a non-literal maxsplit, are
-    not followed. A bare Name
+    separator, an optional literal integer maxsplit, and a literal index; a
+    non-literal index, separator or maxsplit is not followed. At
+    ``maxsplit == 0`` any literal index is treated as the whole string, so
+    an index outside the single-element list is not separately refused. A
+    bare Name
     counts as an accepted absolute form only when every same-file binding of
     it is accepted; a mixed binding is not accepted, and a name chained
     through a second name bound to an accepted form is not followed. A
@@ -638,11 +642,14 @@ def _is_relative_program(
     derivation refuses it.
     ``Path(<accepted>).name`` and ``Path(<accepted>).stem`` keep one
     component and are refused; ``.parent`` keeps the absolute prefix and is
-    not. ``os.path.split(<accepted>)[i]``, ``<accepted>.split('/', m)[j]``
-    and ``<accepted>.rsplit('/', m)[j]`` are basename derivations at a
-    non-zero literal index, where the string methods take a literal ``'/'``
-    separator and an optional literal integer maxsplit; index 0 keeps the
-    absolute prefix and is not judged. A call that merely wraps the constant
+    not. ``os.path.split(<accepted>)[i]`` is the absolute directory at
+    index 0 and the basename elsewhere. ``<accepted>.split('/', m)[i]`` is
+    clean only at ``m == 0`` (the whole string); otherwise index 0 is '' and
+    other indices are components, so every literal index is relative.
+    ``<accepted>.rsplit('/', m)[i]`` is clean at ``m == 0``; at ``m >= 1``
+    index 0 is the absolute prefix and other indices are the tail; an absent
+    or negative ``m`` is unlimited, so index 0 is '' and every literal index
+    is relative. A call that merely wraps the constant
     (``str(<accepted>)``) is not judged; only the named forms are.
     """
     if _is_os_path_join(node):
@@ -677,35 +684,45 @@ def _is_relative_program(
                 constructor.args[0], child_python_raw, helpers_raw, resolve)
         )
     if isinstance(node, ast.Subscript):
-        # split(x)[i] and rsplit(sep, 1)[j] are basename derivations at a
-        # non-zero literal index; index 0 keeps the absolute prefix.
+        # Split results are indexed by their maxsplit semantics, not by a
+        # uniform index-0 rule.
         index = _literal_int(node.slice)
-        if index is None or index == 0:
+        if index is None:
             return False
         value = node.value
         if _is_os_path_call(value, "split"):
-            return bool(value.args) and _contains_accepted_absolute(
+            # split(x) is (dirname, basename): index 0 keeps the absolute
+            # directory, any other literal index is the basename.
+            return index != 0 and bool(value.args) and _contains_accepted_absolute(
                 value.args[0], child_python_raw, helpers_raw, resolve)
-        if (
+        if not (
             isinstance(value, ast.Call)
             and isinstance(value.func, ast.Attribute)
             and value.func.attr in ("split", "rsplit")
             and value.args
             and _is_string_literal(value.args[0])
             and value.args[0].value == "/"
-            and (
-                len(value.args) == 1
-                or (
-                    len(value.args) == 2
-                    and isinstance(value.args[1], ast.Constant)
-                    and isinstance(value.args[1].value, int)
-                    and not isinstance(value.args[1].value, bool)
-                )
-            )
+            and len(value.args) <= 2
         ):
-            return _contains_accepted_absolute(
-                value.func.value, child_python_raw, helpers_raw, resolve)
-        return False
+            return False
+        if len(value.args) == 1:
+            maxsplit = None  # absent means unlimited
+        else:
+            maxsplit = _literal_int(value.args[1])
+            if maxsplit is None:
+                return False
+        accepted = _contains_accepted_absolute(
+            value.func.value, child_python_raw, helpers_raw, resolve)
+        if maxsplit == 0:
+            # The list holds the whole accepted string at every valid index.
+            return False
+        unlimited = maxsplit is None or maxsplit < 0
+        if value.func.attr == "split" or unlimited:
+            # split m != 0: index 0 is ''; other indices are components.
+            # rsplit unlimited/negative: index 0 is ''; others are the tail.
+            return accepted
+        # rsplit m >= 1: index 0 is the absolute prefix, others the tail.
+        return index != 0 and accepted
     if (isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "format"):
@@ -891,15 +908,17 @@ def _relative_candidates(
                         _relative_candidates(
                             element, binding_anchor, parents, tree, hops - 1))
     elif isinstance(node, ast.IfExp):
-        # A Name in either arm can be bound to a derivation. A non-Name arm
-        # is judged in program position by _is_relative_program; adding it
-        # here would report the same site twice.
+        # A Name in either arm can be bound to a derivation. Extracting the
+        # arm's program element is structural, not a binding follow, so the
+        # Name keeps the full hop budget. A non-Name arm is judged in
+        # program position by _is_relative_program; adding it here would
+        # report the same site twice.
         for arm in (node.body, node.orelse):
             element = _program_element(arm)
             if isinstance(element, ast.Name):
                 found.extend(
                     _relative_candidates(
-                        element, anchor, parents, tree, hops - 1))
+                        element, anchor, parents, tree, hops))
     return found
 
 
@@ -4289,6 +4308,33 @@ _SEEDED = {
         "subprocess.run([CHILD_PYTHON.split('/')[-1]])\n",
         "relative",
     ),
+    "relative_split_method_index_zero": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([CHILD_PYTHON.split('/')[0]])\n",
+        "relative",
+    ),
+    "relative_rsplit_unlimited_index_zero": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([CHILD_PYTHON.rsplit('/')[0]])\n",
+        "relative",
+    ),
+    "relative_split_maxsplit_positive_index_zero": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([CHILD_PYTHON.split('/', 1)[0]])\n",
+        "relative",
+    ),
+    "relative_ifexp_name_chain": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "flag = True\n"
+        "real = os.path.basename(CHILD_PYTHON)\n"
+        "argv = [real]\n"
+        "subprocess.run(argv if flag else ['git'])\n",
+        "relative",
+    ),
     "relative_path_name": (
         "import subprocess\n"
         "from pathlib import Path\n"
@@ -4731,15 +4777,30 @@ _LEGITIMATE = {
         "from helpers import CHILD_PYTHON\n"
         "subprocess.run([os.path.split(CHILD_PYTHON)[0]])\n"
     ),
-    "rsplit_index_zero_clean": (
+    "rsplit_one_index_zero_clean": (
         "import subprocess\n"
         "from helpers import CHILD_PYTHON\n"
         "subprocess.run([CHILD_PYTHON.rsplit('/', 1)[0]])\n"
     ),
-    "split_method_index_zero_clean": (
+    "split_maxsplit_zero_clean": (
         "import subprocess\n"
         "from helpers import CHILD_PYTHON\n"
-        "subprocess.run([CHILD_PYTHON.split('/')[0]])\n"
+        "subprocess.run([CHILD_PYTHON.split('/', 0)[0]])\n"
+        "subprocess.run([CHILD_PYTHON.split('/', 0)[-1]])\n"
+    ),
+    "rsplit_maxsplit_zero_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([CHILD_PYTHON.rsplit('/', 0)[0]])\n"
+        "subprocess.run([CHILD_PYTHON.rsplit('/', 0)[-1]])\n"
+    ),
+    "ifexp_name_chain_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "flag = True\n"
+        "real = 'git'\n"
+        "argv = [real]\n"
+        "subprocess.run(argv if flag else ['git'])\n"
     ),
     "subscript_not_split_clean": (
         "import subprocess, sys\n"
