@@ -2494,6 +2494,51 @@ class TestChildPythonIsAnInterpreter:
             extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
         assert any("unproven argv" in site for site in sites), sites
 
+    @pytest.mark.parametrize("source", [
+        (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x():\n"
+            "    try:\n"
+            "        pass\n"
+            "    except Exception as CHILD_PYTHON:\n"
+            "        subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+        (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x(value):\n"
+            "    match value:\n"
+            "        case CHILD_PYTHON:\n"
+            "            subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+        (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x(value):\n"
+            "    match value:\n"
+            "        case [*CHILD_PYTHON]:\n"
+            "            subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+        (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x(value):\n"
+            "    match value:\n"
+            "        case {**CHILD_PYTHON}:\n"
+            "            subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+    ], ids=["except-as", "match-as", "match-star", "match-rest"])
+    def test_an_except_or_match_binding_stays_unproven(
+            self, core, tmp_path, source):
+        """`except X as name`, `case name`, `case [*name]` and `case
+        {**name}` all rebind the name; the selector's provenance view must
+        model the same forms the AST guard already covers."""
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
     def test_a_shadowed_helpers_module_stays_unproven(self, core, tmp_path):
         """A parameter named helpers shadows the module import, so its
         CHILD_PYTHON attribute is not proven even though the spelling

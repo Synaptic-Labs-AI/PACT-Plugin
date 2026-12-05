@@ -342,6 +342,10 @@ def _content_identity(executable: str) -> str | None:
     exhaust memory. A missing, unstattable or malformed path yields ``None``;
     no input raises.
     """
+    if not isinstance(executable, str) or not executable:
+        # A non-string or empty value is malformed: realpath("") is the cwd,
+        # which would name a directory identity the docstring never promised.
+        return None
     try:
         resolved = os.path.realpath(executable)
     except (OSError, ValueError, TypeError):

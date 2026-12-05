@@ -2968,6 +2968,18 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                             if isinstance(element, ast.Name):
                                 found.setdefault(element.id, []).append(
                                     item.context_expr)
+            elif isinstance(node, ast.ExceptHandler):
+                # `except X as name` binds a value no rule can judge.
+                if node.name is not None:
+                    found.setdefault(node.name, []).append(None)
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+                # `case name`, `case X as name`, and `case [*name]`.
+                if node.name is not None:
+                    found.setdefault(node.name, []).append(None)
+            elif isinstance(node, ast.MatchMapping):
+                # `case {**name}`.
+                if node.rest is not None:
+                    found.setdefault(node.rest, []).append(None)
             elif (isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
                     and isinstance(node.func.value, ast.Name)

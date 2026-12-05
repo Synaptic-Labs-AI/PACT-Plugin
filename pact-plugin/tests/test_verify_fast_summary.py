@@ -1326,6 +1326,14 @@ def test_content_identity_of_a_non_string_is_none():
     assert identity_module._content_identity(123) is None
 
 
+@pytest.mark.parametrize("value", ["", b"/bin/sh"], ids=["empty", "bytes"])
+def test_content_identity_of_a_malformed_path_is_none(value):
+    """An empty value would resolve to the cwd and a bytes value to a bytes
+    directory; both are malformed for this str-path contract."""
+    identity_module = _identity_module()
+    assert identity_module._content_identity(value) is None
+
+
 def test_interpreter_identity_of_a_non_string_is_the_malformed_pair():
     """``_interpreter_identity`` documents a no-raise sentinel: a non-string
     executable makes ``os.path.dirname`` raise TypeError, which must map to

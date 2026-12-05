@@ -118,7 +118,13 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     calls through aliases/attributes, ``*args``/``**kwargs`` spreads,
     defaults, deeper forwarding, recursion, and multiple same-name
     definitions are not followed
-  - files outside ``pact-plugin/tests/``
+  - files outside ``pact-plugin/tests/`` are not scanned. Measured today,
+    ``pact-plugin/skills/pact-handoff-harvest/test_skill_loading_harvest.py``
+    and
+    ``pact-plugin/skills/pact-agent-teams/test_skill_loading_agent_teams.py``
+    contain no ``subprocess`` or ``sys.executable``. Widening the root is a
+    separate change: it would also scan every skill script and move the
+    ``<scan_root>/helpers.py`` definition-site exemption
   - runtime-generated code
 
 An unparsable or undecodable file is reported as an ``error`` entry, never
