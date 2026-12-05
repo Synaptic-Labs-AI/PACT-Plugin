@@ -53,12 +53,16 @@ THE GUARD REFUSES NINE SHAPES:
               substitution or string concatenation carrying such a constant.
               The structural proof does not evaluate string composition, so
               that group is refused even when its literal prefix happens to
-              be absolute. A LIST concatenation is judged by its first
-              element: ``[CHILD_PYTHON] + argv`` keeps the absolute program
-              and stays accepted. The scan reads the direct program through
-              two same-file Name bindings (``program = ...``,
-              ``argv = [program, ...]``) and a Name unpacked from a same-file
-              call's returned tuple, an index-0 container mutation, and a
+              be absolute. An addition chain is judged by its LEFTMOST
+              operand: a list/tuple literal by its first element
+              (``[CHILD_PYTHON] + argv`` keeps the absolute program), a
+              leftmost accepted form as a string concatenation, and a
+              leftmost Name through its bindings; a later operand
+              (``argv + [CHILD_PYTHON]``) does not carry the program. The
+              scan reads the direct program through two same-file Name
+              bindings (``program = ...``, ``argv = [program, ...]``), a Name
+              unpacked from a same-file call's returned tuple, the leftmost
+              Name of a ``+`` chain, an index-0 container mutation, and a
               call-site argument for a helper that launches it. An
               ``os.path.join`` is relative when no component is provably
               absolute and one component carries a relative derivation
@@ -93,12 +97,13 @@ detection follows same-file bindings for up to two hops, in the program,
 ``executable=``, env and shebang positions alike.
 
 DOCUMENTED BLIND SPOTS (accepted, not closed):
-  - an argv assembled by a function or through a rebound alias (one level
-    only). A program container mutated by a subscript assignment, ``+=`` with
-    a list/tuple literal, or ``.insert``/``.append``/``.extend``/``.remove``
-    before the call's source position IS inspected; mutations through another
-    local, an attribute-held container, a nested function, or after the call
-    are not
+  - an argv assembled by a function outside the same-file return resolution
+    described below (a method, a lambda, another module's function), or
+    through a rebound alias (one level only). A program container mutated by a
+    subscript assignment, ``+=`` with a list/tuple literal, or
+    ``.insert``/``.append``/``.extend``/``.remove`` before the call's source
+    position IS inspected; mutations through another local, an
+    attribute-held container, a nested function, or after the call are not
   - name resolution is conservative: every assignment to a resolved name in
     the enclosing scope chain is inspected, so a raw binding in any branch is
     a violation even when another branch binds the name to CHILD_PYTHON, the
@@ -108,16 +113,22 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     binding-form scan treats that parameter as a non-assignment binding of
     the name). This is deliberate: a false positive costs one conversion, a
     false negative costs the class
-  - three or more name hops, tuple-unpacking, and dict-held program aliases
-    are not resolved
-  - a program or literal argv element that is a Call is resolved only when it
-    calls a same-file ZERO-ARGUMENT FunctionDef: that function's ``return``
-    expressions are inspected, plus one local binding of a returned name, and
-    bare names inside them resolve in the HELPER's scope (the ``Return`` or
-    the supplying assignment is the anchor). Calls with arguments, methods,
-    lambdas, other-module functions, a return of a global name, an
-    attribute-held local (``self.path``), and a local bound by a
-    non-assignment form are not resolved
+  - three or more name hops and dict-held program aliases are not resolved.
+    Tuple-unpacking from a same-file call's returned list/tuple is resolved
+    by BOTH checks (the raw walk and the relative check); tuple-unpacking
+    from a Name, an attribute, another call's result or a non-call expression
+    remains unresolved
+  - a program or literal argv element that is a Call to a same-file
+    FunctionDef has that function's own-scope ``return`` expressions
+    inspected, plus one local binding of a returned name; bare names inside
+    them resolve in the HELPER's scope. A call with arguments binds the
+    helper's parameters to the call-site expressions, and a parameter
+    substituted into the PROGRAM position is judged in the CALLER's scope.
+    Methods, lambdas, other-module functions, a return of a global name, an
+    attribute-held local (``self.path``), a local bound by a non-assignment
+    form, a ``*``/``**`` spread (the parameter map is then empty), an omitted
+    default, and a parameter inside a larger expression
+    (``return [prefix + prog, ...]``) are not resolved
   - the ``helpers.CHILD_PYTHON`` attribute form is accepted only while the
     file binds ``helpers`` with a module import and binds that name in no
     other way; the check is file-wide, like the bare-name allow-list, so a
@@ -139,12 +150,12 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     ``getattr(helpers, 'CHILD_PYTHON')`` used as a write target) is not
     followed; ``vars(helpers)[...] = ...`` IS modelled as an attribute write
   - the relative scan follows two same-file Name hops (including a Name
-    unpacked from a same-file call's returned tuple), an index-0 container
-    mutation, and a call-site argument for a same-file helper that launches
-    it. A derived relative value reached through a star/slice, another index,
-    a dict-held program, an attribute-held container, a deeper binding chain,
-    a bare-Name return from a helper, or a join component spread through
-    ``*args`` is not followed
+    unpacked from a same-file call's returned tuple and the leftmost Name of
+    a ``+`` chain), an index-0 container mutation, and a call-site argument
+    for a same-file helper that launches it. A derived relative value reached
+    through a star/slice, another index, a dict-held program, an
+    attribute-held container, a deeper binding chain, a bare-Name return from
+    a helper, or a join component spread through ``*args`` is not followed
   - capture timing: the constant is absolute only when it is imported. A
     module imported AFTER a chdir in a relative-spelled process captures the
     working directory's spelling, which no import-time capture can prevent
@@ -416,8 +427,12 @@ def _is_relative_program(
             head = leftmost.elts[0] if leftmost.elts else None
             return head is not None and _is_relative_program(
                 head, child_python_raw, helpers_raw)
+        # Only the leftmost operand supplies the program. An accepted form in
+        # a later operand (``argv + [CHILD_PYTHON]``) does not carry argv[0]
+        # and must not be scanned; a name-held first element is followed by
+        # `_relative_candidates`.
         return _contains_accepted_absolute(
-            node, child_python_raw, helpers_raw)
+            leftmost, child_python_raw, helpers_raw)
     return False
 
 
@@ -426,6 +441,17 @@ def _program_element(program: ast.AST) -> ast.AST | None:
     expression itself."""
     values = _program_values(program)
     return values[0] if values else None
+
+
+def _enclosing_call(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.AST:
+    """The nearest enclosing call, so a marker on a wrapped helper call line
+    sanctions the launch-shaped argument inside it. Falls back to ``node``."""
+    current = parents.get(node)
+    while current is not None:
+        if isinstance(current, ast.Call):
+            return current
+        current = parents.get(current)
+    return node
 
 
 def _sanctions_relative_program(source_lines: list[str], call: ast.AST) -> bool:
@@ -487,7 +513,7 @@ def _tuple_return_elements(
             ]
             if not definitions:
                 continue
-            for node in ast.walk(definitions[-1]):
+            for node in _scope_nodes(definitions[-1]):
                 if (
                     isinstance(node, ast.Return)
                     and isinstance(node.value, (ast.Tuple, ast.List))
@@ -506,27 +532,42 @@ def _relative_candidates(
 ) -> list[ast.AST]:
     """Program expressions to judge, through same-file Name bindings.
 
-    Follows ``name = <program>`` and ``argv = [<program>, ...]`` bindings and
-    a Name unpacked from a same-file call's return tuple, for ``hops``
-    levels. Mirrors the raw scan's bounded binding walk; a deeper chain, a
-    dict-held program, an attribute-held container and a star/slice are the
-    documented residuals.
+    Follows ``name = <program>`` and ``argv = [<program>, ...]`` bindings, a
+    Name unpacked from a same-file call's return tuple, and the leftmost Name
+    of a ``+`` chain (which is the operand that supplies the program), for
+    ``hops`` levels. Mirrors the raw scan's bounded binding walk; a deeper
+    chain, a dict-held program, an attribute-held container and a star/slice
+    are the documented residuals.
     """
     found: list[ast.AST] = [node]
-    if hops <= 0 or not isinstance(node, ast.Name):
+    if hops <= 0:
         return found
-    for binding, binding_anchor in _bindings_for_name(
-            node.id, anchor, parents):
-        element = _program_element(binding)
-        if element is not None:
+    if isinstance(node, ast.Name):
+        for binding, binding_anchor in _bindings_for_name(
+                node.id, anchor, parents):
+            element = _program_element(binding)
+            if element is not None:
+                found.extend(
+                    _relative_candidates(
+                        element, binding_anchor, parents, tree, hops - 1))
+        for element, element_anchor in _tuple_return_elements(
+                node.id, anchor, parents, tree):
             found.extend(
                 _relative_candidates(
-                    element, binding_anchor, parents, tree, hops - 1))
-    for element, element_anchor in _tuple_return_elements(
-            node.id, anchor, parents, tree):
-        found.extend(
-            _relative_candidates(
-                element, element_anchor, parents, tree, hops - 1))
+                    element, element_anchor, parents, tree, hops - 1))
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        leftmost = node
+        while isinstance(leftmost, ast.BinOp) and isinstance(
+                leftmost.op, ast.Add):
+            leftmost = leftmost.left
+        if isinstance(leftmost, ast.Name):
+            for binding, binding_anchor in _bindings_for_name(
+                    leftmost.id, anchor, parents):
+                element = _program_element(binding)
+                if element is not None:
+                    found.extend(
+                        _relative_candidates(
+                            element, binding_anchor, parents, tree, hops - 1))
     return found
 
 
@@ -547,7 +588,7 @@ def _relative_program_violations(
 
     Reads the direct program element through two same-file binding hops
     (including a Name unpacked from a same-file call's return tuple), the
-    first element of a same-file zero-argument helper's return, and an
+    first element of a same-file helper's return, and an
     index-0 container mutation before the call. The marker is read from the
     launch call's own lines, so it sanctions the launch it annotates and
     nothing else.
@@ -604,7 +645,14 @@ def _binding_raw_nodes(
     child_python_raw: bool = False,
     helpers_raw: bool = False,
 ) -> list[ast.AST]:
-    """Raw references reached through a Name's same-file bindings, one hop."""
+    """Raw references reached through a Name's same-file bindings, one hop.
+
+    Plain assignments are read by the binding walk; a Name unpacked from a
+    same-file call's returned tuple/list is resolved through
+    ``_tuple_return_elements``, so a raw interpreter in the program element
+    reaches the launch. A tuple target fed by anything else (a Name, an
+    attribute, another call's result, a non-call expression) is not.
+    """
     if hops <= 0 or not isinstance(node, ast.Name):
         return []
     tree = anchor
@@ -624,8 +672,8 @@ def _binding_raw_nodes(
                 helpers_raw=helpers_raw,
             )
         )
-        # A bound argv gets the same zero-arg helper-return resolution as an
-        # inline launch: `cmd = [_interpreter(), ...]; run(cmd)`.
+        # A bound argv gets the same helper-return resolution as an inline
+        # launch: `cmd = [_interpreter(), ...]; run(cmd)`.
         for element in _program_values(binding):
             for returned, helper_anchor in _returned_program_values(element, tree):
                 found.extend(
@@ -640,6 +688,23 @@ def _binding_raw_nodes(
                         helpers_raw=helpers_raw,
                     )
                 )
+    # `program, cwd = _launch()` binds each name to the same-index element of
+    # every tuple/list the helper returns; the Return is the anchor so names
+    # inside resolve in the helper's scope.
+    for element, element_anchor in _tuple_return_elements(
+            node.id, anchor, parents, tree):
+        found.extend(
+            _disallowed_raw(
+                element,
+                module_names,
+                exec_names,
+                parents,
+                element_anchor,
+                hops - 1,
+                child_python_raw=child_python_raw,
+                helpers_raw=helpers_raw,
+            )
+        )
     return found
 
 
@@ -1607,41 +1672,42 @@ def _program_values(program: ast.AST) -> list[ast.AST]:
 
 def _returned_program_values(
         value: ast.AST, tree: ast.AST) -> list[tuple[ast.AST, ast.AST]]:
-    """(expression, anchor) pairs from a same-file zero-argument helper.
+    """(expression, anchor) pairs from a same-file helper call.
 
     ``subprocess.run([_interpreter(), ...])`` hides the interpreter behind a
-    call that a Name scan cannot resolve. The helper's ``return`` values are
-    inspected instead. Each value carries the node IN THE HELPER'S SCOPE that
-    supplies it -- the ``Return`` for a compound expression, the assignment
-    for an expanded local Name -- so a bare Name inside the expression
-    resolves through the helper's scopes, never the caller's; anchoring at the
-    launch call would read an unrelated same-named caller binding.
+    call that a Name scan cannot resolve. The helper's own-scope ``return``
+    values are inspected instead. Each value carries the node IN THE HELPER'S
+    SCOPE that supplies it -- the ``Return`` for a compound expression, the
+    assignment for an expanded local Name -- so a bare Name inside the
+    expression resolves through the helper's scopes, never the caller's;
+    anchoring at the launch call would read an unrelated caller binding.
 
-    A returned Name with no local assignment (a global), an attribute-held
-    local (``self.path``), and a Name bound by a non-assignment form are left
-    unresolved: residuals named in the module docstring. Calls with
-    arguments, methods, lambdas and other-module functions are also residual.
+    A call WITH arguments is resolved too. A parameter bound at the call site
+    is substituted only when it IS the returned program element (the first
+    element of a list/tuple, else the expression), and the call-site argument
+    is its own anchor so its names resolve in the CALLER's scope. Keywords are
+    mapped by ``_call_parameter_arguments``. A ``*``/``**`` spread (whose map
+    is empty), a default the call omits, a parameter inside a larger
+    expression (``return [prefix + prog, ...]``), a returned global Name, an
+    attribute-held local, methods, lambdas and other-module functions are
+    residuals named in the module docstring.
     """
     if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)):
-        return []
-    if value.args or value.keywords:
         return []
     definitions = [
         node
         for node in ast.walk(tree)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         and node.name == value.func.id
-        and not node.args.posonlyargs
-        and not node.args.args
-        and not node.args.kwonlyargs
-        and node.args.vararg is None
-        and node.args.kwarg is None
     ]
     if not definitions:
         return []
     function = definitions[-1]
+    mapping = _call_parameter_arguments(value, function)
+    if (value.args or value.keywords) and not mapping:
+        return []
     expanded: list[tuple[ast.AST, ast.AST]] = []
-    for node in ast.walk(function):
+    for node in _scope_nodes(function):
         if not (isinstance(node, ast.Return) and node.value is not None):
             continue
         if isinstance(node.value, ast.Name):
@@ -1650,8 +1716,16 @@ def _returned_program_values(
                 for assignment in _assignments_in_scope(function)
                 if _assigned_to_name(assignment, node.value.id)
             )
-        else:
-            expanded.append((node.value, node))
+            if node.value.id in mapping:
+                expanded.extend(
+                    (argument, argument)
+                    for argument in mapping[node.value.id])
+            continue
+        expanded.append((node.value, node))
+        program = _program_element(node.value)
+        if isinstance(program, ast.Name) and program.id in mapping:
+            expanded.extend(
+                (argument, argument) for argument in mapping[program.id])
     return expanded
 
 
@@ -2314,7 +2388,8 @@ def _violations_in_file(
             if key in seen:
                 continue
             seen.add(key)
-            if _sanctions_relative_program(source_lines, argument):
+            if _sanctions_relative_program(
+                    source_lines, _enclosing_call(argument, parents)):
                 if sanctioned is not None:
                     sanctioned.append((path, ast.unparse(candidate)))
             else:
@@ -2591,14 +2666,6 @@ def scan(root: Path) -> list[str]:
     return [
         f"{violation.path}:{violation.line}: {violation.category}: {violation.detail}"
         for violation in find_violations(root)
-    ]
-
-
-def scan_project(plugin_root: Path) -> list[str]:
-    """``scan`` over the fast lane's whole test population."""
-    return [
-        f"{violation.path}:{violation.line}: {violation.category}: {violation.detail}"
-        for violation in find_project_violations(plugin_root)
     ]
 
 
@@ -3269,6 +3336,51 @@ _SEEDED = {
         "subprocess.run([program, '-c', 'x'], cwd=cwd)\n",
         "relative",
     ),
+    "helper_argument_raw": (
+        "import subprocess, sys\n"
+        "def _cmd(extra):\n"
+        "    return [sys.executable, *extra]\n"
+        "subprocess.run(_cmd(['-m', 'pytest']))\n",
+        "alias",
+    ),
+    "helper_argument_relative": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def _cmd(prog):\n"
+        "    return [prog, '-m', 'pytest']\n"
+        "subprocess.run(_cmd(os.path.basename(CHILD_PYTHON)))\n",
+        "relative",
+    ),
+    "helper_zero_arg_return": (
+        "import subprocess, sys\n"
+        "def _cmd():\n"
+        "    return [sys.executable]\n"
+        "subprocess.run(_cmd())\n",
+        "alias",
+    ),
+    "concat_relative_left_name": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "argv = [os.path.basename(CHILD_PYTHON), '-m']\n"
+        "subprocess.run(argv + ['pytest'])\n",
+        "relative",
+    ),
+    "tuple_return_raw": (
+        "import subprocess, sys\n"
+        "def _launch():\n"
+        "    return sys.executable, '/tmp'\n"
+        "program, cwd = _launch()\n"
+        "subprocess.run([program], cwd=cwd)\n",
+        "alias",
+    ),
+    "tuple_return_raw_list": (
+        "import subprocess, sys\n"
+        "def _launch():\n"
+        "    return [sys.executable, '/tmp']\n"
+        "program, cwd = _launch()\n"
+        "subprocess.run([program], cwd=cwd)\n",
+        "alias",
+    ),
 }
 
 _LEGITIMATE = {
@@ -3547,6 +3659,37 @@ _LEGITIMATE = {
         "program, cwd = _launch()\n"
         "subprocess.run([program], cwd=cwd)\n"
     ),
+    "helper_parameter_not_program": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def _cmd(extra):\n"
+        "    return [CHILD_PYTHON, *extra]\n"
+        "subprocess.run(_cmd(['-m', 'pytest']))\n"
+    ),
+    "concat_clean_left_then_constant": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "argv = ['-m', 'pytest']\n"
+        "subprocess.run(argv + [CHILD_PYTHON])\n"
+    ),
+    "nested_return_not_resolved": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def _outer():\n"
+        "    def _inner():\n"
+        "        return os.path.basename(CHILD_PYTHON), '/tmp'\n"
+        "    return CHILD_PYTHON, '/tmp'\n"
+        "program, cwd = _outer()\n"
+        "subprocess.run([program, '-c', 'x'], cwd=cwd)\n"
+    ),
+    "tuple_return_child_python_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def _launch():\n"
+        "    return CHILD_PYTHON, '/tmp'\n"
+        "program, cwd = _launch()\n"
+        "subprocess.run([program], cwd=cwd)\n"
+    ),
 }
 
 
@@ -3628,14 +3771,31 @@ def test_the_relative_sanction_marker_covers_only_its_launch(
         "import subprocess, sys\n"
         "subprocess.run([sys.executable, 'x.py'])  "
         "# guard-allow-relative-program\n", encoding="utf-8")
+    (tests / "test_sanctioned_helper.py").write_text(
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def _run(program, code):\n"
+        "    subprocess.run([program, '-c', code])\n"
+        "_run(  # guard-allow-relative-program\n"
+        "    os.path.basename(CHILD_PYTHON),\n"
+        "    'x')\n", encoding="utf-8")
+    (tests / "test_unsanctioned_helper.py").write_text(
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def _run(program, code):\n"
+        "    subprocess.run([program, '-c', code])\n"
+        "# guard-allow-relative-program\n"
+        "_run(os.path.basename(CHILD_PYTHON), 'x')\n", encoding="utf-8")
     report = find_project_violations(plugin)
     assert [(violation.category, violation.path.name) for violation in report] == [
         ("relative", "test_marker_elsewhere.py"),
         ("direct", "test_raw_marked.py"),
         ("relative", "test_unsanctioned.py"),
+        ("relative", "test_unsanctioned_helper.py"),
     ], report
     assert find_sanctioned_project(plugin) == [
         "tests/test_sanctioned.py: os.path.basename(CHILD_PYTHON)",
+        "tests/test_sanctioned_helper.py: os.path.basename(CHILD_PYTHON)",
     ], find_sanctioned_project(plugin)
 
 
