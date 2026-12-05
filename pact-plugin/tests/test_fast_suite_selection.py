@@ -2717,6 +2717,25 @@ class TestChildPythonIsAnInterpreter:
             extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
         assert any("unproven argv" in site for site in sites), sites
 
+    @pytest.mark.parametrize("write", [
+        "setattr(helpers, 'CHILD_PYTHON', 'git')",
+        "helpers.__dict__['CHILD_PYTHON'] = 'git'",
+    ], ids=["setattr", "module-dict"])
+    def test_a_mediated_attribute_write_on_helpers_stays_unproven(
+            self, core, tmp_path, write):
+        """`setattr` and a `__dict__` subscript reach the same module
+        attribute, so the file-wide proof must refuse both."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            + write + "\n"
+            "def test_x():\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
     def test_a_bare_name_assignment_is_not_an_attribute_write(
             self, core, tmp_path):
         """The clean twin: binding the attribute to a bare name writes no

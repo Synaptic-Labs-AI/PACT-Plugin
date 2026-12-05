@@ -17,7 +17,10 @@ a regular file, so this cannot become a false accept. The fast-tests workflow
 runs the canary/run and verify steps in one
 job, and setup-python supplies an absolute interpreter, so both resolve the
 same file; a relative PATH entry would not resolve identically across the two
-working directories, and the identity check refuses it by design.
+working directories, and the identity check refuses it by design. The
+directory identity is a string comparison after ``os.path.realpath``, so a
+case-insensitive filesystem can refuse two case-different spellings of one
+directory; CI is Linux.
 """
 
 from __future__ import annotations

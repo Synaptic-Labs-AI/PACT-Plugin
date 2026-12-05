@@ -114,10 +114,11 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     to ``os.environ``, non-constant keys and ``from os import putenv`` are not
     resolved
   - helper-argument flow follows direct Name calls to a same-file function
-    whose launch program is a parameter or one local rebinding from one;
-    calls through aliases/attributes, ``*args``/``**kwargs`` spreads,
-    defaults, deeper forwarding, recursion, and multiple same-name
-    definitions are not followed
+    whose launch program is a parameter or one local rebinding from one, and
+    whose ``env=`` value is a parameter or reaches an env ``.update``/``|=``
+    through one parameter of that call; calls through aliases/attributes,
+    ``*args``/``**kwargs`` spreads, defaults, deeper forwarding and recursion
+    are not followed, and multiple same-name definitions resolve to the last
   - non-test scripts under ``pact-plugin/`` outside the fast lane's test
     population are not scanned. The population is ``pact-plugin/tests/`` plus
     every test module the selector discovers elsewhere; the two skills test
@@ -845,6 +846,81 @@ def _function_body_values(call: ast.AST, tree: ast.AST) -> list[ast.AST]:
     return body
 
 
+def _same_file_function(
+    name: str, tree: ast.AST
+) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    """The last same-file definition named ``name``, or None."""
+    definitions = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == name
+    ]
+    return definitions[-1] if definitions else None
+
+
+def _call_parameter_arguments(
+    call: ast.Call, definition: ast.FunctionDef | ast.AsyncFunctionDef
+) -> dict[str, list[ast.AST]]:
+    """Call-site expressions by the helper parameter they bind.
+
+    Spreads are not followed: ``*args``/``**kwargs`` make the mapping
+    ambiguous, so the caller gets an empty map.
+    """
+    if any(isinstance(argument, ast.Starred) for argument in call.args):
+        return {}
+    if any(keyword.arg is None for keyword in call.keywords):
+        return {}
+    arguments = definition.args
+    positional = [
+        argument.arg
+        for argument in (*arguments.posonlyargs, *arguments.args)
+    ]
+    mapping: dict[str, list[ast.AST]] = {}
+    for index, argument in enumerate(call.args):
+        if index < len(positional):
+            mapping.setdefault(positional[index], []).append(argument)
+    for keyword in call.keywords:
+        if keyword.arg is not None:
+            mapping.setdefault(keyword.arg, []).append(keyword.value)
+    return mapping
+
+
+def _enclosing_parameter_arguments(
+    name: str, call: ast.AST, parents: dict[ast.AST, ast.AST], tree: ast.AST
+) -> list[ast.AST]:
+    """Call-site expressions bound to an env parameter of the enclosing helper.
+
+    The launch's ``env=`` value is a parameter here, so the value comes from
+    the callers of the helper that contains the launch. Direct Name calls
+    only; spreads and defaults are not followed, matching the launch-program
+    flow.
+    """
+    for scope in _enclosing_scopes(call, parents):
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        arguments = scope.args
+        positional = [
+            argument.arg
+            for argument in (*arguments.posonlyargs, *arguments.args)
+        ]
+        keyword = {argument.arg for argument in arguments.kwonlyargs}
+        if name not in set(positional) | keyword:
+            continue
+        found: list[ast.AST] = []
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == scope.name
+            ):
+                continue
+            found.extend(
+                _call_parameter_arguments(node, scope).get(name, ()))
+        return found
+    return []
+
+
 def _env_values(
     env: ast.AST | None, call: ast.Call, parents: dict[ast.AST, ast.AST], tree: ast.AST
 ) -> list[ast.AST]:
@@ -856,8 +932,23 @@ def _env_values(
     if isinstance(env, ast.Call) and isinstance(env.func, ast.Name):
         body = _function_body_values(env, tree)
         if body:
-            return body
+            definition = _same_file_function(env.func.id, tree)
+            mapping = (
+                _call_parameter_arguments(env, definition)
+                if definition is not None else {}
+            )
+            expanded: list[ast.AST] = []
+            for value in body:
+                if isinstance(value, ast.Name) and value.id in mapping:
+                    expanded.extend(mapping[value.id])
+                else:
+                    expanded.append(value)
+            return expanded
     if isinstance(env, ast.Name):
+        from_parameter = _enclosing_parameter_arguments(
+            env.id, call, parents, tree)
+        if from_parameter:
+            return from_parameter
         mutations: list[ast.AST] = []
         call_position = _position(call)
         for scope in _enclosing_scopes(call, parents):
@@ -1848,6 +1939,23 @@ _SEEDED = {
         "subprocess.run(['bash', '-c', 'x'], env=make_env())\n",
         "env",
     ),
+    "env_helper_argument": (
+        "import os, subprocess, sys\n"
+        "def _env(extra):\n"
+        "    env = os.environ.copy()\n"
+        "    env.update(extra)\n"
+        "    return env\n"
+        "subprocess.run(['bash', '-c', 'x'], env=_env("
+        "{'PATH': os.path.dirname(sys.executable) + ':/usr/bin'}))\n",
+        "env",
+    ),
+    "env_helper_parameter": (
+        "import os, subprocess, sys\n"
+        "def _run(env):\n"
+        "    subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        "_run(env={'PATH': os.path.dirname(sys.executable)})\n",
+        "env",
+    ),
     "star_import_child_python": (
         "import subprocess\n"
         "from constants import *\n"
@@ -2286,6 +2394,20 @@ _LEGITIMATE = {
         "import os\n"
         "from helpers import CHILD_PYTHON\n"
         "os.environ.setdefault('PATH', os.path.dirname(CHILD_PYTHON))\n"
+    ),
+    "env_helper_argument_clean": (
+        "import os, subprocess\n"
+        "def _env(extra):\n"
+        "    env = os.environ.copy()\n"
+        "    env.update(extra)\n"
+        "    return env\n"
+        "subprocess.run(['bash', '-c', 'x'], env=_env({'PATH': '/usr/bin'}))\n"
+    ),
+    "env_helper_parameter_clean": (
+        "import os, subprocess\n"
+        "def _run(env):\n"
+        "    subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        "_run(env={'PATH': '/usr/bin'})\n"
     ),
     "container_insert_clean": (
         "import subprocess\n"

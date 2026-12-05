@@ -3050,7 +3050,17 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         return set()
 
     def _attribute_write(target: ast.AST, name: str) -> bool:
-        """True when ``target`` writes an attribute of the name's object."""
+        """True when ``target`` writes an attribute of the name's object.
+
+        Covers a plain attribute target and a ``name.__dict__[...]`` target;
+        both spellings reach the same module attribute.
+        """
+        if (isinstance(target, ast.Subscript)
+                and isinstance(target.value, ast.Attribute)
+                and target.value.attr == "__dict__"
+                and isinstance(target.value.value, ast.Name)
+                and target.value.value.id == name):
+            return True
         return (isinstance(target, ast.Attribute)
                 and isinstance(target.value, ast.Name)
                 and target.value.id == name)
@@ -3079,6 +3089,15 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                     return True
             elif isinstance(node, ast.NamedExpr):
                 if name in bound_names(node.target):
+                    return True
+            elif isinstance(node, ast.Call):
+                if (isinstance(node.func, ast.Name)
+                        and node.func.id == "setattr"
+                        and len(node.args) >= 2
+                        and isinstance(node.args[0], ast.Name)
+                        and node.args[0].id == name
+                        and isinstance(node.args[1], ast.Constant)
+                        and isinstance(node.args[1].value, str)):
                     return True
             elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
                 if name in bound_names(node.target):
@@ -3494,10 +3513,10 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 subtrees.append(node.args[0])
         for subtree in subtrees:
             exempt.update(id(inner) for inner in ast.walk(subtree))
-    parents: dict[int, ast.AST] = {}
+    node_parents: dict[int, ast.AST] = {}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
-            parents[id(child)] = node
+            node_parents[id(child)] = node
     bound_anywhere = {node.id for node in ast.walk(tree)
                       if isinstance(node, ast.Name)
                       and isinstance(node.ctx, (ast.Store, ast.Del))}
@@ -3521,7 +3540,7 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         if not isinstance(node, (ast.Name, ast.Attribute)) or not isinstance(
                 node.ctx, ast.Load) or id(node) in exempt:
             continue
-        parent = parents.get(id(node))
+        parent = node_parents.get(id(node))
         if isinstance(parent, ast.Attribute) and parent.value is node:
             continue  # part of a longer name
         if isinstance(parent, ast.Call) and parent.func is node:
