@@ -1215,14 +1215,25 @@ def test_a_recorded_fifo_is_refused_without_being_opened(tmp_path, rig):
     assert "Traceback" not in proc.stderr, proc.stderr
 
 
-def test_a_large_regular_file_is_identified_by_stat_not_read(tmp_path):
-    """Above the hash cap the identity is stat-based: the file is never read,
+def test_a_large_regular_file_is_identified_by_stat_not_read(tmp_path, monkeypatch):
+    """Above the hash cap the identity is stat-based: the file is never opened,
     so a multi-gigabyte recorded path cannot exhaust memory."""
     identity_module = _identity_module()
     big = tmp_path / "large-interpreter"
     with big.open("wb") as handle:
         handle.truncate(65 * 1024 * 1024)
+    real_open = open
+    opened = []
+
+    def guarded_open(path, *args, **kwargs):
+        if os.path.realpath(path) == os.path.realpath(str(big)):
+            opened.append(str(path))
+            raise AssertionError("the above-cap file was opened")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", guarded_open)
     identity = identity_module._content_identity(str(big))
+    assert opened == [], opened
     assert identity is not None
     assert identity.startswith("stat:"), identity
 
@@ -1282,9 +1293,13 @@ def test_the_hash_read_stops_at_the_byte_cap(tmp_path, monkeypatch):
     assert read_total["bytes"] <= 64 * 1024 * 1024 + 65536, read_total
 
 
-def test_a_recorded_large_file_is_refused_without_reading_it(tmp_path, rig):
+def test_a_recorded_large_file_is_refused_as_a_named_mismatch_within_the_timeout(
+        tmp_path, rig):
     """A recorded argv[0] naming a large regular file must produce a named
-    mismatch, not a MemoryError traceback, within a short timeout."""
+    mismatch, not a MemoryError traceback, within a short timeout. This arm
+    runs the verifier as a subprocess and cannot observe its ``open`` calls;
+    the in-process arm ``test_a_large_regular_file_is_identified_by_stat_not_read``
+    pins the zero-read property on the same identity code path."""
     root, plugin, manifest = rig
     summary, canary, base_sha = _artifacts(root, plugin, manifest)
     big = tmp_path / "large-interpreter"
@@ -1295,6 +1310,40 @@ def test_a_recorded_large_file_is_refused_without_reading_it(tmp_path, rig):
     _mutate(summary,
             lambda d: d["run"]["command"].__setitem__(0, str(big)))
     proc = _run(summary, canary, base_sha, root, manifest, timeout=30)
+    assert proc.returncode == 1, proc.stderr
+    assert "VERIFY-FAILURE" in proc.stderr, proc.stderr
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+
+
+def test_content_identity_of_a_non_string_is_none():
+    """``_content_identity`` documents "no input raises": a non-string path
+    makes ``os.path.realpath`` raise TypeError, which must map to None."""
+    identity_module = _identity_module()
+    assert identity_module._content_identity(123) is None
+
+
+def test_interpreter_identity_of_a_non_string_is_the_malformed_pair():
+    """``_interpreter_identity`` documents a no-raise sentinel: a non-string
+    executable makes ``os.path.dirname`` raise TypeError, which must map to
+    the documented ``("<malformed>", None)`` pair."""
+    identity_module = _identity_module()
+    assert identity_module._interpreter_identity(123) == ("<malformed>", None)
+
+
+def test_a_recorded_non_string_argv0_is_refused_named_not_with_a_traceback(
+        tmp_path, rig):
+    """A JSON argv[0] need not be a string. ``_require_commands`` refuses a
+    non-string command element before any identity call, so this arm pins the
+    named-failure contract; the direct ``_interpreter_identity(123)`` arm pins
+    the TypeError catch that identity callers rely on."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, 123))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, 123))
+    proc = _run(summary, canary, base_sha, root, manifest)
     assert proc.returncode == 1, proc.stderr
     assert "VERIFY-FAILURE" in proc.stderr, proc.stderr
     assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr

@@ -22,7 +22,7 @@ goes only above the newest version. Every PR checks the whole file with
 
 ### Summary
 
-Child Python processes started by the plugin's test suite (`pact-plugin/tests`; the `bench/` harness is out of scope) and by `archive_pin` are now launched through one absolute interpreter path captured at import, so a child that runs after the working directory changes still resolves. A relative `sys.executable` — produced when the interpreter itself was found through a relative `PATH` entry — was previously resolved against the child's own `cwd`, so a fixture that changes directory, or a script that runs its child elsewhere, failed to start it. A new AST guard keeps raw launches from returning.
+The plugin's test suite (`pact-plugin/tests`; the `bench/` harness is out of scope) now launches its own direct subprocesses through one absolute interpreter path captured at import — library-internal children such as xdist/execnet workers and multiprocessing spawns are outside this conversion — and `archive_pin` does the same, so a child that runs after the working directory changes still resolves. A relative `sys.executable` — produced when the interpreter itself was found through a relative `PATH` entry — was previously resolved against the child's own `cwd`, so a fixture that changes directory, or a script that runs its child elsewhere, failed to start it. A new AST guard keeps raw launches from returning.
 
 ### What landed
 

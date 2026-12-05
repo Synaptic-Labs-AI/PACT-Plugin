@@ -5,7 +5,10 @@ proves the exact node IDs that selection collected; the real run and its
 schema-v3 in-band record must prove the same nodes reached terminal outcomes,
 with every xdist worker reporting and all outcome/skip arithmetic intact.
 Absent evidence is a failure, never a zero. Full-suite skip-allowlist findings
-remain advisory because this lane deliberately runs a selected subset.
+remain advisory because this lane deliberately runs a selected subset. The
+recorded and recomputed interpreters must resolve to one physical file: the
+fast-tests workflow launches the canary/run and verify steps in the same job
+with an unchanged PATH, so both processes resolve that interpreter the same way.
 """
 
 from __future__ import annotations
@@ -335,13 +338,13 @@ def _content_identity(executable: str) -> str | None:
     """
     try:
         resolved = os.path.realpath(executable)
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         return None
     if resolved in _CONTENT_IDENTITIES:
         return _CONTENT_IDENTITIES[resolved]
     try:
         stat_result = os.stat(resolved)
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         digest: str | None = None
     else:
         if not stat.S_ISREG(stat_result.st_mode):
@@ -401,7 +404,7 @@ def _interpreter_identity(executable: str) -> tuple[str, str | None]:
     """
     try:
         directory = os.path.realpath(os.path.dirname(executable))
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         return ("<malformed>", None)
     return (directory, _content_identity(executable))
 
