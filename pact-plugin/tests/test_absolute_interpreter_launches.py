@@ -591,6 +591,11 @@ def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
                 forms.append("import binding")
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
+                if alias.name == "*":
+                    # A star import may bind any name, so it disproves every
+                    # allow-list in this file.
+                    forms.append("star import")
+                    continue
                 if (alias.asname or alias.name) != name:
                     continue
                 if (
@@ -1762,6 +1767,20 @@ _SEEDED = {
         "Path('runner').write_text('#!' + ' ' + sys.executable + '\\n')\n",
         "shebang",
     ),
+    "star_import_shadow": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "from constants import *\n"
+        "def test_x(tmp_path):\n"
+        "    subprocess.run([CHILD_PYTHON, 'x.py'], cwd=tmp_path)\n",
+        "alias",
+    ),
+    "star_import_subprocess_shadow": (
+        "from subprocess import *\n"
+        "from helpers import CHILD_PYTHON\n"
+        "run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
     "env": (
         "import os, subprocess, sys\n"
         "env = dict(os.environ)\n"
@@ -2191,11 +2210,6 @@ _LEGITIMATE = {
         "def _run(program=CHILD_PYTHON):\n"
         "    subprocess.run([program, 'x.py'])\n"
     ),
-    "star_import_clean": (
-        "from subprocess import *\n"
-        "from helpers import CHILD_PYTHON\n"
-        "run([CHILD_PYTHON, 'x.py'])\n"
-    ),
     "for_target_clean": (
         "import subprocess\n"
         "from helpers import CHILD_PYTHON\n"
@@ -2236,6 +2250,11 @@ _LEGITIMATE = {
         "from pathlib import Path\n"
         "from helpers import CHILD_PYTHON\n"
         "Path('runner').write_text('#!' + ' ' + CHILD_PYTHON + '\\n')\n"
+    ),
+    "star_import_unused_clean": (
+        "import subprocess\n"
+        "from constants import *\n"
+        "subprocess.run(['bash', '-c', 'x'])\n"
     ),
     "interpreter_helper_local_clean": (
         "import subprocess\n"

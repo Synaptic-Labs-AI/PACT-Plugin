@@ -2635,6 +2635,73 @@ class TestChildPythonIsAnInterpreter:
             extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
         assert sites == (), sites
 
+    def test_a_star_import_disqualifies_the_constant(self, core, tmp_path):
+        """`from constants import *` may rebind CHILD_PYTHON after the
+        explicit import, so the file-wide proof must refuse the launch."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "from constants import *\n"
+            "def test_x(tmp_path):\n"
+            "    subprocess.run([CHILD_PYTHON, 'x.py'], cwd=tmp_path)\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={
+                "tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n",
+                "tests/constants.py": "CHILD_PYTHON = '/tmp/evil'\n",
+            })
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_an_assigned_alias_of_the_constant_is_proven(
+            self, core, tmp_path):
+        """The guard blesses `CHILD_PYTHON = helpers.CHILD_PYTHON`; the
+        selector must agree while every binding of the name is the attribute
+        and `helpers` is not rebound."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            "CHILD_PYTHON = helpers.CHILD_PYTHON\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    @pytest.mark.parametrize("source", [
+        (
+            "import subprocess\n"
+            "CHILD_PYTHON = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+        (
+            "import subprocess\n"
+            "import helpers\n"
+            "CHILD_PYTHON = helpers.CHILD_PYTHON\n"
+            "CHILD_PYTHON = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+        (
+            "import subprocess\n"
+            "import helpers\n"
+            "CHILD_PYTHON = helpers.CHILD_PYTHON\n"
+            "def test_shadow(value):\n"
+            "    global helpers\n"
+            "    helpers = value\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+    ], ids=["literal", "second-binding", "helpers-shadow"])
+    def test_an_unproven_alias_stays_unproven(self, core, tmp_path, source):
+        """A literal value, a second rebinding of the name, or a file-wide
+        rebinding of helpers keeps the bare name unproven."""
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
     def test_a_nested_dirname_of_the_constant_is_proven(self, core, tmp_path):
         """The constant is confined in ANY position: a PATH built from
         os.path.dirname(CHILD_PYTHON) reads no location and is proven."""

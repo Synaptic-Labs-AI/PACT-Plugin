@@ -2328,8 +2328,9 @@ _TMP_FIXTURES = frozenset({
 })
 # Program spellings that name the running interpreter: sys.executable and the
 # helpers constant. canonical() resolves an imported bare CHILD_PYTHON to the
-# module-qualified spelling; a bare spelling that resolves to itself is a
-# shadowing binding, never the constant.
+# module-qualified spelling; a bare spelling that resolves to itself is the
+# constant only while every file-wide binding of it is the helpers attribute
+# (see file_wide_child_python_alias).
 _INTERPRETER_PROGRAMS = frozenset({
     "sys.executable", "helpers.CHILD_PYTHON",
 })
@@ -2569,8 +2570,9 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         repository path outside the plugin.
     Confined values: tmp fixtures and tempfile results, __file__ anchors
     inside the plugin (not at an injection site), confined strings,
-    sys.executable, an imported ``helpers.CHILD_PYTHON`` constant, and values
-    built only from those.
+    sys.executable, an imported ``helpers.CHILD_PYTHON`` constant (or a bare
+    name every binding of which is that attribute), and values built only
+    from those.
     """
     repo_root = plugin_root.parent
     reasons: list[str] = []
@@ -2692,9 +2694,13 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         # passes no location and is confined by definition.
         canonical_expr = canonical(expr)
         if canonical_expr in ("CHILD_PYTHON", "helpers.CHILD_PYTHON"):
-            # Provenance, not spelling: only the helpers import names the
-            # interpreter constant, and a shadowing parameter or local must
-            # not fall through to the generic confined-name route.
+            # Provenance, not spelling: only the helpers import (or a bare
+            # name every binding of which is the imported attribute) names
+            # the interpreter constant, and a shadowing parameter or local
+            # must not fall through to the generic confined-name route.
+            if (isinstance(expr, ast.Name)
+                    and file_wide_child_python_alias(expr.id)):
+                return True
             return (canonical_expr == "helpers.CHILD_PYTHON"
                     and helpers_binding_proven(expr))
         if canonical_expr is not None and canonical_expr in _ZERO_ARG_CONFINED:
@@ -3091,6 +3097,9 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                     return True
             elif isinstance(node, ast.ImportFrom):
                 for alias in node.names:
+                    if alias.name == "*":
+                        # A star import may bind any name in this file.
+                        return True
                     if (alias.asname or alias.name) != name:
                         continue
                     if (node.module == "helpers"
@@ -3098,6 +3107,99 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                         continue
                     return True
         return False
+
+    def _parameter_shadow(name: str) -> bool:
+        """True when any function or lambda parameter is named ``name``."""
+        for node in ast.walk(tree):
+            if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                  ast.Lambda))
+                    and name in params(node)):
+                return True
+        return False
+
+    def file_wide_child_python_alias(name: str) -> bool:
+        """True when every file-wide binding of ``name`` supplies exactly
+        ``helpers.CHILD_PYTHON`` and ``helpers`` is not rebound.
+
+        Mirrors the AST guard's allow-list: ``import helpers`` and ``from
+        helpers import CHILD_PYTHON`` are establishing imports, not
+        rebindings; any other binding form, or any assignment whose value is
+        not the attribute, disproves the alias. Fail-closed: one binding the
+        proof cannot see refuses the name.
+        """
+        if file_wide_rebinding("helpers") or _parameter_shadow("helpers"):
+            return False
+        bound = False
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.Lambda)):
+                if name in params(node):
+                    return False
+                if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and node.name == name):
+                    return False
+            elif isinstance(node, ast.ClassDef):
+                if node.name == name:
+                    return False
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                if name in node.names:
+                    return False
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if name not in bound_names(target):
+                        continue
+                    if not (isinstance(target, ast.Name)
+                            and target.id == name):
+                        return False
+                    if canonical(node.value) != "helpers.CHILD_PYTHON":
+                        return False
+                    bound = True
+            elif isinstance(node, ast.AnnAssign):
+                if name in bound_names(node.target):
+                    if (not isinstance(node.target, ast.Name)
+                            or node.value is None
+                            or canonical(node.value)
+                            != "helpers.CHILD_PYTHON"):
+                        return False
+                    bound = True
+            elif isinstance(node, ast.AugAssign):
+                if name in bound_names(node.target):
+                    return False
+            elif isinstance(node, ast.NamedExpr):
+                if name in bound_names(node.target):
+                    return False
+            elif isinstance(node, (ast.For, ast.AsyncFor,
+                                   ast.comprehension)):
+                if name in bound_names(node.target):
+                    return False
+            elif isinstance(node, ast.withitem):
+                if (node.optional_vars is not None
+                        and name in bound_names(node.optional_vars)):
+                    return False
+            elif isinstance(node, ast.ExceptHandler):
+                if node.name == name:
+                    return False
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+                if node.name == name:
+                    return False
+            elif isinstance(node, ast.MatchMapping):
+                if node.rest == name:
+                    return False
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if (alias.asname or alias.name).split(".")[0] == name:
+                        return False
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if alias.name == "*":
+                        return False
+                    if (alias.asname or alias.name) != name:
+                        continue
+                    if (node.module == "helpers"
+                            and alias.name == "CHILD_PYTHON"):
+                        continue
+                    return False
+        return bound
 
     def helpers_binding_proven(expr: ast.AST) -> bool:
         """True when a CHILD_PYTHON spelling is the helpers import, not a
@@ -3531,9 +3633,15 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                                f"{dotted}()")
                 return
         program = canonical(elements[0]) if elements else None
-        python = (program in _INTERPRETER_PROGRAMS
-                  and (program != "helpers.CHILD_PYTHON"
-                       or helpers_binding_proven(elements[0])))
+        alias_program = (
+            bool(elements)
+            and isinstance(elements[0], ast.Name)
+            and file_wide_child_python_alias(elements[0].id)
+        )
+        python = alias_program or (
+            program in _INTERPRETER_PROGRAMS
+            and (program != "helpers.CHILD_PYTHON"
+                 or helpers_binding_proven(elements[0])))
         # A python run with no script or module operand (only options such as
         # --version) reads nothing relative to the cwd.
         python_without_operand = python and all(
