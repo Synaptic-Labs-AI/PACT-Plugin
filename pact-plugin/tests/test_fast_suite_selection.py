@@ -749,7 +749,8 @@ def _swap_a_guard_for_a_real_but_wrong_path(document, root):
 
     Distinct from the guard-in-exclusions row: that one moves a guard into the
     exclusions and the membership rule can see the overlap. This one keeps the
-    shape legal — ten entries, every path exists, every path is a test module —
+    shape legal — eleven entries, every path exists, every path is a test
+    module —
     and is caught ONLY by the loader's identity pin. A count-only loader
     accepts it, and the substituted list then lets a real guard be moved into
     exclusions without the membership rule firing.

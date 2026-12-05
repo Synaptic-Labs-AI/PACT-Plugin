@@ -116,6 +116,8 @@ def _capture_process_interpreter():
         return None
     if not os.path.dirname(executable):
         return None
+    if "\x00" in executable:
+        return None
     if os.path.isabs(executable):
         return executable
     try:

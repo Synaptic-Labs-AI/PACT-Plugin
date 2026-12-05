@@ -201,7 +201,10 @@ class Verdict:
             out.append(f"  python3 on PATH: {which}")
             out.append(f"  sys.executable:  {exe}")
             remedies.append(
-                "an interpreter mismatch: run children through sys.executable, or fix PATH")
+                "an interpreter mismatch: fix PATH, and launch children "
+                "through the absolute interpreter captured at import "
+                "(CHILD_PYTHON in tests); do not launch a child through a "
+                "raw sys.executable")
         out.append("Remedies:")
         out += [f"  - {r}" for r in remedies]
         return "\n".join(out)

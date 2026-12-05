@@ -180,3 +180,45 @@ def test_the_blocks_agree_under_every_spelling(
     assert len(distinct) == 1, (
         f"the interpreter blocks disagree under the {spelling} "
         f"spelling: {values}")
+
+
+def test_the_census_captures_refuse_an_absolute_nul() -> None:
+    """Both census captures apply the component check the six mirrors share:
+    an ABSOLUTE NUL passes ``os.path.isabs`` and would otherwise be stored as
+    the process interpreter."""
+    code = (
+        "import importlib.util\n"
+        "import sys\n"
+        "sys.executable = '/a\\x00b/bin/python3'\n"
+    )
+    for label in ("clock_shift_census", "child_pytest_census"):
+        path = BLOCKS[label]
+        code += (
+            f"spec = importlib.util.spec_from_file_location({label!r}, "
+            f"{str(path)!r})\n"
+            "module = importlib.util.module_from_spec(spec)\n"
+            "sys.modules[spec.name] = module\n"
+            "spec.loader.exec_module(module)\n"
+            f"print('VALUE', {label!r}, repr(module._PROCESS_INTERPRETER))\n"
+        )
+    env = dict(os.environ)
+    # child_pytest_census imports pytest at module level, and a census loaded
+    # by explicit path needs its own directory for a sibling import.
+    block_dirs = sorted({str(path.parent) for path in BLOCKS.values()})
+    site_packages = str(Path(pytest.__file__).resolve().parents[1])
+    existing = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = os.pathsep.join(
+        block_dirs + [site_packages] + ([existing] if existing else []))
+    proc = subprocess.run(
+        [str(CHILD_PYTHON), "-c", code], cwd=str(PLUGIN_ROOT),
+        capture_output=True, text=True, timeout=120, env=env)
+    assert proc.returncode == 0, proc.stderr
+    values = {}
+    for line in proc.stdout.splitlines():
+        if line.startswith("VALUE "):
+            _, label, value = line.split(" ", 2)
+            values[label] = value
+    assert values == {
+        "clock_shift_census": "None",
+        "child_pytest_census": "None",
+    }, values

@@ -72,8 +72,11 @@ THE GUARD REFUSES NINE SHAPES:
               ``Path(<accepted>).name`` and
               ``Path(<accepted>).stem`` (``Path`` or ``pathlib.Path``) keep
               one component and are refused; ``.parent`` keeps the whole
-              prefix and is not. ``os.path.split(<accepted>)[i]`` keeps the
-              absolute directory at index 0 and is the basename elsewhere.
+              prefix and is not. An ``os.path`` call is recognized when it is
+              rooted at a bare ``os`` name or a literal
+              ``__import__('os')`` call. ``os.path.split(<accepted>)[i]``
+              keeps the absolute directory at index 0 and is the basename
+              elsewhere.
               ``<accepted>.split('/', m)[i]`` is clean only at ``m == 0``
               (the whole string); otherwise every literal index is relative,
               since index 0 is ''. ``<accepted>.rsplit('/', m)[i]`` is clean
@@ -213,10 +216,11 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     split/rsplit derivations are recognized only for ``os.path.split`` and
     the string methods ``split``/``rsplit`` with a literal ``'/'``
     separator, an optional literal integer maxsplit, and a literal index; a
-    non-literal index, separator or maxsplit is not followed. At
-    ``maxsplit == 0`` any literal index is treated as the whole string, so
-    an index outside the single-element list is not separately refused. A
-    bare Name
+    non-literal index, separator or maxsplit is not followed, and an
+    ``os.path`` call rooted at a non-literal ``__import__`` argument is not
+    recognized. At ``maxsplit == 0`` any literal index is treated as the
+    whole string, so an index outside the single-element list is not
+    separately refused. A bare Name
     counts as an accepted absolute form only when every same-file binding of
     it is accepted; a mixed binding is not accepted, and a name chained
     through a second name bound to an accepted form is not followed. A
@@ -391,15 +395,29 @@ def _is_raw_sys_executable(
     return False
 
 
+def _is_os_expression(node: ast.AST) -> bool:
+    """A bare ``os`` name or the literal ``__import__('os')`` call."""
+    if isinstance(node, ast.Name):
+        return node.id == "os"
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "__import__"
+        and len(node.args) == 1
+        and _is_string_literal(node.args[0])
+        and node.args[0].value == "os"
+    )
+
+
 def _is_os_path_call(node: ast.AST, name: str) -> bool:
+    """``os.path.<name>`` or ``__import__('os').path.<name>``."""
     return (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == name
         and isinstance(node.func.value, ast.Attribute)
         and node.func.value.attr == "path"
-        and isinstance(node.func.value.value, ast.Name)
-        and node.func.value.value.id == "os"
+        and _is_os_expression(node.func.value.value)
     )
 
 
@@ -642,8 +660,10 @@ def _is_relative_program(
     derivation refuses it.
     ``Path(<accepted>).name`` and ``Path(<accepted>).stem`` keep one
     component and are refused; ``.parent`` keeps the absolute prefix and is
-    not. ``os.path.split(<accepted>)[i]`` is the absolute directory at
-    index 0 and the basename elsewhere. ``<accepted>.split('/', m)[i]`` is
+    not. An ``os.path`` call is recognized when it is rooted at a bare
+    ``os`` name or a literal ``__import__('os')`` call.
+    ``os.path.split(<accepted>)[i]`` is the absolute directory at index 0
+    and the basename elsewhere. ``<accepted>.split('/', m)[i]`` is
     clean only at ``m == 0`` (the whole string); otherwise index 0 is '' and
     other indices are components, so every literal index is relative.
     ``<accepted>.rsplit('/', m)[i]`` is clean at ``m == 0``; at ``m >= 1``
@@ -4326,6 +4346,20 @@ _SEEDED = {
         "subprocess.run([CHILD_PYTHON.split('/', 1)[0]])\n",
         "relative",
     ),
+    "relative_import_os_path_split": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run(\n"
+        "    [__import__('os').path.split(CHILD_PYTHON)[1], 'x.py'])\n",
+        "relative",
+    ),
+    "relative_import_os_path_basename": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run(\n"
+        "    [__import__('os').path.basename(CHILD_PYTHON)])\n",
+        "relative",
+    ),
     "relative_ifexp_name_chain": (
         "import os, subprocess\n"
         "from helpers import CHILD_PYTHON\n"
@@ -4787,6 +4821,18 @@ _LEGITIMATE = {
         "from helpers import CHILD_PYTHON\n"
         "subprocess.run([CHILD_PYTHON.split('/', 0)[0]])\n"
         "subprocess.run([CHILD_PYTHON.split('/', 0)[-1]])\n"
+    ),
+    "import_os_path_split_index_zero_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run(\n"
+        "    [__import__('os').path.split(CHILD_PYTHON)[0]])\n"
+    ),
+    "import_os_path_nonliteral_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "name = 'os'\n"
+        "subprocess.run([__import__(name).path.basename(CHILD_PYTHON)])\n"
     ),
     "rsplit_maxsplit_zero_clean": (
         "import subprocess\n"
