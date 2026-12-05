@@ -273,5 +273,9 @@ sequence passed within 300 seconds; its watcher observer produced no verdict and
 stays unclaimed. At the earlier review checkpoint the user accepted the combined
 evidence and ruled out further live runs. The user later authorized the
 settled-head run and explicitly waived the remaining live-watcher requirement
-after its observer failure. Every RED row remains unchanged. Any installed-plugin
-patch requires fresh explicit user permission immediately before patching.
+after its observer failure. Every RED row remains unchanged. The runbook's
+stock-control arm was not run in any of the four runs; "stock smokes" in the
+rows are post-restore smoke checks of the installed hooks. All four runs
+predate the later hook changes listed in the runbook's ledger notes and are not
+evidence for the final head. Any installed-plugin patch requires fresh explicit
+user permission immediately before patching.

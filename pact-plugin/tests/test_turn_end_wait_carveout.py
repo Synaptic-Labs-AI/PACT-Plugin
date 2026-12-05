@@ -35,12 +35,14 @@ MATE = "backend-coder"
 SUPPRESS = {"suppressOutput": True}
 
 
-def _arm_command(watcher_path="/plugins/cache/pact-plugin/hooks/pact_wait.py"):
+def _arm_command(
+    watcher_path="/plugins/cache/pact-plugin/hooks/pact_wait.py", task_id="12"
+):
     """The command the arm-supply advisories emit, built by the shared
     builder itself so this fixture cannot drift from the emitters."""
     from shared.wait_target import arm_command
 
-    return arm_command(TEAM, "12", "handoff", 1800, watcher=watcher_path)
+    return arm_command(TEAM, task_id, "handoff", 1800, watcher=watcher_path)
 
 
 def job(job_id: str, command: str) -> dict:
@@ -186,6 +188,25 @@ def test_watcher_exempt_real_job_still_blocks_on_the_real_job(tmp_path):
     assert out["decision"] == "block"
     assert "`real1`" in out["reason"]
     assert "`watcher1`" not in out["reason"]
+
+
+def test_two_watchers_on_two_tasks_are_both_exempt(tmp_path):
+    """A lead waiting on two teammates holds two live watchers at once, one
+    per task. Each is its own scheduled wake: neither blocks the turn end,
+    and a real job beside them is still the only one listed."""
+    world = World(tmp_path)
+    watchers = [
+        job("watcher-a", _arm_command(task_id="12")),
+        job("watcher-b", _arm_command(task_id="13")),
+    ]
+    assert world.output(world.run(stop_frame(jobs=watchers))) == SUPPRESS
+    out = world.output(world.run(stop_frame(
+        jobs=[*watchers, job("real1", "sleep 300")]
+    )))
+    assert out["decision"] == "block"
+    assert "`real1`" in out["reason"]
+    assert "`watcher-a`" not in out["reason"]
+    assert "`watcher-b`" not in out["reason"]
 
 
 # --- the teammate extension -------------------------------------------------

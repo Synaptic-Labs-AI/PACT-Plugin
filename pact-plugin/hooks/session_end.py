@@ -889,11 +889,14 @@ def cleanup_old_filler_state(
     - Age probe is the FILE's own mtime: state_file writes replace the
       file atomically on every update, so mtime tracks the last touch
       exactly — no child-mtime walk is needed (unlike the teams reaper).
-    - Watcher locks (`wait-*.lock`) are reaped only while holding their own
-      inode's nonblocking flock. A live holder skips cleanup; after acquiring,
-      the reaper rechecks that the pathname still names the same regular file
-      before checking age and unlinking. This prevents a stale pathname from
-      being removed beneath a live watcher and recreated for a second lock.
+    - Watcher locks (`wait-*.lock`) younger than the TTL are left alone
+      without being opened or locked, so this reaper never makes a watcher
+      arming at the same moment see its lock as held. One past the TTL is
+      reaped only while holding its own inode's nonblocking flock. A live
+      holder skips cleanup; after acquiring, the reaper rechecks that the
+      pathname still names the same regular file and that it is still past
+      the TTL before unlinking. This prevents a stale pathname from being
+      removed beneath a live watcher and recreated for a second lock.
 
     Best-effort: never raises. Swallows OSError per-entry and outer.
 
@@ -927,6 +930,11 @@ def cleanup_old_filler_state(
                 continue
             if entry.name.startswith("wait-") and entry.name.endswith(".lock"):
                 try:
+                    unlocked_age_days = (
+                        time.time() - entry.stat(follow_symlinks=False).st_mtime
+                    ) / 86400
+                    if unlocked_age_days <= max_age_days:
+                        continue
                     with state_file.hold_lock_nonblocking(
                         entry, base, create=False
                     ) as lock_fd:

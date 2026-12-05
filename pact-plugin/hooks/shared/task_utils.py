@@ -41,7 +41,7 @@ from shared.pact_context import get_session_id, get_team_name
 import shared.pact_context as _pact_context_module
 from shared.session_state import is_safe_path_component
 from shared.paths import get_claude_config_dir
-from shared.state_file import _open_contained_directory
+from shared.state_file import open_contained_directory
 
 
 def get_task_list(tasks_base_dir: str | None = None) -> list[dict[str, Any]] | None:
@@ -770,7 +770,7 @@ def read_regular_file(
     """
     path = Path(path)
     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
-    directory = _open_contained_directory(path, Path(root))
+    directory = open_contained_directory(path, Path(root))
     try:
         descriptor = os.open(path.name, flags, dir_fd=directory)
     finally:

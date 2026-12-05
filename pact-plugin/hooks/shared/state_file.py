@@ -104,7 +104,7 @@ def _contained_directory(path: Path, root: Path) -> Path:
     return Path(_resolve(path, root)[1])
 
 
-def _open_contained_directory(path: Path, root: Path) -> int:
+def open_contained_directory(path: Path, root: Path) -> int:
     """A descriptor on `path`'s resolved directory, walked from the resolved root.
 
     Each component below the root is opened with O_NOFOLLOW relative to the one
@@ -178,7 +178,7 @@ def read_text(
     """
     path = Path(path)
     try:
-        dir_fd = _open_contained_directory(path, root)
+        dir_fd = open_contained_directory(path, root)
     except _Refused as refused:
         raise Refused(str(refused)) from refused
     try:
@@ -357,7 +357,7 @@ def append_line(path: Path, data: bytes, root: Path, *, max_file_bytes: int) -> 
     directory must already exist. A new file is created with mode 0o600.
     """
     path = Path(path)
-    dir_fd = _open_contained_directory(path, root)
+    dir_fd = open_contained_directory(path, root)
     try:
         fd = os.open(path.name, _APPEND_FLAGS, FILE_MODE, dir_fd=dir_fd)
     finally:

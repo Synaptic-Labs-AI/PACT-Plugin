@@ -451,7 +451,7 @@ def test_a_component_swapped_after_the_check_appends_nothing(tmp_path, monkeypat
 
 def _swap_after_walk(monkeypatch, component: Path, target: Path) -> None:
     """Let the walk open its directory, then replace `component` with a symlink."""
-    real_walk = state_file._open_contained_directory
+    real_walk = state_file.open_contained_directory
 
     def walk_then_swap(path, root):
         fd = real_walk(path, root)
@@ -459,7 +459,7 @@ def _swap_after_walk(monkeypatch, component: Path, target: Path) -> None:
         component.symlink_to(target, target_is_directory=True)
         return fd
 
-    monkeypatch.setattr(state_file, "_open_contained_directory", walk_then_swap)
+    monkeypatch.setattr(state_file, "open_contained_directory", walk_then_swap)
 
 
 def test_a_swap_after_the_walk_still_reads_the_walked_directory(tmp_path, monkeypatch):
@@ -893,6 +893,32 @@ def test_held_lock_releases_after_an_exception_and_writes_no_holder_state(tmp_pa
             raise RuntimeError("boom")
     with state_file.hold_lock_nonblocking(path, tmp_path):
         assert path.read_text(encoding="utf-8") == "sentinel"
+    assert path.read_text(encoding="utf-8") == "sentinel"
+
+
+def test_held_lock_without_create_makes_neither_the_file_nor_its_directory(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    path = root / "state" / "watcher.lock"
+    with pytest.raises(FileNotFoundError):
+        with state_file.hold_lock_nonblocking(path, root, create=False):
+            pass
+    assert list(root.iterdir()) == []
+
+    path.parent.mkdir()
+    with pytest.raises(FileNotFoundError):
+        with state_file.hold_lock_nonblocking(path, root, create=False):
+            pass
+    assert list(path.parent.iterdir()) == []
+
+
+def test_held_lock_without_create_locks_a_file_that_exists(tmp_path):
+    path = tmp_path / "watcher.lock"
+    path.write_text("sentinel", encoding="utf-8")
+    with state_file.hold_lock_nonblocking(path, tmp_path, create=False):
+        with pytest.raises(state_file.AlreadyLocked):
+            with state_file.hold_lock_nonblocking(path, tmp_path):
+                pass
     assert path.read_text(encoding="utf-8") == "sentinel"
 
 

@@ -166,7 +166,9 @@ WAIT_CONDITIONS = {
 ARM_THEN = (
     "the watcher exits 0 when the deliverable lands, 3 when the deadline "
     "passes without it, 4 when it cannot watch at all; a DUPLICATE exit "
-    "means the existing watcher already covers the target — do not arm another"
+    "means another process, named by pid in that line, already watches the "
+    "target — do not arm another; if you did not launch that process, wait "
+    "for it to exit and re-arm"
 )
 _TIER3_HEADER = (
     "FILLER-LOCK: this exact call has been denied {count} times this "
@@ -295,7 +297,7 @@ def render_outlet(entry: dict) -> str:
             + _ACTIONS[action].replace("{resolver}", entry["resolver"])
         )
         if then is not None:
-            sentence += f" — {ARM_THEN} — and {then}"
+            sentence += f" — {ARM_THEN} — and, for the watcher you armed, {then}"
         parts.append(sentence + ".")
     return " ".join(parts)
 

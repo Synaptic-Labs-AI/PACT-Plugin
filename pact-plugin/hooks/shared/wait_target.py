@@ -28,6 +28,7 @@ Public surface:
     EVAL_TARGET_CORRUPT     task file read but not a JSON object
     EVAL_TARGET_BLOCKED     absent HANDOFF with confirmed-open blockers
     EVAL_TARGET_REACHABILITY_UNKNOWN  absent HANDOFF with unreadable blockers
+                            (one read; the CLI ends the watch on the second)
     EVAL_UNKNOWN_PREDICATE  predicate_name not in PREDICATES
 - handoff_present(task) — `handoff` predicate: metadata.handoff with a
   non-empty `produced` string, or a list holding one, not the one a
@@ -69,9 +70,10 @@ from shared.paths import get_claude_config_dir
 
 # Outcome constants (plain strings, not an Enum, matching the house style of
 # intentional_wait's vocabulary constants). How the CLI treats them: PRESENT
-# fires and NOT_PRESENT keeps polling; MISSING, UNREADABLE and CORRUPT are
-# tolerated for one read (a rewrite in flight) and end the watch on the
-# second consecutive one; INVALID and UNKNOWN_PREDICATE end it at once.
+# fires and NOT_PRESENT keeps polling; MISSING, UNREADABLE, CORRUPT and
+# REACHABILITY_UNKNOWN are tolerated for one read (a rewrite in flight) and
+# end the watch on the second consecutive one; INVALID, BLOCKED and
+# UNKNOWN_PREDICATE end it at once.
 EVAL_PRESENT = "present"
 EVAL_NOT_PRESENT = "not_present"
 EVAL_TARGET_INVALID = "target_invalid"

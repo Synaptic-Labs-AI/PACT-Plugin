@@ -6393,3 +6393,126 @@ def test_first_submission_without_a_rejection_is_not_flagged(
                        {"handoff": {"produced": "v1"}}, {"handoff": {"produced": "v1"}},
                        agent_type="pact-backend-coder")
     assert "revised_deliverable_without_raised_revision" not in rules
+
+
+# --- unreadable blockers: the withheld arm is explained, never silent --------
+
+_WITHHELD = "no wait-watcher arm command is supplied for Task B"
+
+
+def _wiring_context(tmp_path, blocker_body):
+    """Through the real hook: the lead wires work task B, blocked by X whose
+    record on disk is `blocker_body` (None leaves X absent)."""
+    sid = "aaaa1111-0000-4000-8000-000000000001"
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    env, config = _hook_world(
+        tmp_path, ctx_team="s-team", session_id=sid, tasks=["s-team"],
+        configs={"s-team": {"leadSessionId": sid, "members": _MEMBERS}},
+    )
+    store = config / "tasks" / "s-team"
+    (store / "B.json").write_text(json.dumps({
+        "id": "B", "subject": "implement x", "status": "pending",
+        "owner": "backend-coder", "blockedBy": ["X"],
+    }))
+    if blocker_body is not None:
+        (store / "X.json").write_text(blocker_body)
+    return _run_lifecycle_hook(env, {
+        "session_id": sid, "agent_type": "PACT:pact-orchestrator",
+        "hook_event_name": "PostToolUse", "tool_name": "TaskUpdate",
+        "tool_input": {"taskId": "B", "owner": "backend-coder"},
+        "tool_response": {"success": True, "taskId": "B", "updatedFields": ["owner"]},
+    })
+
+
+@pytest.mark.parametrize("blocker_body", ["{torn", json.dumps([1])])
+def test_unreadable_blocker_withholds_the_arm_and_names_the_blocker(
+    tmp_path, blocker_body
+):
+    context = _wiring_context(tmp_path, blocker_body)
+    assert "--task B --predicate handoff" not in context, context
+    assert _WITHHELD in context, context
+    assert "blocker record(s) X could not be read" in context, context
+
+
+def test_readable_blockers_never_produce_the_withheld_advisory(tmp_path):
+    """Matched controls: a completed blocker arms, an open one stays silent
+    as before; neither is reported as unreadable."""
+    armed = _wiring_context(
+        tmp_path / "done", json.dumps({"id": "X", "status": "completed"})
+    )
+    assert "--task B --predicate handoff" in armed, armed
+    assert _WITHHELD not in armed, armed
+    held = _wiring_context(
+        tmp_path / "open", json.dumps({"id": "X", "status": "pending"})
+    )
+    assert "--task B --predicate handoff" not in held, held
+    assert _WITHHELD not in held, held
+
+
+def test_rejected_handoff_behind_an_unreadable_blocker_explains_the_withheld_arm(
+    tmp_path, monkeypatch, pact_context
+):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    pact_context(team_name="test-team", session_id="test-session")
+    _seed_task_a(
+        tmp_path, "test-team", "B",
+        subject="implement hook core", status="in_progress", owner="backend-coder",
+        blockedBy=["X"],
+        metadata={
+            "handoff": {"produced": "p"},
+            "handoff_rejection": {"revision_number": 1},
+        },
+    )
+    store = tmp_path / ".claude" / "tasks" / "test-team"
+    (store / "X.json").write_text("{torn", encoding="utf-8")
+    unreadable: dict = {}
+    arms = tlg.arm_candidates(
+        "TaskUpdate",
+        {"taskId": "B", "metadata": {"handoff_rejection": {"revision_number": 1}}},
+        {}, "test-team", unreadable=unreadable,
+    )
+    assert arms == []
+    assert unreadable == {"B": ["X"]}
+
+
+# --- blocker records come from the store as named, like the watcher ----------
+
+
+@pytest.mark.parametrize(
+    "named_status,folded_status,armed,watcher",
+    [
+        ("pending", "completed", False, "target_blocked"),
+        ("completed", "pending", True, "not_present"),
+    ],
+)
+def test_blockers_are_read_from_the_named_store_so_the_arm_matches_the_watcher(
+    tmp_path, monkeypatch, named_status, folded_status, armed, watcher
+):
+    """A store named with capitals beside a lowercase sibling: the blocker
+    that counts is the one in the store the arm command names, which is the
+    one the watcher reads. Reading the folded sibling instead would supply
+    an arm the watcher refuses, or withhold one it would run."""
+    from shared import wait_target
+
+    tasks = tmp_path / "tasks"
+    for team in ("S-Team", "s-team"):
+        (tasks / team).mkdir(parents=True)
+    if len(list(tasks.iterdir())) != 2:
+        pytest.skip("needs a case-sensitive filesystem")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    (tasks / "S-Team" / "B.json").write_text(json.dumps({
+        "id": "B", "subject": "implement x", "status": "pending",
+        "owner": "backend-coder", "blockedBy": ["X"],
+    }))
+    (tasks / "S-Team" / "X.json").write_text(
+        json.dumps({"id": "X", "status": named_status})
+    )
+    (tasks / "s-team" / "X.json").write_text(
+        json.dumps({"id": "X", "status": folded_status})
+    )
+    monkeypatch.setattr(tlg, "is_pact_specialist_owner", lambda *_a, **_k: True)
+    arms = tlg.arm_candidates(
+        "TaskUpdate", {"taskId": "B", "owner": "backend-coder"}, {}, "S-Team"
+    )
+    assert bool(arms) is armed, arms
+    assert wait_target.evaluate_target("S-Team", "B", "handoff") == watcher

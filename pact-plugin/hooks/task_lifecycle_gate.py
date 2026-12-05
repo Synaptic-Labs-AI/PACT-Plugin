@@ -1393,14 +1393,30 @@ def _wait_arm_advisory(
         "Its completion notification re-invokes you: exit 0 deliverable "
         "landed, 3 deadline expired with it absent, 4 could not watch at "
         "all. An already-delivered target exits 0 immediately. A second arm "
-        "while its watcher is live exits 4 with DUPLICATE and its covered "
-        "revision — do not retry. An absent HANDOFF with open or unreadable "
-        "blockers exits 4 before waiting. When the user may be away, also "
+        "while its watcher is live exits 4 with DUPLICATE, the holder's pid "
+        "and its covered revision — do not retry; if you did not launch "
+        "that process, wait for it to exit and re-arm. An absent HANDOFF "
+        "exits 4 at once when a blocker is open, and on the second read when "
+        "a blocker record is unreadable. When the user may be away, also "
         "schedule a recurring `CronCreate` check keyed on the deliverable, "
         "not on whether a message arrived, and delete it when the wait "
         "resolves."
     )
     return "wait_arm_supply", message
+
+
+def _wait_arm_withheld_advisory(task_id: str, blocker_ids: list) -> tuple[str, str]:
+    """The (rule, message) advisory saying why no arm command was supplied
+    for a task this write would otherwise have made ready: blockers whose
+    records cannot be read, so whether the task can start is unknown."""
+    return "wait_arm_withheld_unreadable_blockers", (
+        f"PACT task_lifecycle_gate: no wait-watcher arm command is supplied "
+        f"for Task {task_id}: its blocker record(s) {', '.join(blocker_ids)} "
+        "could not be read (missing, unreadable, or not a task object), so "
+        "whether the task can start is unknown. Read those blocker tasks; "
+        "once each is readable and completed (or removed from blockedBy), "
+        "arm the watcher for this task yourself before you wait on it."
+    )
 
 
 def _is_non_lead_frame(input_data: dict) -> bool:
@@ -1489,15 +1505,30 @@ def _live(record: dict) -> bool:
 
 
 def _open_blockers(
-    task: dict, store_team: str, added: object = None, done: frozenset = frozenset()
+    task: dict,
+    store_team: str,
+    added: object = None,
+    done: frozenset = frozenset(),
+    unreadable: list | None = None,
 ) -> list:
-    """Open or unreadable blockers; either class makes a target unready."""
+    """Open or unreadable blockers; either class makes a target unready.
+
+    Blocker records are read from the store directory exactly as named
+    (shared.task_utils.open_blocker_ids), never from a case-folded sibling:
+    the watcher an arm command starts reads that same directory, so the
+    advisory and the watcher agree on what blocks a task.
+
+    `unreadable` (out-parameter): when a list is passed and no blocker is
+    confirmed open, the unreadable blocker ids are appended, so the caller
+    can say why it supplied no arm command."""
     evaluation = open_blocker_ids(
         task,
         store_team,
         added=added,
         done=done,
     )
+    if unreadable is not None and not evaluation.open_ids:
+        unreadable.extend(evaluation.unknown_ids)
     return list(evaluation.open_ids + evaluation.unknown_ids)
 
 
@@ -1507,12 +1538,14 @@ def _handoff_ready(
     done: frozenset = frozenset(),
     added: object = None,
     member_team: str = "",
+    unreadable: list | None = None,
 ) -> bool:
     """HANDOFF-READY: the task is live, is not a teachback gate, is owned by
     a specialist who is not the lead or the secretary, and has no open
     blocker. Task records come from the store team; the owner's role comes
     from the membership team's config (they differ in a config-less
-    substrate)."""
+    substrate). The blocker check runs last, so `unreadable` receives ids
+    only for a task that unreadable blockers alone keep from being ready."""
     record = read_task_json(task_id, store_team, base_fallback=False)
     owner = record.get("owner")
     member_team = member_team or store_team
@@ -1524,7 +1557,7 @@ def _handoff_ready(
         and is_pact_specialist_owner(owner, member_team)
         and not _owner_resolves_to_lead(owner, member_team)
         and not _secretary_owned(owner, member_team)
-        and not _open_blockers(record, store_team, added, done)
+        and not _open_blockers(record, store_team, added, done, unreadable)
     )
 
 
@@ -1542,6 +1575,7 @@ def _teachback_ready(
     done: frozenset = frozenset(),
     added: object = None,
     claimed: bool = False,
+    unreadable: list | None = None,
 ) -> bool:
     """TEACHBACK-READY: a teachback gate handed to its teammate (pending,
     with an owner who is not the secretary), not yet accepted, and with no
@@ -1559,7 +1593,7 @@ def _teachback_ready(
         and isinstance(owner, str)
         and bool(owner.strip())
         and not _secretary_owned(owner, member_team or store_team)
-        and not _open_blockers(record, store_team, added, done)
+        and not _open_blockers(record, store_team, added, done, unreadable)
     )
 
 
@@ -1695,6 +1729,7 @@ def arm_candidates(
     tool_response: object,
     store_team: str,
     member_team: str = "",
+    unreadable: dict | None = None,
 ) -> list:
     """The (task_id, predicate, shape) arms this lead write supplies under
     the arming invariant: every task the write could have made ready, whose
@@ -1712,9 +1747,20 @@ def arm_candidates(
     Duplicates are harmless: the watcher fast-exits when the deliverable is
     present and holds a rejected one until its revision. Both teams come
     from shared/wait_target.wait_identity: tasks are read from store_team,
-    owner roles from member_team."""
+    owner roles from member_team.
+
+    `unreadable` (out-parameter): when a dict is passed, each task that
+    would have been armed but for blockers whose records cannot be read is
+    recorded as task_id -> those blocker ids."""
     out: list = []
     member_team = member_team or store_team
+
+    def ready(check, task_id, *args, **kwargs):
+        ids: list = []
+        result = check(task_id, *args, unreadable=ids, **kwargs)
+        if ids and unreadable is not None:
+            unreadable.setdefault(task_id, ids)
+        return result
 
     def add(task_id, predicate, shape):
         item = (task_id, predicate, shape)
@@ -1733,13 +1779,14 @@ def arm_candidates(
         record = read_task_json(task_id, store_team, base_fallback=False) if task_id else {}
         owner = response_task.get("owner") or record.get("owner") or tool_input.get("owner")
         if task_id and isinstance(owner, str) and owner.strip():
-            if _teachback_ready(
-                task_id, store_team, member_team, added=tool_input.get("addBlockedBy")
+            if ready(
+                _teachback_ready, task_id, store_team, member_team,
+                added=tool_input.get("addBlockedBy"),
             ):
                 add(task_id, "teachback_submit", "teachback gate dispatched")
-            elif _handoff_ready(
-                task_id, store_team, added=tool_input.get("addBlockedBy"),
-                member_team=member_team,
+            elif ready(
+                _handoff_ready, task_id, store_team,
+                added=tool_input.get("addBlockedBy"), member_team=member_team,
             ):
                 add(task_id, "handoff", "work task created")
         return out
@@ -1752,13 +1799,14 @@ def arm_candidates(
 
     owner = tool_input.get("owner")
     if isinstance(owner, str) and owner.strip() and _changed(tool_response, "owner"):
-        if _teachback_ready(
-            task_id, store_team, member_team, added=tool_input.get("addBlockedBy")
+        if ready(
+            _teachback_ready, task_id, store_team, member_team,
+            added=tool_input.get("addBlockedBy"),
         ):
             add(task_id, "teachback_submit", "teachback gate dispatched")
-        elif _handoff_ready(
-            task_id, store_team, added=tool_input.get("addBlockedBy"),
-            member_team=member_team,
+        elif ready(
+            _handoff_ready, task_id, store_team,
+            added=tool_input.get("addBlockedBy"), member_team=member_team,
         ):
             add(task_id, "handoff", "work task wired")
 
@@ -1772,10 +1820,13 @@ def arm_candidates(
         for dependent in dependents:
             if dependent == task_id:
                 continue
-            if _teachback_ready(dependent, store_team, member_team, done, claimed=True):
+            if ready(
+                _teachback_ready, dependent, store_team, member_team, done,
+                claimed=True,
+            ):
                 add(dependent, "teachback_submit", "blocker completed")
-            elif _handoff_ready(
-                dependent, store_team, done, member_team=member_team
+            elif ready(
+                _handoff_ready, dependent, store_team, done, member_team=member_team
             ):
                 add(dependent, "handoff", "blocker completed")
 
@@ -1790,11 +1841,14 @@ def arm_candidates(
             record = read_task_json(task_id, store_team, base_fallback=False)
             if not _live(record):
                 continue
+            unread: list = []
             if (
                 predicate == "handoff"
                 and not handoff_present(record)
-                and _open_blockers(record, store_team)
+                and _open_blockers(record, store_team, unreadable=unread)
             ):
+                if unread and unreadable is not None:
+                    unreadable.setdefault(task_id, unread)
                 continue
             add(task_id, predicate, "deliverable rejected")
     return out
@@ -2918,13 +2972,16 @@ def evaluate_lifecycle(
     # actor evaluates nothing.
     if not _is_non_lead_frame(input_data):
         store_team = identity.store_team
+        unreadable: dict = {}
         for arm_task_id, predicate, shape in arm_candidates(
             tool_name, tool_input, tool_response, store_team,
-            identity.member_team,
+            identity.member_team, unreadable=unreadable,
         ):
             advisories.append(
                 _wait_arm_advisory(shape, store_team, arm_task_id, predicate)
             )
+        for held_task_id, blocker_ids in unreadable.items():
+            advisories.append(_wait_arm_withheld_advisory(held_task_id, blocker_ids))
 
     return advisories
 

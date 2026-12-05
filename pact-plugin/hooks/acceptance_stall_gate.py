@@ -2,35 +2,36 @@
 """Contain lead turns that make no progress on valid pending teachbacks.
 
 Location: pact-plugin/hooks/acceptance_stall_gate.py
-Used by: hooks.json as the first all-tool PreToolUse entry; the state shares
+Used by: hooks.json as an all-tool PreToolUse entry; the state shares
 wait_filler_gate.py's locked per-session file. Acceptance and rejection remain
 lead actions; this hook only counts non-resolution calls and stops the turn.
+
+The shared package is imported only after the cheap frame checks, because the
+hook runs on every tool call of every session and most frames are not a lead's.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import sys
-from datetime import datetime, timedelta
-from pathlib import Path
 from typing import NamedTuple
-
-from shared import intentional_wait, pact_context, state_file, task_utils, wait_target
-from shared.teachback_schema import validate_teachback_submit
 
 _ALLOW_OUTPUT = json.dumps({"suppressOutput": True})
 _MAX_NON_RESOLUTION = 3
-_WAKE_FIELD = "acceptance_wake"
+_WAKE_FIELD = "acceptance_wakes"
+_MAX_WAKE_CREDITS = 64
+_MAX_NAMED_PENDING = 8
 _SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_TERMINAL_REASON = (
-    "PACT acceptance-stall: ended this turn after 3 non-resolution calls "
-    "with valid teachbacks awaiting acceptance. The denied call did not run. "
-    "Accept or reject each pending teachback and send its paired wake."
-)
+# Mirrors shared.pact_context.LEAD_AGENT_TYPES so a teammate frame exits before
+# the shared package is imported; a test pins the two together.
+_LEAD_AGENT_TYPES = frozenset({"PACT:pact-orchestrator", "pact-orchestrator"})
+# These hand control to the user or load a tool definition (the accept/reject
+# tool itself may need loading), so they are never counted and never denied.
+_UNCOUNTED_TOOLS = frozenset({"AskUserQuestion", "ToolSearch"})
+_DECISIONS = ("accepted", "rejected", "deleted")
 
 
 class PendingTeachback(NamedTuple):
@@ -40,34 +41,10 @@ class PendingTeachback(NamedTuple):
     owner: str
 
 
-def _canonical_rejection(value: object, current_revision: int) -> bool:
-    """True only for a complete rejection of the submission now on disk."""
-    if not isinstance(value, dict):
-        return False
-    reason = value.get("reason")
-    corrections = value.get("corrections")
-    since = value.get("since")
-    revision = value.get("revision_number")
-    if not isinstance(reason, str) or not reason.strip():
-        return False
-    if not isinstance(corrections, list) or not corrections or not all(
-        isinstance(item, str) and item.strip() for item in corrections
-    ):
-        return False
-    if not isinstance(since, str) or not since.strip():
-        return False
-    try:
-        parsed = datetime.fromisoformat(
-            since[:-1] + "+00:00" if since.endswith("Z") else since
-        )
-    except ValueError:
-        return False
-    return (
-        parsed.utcoffset() == timedelta(0)
-        and isinstance(revision, int)
-        and not isinstance(revision, bool)
-        and revision == current_revision
-    )
+def _task_id(value: object) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return ""
+    return str(value).strip()
 
 
 def _content_hash(submission: dict) -> str:
@@ -81,7 +58,14 @@ def pending_teachbacks(
     *,
     tasks_base_dir: str | None = None,
 ) -> list[PendingTeachback]:
-    """Return valid, rejection-current submissions awaiting lead acceptance."""
+    """Return valid submissions awaiting lead acceptance.
+
+    A submission the lead already rejected is selected by the same predicate
+    the watcher and the teammate use, so the two sides agree on that state.
+    """
+    from shared import intentional_wait, task_utils, wait_target
+    from shared.teachback_schema import validate_teachback_submit
+
     pending = []
     for task in task_utils.iter_team_task_jsons(
         store_team, tasks_base_dir=tasks_base_dir
@@ -93,23 +77,17 @@ def pending_teachbacks(
             or not isinstance(owner, str)
             or not owner.strip()
             or intentional_wait.is_teachback_exempt(owner, member_team)
+            or not wait_target.teachback_submit_present(task)
         ):
             continue
-        metadata = task.get("metadata")
-        if not isinstance(metadata, dict):
-            continue
+        metadata = task["metadata"]
         submission = metadata.get("teachback_submit")
         if validate_teachback_submit(submission) is not None:
             continue
-        raw_id = task.get("id")
-        if isinstance(raw_id, bool) or not isinstance(raw_id, (str, int)):
-            continue
-        task_id = str(raw_id).strip()
+        task_id = _task_id(task.get("id"))
         if not task_id:
             continue
         revision = wait_target.revision_number(metadata.get("revision_number"))
-        if _canonical_rejection(metadata.get("teachback_rejection"), revision):
-            continue
         pending.append(PendingTeachback(
             task_id, revision, _content_hash(submission), owner
         ))
@@ -127,27 +105,69 @@ def _signature(pending: list[PendingTeachback]) -> str:
     return json.dumps(_entries(pending), separators=(",", ":"))
 
 
+def _rejection_current(rejection: object, revision: int) -> bool:
+    """True for a rejection record the watcher honours for this revision."""
+    from shared import wait_target
+
+    return isinstance(rejection, dict) and (
+        wait_target.revision_number(rejection.get("revision_number")) >= revision
+    )
+
+
+def resolution_decision(
+    tool_name: object,
+    tool_input: object,
+    pending: list[PendingTeachback],
+) -> tuple[PendingTeachback, str] | None:
+    """The pending gate a TaskUpdate decides and how, or None."""
+    if tool_name != "TaskUpdate" or not isinstance(tool_input, dict):
+        return None
+    task_id = _task_id(tool_input.get("taskId"))
+    entry = next((item for item in pending if item.task_id == task_id), None)
+    if entry is None:
+        return None
+    status = tool_input.get("status")
+    if status == "completed":
+        return entry, "accepted"
+    if status == "deleted":
+        return entry, "deleted"
+    metadata = tool_input.get("metadata")
+    if isinstance(metadata, dict) and _rejection_current(
+        metadata.get("teachback_rejection"), entry.revision
+    ):
+        return entry, "rejected"
+    return None
+
+
 def is_resolution(
-    tool_name: str,
+    tool_name: object,
     tool_input: object,
     pending: list[PendingTeachback],
 ) -> bool:
-    """Admit only a canonical accept/reject write to a pending gate."""
-    if tool_name != "TaskUpdate" or not isinstance(tool_input, dict):
+    """Admit an accept, reject or delete write to a pending gate."""
+    return resolution_decision(tool_name, tool_input, pending) is not None
+
+
+def is_owner_stop(
+    tool_name: object,
+    tool_input: object,
+    pending: list[PendingTeachback],
+) -> bool:
+    """True for a shutdown request or a stop aimed at a pending gate's owner."""
+    if not isinstance(tool_input, dict):
         return False
-    task_id = tool_input.get("taskId")
-    if isinstance(task_id, bool) or not isinstance(task_id, (str, int)):
+    if tool_name == "TaskStop":
+        target = tool_input.get("task_id") or tool_input.get("shell_id")
+    elif tool_name == "SendMessage":
+        message = tool_input.get("message")
+        if not isinstance(message, dict) or message.get("type") != "shutdown_request":
+            return False
+        target = tool_input.get("to")
+    else:
         return False
-    task_id = str(task_id).strip()
-    entry = next((item for item in pending if item.task_id == task_id), None)
-    if entry is None:
-        return False
-    if tool_input.get("status") == "completed":
-        return True
-    metadata = tool_input.get("metadata")
-    return isinstance(metadata, dict) and _canonical_rejection(
-        metadata.get("teachback_rejection"), entry.revision
-    )
+    return isinstance(target, str) and target.strip() in {
+        entry.owner.strip() for entry in pending
+    }
 
 
 def _valid_stall(value: object) -> bool:
@@ -165,7 +185,7 @@ def _valid_stall(value: object) -> bool:
         and not isinstance(count, bool)
         and 0 <= count <= _MAX_NON_RESOLUTION
         and isinstance(stopped, bool)
-        and (not stopped or (count == _MAX_NON_RESOLUTION and value["signature"]))
+        and (not stopped or count == _MAX_NON_RESOLUTION)
     )
 
 
@@ -175,11 +195,13 @@ def advance_stall(
     team: str,
     signature: str,
 ) -> tuple[dict, bool]:
-    """Advance one non-resolution call, returning the new state and verdict."""
-    if current is not None and not _valid_stall(current):
-        raise ValueError("corrupt acceptance_stall state")
+    """Advance one non-resolution call, returning the new state and verdict.
+
+    A missing or invalid record, another team's, or another pending set's
+    starts a new episode. A record already at the bound stays there.
+    """
     if (
-        current is None
+        not _valid_stall(current)
         or current["team"] != team
         or current["signature"] != signature
     ):
@@ -190,29 +212,35 @@ def advance_stall(
             "count": 0,
             "stopped": False,
         }
-    elif current["stopped"]:
-        return dict(current), True
     new = dict(current)
     new["count"] = min(_MAX_NON_RESOLUTION, current["count"] + 1)
     new["stopped"] = new["count"] >= _MAX_NON_RESOLUTION
     return new, new["stopped"]
 
 
-def _diagnostic(stage: str, error: object) -> None:
+def _fail_open(stage: str, error: object) -> None:
+    """Allow the call and say so where the user can see it."""
     detail = " ".join(str(error).split())[:300]
-    print(f"acceptance_stall_gate: {stage}: {detail}", file=sys.stderr)
+    text = f"acceptance_stall_gate: {stage}: {detail}"
+    print(text, file=sys.stderr)
+    print(json.dumps({
+        "suppressOutput": True,
+        "systemMessage": (
+            f"PACT {text} (this call ran without the acceptance-stall check)"
+        ),
+    }))
 
 
 def _update_state(frame: dict, apply):
+    from shared import state_file
+    from shared.paths import get_claude_config_dir
+
     session_id = frame.get("session_id")
     if not isinstance(session_id, str) or not _SAFE_SESSION_ID.fullmatch(session_id):
         raise ValueError("missing or unsafe session_id")
-    config_root = os.environ.get("CLAUDE_CONFIG_DIR")
-    if not config_root:
-        raise ValueError("CLAUDE_CONFIG_DIR is unset")
     agent_type = frame.get("agent_type")
     agent_key = agent_type if isinstance(agent_type, str) else ""
-    root = Path(config_root)
+    root = get_claude_config_dir()
     path = root / "pact-filler-state" / f"{session_id}.json"
 
     def locked_apply(text: str):
@@ -227,54 +255,62 @@ def _update_state(frame: dict, apply):
     return state_file.locked_update(path, locked_apply, root, timeout=2.0)
 
 
+def _with_section_key(data: dict, section: dict, agent_key: str, key: str, value):
+    new_data = dict(data)
+    new_section = dict(section)
+    new_section[key] = value
+    new_data[agent_key] = new_section
+    return json.dumps(new_data)
+
+
+def _credits(section: dict) -> dict:
+    value = section.get(_WAKE_FIELD)
+    return dict(value) if isinstance(value, dict) else {}
+
+
 def _record_decision(
     frame: dict,
     team: str,
-    pending: list[PendingTeachback],
-    tool_input: dict,
+    entry: PendingTeachback,
+    decision: str,
 ) -> None:
-    # A sibling credit keeps decision/wake bookkeeping from changing the latch.
-    # It becomes usable only after the decision is visible in the task store.
-    task_id = str(tool_input["taskId"]).strip()
-    entry = next(item for item in pending if item.task_id == task_id)
+    # One credit per decided task, so the paired wake is not counted whatever
+    # order the decisions and wakes arrive in. It becomes usable only after
+    # the decision is visible in the task store.
     credit = {
         "team": team,
-        "signature": _signature(pending),
-        "task_id": entry.task_id,
-        "revision": entry.revision,
-        "content_sha256": entry.content_sha256,
         "owner": entry.owner,
-        "decision": (
-            "accepted" if tool_input.get("status") == "completed" else "rejected"
-        ),
+        "revision": entry.revision,
+        "decision": decision,
     }
 
     def apply(data: dict, section: dict, agent_key: str):
-        if section.get(_WAKE_FIELD) == credit:
+        credits = _credits(section)
+        if credits.get(entry.task_id) == credit:
             return json.dumps(data), False, None
-        new_data = dict(data)
-        new_section = dict(section)
-        new_section[_WAKE_FIELD] = credit
-        new_data[agent_key] = new_section
-        return json.dumps(new_data), True, None
+        credits.pop(entry.task_id, None)
+        credits[entry.task_id] = credit
+        while len(credits) > _MAX_WAKE_CREDITS:
+            del credits[next(iter(credits))]
+        return (
+            _with_section_key(data, section, agent_key, _WAKE_FIELD, credits),
+            True,
+            None,
+        )
 
     _update_state(frame, apply)
 
 
 def _credit_shape(credit: object) -> bool:
-    if not isinstance(credit, dict):
-        return False
-    if credit.get("decision") not in ("accepted", "rejected"):
+    if not isinstance(credit, dict) or credit.get("decision") not in _DECISIONS:
         return False
     if any(
         not isinstance(credit.get(field), str) or not credit[field]
-        for field in ("team", "signature", "task_id", "owner")
+        for field in ("team", "owner")
     ):
         return False
     revision = credit.get("revision")
     if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
-        return False
-    if not _SHA256.fullmatch(credit.get("content_sha256", "")):
         return False
     message_hash = credit.get("message_sha256")
     return message_hash is None or (
@@ -282,79 +318,85 @@ def _credit_shape(credit: object) -> bool:
     )
 
 
-def _decision_observed(team: str, credit: dict) -> bool:
+def _decision_observed(team: str, task_id: str, credit: dict) -> bool:
+    from shared import task_utils
+
     for task in task_utils.iter_team_task_jsons(team):
-        if str(task.get("id")).strip() != credit["task_id"]:
+        if _task_id(task.get("id")) != task_id:
             continue
+        if credit["decision"] == "deleted":
+            return task.get("status") == "deleted"
         if task.get("owner") != credit["owner"]:
             return False
         if credit["decision"] == "accepted":
             return task.get("status") == "completed"
         metadata = task.get("metadata")
-        if not isinstance(metadata, dict):
-            return False
-        revision = wait_target.revision_number(metadata.get("revision_number"))
-        return _canonical_rejection(metadata.get("teachback_rejection"), revision)
-    return False
+        return isinstance(metadata, dict) and _rejection_current(
+            metadata.get("teachback_rejection"), credit["revision"]
+        )
+    return credit["decision"] == "deleted"
 
 
-def _wake_message_hash(
-    team: str,
-    pending: list[PendingTeachback],
-    tool_input: object,
-    credit: object,
-) -> str | None:
-    """Return the wake's hash only after its decision is visible on disk."""
-    if not _credit_shape(credit) or not isinstance(tool_input, dict):
+def _matching_wake(
+    team: str, tool_input: object, credits: dict
+) -> tuple[str, str] | None:
+    """The credited task this message wakes and the message hash, or None.
+
+    A wake goes to the decided task's owner, names "Task #<id>" and follows a
+    decision already visible on disk. Once a wake is recorded, only the same
+    message again is credited, so a retry after a send failure stays free.
+    """
+    if not isinstance(tool_input, dict):
         return None
-    if credit["team"] != team or tool_input.get("to") != credit["owner"]:
-        return None
+    recipient = tool_input.get("to")
     message = tool_input.get("message")
-    if not isinstance(message, str) or not message.strip():
-        return None
-    task_reference = re.compile(rf"\bTask #{re.escape(credit['task_id'])}\b")
-    if task_reference.search(message) is None:
+    if (
+        not isinstance(recipient, str)
+        or not isinstance(message, str)
+        or not message.strip()
+    ):
         return None
     digest = hashlib.sha256(message.encode("utf-8")).hexdigest()
-    if credit.get("message_sha256") not in (None, digest):
-        return None
-    try:
-        before = json.loads(credit["signature"])
-        if not isinstance(before, list):
-            return None
-        expected = list(before)
-        expected.remove([
-            credit["task_id"], credit["revision"], credit["content_sha256"]
-        ])
-    except (ValueError, TypeError):
-        return None
-    if expected != _entries(pending) or not _decision_observed(team, credit):
-        return None
-    return digest
+    for task_id, credit in credits.items():
+        if (
+            not _credit_shape(credit)
+            or credit["team"] != team
+            or credit["owner"].strip() != recipient.strip()
+            or credit.get("message_sha256") not in (None, digest)
+        ):
+            continue
+        reference = rf"\btask #{re.escape(task_id)}\b"
+        if re.search(reference, message, re.IGNORECASE) is None:
+            continue
+        if _decision_observed(team, task_id, credit):
+            return task_id, digest
+    return None
 
 
 def _advance_persisted(
     frame: dict,
     team: str,
-    signature: str,
-    *,
-    pending: list[PendingTeachback] | None = None,
+    pending: list[PendingTeachback],
     wake_input: object = None,
 ) -> bool:
+    signature = _signature(pending)
+
     def apply(data: dict, section: dict, agent_key: str):
         if wake_input is not None:
-            credit = section.get(_WAKE_FIELD)
-            digest = _wake_message_hash(team, pending or [], wake_input, credit)
-            if digest is not None:
-                if credit.get("message_sha256") == digest:
+            credits = _credits(section)
+            match = _matching_wake(team, wake_input, credits)
+            if match is not None:
+                task_id, digest = match
+                if credits[task_id].get("message_sha256") == digest:
                     return json.dumps(data), False, False
-                new_data = dict(data)
-                new_section = dict(section)
-                new_credit = dict(credit)
-                new_credit["message_sha256"] = digest
-                new_section[_WAKE_FIELD] = new_credit
-                new_data[agent_key] = new_section
-                return json.dumps(new_data), True, False
+                credits[task_id] = dict(credits[task_id], message_sha256=digest)
+                return (
+                    _with_section_key(
+                        data, section, agent_key, _WAKE_FIELD, credits
+                    ),
+                    True,
+                    False,
+                )
             if not pending:
                 return json.dumps(data), False, False
 
@@ -362,23 +404,41 @@ def _advance_persisted(
         new, terminal = advance_stall(current, team=team, signature=signature)
         if new == current:
             return json.dumps(data), False, terminal
-        new_data = dict(data)
-        new_section = dict(section)
-        new_section["acceptance_stall"] = new
-        new_data[agent_key] = new_section
-        return json.dumps(new_data), True, terminal
+        return (
+            _with_section_key(data, section, agent_key, "acceptance_stall", new),
+            True,
+            terminal,
+        )
 
     return _update_state(frame, apply)
 
 
-def _terminal() -> None:
+def terminal_reason(pending: list[PendingTeachback]) -> str:
+    """The stop text, naming the gates the lead has to decide."""
+    named = ", ".join(
+        f"Task #{entry.task_id[:40]} ({' '.join(entry.owner.split())[:60]})"
+        for entry in pending[:_MAX_NAMED_PENDING]
+    )
+    more = len(pending) - _MAX_NAMED_PENDING
+    if more > 0:
+        named += f", and {more} more"
+    return (
+        "PACT acceptance-stall: ended this turn after 3 non-resolution calls "
+        "with valid teachbacks awaiting acceptance. The denied call did not run. "
+        f"Pending: {named}. "
+        "Accept or reject each pending teachback and send its paired wake."
+    )
+
+
+def _terminal(pending: list[PendingTeachback]) -> None:
+    reason = terminal_reason(pending)
     print(json.dumps({
         "continue": False,
-        "stopReason": _TERMINAL_REASON,
+        "stopReason": reason,
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": _TERMINAL_REASON,
+            "permissionDecisionReason": reason,
         },
     }))
 
@@ -388,30 +448,42 @@ def main() -> int:
         try:
             frame = json.load(sys.stdin)
         except (ValueError, OSError) as error:
-            _diagnostic("stdin", error)
-            print(_ALLOW_OUTPUT)
+            _fail_open("stdin", error)
             return 0
         if not isinstance(frame, dict) or frame.get("hook_event_name") != "PreToolUse":
             print(_ALLOW_OUTPUT)
             return 0
-        role = pact_context.classify_session_role(frame)
-        if role == "teammate":
+        tool_name = frame.get("tool_name")
+        if isinstance(tool_name, str) and tool_name in _UNCOUNTED_TOOLS:
             print(_ALLOW_OUTPUT)
             return 0
+        agent_type = frame.get("agent_type")
+        lead_typed = isinstance(agent_type, str) and agent_type in _LEAD_AGENT_TYPES
+        # A subagent or in-process teammate frame carries an agent_id and a
+        # teammate frame a non-lead agent_type; the lead's own frame has neither.
+        if frame.get("agent_id") or (agent_type and not lead_typed):
+            print(_ALLOW_OUTPUT)
+            return 0
+
+        from shared import pact_context, wait_target
+
         identity = wait_target.wait_identity(frame)
         if not identity.store_team:
             print(_ALLOW_OUTPUT)
             return 0
-        if role != "lead" and not pact_context.is_lead_session_frame(
+        if not lead_typed and not pact_context.is_lead_session_frame(
             frame, identity.member_team
         ):
             print(_ALLOW_OUTPUT)
             return 0
         pending = pending_teachbacks(identity.store_team, identity.member_team)
-        tool_name = frame.get("tool_name", "")
         tool_input = frame.get("tool_input")
-        if is_resolution(tool_name, tool_input, pending):
-            _record_decision(frame, identity.store_team, pending, tool_input)
+        decision = resolution_decision(tool_name, tool_input, pending)
+        if decision is not None:
+            _record_decision(frame, identity.store_team, *decision)
+            print(_ALLOW_OUTPUT)
+            return 0
+        if is_owner_stop(tool_name, tool_input, pending):
             print(_ALLOW_OUTPUT)
             return 0
         if not pending and not (
@@ -422,18 +494,16 @@ def main() -> int:
         terminal = _advance_persisted(
             frame,
             identity.store_team,
-            _signature(pending),
-            pending=pending,
+            pending,
             wake_input=tool_input if tool_name == "SendMessage" else None,
         )
         if terminal:
-            _terminal()
+            _terminal(pending)
         else:
             print(_ALLOW_OUTPUT)
         return 0
     except Exception as error:  # noqa: BLE001 — an all-tool gate must fail open
-        _diagnostic("containment", error)
-        print(_ALLOW_OUTPUT)
+        _fail_open("containment", error)
         return 0
 
 

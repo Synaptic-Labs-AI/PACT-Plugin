@@ -19,13 +19,16 @@ Used by: the lead's arm command (supplied ready-to-run by
 Exit contract (loud by design; the watch outcomes are 0, 3 and 4 — 2 and 1
 belong to argument parsing and crashes):
     0  FIRED — the deliverable is present (checked before the first sleep,
-       so a duplicate watcher armed after delivery fast-exits here)
+       so a watcher armed after delivery fast-exits here)
     3  EXPIRED — the watch RAN to completion and the deadline passed with
        the deliverable absent
     4  TERMINAL — the watch cannot do its job at all: an unknown
        predicate, an unusable team/task target, a live duplicate, an absent
        blocked or reachability-unknown HANDOFF, or a task file that is absent,
-       unreadable or unparseable on two consecutive reads
+       unreadable or unparseable on two consecutive reads. A blocked
+       HANDOFF ends the watch on the first read; reachability-unknown
+       (a blocker record that cannot be read) is tolerated for one read,
+       like the task file itself
     2  usage error — missing/invalid CLI arguments (argparse; caller bug,
        surfaces before any watching starts)
     1  unexpected runtime error — an uncaught exception escapes with its
@@ -33,23 +36,40 @@ belong to argument parsing and crashes):
 
 Stdout on FIRED and stderr on EXPIRED/TERMINAL carry the predicate, task id
 and team name so the background-completion notification answers "what woke
-me" without re-deriving it. A stable empty lock file is reused by the existing
-filler-state TTL reaper; lock existence is not liveness. The held flock is the
-only exclusion authority and is released on every return or exception.
+me" without re-deriving it.
+
+Duplicate exclusion is the flock held on each lock file for the life of the
+watch, released on every return or exception. The lock file's content (the
+holder's pid and the UTC time it took the lock) is written for the DUPLICATE
+diagnostic only and decides nothing; lock existence is not liveness. A lock
+file left behind is removed by the filler-state TTL reaper once it is old and
+unheld. Exclusion is auxiliary to the wait: when a lock file cannot be created
+or opened, the watcher says so on stderr and polls without it.
+
+What the two locks cover: a second watcher for the same task and predicate
+armed through the same team-directory path, including after that directory
+was deleted and recreated; and one armed through another name that resolves
+to the same directory at that moment. Not covered: a team name that is a
+symlink retargeted to a different directory while a watch runs (neither key
+matches, so a second watcher starts), and a directory renamed while a watch
+runs and then armed under its new name (the directory key still matches, so
+that arm is refused although the first watcher now reads the old path).
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import json
 import math
 import os
+import re
 import stat
 import sys
 import time
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, suppress
 
 from shared import state_file, wait_target
 from shared.paths import get_claude_config_dir
@@ -76,15 +96,21 @@ _FIXED_FAILURES = (
     wait_target.EVAL_UNKNOWN_PREDICATE,
     wait_target.EVAL_TARGET_INVALID,
     wait_target.EVAL_TARGET_BLOCKED,
-    wait_target.EVAL_TARGET_REACHABILITY_UNKNOWN,
 )
 # Outcomes a concurrent rewrite can produce for one read: TERMINAL only
-# when they persist for MAX_CONSECUTIVE_BAD_READS consecutive reads.
+# when they persist for MAX_CONSECUTIVE_BAD_READS consecutive reads. A
+# blocker record caught mid-rewrite reads as reachability-unknown exactly as
+# the task file caught mid-rewrite reads as corrupt.
 _TRANSIENT_FAILURES = (
     wait_target.EVAL_TARGET_MISSING,
     wait_target.EVAL_TARGET_UNREADABLE,
     wait_target.EVAL_TARGET_CORRUPT,
+    wait_target.EVAL_TARGET_REACHABILITY_UNKNOWN,
 )
+
+# Bound on the holder record read back for the DUPLICATE diagnostic.
+_HOLDER_RECORD_MAX_BYTES = 256
+_HOLDER_TIME_SHAPE = re.compile(r"[0-9T:.+-]{1,40}\Z")
 
 EXIT_FIRED = 0
 EXIT_EXPIRED = 3
@@ -179,7 +205,9 @@ def _watcher_lock_path(
     predicate_name: str,
     tasks_base_dir: str | None = None,
 ):
-    """The stable-path lock, which survives directory rename and recreation."""
+    """The path-keyed lock: the same team-directory path keeps one key when
+    the directory there is deleted and recreated. A symlinked name keys on
+    its current target, so retargeting the link changes the key."""
     team_dir = task_dir_for(team_name, tasks_base_dir=tasks_base_dir)
     identity = (
         ["path", os.path.realpath(team_dir)]
@@ -195,7 +223,9 @@ def _watcher_inode_lock_path(
     predicate_name: str,
     tasks_base_dir: str | None = None,
 ):
-    """The actual-directory lock, which merges aliases of one directory."""
+    """The directory-keyed lock: every name that reaches one directory at
+    arm time shares a key. The key follows the directory, not the name, so
+    it stays with a directory that is later renamed."""
     return _lock_path_for_identity(
         _team_directory_identity(team_name, tasks_base_dir), task_id, predicate_name
     )
@@ -251,10 +281,7 @@ def _poll_deliverable(
             return EXIT_FIRED
         if outcome in _FIXED_FAILURES:
             detail = ""
-            if outcome in (
-                wait_target.EVAL_TARGET_BLOCKED,
-                wait_target.EVAL_TARGET_REACHABILITY_UNKNOWN,
-            ):
+            if outcome == wait_target.EVAL_TARGET_BLOCKED:
                 detail = "; " + _reachability_details(
                     team_name, task_id, tasks_base_dir
                 )
@@ -268,11 +295,16 @@ def _poll_deliverable(
         if outcome in _TRANSIENT_FAILURES:
             bad_streak += 1
             if bad_streak >= MAX_CONSECUTIVE_BAD_READS:
+                detail = ""
+                if outcome == wait_target.EVAL_TARGET_REACHABILITY_UNKNOWN:
+                    detail = "; " + _reachability_details(
+                        team_name, task_id, tasks_base_dir
+                    )
                 print(
                     f"pact-wait TERMINAL: cannot watch task {task_id} "
                     f"(team {team_name}, predicate '{predicate_name}'): "
                     f"{outcome} on {bad_streak} consecutive reads — "
-                    "broken, not mid-rewrite",
+                    f"broken, not mid-rewrite{detail}",
                     file=sys.stderr,
                 )
                 return EXIT_TERMINAL
@@ -291,6 +323,80 @@ def _poll_deliverable(
         time.sleep(min(poll_interval, remaining))
 
 
+def _names_locked_file(lock_fd: int, path) -> bool:
+    """True iff `path` still names the regular file `lock_fd` holds. False
+    when the name was unlinked or re-created after the open: a lock on a
+    file no later opener can reach excludes nobody."""
+    try:
+        held = os.fstat(lock_fd)
+        named = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return False
+    return stat.S_ISREG(named.st_mode) and (held.st_dev, held.st_ino) == (
+        named.st_dev,
+        named.st_ino,
+    )
+
+
+def _record_holder(lock_fd: int) -> None:
+    """Write this process's pid and the UTC time it took the lock into the
+    lock file, replacing any earlier holder's record. The write also renews
+    the file's mtime, so the age the TTL reaper reads counts from the last
+    acquisition. Diagnostic only: a failed write leaves the held lock, the
+    only exclusion authority, untouched."""
+    record = json.dumps({
+        "pid": os.getpid(),
+        "locked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(
+            timespec="seconds"
+        ),
+    }).encode("ascii")
+    with suppress(OSError):
+        os.ftruncate(lock_fd, 0)
+        os.pwrite(lock_fd, record, 0)
+
+
+def _holder_text(path) -> str:
+    """The holder record of a lock another process holds, for the DUPLICATE
+    line. Only an integer pid and a timestamp-shaped string are echoed;
+    anything else reads as unknown."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            record = json.loads(os.read(fd, _HOLDER_RECORD_MAX_BYTES))
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, RecursionError):
+        return "holder unknown"
+    pid = record.get("pid") if isinstance(record, dict) else None
+    locked_at = record.get("locked_at") if isinstance(record, dict) else None
+    if (
+        not isinstance(pid, int)
+        or isinstance(pid, bool)
+        or not isinstance(locked_at, str)
+        or not _HOLDER_TIME_SHAPE.match(locked_at)
+    ):
+        return "holder unknown"
+    return f"holder pid {pid}, lock taken {locked_at}"
+
+
+@contextmanager
+def _hold_watcher_lock(path, root):
+    """Hold one watcher lock for the life of the watch, yielding `path`.
+
+    Raises state_file.AlreadyLocked when another process holds it. A lock
+    taken on a file whose name was unlinked or re-created between the open
+    and the lock is dropped and the open repeated once; a second mismatch
+    raises OSError."""
+    for _attempt in range(2):
+        with state_file.hold_lock_nonblocking(path, root) as lock_fd:
+            if not _names_locked_file(lock_fd, path):
+                continue
+            _record_holder(lock_fd)
+            yield path
+            return
+    raise OSError(f"watcher lock {path} was replaced while it was being taken")
+
+
 def wait_for_deliverable(
     team_name: str,
     task_id: str,
@@ -299,7 +405,9 @@ def wait_for_deliverable(
     tasks_base_dir: str | None = None,
     poll_interval: float = POLL_INTERVAL_SECONDS,
 ) -> int:
-    """Hold the target identity while polling it, rejecting live duplicates."""
+    """Hold the target identity while polling it, rejecting live duplicates.
+    A lock that cannot be created or opened costs duplicate protection, never
+    the wait: the fault is reported once on stderr and polling proceeds."""
     deadline_at = time.monotonic() + deadline
     sanitized = sanitize_task_id(task_id) if isinstance(task_id, str) else ""
     valid_shape = (
@@ -312,32 +420,42 @@ def wait_for_deliverable(
             team_name, task_id, predicate_name, tasks_base_dir,
             poll_interval, deadline_at, deadline,
         )
-    paths = _watcher_lock_paths(
-        team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
-    )
-    try:
-        with ExitStack() as stack:
-            for path in paths:
-                stack.enter_context(
-                    state_file.hold_lock_nonblocking(path, get_claude_config_dir())
-                )
-            return _poll_deliverable(
-                team_name, task_id, predicate_name, tasks_base_dir,
-                poll_interval, deadline_at, deadline,
+    with ExitStack() as stack:
+        path = None
+        try:
+            root = get_claude_config_dir()
+            for path in _watcher_lock_paths(
+                team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
+            ):
+                stack.enter_context(_hold_watcher_lock(path, root))
+        # AlreadyLocked is itself an OSError: it must be matched first.
+        except state_file.AlreadyLocked:
+            covered = wait_target.covered_revision_for_target(
+                team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
             )
-    except state_file.AlreadyLocked:
-        covered = wait_target.covered_revision_for_target(
-            team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
+            covered_text = "unknown" if covered is None else str(covered)
+            print(
+                f"pact-wait DUPLICATE: task {sanitized} (raw team {team_name}, "
+                f"predicate '{predicate_name}', covered_revision={covered_text}) "
+                f"is already watched by another process ({_holder_text(path)}); "
+                "no polling started here and that watcher's deadline is "
+                "unchanged. Its exit notifies whoever launched it: if you "
+                "did not launch that process, nothing will wake you for this "
+                "target — wait for it to exit and re-arm",
+                file=sys.stderr,
+            )
+            return EXIT_TERMINAL
+        except (OSError, RuntimeError) as fault:
+            print(
+                f"pact-wait LOCK UNAVAILABLE: watching task {sanitized} "
+                f"(raw team {team_name}, predicate '{predicate_name}') "
+                f"WITHOUT duplicate protection — {type(fault).__name__}: {fault}",
+                file=sys.stderr,
+            )
+        return _poll_deliverable(
+            team_name, task_id, predicate_name, tasks_base_dir,
+            poll_interval, deadline_at, deadline,
         )
-        covered_text = "unknown" if covered is None else str(covered)
-        print(
-            f"pact-wait DUPLICATE: task {sanitized} (raw team {team_name}, "
-            f"predicate '{predicate_name}', covered_revision={covered_text}) "
-            "already has a live watcher; no polling started and its deadline "
-            "is unchanged",
-            file=sys.stderr,
-        )
-        return EXIT_TERMINAL
 
 
 def main(argv: list[str] | None = None) -> int:

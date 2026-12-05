@@ -124,15 +124,19 @@ class TestHooksJsonStructure:
 
 
 class TestAcceptanceStallRegistration:
-    def test_gate_is_the_first_all_tool_pretooluse_entry(self, hooks_config):
-        entries = hooks_config["hooks"]["PreToolUse"]
-        first = entries[0]
-        assert "matcher" not in first
-        commands = [hook.get("command", "") for hook in first["hooks"]]
-        assert any(
-            command.endswith('/hooks/acceptance_stall_gate.py"')
-            for command in commands
-        ), commands
+    def test_gate_is_an_all_tool_pretooluse_entry_with_a_time_bound(self, hooks_config):
+        """Matching hooks run in parallel, so position carries no meaning; the
+        entry must match every tool and must not run unbounded."""
+        registered = [
+            (entry, hook)
+            for entry in hooks_config["hooks"]["PreToolUse"]
+            for hook in entry["hooks"]
+            if hook.get("command", "").endswith('/hooks/acceptance_stall_gate.py"')
+        ]
+        assert len(registered) == 1, registered
+        entry, hook = registered[0]
+        assert "matcher" not in entry
+        assert hook.get("timeout") == 15
 
 
 class TestReferencedScriptsExist:

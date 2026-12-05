@@ -881,33 +881,65 @@ def test_evaluate_target_never_raises_for_any_census_exception(
     can raise maps to an outcome constant; none escapes the never-raise
     contract."""
     _write_task(tmp_path, "team-a", "7", _handoff_task("done"))
+    reached = []
 
     def boom(*_a, **_k):
+        reached.append(stage)
         raise exc
 
     base = str(tmp_path)
-    if stage == "exists":
-        # Raise for the watched file only: a class-wide patch outlives the test
-        # body, and a conftest teardown that calls Path.exists then errors.
-        target = tmp_path / "team-a" / "7.json"
-        real_exists = Path.exists
+    # Scoped: these replace process-wide functions, and nothing after the one
+    # evaluation may run under them.
+    with monkeypatch.context() as scoped:
+        if stage == "exists":
+            target = tmp_path / "team-a" / "7.json"
+            real_exists = Path.exists
 
-        def exists(self, *a, **k):
-            if self == target:
-                raise exc
-            return real_exists(self, *a, **k)
+            def exists(self, *a, **k):
+                if self == target:
+                    boom()
+                return real_exists(self, *a, **k)
 
-        monkeypatch.setattr(Path, "exists", exists)
-    elif stage in ("open", "read"):
-        monkeypatch.setattr(wait_target, "read_regular_file", boom)
-    elif stage == "loads":
-        monkeypatch.setattr(wait_target.json, "loads", boom)
-    else:
-        monkeypatch.setattr(wait_target, "get_claude_config_dir", boom)
-        base = None
-    assert wait_target.evaluate_target(
-        "team-a", "7", "handoff", tasks_base_dir=base
-    ) == outcome
+            scoped.setattr(Path, "exists", exists)
+        elif stage == "open":
+            # The real reader opens the task file by name inside its directory.
+            real_open = os.open
+
+            def open_task_file(path, *a, **k):
+                if path == "7.json" and "dir_fd" in k:
+                    boom()
+                return real_open(path, *a, **k)
+
+            scoped.setattr(os, "open", open_task_file)
+        elif stage == "read":
+            # The open succeeds; the read of the opened file is what fails.
+            real_fdopen = os.fdopen
+
+            class FailingRead:
+                def __init__(self, handle):
+                    self.handle = handle
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_exc_info):
+                    self.handle.close()
+
+                read = staticmethod(boom)
+
+            scoped.setattr(
+                os, "fdopen", lambda fd, *a, **k: FailingRead(real_fdopen(fd, *a, **k))
+            )
+        elif stage == "loads":
+            scoped.setattr(wait_target.json, "loads", boom)
+        else:
+            scoped.setattr(wait_target, "get_claude_config_dir", boom)
+            base = None
+        result = wait_target.evaluate_target(
+            "team-a", "7", "handoff", tasks_base_dir=base
+        )
+    assert result == outcome
+    assert reached == [stage], "control: the stage under test never raised"
 
 
 # --- only regular files are read: a FIFO or a device cannot hold the watch --
@@ -1318,18 +1350,32 @@ def test_replacement_directory_contender_rejects_before_polling(tmp_path, monkey
 def test_exception_releases_the_identity_for_a_consecutive_wait(
     tmp_path, monkeypatch
 ):
+    _lock_world(tmp_path, monkeypatch)
+    tasks_base = str(tmp_path / "tasks")
+    _write_task(tmp_path / "tasks", "team-a", "7", _handoff_task("next wait"))
+    real_evaluate = wait_target.evaluate_target
+    while_held = []
+
     def crash(*_args, **_kwargs):
+        # Control: the identity is held at the moment of the crash, so the
+        # release asserted below is a release and not a lock never taken.
+        with monkeypatch.context() as scoped:
+            scoped.setattr(wait_target, "evaluate_target", real_evaluate)
+            while_held.append(pact_wait.wait_for_deliverable(
+                "team-a", "7", "handoff", 1, tasks_base_dir=tasks_base
+            ))
         raise RuntimeError("watcher crash")
 
-    monkeypatch.setattr(wait_target, "evaluate_target", crash)
-    with pytest.raises(RuntimeError, match="watcher crash"):
-        pact_wait.wait_for_deliverable(
-            "team-a", "7", "handoff", 1, tasks_base_dir=str(tmp_path)
-        )
-    monkeypatch.undo()
-    _write_task(tmp_path, "team-a", "7", _handoff_task("next wait"))
+    # Scoped to the crashing wait only; the config redirect above stays.
+    with monkeypatch.context() as scoped:
+        scoped.setattr(wait_target, "evaluate_target", crash)
+        with pytest.raises(RuntimeError, match="watcher crash"):
+            pact_wait.wait_for_deliverable(
+                "team-a", "7", "handoff", 1, tasks_base_dir=tasks_base
+            )
+    assert while_held == [pact_wait.EXIT_TERMINAL]
     assert pact_wait.wait_for_deliverable(
-        "team-a", "7", "handoff", 1, tasks_base_dir=str(tmp_path)
+        "team-a", "7", "handoff", 1, tasks_base_dir=tasks_base
     ) == pact_wait.EXIT_FIRED
 
 
@@ -1404,38 +1450,421 @@ def test_blocked_diagnostic_reads_the_raw_store_not_a_folded_sibling(
 
 
 def test_different_identities_remain_independent_while_one_is_held(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, capsys
 ):
-    _write_task(tmp_path, "team-a", "7", {"metadata": {}})
-    _write_task(tmp_path, "team-a", "8", _handoff_task("other task"))
-    _write_task(tmp_path, "team-b", "7", _handoff_task("other team"))
-    _write_task(tmp_path, "team-a", "7", {
+    _lock_world(tmp_path, monkeypatch)
+    tasks = tmp_path / "tasks"
+    _write_task(tasks, "team-a", "8", _handoff_task("other task"))
+    _write_task(tasks, "team-b", "7", _handoff_task("other team"))
+    _write_task(tasks, "team-a", "7", {
         "metadata": {"teachback_submit": {"understanding": "other predicate"}}
     })
+    held = ("team-a", "7", "handoff")
     entered = threading.Event()
     release = threading.Event()
+    real_evaluate = wait_target.evaluate_target
 
-    def controlled(*args, **kwargs):
+    def controlled(team, task, predicate, **kwargs):
+        # Only the held watcher parks; every other identity reads its real file,
+        # under the same config root, so all of them compete for real locks.
+        if (team, task, predicate) != held:
+            return real_evaluate(team, task, predicate, **kwargs)
         entered.set()
         assert release.wait(timeout=5)
         return wait_target.EVAL_NOT_PRESENT
 
     monkeypatch.setattr(wait_target, "evaluate_target", controlled)
     first = threading.Thread(target=lambda: pact_wait.wait_for_deliverable(
-        "team-a", "7", "handoff", 0.1,
-        tasks_base_dir=str(tmp_path), poll_interval=0.01,
+        *held, 0.1, tasks_base_dir=str(tasks), poll_interval=0.01,
     ))
     first.start()
-    assert entered.wait(timeout=5)
-    monkeypatch.undo()
+    try:
+        assert entered.wait(timeout=5)
+        # Matched positive: the held identity itself is refused, so the
+        # passes below are independence and not an absent lock.
+        assert pact_wait.wait_for_deliverable(
+            *held, 1, tasks_base_dir=str(tasks)
+        ) == pact_wait.EXIT_TERMINAL
+        assert "pact-wait DUPLICATE" in capsys.readouterr().err
+        for team, task, predicate in (
+            ("team-a", "8", "handoff"),
+            ("team-b", "7", "handoff"),
+            ("team-a", "7", "teachback_submit"),
+        ):
+            assert pact_wait.wait_for_deliverable(
+                team, task, predicate, 1, tasks_base_dir=str(tasks)
+            ) == pact_wait.EXIT_FIRED, (team, task, predicate)
+    finally:
+        release.set()
+        first.join(timeout=5)
+    assert not first.is_alive()
+
+
+# --- lock faults, holder record, and transient blocker reads -----------------
+
+
+def _lock_world(tmp_path, monkeypatch):
+    """A redirected config root and tasks base for in-process lock arms."""
+    config = tmp_path / "config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    tasks_base = tmp_path / "tasks"
+    return config, tasks_base
+
+
+def test_blocker_caught_mid_rewrite_is_tolerated_for_one_read(tmp_path, monkeypatch):
+    """Real files: the blocker record is torn on the first poll and whole on
+    the second, so the watch keeps going and fires."""
+    _write_task(tmp_path, "team-a", "7", {"blockedBy": ["1"], "metadata": {}})
+    blocker = tmp_path / "team-a" / "1.json"
+    blocker.write_text('{"status": "comp', encoding="utf-8")
+    task_file = tmp_path / "team-a" / "7.json"
+    delivered = json.dumps({"blockedBy": ["1"], **_handoff_task("arrived")})
+    sleeps = []
+
+    def _step(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 1:
+            blocker.write_text(json.dumps({"status": "completed"}), encoding="utf-8")
+        else:
+            task_file.write_text(delivered, encoding="utf-8")
+
+    monkeypatch.setattr(pact_wait.time, "sleep", _step)
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", deadline=30,
+        tasks_base_dir=str(tmp_path), poll_interval=0.1,
+    ) == pact_wait.EXIT_FIRED
+    assert len(sleeps) == 2
+
+
+def test_blocker_unreadable_on_two_reads_is_terminal_and_named(
+    tmp_path, monkeypatch, capsys
+):
+    _write_task(tmp_path, "team-a", "7", {"blockedBy": ["1"], "metadata": {}})
+    (tmp_path / "team-a" / "1.json").write_text("{bad", encoding="utf-8")
+    sleeps = _record_sleeps(monkeypatch)
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", deadline=30,
+        tasks_base_dir=str(tmp_path), poll_interval=0.1,
+    ) == pact_wait.EXIT_TERMINAL
+    assert len(sleeps) == 1
+    diagnostic = capsys.readouterr().err
+    assert "target_reachability_unknown on 2 consecutive reads" in diagnostic
+    assert "unknown_ids=['1']" in diagnostic
+
+
+def test_unusable_lock_directory_still_watches_and_says_so(tmp_path):
+    """Real process: the lock directory cannot be created (a regular file
+    sits at its path), so the watcher reports it once and still fires."""
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "pact-filler-state").write_text("not a directory", encoding="utf-8")
+    tasks_base = tmp_path / "tasks"
+    _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
+    proc = subprocess.run(
+        [sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+         "--team", "team-a", "--task", "7", "--predicate", "handoff",
+         "--deadline", "5", "--tasks-base-dir", str(tasks_base)],
+        capture_output=True, text=True, timeout=30, check=False,
+        env=dict(os.environ, CLAUDE_CONFIG_DIR=str(config)),
+    )
+    assert proc.returncode == pact_wait.EXIT_FIRED, proc.stderr
+    assert "pact-wait FIRED" in proc.stdout
+    assert proc.stderr.count("pact-wait LOCK UNAVAILABLE") == 1
+    assert "WITHOUT duplicate protection" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_unusable_lock_directory_still_expires_at_the_deadline(
+    tmp_path, monkeypatch, capsys
+):
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    config.mkdir()
+    (config / "pact-filler-state").write_text("not a directory", encoding="utf-8")
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 0.01,
+        tasks_base_dir=str(tasks_base), poll_interval=0.001,
+    ) == pact_wait.EXIT_EXPIRED
+    assert "LOCK UNAVAILABLE" in capsys.readouterr().err
+
+
+def test_duplicate_names_the_holder_pid_and_lock_time(tmp_path, monkeypatch, capsys):
+    """The holder record is written on acquire and echoed to a contender."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    with pact_wait._hold_watcher_lock(path, config):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        assert record["pid"] == os.getpid()
+        assert pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
+        ) == pact_wait.EXIT_TERMINAL
+    diagnostic = capsys.readouterr().err
+    assert "DUPLICATE" in diagnostic
+    assert f"holder pid {os.getpid()}, lock taken {record['locked_at']}" in diagnostic
+    assert "another process" in diagnostic
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "",
+        "{torn",
+        json.dumps({"pid": "$(touch pwned)", "locked_at": "2026-01-01T00:00:00+00:00"}),
+        json.dumps({"pid": 7, "locked_at": "`id` now"}),
+        json.dumps({"pid": True, "locked_at": "2026-01-01T00:00:00+00:00"}),
+        json.dumps([1]),
+    ],
+)
+def test_malformed_holder_record_reads_as_unknown(
+    tmp_path, monkeypatch, capsys, content
+):
+    """The lock file's content is echoed only when it is an integer pid and
+    a timestamp-shaped string; the flock, not the content, rejects."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    with state_file.hold_lock_nonblocking(path, config):
+        path.write_text(content, encoding="utf-8")
+        assert pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
+        ) == pact_wait.EXIT_TERMINAL
+    diagnostic = capsys.readouterr().err
+    assert "(holder unknown)" in diagnostic
+    assert "pwned" not in diagnostic and "`id`" not in diagnostic
+
+
+def test_lock_file_content_alone_never_rejects_a_watcher(tmp_path, monkeypatch):
+    """A holder record left by a dead watcher is not a lock: the next arm
+    watches normally and replaces the record with its own."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps({"pid": 1, "locked_at": "2020-01-01T00:00:00+00:00"}),
+        encoding="utf-8",
+    )
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
+    ) == pact_wait.EXIT_FIRED
+    assert json.loads(path.read_text(encoding="utf-8"))["pid"] == os.getpid()
+
+
+def test_acquiring_a_watcher_lock_renews_its_age_for_the_reaper(tmp_path, monkeypatch):
+    """A lock file older than the reaper's TTL is fresh again once a watcher
+    has taken it, so the reaper leaves it."""
+    import session_end
+
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    path.parent.mkdir(parents=True)
+    path.write_text("", encoding="utf-8")
+    stale = time.time() - 40 * 86400
+    os.utime(path, (stale, stale))
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
+    ) == pact_wait.EXIT_FIRED
+    assert path.stat().st_mtime > time.time() - 60
+    assert session_end.cleanup_old_filler_state(
+        state_base_dir=str(path.parent)
+    ) == (0, 0)
+    assert path.exists()
+
+
+def _unlink_after_first_lock(monkeypatch, times):
+    """Make the shared lock helper behave as if the lock file's name were
+    removed between the watcher's open and its lock, for the first `times`
+    acquisitions. Returns the unpatched helper for a contender to use."""
+    from contextlib import contextmanager
+
+    original = state_file.hold_lock_nonblocking
+    remaining = [times]
+
+    @contextmanager
+    def unlink_then_yield(path, root, **kwargs):
+        with original(path, root, **kwargs) as lock_fd:
+            if remaining[0] > 0:
+                remaining[0] -= 1
+                os.unlink(path)
+            yield lock_fd
+
+    monkeypatch.setattr(pact_wait.state_file, "hold_lock_nonblocking", unlink_then_yield)
+    return original
+
+
+def test_lock_taken_on_an_unlinked_name_is_retaken_on_the_live_file(
+    tmp_path, monkeypatch
+):
+    """A lock on a file whose name is gone excludes nobody; the watcher
+    retakes the lock on the file the name reaches now, so a contender
+    opening that name is rejected."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    original = _unlink_after_first_lock(monkeypatch, times=1)
+    with pact_wait._hold_watcher_lock(path, config):
+        assert path.exists()
+        with pytest.raises(state_file.AlreadyLocked):
+            with original(path, config):
+                raise AssertionError("a contender took the watcher's identity")
+    with original(path, config):
+        pass
+
+
+def test_lock_taken_on_a_recreated_name_is_retaken_on_the_live_file(
+    tmp_path, monkeypatch
+):
+    """The name still exists but reaches a different file than the one
+    locked: the watcher must end up holding the file the name reaches."""
+    from contextlib import contextmanager
+
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    original = state_file.hold_lock_nonblocking
+    replaced = []
+
+    @contextmanager
+    def recreate_then_yield(lock_path, root, **kwargs):
+        with original(lock_path, root, **kwargs) as lock_fd:
+            if not replaced:
+                # A new file under the old name; the old one stays open, so
+                # the new one cannot be handed the same inode.
+                os.unlink(lock_path)
+                Path(lock_path).write_text("", encoding="utf-8")
+                replaced.append(os.fstat(lock_fd).st_ino)
+            yield lock_fd
+
+    monkeypatch.setattr(
+        pact_wait.state_file, "hold_lock_nonblocking", recreate_then_yield
+    )
+    with pact_wait._hold_watcher_lock(path, config):
+        assert replaced and path.stat().st_ino != replaced[0]
+        with pytest.raises(state_file.AlreadyLocked):
+            with original(path, config):
+                raise AssertionError("a contender took the watcher's identity")
+
+
+def test_holder_record_replaces_a_longer_earlier_record(tmp_path, monkeypatch):
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    path.parent.mkdir(parents=True)
+    path.write_text("x" * 400, encoding="utf-8")
+    with pact_wait._hold_watcher_lock(path, config):
+        assert set(json.loads(path.read_text(encoding="utf-8"))) == {
+            "pid", "locked_at",
+        }
+
+
+def test_holder_record_that_cannot_be_written_does_not_stop_the_watch(
+    tmp_path, monkeypatch, capsys
+):
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
+    refused = []
+
+    def no_space(*_args, **_kwargs):
+        refused.append(True)
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(os, "ftruncate", no_space)
+        assert pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
+        ) == pact_wait.EXIT_FIRED
+    assert refused, "control: the record write was never attempted"
+    assert "LOCK UNAVAILABLE" not in capsys.readouterr().err
+
+
+def test_config_root_that_cannot_be_resolved_degrades_to_an_unlocked_watch(
+    tmp_path, monkeypatch, capsys
+):
+    _write_task(tmp_path, "team-a", "7", _handoff_task("delivered"))
+
+    def no_home():
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(pact_wait, "get_claude_config_dir", no_home)
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 1, tasks_base_dir=str(tmp_path)
+    ) == pact_wait.EXIT_FIRED
+    assert "LOCK UNAVAILABLE" in capsys.readouterr().err
+
+
+def test_target_that_cannot_be_watched_takes_no_lock(tmp_path, monkeypatch):
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
     for team, task, predicate in (
-        ("team-a", "8", "handoff"),
-        ("team-b", "7", "handoff"),
-        ("team-a", "7", "teachback_submit"),
+        ("team-a", "7", "no-such-predicate"),
+        ("team-a", "..", "handoff"),
+        ("../team-a", "7", "handoff"),
     ):
         assert pact_wait.wait_for_deliverable(
-            team, task, predicate, 1, tasks_base_dir=str(tmp_path)
-        ) == pact_wait.EXIT_FIRED
-    release.set()
-    first.join(timeout=5)
-    assert not first.is_alive()
+            team, task, predicate, 1, tasks_base_dir=str(tasks_base)
+        ) == pact_wait.EXIT_TERMINAL, (team, task, predicate)
+    assert not (config / "pact-filler-state").exists()
+    # Control: the same call with a watchable target does take its locks.
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
+    ) == pact_wait.EXIT_FIRED
+    assert list((config / "pact-filler-state").iterdir())
+
+
+def test_task_id_spellings_that_reach_one_file_share_their_locks(tmp_path):
+    (tmp_path / "team-a").mkdir()
+    plain = pact_wait._watcher_lock_paths(
+        "team-a", "7", "handoff", tasks_base_dir=str(tmp_path)
+    )
+    assert pact_wait._watcher_lock_paths(
+        "team-a", "../7", "handoff", tasks_base_dir=str(tmp_path)
+    ) == plain
+    assert not set(plain) & set(pact_wait._watcher_lock_paths(
+        "team-a", "8", "handoff", tasks_base_dir=str(tmp_path)
+    ))
+
+
+def test_lock_replaced_on_both_attempts_degrades_to_an_unlocked_watch(
+    tmp_path, monkeypatch, capsys
+):
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
+    _unlink_after_first_lock(monkeypatch, times=2)
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
+    ) == pact_wait.EXIT_FIRED
+    assert "LOCK UNAVAILABLE" in capsys.readouterr().err
+
+
+def test_symlink_retarget_changes_both_lock_keys(tmp_path):
+    """The documented limit of the two keys: a team name that is a symlink
+    retargeted to another directory shares neither key with its old target."""
+    (tmp_path / "store-one").mkdir()
+    (tmp_path / "store-two").mkdir()
+    link = tmp_path / "team-link"
+    link.symlink_to(tmp_path / "store-one", target_is_directory=True)
+    before = pact_wait._watcher_lock_paths(
+        "team-link", "7", "handoff", tasks_base_dir=str(tmp_path)
+    )
+    link.unlink()
+    link.symlink_to(tmp_path / "store-two", target_is_directory=True)
+    after = pact_wait._watcher_lock_paths(
+        "team-link", "7", "handoff", tasks_base_dir=str(tmp_path)
+    )
+    assert len(before) == 2 and len(after) == 2
+    assert not set(before) & set(after)
