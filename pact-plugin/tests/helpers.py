@@ -41,8 +41,10 @@ from typing import Any
 #
 # This refusal fires while conftest imports this module, so a broken
 # sys.executable makes the whole suite uncollectable rather than only the
-# child-launch tests. That is deliberate, matching the shipped scripts'
-# import-time refusal.
+# child-launch tests. That is deliberate HERE, but it is not shared by every
+# mirror: memory_init.py and telegram/deps.py stay importable in an embedded
+# host and refuse lazily at their install sites, so do not propagate this
+# eager raise into those two.
 if not isinstance(sys.executable, str) or not sys.executable:
     raise RuntimeError(
         "helpers.CHILD_PYTHON needs a non-empty string sys.executable; "

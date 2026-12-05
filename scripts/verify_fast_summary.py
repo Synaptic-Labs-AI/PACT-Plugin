@@ -6,9 +6,11 @@ schema-v3 in-band record must prove the same nodes reached terminal outcomes,
 with every xdist worker reporting and all outcome/skip arithmetic intact.
 Absent evidence is a failure, never a zero. Full-suite skip-allowlist findings
 remain advisory because this lane deliberately runs a selected subset. The
-recorded and recomputed interpreters must resolve to one physical file: the
-fast-tests workflow launches the canary/run and verify steps in the same job
-with an unchanged PATH, so both processes resolve that interpreter the same way.
+recorded and recomputed interpreters must share a physical DIRECTORY and a
+file-content identity (a byte-identical copy in one directory unifies even
+though its inode differs): the fast-tests workflow launches the canary/run and
+verify steps in the same job with an unchanged PATH, so both processes resolve
+that interpreter the same way.
 """
 
 from __future__ import annotations

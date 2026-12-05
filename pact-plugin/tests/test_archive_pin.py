@@ -2170,15 +2170,16 @@ class TestArchivePin_Unevaluable:
 
 
 class TestArchivePin_CliContract:
-    """main() surface: always exit 0, always a parseable verdict."""
+    """main() surface: every verdict exits 0 with a parseable verdict on
+    stdout; a non-zero exit means no verdict was produced."""
 
     @pytest.mark.parametrize(
         "index, expected",
         [(0, "ARCHIVED"), (1, "ARCHIVED"), (99, "UNEVALUABLE"), (-1, "UNEVALUABLE")],
         ids=["0", "1", "99", "-1"],
     )
-    def test_always_exits_zero(self, claude_md, capsys, index, expected,
-                               memory_store):
+    def test_every_verdict_exits_zero(self, claude_md, capsys, index, expected,
+                                      memory_store):
         """SACROSANCT in-band degradation: the script reports, the command
         decides. A non-zero exit would turn a measurement into a decision.
 

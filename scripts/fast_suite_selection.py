@@ -2326,10 +2326,12 @@ _IO_BUILTINS = frozenset({
 _TMP_FIXTURES = frozenset({
     "tmp_path", "tmp_path_factory", "tmpdir", "tmpdir_factory",
 })
-# Program spellings that name the running interpreter: sys.executable, the
-# helpers constant bare or module-qualified, and its import-resolved form.
+# Program spellings that name the running interpreter: sys.executable and the
+# helpers constant. canonical() resolves an imported bare CHILD_PYTHON to the
+# module-qualified spelling; a bare spelling that resolves to itself is a
+# shadowing binding, never the constant.
 _INTERPRETER_PROGRAMS = frozenset({
-    "sys.executable", "CHILD_PYTHON", "helpers.CHILD_PYTHON",
+    "sys.executable", "helpers.CHILD_PYTHON",
 })
 # Attribute reads and calls on I/O modules that pass no location.
 _ZERO_ARG_CONFINED = frozenset({
@@ -2337,7 +2339,7 @@ _ZERO_ARG_CONFINED = frozenset({
     "os.environ", "os.devnull", "os.curdir",
     "sys.executable", "sys.platform", "sys.version_info", "sys.modules",
     "sys.maxsize", "sys.stdout", "sys.stderr", "sys.stdin",
-    "CHILD_PYTHON", "helpers.CHILD_PYTHON",
+    "helpers.CHILD_PYTHON",
     "tempfile.mkdtemp", "tempfile.mkstemp", "tempfile.TemporaryDirectory",
     "tempfile.NamedTemporaryFile", "tempfile.TemporaryFile",
     "tempfile.gettempdir", "io.StringIO", "io.BytesIO",
@@ -2689,6 +2691,12 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         # example sys.executable, CHILD_PYTHON or helpers.CHILD_PYTHON)
         # passes no location and is confined by definition.
         canonical_expr = canonical(expr)
+        if canonical_expr in ("CHILD_PYTHON", "helpers.CHILD_PYTHON"):
+            # Provenance, not spelling: only the helpers import names the
+            # interpreter constant, and a shadowing parameter or local must
+            # not fall through to the generic confined-name route.
+            return (canonical_expr == "helpers.CHILD_PYTHON"
+                    and helpers_binding_proven(expr))
         if canonical_expr is not None and canonical_expr in _ZERO_ARG_CONFINED:
             return True
         inner_parents = {id(child): node for node in ast.walk(expr)
@@ -2979,6 +2987,31 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         names += [arg.arg for arg in (arguments.vararg, arguments.kwarg)
                   if arg is not None]
         return names
+
+    def helpers_binding_proven(expr: ast.AST) -> bool:
+        """True when a CHILD_PYTHON spelling is the helpers import, not a
+        shadow: the local name was imported from helpers (or its root is the
+        helpers module) and no scope from here to module rebinds it."""
+        scope = scope_of.get(id(expr), tree)
+        if isinstance(expr, ast.Name):
+            if canonical_of.get(expr.id) != "helpers.CHILD_PYTHON":
+                return False
+            name = expr.id
+        elif (isinstance(expr, ast.Attribute)
+              and isinstance(expr.value, ast.Name)):
+            if canonical_of.get(expr.value.id) != "helpers":
+                return False
+            name = expr.value.id
+        else:
+            return False
+        current = scope
+        while True:
+            if (name in params(current) or name in bindings_of(current)
+                    or name in defs):
+                return False
+            if current is module_scope:
+                return True
+            current = enclosing.get(id(current), module_scope)
 
     tmp_fixture_cache: dict[str, bool] = {}
 
@@ -3368,8 +3401,10 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 reasons.append(f"{node.lineno}:unproven keyword {key}= "
                                f"{dotted}()")
                 return
-        python = bool(elements) and (
-            canonical(elements[0]) in _INTERPRETER_PROGRAMS)
+        program = canonical(elements[0]) if elements else None
+        python = (program in _INTERPRETER_PROGRAMS
+                  and (program != "helpers.CHILD_PYTHON"
+                       or helpers_binding_proven(elements[0])))
         # A python run with no script or module operand (only options such as
         # --version) reads nothing relative to the cwd.
         python_without_operand = python and all(

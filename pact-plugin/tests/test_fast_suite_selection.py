@@ -2423,6 +2423,80 @@ class TestChildPythonIsAnInterpreter:
         sites = _classify(core, tmp_path, source)
         assert any("unproven argv" in site for site in sites), sites
 
+    @pytest.mark.parametrize("source", [
+        (
+            "import subprocess\n"
+            "def test_x(tmp_path, CHILD_PYTHON):\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+        (
+            "import subprocess\n"
+            "CHILD_PYTHON = 'sometool'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+        (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "CHILD_PYTHON = 'sometool'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n"
+        ),
+    ], ids=["parameter", "module-level-assignment", "post-import-reassignment"])
+    def test_a_shadowed_child_python_stays_unproven(
+            self, core, tmp_path, source):
+        """A parameter or local named CHILD_PYTHON is not the helpers
+        constant. The no-cwd, option-only launch is otherwise proven as
+        "python without an operand", so this reddens if the spelling alone
+        is accepted (or classified as python)."""
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_def_named_child_python_stays_unproven(self, core, tmp_path):
+        """A function definition named CHILD_PYTHON rebinds the name, so the
+        imported spelling is not the helpers constant at the launch site."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def CHILD_PYTHON():\n"
+            "    return 'sometool'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_shadowed_helpers_module_stays_unproven(self, core, tmp_path):
+        """A parameter named helpers shadows the module import, so its
+        CHILD_PYTHON attribute is not proven even though the spelling
+        canonicalizes to helpers.CHILD_PYTHON."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            "def test_x(tmp_path, helpers):\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_an_aliased_helpers_import_is_proven(self, core, tmp_path):
+        """`from helpers import CHILD_PYTHON as RUNNER` binds the constant to
+        RUNNER; canonicalization resolves the alias to the helpers spelling,
+        and the alias is not rebound, so the launch stays proven."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON as RUNNER\n"
+            "def test_x():\n"
+            "    subprocess.run([RUNNER, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
 
 class TestNewKindsDefaultBroad:
     """C1: an access the rules do not know is unproven, never cleared."""

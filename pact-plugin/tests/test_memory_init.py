@@ -3991,9 +3991,23 @@ def test_the_install_refuses_in_a_child_with_an_empty_executable():
 def test_all_present_short_circuits_before_the_refusal(monkeypatch):
     """All three dependencies importable and nothing to install: the 'ok'
     result returns before the refusal, so moving the refusal above the
-    nothing-missing early return would red."""
+    nothing-missing early return would red. The all-present premise is
+    established here so a venv missing any package does not red this test
+    while production is correct."""
+    import builtins
+    import types
+
     from scripts import memory_init
 
+    real_import = builtins.__import__
+    present = {"pysqlite3", "sqlite_vec", "model2vec"}
+
+    def all_present(name, *args, **kwargs):
+        if name in present:
+            return types.ModuleType(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", all_present)
     monkeypatch.setattr(memory_init, "_ABSOLUTE_PYTHON", None)
     launched = []
     monkeypatch.setattr(
