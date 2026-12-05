@@ -2539,6 +2539,45 @@ class TestChildPythonIsAnInterpreter:
             extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
         assert any("unproven argv" in site for site in sites), sites
 
+    @pytest.mark.parametrize("imports,value", [
+        ("import subprocess, sys\n", "sys.executable"),
+        ("import subprocess, helpers\n", "helpers.CHILD_PYTHON"),
+        ("import subprocess\nfrom helpers import CHILD_PYTHON\n", "CHILD_PYTHON"),
+    ], ids=["sys-executable", "helpers-attribute", "bare-imported"])
+    def test_a_whole_expression_injection_is_proven(
+            self, core, tmp_path, imports, value):
+        """A zero-argument confined value used as an injected value passes no
+        location; the bare imported spelling must be proven like its
+        attribute twin."""
+        source = (
+            imports
+            + "def test_x(monkeypatch):\n"
+            + f"    monkeypatch.setattr(subprocess, 'run', {value})\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    @pytest.mark.parametrize("source", [
+        (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def test_x(monkeypatch, CHILD_PYTHON):\n"
+            "    monkeypatch.setattr(subprocess, 'run', CHILD_PYTHON)\n"
+        ),
+        (
+            "import subprocess\n"
+            "def test_x(monkeypatch):\n"
+            "    monkeypatch.setattr(subprocess, 'run', CHILD_PYTHON)\n"
+        ),
+    ], ids=["shadowed", "unimported"])
+    def test_a_whole_expression_injection_with_a_bare_name_stays_unproven(
+            self, core, tmp_path, source):
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("injects an unproven value" in site for site in sites), sites
+
     def test_a_shadowed_helpers_module_stays_unproven(self, core, tmp_path):
         """A parameter named helpers shadows the module import, so its
         CHILD_PYTHON attribute is not proven even though the spelling

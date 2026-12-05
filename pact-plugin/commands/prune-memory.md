@@ -172,11 +172,11 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/archive_pin.py" --index N
 
 The script exits 0 on every successful run and reports its verdict inside the
 JSON payload. A non-zero exit yields no verdict and is treated as
-`UNEVALUABLE` — a usage error or a crash, not a verdict. The import-time
-interpreter refusal (a non-string, empty or bare-name `sys.executable`) is one such case,
-not the only one. It
-writes the pin block to pact-memory, re-fetches it by the returned `memory_id`,
-and confirms the block is present byte-for-byte:
+`UNEVALUABLE` — a usage error or a crash, not a verdict. One such case is the
+import-time interpreter refusal (a non-string, empty or bare-name
+`sys.executable`), not the only one. On a successful run the script writes the
+pin block to pact-memory, re-fetches it by the returned `memory_id`, and
+confirms the block is present byte-for-byte:
 
 ```json
 {"outcome": "ARCHIVED", "memory_id": "<32-hex>", "heading": "...", "claude_md_path": "/abs/path/CLAUDE.md", "chars": 412, "contained": true, "occurrences": 1}

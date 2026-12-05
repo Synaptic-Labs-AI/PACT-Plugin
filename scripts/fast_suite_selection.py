@@ -3139,6 +3139,11 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             if _builtin_exception(expr.id) or expr.id in _PASSTHROUGH_NAMES:
                 return True
             canon = canonical(expr)
+            if canon in ("CHILD_PYTHON", "helpers.CHILD_PYTHON"):
+                # This Name branch returns before the generic confined walk,
+                # so consult it here: the imported constant is proven and the
+                # provenance check still rejects a shadowing binding.
+                return confined(expr, local, anchors=False)
             return (expr.id in io_names and canon is not None
                     and (_is_pure(canon) or _inert_reference(canon)))
         if isinstance(expr, ast.Call):

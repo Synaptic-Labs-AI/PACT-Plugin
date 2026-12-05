@@ -879,29 +879,29 @@ _CHILD_STARTING_ARMS = (
                          ids=["nested-run", "grandchild-guard", "failure-arms"])
 def test_an_arm_that_starts_a_child_uses_the_import_time_constant(
         tmp_path, monkeypatch, arm):
-    """The arm starts its child by an absolute interpreter path, however this
-    process spells the interpreter.
+    """The arm still starts its child by an absolute interpreter path when
+    this process spells the interpreter relatively.
 
     A process found through a relative PATH entry spells ``sys.executable``
     relative to the directory it was started in, and a child started by that
-    path from another working directory is not found. Each of these arms
-    starts its child from another directory: a copy of the plugin, or the
-    plugin root. This process is moved to the arm's own temporary directory
-    first, so that the plugin root is another directory too. Then the
-    interpreter is spelled that way and the arm runs as it is: it reaches its
-    child and reads what the child reported. A skip escaping it is a failure
-    here, as it is in the arms that forbid an export of the marker.
+    path from another working directory is not found. This process is moved
+    to the arm's own temporary directory and ``sys.executable`` is
+    monkeypatched to the relative spelling as the discriminator: a raw
+    ``sys.executable`` launch would pass that spelling to a child starting
+    from another directory, and the child could not find it. The arm's launch
+    uses the import-time ``CHILD_PYTHON`` constant, so the child receives an
+    absolute path and runs to completion; the arm reads what the child
+    reported. A skip escaping it is a failure here, as it is in the arms that
+    forbid an export of the marker.
 
     An absolute path that climbs with ``..`` is not spelled: it is found from
     every directory.
 
-    The launch path uses the import-time ``CHILD_PYTHON`` constant, so the
-    monkeypatched spelling does not reach the child and the child receives an
-    absolute path. The constant's resolution is pinned by
-    ``test_child_python_constant.py`` and the shipped-script launches by
-    ``test_script_interpreter_pins.py``; this arm also reddens on a raw
-    ``sys.executable`` revert in the parametrizations where the relative
-    spelling does not resolve from the child's cwd.
+    The constant's resolution is pinned by ``test_child_python_constant.py``
+    and the shipped-script launches by ``test_script_interpreter_pins.py``.
+    Reverting a launch in one of these arms to raw ``sys.executable`` reddens
+    that parametrization wherever the relative spelling does not resolve from
+    the child's cwd.
     """
     absolute = os.path.abspath(sys.executable)
     monkeypatch.chdir(tmp_path)
