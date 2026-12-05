@@ -65,7 +65,11 @@ THE GUARD REFUSES NINE SHAPES:
               call's returned tuple, a pytest-fixture parameter's same-file
               fixture returns, the leftmost Name of a ``+`` chain, an
               index-0 container mutation, and a call-site argument for a
-              helper that launches it. An
+              helper that launches it. A bare Name counts as an accepted
+              absolute form when EVERY same-file binding of it is an accepted
+              form (zero bindings or any non-accepted binding does not), so
+              ``real = CHILD_PYTHON`` then ``os.path.basename(real)`` is
+              refused too. An
               ``os.path.join`` is relative when no component is provably
               absolute and one component carries a relative derivation
               (``os.pardir``, ``'..'``, or basename/relpath of an accepted
@@ -168,7 +172,10 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     unpacked from a same-file call's returned tuple, a pytest-fixture
     parameter's fixture returns, and the leftmost Name of a ``+`` chain), an
     index-0 container mutation, and a call-site argument for a same-file
-    helper that launches it. A derived relative value reached through a
+    helper that launches it. A bare Name counts as an accepted absolute form
+    only when every same-file binding of it is accepted; a mixed binding is
+    not accepted, and a name chained through a second name bound to an
+    accepted form is not followed. A derived relative value reached through a
     star/slice, another index, a dict-held program, an attribute-held
     container, a deeper binding chain, a bare-Name return from a helper, or a
     join component spread through ``*args`` is not followed
@@ -221,6 +228,7 @@ import ast
 import importlib.util
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -291,6 +299,7 @@ def _is_accepted_absolute(
     node: ast.AST,
     child_python_raw: bool = False,
     helpers_raw: bool = False,
+    resolve: Callable[[ast.Name], bool] | None = None,
 ) -> bool:
     """True when every raw sys.executable in ``node`` is made absolute.
 
@@ -300,9 +309,14 @@ def _is_accepted_absolute(
     ``helpers_raw`` is the file-level flag for an attribute spelling whose
     ``helpers`` root is not a module import or is rebound or shadowed
     anywhere in the file; when set, the attribute is not an accepted form.
+    ``resolve``, when given, answers whether a bare Name's same-file bindings
+    are all accepted forms; the file-level allow-list computation passes none,
+    so its behaviour is unchanged.
     """
-    if isinstance(node, ast.Name) and node.id == "CHILD_PYTHON":
-        return not child_python_raw
+    if isinstance(node, ast.Name):
+        if node.id == "CHILD_PYTHON":
+            return not child_python_raw
+        return bool(resolve is not None and resolve(node))
     if (
         isinstance(node, ast.Attribute)
         and node.attr == "CHILD_PYTHON"
@@ -312,21 +326,52 @@ def _is_accepted_absolute(
         return not helpers_raw
     if _is_os_path_call(node, "dirname") and node.args:
         return _is_accepted_absolute(
-            node.args[0], child_python_raw, helpers_raw)
+            node.args[0], child_python_raw, helpers_raw, resolve)
     return False
 
 
 _RELATIVE_PROGRAM_SANCTION = "# guard-allow-relative-program"
 
 
+def _accepted_name_resolver(
+    anchor: ast.AST,
+    parents: dict[ast.AST, ast.AST],
+    child_python_raw: bool,
+    helpers_raw: bool,
+) -> Callable[[ast.Name], bool]:
+    """A Name is accepted only when EVERY same-file binding of it is an
+    accepted absolute form.
+
+    ``anchor`` is the expression that contains the Name, so
+    ``_bindings_for_name`` reads the scopes around the USE (a helper-,
+    fixture- or tuple-return expression resolves in its own scope). Zero
+    bindings, a mixed binding, a non-accepted binding and a binding that is
+    itself a Name (one hop only) are all not accepted; the raw walk still
+    sees a raw binding.
+    """
+
+    def resolve(node: ast.Name) -> bool:
+        bindings = _bindings_for_name(node.id, anchor, parents)
+        if not bindings:
+            return False
+        return all(
+            _is_accepted_absolute(
+                value, child_python_raw, helpers_raw)
+            for value, _binding_anchor in bindings
+        )
+
+    return resolve
+
+
 def _contains_accepted_absolute(
     node: ast.AST,
     child_python_raw: bool = False,
     helpers_raw: bool = False,
+    resolve: Callable[[ast.Name], bool] | None = None,
 ) -> bool:
     """True when any sub-expression is an accepted absolute interpreter form."""
     return any(
-        _is_accepted_absolute(child, child_python_raw, helpers_raw)
+        _is_accepted_absolute(child, child_python_raw, helpers_raw, resolve)
         for child in ast.walk(node)
     )
 
@@ -339,6 +384,7 @@ def _is_provably_absolute_component(
     node: ast.AST,
     child_python_raw: bool = False,
     helpers_raw: bool = False,
+    resolve: Callable[[ast.Name], bool] | None = None,
 ) -> bool:
     """A join component that proves the joined value absolute.
 
@@ -351,12 +397,12 @@ def _is_provably_absolute_component(
             and isinstance(node.value, str)
             and node.value.startswith("/")):
         return True
-    if _is_accepted_absolute(node, child_python_raw, helpers_raw):
+    if _is_accepted_absolute(node, child_python_raw, helpers_raw, resolve):
         return True
     if _is_os_path_join(node):
         return any(
             _is_provably_absolute_component(
-                argument, child_python_raw, helpers_raw)
+                argument, child_python_raw, helpers_raw, resolve)
             for argument in node.args)
     return False
 
@@ -365,6 +411,7 @@ def _is_relative_component(
     node: ast.AST,
     child_python_raw: bool = False,
     helpers_raw: bool = False,
+    resolve: Callable[[ast.Name], bool] | None = None,
 ) -> bool:
     """A join component that carries a relative derivation of an accepted
     form: ``os.pardir``, ``'..'``, ``os.path.basename``/``relpath`` of an
@@ -377,14 +424,17 @@ def _is_relative_component(
     if isinstance(node, ast.Constant) and node.value == "..":
         return True
     if _is_os_path_join(node):
-        return _is_relative_join(node, child_python_raw, helpers_raw)
-    return _is_relative_program(node, child_python_raw, helpers_raw)
+        return _is_relative_join(
+            node, child_python_raw, helpers_raw, resolve)
+    return _is_relative_program(
+        node, child_python_raw, helpers_raw, resolve)
 
 
 def _is_relative_join(
     node: ast.AST,
     child_python_raw: bool = False,
     helpers_raw: bool = False,
+    resolve: Callable[[ast.Name], bool] | None = None,
 ) -> bool:
     """True when a join has no provably absolute component and at least one
     relative derivation among its components."""
@@ -392,12 +442,13 @@ def _is_relative_join(
         return False
     if any(
         _is_provably_absolute_component(
-            argument, child_python_raw, helpers_raw)
+            argument, child_python_raw, helpers_raw, resolve)
         for argument in node.args
     ):
         return False
     return any(
-        _is_relative_component(argument, child_python_raw, helpers_raw)
+        _is_relative_component(
+            argument, child_python_raw, helpers_raw, resolve)
         for argument in node.args)
 
 
@@ -419,6 +470,7 @@ def _is_relative_program(
     node: ast.AST,
     child_python_raw: bool = False,
     helpers_raw: bool = False,
+    resolve: Callable[[ast.Name], bool] | None = None,
 ) -> bool:
     """A program expression that strips absoluteness from an accepted form.
 
@@ -436,17 +488,18 @@ def _is_relative_program(
     (``str(<accepted>)``) is not judged; only the named forms are.
     """
     if _is_os_path_join(node):
-        return _is_relative_join(node, child_python_raw, helpers_raw)
+        return _is_relative_join(
+            node, child_python_raw, helpers_raw, resolve)
     if _is_os_path_call(node, "basename") or _is_os_path_call(node, "relpath"):
         return bool(node.args) and _contains_accepted_absolute(
-            node.args[0], child_python_raw, helpers_raw)
+            node.args[0], child_python_raw, helpers_raw, resolve)
     if isinstance(node, ast.JoinedStr):
         return _contains_accepted_absolute(
-            node, child_python_raw, helpers_raw)
+            node, child_python_raw, helpers_raw, resolve)
     if isinstance(node, ast.BinOp):
         if isinstance(node.op, ast.Mod):
             return _contains_accepted_absolute(
-                node, child_python_raw, helpers_raw)
+                node, child_python_raw, helpers_raw, resolve)
         if not isinstance(node.op, ast.Add):
             return False
         operands = _add_operands(node)
@@ -458,13 +511,13 @@ def _is_relative_program(
             if isinstance(leftmost, (ast.List, ast.Tuple)):
                 head = leftmost.elts[0] if leftmost.elts else None
                 return head is not None and _is_relative_program(
-                    head, child_python_raw, helpers_raw)
+                    head, child_python_raw, helpers_raw, resolve)
             return _contains_accepted_absolute(
-                leftmost, child_python_raw, helpers_raw)
+                leftmost, child_python_raw, helpers_raw, resolve)
         # String concatenation: any operand can make the resulting program
         # non-provable, so scan the whole chain.
         return _contains_accepted_absolute(
-            node, child_python_raw, helpers_raw)
+            node, child_python_raw, helpers_raw, resolve)
     return False
 
 
@@ -650,7 +703,10 @@ def _relative_program_violations(
     violations: list[Violation] = []
     seen: set[tuple[int, int]] = set()
     for expression in candidates:
-        if not _is_relative_program(expression, child_python_raw, helpers_raw):
+        resolve = _accepted_name_resolver(
+            expression, parents, child_python_raw, helpers_raw)
+        if not _is_relative_program(
+                expression, child_python_raw, helpers_raw, resolve):
             continue
         key = (expression.lineno, expression.col_offset)
         if key in seen:
@@ -2545,8 +2601,10 @@ def _violations_in_file(
         seen: set[tuple[int, int]] = set()
         for candidate in _relative_candidates(
                 element, argument, parents, tree, hops=2):
+            resolve = _accepted_name_resolver(
+                candidate, parents, child_python_raw, helpers_raw)
             if not _is_relative_program(
-                    candidate, child_python_raw, helpers_raw):
+                    candidate, child_python_raw, helpers_raw, resolve):
                 continue
             key = (candidate.lineno, candidate.col_offset)
             if key in seen:
@@ -3610,6 +3668,29 @@ _SEEDED = {
         "subprocess.run([PY])\n",
         "alias",
     ),
+    "alias_basename": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "real = CHILD_PYTHON\n"
+        "subprocess.run([os.path.basename(real), '-c', 'pass'])\n",
+        "relative",
+    ),
+    "alias_relpath": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "real = CHILD_PYTHON\n"
+        "subprocess.run([os.path.relpath(real), '-c', 'pass'])\n",
+        "relative",
+    ),
+    "alias_helper_argument": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def _run_child(program, code):\n"
+        "    subprocess.run([program, '-c', code])\n"
+        "real = CHILD_PYTHON\n"
+        "_run_child(os.path.basename(real), 'x')\n",
+        "relative",
+    ),
 }
 
 _LEGITIMATE = {
@@ -3945,6 +4026,18 @@ _LEGITIMATE = {
         "from fractions import *\n"
         "subprocess.run([executable])\n"
     ),
+    "alias_nonaccepted_clean": (
+        "import os, subprocess\n"
+        "real = 'git'\n"
+        "subprocess.run([os.path.basename(real)])\n"
+    ),
+    "alias_mixed_binding_clean": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "real = CHILD_PYTHON\n"
+        "real = 'git'\n"
+        "subprocess.run([os.path.basename(real)])\n"
+    ),
 }
 
 
@@ -3974,6 +4067,8 @@ def test_the_real_tree_is_clean(
 
 _SANCTIONED_RELATIVE_LAUNCHES = [
     "tests/test_archive_pin_interpreter.py: os.path.basename(CHILD_PYTHON)",
+    "tests/test_archive_pin_interpreter.py: os.path.basename(real)",
+    "tests/test_archive_pin_interpreter.py: os.path.basename(real)",
     "tests/test_archive_pin_interpreter.py: os.path.join(os.pardir, os.path.relpath(real, start=str(PLUGIN_ROOT.parent)))",
     "tests/test_interpreter_block_parity.py: os.path.basename(CHILD_PYTHON)",
     "tests/test_interpreter_block_parity.py: os.path.join(os.pardir, os.path.relpath(CHILD_PYTHON, start=str(PLUGIN_ROOT.parent)))",

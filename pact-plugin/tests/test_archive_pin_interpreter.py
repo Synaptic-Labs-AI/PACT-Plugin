@@ -87,7 +87,7 @@ def test_relative_spelling_is_captured_absolutely_and_survives_a_chdir(
         "print('EXECUTABLE', sys.executable)\n"
         "print('VALUE', before)\n"
     )
-    proc = _run_child(os.path.basename(real), code, env=env)
+    proc = _run_child(os.path.basename(real), code, env=env)  # guard-allow-relative-program
 
     assert proc.returncode == 0, proc.stderr
     assert not os.path.isabs(_printed(proc.stdout, "EXECUTABLE")), (
@@ -247,7 +247,7 @@ def test_the_launch_is_spelling_independent_in_a_relative_path_child(
         "print('VALUE', archive_pin._ABSOLUTE_PYTHON)\n"
         "print('ARGV0', captured['argv'][0])\n"
     )
-    proc = _run_child(os.path.basename(real), code, env=env)
+    proc = _run_child(os.path.basename(real), code, env=env)  # guard-allow-relative-program
 
     assert proc.returncode == 0, proc.stderr
     executable = _printed(proc.stdout, "EXECUTABLE")
