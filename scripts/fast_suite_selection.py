@@ -2339,7 +2339,6 @@ _ZERO_ARG_CONFINED = frozenset({
     "os.environ", "os.devnull", "os.curdir",
     "sys.executable", "sys.platform", "sys.version_info", "sys.modules",
     "sys.maxsize", "sys.stdout", "sys.stderr", "sys.stdin",
-    "helpers.CHILD_PYTHON",
     "tempfile.mkdtemp", "tempfile.mkstemp", "tempfile.TemporaryDirectory",
     "tempfile.NamedTemporaryFile", "tempfile.TemporaryFile",
     "tempfile.gettempdir", "io.StringIO", "io.BytesIO",

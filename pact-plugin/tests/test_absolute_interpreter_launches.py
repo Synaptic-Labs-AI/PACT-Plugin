@@ -249,6 +249,9 @@ def _binding_raw_nodes(
     """Raw references reached through a Name's same-file bindings, one hop."""
     if hops <= 0 or not isinstance(node, ast.Name):
         return []
+    tree = anchor
+    while tree in parents:
+        tree = parents[tree]
     found: list[ast.AST] = []
     for binding, binding_anchor in _bindings_for_name(node.id, anchor, parents):
         found.extend(
@@ -263,6 +266,22 @@ def _binding_raw_nodes(
                 helpers_raw=helpers_raw,
             )
         )
+        # A bound argv gets the same zero-arg helper-return resolution as an
+        # inline launch: `cmd = [_interpreter(), ...]; run(cmd)`.
+        for element in _program_values(binding):
+            for returned, helper_anchor in _returned_program_values(element, tree):
+                found.extend(
+                    _disallowed_raw(
+                        returned,
+                        module_names,
+                        exec_names,
+                        parents,
+                        helper_anchor,
+                        hops - 1,
+                        child_python_raw=child_python_raw,
+                        helpers_raw=helpers_raw,
+                    )
+                )
     return found
 
 
@@ -350,7 +369,11 @@ def _subprocess_bindings(tree: ast.AST) -> tuple[set[str], set[str]]:
                     modules.add(alias.asname or "subprocess")
         elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
             for alias in node.names:
-                if alias.name in LAUNCH_FUNCTIONS:
+                if alias.name == "*":
+                    # A star import exposes every public launch name as a
+                    # bare call; fail closed and treat them all as launches.
+                    functions.update(LAUNCH_FUNCTIONS)
+                elif alias.name in LAUNCH_FUNCTIONS:
                     functions.add(alias.asname or alias.name)
     return modules, functions
 
@@ -690,6 +713,35 @@ def _env_update_values(
     return found
 
 
+def _loop_bindings(scope: ast.AST, name: str) -> list[tuple[ast.AST, ast.AST]]:
+    """(iterable, anchor) for loop and comprehension targets binding ``name``.
+
+    The element value is unknown, so binding the name to the iterable is the
+    conservative approximation; it catches a tuple/list of raw values. The
+    iterable is evaluated in the scope containing the loop or comprehension,
+    so the loop node is the anchor.
+    """
+    if isinstance(scope, ast.Lambda):
+        statements: list[ast.AST] = [scope.body]
+    else:
+        body = getattr(scope, "body", [])
+        statements = body if isinstance(body, list) else [body]
+    found: list[tuple[ast.AST, ast.AST]] = []
+    for statement in statements:
+        stack = [statement]
+        while stack:
+            current = stack.pop()
+            if isinstance(
+                current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+            ):
+                continue
+            if isinstance(current, (ast.For, ast.AsyncFor, ast.comprehension)):
+                if name in _target_names(current.target):
+                    found.append((current.iter, current))
+            stack.extend(ast.iter_child_nodes(current))
+    return found
+
+
 def _parameter_default(scope: ast.AST, name: str) -> ast.AST | None:
     """The default expression binding parameter ``name`` in ``scope``, if any."""
     if not isinstance(
@@ -733,6 +785,7 @@ def _bindings_for_name(
         default = _parameter_default(scope, name)
         if default is not None:
             found.append((default, scope))
+        found.extend(_loop_bindings(scope, name))
     return found
 
 
@@ -1795,6 +1848,31 @@ _SEEDED = {
         "    subprocess.run([program, 'x.py'])\n",
         "alias",
     ),
+    "star_import": (
+        "from subprocess import *\n"
+        "import sys\n"
+        "run([sys.executable, 'x.py'])\n",
+        "direct",
+    ),
+    "for_target": (
+        "import subprocess, sys\n"
+        "for PY in (sys.executable,):\n"
+        "    subprocess.run([PY, 'x.py'])\n",
+        "alias",
+    ),
+    "comprehension_target": (
+        "import subprocess, sys\n"
+        "[subprocess.run([PY, 'x.py']) for PY in (sys.executable,)]\n",
+        "alias",
+    ),
+    "bound_helper": (
+        "import subprocess, sys\n"
+        "def _interpreter():\n"
+        "    return sys.executable\n"
+        "cmd = [_interpreter(), 'x.py']\n"
+        "subprocess.run(cmd)\n",
+        "alias",
+    ),
     "alias_import": (
         "import subprocess\n"
         "from sys import executable\n"
@@ -2089,6 +2167,30 @@ _LEGITIMATE = {
         "from helpers import CHILD_PYTHON\n"
         "def _run(program=CHILD_PYTHON):\n"
         "    subprocess.run([program, 'x.py'])\n"
+    ),
+    "star_import_clean": (
+        "from subprocess import *\n"
+        "from helpers import CHILD_PYTHON\n"
+        "run([CHILD_PYTHON, 'x.py'])\n"
+    ),
+    "for_target_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "for PY in (CHILD_PYTHON,):\n"
+        "    subprocess.run([PY, 'x.py'])\n"
+    ),
+    "comprehension_target_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "[subprocess.run([PY, 'x.py']) for PY in (CHILD_PYTHON,)]\n"
+    ),
+    "bound_helper_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def _interpreter():\n"
+        "    return CHILD_PYTHON\n"
+        "cmd = [_interpreter(), 'x.py']\n"
+        "subprocess.run(cmd)\n"
     ),
     "bash_launch": (
         "import subprocess\n"
