@@ -422,9 +422,11 @@ def _interpreter_identity(executable: str) -> tuple[str, str | None]:
     file), so a recorded non-regular path always fails the comparison. A
     recorded artifact must fail the comparison, not crash the verifier.
     """
-    if not isinstance(executable, str) or not executable:
-        # dirname("") is "" and realpath("") is the cwd; that is not a
-        # resolvable interpreter path, so it is malformed by contract.
+    if (not isinstance(executable, str) or not executable
+            or not os.path.dirname(executable)):
+        # dirname("") and dirname("python3") are "", and realpath("") is the
+        # cwd; neither is a resolvable interpreter path, so both are
+        # malformed by contract.
         return ("<malformed>", None)
     try:
         directory = os.path.realpath(os.path.dirname(executable))

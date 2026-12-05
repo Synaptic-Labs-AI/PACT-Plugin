@@ -1336,13 +1336,30 @@ def test_content_identity_of_a_malformed_path_is_none(value):
     assert identity_module._content_identity(value) is None
 
 
-@pytest.mark.parametrize("value", [123, ""], ids=["non-string", "empty"])
+@pytest.mark.parametrize("value", [123, "", "python3"],
+                         ids=["non-string", "empty", "bare-name"])
 def test_interpreter_identity_of_a_malformed_path_is_the_malformed_pair(value):
     """``_interpreter_identity`` documents a no-raise sentinel: a non-string
-    makes ``os.path.dirname`` raise TypeError, and an empty value would name
-    the cwd; both map to the documented ``("<malformed>", None)`` pair."""
+    makes ``os.path.dirname`` raise TypeError, an empty value would name the
+    cwd, and a bare name has no directory part to resolve; all map to the
+    documented ``("<malformed>", None)`` pair."""
     identity_module = _identity_module()
     assert identity_module._interpreter_identity(value) == ("<malformed>", None)
+
+
+def test_absolute_and_slash_relative_paths_keep_identities(
+        tmp_path, monkeypatch):
+    """Only values with no directory part are malformed; a real path keeps
+    its directory identity and its file identity in either spelling."""
+    identity_module = _identity_module()
+    binary = tmp_path / "bin" / "python3"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    for value in (str(binary), os.path.join("bin", "python3")):
+        directory, file_identity = identity_module._interpreter_identity(value)
+        assert directory == os.path.realpath(str(tmp_path / "bin"))
+        assert file_identity is not None
 
 
 def test_a_recorded_non_string_argv0_is_refused_named_not_with_a_traceback(

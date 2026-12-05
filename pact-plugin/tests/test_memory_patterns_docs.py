@@ -170,6 +170,8 @@ from pathlib import Path
 
 import pytest
 
+from helpers import CHILD_PYTHON
+
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 
 PATTERNS_MD = PLUGIN_DIR / "skills" / "pact-memory" / "references" / "memory-patterns.md"
@@ -292,7 +294,7 @@ def run_python_block(body: str, skill_dir: Path) -> subprocess.CompletedProcess:
     environment = dict(os.environ)
     environment[SKILL_DIR_VAR] = str(skill_dir)
     return subprocess.run(
-        ["python3", "-c", body],
+        [CHILD_PYTHON, "-c", body],
         capture_output=True,
         text=True,
         env=environment,

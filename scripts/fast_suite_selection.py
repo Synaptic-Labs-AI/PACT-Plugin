@@ -2717,7 +2717,9 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             if isinstance(sub, (ast.Name, ast.Attribute)):
                 spelling = canonical(sub)
                 if spelling in ("CHILD_PYTHON", "helpers.CHILD_PYTHON"):
-                    if helpers_binding_proven(sub):
+                    if (helpers_binding_proven(sub)
+                            or (isinstance(sub, ast.Name)
+                                and file_wide_child_python_alias(sub.id))):
                         proven_spellings.add(id(sub))
                         if (isinstance(sub, ast.Attribute)
                                 and isinstance(sub.value, ast.Name)):
@@ -3047,12 +3049,20 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             return bound_names(target.value)
         return set()
 
+    def _attribute_write(target: ast.AST, name: str) -> bool:
+        """True when ``target`` writes an attribute of the name's object."""
+        return (isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == name)
+
     def file_wide_rebinding(name: str) -> bool:
         """True when ``name`` is rebound anywhere in the file.
 
         The scope-chain walk cannot see a sibling function's global/nonlocal
         rebinding, so the proof must be file-wide and fail-closed, mirroring
         the AST guard's model. The establishing imports are not rebindings.
+        An attribute write on the name's object counts too: the proofs read
+        attribute spellings, and the write changes what they supply.
         """
         for node in ast.walk(tree):
             if isinstance(node, (ast.Global, ast.Nonlocal)):
@@ -3060,10 +3070,14 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                     return True
             elif isinstance(node, ast.Assign):
                 if any(name in bound_names(target)
+                       or _attribute_write(target, name)
                        for target in node.targets):
                     return True
-            elif isinstance(node, (ast.AnnAssign, ast.AugAssign,
-                                   ast.NamedExpr)):
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                if (name in bound_names(node.target)
+                        or _attribute_write(node.target, name)):
+                    return True
+            elif isinstance(node, ast.NamedExpr):
                 if name in bound_names(node.target):
                     return True
             elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):

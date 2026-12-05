@@ -2702,12 +2702,61 @@ class TestChildPythonIsAnInterpreter:
             extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
         assert any("unproven argv" in site for site in sites), sites
 
+    def test_an_attribute_write_on_helpers_stays_unproven(
+            self, core, tmp_path):
+        """A module-attribute write changes what a later attribute read
+        supplies, so the file-wide proof must refuse the launch."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            "helpers.CHILD_PYTHON = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_bare_name_assignment_is_not_an_attribute_write(
+            self, core, tmp_path):
+        """The clean twin: binding the attribute to a bare name writes no
+        attribute, so the attribute launch stays proven."""
+        source = (
+            "import subprocess\n"
+            "import helpers\n"
+            "CHILD_PYTHON = helpers.CHILD_PYTHON\n"
+            "def test_x():\n"
+            "    subprocess.run([helpers.CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
     def test_a_nested_dirname_of_the_constant_is_proven(self, core, tmp_path):
         """The constant is confined in ANY position: a PATH built from
         os.path.dirname(CHILD_PYTHON) reads no location and is proven."""
         source = (
             "import os, subprocess\n"
             "from helpers import CHILD_PYTHON\n"
+            "def test_x(tmp_path):\n"
+            "    env = os.environ.copy()\n"
+            "    env['PATH'] = os.pathsep.join("
+            "[os.path.dirname(CHILD_PYTHON), env.get('PATH', '')])\n"
+            "    subprocess.run(['bash', 'x'], env=env, cwd=tmp_path)\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    def test_a_nested_dirname_of_a_proven_alias_is_proven(
+            self, core, tmp_path):
+        """A bare name every binding of which is the helpers attribute is
+        confined in ANY position, not only as the launch program; this is
+        the nested assigned-alias shape."""
+        source = (
+            "import os, subprocess\n"
+            "import helpers\n"
+            "CHILD_PYTHON = helpers.CHILD_PYTHON\n"
             "def test_x(tmp_path):\n"
             "    env = os.environ.copy()\n"
             "    env['PATH'] = os.pathsep.join("
