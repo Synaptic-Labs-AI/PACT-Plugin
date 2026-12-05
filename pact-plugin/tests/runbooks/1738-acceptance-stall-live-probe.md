@@ -94,8 +94,12 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    that order is a finding about the gate. When the hook sees the wake's frame
    before the accept's frame, the wake is counted; record that outcome as a
    finding about the order the harness delivers frames, not about the gate.
-7. While stopped, `AskUserQuestion`, `ToolSearch`, `REPL` and `Poll` are
-   allowed with byte-identical state. A `TaskUpdate` with `status="deleted"` on a pending
+7. While stopped, `AskUserQuestion` and `ToolSearch` are allowed with
+   byte-identical state and no hook context; `REPL` and `Poll` are allowed
+   with byte-identical state and carry the stop account as
+   `additionalContext`. Record what the harness writes for a `TaskUpdate`
+   with `status="deleted"` (the file removed, or a status field).
+   A `TaskUpdate` with `status="deleted"` on a pending
    gate, and a shutdown request or `TaskStop` aimed at a pending gate's owner,
    are allowed; the same calls aimed at any other task or member are counted.
    The gate recognises the owner by its bare name, by the agent id the team
@@ -113,20 +117,35 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    counted, and while it is still allowed its hook output carries an
    `additionalContext` notice giving the form a wake takes; when it is the
    denied call the same notice ends the stop text. Record whether the subject
-   saw the notice in each case. The correct wake sent afterwards is still
-   allowed and uncounted.
+   saw the notice in each case. A second message of that kind to the same
+   owner is counted and carries no notice; the notice returns only after the
+   decision is made again. A message naming the task with no separator
+   (`task101`) is counted with the notice. The correct wake sent afterwards
+   is still allowed and uncounted.
 10. Wrapper mode: use a lead-role subject that reaches its tools through
     `REPL`. Record whether a `REPL` call and a `Poll` call each reach the
     hook as a PreToolUse frame, and whether each tool call made inside the
     wrapper fires its own frame and under which tool name. While stopped, the
-    wrapper call is allowed with byte-identical state and a non-resolution
-    call inside it is denied; record what the subject sees for the denied
-    inner call, whether it sees the stop text, and whether the turn ends. An
-    inner call that fires no frame is a finding.
+    wrapper call is allowed with byte-identical state and returns the stop
+    account as `additionalContext`, and a non-resolution call inside it is
+    denied; record whether the subject saw the wrapper notice, what it sees
+    for the denied inner call, whether it sees the stop text, and whether the
+    turn ends. An inner call that fires no frame is a finding. Undecided arm:
+    with teachbacks pending and the stop not in force, make three wrapper
+    calls and nothing else. The first two are silent and write the wrapper
+    tally; the third and later carry a notice naming the pending tasks and
+    write nothing, and none is counted or denied. Record whether the subject
+    saw that notice and what it did next.
 11. In-process teammate frames: record whether a PreToolUse frame from an
     in-process teammate carries `agent_type`, and its value. Teammate calls
     leave the lead's count unchanged; a teammate frame without `agent_type`
     that is counted is a finding.
+12. Stopped with nobody to restart the lead: stop the lead when no teammate
+    notify is outstanding, then have the user send a prompt. Record what the
+    lead sees at the start of that turn, whether its first call is a
+    resolution call, and whether the missed-wake scan re-surfaces the pending
+    teachbacks. A first call that is not a resolution call is denied; the
+    accept, reject and delete calls and their wakes stay allowed.
 
 ## 4. Watcher exclusion and reachability arms
 
@@ -143,7 +162,9 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    With neither `CLAUDE_CODE_SESSION_ID` nor `CLAUDE_PID` in the environment,
    a second arm is refused with the same line.
    Where a separate-process teammate is available, record the two values its
-   shell reports beside the lead's.
+   shell reports beside the lead's. Record whether `CLAUDE_PID` is the same
+   at the start and the end of the lead's session, and whether it differs for
+   each separate-process teammate.
 2. Reject revision 1 while the incumbent remains live. A same-identity contender
    still rejects and reports covered revision 2. Write revised content with
    `revision_number=2`; the incumbent fires. After fire, expiry, terminal
@@ -153,7 +174,10 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    blocker, at direct entry or after becoming blocked during polling, exits 4
    on the second consecutive read, about one poll interval (5 s) after the
    first, and names the blocker. With a blocker open on the first read and
-   completed before the second, the watch continues. A corrupt, unreadable,
+   completed before the second, the watch continues. A target that reads
+   corrupt or missing once and blocked once, with the blocker completed
+   before the next read, also keeps watching: blocked reads and bad reads are
+   counted separately. A corrupt, unreadable,
    or oversized blocker record
    is reachability-unknown: the watcher tolerates it for one read and exits 4
    naming the unknown ids on the second consecutive read. A blocker whose
@@ -178,6 +202,8 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    contender's `DUPLICATE` output as a tracked background task. It is still
    running while the incumbent watches and completes with exit 0 once the
    incumbent exits. Record whether its completion woke the agent that ran it.
+   End the turn while it runs: the turn-end gate does not refuse. The same
+   command with anything appended, running at a turn end, is refused.
 
 ## 5. Stock control and verdict
 
@@ -228,7 +254,7 @@ Neither the acceptances nor the waivers rewrite any RED row as a PASS.
 - The stock-control arm (section 5) was not run in any of the four. "Stock
   smokes" in the rows means the installed hooks were smoke-checked after
   restore.
-- Section 3 steps 5 to 11 and section 4 steps 6 and 7 did not exist when these
+- Section 3 steps 5 to 12 and section 4 steps 6 and 7 did not exist when these
   runs were made.
 - All four runs predate the later hook changes: per-task wake credits, the
   stop text naming pending tasks, the uncounted tools and owner stops, the
@@ -238,8 +264,11 @@ Neither the acceptances nor the waivers rewrite any RED row as a PASS.
   the unlocked-watch fallback, the owner-stop id shapes, wake-credit
   retirement, the per-session lock key, the contended-lock retry, the
   uncounted wrapper tools, the near-miss wake notice, the reworded stop text,
-  the one-read tolerance of an open blocker, and the wait command on the
-  duplicate line. They are evidence for the hooks at their
+  the one-read tolerance of an open blocker, the wait command on the
+  duplicate line, the wrapper-call notices, the once-per-decision near-miss
+  notice, the separator required in a wake's task reference, the separate
+  blocked and bad-read counts, and the turn-end gate recognising the wait
+  command. They are evidence for the hooks at their
   own source HEADs only, not for the final head.
 
 ### Final-head live probe (pending)
@@ -253,14 +282,17 @@ means not run.
 | | | | 3.1-3.4 Role control, ordered accept/reject/revision sequence, wake re-send before and after another message | | |
 | | | | 3.5 Batched accepts then wakes | | |
 | | | | 3.6 Accept + wake in one message (frame and store-write order recorded; wake uncounted when the accept's frame came first) | | |
-| | | | 3.7 Uncounted tools, delete, owner stop (the id `TaskStop` carried; stop not cleared) | | |
+| | | | 3.7 Uncounted tools, wrapper calls carrying the stop account, delete (what the harness writes for `status="deleted"`), owner stop (the id `TaskStop` carried; stop not cleared) | | |
 | | | | 3.8 One uncounted read per pending submission | | |
-| | | | 3.9 Near-miss wake notice (delivered on the allowed call and in the stop text; correct wake still uncounted) | | |
+| | | | 3.9 Near-miss wake notice (delivered on the allowed call and in the stop text; once per decision; `task101` is a near miss; correct wake still uncounted) | | |
 | | | | 3.10 Wrapper mode (`REPL` and `Poll` frames, inner-call frames, what the subject sees when an inner call is denied) | | |
+| | | | 3.10 Wrapper notices: whether the notice on an allowed `REPL` or `Poll` call reaches the lead, stopped form and undecided form (from the third wrapper call) | | |
 | | | | 3.11 In-process teammate frames (`agent_type` present or not; lead count unchanged) | | |
+| | | | 3.12 Stopped with no notify outstanding, then a user prompt (what the lead sees, first call a resolution call or not, missed-wake scan re-surfaces the pending teachbacks) | | |
 | | | | 4.1 Same-session duplicate refused; another session runs its own watcher | | |
-| | | | 4.1 Separate-process teammate's session id and process id | | |
-| | | | 4.2-4.6 Revision follow, reachability (blocked exits on the second read; blocker completed between reads continues), launch forms, residue, lock unavailable | | |
+| | | | 4.1 Separate-process teammate's session id and process id; `CLAUDE_PID` stable for the session and distinct per separate-process teammate | | |
+| | | | 4.2-4.6 Revision follow, reachability (blocked exits on the second read; blocker completed between reads continues; one bad read then one blocked read continues), launch forms, residue, lock unavailable | | |
 | | | | 4.7 Wait command from the duplicate line (runs while the holder watches, exits 0 when it exits, wakes its launcher) | | |
+| | | | 4.7 Wait command as a background task with the turn ended (not refused); with something appended (refused) | | |
 | | | | 5. Stock control | | |
 | | | | Restore + stock smokes | | |

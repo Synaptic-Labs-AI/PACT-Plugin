@@ -29,7 +29,8 @@ belong to argument parsing and crashes):
        reachability-unknown HANDOFF (a blocker that is open, or whose
        record cannot be read) is tolerated for one read, like the task
        file itself: a blocker's completion may still be landing on disk
-       when the watcher is armed
+       when the watcher is armed. Blocked reads are counted on their own:
+       a bad read followed by one blocked read does not end the watch
     2  usage error — missing/invalid CLI arguments (argparse; caller bug,
        surfaces before any watching starts)
     1  unexpected runtime error — an uncaught exception escapes with its
@@ -80,7 +81,6 @@ import json
 import math
 import os
 import re
-import shlex
 import stat
 import sys
 import time
@@ -97,10 +97,12 @@ from shared.task_utils import sanitize_task_id, task_dir_for
 POLL_INTERVAL_SECONDS = 5.0
 
 # A task file that is absent, unreadable or unparseable on this many
-# CONSECUTIVE polls is broken, not mid-rewrite: a rewrite finishes in
+# CONSECUTIVE polls is persistent, not mid-rewrite: a rewrite finishes in
 # milliseconds, so a bad read that persists to the next poll is a broken
 # precondition and exits TERMINAL instead of burning the deadline toward a
-# misleading EXPIRED. One bad read alone is tolerated.
+# misleading EXPIRED. One bad read alone is tolerated. An open blocker is
+# counted the same way but on its own: only consecutive blocked reads end
+# the watch as blocked.
 MAX_CONSECUTIVE_BAD_READS = 2
 
 # The deadline ceiling (24 h). A larger deadline is a usage error: the
@@ -115,10 +117,8 @@ _FIXED_FAILURES = (
 # Outcomes a concurrent rewrite can produce for one read: TERMINAL only
 # when they persist for MAX_CONSECUTIVE_BAD_READS consecutive reads. A
 # blocker record caught mid-rewrite reads as reachability-unknown exactly as
-# the task file caught mid-rewrite reads as corrupt, and a blocker whose
-# completion is still landing on disk reads as open.
+# the task file caught mid-rewrite reads as corrupt.
 _TRANSIENT_FAILURES = (
-    wait_target.EVAL_TARGET_BLOCKED,
     wait_target.EVAL_TARGET_MISSING,
     wait_target.EVAL_TARGET_UNREADABLE,
     wait_target.EVAL_TARGET_CORRUPT,
@@ -299,7 +299,10 @@ def _poll_deliverable(
     deadline_at: float,
     deadline: float,
 ) -> int:
-    bad_streak = 0
+    # Consecutive reads of one kind: bad reads, or blocked reads. A read of
+    # the other kind, or a good one, starts the count again.
+    streak: list = []
+    streak_kind = None
     while True:
         seen: dict = {}
         outcome = wait_target.evaluate_target(
@@ -319,22 +322,30 @@ def _poll_deliverable(
                 file=sys.stderr,
             )
             return EXIT_TERMINAL
-        if outcome in _TRANSIENT_FAILURES:
-            bad_streak += 1
-            if bad_streak >= MAX_CONSECUTIVE_BAD_READS:
+        kind = (
+            "blocked" if outcome == wait_target.EVAL_TARGET_BLOCKED
+            else "bad" if outcome in _TRANSIENT_FAILURES
+            else None
+        )
+        if kind != streak_kind:
+            streak, streak_kind = [], kind
+        if kind is not None:
+            streak.append(outcome)
+            if len(streak) >= MAX_CONSECUTIVE_BAD_READS:
                 detail = ""
                 if "reachability" in seen:
                     detail = "; " + _reachability_details(seen["reachability"])
+                # Name each read when they differ, so the line states what
+                # was read.
+                read = outcome if len(set(streak)) == 1 else " then ".join(streak)
                 print(
                     f"pact-wait TERMINAL: cannot watch task {task_id} "
                     f"(team {team_name}, predicate '{predicate_name}'): "
-                    f"{outcome} on {bad_streak} consecutive reads — "
+                    f"{read} on {len(streak)} consecutive reads — "
                     f"persistent, not mid-rewrite{detail}",
                     file=sys.stderr,
                 )
                 return EXIT_TERMINAL
-        else:
-            bad_streak = 0
         remaining = deadline_at - time.monotonic()
         if remaining <= 0:
             print(
@@ -346,20 +357,6 @@ def _poll_deliverable(
             )
             return EXIT_EXPIRED
         time.sleep(min(poll_interval, remaining))
-
-
-# Blocks until the lock on the named file is released, then returns.
-_AWAIT_HOLDER_CODE = (
-    "import fcntl,sys;fcntl.flock(open(sys.argv[1]),fcntl.LOCK_SH)"
-)
-
-
-def _await_holder_command(path) -> str:
-    """A command that returns when the watcher holding `path` exits. Run as
-    a tracked background task it gives its launcher the wake the holder's
-    own exit gives only to the agent that armed the holder. It waits on the
-    held lock itself, so it works when the holder's pid cannot be read."""
-    return f"python3 -c {shlex.quote(_AWAIT_HOLDER_CODE)} {shlex.quote(str(path))}"
 
 
 def _names_locked_file(lock_fd: int, path) -> bool:
@@ -508,7 +505,7 @@ def wait_for_deliverable(
                 "exit will not wake you — run the command below as one "
                 "tracked background task (it returns when that watcher "
                 "exits), end your turn, and re-arm when it completes:\n"
-                f"{_await_holder_command(path)}",
+                f"{wait_target.holder_wait_command(path)}",
                 file=sys.stderr,
             )
             return EXIT_TERMINAL

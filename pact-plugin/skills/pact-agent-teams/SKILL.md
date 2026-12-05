@@ -445,12 +445,17 @@ A `DUPLICATE` exit means a live watcher from this session or one of its
 in-process agents already watches the same task and predicate; when its
 record can be read, the line names its pid and the time it took the lock. If
 you armed that watcher, do not arm another: its exit notifies you. If you did
-not, its exit does not notify you: run the command the line ends with as one
-tracked background task, end your turn, and re-arm when it completes. Do not
+not, its exit does not notify you. As a separate-process teammate, run the
+command the line ends with, exactly as printed, as one tracked background
+task, end your turn, and re-arm when it completes. As an in-process teammate,
+do not run that command: SET `intentional_wait` with `expected_resolver`
+naming the lead, `SendMessage` the team-lead that the target is already
+watched, and end the turn. Do not
 stop the other watcher. A watcher another session armed on the same
 target does not refuse yours. A `LOCK UNAVAILABLE` line means the watch is running without
 duplicate protection. An absent HANDOFF exits 4 on the second consecutive
-read when a blocker is open or a blocker record is unreadable;
+read that finds a blocker open, or on the second consecutive read that cannot
+read a blocker record;
 arm a fresh watcher only after unblock. In-process teammates keep the
 no-watcher rule above.
 

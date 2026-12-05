@@ -47,6 +47,9 @@ Public surface:
   the ONE builder of the watcher arm command every emitter uses.
 - is_wait_watcher_command(command) — the ONE classifier of a running
   watcher's command text; it accepts every form arm_command emits.
+- holder_wait_command(lock_path), is_holder_wait_command(command) — the
+  builder and the classifier of the command a DUPLICATE line gives a reader
+  who did not arm the running watcher.
 - wait_identity(input_data) — the ONE source of an arm command's store
   team (and the membership team and member name beside it).
 """
@@ -73,8 +76,10 @@ from shared.paths import get_claude_config_dir
 # intentional_wait's vocabulary constants). How the CLI treats them: PRESENT
 # fires and NOT_PRESENT keeps polling; MISSING, UNREADABLE, CORRUPT and
 # REACHABILITY_UNKNOWN are tolerated for one read (a rewrite in flight) and
-# end the watch on the second consecutive one; INVALID, BLOCKED and
-# UNKNOWN_PREDICATE end it at once.
+# end the watch on the second consecutive one of them; BLOCKED is tolerated
+# for one read (a blocker's completion in flight) and ends the watch on the
+# second consecutive BLOCKED read, counted apart from the others; INVALID
+# and UNKNOWN_PREDICATE end it at once.
 EVAL_PRESENT = "present"
 EVAL_NOT_PRESENT = "not_present"
 EVAL_TARGET_INVALID = "target_invalid"
@@ -371,15 +376,23 @@ def arm_command(
 _BARE = r"[A-Za-z0-9_@%+=:,./-]"
 _PIECE = rf"""(?:{_BARE}|'[^']*'|"[^"$`\\]*")"""
 _WORD = rf"{_PIECE}+"
-_PACT_WAIT_SHAPE = re.compile(
-    r"\A\s*"
-    rf"(?:cd[ \t]+{_WORD}[ \t]*&&[ \t]*)?"
+# The wrapper every classified command may carry around its core: before, an
+# optional `cd <dir> &&` and env assignments, then python3 bare or by path;
+# after, an optional `2>&1`. Shared, so the classifiers cannot differ on
+# the forms a recorded command takes.
+_LEAD_IN = (
+    rf"\A\s*(?:cd[ \t]+{_WORD}[ \t]*&&[ \t]*)?"
     rf"(?:[A-Za-z_][A-Za-z0-9_]*=(?:{_WORD})?[ \t]+)*"
-    rf"(?:(?:{_BARE}*/)?python3(?:\.\d+)?[ \t]+)?"
+)
+_PYTHON = rf"(?:{_BARE}*/)?python3(?:\.\d+)?[ \t]+"
+_LEAD_OUT = r"(?:[ \t]+2>&1)?\s*\Z"
+_PACT_WAIT_SHAPE = re.compile(
+    _LEAD_IN
+    + rf"(?:{_PYTHON})?"
     rf"(?P<script>{_WORD})[ \t]+"
     rf"--team[ \t]+{_WORD}[ \t]+--task[ \t]+{_WORD}[ \t]+"
     rf"--predicate[ \t]+{_WORD}[ \t]+--deadline[ \t]+{_WORD}"
-    r"(?:[ \t]+2>&1)?\s*\Z",
+    + _LEAD_OUT,
     re.ASCII,
 )
 
@@ -398,6 +411,49 @@ def is_wait_watcher_command(command: Any) -> bool:
     except ValueError:
         return False
     return len(script) == 1 and os.path.basename(script[0]) == "pact_wait.py"
+
+
+# --- the holder wait: one builder, one classifier ---------------------------
+
+# Blocks until the lock on the named file is released, then returns.
+_HOLDER_WAIT_CODE = "import fcntl,sys;fcntl.flock(open(sys.argv[1]),fcntl.LOCK_SH)"
+_HOLDER_WAIT_SHAPE = re.compile(
+    _LEAD_IN + _PYTHON
+    + rf"-c[ \t]+(?P<code>{_WORD})[ \t]+(?P<lock>{_WORD})"
+    + _LEAD_OUT,
+    re.ASCII,
+)
+_WATCHER_LOCK_NAME = re.compile(r"wait-[0-9a-f]{64}\.lock\Z")
+
+
+def holder_wait_command(lock_path: object) -> str:
+    """A command that returns when the watcher holding `lock_path` exits.
+    Run as a tracked background task it gives its launcher the wake the
+    holder's own exit gives only to the agent that armed the holder. It
+    waits on the held lock itself, so it works when the holder's pid
+    cannot be read."""
+    return f"python3 -c {_arg(_HOLDER_WAIT_CODE)} {_arg(lock_path)}"
+
+
+def is_holder_wait_command(command: Any) -> bool:
+    """True iff `command` IS the holder wait holder_wait_command builds:
+    python3 running exactly that code on one watcher lock file, each of the
+    two values one shell-inert word, inside the same wrapper the watcher
+    shape admits and nothing else."""
+    if not isinstance(command, str):
+        return False
+    match = _HOLDER_WAIT_SHAPE.match(command)
+    if match is None:
+        return False
+    try:
+        code, lock = shlex.split(match.group("code")), shlex.split(match.group("lock"))
+    except ValueError:
+        return False
+    return (
+        code == [_HOLDER_WAIT_CODE]
+        and len(lock) == 1
+        and _WATCHER_LOCK_NAME.match(os.path.basename(lock[0])) is not None
+    )
 
 
 # --- one identity source for both arm-command producers --------------------

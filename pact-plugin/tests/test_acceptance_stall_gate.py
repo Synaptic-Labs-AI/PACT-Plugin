@@ -43,6 +43,17 @@ TERMINAL_SUFFIX = (
     "jq .metadata.teachback_submit); a repeat is denied. Stopping a "
     "task's owner is allowed but does not clear this stop."
 )
+ACCOUNT = TERMINAL_PREFIX.split("turn is ended. ")[1]
+WRAPPER_STOPPED_PREFIX = (
+    "PACT acceptance-stall: this wrapper call is allowed and not counted, "
+    "and the stop is in force. " + ACCOUNT
+)
+WRAPPER_UNDECIDED_PREFIX = (
+    "PACT acceptance-stall: this wrapper call is allowed and not counted. "
+    "Valid teachbacks await acceptance and the pending set did not change "
+    "over the last 2 wrapper calls. Pending: "
+)
+WRAPPER_UNDECIDED_SUFFIX = TERMINAL_SUFFIX.split(" Asking the user")[0]
 NOTICE_SUFFIX = (
     " and was counted as a non-resolution call. A wake is a SendMessage whose "
     "recipient is the task owner's name and whose message is plain text "
@@ -342,14 +353,26 @@ def _notice(owner: str, *task_ids: str) -> str:
     )
 
 
-def _noticed(proc: subprocess.CompletedProcess, notice: str) -> None:
-    """An allowed, counted message that tells the lead the wake form."""
-    assert _output(proc) == {
+def _context(proc: subprocess.CompletedProcess) -> str:
+    """The text of an allowed call that carries context for the lead."""
+    output = _output(proc)
+    text = output["hookSpecificOutput"]["additionalContext"]
+    assert output == {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
-            "additionalContext": notice,
+            "additionalContext": text,
         },
     }
+    return text
+
+
+def _noticed(proc: subprocess.CompletedProcess, notice: str) -> None:
+    """An allowed, counted message that tells the lead the wake form."""
+    assert _context(proc) == notice
+
+
+def _named(*numbers: int) -> str:
+    return ", ".join(f"Task #{100 + n} (coder-{n})" for n in numbers)
 
 
 def _fail_open(proc: subprocess.CompletedProcess) -> None:
@@ -499,7 +522,7 @@ def test_wake_is_bound_to_the_decision_task_across_two_pending_gates(seam):
     _noticed(seam.invoke("SendMessage", unrelated), _notice("coder-1", "101"))
     assert seam.stall()["count"] == 1
     wrong_task = {"to": "coder-1", "message": "Task #102 resolution wake"}
-    _noticed(seam.invoke("SendMessage", wrong_task), _notice("coder-1", "101"))
+    _allow(seam.invoke("SendMessage", wrong_task))  # told once already
     assert seam.stall()["count"] == 2
 
     wake = seam.wake_input()
@@ -924,30 +947,131 @@ def test_stop_reason_bounds_the_named_list():
     assert ", and 3 more" in reason
 
 
-UNCOUNTED = ["AskUserQuestion", "ToolSearch", "REPL", "Poll"]
+UNCOUNTED = ["AskUserQuestion", "ToolSearch"]
+WRAPPERS = ["REPL", "Poll"]
 
 
 def test_uncounted_tools_are_the_escalation_loading_and_wrapper_tools():
     import acceptance_stall_gate
 
     assert acceptance_stall_gate._UNCOUNTED_TOOLS == frozenset(UNCOUNTED)
+    assert acceptance_stall_gate._WRAPPER_TOOLS == frozenset(WRAPPERS)
 
 
 @pytest.mark.parametrize("role", ["lead", "plain"])
 @pytest.mark.parametrize("tool_name", UNCOUNTED)
-def test_escalation_loading_and_wrapper_tools_are_never_counted_or_denied(
+def test_escalation_and_tool_loading_are_never_counted_or_denied(
     seam, tool_name, role
 ):
-    """A wrapper's inner calls fire their own frames, so the wrapper call is
-    neither counted nor denied, before the stop or after it."""
     for _ in range(4):
-        _allow(seam.invoke(tool_name, {"code": "anything"}, role=role))
+        _allow(seam.invoke(tool_name, {"query": "anything"}, role=role))
     assert not seam.state_path.exists()
     before = seam.seed_stopped()
     for _ in range(4):
-        _allow(seam.invoke(tool_name, {"code": "anything"}, role=role))
+        _allow(seam.invoke(tool_name, {"query": "anything"}, role=role))
     assert seam.state_path.read_bytes() == before
     _terminal(seam.invoke("TaskList", {}))  # the stop itself is still in force
+
+
+# --- wrapper calls --------------------------------------------------------------
+
+
+def _wrapper_section(seam: Seam, role: str) -> dict:
+    state = json.loads(seam.state_path.read_text(encoding="utf-8"))
+    return state[LEAD_TYPE if role == "lead" else ""]
+
+
+@pytest.mark.parametrize("role", ["lead", "plain"])
+@pytest.mark.parametrize("tool_name", WRAPPERS)
+def test_wrapper_only_stall_is_told_from_the_third_call_and_never_denied(
+    seam, tool_name, role
+):
+    """A lead that only polls, or runs scripts that call no tool, makes no
+    counted call at all. Two wrapper calls pass in silence, as two counted
+    calls do; each later one is allowed with the pending gates named."""
+    for _ in range(2):
+        _allow(seam.invoke(tool_name, {"code": "anything"}, role=role))
+    settled = seam.state_path.read_bytes()
+    assert "acceptance_stall" not in _wrapper_section(seam, role)
+    for _ in range(4):
+        text = _context(seam.invoke(tool_name, {"code": "anything"}, role=role))
+        assert text == (
+            WRAPPER_UNDECIDED_PREFIX + _named(1, 2, 3, 4, 5) + WRAPPER_UNDECIDED_SUFFIX
+        )
+    assert seam.state_path.read_bytes() == settled  # the notice writes nothing
+    # The wrapper tally never feeds the stop: two counted calls are still free.
+    for _ in range(2):
+        _allow(seam.invoke("TaskList", {}, role=role))
+    _terminal(seam.invoke("TaskList", {}, role=role))
+
+
+@pytest.mark.parametrize("tool_name", WRAPPERS)
+def test_mixed_wrapper_tools_share_one_tally(seam, tool_name):
+    other = WRAPPERS[1 - WRAPPERS.index(tool_name)]
+    _allow(seam.invoke(tool_name, {}))
+    _allow(seam.invoke(other, {}))
+    _context(seam.invoke(tool_name, {}))
+
+
+@pytest.mark.parametrize("role", ["lead", "plain"])
+@pytest.mark.parametrize("tool_name", WRAPPERS)
+def test_wrapper_call_while_stopped_is_allowed_with_the_stop_account(
+    seam, tool_name, role
+):
+    """Not before the stop, and in the stop text's own words once it is in
+    force; the call leaves the state byte-identical."""
+    _allow(seam.invoke(tool_name, {"code": "anything"}, role=role))
+    for _ in range(2):
+        _allow(seam.invoke("TaskList", {}, role=role))
+    reason = _terminal(seam.invoke("TaskList", {}, role=role))
+    stopped = seam.state_path.read_bytes()
+    for _ in range(4):
+        text = _context(seam.invoke(tool_name, {"code": "anything"}, role=role))
+        assert text == WRAPPER_STOPPED_PREFIX + _named(1, 2, 3, 4, 5) + TERMINAL_SUFFIX
+        assert text.split("stop is in force. ")[1] == reason.split("turn is ended. ")[1]
+    assert seam.state_path.read_bytes() == stopped
+    _terminal(seam.invoke("TaskList", {}, role=role))  # the stop is still in force
+    # A stop for another pending set is not in force for this one.
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101"), role=role))
+    seam.land("101", status="completed")
+    _allow(seam.invoke(tool_name, {"code": "anything"}, role=role))
+
+
+def test_wrapper_notice_follows_the_pending_set(seam):
+    """A decision restarts the silent calls and drops the decided gate from
+    the notice; with nothing pending a wrapper call says nothing."""
+    for _ in range(2):
+        _allow(seam.invoke("Poll", {}))
+    assert "Task #101 (coder-1)" in _context(seam.invoke("Poll", {}))
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    seam.land("101", status="completed")
+    for _ in range(2):
+        _allow(seam.invoke("Poll", {}))
+    text = _context(seam.invoke("REPL", {}))
+    assert text == WRAPPER_UNDECIDED_PREFIX + _named(2, 3, 4, 5) + WRAPPER_UNDECIDED_SUFFIX
+    for number in range(2, 6):
+        seam.land(str(100 + number), status="completed")
+    for _ in range(4):
+        _allow(seam.invoke("Poll", {}))
+
+
+def test_wrapper_frames_of_teammates_and_plain_sessions_say_nothing(seam):
+    before = seam.seed_stopped()
+    _allow(seam.invoke("REPL", {}, role="teammate"))
+    _allow(seam.invoke(
+        "Poll", {}, role="plain", session_id="eeeeeeee-0000-4000-8000-000000000105"
+    ))
+    assert seam.state_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("seen", [
+    "garbage", {"count": True}, {"count": -1}, {"count": 2},
+    {"signature": "another set", "count": 2},
+])
+def test_wrapper_tally_the_gate_cannot_use_starts_over(seam, seen):
+    seam.write_state({LEAD_TYPE: {"acceptance_wrappers": seen}})
+    _allow(seam.invoke("Poll", {}))
+    assert seam.section()["acceptance_wrappers"]["count"] == 1
 
 
 def _stopped_lead_needs(seam: Seam) -> dict:
@@ -976,7 +1100,11 @@ def _stopped_lead_needs(seam: Seam) -> dict:
 ])
 def test_every_call_a_stopped_lead_needs_is_allowed(seam, need):
     seam.seed_stopped()
-    _allow(seam.invoke(*_stopped_lead_needs(seam)[need]))
+    output = _output(seam.invoke(*_stopped_lead_needs(seam)[need]))
+    assert "continue" not in output
+    assert "permissionDecision" not in output.get("hookSpecificOutput", {})
+    if not need.startswith("wrapper"):
+        assert output == {"suppressOutput": True}
 
 
 def test_paired_wake_is_allowed_while_stopped_in_each_accepted_form(seam):
@@ -1061,14 +1189,56 @@ def test_stop_text_matches_behaviour_on_the_trip_and_on_later_calls(seam):
     ids=["no-task", "structured-object", "hash-without-task", "longer-id"],
 )
 def test_counted_message_to_an_owner_with_an_unsent_wake_names_the_form(seam, message):
+    """Once per decision: the notice does not follow later messages."""
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
     near_miss = {"to": "coder-1", "message": message}
     _noticed(seam.invoke("SendMessage", near_miss), _notice("coder-1", "101"))
     assert seam.stall()["count"] == 1
     assert "message_sha256" not in seam.section()["acceptance_wakes"]["101"]
-    _noticed(seam.invoke("SendMessage", near_miss), _notice("coder-1", "101"))
-    _terminal(seam.invoke("SendMessage", near_miss), " " + _notice("coder-1", "101"))
+    _allow(seam.invoke("SendMessage", near_miss))
+    assert seam.stall()["count"] == 2
+    _terminal(seam.invoke("SendMessage", near_miss))
     _allow(seam.invoke("SendMessage", seam.wake_input("coder-1")))  # still free
+
+
+def test_near_miss_denied_at_the_bound_is_told_once_in_the_stop_text(seam):
+    """The other order: the first near miss is the denied call."""
+    seam.seed_stopped()
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    near_miss = {"to": "coder-1", "message": "accepted, carry on"}
+    _terminal(seam.invoke("SendMessage", near_miss), " " + _notice("coder-1", "101"))
+    told = seam.state_path.read_bytes()
+    _terminal(seam.invoke("SendMessage", near_miss))
+    assert seam.state_path.read_bytes() == told
+    assert "message_sha256" not in seam.section()["acceptance_wakes"]["101"]
+    _allow(seam.invoke("SendMessage", seam.wake_input("coder-1")))  # still free
+
+
+def test_notice_is_per_decision_not_per_owner(seam):
+    """A later decision for the same owner, or the same decision made again,
+    is a new exchange and is told once more; an old one is not repeated."""
+    seam.add_gate(6)
+    seam.land("106", owner="coder-1")
+    unrelated = {"to": "coder-1", "message": "unrelated status"}
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    _noticed(seam.invoke("SendMessage", unrelated), _notice("coder-1", "101"))
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("106")))
+    _noticed(seam.invoke("SendMessage", unrelated), _notice("coder-1", "106"))
+    _terminal(seam.invoke("SendMessage", unrelated))
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("106")))
+    _terminal(seam.invoke("SendMessage", unrelated), " " + _notice("coder-1", "106"))
+    for wake in ("Task #101 accepted", "Task #106 accepted"):
+        _allow(seam.invoke("SendMessage", {"to": "coder-1", "message": wake}))
+
+
+def test_two_unsent_wakes_of_one_owner_are_named_together_once(seam):
+    seam.add_gate(6)
+    seam.land("106", owner="coder-1")
+    unrelated = {"to": "coder-1", "message": "unrelated status"}
+    for task_id in ("101", "106"):
+        _allow(seam.invoke("TaskUpdate", seam.accept_input(task_id)))
+    _noticed(seam.invoke("SendMessage", unrelated), _notice("coder-1", "101", "106"))
+    _allow(seam.invoke("SendMessage", unrelated))
 
 
 @pytest.mark.parametrize(
@@ -1242,6 +1412,29 @@ def test_wake_reference_is_case_insensitive_but_bound_to_the_exact_id(seam):
     assert seam.stall()["count"] == 1
     lower_case = {"to": "coder-1", "message": "teachback accepted on task #101."}
     _allow(seam.invoke("SendMessage", lower_case))
+    assert seam.stall()["count"] == 1
+
+
+
+@pytest.mark.parametrize("message", ["Task #101 accepted", "accepted task 101", "Task#101 accepted"])
+def test_wake_reference_forms_with_a_separator_are_free(seam, message):
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    seam.land("101", status="completed")
+    _allow(seam.invoke("SendMessage", {"to": "coder-1", "message": message}))
+    assert "acceptance_stall" not in json.loads(seam.state_path.read_text())[LEAD_TYPE]
+
+
+@pytest.mark.parametrize("message", ["accepted task101", "see task101.json"])
+def test_task_glued_to_the_id_is_not_a_wake_and_keeps_the_real_one_free(seam, message):
+    """A near miss is counted and records nothing on the credit, so the real
+    wake that follows is still the free one."""
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    seam.land("101", status="completed")
+    glued = {"to": "coder-1", "message": message}
+    _noticed(seam.invoke("SendMessage", glued), _notice("coder-1", "101"))
+    assert seam.stall()["count"] == 1
+    assert seam.section()["acceptance_wakes"]["101"].get("message_sha256") is None
+    _allow(seam.invoke("SendMessage", seam.wake_input()))
     assert seam.stall()["count"] == 1
 
 

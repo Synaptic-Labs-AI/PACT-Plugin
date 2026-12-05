@@ -1463,6 +1463,113 @@ def test_blocked_diagnostic_reports_the_deciding_read(
     assert "open_ids=['1']" in diagnostic
 
 
+_CORRUPT = "{"
+_OPEN_BLOCKER = json.dumps({"status": "in_progress"})
+_DONE_BLOCKER = json.dumps({"status": "completed"})
+_BLOCKED_TARGET = json.dumps({"blockedBy": ["1"], "metadata": {}})
+
+
+@pytest.mark.parametrize(
+    "first,steps,expected,said,unsaid",
+    [
+        # One blocked read after a bad read is one blocked read: tolerated.
+        (_CORRUPT, [("7", _BLOCKED_TARGET), ("1", _DONE_BLOCKER)],
+         "EXIT_EXPIRED", "pact-wait EXPIRED", "TERMINAL"),
+        (None, [("7", _BLOCKED_TARGET), ("1", _DONE_BLOCKER)],
+         "EXIT_EXPIRED", "pact-wait EXPIRED", "TERMINAL"),
+        (_BLOCKED_TARGET, [("7", _CORRUPT), ("7", _BLOCKED_TARGET), ("1", _DONE_BLOCKER)],
+         "EXIT_EXPIRED", "pact-wait EXPIRED", "TERMINAL"),
+        # Two blocked reads in a row end the watch whatever came before.
+        (_CORRUPT, [("7", _BLOCKED_TARGET), None],
+         "EXIT_TERMINAL", "target_blocked on 2 consecutive reads", "target_corrupt"),
+        # Two bad reads of different kinds end it, and the line names both.
+        (None, [("7", _CORRUPT)],
+         "EXIT_TERMINAL",
+         "target_missing then target_corrupt on 2 consecutive reads — "
+         "persistent, not mid-rewrite",
+         "target_blocked"),
+    ],
+    ids=["corrupt-blocked", "missing-blocked", "blocked-corrupt-blocked",
+         "corrupt-blocked-blocked", "missing-corrupt"],
+)
+def test_mixed_transient_reads_count_blocked_on_its_own_and_say_what_was_read(
+    tmp_path, monkeypatch, capsys, first, steps, expected, said, unsaid
+):
+    """Real files, one scripted state per read: `first` is the target on
+    the first read (None: absent), each step rewrites one file before the
+    next read."""
+    team = tmp_path / "team-a"
+    team.mkdir()
+    (team / "1.json").write_text(_OPEN_BLOCKER, encoding="utf-8")
+    if first is not None:
+        (team / "7.json").write_text(first, encoding="utf-8")
+    queue = list(steps)
+
+    def _step(_seconds):
+        if queue:
+            step = queue.pop(0)
+            if step is not None:
+                (team / f"{step[0]}.json").write_text(step[1], encoding="utf-8")
+
+    monkeypatch.setattr(pact_wait.time, "sleep", _step)
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 0.05,
+        tasks_base_dir=str(tmp_path), poll_interval=0.01,
+    ) == getattr(pact_wait, expected)
+    diagnostic = capsys.readouterr().err
+    assert said in diagnostic
+    assert unsaid not in diagnostic
+
+
+def _persistent_state(team, outcome):
+    """Leave real files that read as `outcome` on every read."""
+    target, blocker = team / "7.json", team / "1.json"
+    if outcome == wait_target.EVAL_TARGET_CORRUPT:
+        target.write_text(_CORRUPT, encoding="utf-8")
+    elif outcome == wait_target.EVAL_TARGET_UNREADABLE:
+        elsewhere = team / "elsewhere.json"
+        elsewhere.write_text(json.dumps(_handoff_task("x")), encoding="utf-8")
+        target.symlink_to(elsewhere)
+    elif outcome == wait_target.EVAL_TARGET_BLOCKED:
+        target.write_text(_BLOCKED_TARGET, encoding="utf-8")
+        blocker.write_text(_OPEN_BLOCKER, encoding="utf-8")
+    elif outcome == wait_target.EVAL_TARGET_REACHABILITY_UNKNOWN:
+        target.write_text(_BLOCKED_TARGET, encoding="utf-8")
+        blocker.write_text(_CORRUPT, encoding="utf-8")
+
+
+@pytest.mark.parametrize("outcome", [
+    wait_target.EVAL_TARGET_MISSING,
+    wait_target.EVAL_TARGET_CORRUPT,
+    wait_target.EVAL_TARGET_UNREADABLE,
+    wait_target.EVAL_TARGET_BLOCKED,
+    wait_target.EVAL_TARGET_REACHABILITY_UNKNOWN,
+])
+def test_terminal_line_wording_for_each_tolerated_outcome(
+    tmp_path, monkeypatch, capsys, outcome
+):
+    """The whole clause the reader acts on, for every outcome that is
+    tolerated once: which outcome, how many reads, and that it persisted."""
+    team = tmp_path / "team-a"
+    team.mkdir()
+    _persistent_state(team, outcome)
+    monkeypatch.setattr(pact_wait.time, "sleep", lambda _seconds: None)
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 5,
+        tasks_base_dir=str(tmp_path), poll_interval=0.01,
+    ) == pact_wait.EXIT_TERMINAL
+    line = capsys.readouterr().err
+    assert (
+        "pact-wait TERMINAL: cannot watch task 7 (team team-a, predicate "
+        f"'handoff'): {outcome} on 2 consecutive reads — persistent, not "
+        "mid-rewrite"
+    ) in line
+    assert ("open_ids=" in line) is (outcome in (
+        wait_target.EVAL_TARGET_BLOCKED,
+        wait_target.EVAL_TARGET_REACHABILITY_UNKNOWN,
+    ))
+
+
 def test_blocked_on_two_reads_is_terminal_and_unblock_rearm_succeeds(
     tmp_path, monkeypatch, capsys
 ):
@@ -2181,7 +2288,7 @@ def test_duplicate_line_ends_with_a_wait_that_returns_when_the_holder_exits(
         second = _watch(tasks_base, env, 0.5)
         assert second.returncode == pact_wait.EXIT_TERMINAL, second.stderr
         command = second.stderr.rstrip("\n").rsplit("\n", 1)[-1]
-        assert command.startswith("python3 -c "), second.stderr
+        assert wait_target.is_holder_wait_command(command), second.stderr
         waiter = subprocess.Popen(
             command.replace("python3", shlex.quote(sys.executable), 1),
             shell=True, stderr=subprocess.PIPE, text=True,

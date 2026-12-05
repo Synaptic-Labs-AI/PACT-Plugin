@@ -10,7 +10,8 @@ The hook runs on every tool call of every session, so a frame of another event,
 an uncounted tool, a frame whose agent_type is not a lead spelling, or a frame
 with no agent_type in a session that can resolve no team exits before the
 shared package is imported. A frame with a lead agent_type, or an untyped one
-in a session that may resolve a team, pays for that import.
+in a session that may resolve a team, pays for that import; that includes a
+wrapper call, which is allowed either way but is told when the stop is in force.
 """
 
 from __future__ import annotations
@@ -35,10 +36,18 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _LEAD_AGENT_TYPES = frozenset({"PACT:pact-orchestrator", "pact-orchestrator"})
 # Never counted and never denied. AskUserQuestion hands control to the user and
 # ToolSearch loads a tool definition (the accept/reject tool itself may need
-# loading). REPL and Poll are wrappers: each tool call made inside one fires
-# its own frame and is judged there, and a lead that reaches every tool through
-# a wrapper could decide nothing if the wrapper itself were denied.
-_UNCOUNTED_TOOLS = frozenset({"AskUserQuestion", "ToolSearch", "REPL", "Poll"})
+# loading).
+_UNCOUNTED_TOOLS = frozenset({"AskUserQuestion", "ToolSearch"})
+# Wrappers, also never counted and never denied: each tool call made inside one
+# fires its own frame and is judged there, the harness adds Poll calls the lead
+# did not choose, and a lead that reaches every tool through a wrapper could
+# decide nothing if the wrapper were denied. A lead that only polls, or runs
+# scripts that call no tool, would then never be told anything, so a wrapper
+# call is allowed with a notice of what is pending once the stop is in force,
+# or once two wrapper calls have passed with the pending set unchanged.
+_WRAPPER_TOOLS = frozenset({"REPL", "Poll"})
+_WRAPPER_FIELD = "acceptance_wrappers"
+_SILENT_WRAPPER_CALLS = _MAX_NON_RESOLUTION - 1
 _DECISIONS = ("accepted", "rejected", "deleted")
 # The documented shell spelling of the config root, as a pattern: it is matched
 # against a command the lead typed and is never shown to anyone.
@@ -430,7 +439,7 @@ def _matching_wake(
     """The credited task this message wakes and the message hash, or None.
 
     A wake goes to the decided task's owner, names the task ("Task #<id>"; the
-    hash may be left out) and follows a decision whose frame this hook saw.
+    hash or the space may be left out, not both) and follows a decision whose frame this hook saw.
     Once a wake is recorded, only the same message again is credited, so a
     retry after a send failure stays free.
     """
@@ -453,7 +462,8 @@ def _matching_wake(
             or credit.get("message_sha256") not in (None, digest)
         ):
             continue
-        reference = rf"\btask\s?#?{re.escape(task_id)}\b"
+        # A separator is required: "task101" or "task101.json" is not a wake.
+        reference = rf"\btask(?:\s*#|\s+){re.escape(task_id)}\b"
         if re.search(reference, message, re.IGNORECASE) is None:
             continue
         if _decision_uncontradicted(team, task_id, credit):
@@ -489,13 +499,15 @@ def _recipient_name(tool_input: object, teams: tuple[str, ...]) -> object:
         return tool_input
     name = recipient.strip()
     for team in teams:
-        if team and name.endswith("@" + team):
+        if name.endswith("@" + team):
             return dict(tool_input, to=name[: -len(team) - 1])
     return tool_input
 
 
 def _unsent_wakes(credits: dict, team: str, tool_input: object) -> list[str]:
-    """The decided tasks of this message's recipient whose wake is unsent."""
+    """The decided tasks of this message's recipient whose wake is unsent and
+    whose owner has not yet drawn the near-miss notice: one notice per
+    decision, so it does not follow every later message to that owner."""
     recipient = tool_input.get("to") if isinstance(tool_input, dict) else None
     if not isinstance(recipient, str):
         return []
@@ -506,6 +518,7 @@ def _unsent_wakes(credits: dict, team: str, tool_input: object) -> list[str]:
         and credit["team"] == team
         and credit["owner"].strip() == recipient.strip()
         and credit.get("message_sha256") is None
+        and not credit.get("noticed")
         and _decision_uncontradicted(team, task_id, credit)
     ]
 
@@ -629,14 +642,20 @@ def _advance_persisted(
 
         current = section.get("acceptance_stall")
         new, terminal = advance_stall(current, team=team, signature=signature)
-        # A denied message was never sent, so it retires nothing.
-        if wake_input is not None and not terminal and kept != credits:
-            section = dict(section)
-            section[_WAKE_FIELD] = kept
-        elif new == current:
+        new_section = dict(section, acceptance_stall=new)
+        if wake_input is not None:
+            # A denied message was never sent, so it retires nothing.
+            left = credits if terminal else kept
+            left = {
+                task_id: dict(credit, noticed=True) if task_id in unsent else credit
+                for task_id, credit in left.items()
+            }
+            if left != credits:
+                new_section[_WAKE_FIELD] = left
+        if new_section == section:
             return json.dumps(data), False, (terminal, unsent)
         return (
-            _with_section_key(data, section, agent_key, "acceptance_stall", new),
+            json.dumps(dict(data, **{agent_key: new_section})),
             True,
             (terminal, unsent),
         )
@@ -644,8 +663,46 @@ def _advance_persisted(
     return _update_state(frame, apply)
 
 
-def terminal_reason(pending: list[PendingTeachback]) -> str:
-    """The stop text, naming the gates the lead has to decide."""
+def _wrapper_call(frame: dict, team: str, pending: list[PendingTeachback]) -> str:
+    """What a wrapper call is told: "stopped" while the stop is in force,
+    "undecided" from the third wrapper call under one pending set, else "".
+    The tally of wrapper calls feeds only this notice, never the stop: it is
+    written for the first two calls and nothing is written after that."""
+    signature = _signature(pending)
+
+    def apply(data: dict, section: dict, agent_key: str):
+        stall = section.get("acceptance_stall")
+        if (
+            _valid_stall(stall)
+            and stall["team"] == team
+            and stall["signature"] == signature
+            and stall["stopped"]
+        ):
+            return json.dumps(data), False, "stopped"
+        seen = section.get(_WRAPPER_FIELD)
+        count = seen.get("count") if isinstance(seen, dict) else None
+        if (
+            not isinstance(count, int)
+            or isinstance(count, bool)
+            or count < 0
+            or seen.get("signature") != signature
+        ):
+            count = 0
+        if count >= _SILENT_WRAPPER_CALLS:
+            return json.dumps(data), False, "undecided"
+        seen = {"signature": signature, "count": count + 1}
+        return (
+            _with_section_key(data, section, agent_key, _WRAPPER_FIELD, seen),
+            True,
+            "",
+        )
+
+    return _update_state(frame, apply)
+
+
+def _pending_account(pending: list[PendingTeachback]) -> str:
+    """The pending gates and the calls that decide them, as every notice of
+    this hook names them."""
     named = ", ".join(
         f"Task #{entry.task_id[:40]} ({' '.join(entry.owner.split())[:60]})"
         for entry in pending[:_MAX_NAMED_PENDING]
@@ -654,17 +711,54 @@ def terminal_reason(pending: list[PendingTeachback]) -> str:
     if more > 0:
         named += f", and {more} more"
     return (
-        "PACT acceptance-stall: this call was denied and did not run, and this "
-        f"turn is ended. {_MAX_NON_RESOLUTION - 1} non-resolution calls were "
-        "already allowed while these valid teachbacks await acceptance, and "
-        "every further one is denied until the pending set changes. "
         f"Pending: {named}. "
         "Accept or reject each pending teachback and send its paired wake, "
-        "or delete the task. Asking the user is allowed. Each pending task's "
+        "or delete the task."
+    )
+
+
+def _stop_account(pending: list[PendingTeachback]) -> str:
+    """What happened and what clears the stop, as each stop notice says it."""
+    return (
+        f"{_MAX_NON_RESOLUTION - 1} non-resolution calls were "
+        "already allowed while these valid teachbacks await acceptance, and "
+        "every further one is denied until the pending set changes. "
+        + _pending_account(pending)
+        + " Asking the user is allowed. Each pending task's "
         "file may be read once (Read, or the documented cat piped to "
         "jq .metadata.teachback_submit); a repeat is denied. Stopping a "
         "task's owner is allowed but does not clear this stop."
     )
+
+
+def terminal_reason(pending: list[PendingTeachback]) -> str:
+    """The stop text, naming the gates the lead has to decide."""
+    return (
+        "PACT acceptance-stall: this call was denied and did not run, and this "
+        "turn is ended. " + _stop_account(pending)
+    )
+
+
+def wrapper_notice(pending: list[PendingTeachback], stopped: bool) -> str:
+    """What a wrapper call is told: the stop's own account while the stop is
+    in force, else that nothing was decided over the last wrapper calls."""
+    head = "PACT acceptance-stall: this wrapper call is allowed and not counted"
+    if stopped:
+        return f"{head}, and the stop is in force. " + _stop_account(pending)
+    return (
+        f"{head}. Valid teachbacks await acceptance and the pending set did "
+        f"not change over the last {_SILENT_WRAPPER_CALLS} wrapper calls. "
+        + _pending_account(pending)
+    )
+
+
+def _allow_with_context(text: str) -> None:
+    print(json.dumps({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "additionalContext": text,
+        },
+    }))
 
 
 def _terminal(pending: list[PendingTeachback], notice: str = "") -> None:
@@ -718,6 +812,13 @@ def main() -> int:
             print(_ALLOW_OUTPUT)
             return 0
         pending = pending_teachbacks(identity.store_team, identity.member_team)
+        if isinstance(tool_name, str) and tool_name in _WRAPPER_TOOLS:
+            told = _wrapper_call(frame, identity.store_team, pending) if pending else ""
+            if told:
+                _allow_with_context(wrapper_notice(pending, told == "stopped"))
+            else:
+                print(_ALLOW_OUTPUT)
+            return 0
         tool_input = frame.get("tool_input")
         decision = resolution_decision(tool_name, tool_input, pending)
         if decision is not None:
@@ -748,12 +849,7 @@ def main() -> int:
         if terminal:
             _terminal(pending, notice)
         elif notice:
-            print(json.dumps({
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "additionalContext": notice,
-                },
-            }))
+            _allow_with_context(notice)
         else:
             print(_ALLOW_OUTPUT)
         return 0
