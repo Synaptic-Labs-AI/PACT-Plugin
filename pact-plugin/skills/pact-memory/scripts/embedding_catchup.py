@@ -206,9 +206,10 @@ def get_unembedded_memories(
         # with no `memories` table yet is a first use, and is still
         # initialised here as before.
         with db_connection() as conn:
-            has_schema = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'"
-            ).fetchone() is not None
+            schema = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='memories'"
+            ).fetchone()
+            has_schema = schema is not None
             with read_only_scope() if has_schema else nullcontext():
                 ensure_initialized(conn)
 
@@ -254,6 +255,9 @@ def get_unembedded_memories(
                 query = "SELECT m.id FROM memories m WHERE 1"
             params: List[Any] = []
 
+            # A MEMORY WITH NO TEXT IS NOT PENDING: it never gets a vector, so
+            # listing it would put it ahead of every later memory forever.
+            query += _has_text_clause(schema[0] if schema else None)
             if project_id is not None:
                 query += " AND m.project_id = ?"
                 params.append(project_id)
@@ -277,6 +281,81 @@ def get_unembedded_memories(
     except Exception as e:
         logger.debug(f"Error getting unembedded memories: {e}")
         return UnembeddedResult(reason=UnembeddedResult.QUERY_FAILED)
+
+
+# The columns `MemoryObject.get_searchable_text` draws embedding text from.
+# The last three list columns were added by a migration, which a read does
+# not run, so an older store may lack them.
+_TEXT_COLUMNS = ("context", "goal")
+_LIST_TEXT_COLUMNS = ("active_tasks", "lessons_learned", "decisions", "entities")
+_MIGRATED_LIST_TEXT_COLUMNS = (
+    "reasoning_chains", "agreements_reached", "disagreements_resolved",
+)
+
+
+def _has_text_clause(schema_sql: Optional[str]) -> str:
+    """SQL keeping only memories that may hold text to embed: a non-empty
+    context or goal, or a list column that is not empty. `schema_sql` is the
+    stored CREATE TABLE text of `memories`; a migrated column is named only
+    when that text holds it (None: a store about to be created, which gets
+    them all). Whitespace alone is not text. A list column is judged only by
+    being empty or not: one whose items yield no text is still listed here,
+    and `embed_pending_memories` steps over it."""
+    lists = _LIST_TEXT_COLUMNS + tuple(
+        column for column in _MIGRATED_LIST_TEXT_COLUMNS
+        if schema_sql is None or column in str(schema_sql)
+    )
+    tests = [
+        f"trim(coalesce(m.{column}, ''), char(9, 10, 13, 32)) != ''"
+        for column in _TEXT_COLUMNS
+    ]
+    tests += [f"coalesce(m.{column}, '') NOT IN ('', '[]', 'null')" for column in lists]
+    return f" AND ({' OR '.join(tests)})"
+
+
+def _move_stranded_vectors(project_id: Optional[str] = None) -> int:
+    """Move each vector stored under a project id other than its memory's to
+    the memory's id, with the SAME stored blob: no model runs and no batch
+    size applies. Covers `project_id` when given and the projects a read
+    covers, as the pending query does. Returns how many moved; a failure
+    moves none (nothing is committed) and never raises."""
+    moved = 0
+    try:
+        with db_connection() as conn:
+            load_sqlite_vec(conn)
+            query = (
+                "SELECT m.id, m.project_id FROM memories m "
+                "JOIN vec_memories v ON v.memory_id = m.id "
+                "WHERE v.project_id IS NOT m.project_id"
+            )
+            params: List[Any] = []
+            if project_id is not None:
+                query += " AND m.project_id = ?"
+                params.append(project_id)
+            scope = catchup_projects_bound()
+            if scope is not None:
+                if not scope:
+                    return 0
+                query += f" AND m.project_id IN ({', '.join('?' for _ in scope)})"
+                params.extend(scope)
+            for memory_id, project in conn.execute(query, params).fetchall():
+                vector = conn.execute(
+                    "SELECT embedding FROM vec_memories WHERE memory_id = ?", (memory_id,)
+                ).fetchone()
+                if vector is None:
+                    continue
+                # A vec0 partition key cannot be updated in place.
+                conn.execute("DELETE FROM vec_memories WHERE memory_id = ?", (memory_id,))
+                conn.execute(
+                    "INSERT INTO vec_memories (memory_id, project_id, embedding) VALUES (?, ?, ?)",
+                    (memory_id, project, vector[0]),
+                )
+                moved += 1
+            conn.commit()
+    except Exception as exc:  # noqa: BLE001 - the model path still repairs them
+        logger.debug(f"Stranded vectors not moved: {exc}")
+        return 0
+    return moved
 
 
 def embed_single_memory(memory_id: str) -> bool:
@@ -517,21 +596,57 @@ def embed_pending_memories(
         result["unembedded_unknown"] = UnembeddedResult.NO_VECTOR_TABLE
         return result
 
+    # A VECTOR STRANDED UNDER ANOTHER PROJECT ID (a rekey that could not open
+    # the vector table) is moved, not re-embedded; what is still pending after
+    # the move is what the model runs for.
+    if _move_stranded_vectors(project_id):
+        unembedded = get_unembedded_memories(project_id=project_id, limit=limit)
+        if not unembedded:
+            return result
+
     logger.debug(f"Found {len(unembedded)} unembedded memories to process")
 
-    # Process serially, stop on first failure
-    for memory_id in unembedded:
-        try:
-            success = embed_single_memory(memory_id)
-            if success:
-                result["processed"] += 1
-            else:
+    # Process serially, stop on first failure. A MEMORY WITH NOTHING TO EMBED
+    # IS NOT A FAILURE: it is stepped over, and because it stays pending and
+    # would fill the next batch too, a full batch that held any is followed by
+    # a wider one. The model still runs at most `limit` times.
+    batch, seen, without_text = list(unembedded), set(), 0
+    asked, got = limit, len(batch)
+    while batch:
+        stepped_over = without_text
+        for memory_id in batch:
+            seen.add(memory_id)
+            try:
+                success = embed_single_memory(memory_id)
+                if success:
+                    result["processed"] += 1
+                elif _nothing_to_embed(memory_id):
+                    without_text += 1
+                else:
+                    result["failed"] = True
+                    result["error"] = f"Failed to embed memory {memory_id}"
+                    return result
+            except Exception as e:
                 result["failed"] = True
-                result["error"] = f"Failed to embed memory {memory_id}"
-                break
-        except Exception as e:
-            result["failed"] = True
-            result["error"] = str(e)[:100]
+                result["error"] = str(e)[:100]
+                return result
+        if without_text == stepped_over or got < asked:
             break
+        asked = limit + without_text
+        wider = get_unembedded_memories(project_id=project_id, limit=asked)
+        got = len(wider)
+        batch = [memory_id for memory_id in wider if memory_id not in seen]
 
     return result
+
+
+def _nothing_to_embed(memory_id: str) -> bool:
+    """True when the stored memory reads back and its embedding text is
+    empty. A memory that cannot be read is not judged text-less."""
+    try:
+        with db_connection() as conn:
+            memory = get_memory(conn, memory_id)
+        return memory is not None and generate_embedding_text(memory) == ""
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"Could not read memory {memory_id!r} for its text: {exc}")
+        return False

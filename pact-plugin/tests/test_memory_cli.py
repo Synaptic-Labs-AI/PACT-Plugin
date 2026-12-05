@@ -547,7 +547,7 @@ class TestCliSaveCommand:
 
         with pytest.raises(SystemExit) as exc_info:
             cmd_save(args)
-        assert exc_info.value.code == 1
+        assert exc_info.value.code == 2
         captured = capsys.readouterr()
         err_output = json.loads(captured.err)
         assert err_output["ok"] is False
@@ -567,8 +567,8 @@ class TestCliSaveCommand:
 
     @pytest.mark.parametrize("blank", ["", "  ", " \n\t"])
     def test_save_blank_argument_is_missing_input(self, capsys, blank):
-        # A blank argument is no payload, as on stdin: exit 2 MISSING_INPUT,
-        # never exit 1 INVALID_JSON.
+        # A blank argument is no payload, as on stdin: MISSING_INPUT, never
+        # INVALID_JSON.
         args = build_parser().parse_args(["save", blank])
 
         with pytest.raises(SystemExit) as exc_info:
@@ -1490,7 +1490,7 @@ class TestCliUpdateCommand:
 
         with pytest.raises(SystemExit) as exc_info:
             cmd_update(args)
-        assert exc_info.value.code == 1
+        assert exc_info.value.code == 2
         captured = capsys.readouterr()
         err_output = json.loads(captured.err)
         assert err_output["error"] == "INVALID_JSON"
@@ -2555,13 +2555,13 @@ class TestCliSubprocess:
         assert output["ok"] is True
         assert "memory_id" in output["result"]
 
-    def test_save_invalid_json_exits_1(self, cli_script_path, cli_db):
+    def test_save_invalid_json_exits_2(self, cli_script_path, cli_db):
         result = subprocess.run(
             [sys.executable, cli_script_path, "save", "not{valid",
              "--no-sync", "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
-        assert result.returncode == 1
+        assert result.returncode == 2
         err_output = json.loads(result.stderr)
         assert err_output["ok"] is False
         assert err_output["error"] == "INVALID_JSON"

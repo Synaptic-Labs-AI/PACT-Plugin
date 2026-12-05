@@ -205,16 +205,48 @@ def get_memory_dir() -> Path:
     directory whether the store binding worked or not, and no arm could tell the
     two apart.
 
-    An empty value counts as unset, so `PACT_TEST_MEMORY_DIR=""` cannot silently
-    relocate the store to the current directory.
+    An empty value counts as unset. A set value that is not an absolute path
+    is refused (`memory_dir_override`), so the store never follows the cwd.
     """
     scoped = _STORE_DB_PATH.get()
     if scoped is not None:
         return scoped.parent
-    override = os.environ.get(MEMORY_DIR_ENV)
-    if override:
-        return Path(override).expanduser()
+    override = memory_dir_override()
+    if override is not None:
+        return override
     return Path.home() / ".claude" / "pact-memory"
+
+
+class MemoryDirOverrideError(ValueError):
+    """`PACT_TEST_MEMORY_DIR` is set to a value that names no directory."""
+
+
+def memory_dir_override() -> Optional[Path]:
+    """The directory `PACT_TEST_MEMORY_DIR` names, or None when it is unset
+    or empty. Creates nothing.
+
+    Only an ABSOLUTE path is a directory here. A relative value would make
+    the store, and the user-scope identity setting read beside it, follow
+    whatever directory the process happens to run in, and a `~user` that
+    cannot be expanded names nothing. A SET value of either kind raises
+    `MemoryDirOverrideError` naming the variable and the value. It is never
+    read as unset: whoever set the variable meant to leave the home store
+    alone, and falling back would open exactly that store.
+    """
+    value = os.environ.get(MEMORY_DIR_ENV)
+    if not value:
+        return None
+    try:
+        path = Path(value).expanduser()
+    except RuntimeError:
+        path = None
+    if path is None or not path.is_absolute():
+        raise MemoryDirOverrideError(
+            f"{MEMORY_DIR_ENV}={value!r} is not an absolute path, so it names "
+            "no memory directory and no store was opened. Set it to an "
+            "absolute path, or unset it to use the default store."
+        )
+    return path
 
 
 def get_user_memory_dir() -> Path:
@@ -292,7 +324,7 @@ def store_path_origin() -> str:
     """
     if _STORE_DB_PATH.get() is not None:
         return STORE_ORIGIN_SCOPE
-    if os.environ.get(MEMORY_DIR_ENV):
+    if memory_dir_override() is not None:
         return STORE_ORIGIN_ENV
     return STORE_ORIGIN_HOME
 

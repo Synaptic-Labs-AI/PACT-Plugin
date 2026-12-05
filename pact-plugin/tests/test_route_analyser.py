@@ -1540,6 +1540,10 @@ class TestEveryRouteEntryConditionIsARoute:
             "unrepresentable_detail drops a remote port's leading zeros to judge it against its "
             "scheme's default, as the grammar does; a string step on the url, it asks git nothing"
         ),
+        ("call", "is_git_directory"): (
+            "shared.git_helpers' one copy of git's is_git_directory rule (a valid HEAD, objects "
+            "and refs searchable in the common dir), read from files; it asks git nothing"
+        ),
         ("call", "_valid_headref"): (
             "database's one copy of git's HEAD rule (validate_headref), read from the HEAD file "
             "git's discovery reads; it asks git nothing"
@@ -2183,8 +2187,22 @@ class TestEveryRouteEntryConditionIsARoute:
         ("call", "<call to no function memory_api: updates.get>"): (
             "reads a field of the payload update() was given, with a github.com project_id spelled as a pin is" + _AFTER_DETECTION
         ),
-        ("call", "<call to no function memory_api: read_project_bucket_census(...).get>"): (
-            "reads a bucket's row count from the bucket census" + _AFTER_DETECTION
+        ("call", "<call to no function memory_api: census.get>"): (
+            "a dict lookup on the store's bucket census, already read; it asks git nothing"
+        ),
+        ("call", "<call to no function memory_api: a method of what _pass_bucket_census returns>"): (
+            "a dict lookup on the store's bucket census, read once per pass; it asks git nothing"
+        ),
+        ("call", "<call to no function project_identity: _OVER_LENGTH.set>"): (
+            "normalize_remote_url notes whether the id it refused was over the length an id "
+            "can hold; a note about a string, it asks git nothing"
+        ),
+        ("call", "<call to no function project_identity: _OVER_LENGTH.get>"): (
+            "the decline detail reads normalize_remote_url's over-length note; it asks git nothing"
+        ),
+        ("call", "<call to no function project_identity: a method of what DETECTION_ANSWERS.get returns>"): (
+            "a dict lookup on the per-pass git-answer memo, for whether git already ran out "
+            "of time in this pass; the lookup asks git nothing"
         ),
         ("call", "<name imported from a project module memory_api: AmbientSyncRefused>"): (
             "working_memory's error class, caught when a CLAUDE.md sync is refused" + _AFTER_DETECTION

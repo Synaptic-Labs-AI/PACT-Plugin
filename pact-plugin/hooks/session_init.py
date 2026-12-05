@@ -112,6 +112,8 @@ from shared.pact_context import (
     persist_context,
     PRUNE_LEDGER_NAME,
     _UNSAFE_SLUG_CHARS_RE,
+    prune_ledger_fault_path,
+    prune_ledger_writable,
     read_prune_ledger_fault,
     resolve_lead_address,
     strip_pact_namespace,
@@ -898,9 +900,10 @@ def _build_safety_net_context(
 def _prune_ledger_fault_notice(project_dir: str) -> str | None:
     """The notice for this project's prune ledger when the reaper recorded
     that it cannot be written (`pact_context.read_prune_ledger_fault`): every
-    session folder past its age is kept until it can be. Checks the resolved
-    slug and the unresolved basename, as the reaper sweeps both. Never
-    raises."""
+    session folder past its age is kept until it can be. A record whose
+    ledger can be written again (`pact_context.prune_ledger_writable`) is
+    removed and gives no notice. Checks the resolved slug and the unresolved
+    basename, as the reaper sweeps both. Never raises."""
     if not project_dir:
         return None
     with contextlib.suppress(Exception):
@@ -910,6 +913,10 @@ def _prune_ledger_fault_notice(project_dir: str) -> str | None:
             _UNSAFE_SLUG_CHARS_RE.sub("_", Path(project_dir).name),
         )):
             cause = read_prune_ledger_fault(root, slug)
+            if cause and prune_ledger_writable(root, slug):
+                with contextlib.suppress(OSError):
+                    os.unlink(prune_ledger_fault_path(root, slug))
+                continue
             if cause:
                 ledger = root / slug / PRUNE_LEDGER_NAME
                 return (

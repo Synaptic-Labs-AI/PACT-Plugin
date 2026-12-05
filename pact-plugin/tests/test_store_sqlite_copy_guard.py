@@ -194,7 +194,7 @@ def _fake_store_driver():
 
 
 def test_the_probe_catches_a_held_connection_across_a_store_open_and_close(tmp_path, monkeypatch):
-    """The 693adf3d shape: a standard-library connection held open while the
+    """The held-connection shape: a standard-library connection held open while the
     store code opens and closes its own connection to the same file. RED WHEN
     the probe records nothing, or does not name the file and both sites."""
     store_driver = _fake_store_driver()

@@ -1,5 +1,5 @@
-"""Legacy-gate remediation arms for the memory store's read scope, its
-session evidence and the prune ledger.
+"""The legacy gate: the memory store's read scope, its session evidence and
+the prune ledger.
 
 Each arm names the defect it catches and fails on the code before its fix.
 """
@@ -698,7 +698,7 @@ def test_a_session_folder_enclosing_the_root_is_neutral(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Amendment 2: pre-change names, the gated sources, the census subfolder rule
+# Pre-change names, the gated sources, the census subfolder rule
 # and the re-decide on a moved store
 # ---------------------------------------------------------------------------
 
@@ -1197,7 +1197,7 @@ def test_a_legacy_bucket_save_is_refused_with_its_own_envelope(canonical_session
         ["save", json.dumps({"context": "c", "project_id": "folder"}), "--db-path", str(store)],
         capfd,
     )
-    assert code == 2, envelope
+    assert code == 1, envelope
     assert envelope["error"] == "LEGACY_BUCKET_WRITE_REFUSED", envelope
     assert "allowed_fields" not in envelope and "Note:" not in envelope["message"]
     assert "does not write into a folder-name bucket" in envelope["message"]
@@ -1213,7 +1213,7 @@ def test_a_legacy_bucket_update_is_refused_with_its_own_envelope(canonical_sessi
         ["update", row_id, json.dumps({"project_id": "folder"}), "--db-path", str(store)],
         capfd,
     )
-    assert code == 2, envelope
+    assert code == 1, envelope
     assert envelope["error"] == "LEGACY_BUCKET_WRITE_REFUSED", envelope
     assert "allowed_fields" not in envelope and "Note:" not in envelope["message"]
 
@@ -1238,7 +1238,7 @@ def test_a_declined_session_save_into_a_folder_name_bucket_is_refused(declined_s
         ["save", json.dumps({"context": "c", "project_id": "folder"}), "--db-path", str(store)],
         capfd,
     )
-    assert code == 2, envelope
+    assert code == 1, envelope
     assert envelope["error"] == "LEGACY_BUCKET_WRITE_REFUSED", envelope
     assert "does not write into a folder-name bucket" in envelope["message"]
     assert "identity declined (origin_unrepresentable)" in envelope["message"]
@@ -1257,7 +1257,7 @@ def test_a_declined_session_update_into_a_folder_name_bucket_is_refused(
     code, envelope = _cli_err(
         ["update", row_id, json.dumps(change), "--db-path", str(store)], capfd
     )
-    assert code == 2, envelope
+    assert code == 1, envelope
     assert envelope["error"] == "LEGACY_BUCKET_WRITE_REFUSED", envelope
 
 
@@ -2117,7 +2117,7 @@ def test_the_cli_refuses_the_hidden_bucket_move_with_its_envelope(
          "--db-path", str(store)],
         capfd,
     )
-    assert code == 2, envelope
+    assert code == 1, envelope
     assert envelope["error"] == "LEGACY_BUCKET_WRITE_REFUSED", envelope
     assert "project-id show" in envelope["message"], envelope
     assert "rekey --from" not in envelope["message"], envelope
@@ -2489,7 +2489,7 @@ def test_a_canonical_shaped_id_that_is_not_canonical_is_not_called_a_folder_name
     _seed(store, CANONICAL)
     argv = ["save", json.dumps({"context": "c", "project_id": value}), "--db-path", str(store)]
     code, envelope = _cli_err(argv, capfd)
-    assert code == 2, envelope
+    assert code == 1, envelope
     assert envelope["error"] == "LEGACY_BUCKET_WRITE_REFUSED", envelope
     message = envelope["message"]
     assert "not a canonical host/owner/repo id" in message, envelope

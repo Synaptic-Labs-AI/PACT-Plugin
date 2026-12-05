@@ -1715,6 +1715,7 @@ def _named_layout_forms() -> collections.Counter:
 # behaviour fails the arm too; the table is then rewritten to the new code.
 NAMED_LAYOUT_FORMS = {
     ('_git_names_toplevel', 'binds', 'a call to one_git_answer'): (1, 'assigns a call to `one_git_answer` (not a predicate) to a local in `_git_names_toplevel` (predicate)'),
+    ('git_dir_answer', 'binds', 'a call to _git_dir_result'): (1, 'assigns a call to `_git_dir_result` (not a predicate) to a local in `git_dir_answer` (not a predicate)'),
     ('_admin_dir_refusal', 'uses', 'an `if` or `elif` test: a call to _git_names_toplevel'): (1, 'uses a call to `_git_names_toplevel` (predicate) in an `if` or `elif` test in `_admin_dir_refusal` (refusal)'),
     ('_admin_dir_refusal', 'binds', 'a call to one_git_answer'): (1, 'assigns a call to `one_git_answer` (not a predicate) to a local in `_admin_dir_refusal` (refusal)'),
     ('_marker_target', 'binds', 'a call to loopfree_resolve'): (2, 'assigns a call to `loopfree_resolve` (not a predicate) to a local in `_marker_target` (not a predicate)'),
@@ -1733,8 +1734,6 @@ NAMED_LAYOUT_FORMS = {
     ('_submodule_checkout', 'binds', 'a call to _resolved_git_dir'): (1, 'assigns a call to `_resolved_git_dir` (not a predicate) to a local in `_submodule_checkout` (predicate)'),
     ('find_git_marker', 'binds', 'a call to _git_ceiling_directories'): (1, 'assigns a call to `_git_ceiling_directories` (not a predicate) to a local in `find_git_marker` (not a predicate)'),
     ('find_git_marker', 'binds', 'a call to _git_env_bool'): (1, 'assigns a call to `_git_env_bool` (predicate) to a local in `find_git_marker` (not a predicate)'),
-    ('_is_git_directory', 'binds', 'a call to read_git_file'): (1, 'assigns a call to `read_git_file` (not a predicate) to a local in `_is_git_directory` (predicate)'),
-    ('_is_git_directory', 'uses', 'an `if` or `elif` test: a call to _valid_head'): (1, 'uses a call to `_valid_head` (predicate) in an `if` or `elif` test in `_is_git_directory` (predicate)'),
     ('find_git_marker', 'uses', 'an `if` or `elif` test: a call to _is_git_directory'): (2, 'uses a call to `_is_git_directory` (predicate) in an `if` or `elif` test in `find_git_marker` (not a predicate)'),
     ('git_dir_answer', 'calls', 'DETECTION_GIT_DIRS.get'): (1, 'calls a method on `DETECTION_GIT_DIRS`, a module-level assignment of a `contextvars.ContextVar(...)` call, in `git_dir_answer` (not a predicate)'),
     ('_redirect_target_refusal', 'uses', 'an `if` or `elif` test: a call to _submodule_admin_dir'): (1, 'uses a call to `_submodule_admin_dir` (predicate) in an `if` or `elif` test in `_redirect_target_refusal` (refusal)'),
@@ -2931,6 +2930,45 @@ class TestAnUnresolvableMarkerIsNotTheIdentityRoot:
         assert memory_api._home_checkout(tmp_path / "elsewhere", tmp_path / "other", None) is None
 
 
+class TestTheCwdRungIsToldFromTheGitRootRung:
+    """Both rungs report source `origin remote` for a canonical id, so the
+    reported record does not say which rung answered. The rung is told by
+    the source the identity read was asked under."""
+
+    @staticmethod
+    def _asked_sources(tmp_path, route):
+        base = tmp_path / route.replace(" ", "_").replace("(", "").replace(")", "")
+        base.mkdir()
+        target = SHAPES["control_own_checkout"](base)
+        elsewhere = base / "elsewhere"
+        elsewhere.mkdir()
+        asked = []
+        real = PACTMemory._identity_at_root
+
+        def spy(*args, **kwargs):
+            asked.append(kwargs.get("source"))
+            return real(*args, **kwargs)
+
+        with pytest.MonkeyPatch.context() as cell_patch:
+            _clear(cell_patch)
+            cell_patch.setattr(PACTMemory, "_identity_at_root", staticmethod(spy))
+            detected = ROUTES[route][0](cell_patch, target, elsewhere)
+        return detected, asked
+
+    @pytest.mark.parametrize("route", ["cwd marker", "cwd marker (ceiling one level down)"])
+    def test_a_cwd_marker_route_reads_the_identity_as_the_cwd_rung(self, tmp_path, route):
+        detected, asked = self._asked_sources(tmp_path, route)
+        assert detected.project_id == pi.normalize_remote_url(OWN), detected
+        assert detected.source == "origin remote", detected.source
+        assert asked == ["cwd"], asked
+
+    def test_a_git_root_route_never_reads_it_as_the_cwd_rung(self, tmp_path):
+        detected, asked = self._asked_sources(tmp_path, "git root")
+        assert detected.project_id == pi.normalize_remote_url(OWN), detected
+        assert detected.source == "origin remote", detected.source
+        assert asked and "cwd" not in asked, asked
+
+
 # --- every git question about the identity asks its own repository ----------
 
 
@@ -2954,8 +2992,11 @@ class TestTheIdentityIsAskedOfItsOwnRepository:
     def test_the_read_gate_lists_the_identitys_own_worktrees(self, tmp_path, monkeypatch):
         """The read gate's worktree listing and submodule exemption use the
         common dir the identity came from: this repository's own linked
-        worktree is in its gate, and the other repository's never is."""
+        worktree is in its gate, and the other repository's never is. The
+        layout's `core.worktree` is unset here, because a checkout naming a
+        working tree elsewhere binds no identity (the test below)."""
         victim, project = self._layout(tmp_path)
+        run_git("config", "--unset", "core.worktree", cwd=project)
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir()
         store = elsewhere / "m.db"
@@ -2990,6 +3031,53 @@ class TestTheIdentityIsAskedOfItsOwnRepository:
         foreign = (tmp_path / "victim-linked").resolve()
         assert all(foreign not in found for _common, found in listed), listed
         assert all((tmp_path / "project-linked").resolve() in found for _common, found in listed), listed
+
+    def test_an_honest_linked_worktree_binds_its_repository_id(self, tmp_path, monkeypatch):
+        """A checkout `git worktree add` made, with no `core.worktree` set,
+        binds its repository's id: the decline below is for a working tree
+        named elsewhere, not for a linked worktree."""
+        _victim, project = self._layout(tmp_path)
+        run_git("config", "--unset", "core.worktree", cwd=project)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        _clear(monkeypatch)
+        _fresh_scope_state()
+        monkeypatch.chdir(tmp_path / "project-linked")
+        memory = PACTMemory(session_id="s", db_path=elsewhere / "m.db")
+        assert memory._project_id == "github.com/own/project", (memory._project_id, memory._decline_reason)
+
+    def test_a_work_tree_named_elsewhere_binds_nothing_and_lists_no_other_repository(
+        self, tmp_path, monkeypatch
+    ):
+        """The layout as built, `core.worktree` naming a folder inside the
+        other repository: no identity is bound, and no worktree listing the
+        reads make holds the other repository's linked worktree."""
+        _victim, project = self._layout(tmp_path)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        store = elsewhere / "m.db"
+        _seed_bucket(store, project.name)
+        listed = []
+        real_roots = memory_api.project_identity.verified_worktree_roots
+
+        def roots(repo_root, common_dir, listing=None):
+            found = real_roots(repo_root, common_dir, listing)
+            listed.append((common_dir, found))
+            return found
+
+        _clear(monkeypatch)
+        _fresh_scope_state()
+        monkeypatch.chdir(project)
+        monkeypatch.setattr(memory_api.project_identity, "verified_worktree_roots", roots)
+        memory = PACTMemory(session_id="s", db_path=store)
+        assert memory._project_id is None, memory._project_id
+        assert (memory._decline_reason or {}).get("reason") == "gitfile_redirect", memory._decline_reason
+        assert memory._decline_detail == memory_api._REDIRECT_CAUSE_DETAILS[
+            memory_api.REDIRECT_WORK_TREE_ELSEWHERE
+        ], memory._decline_detail
+        memory._read_project_scopes()
+        foreign = (tmp_path / "victim-linked").resolve()
+        assert all(foreign not in found for _common, found in listed), listed
 
     def test_the_suppression_disclosure_reads_the_given_common_dir(self, tmp_path):
         """`_legacy_suppression` tests the common dir the identity came from;

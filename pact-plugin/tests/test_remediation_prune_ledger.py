@@ -469,14 +469,16 @@ class TestAHeldLedgerLockIsWaitedOnOnce:
         monkeypatch.setattr(session_end, "_lock_ledger_bounded", counted)
         holder = os.open(ledger, os.O_RDWR)
         fcntl.flock(holder, fcntl.LOCK_EX)
+        # The retry's pauses are counted, not slept: a clock on a loaded
+        # machine says nothing about how many waits the sweep made.
+        pauses = []
+        monkeypatch.setattr(session_end.time, "sleep", pauses.append)
         try:
-            started = time.monotonic()
             _reap(slug_dir)
-            elapsed = time.monotonic() - started
         finally:
             os.close(holder)
         assert waits == [True, False, False, False, False], waits
-        assert elapsed < 3, elapsed
+        assert len(pauses) == session_end._LEDGER_LOCK_ATTEMPTS - 1, pauses
         assert all(entry.exists() for entry in entries)
         assert _lines(slug_dir) == []
         # The next sweep, with the lock free, records and removes them.
@@ -522,15 +524,15 @@ class TestAHeldLedgerLockIsWaitedOnOnce:
             return taken
 
         monkeypatch.setattr(session_end, "_lock_ledger_bounded", release_after_first_wait)
+        pauses = []
+        monkeypatch.setattr(session_end.time, "sleep", pauses.append)
         try:
-            started = time.monotonic()
             _reap(slug_dir)
-            elapsed = time.monotonic() - started
         finally:
             for fd in holder:
                 os.close(fd)
         assert waits == [True, False, False, False, False], waits
-        assert elapsed < 3, elapsed
+        assert len(pauses) == session_end._LEDGER_LOCK_ATTEMPTS - 1, pauses
         assert len(_ids(slug_dir)) == 4 and set(_ids(slug_dir)) < set(ids), _ids(slug_dir)
 
 

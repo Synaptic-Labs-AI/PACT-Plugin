@@ -222,6 +222,10 @@ class TestOneDeclineRecord:
                 isinstance(record, (_DetectedIdentity, str))  # read
                 _DetectedIdentity._fields  # read
                 _DetectedIdentity._make(rows)  # read
+                type(record)("a")  # unread
+                type(record)(project_id="a")  # unread
+                record.__class__("a")  # unread
+                type("Made", (), {})  # read
                 return _DetectedIdentity  # unread
 
             class Narrowed(_DetectedIdentity):  # read
@@ -231,13 +235,19 @@ class TestOneDeclineRecord:
 
                 def copy(self):
                     return [type(self)]  # unread
+
+                def again(self):
+                    return type(self)(project_id="a")  # read
+
+                def from_other(self, other):
+                    return type(other)("a")  # unread
         """)
         expected = {
             number: line.rsplit("# ", 1)[1]
             for number, line in enumerate(source.splitlines(), start=1)
             if line.rstrip().endswith(("# unread", "# read"))
         }
-        assert len(expected) == 17, expected
+        assert len(expected) == 23, expected
         found = set(unread_class_references(ast.parse(source), "_DetectedIdentity"))
         assert {number: ("unread" if number in found else "read") for number in expected} == expected
         assert found <= set(expected), sorted(found - set(expected))
@@ -2032,14 +2042,14 @@ class TestACanonicalSessionWritesNoFolderNameBucket:
                 "save", json.dumps({"context": "x", "project_id": "proj"}),
                 "--db-path", str(store),
             ])
-        assert exit_info.value.code == 2
+        assert exit_info.value.code == 1
         assert "folder-name bucket" in capfd.readouterr().err
         assert _bucket_counts(store) == before
 
     def test_the_refused_save_leaves_the_bucket_unproven(
         self, identity_env, monkeypatch
     ):
-        """The auditor's rig end to end: the next session is still not admitted."""
+        """End to end: the next session is still not admitted."""
         self._repo(identity_env, monkeypatch)
         store = identity_env / "store.db"
         _seed(store, "proj", session_id="user-session")
@@ -2103,7 +2113,7 @@ class TestACanonicalSessionWritesNoFolderNameBucket:
             main([*argv_tail, "--db-path", str(store)])
         captured = capfd.readouterr()
         rendered = captured.out + captured.err
-        assert exit_info.value.code == 2, rendered
+        assert exit_info.value.code == 1, rendered
         assert "--to=host/owner/repo" in rendered, rendered
         assert "U+003C" not in rendered, rendered
 
@@ -3031,6 +3041,7 @@ class TestAWithheldPinPathStillReportsItsReason:
             (pi.ORIGIN_NOT_OWN_FILE, None): pi.OriginRead(pi.ORIGIN_NOT_OWN_FILE, None),
             (pi.ORIGIN_INCLUDE_ONLY, None): pi.OriginRead(pi.ORIGIN_INCLUDE_ONLY, None),
             (pi.ORIGIN_CONFIG_UNREAD, None): pi.OriginRead(pi.ORIGIN_CONFIG_UNREAD, None),
+            (pi.ORIGIN_CONFIG_LINKED, None): pi.OriginRead(pi.ORIGIN_CONFIG_LINKED, None),
             (pi.ORIGIN_PRESENT, pi.OUTCOME_CANONICAL): pi.OriginRead(
                 pi.ORIGIN_PRESENT, "https://github.com/o/sep.git"
             ),
@@ -3757,6 +3768,20 @@ class TestAnUnknownZFieldIsMatchedByItsWholeKey:
 _OBSERVED = "reports what was observed"
 _DETAIL = "part of a rung detail: the rung and the path it read"
 _DESCRIBED_PRINTED_CLAUSES = {
+    # A working tree named elsewhere (REDIRECT_WORK_TREE_ELSEWHERE) and its remedy.
+    "git names a working tree for it that is not the folder holding its `.git` "
+    "(the repository's core.worktree names another folder)": _OBSERVED,
+    "The repository's `core.worktree` setting names that other folder": _OBSERVED,
+    "The user can unset it (`git config --unset core.worktree`, run here) so this folder is "
+    "the working tree again, or work from the folder it names, which is read as whatever "
+    "repository holds that folder": "names git's own command, run by the user, and the other way to work",
+    "an agent does not change the setting": "keeps the repair with the user",
+    # An origin whose id is over the length an id can hold: no change to a `.git`.
+    "the id it gives is longer than an id can hold": _OBSERVED,
+    # A declaration that could not be resolved: the pin is the user's to write.
+    "Ask the user to write a canonical id to '/home/u/repo/.git/pact-project-id'":
+        "names a file for the user to create inside the git directory; the marker is unchanged",
+    "The working directory is asked next": "says which rung answers next",
     # Why an origin declined as unrepresentable (unrepresentable_detail): no change to a `.git`.
     "GitHub serves no repository at its path": _OBSERVED,
     "GitHub serves nothing on that transport and port (https and http on github.com or www.github.com at their default port, ssh on port 22, or ssh.github.com on 443)": _OBSERVED,
@@ -3817,8 +3842,6 @@ _DESCRIBED_PRINTED_CLAUSES = {
     "Run the `project-id show` verb to inspect the detected identity": "names a read-only verb",
     "Set CLAUDE_PROJECT_DIR to an existing project root": "asks for a declaration",
     "The cwd rung declined": _OBSERVED,
-    "Write an operator-chosen canonical id to '/home/u/repo/.git/pact-project-id'":
-        "names a file to create inside the git directory; the marker is unchanged",
     "X does not exist and no verified worktree identity record names it": _DETAIL,
     "X gave no git dir": _DETAIL,
     "X gave no git dir)": _DETAIL,
@@ -3896,6 +3919,11 @@ _DESCRIBED_PRINTED_CLAUSES = {
     "on another": _OBSERVED,
     "the repository's own config file could not be read to check it for include sections":
         _OBSERVED,
+    # The linked-config decline (LINKED_CONFIG_DETAIL): no change to a `.git`.
+    "the repository's own config file is a symbolic link or not a regular file": _OBSERVED,
+    "the origin it holds can be another repository's": "says what the link leaves unknown",
+    "A canonical id written to <git-common-dir>/pact-project-id names this repository":
+        "names the pin as the remedy, written by the user",
     "this checkout's git directory lies outside it": _OBSERVED,
     "pinning it is a user decision": "names the decision as the user's",
 }
@@ -4413,6 +4441,7 @@ class TestARedirectRefusalNamesWhatWasObserved:
         "empty_listing": "holds no record, or an empty one",
         "core_worktree_unread": "could not read that directory's core.worktree",
         "moved": "which git marks prunable",
+        "work_tree_elsewhere": "not the folder holding its `.git`",
     }
 
     # (shape, fake, what was observed): every route that refuses must name it.
@@ -4433,6 +4462,10 @@ class TestARedirectRefusalNamesWhatWasObserved:
         ("control_own_submodule", "FAIL_CORE_WORKTREE", "core_worktree_unread"),
         ("moved_linked_worktree", "PASS", "moved"),
         ("copied_linked_worktree", "PASS", "unlisted"),
+        *[(shape, "PASS", "work_tree_elsewhere") for shape in (
+            "worktree_inside_another_repository", "worktree_outside_any_repository",
+            "home_worktree_inside_home_repository",
+        )],
     ]
 
     @staticmethod

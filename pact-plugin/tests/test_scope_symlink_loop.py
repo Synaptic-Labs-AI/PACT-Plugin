@@ -17,6 +17,11 @@ reproduces the shape itself; project_scope resolves through
 `git_helpers.loopfree_resolve`, which raises RuntimeError on a loop on every
 Python (3.13's resolve returns the looped path instead), so it is red on a
 revert everywhere.
+
+The last arms run `git_helpers.loopfree_resolve` itself on symlink loops made
+on disk, with `Path.resolve` as the running interpreter ships it. They hold
+on a Python whose resolve raises on a loop and on one whose resolve returns
+the looped path.
 """
 from __future__ import annotations
 
@@ -25,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from shared import project_scope
+from shared.git_helpers import loopfree_resolve
 
 
 @pytest.fixture
@@ -107,3 +113,62 @@ def test_a_looping_declared_project_contains_nothing(loop, tmp_path, monkeypatch
     assert _target_is_inside_the_declared_project_dir(target) is False
     _raise_on(monkeypatch, loop)
     assert _target_is_inside_the_declared_project_dir(target) is False
+
+
+def _self_link(root: Path) -> Path:
+    link = root / "self"
+    link.symlink_to(link)
+    return link
+
+
+def _two_link_cycle(root: Path) -> Path:
+    first, second = root / "a", root / "b"
+    first.symlink_to(second)
+    second.symlink_to(first)
+    return first
+
+
+def _three_link_cycle(root: Path) -> Path:
+    first, second, third = root / "a", root / "b", root / "c"
+    first.symlink_to(second)
+    second.symlink_to(third)
+    third.symlink_to(first)
+    return first
+
+
+def _name_under_a_cycle(root: Path) -> Path:
+    return _two_link_cycle(root) / "child" / "CLAUDE.md"
+
+
+def _link_into_a_cycle(root: Path) -> Path:
+    _two_link_cycle(root)
+    folder = root / "folder"
+    folder.mkdir()
+    entry = folder / "entry"
+    entry.symlink_to(Path("..") / "a")
+    return entry
+
+
+@pytest.mark.parametrize("build", [
+    _self_link, _two_link_cycle, _three_link_cycle, _name_under_a_cycle, _link_into_a_cycle,
+])
+def test_loopfree_resolve_raises_on_a_loop_on_disk(tmp_path, build):
+    """RED WHEN a symlink loop comes back as a path: every caller reads
+    RuntimeError as "will not resolve", and a returned loop is compared and
+    joined as if it named a place."""
+    with pytest.raises(RuntimeError):
+        loopfree_resolve(build(tmp_path))
+
+
+def test_loopfree_resolve_answers_as_resolve_does_off_a_loop(tmp_path):
+    """CONTROL: a folder, a link to it, a name under the link and a missing
+    name resolve to what `Path.resolve` gives, with no raise."""
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(folder, target_is_directory=True)
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "absent")
+    for path in (folder, link, link / "child", tmp_path / "missing" / "x", dangling):
+        assert loopfree_resolve(path) == path.resolve(), path
+    assert loopfree_resolve(link) == folder.resolve()

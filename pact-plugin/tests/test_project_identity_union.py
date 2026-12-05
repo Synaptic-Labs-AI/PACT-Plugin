@@ -914,7 +914,8 @@ class TestPerSeamUnion:
         assert projected == ["l1"]
 
 # ---------------------------------------------------------------------------
-# Review findings: the arms the review proved were missing
+# The read seams: the declared root, an empty scope, an exact-case bucket
+# and a foreign bucket
 # ---------------------------------------------------------------------------
 
 class TestGateVerifiesAgainstTheDeclaredRoot:

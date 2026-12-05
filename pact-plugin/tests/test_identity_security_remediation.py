@@ -1,4 +1,4 @@
-"""Remediation arms for the security/hardening findings on repository identity.
+"""Hardening of repository identity against hostile repository contents.
 
 Each arm names the defect it would catch, not the implementation it reads:
 a wrong classification, a redirect that binds another repository, a command

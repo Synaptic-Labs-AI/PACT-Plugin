@@ -750,6 +750,9 @@ DECISIONS = [
     (_evidence(neutral_outside=1), _sessions(here=1), (True, False, "included_unverified", None)),
     (_evidence(contained=1, foreign=1), None, (False, False, "unproven", "foreign_rows")),
     (_evidence(contained=1), _sessions(elsewhere=1), (False, False, "unproven", "recorded_elsewhere")),
+    # A session recorded here does not outvote one recorded elsewhere.
+    (_evidence(neutral_outside=1), _sessions(here=1, elsewhere=1), (False, False, "unproven", "recorded_elsewhere")),
+    (_evidence(neutral_outside=1), _sessions(undated=1), (False, False, "unproven", "undated")),
     (_evidence(foreign=1), None, (False, False, "excluded", "foreign_rows")),
     # Section 10.2: elsewhere-only evidence is excluded.
     (_evidence(relative=1), _sessions(elsewhere=1), (False, False, "excluded", "recorded_elsewhere")),

@@ -378,7 +378,19 @@ _PROCESS_MARKER_TOKEN = f"process-{os.getpid()}-{uuid.uuid4().hex[:8]}"
 # test-side patch cannot reach and an environment variable does; set, it only
 # moves the markers to another directory.
 MARKER_DIR_ENV = "PACT_TEST_MARKER_DIR"
-_MARKER_DIR = Path(os.environ.get(MARKER_DIR_ENV) or "/tmp")
+
+
+def _marker_dir(value: str | None) -> Path:
+    """The marker directory for the variable's `value`: that path when it is
+    absolute, else `/tmp`. Markers are created and unlinked by pattern in this
+    directory, so a relative value, which would follow the process's working
+    directory, is read as unset."""
+    if value and os.path.isabs(value):
+        return Path(value)
+    return Path("/tmp")
+
+
+_MARKER_DIR = _marker_dir(os.environ.get(MARKER_DIR_ENV))
 
 # Upper bound for the session-derived part of the /tmp marker filename. 64
 # keeps the whole name far below NAME_MAX (255 on the usual filesystems) while

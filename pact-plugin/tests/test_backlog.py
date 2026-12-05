@@ -3098,6 +3098,9 @@ _ROOT_CHECK_CAUSE = {
     ("gitfile_redirect", "moved"): _UNCONFIRMED + (
         "git lists the worktree entry its `.git` names at another path, which git marks prunable, "
         "and not at this checkout") + _ON_MARKER,
+    ("gitfile_redirect", "work_tree_elsewhere"): _UNCONFIRMED + (
+        "git names a working tree for it that is not the folder holding its `.git` "
+        "(the repository's core.worktree names another folder)") + _ON_MARKER,
     ("gitfile_redirect", "unlistable, no toplevel"):
         _UNCONFIRMED + "git could not list that repository's worktrees" + _ON_MARKER,
     ("no_working_tree", None): "git gives no working tree for the repository",
@@ -3248,6 +3251,11 @@ def _guard_cause_layout(tmp_path, monkeypatch, row):
         (broken / ".git").mkdir(parents=True)
         return broken
     main = _repo(tmp_path / "main").resolve()
+    if cause == memory_api_module().REDIRECT_WORK_TREE_ELSEWHERE:
+        (tmp_path / "another").mkdir()
+        subprocess.run(["git", "-C", str(main), "config", "core.worktree", str(tmp_path / "another")],
+                       check=True, capture_output=True)
+        return main
     if reason == "no_working_tree":
         bare = (tmp_path / "bare.git").resolve()
         subprocess.run(["git", "clone", "-q", "--bare", str(main), str(bare)], check=True, capture_output=True)

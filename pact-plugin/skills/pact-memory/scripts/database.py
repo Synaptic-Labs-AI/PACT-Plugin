@@ -1720,41 +1720,20 @@ def loopfree_resolve(path: Any) -> Path:
 
 
 def _valid_headref(path: str) -> bool:
-    """Whether git takes `path` as a HEAD (`validate_headref`): a symlink
-    whose text starts `refs/`, or a regular file whose first 255 bytes, up
-    to a NUL, are `ref:` then git's blanks (space, tab, CR, LF) then
-    `refs/`, or start with 40 hex digits. Anything else, a FIFO included,
-    is refused without being opened."""
-    try:
-        info = os.lstat(path)
-        if stat.S_ISLNK(info.st_mode):
-            return os.readlink(path).startswith("refs/")
-        if not stat.S_ISREG(info.st_mode):
-            return False
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return False
-            data = os.read(fd, 255).split(b"\0", 1)[0]
-        finally:
-            os.close(fd)
-    except OSError:
-        return False
-    if data.startswith(b"ref:") and data[4:].lstrip(b" \t\r\n").startswith(b"refs/"):
-        return True
-    return re.match(rb"[0-9a-fA-F]{40}", data) is not None
+    """Whether git takes `path` as a HEAD: `shared.git_helpers.valid_headref`,
+    the one copy of git's `validate_headref` rule."""
+    from shared.git_helpers import valid_headref
+
+    return valid_headref(path)
 
 
 def _is_git_directory(git_dir: str, common: str) -> bool:
     """Whether git takes `git_dir`, whose common dir is `common`, as a git
-    directory (`is_git_directory`): a valid HEAD in `git_dir`, and
-    `objects` and `refs` in `common` that can be searched (`access`
-    X_OK). An inherited GIT_OBJECT_DIRECTORY is ignored, as elsewhere."""
-    return (
-        _valid_headref(os.path.join(git_dir, "HEAD"))
-        and os.access(os.path.join(common, "objects"), os.X_OK)
-        and os.access(os.path.join(common, "refs"), os.X_OK)
-    )
+    directory: `shared.git_helpers.is_git_directory`, the one copy of the
+    rule."""
+    from shared.git_helpers import is_git_directory
+
+    return is_git_directory(git_dir, common)
 
 
 def _followed_commondir(git_dir: str) -> Any:
@@ -2045,7 +2024,7 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
     it gives is the one git gives. It refuses wherever git refuses the file
     and, beyond that, on every form `project_identity.read_origin`'s rule
     declines or this reader does not follow: a file that is not a regular file
-    of at most `GIT_FILE_LIMIT` bytes, an include section anywhere, a dotted
+    of at most `GIT_FILE_LIMIT` bytes (a symlink to one included), an include section anywhere, a dotted
     header (`[remote.origin]`, which git reads as that section) or an escaped
     subsection anywhere, and any
     origin url (not only the first) that is valueless, empty (a comment alone
@@ -2056,6 +2035,10 @@ def origin_url_in_config(config_path: Any) -> Optional[str]:
     from shared.git_helpers import read_git_file
 
     try:
+        # A SYMLINKED CONFIG IS REFUSED, as a symlinked pin is: it can name
+        # another checkout's config, and that checkout's url is not this one's.
+        if not stat.S_ISREG(os.lstat(config_path).st_mode):
+            return None
         text = read_git_file(config_path)
     except (OSError, ValueError):
         return None
@@ -2264,7 +2247,8 @@ def folded_github_id(value: Any, what: str) -> Any:
     other host's value is returned unchanged except that, as for every
     value, leading and trailing spaces are stripped first, as a pin's are (a
     tab is a control character, refused before the fold); a non-string is
-    returned unchanged. THE ONE FOLD for a save or
+    returned unchanged, and so is a value with no `/` (a folder name, even
+    one that spells a GitHub host). THE ONE FOLD for a save or
     update payload and a rekey target.
 
     Raises ValueError naming `what` and `PATH_PARAMETER_RULE` for a value
@@ -2278,7 +2262,10 @@ def folded_github_id(value: Any, what: str) -> Any:
     if not value:
         raise ValueError(f"{what} is only spaces, so it names no bucket.")
     hostport, slash, path = value.partition("/")
-    if slash and ";" in value:
+    if not slash:
+        # No path: a folder name, even one that spells a GitHub host.
+        return value
+    if ";" in value:
         raise ValueError(f"{what} {PATH_PARAMETER_RULE}")
     host, colon, port = hostport.partition(":")
     if host.lower() not in ("github.com", "www.github.com", "ssh.github.com"):
@@ -3011,8 +2998,10 @@ def rekey_project(
     VECTORS. A vec0 partition key cannot be UPDATEd in place, so each moved
     memory's row is read, deleted and re-inserted under the target with the
     SAME embedding blob. A missing vector is skipped. When the vector table
-    cannot be OPENED, nothing is touched and `vectors_pending` reports the
-    number of moved memories; the partition-aware catch-up repairs them.
+    cannot be OPENED, nothing is touched, `vectors_unread` is True and
+    `vectors_pending` is the number of moved memories: an UPPER BOUND, since
+    which of them have a vector could not be read. The partition-aware
+    catch-up repairs them.
 
     NULL-PROJECT ROWS ARE NEVER MOVED and are reported in
     `null_project_memories` and `null_project_files`: NULL is a real bucket,
@@ -3033,6 +3022,9 @@ def rekey_project(
     confirms both ends' stored project, so it surfaces from neither bucket, and
     the link returns if the rows are later moved back together.
     Memory ids never change, so no link to a memory is lost.
+
+    NO OWNERSHIP CHECK HERE: whether `from_id` is the caller's bucket to move
+    is the caller's job (`cli._project_id_rekey` asks the evidence gate first).
 
     A FAILURE ALWAYS PROPAGATES AS ITSELF. Cleanup runs only while SQLite
     still reports an open transaction, so a statement that made SQLite roll
@@ -3098,6 +3090,7 @@ def rekey_project(
         "relations_repointed": 0,
         "vectors_moved": 0,
         "vectors_pending": 0,
+        "vectors_unread": False,
         "files_copied": 0,
         "null_project_memories": 0,
         "null_project_files": 0,
@@ -3371,6 +3364,7 @@ def rekey_project(
             # The table exists but cannot be opened, so a delete is impossible
             # too. Leave every row where it is; the catch-up repairs them.
             counters["vectors_pending"] = len(moved_ids)
+            counters["vectors_unread"] = True
 
         if dry_run:
             conn.execute(f"ROLLBACK TO {savepoint}")

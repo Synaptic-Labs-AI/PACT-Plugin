@@ -70,7 +70,9 @@ included. Never add `--db-path` to a command yourself.
 - Do not run a pact-memory CLI verb to inspect the store: a read can add
   vector rows, and the first read of an absent default store creates it. A
   CLI run also reaches the same functions an import reaches, so it defeats
-  the next rule.
+  the next rule. The one exception is `project-id show`: it reports the read
+  scope and each populated project id with its memory count, and it creates
+  and changes no store. Run it when a project returns no memories.
 - Do not import a module below `skills/pact-memory/scripts/`. In that package,
   functions create the live store directory as a side result of a path
   resolution, so an import puts each of them one call away. Do not read an
@@ -260,7 +262,7 @@ identity declined at a live repository (not a declared directory that is
 gone), never writes into a folder-name bucket: `save` and `update` refuse a payload `project_id` that is
 not a canonical `host/owner/repo` id, and `update` refuses a `session_id`
 change on a row stored under a folder-name bucket. Both fail with
-`LEGACY_BUCKET_WRITE_REFUSED`, exit 2 and write nothing. `get` by its full id, and an
+`LEGACY_BUCKET_WRITE_REFUSED`, exit 1 and write nothing. `get` by its full id, and an
 `update` that changes neither `project_id` nor `session_id`, still work on a row in a bucket the
 read scope does not cover. To move rows, preview the move with `project-id rekey --from=FOLDER_NAME --to=host/owner/repo`,
 with the folder-name bucket and the canonical id filled in, and add `--apply`, with the user's approval, to perform it; to write a
@@ -275,10 +277,16 @@ same-name bucket, shared with every folder of the same name and every
 project its own id, add an `origin` remote, or ask the user to write a
 canonical id to `<git-common-dir>/pact-project-id`.
 
+A repository with no `origin` whose own `.git/config` holds an `[include]` or
+`[includeIf]` section declines with `origin_unrepresentable` and takes no
+folder-name id: `save` is refused (`PROJECT_IDENTITY_UNRESOLVED`) and reads
+return empty results. To proceed, add an `origin` remote, or ask the user to
+write a canonical id to the file `decline_reason.override_path` names.
+
 A `--separate-git-dir` repository without a portable origin has one
 folder-name id, its git dir's name without a trailing `.git`, from its main
-checkout and every linked worktree. A folder-name id whose pre-change name
-differs (such a repository's) is disclosed in `legacy_scope` like a
+checkout and every linked worktree. A folder-name id that differs from the
+checkout's old folder name (such a repository's) is disclosed in `legacy_scope` like a
 canonical id. Move its rows with
 `project-id rekey --from=<old> --to=<this folder-name id>` and `--apply`, with
 the user's approval; that explicit `--to` is the one non-canonical target a
@@ -296,7 +304,11 @@ Supply a usable value in the payload when the detected one is at fault.
 When no project identity resolves, `list`, `search`, and `search_by_file`
 return empty results, and `status` reports zero project-scoped counts. These
 results do not prove that the store has no memories; resolve the project
-identity before interpreting them.
+identity before interpreting them. `list` and `search` then carry
+`identity_declined` on stdout beside `result`:
+`{decline_reason, folder_bucket, memory_count}`. `folder_bucket` is this
+checkout's folder-name bucket, which no read sees, and `memory_count` is the
+number of memories in it.
 
 For prefixes, the scope also decides discovery: a prefix resolves within the caller's project, so a prefix matching only another project's row is not found, and an `AMBIGUOUS_PREFIX` match list contains no other project's rows or context snippets. A full 32-character ID remains project-blind: `get`, `update` and `delete` accept a full ID stored under any project, which is the by-id capability, not a scoped read.
 
@@ -344,7 +356,7 @@ Addressing mode, not the verb name, decides scope: `list`, `search` and `search_
 | `update <id\|prefix> <json> --replace` | Replace list fields wholesale instead of merging | `{"memory_id": "<hex>"}` |
 | `delete <id\|prefix>` | Delete a memory. Same prefix-resolution rules as `get`; ambiguous prefix is refused | `{"deleted": true, "memory_id": "<hex>"}` |
 | `sync` | Rebuild CLAUDE.md's Working Memory from this project's newest 3 memories (replaces the section; `--claude-md-root` bounds the write). `read_scope` lists every project id the records were read under, and is `[]` when no identity resolves | `{"sync_status": "wrote", "projected": 3, "memory_ids": [...], "project_id": "...", "read_scope": [...]}` |
-| `status` | System status | `{"memory_count": N, "db_path": "...", ...}` |
+| `status` | System status. `project_candidates` lists every populated project id in the store with its memory count, as `candidates` does for `project-id show` | `{"memory_count": N, "db_path": "...", ...}` |
 | `setup` | Initialize system | `{"status": "ready", "message": "..."}` |
 | `project-file` | Print this session's project memory file path, or `unavailable: <reason>` | one line on stdout |
 | `project-id show` | Report this session's project id, its read scope and every populated bucket in `candidates`; run it before concluding that a project has no memories. Creates no store. Its fields, then the decline remedies, follow the table | `{"project_id": "...", "source": "origin remote", "read_scope": [...], "decline_reason": null, "identity_detail": null, "legacy_scope": {...}, "sessions_recorded_here": [...], "candidates": [{"id": "...", "memory_count": N, "relation": "legacy_candidate", "rekey": "..."}]}` |
@@ -353,6 +365,7 @@ Addressing mode, not the verb name, decides scope: `list`, `search` and `search_
 `project-id show` fields:
 
 - Each candidate row is `{id, memory_count, relation, rekey}`, `relation` one of `current`, `legacy_candidate`, `case_variant`, `earlier_id` or `other`; `rekey` is `null` on a row no move is safe for.
+- `id_shape` says what kind of id `project_id` is: `canonical` (a `host/owner/repo` id), `basename` (a folder-name id), or `null` when no id resolved. `status` and the `project_scope` of a `save` report it too, where it is `caller` when the payload supplied the `project_id`.
 - `source` says how the id was decided: `origin remote` (this repository's origin), `override file` (the pin at `<git-common-dir>/pact-project-id`), `git root` (the repository's folder name, with no portable origin), `remote helper` (the folder-name id of a remote-helper or ftp origin), `unusable origin` (the folder-name id of an origin git cannot use), `loopback origin` (the folder-name id of an origin whose host is this machine), `CLAUDE_PROJECT_DIR`, `session record` or `worktree identity record` (the declared or recorded project directory), `cwd` (the current folder, when no repository or declaration decided it), `user setting` (the user-scope `project_id` setting), or `unresolved` (no id).
 - `repo_root` is the identity root; `process_repo_root` is the root of the process's repository, the main checkout from a linked worktree.
 - `sessions_recorded_here` lists the sessions recorded at this checkout that wrote the `legacy_scope` candidate when it is `included_unverified` (the rows `sync` projects from it), and is `[]` otherwise.
@@ -364,10 +377,11 @@ Addressing mode, not the verb name, decides scope: `list`, `search` and `search_
 - An omitted `--to` is accepted only when `--from` is this checkout's own legacy candidate and the bucket is verified (a file row places it here); any other bucket needs an explicit `--to`, or the move is refused with `REKEY_REFUSED`.
 - A move into this checkout's own id from a bucket excluded here, or from a canonical id that is neither this checkout's nor an earlier id of it, is refused with `REKEY_REFUSED`, the dry run included, unless `--from-another-repository` is passed. So is a move from a folder-name bucket `project-id show` lists as `other` with no move, such as a renamed folder's old bucket. Other moves the CLI cannot place in this repository are refused the same way, with the cause and the remedy in the message.
 - `--only-placed-here`, with `--to` naming this checkout's own id, moves only the memories of `--from` placed in this checkout: every file row in it, or written by a session recorded here with no file row elsewhere; the others stay. `project-id show` and the shared-bucket warning print this command when it would move a memory.
+- `vectors_pending` counts the moved memories whose search vector stayed under the old id. When `vectors_unread` is true the vector table could not be opened and the count is an upper bound: some of those memories may never have had a vector. The CLI prints a warning, also in the result's `warnings` list, when the count is above 0. Semantic search does not find those memories until the next memory command that can open the vector table, which moves the stored vectors. Do not run the rekey again for it.
 - `--candidates` lists the buckets as `show` does and takes no other option.
 - Exit codes: 0 clean plan or applied move, 1 refused (`REKEY_REFUSED`; `PROJECT_IDENTITY_UNRESOLVED` when no canonical identity resolves; `DB_PATH_NOT_FOUND` when `--db-path` names a store that is not present, and nothing is created), 2 bad input (`INVALID_INPUT`, such as a `--to` that is not a canonical id), 3 operational failure (nothing moved). An `--apply` whose canonical `--to` is not this checkout's own id is refused (`REKEY_REFUSED`, exit 1); a dry run still plans it.
 
-Decline remedies. For `gitfile_redirect`, the CLI prints: "Check that git can answer for this checkout (`git rev-parse --git-dir`, `git worktree list`), or run from the repository the `.git` points at. A `git init --separate-git-dir` layout of your own is a user decision: see the pact-memory skill." For such a layout: it is recovered by a pin at `<dir>/.git/pact-project-id`, in the git directory its `.git` file names, but only the user writes it, after confirming that directory is theirs. An agent never writes this pin and asks the user instead: a forged `.git` file naming another repository's git directory has the same shape, and the pin would re-pin that repository. When `override_path` is null because the checkout's `.git` points at an outside git directory, a pin in that git directory may remedy the decline; only the user writes it, as above. When the remedy names `git worktree repair`, the user runs it, not an agent. When a remedy names `safe.directory`, the user runs it, not an agent.
+Decline remedies. For `gitfile_redirect`, the CLI prints: "Check that git can answer for this checkout (`git rev-parse --git-dir`, `git worktree list`), or run from the repository the `.git` points at. A `git init --separate-git-dir` layout of your own is a user decision: see the pact-memory skill." For such a layout: it is recovered by a pin at `<dir>/.git/pact-project-id`, in the git directory its `.git` file names, but only the user writes it, after confirming that directory is theirs. An agent never writes this pin and asks the user instead: a forged `.git` file naming another repository's git directory has the same shape, and the pin would re-pin that repository. When `override_path` is null because the checkout's `.git` points at an outside git directory, a pin in that git directory may remedy the decline; only the user writes it, as above. When the remedy names `git worktree repair`, the user runs it, not an agent. When a remedy names `safe.directory`, the user runs it, not an agent. When a remedy names `core.worktree`, the user changes the setting, not an agent.
 
 WHEN A PROJECT RETURNS NO MEMORIES, run `project-id show` before concluding
 anything. The rows it offers a command for carry a literal, runnable rekey
@@ -388,9 +402,9 @@ that shares the folder name: review them before treating them as this
 repository's.
 
 `legacy_scope` reports this checkout's old folder-name bucket. It is `null` when no identity resolves, when the store does not
-exist yet, when the id is supplied, or when this checkout has no pre-change
+exist yet, when the id is supplied, or when this checkout has no old folder
 name that differs from its id. Otherwise it is an object, and its `candidate`
-is `null` when no bucket in the store matches that pre-change name, when the
+is `null` when no bucket in the store matches that old folder name, when the
 store could not be checked (`degraded`), or when the candidate is withheld
 (`suppressed`, for a submodule checkout). When `candidate` is
 set, exactly one of `included`, `excluded` and `unproven` is true:
@@ -439,7 +453,8 @@ set, exactly one of `included`, `excluded` and `unproven` is true:
   working tree for the repository, when the checkout's `.git` names a linked
   worktree's admin directory that does not link back to it, when the checkout
   the session is in is the user's home directory (a linked worktree
-  included), or when no git directory is found (a broken `.git` marker or a
+  included), when the repository's `core.worktree` names a folder other than
+  the one holding its `.git`, or when no git directory is found (a broken `.git` marker or a
   declaration that cannot be resolved).
 - `config.json` → `"project_id"` in the user memory directory, the directory
   that holds the default `memory.db` named under Storage, is a USER-scoped
@@ -459,6 +474,19 @@ with `--apply` only with the user's explicit approval. An `other` row, and
 an `earlier_id` row with a file row in one of this checkout's submodules,
 has `rekey` `null` and no safe move: do not build a rekey command for it.
 
+A pin that gives this checkout an id other than the one its own origin names
+leaves the bucket under the origin's id out of the read scope. When a file
+row here or a session recorded at this checkout places that bucket, a read
+lists it as an `earlier_id` with its rekey command; run that command with
+`--apply` only with the user's explicit approval. When nothing places it, a
+notice names it with no command and `project-id show` lists it as `other`
+with `rekey` `null`; `list`, `search` and `sync` carry it on stdout as
+`pin_hidden_origin`: `{id, memory_count}`. Another clone of the same origin
+may be using it. Do not
+build a rekey command for it; tell the user, and pass
+`--from-another-repository` only on the user's explicit approval that the
+rows are this repository's.
+
 On `update`, an omitted `project_id` leaves the row's project unchanged and an explicit `null` is refused; on `save`, `null` or omission auto-detects. A valid non-empty `project_id` re-keys the row: the memory's file links are re-pointed to a `(path, new project)` file row created on demand, and its vector is re-stored under the new project. A file link whose recorded path cannot be re-tracked stays on the old project, is counted in the `update` envelope's `last_cascade_skipped`, and does not stop the rest of the re-key. The old file row, its `file_relations` included, stays with the old project and still counts in its file total. A `session_id` value changes the row's session only, moving no links or vectors. Supplied identifiers on either verb must satisfy the rule stated under `save` in Memory Structure.
 
 ### A Short Search Is Not an Empty Project
@@ -474,8 +502,8 @@ with a narrower query.
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
-| 1 | User error or refusal (invalid JSON, not found, a too-short or ambiguous prefix, no project identity resolved, a `--db-path` store that is not present) |
-| 2 | Bad input: a usage error (bad args, or no command); a `save` or `update` with no payload (`MISSING_INPUT`) or with a payload that is not a JSON object (`INVALID_INPUT`); `LEGACY_BUCKET_WRITE_REFUSED`, a repository-identity session's `save` or `update` into a folder-name bucket; a validation error (unknown field name, unknown sub-object key; unusable supplied `project_id` or `session_id` on `save` or `update`), whose envelope includes an `allowed_fields` list; or a missing or invalid `project-id` option |
+| 1 | User error or refusal (not found, a too-short or ambiguous prefix, no project identity resolved, a `--db-path` store that is not present; `LEGACY_BUCKET_WRITE_REFUSED`, a repository-identity session's `save` or `update` into a folder-name bucket) |
+| 2 | Bad input: a usage error (bad args, or no command); a `save` or `update` with no payload (`MISSING_INPUT`), with text that is not JSON (`INVALID_JSON`) or with a payload that is not a JSON object (`INVALID_INPUT`); a validation error (unknown field name, unknown sub-object key; unusable supplied `project_id` or `session_id` on `save` or `update`), whose envelope includes an `allowed_fields` list; or a missing or invalid `project-id` option |
 | 3 | Operational fault on any verb: the store cannot be opened, read or written (the message names the store's remedy when it has one), `setup` failed, a `save` whose read-back found no row, or an unexpected internal error. `project-file`: this session's project memory file is unavailable; the printed line names why. `project-id rekey`: an operational failure; nothing was moved |
 
 ### Update Semantics

@@ -149,6 +149,8 @@ from clock_shift import clock_shift_census  # noqa: E402
 # on sys.path from the insert above, so these sit after it (E402-suppressed
 # for the same reason the clock_shift import is).
 from fixtures.claude_md_seed import seed_claude_md  # noqa: E402
+from fixtures.embedding_model_cache import MARKER as _EMBEDDING_MARKER  # noqa: E402
+from fixtures.embedding_model_cache import refuse_a_cold_cache  # noqa: E402
 from fixtures.hf_cache import hf_cache_env  # noqa: E402
 from fixtures.root_guard import MARKER as _NON_ROOT_MARKER  # noqa: E402
 from fixtures.root_guard import non_root_skip_reason  # noqa: E402
@@ -247,13 +249,20 @@ def pytest_configure(config):
     skip. Skipping by default would hide the dependency inside the skip
     count, where a reviewer reading "N skipped" cannot tell an intentional
     environmental exclusion from a test quietly disabled to buy a green.
+
+    ONE EXCEPTION, AND IT IS NEVER GREEN: with the embedding model absent
+    from the local cache, the first `requires_embedding_backend` test of a
+    process is refused at setup (one error) with the command that warms the
+    cache, and the marked tests after it are skipped naming that test
+    (tests/fixtures/embedding_model_cache.py).
     """
     config.addinivalue_line(
         "markers",
         "requires_embedding_backend: exercises the real pact-memory CLI "
         "save path, which spins the embedding backend and reads its model "
-        "from a local cache. On a COLD cache that read is a network "
-        "download — deselect in a sandboxed or offline environment.",
+        "from a local cache. On a COLD cache the first such test errors with "
+        "the command that warms it and the rest are skipped — warm the "
+        "cache, or deselect in a sandboxed or offline environment.",
     )
     config.addinivalue_line(
         "markers",
@@ -321,12 +330,15 @@ def pytest_configure(config):
 
 
 def pytest_runtest_setup(item):
-    """Skip a `requires_non_root` test when the suite runs as root."""
-    if item.get_closest_marker(_NON_ROOT_MARKER) is None:
-        return
-    reason = non_root_skip_reason()
-    if reason:
-        pytest.skip(reason)
+    """Skip a `requires_non_root` test when the suite runs as root, and
+    refuse the first test that needs the embedding model when its cache is
+    cold, skipping the later ones (tests/fixtures/embedding_model_cache.py)."""
+    if item.get_closest_marker(_NON_ROOT_MARKER) is not None:
+        reason = non_root_skip_reason()
+        if reason:
+            pytest.skip(reason)
+    if item.get_closest_marker(_EMBEDDING_MARKER) is not None:
+        refuse_a_cold_cache(item.nodeid)
 
 
 @pytest.hookimpl(optionalhook=True)

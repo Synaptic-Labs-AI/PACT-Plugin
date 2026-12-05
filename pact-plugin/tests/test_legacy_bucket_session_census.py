@@ -308,7 +308,7 @@ def test_a_vouched_bucket_with_no_unattributed_row_reads_quietly(checkout, caplo
 
 
 def test_an_unattributed_row_is_read_with_a_notice(checkout, caplog):
-    """THE NAMED LIMIT, in the cold review's probe shape: another project's
+    """THE NAMED LIMIT: another project's
     row, written by a session with no record, sits in a bucket a session
     recorded here vouches for. Nothing places that row, so the bucket is read
     with it, and the read says so once, with the counts and the rekey

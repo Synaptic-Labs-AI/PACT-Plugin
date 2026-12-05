@@ -253,7 +253,8 @@ def project_slug(project_dir: str) -> str:
         return ""
     try:
         return loopfree_resolve(project_dir).name
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
+        # ValueError: a path holding a NUL byte, which no syscall accepts.
         return Path(project_dir).name
 
 
@@ -1614,6 +1615,36 @@ def read_prune_ledger_fault(sessions_root: Path, slug: str) -> str | None:
         return None
     cause = data.decode("utf-8", "replace").split("\n", 1)[0].strip()
     return cause if cause and cause.isprintable() else None
+
+def prune_ledger_writable(sessions_root: Path, slug: str) -> bool:
+    """Whether `slug`'s prune ledger can be written now, so a recorded fault
+    (`read_prune_ledger_fault`) no longer holds: the ledger is absent or a
+    regular file that opens for append, and its folder takes a new file and
+    a write. The trial file is removed; the ledger itself is not created or
+    changed. False on any doubt. Never raises."""
+    slug_dir = Path(sessions_root) / slug
+    ledger = slug_dir / PRUNE_LEDGER_NAME
+    try:
+        try:
+            if not stat.S_ISREG(os.lstat(ledger).st_mode):
+                return False
+            os.close(os.open(
+                ledger,
+                os.O_WRONLY | os.O_APPEND
+                | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+            ))
+        except FileNotFoundError:
+            pass
+        fd, trial = tempfile.mkstemp(dir=str(slug_dir), prefix=".prune-ledger-trial.")
+        try:
+            # About one ledger line, so a full disk answers False.
+            return os.write(fd, b"\n" * 512) == 512
+        finally:
+            os.close(fd)
+            os.unlink(trial)
+    except Exception:
+        return False
+
 
 # A session context file is a few hundred bytes; anything larger is not one.
 SESSION_CONTEXT_MAX_BYTES = 64 * 1024

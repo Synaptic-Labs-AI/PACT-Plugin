@@ -245,6 +245,63 @@ def gitfile_target(text: str) -> Optional[str]:
     return text.rstrip("\r\n")[len("gitdir: "):].split("\0", 1)[0] or None
 
 
+def valid_headref(path: str) -> bool:
+    """Whether git takes `path` as a HEAD (`validate_headref`): a symlink
+    whose text starts `refs/`, or a regular file whose first 255 bytes, up
+    to a NUL, are `ref:` then git's blanks (space, tab, CR, LF) then
+    `refs/`, or start with 40 hex digits. Anything else, a FIFO included,
+    is refused without being opened."""
+    try:
+        info = os.lstat(path)
+        if stat.S_ISLNK(info.st_mode):
+            return os.readlink(path).startswith("refs/")
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return False
+            data = os.read(fd, 255).split(b"\0", 1)[0]
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+    if data.startswith(b"ref:") and data[4:].lstrip(b" \t\r\n").startswith(b"refs/"):
+        return True
+    return re.match(rb"[0-9a-fA-F]{40}", data) is not None
+
+
+def is_git_directory(git_dir: Any, common: Any = None) -> bool:
+    """Whether git takes `git_dir` as a git directory (`is_git_directory`):
+    a valid HEAD in it (`valid_headref`), and `objects` and `refs` that can
+    be searched (`access` X_OK) in its common dir. THE ONE COPY of the rule.
+
+    The common dir is `common` when the caller already resolved one, else
+    the folder `git_dir`'s `commondir` file names, read as git reads it
+    (`get_common_dir_noenv`: only trailing CRs and LFs dropped, a relative
+    path taken from `git_dir`), else `git_dir` itself. A `commondir` that is
+    not a regular file of at most GIT_FILE_LIMIT bytes refuses, and is never
+    blocked on. An inherited GIT_OBJECT_DIRECTORY is ignored. Never raises."""
+    try:
+        git_dir = os.fspath(git_dir)
+        if not valid_headref(os.path.join(git_dir, "HEAD")):
+            return False
+        if common is None:
+            common = git_dir
+            commondir = os.path.join(git_dir, "commondir")
+            if os.path.lexists(commondir):
+                text = read_git_file(commondir)
+                if text is None:
+                    return False
+                common = os.path.join(git_dir, text.rstrip("\r\n"))
+        common = os.fspath(common)
+        return os.access(os.path.join(common, "objects"), os.X_OK) and os.access(
+            os.path.join(common, "refs"), os.X_OK
+        )
+    except (OSError, ValueError):
+        return False
+
+
 _GIT_BOOL_TRUE = frozenset({"true", "yes", "on"})
 _GIT_BOOL_FALSE = frozenset({"", "false", "no", "off"})
 # git's integer form (`git_parse_signed`): C whitespace, an optional sign,

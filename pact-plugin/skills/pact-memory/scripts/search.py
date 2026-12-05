@@ -86,13 +86,12 @@ def _scope_or_none(
     whole-store search, which is the trap this function exists to close.
     Normalise ONCE, at each public entry; every later test is `is None`.
 
-    A non-empty string is returned as-is; a sequence is returned as a tuple.
+    This IS `database.normalise_project_scopes`, so the vector, semantic,
+    graph and by-file paths refuse what the keyword path refuses: a value
+    that is no scope at all (bytes, an int) raises ValueError naming its type.
+    A non-empty string comes back as a one-element tuple.
     """
-    if project_id is None:
-        return None
-    if isinstance(project_id, str):
-        return project_id if project_id else ()
-    return tuple(project_id)
+    return normalise_project_scopes(project_id)
 
 
 def vector_search(

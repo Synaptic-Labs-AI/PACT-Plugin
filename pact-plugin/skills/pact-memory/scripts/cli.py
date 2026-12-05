@@ -3,9 +3,10 @@ PACT Memory CLI Entry Point
 
 Location: pact-plugin/skills/pact-memory/scripts/cli.py
 
-Thin command-line facade over the PACTMemory API. Translates CLI arguments
-to PACTMemory method calls and serializes results as JSON. Contains zero
-business logic — all intelligence stays in memory_api.py.
+Command-line front end of the PACTMemory API. Translates CLI arguments to
+PACTMemory calls and serializes results as JSON envelopes. It also owns the
+command-line policy: the exit codes, the caller-path boundary, and the
+`project-id rekey` gates that decide which bucket moves may run.
 
 Used by:
 - SKILL.md: Documents CLI invocation for agents via ${CLAUDE_SKILL_DIR}
@@ -56,7 +57,12 @@ _SKILL_ROOT = str(Path(__file__).resolve().parent.parent)
 if _SKILL_ROOT not in sys.path:
     sys.path.insert(0, _SKILL_ROOT)
 
-from scripts.config import resolve_db_path, store_scope
+from scripts.config import (
+    MemoryDirOverrideError,
+    memory_dir_override,
+    resolve_db_path,
+    store_scope,
+)
 from scripts.database import (
     CALLER_FACING_CREATE_FIELDS,
     CALLER_FACING_UPDATE_FIELDS,
@@ -602,8 +608,11 @@ def _scope_disagreement_message(exc: BaseException) -> str:
     return escape_for_envelope(_scrub(str(exc)))
 
 
-def cmd_save(args, db_path=None):
-    """Handle the 'save' subcommand."""
+def _json_object_payload(args) -> dict:
+    """The JSON object a `save` or `update` was given, from the argument or
+    from stdin. Every refusal here is bad input and exits 2: no payload
+    (MISSING_INPUT), text that is not JSON (INVALID_JSON), and JSON that is
+    not an object (INVALID_INPUT). Opens no store."""
     if args.stdin or args.json_data == "-":
         # '-' is a stdin sentinel (Unix convention). Bare '-' is never
         # valid JSON, so accepting it as "read stdin" carries no data
@@ -624,16 +633,22 @@ def cmd_save(args, db_path=None):
         _error("MISSING_INPUT", "Provide JSON as argument or use --stdin", exit_code=2)
 
     try:
-        memory_dict = json.loads(raw)
+        payload = json.loads(raw)
     except json.JSONDecodeError as exc:
-        _error("INVALID_JSON", f"Failed to parse JSON: {exc}")
+        _error("INVALID_JSON", f"Failed to parse JSON: {exc}", exit_code=2)
 
-    if not isinstance(memory_dict, dict):
+    if not isinstance(payload, dict):
         _error(
             "INVALID_INPUT",
             "JSON input must be an object, not a list or scalar",
             exit_code=2,
         )
+    return payload
+
+
+def cmd_save(args, db_path=None):
+    """Handle the 'save' subcommand."""
+    memory_dict = _json_object_payload(args)
 
     memory = PACTMemory(db_path=db_path)
     try:
@@ -654,10 +669,12 @@ def cmd_save(args, db_path=None):
             save_kwargs["claude_md_root"] = Path(claude_md_root)
         memory_id = memory.save(memory_dict, **save_kwargs)
     except LegacyBucketWriteRefusedError as exc:
-        # The payload names a folder-name bucket this session may not write:
-        # caller input, exit 2, but no field list and no field-validation note.
+        # A REFUSAL, EXIT 1, NOT BAD INPUT: whether this session may write the
+        # bucket depends on the store's evidence, and the same payload is
+        # accepted from a session that owns it. No field list and no
+        # field-validation note.
         _error(
-            "LEGACY_BUCKET_WRITE_REFUSED", _scope_disagreement_message(exc), exit_code=2
+            "LEGACY_BUCKET_WRITE_REFUSED", _scope_disagreement_message(exc), exit_code=1
         )
     except ProjectScopeDisagreementError as exc:
         # An unresolved identity (the subclass) and an env/session-record
@@ -791,8 +808,15 @@ def _hidden_bucket_scope(memory) -> dict:
     """`{"legacy_scope": <record>}` when this read left an old folder-name
     bucket out (`hidden_legacy_buckets`, the rule the stale Working Memory
     section uses), and `{"earlier_ids": [{id, rekey}]}` when it left out a
-    bucket of this repository under an earlier canonical id; else {}. The stderr notice says the same; this puts it on stdout too, beside
-    `result`, so a caller reading only stdout sees why rows are missing."""
+    bucket of this repository under an earlier canonical id, and
+    `{"identity_declined": {decline_reason, folder_bucket, memory_count}}`
+    when no project id resolved, so the read covered nothing
+    (`PACTMemory.identity_decline_report`), and
+    `{"pin_hidden_origin": {id, memory_count}}` when a pin left out the
+    bucket this checkout's origin names and no session places it here
+    (`PACTMemory.unplaced_origin_bucket`); else {}. The stderr notice says
+    the same; this puts it on stdout too, beside `result`, so a caller
+    reading only stdout sees why rows are missing."""
     state = memory._legacy_scope_state
     extra = {"legacy_scope": state} if hidden_legacy_buckets(state) else {}
     # A CANONICAL BUCKET UNDER AN EARLIER ID of this repository is not read
@@ -802,6 +826,15 @@ def _hidden_bucket_scope(memory) -> dict:
         extra["earlier_ids"] = [
             {"id": bucket, "rekey": command} for bucket, command in sorted(earlier.items())
         ]
+    # AN EMPTY RESULT BECAUSE NO ID RESOLVED is not an empty project.
+    declined = memory.identity_decline_report()
+    if isinstance(declined, dict):
+        extra["identity_declined"] = declined
+    # ROWS UNDER THE ID THE ORIGIN NAMES, WHICH A PIN LEAVES OUT and nothing
+    # places here: named with their count and, unlike an earlier id, no command.
+    unplaced = memory.unplaced_origin_bucket()
+    if isinstance(unplaced, dict):
+        extra["pin_hidden_origin"] = unplaced
     return extra
 
 
@@ -889,6 +922,26 @@ def cmd_setup(args, db_path=None):
             "details": status,
         })
     else:
+        # NAME THE CAUSE. `ensure_initialized` answers only False, so the
+        # step that failed is run once more for its error: whatever sqlite
+        # raised (not a database, a directory, read-only, locked, damaged
+        # pages) is reported as every other verb reports a store fault.
+        from scripts.database import initialize_database
+        from scripts.database import sqlite3 as db_sqlite3
+
+        try:
+            initialize_database(db_path)
+        except db_sqlite3.DatabaseError as exc:
+            _exit_store_fault(
+                exc, Path(db_path) if db_path else resolve_db_path(), "SETUP_FAILED"
+            )
+        except Exception as exc:  # noqa: BLE001 — reported, never raised past setup
+            _error(
+                "SETUP_FAILED",
+                "Memory system initialization failed: "
+                + escape_for_envelope(_scrub(str(exc))),
+                exit_code=3,
+            )
         _error("SETUP_FAILED", "Memory system initialization failed", exit_code=3)
 
 
@@ -898,35 +951,7 @@ def cmd_update(args, db_path=None):
     Accepts a full 32-char memory ID or a unique prefix. Ambiguous prefix
     refuses the update and surfaces an AMBIGUOUS_PREFIX envelope.
     """
-    if args.stdin or args.json_data == "-":
-        # Same '-' stdin sentinel as cmd_save; the two sites are verbatim
-        # twins by house style (see the do-not-centralize notes below).
-        raw = sys.stdin.read()
-        if not raw.strip():
-            channel = "--stdin" if args.stdin else "'-'"
-            _error(
-                "MISSING_INPUT",
-                f"{channel} received empty input; provide JSON via "
-                "--stdin or as an argument",
-                exit_code=2,
-            )
-    elif args.json_data and args.json_data.strip():
-        raw = args.json_data
-    else:
-        # An empty or whitespace-only argument is no payload, as on stdin.
-        _error("MISSING_INPUT", "Provide JSON as argument or use --stdin", exit_code=2)
-
-    try:
-        updates = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        _error("INVALID_JSON", f"Failed to parse JSON: {exc}")
-
-    if not isinstance(updates, dict):
-        _error(
-            "INVALID_INPUT",
-            "JSON input must be an object, not a list or scalar",
-            exit_code=2,
-        )
+    updates = _json_object_payload(args)
 
     memory = PACTMemory(db_path=db_path)
     try:
@@ -936,9 +961,9 @@ def cmd_update(args, db_path=None):
         _scope_refusal(exc)
     except LegacyBucketWriteRefusedError as exc:
         # Before the field-validation ValueError arm below, for the same
-        # envelope as cmd_save's.
+        # envelope and exit code as cmd_save's.
         _error(
-            "LEGACY_BUCKET_WRITE_REFUSED", _scope_disagreement_message(exc), exit_code=2
+            "LEGACY_BUCKET_WRITE_REFUSED", _scope_disagreement_message(exc), exit_code=1
         )
     except PayloadIdRefusedError as exc:
         # Before the field-validation arm: no field list and no field note.
@@ -1128,13 +1153,17 @@ def _exit_store_fault(exc, store, error) -> NoReturn:
     names the store's remedy when it has one and is rendered inert, because
     it echoes a path on a surface a caller prints.
     """
-    _error(
-        error,
-        escape_for_envelope(
-            _scrub(present_store_fault(exc, str(store)) or str(exc))
-        ),
-        exit_code=3,
-    )
+    if Path(store).is_dir():
+        # A CALLER MISTAKE, NOT A FAILING DISK: sqlite reports a directory as
+        # an I/O or open error, which sends the reader to the hardware.
+        message = (
+            f"the store path {str(store)!r} is a directory, not a store file "
+            f"({exc}). Name the store file itself, not the folder that holds "
+            "it; nothing was written."
+        )
+    else:
+        message = present_store_fault(exc, str(store)) or str(exc)
+    _error(error, escape_for_envelope(_scrub(message)), exit_code=3)
 
 
 def cmd_project_id(args, db_path=None) -> NoReturn:
@@ -1203,11 +1232,7 @@ def cmd_project_id(args, db_path=None) -> NoReturn:
                 )
     if action == "rekey":
         _project_id_rekey(args, db_path)
-    _error(
-        "MISSING_INPUT",
-        "project-id requires an action: show or rekey",
-        exit_code=2,
-    )
+    _missing_project_id_action()
 
 
 def _origin_url_of(memory: "PACTMemory") -> str | None:
@@ -1220,6 +1245,40 @@ def _origin_url_of(memory: "PACTMemory") -> str | None:
     if common is None:
         return None
     return origin_url_in_config(Path(common) / "config")
+
+
+def _empty_from_bucket(from_id: str) -> str:
+    """The one sentence for a `--from` that holds nothing, on a refusal, on
+    stderr and in the success envelope's `warnings`."""
+    return (
+        f"no rows are filed under --from={from_id!r}; nothing to move (a typo, "
+        "or already moved)."
+    )
+
+
+def _vectors_left_behind(pending: int, unread: bool) -> str:
+    """The sentence for an applied move whose search vectors stayed under the
+    old id. `unread` (the result's `vectors_unread`) means the vector table
+    could not be opened, so `pending` counts the moved memories, an upper
+    bound; otherwise it is the exact count of vectors whose move failed."""
+    one = pending == 1
+    subject = (
+        f"{pending} moved {'memory' if one else 'memories'} kept "
+        f"{'its' if one else 'their'} search vector under the old project id"
+    )
+    unfound = f"Semantic search will not find {'it' if one else 'them'} until"
+    if unread:
+        return (
+            f"Up to {subject} because the vector table could not be opened in "
+            f"this process. {unfound} the next memory command that can open "
+            "the vector table, which moves the stored vectors without "
+            "re-embedding."
+        )
+    return (
+        f"{subject} because {'its' if one else 'their'} move failed. {unfound} "
+        "a later memory command moves the stored "
+        f"{'vector' if one else 'vectors'}, which needs no re-embedding."
+    )
 
 
 _REKEY_ZERO_COUNTERS = (
@@ -1331,7 +1390,11 @@ def _store_reads_whole(store):
     decides nothing; the read then repeats with locking, where the open is
     not immutable and its answer stands. `_STORE_MISSING` when the store
     cannot be stat'ed before or after the check (moved or deleted): that
-    says nothing about its disk. Never raises."""
+    says nothing about its disk. None as well when the check itself could not
+    run (the store is locked or busy, or cannot be opened): that is a fault
+    of access, not of the pages, so it decides nothing either."""
+    from scripts.database import sqlite3 as db_sqlite3
+
     before = _store_stamp(str(store))
     if before is None:
         return _STORE_MISSING
@@ -1342,8 +1405,13 @@ def _store_reads_whole(store):
             whole = probe.execute("PRAGMA quick_check").fetchone()[0] == "ok"
         finally:
             probe.close()
-    except Exception:
-        whole = False
+    except db_sqlite3.DatabaseError as exc:
+        text = str(exc).lower()
+        undecided = (
+            "locked" in text or "busy" in text
+            or "unable to open database file" in text
+        )
+        whole = None if undecided else False
     after = _store_stamp(str(store))
     if after is None:
         return _STORE_MISSING
@@ -1369,17 +1437,17 @@ def _unverified_sessions_here(memory) -> list:
     return sorted(memory._sessions_recorded_here(state["candidate"]))
 
 
-def _bucket_file_rows(store: Path, bucket: str) -> int:
-    """How many file rows are filed under `bucket`, read without writing
-    (`_stable_read_only`). 0 for a store with no files table yet; any other
-    store error is raised."""
+def _bucket_file_rows(store: Path, bucket: str, table: str = "files") -> int:
+    """How many rows of `table` (`files`, or `memories`) are filed under
+    `bucket`, read without writing (`_stable_read_only`). 0 for a store with
+    no such table yet; any other store error is raised."""
     from scripts.database import sqlite3 as db_sqlite3
 
     def count() -> int:
         conn = _read_only_connection(str(store))
         try:
             return conn.execute(
-                "SELECT COUNT(*) FROM files WHERE project_id = ?", (bucket,)
+                f"SELECT COUNT(*) FROM {table} WHERE project_id = ?", (bucket,)
             ).fetchone()[0]
         except db_sqlite3.OperationalError as exc:
             if not _no_files_table(exc):
@@ -1502,28 +1570,11 @@ def _refuse_unresolved_rekey(memory, what: str) -> None:
     )
 
 
-def _project_id_rekey(args, db_path) -> NoReturn:
-    """Move one ENTIRE project bucket to a canonical id, or report the plan.
-
-    `--dry-run` is the default posture and is the same code path rolled back,
-    so the reported counters are what an apply would produce. `--from ==
-    --to` is a no-op success.
-
-    A DEFAULTED `--to` is the detected canonical id, and it is accepted only
-    for THIS checkout's own legacy candidate when it is verified (a file row
-    places it here): a defaulted target applied to any other bucket, or to
-    one read on session evidence alone, moves rows the session cannot show
-    are its own. Every other move names its target.
-
-    Exit codes: 0 for a clean plan or an applied move, 1 for a refusal (no
-    canonical identity, a defaulted target the gate does not support, or a
-    `--db-path` store that is not present), 2
-    for BAD INPUT only, and 3 for an OPERATIONAL failure (a locked store, an
-    integrity error, an I/O fault), with nothing moved.
-    """
-    from scripts.database import db_connection, rekey_project
-    from scripts.database import sqlite3 as db_sqlite3
-
+def _check_rekey_arguments(args) -> None:
+    """Refuse a `project-id rekey` whose arguments are wrong in themselves
+    (exit 2), before any store is opened. Returns when they are usable, with
+    a github.com `--to` folded in place. The checks that need the store
+    (whether `--to` is this checkout's id, what `--from` holds) come later."""
     if getattr(args, "candidates", False):
         # PRESENCE, NOT TRUTH: `--from=` with an empty value is still an option.
         if (
@@ -1538,15 +1589,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 "run it alone, then rekey one bucket with --from and --to.",
                 exit_code=2,
             )
-        try:
-            memory = PACTMemory(db_path=db_path)
-            memory._read_project_scopes()
-            _success({"candidates": _project_candidates(memory, db_path)})
-        except db_sqlite3.DatabaseError as exc:
-            _exit_store_fault(
-                exc, Path(db_path) if db_path else resolve_db_path(),
-                "SYSTEM_ERROR",
-            )
+        return
 
     if args.dry_run and args.apply:
         _error(
@@ -1556,8 +1599,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             exit_code=2,
         )
 
-    from_id = args.from_id
-    if not from_id:
+    if not args.from_id:
         _error(
             "INVALID_INPUT",
             "rekey requires --from=BUCKET naming the bucket to move, or "
@@ -1588,6 +1630,66 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             args.to_id = folded_github_id(args.to_id, "--to")
         except ValueError as exc:
             _error("INVALID_INPUT", escape_for_envelope(f"{exc} Nothing was moved."), exit_code=2)
+
+
+def _check_arguments(args) -> None:
+    """Run the checks a command makes on its own arguments, without a store:
+    each refuses with exit 2. `main` runs them before it refuses an absent
+    `--db-path`, so a wrong argument is named whether or not the store is
+    there. A command with no such check passes."""
+    if args.command in ("save", "update"):
+        _json_object_payload(args)
+    elif args.command == "project-id":
+        action = getattr(args, "project_id_action", None)
+        if action == "rekey":
+            _check_rekey_arguments(args)
+        elif action != "show":
+            _missing_project_id_action()
+
+
+def _missing_project_id_action() -> NoReturn:
+    _error(
+        "MISSING_INPUT",
+        "project-id requires an action: show or rekey",
+        exit_code=2,
+    )
+
+
+def _project_id_rekey(args, db_path) -> NoReturn:
+    """Move one ENTIRE project bucket to a canonical id, or report the plan.
+
+    `--dry-run` is the default posture and is the same code path rolled back,
+    so the reported counters are what an apply would produce. `--from ==
+    --to` is a no-op success.
+
+    A DEFAULTED `--to` is the detected canonical id, and it is accepted only
+    for THIS checkout's own legacy candidate when it is verified (a file row
+    places it here): a defaulted target applied to any other bucket, or to
+    one read on session evidence alone, moves rows the session cannot show
+    are its own. Every other move names its target.
+
+    Exit codes: 0 for a clean plan or an applied move, 1 for a refusal (no
+    canonical identity, a defaulted target the gate does not support, or a
+    `--db-path` store that is not present), 2
+    for BAD INPUT only, and 3 for an OPERATIONAL failure (a locked store, an
+    integrity error, an I/O fault), with nothing moved.
+    """
+    from scripts.database import db_connection, rekey_project
+    from scripts.database import sqlite3 as db_sqlite3
+
+    _check_rekey_arguments(args)
+    if getattr(args, "candidates", False):
+        try:
+            memory = PACTMemory(db_path=db_path)
+            memory._read_project_scopes()
+            _success({"candidates": _project_candidates(memory, db_path)})
+        except db_sqlite3.DatabaseError as exc:
+            _exit_store_fault(
+                exc, Path(db_path) if db_path else resolve_db_path(),
+                "SYSTEM_ERROR",
+            )
+
+    from_id = args.from_id
     store = Path(db_path) if db_path else resolve_db_path()
     memory = PACTMemory(db_path=db_path)
     if (
@@ -1708,6 +1810,20 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                     "explicitly after confirming the rows belong here. "
                     "Nothing was moved."
                 ),
+            )
+        if legacy_verdict is None and not own_legacy and not (
+            store.exists()
+            and (
+                _bucket_file_rows(store, from_id, "memories")
+                or _bucket_file_rows(store, from_id)
+            )
+        ):
+            # THE BUCKET IS EMPTY, which is the first thing wrong with it: a
+            # mistyped --from is told so, not sent to pass --to for rows that
+            # do not exist.
+            _error(
+                "REKEY_REFUSED",
+                escape_for_envelope(_empty_from_bucket(from_id) + " Nothing was moved."),
             )
         if legacy_verdict is None and not own_legacy:
             _error(
@@ -1995,17 +2111,24 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         # does not exist must not bring one into existence. ANSWERED ONLY
         # AFTER THE TARGET GATES ABOVE, so an absent store refuses every
         # input a present store refuses instead of reporting success.
+        _best_effort_report(
+            print,
+            escape_for_envelope(f"warning: {_empty_from_bucket(from_id)}"),
+            file=_envelope_stream(),
+        )
         _success({
             "from": from_id,
             "to": to_id,
             "dry_run": not args.apply or noop,
             "store_absent": True,
             "from_bucket_empty": True,
+            "warnings": [escape_for_envelope(_empty_from_bucket(from_id))],
             "schema_absent": True,
             **({"noop": True} if noop else {}),
             "target_defaulted": target_defaulted,
             "legacy_verdict": None,
             **{key: 0 for key in _REKEY_ZERO_COUNTERS},
+            "vectors_unread": False,
         })
 
     # ON A PRESENT STORE `--from` EQUAL TO `--to` IS ANSWERED BY THE LIBRARY
@@ -2110,13 +2233,21 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             ),
             file=_envelope_stream(),
         )
+    # EACH WARNING IS SAID TWICE, on stderr and in the envelope's `warnings`,
+    # because a caller that parses stdout never sees stderr.
+    warnings = []
     if counters.get("from_bucket_empty"):
+        warnings.append(_empty_from_bucket(from_id))
+    if args.apply and counters.get("vectors_pending", 0) > 0:
+        warnings.append(
+            _vectors_left_behind(
+                counters["vectors_pending"], bool(counters.get("vectors_unread"))
+            )
+        )
+    for warning in warnings:
         _best_effort_report(
             print,
-            escape_for_envelope(
-                f"warning: no rows are filed under --from={from_id!r}; nothing "
-                "to move (a typo, or already moved)."
-            ),
+            escape_for_envelope(f"warning: {warning}"),
             file=_envelope_stream(),
         )
     if placed_split is not None:
@@ -2130,6 +2261,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         )
     _success({
         **counters,
+        **({"warnings": [escape_for_envelope(w) for w in warnings]} if warnings else {}),
         **({"noop": True} if noop else {}),
         "target_defaulted": target_defaulted,
         "legacy_verdict": legacy_verdict,
@@ -2700,6 +2832,14 @@ def main(argv=None):
             f"Unknown command: {escape_for_envelope(str(args.command))}",
         )
 
+    # A SET BUT UNUSABLE PACT_TEST_MEMORY_DIR IS REFUSED BEFORE ANY COMMAND
+    # RUNS: whoever set it meant to stay out of the home store, so nothing is
+    # resolved, opened or created on a guess about where it meant.
+    try:
+        memory_dir_override()
+    except MemoryDirOverrideError as exc:
+        _error("MEMORY_DIR_INVALID", escape_for_envelope(_scrub(str(exc))), exit_code=2)
+
     # ONE DETECTION PASS PER COMMAND: the store's construction and the
     # command's own work (a save's filing check and CLAUDE.md sync among
     # them) read one set of git answers, each question asked once.
@@ -2793,6 +2933,9 @@ def main(argv=None):
                 # surface; `_scrub` redacts HOME and this makes the rest
                 # inert (a control or bidi character would otherwise reach
                 # the reader's terminal after the envelope is parsed).
+                # A WRONG ARGUMENT IS NAMED FIRST (exit 2): it is wrong whether
+                # or not the store is there, and it exits before any open.
+                _check_arguments(args)
                 shown = escape_for_envelope(_scrub(str(db_path)))
                 _error(
                     "DB_PATH_NOT_FOUND",
@@ -2829,7 +2972,7 @@ def main(argv=None):
         if isinstance(exc, db_sqlite3.DatabaseError):
             store = db_path if db_path is not None else resolve_db_path()
             _exit_store_fault(exc, store, "SYSTEM_ERROR")
-        _error("SYSTEM_ERROR", _scrub(str(exc)), exit_code=3)
+        _error("SYSTEM_ERROR", escape_for_envelope(_scrub(str(exc))), exit_code=3)
 
 
 if __name__ == "__main__":

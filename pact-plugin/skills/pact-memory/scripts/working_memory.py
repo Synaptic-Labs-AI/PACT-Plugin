@@ -2491,7 +2491,9 @@ def sync_to_claude_md(
             # after.
             if section_header or after_section:
                 written_at = len(before_section)
-                new_content = before_section + section_text + after_section
+                # A blank line before whatever follows the section.
+                gap = "\n" if after_section and not after_section.startswith("\n") else ""
+                new_content = before_section + section_text + gap + after_section
             else:
                 # No managed block and no section: append at end
                 body = content if content.endswith("\n") else content + "\n"

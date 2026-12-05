@@ -41,6 +41,7 @@ import shlex
 import stat
 import subprocess
 from pathlib import Path
+from subprocess import CompletedProcess
 from typing import Any, List, NamedTuple, Optional, Tuple
 from urllib.parse import quote, unquote
 
@@ -141,6 +142,9 @@ class OriginRead(NamedTuple):
     `not_own_file` — no url comes from the repository's own config file:
                     a url from an included file can differ between its
                     worktrees and branches.
+    `config_linked` — the repository's own config file is a symbolic link
+                    or another non-regular file, so the origin in it can be
+                    another repository's. Read without asking git.
     `unavailable` — git could not answer: missing, timed out, or the
                     repository's configuration could not be read.
 
@@ -231,6 +235,14 @@ UNCHECKED_CONFIG_DETAIL = (
     "include sections"
 )
 
+# The `detail` for a repository whose own config file is a symbolic link or
+# any other non-regular file: the origin in it can be another repository's.
+LINKED_CONFIG_DETAIL = (
+    "the repository's own config file is a symbolic link or not a regular "
+    "file, so the origin it holds can be another repository's. A canonical "
+    "id written to <git-common-dir>/pact-project-id names this repository"
+)
+
 # The `detail` for a decline whose `.git` points at a git directory outside
 # the checkout that is neither a linked worktree's nor a submodule's admin
 # dir. Its override file sits in that external directory, which a forged `.git`
@@ -269,6 +281,7 @@ ORIGIN_EMPTY_ENTRY = "empty_entry"
 ORIGIN_NOT_OWN_FILE = "not_own_file"
 ORIGIN_INCLUDE_ONLY = "include_only"
 ORIGIN_CONFIG_UNREAD = "config_unread"
+ORIGIN_CONFIG_LINKED = "config_linked"
 
 
 def _holds_include_section(text: str) -> bool:
@@ -403,6 +416,7 @@ _ORIGIN_DECLINE_DETAILS = {
     ORIGIN_NOT_OWN_FILE: NOT_OWN_FILE_ORIGIN_DETAIL,
     ORIGIN_INCLUDE_ONLY: INCLUDE_ONLY_ORIGIN_DETAIL,
     ORIGIN_CONFIG_UNREAD: UNCHECKED_CONFIG_DETAIL,
+    ORIGIN_CONFIG_LINKED: LINKED_CONFIG_DETAIL,
 }
 
 
@@ -484,28 +498,14 @@ def _valid_head(head: Path) -> bool:
 
 
 def _is_git_directory(path: Path) -> bool:
-    """Whether git would accept `path` as a git directory (git's own
-    `is_git_directory`): a valid `HEAD` (`_valid_head`), and `objects/` and `refs/` in
-    it, or in the directory its `commondir` file names. A `commondir`
-    that is not a regular file of at most GIT_FILE_LIMIT bytes (a FIFO, a
-    huge file) refuses, read by the bounded `read_git_file` so it never
-    blocks. Never raises."""
-    try:
-        if not _valid_head(path / "HEAD"):
-            return False
-        common = path
-        commondir = path / "commondir"
-        if os.path.lexists(commondir):
-            text = read_git_file(commondir)
-            if text is None:
-                return False
-            # git drops only trailing CRs and LFs (`get_common_dir_noenv`):
-            # leading and other trailing whitespace stays in the path.
-            named = text.rstrip("\r\n")
-            common = Path(named) if os.path.isabs(named) else path / named
-        return (common / "objects").is_dir() and (common / "refs").is_dir()
-    except (OSError, ValueError):
-        return False
+    """Whether git would accept `path` as a git directory:
+    `shared.git_helpers.is_git_directory`, the one copy of git's own
+    `is_git_directory` rule (a valid HEAD, and `objects` and `refs` that can
+    be searched in it or in the directory its `commondir` file names). Never
+    raises."""
+    from shared.git_helpers import is_git_directory
+
+    return is_git_directory(path)
 
 
 def marker_folder(marker: Path) -> Path:
@@ -1148,6 +1148,15 @@ def _home_segments(sent: str, segments: list, login: Optional[str]) -> Optional[
     return segments
 
 
+OVER_LENGTH_DETAIL = "the id it gives is longer than an id can hold"
+
+# Whether the last `normalize_remote_url` call in this context declined for
+# the id's length alone, which `unrepresentable_detail` names.
+_OVER_LENGTH: contextvars.ContextVar = contextvars.ContextVar(
+    "pact_id_over_length", default=False
+)
+
+
 def normalize_remote_url(url: object) -> Optional[str]:
     """Return the canonical `host[:port]/<path>` id for a remote URL.
 
@@ -1162,6 +1171,7 @@ def normalize_remote_url(url: object) -> Optional[str]:
     in the two forms: a port separator in a URL authority, and a path
     separator in scp syntax.
     """
+    _OVER_LENGTH.set(False)
     if not isinstance(url, str):
         return None
 
@@ -1362,6 +1372,7 @@ def normalize_remote_url(url: object) -> Optional[str]:
         identifier = _identifier(host, "", segments)
 
     if len(identifier) > _max_id_length():
+        _OVER_LENGTH.set(True)
         return None
     # A GITHUB ID IS EXACTLY owner/repo, AND ONLY A PATH GITHUB SERVES NAMES
     # ONE: `https://github.com/owner/.git` (or any path of another depth)
@@ -1731,6 +1742,8 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
     if not isinstance(url, str) or classify_remote_origin(url)[0] != OUTCOME_DECLINE:
         return None
     value = url
+    if normalize_remote_url(value) is None and _OVER_LENGTH.get():
+        return OVER_LENGTH_DETAIL
     if _has_control_character(value) or _decodes_to_a_control_character(value):
         return "the origin url holds a control character"
     if "\\" in value or value.count("@") > 1:
@@ -2013,6 +2026,18 @@ def read_origin(git_dir: Path, own_dir: Optional[Path] = None) -> OriginRead:
     from shared.git_helpers import answered_once
     from shared.project_scope import git_env_without_location
 
+    # A LINKED CONFIG FILE IS NEVER THE REPOSITORY'S OWN: git follows the
+    # link, and the real-path match below would then take another
+    # repository's origin as this one's. The marker and the pin refuse the
+    # same redirect.
+    try:
+        if not stat.S_ISREG(os.lstat(os.path.join(own_dir or git_dir, "config")).st_mode):
+            return OriginRead(ORIGIN_CONFIG_LINKED, None)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        return OriginRead(ORIGIN_CONFIG_UNREAD, None)
+
     argv = [
         "git", "--git-dir", str(git_dir), "config", "--local", "--includes",
         "--show-origin", "-z", "--get-all", "remote.origin.url",
@@ -2280,6 +2305,43 @@ def worktree_admin_gitdir(text: str) -> str:
     return trimmed(text)
 
 
+# The `DETECTION_ANSWERS` key under which a pass records that a git call ran
+# out of time.
+_GIT_TIMED_OUT = ("git timed out",)
+
+
+def note_git_timeout() -> None:
+    """Record in the open detection pass that git did not answer in time, so
+    `git_refuses_ownership` does not wait on it a second time."""
+    answers = DETECTION_ANSWERS.get()
+    if answers is not None:
+        answers[_GIT_TIMED_OUT] = True
+
+
+def _git_dir_result(start) -> CompletedProcess:
+    """The completed `git [-C start] rev-parse --git-dir`, asked once per
+    detection pass (`answered_once`). Raises what the run raises."""
+    from shared.git_helpers import answered_once
+    from shared.project_scope import git_env_without_location
+
+    command = ["git"]
+    if start is not None:
+        command += ["-C", str(start)]
+    command += ["rev-parse", "--git-dir"]
+    return answered_once(
+        command,
+        lambda: subprocess.run(
+            command,
+            capture_output=True,
+            text=False,
+            timeout=5,
+            env=git_env_without_location(),
+        ),
+        text=False,
+        env=git_env_without_location(),
+    )
+
+
 def git_dir_answer(start) -> Optional[str]:
     """`git [-C start] rev-parse --git-dir` (`one_git_answer`), or None;
     answered once per resolved start inside a detection pass, except a
@@ -2294,26 +2356,8 @@ def git_dir_answer(start) -> Optional[str]:
             key = None
         if key is not None and key in memo:
             return memo[key]
-    from shared.git_helpers import answered_once
-    from shared.project_scope import git_env_without_location
-
-    command = ["git"]
-    if start is not None:
-        command += ["-C", str(start)]
-    command += ["rev-parse", "--git-dir"]
     try:
-        result = answered_once(
-            command,
-            lambda: subprocess.run(
-                command,
-                capture_output=True,
-                text=False,
-                timeout=5,
-                env=git_env_without_location(),
-            ),
-            text=False,
-            env=git_env_without_location(),
-        )
+        result = _git_dir_result(start)
     except subprocess.TimeoutExpired:
         # NOT KEPT, as `answered_once` keeps no timeout: it measures how long
         # this asker waited, so a later asker in the pass asks git again.
@@ -2338,26 +2382,12 @@ def git_refuses_ownership(start) -> bool:
     for git's hint line, `git config --global --add safe.directory <path>`,
     which git prints untranslated, naming `start` itself. Never raises;
     False when git cannot be asked."""
-    from shared.git_helpers import answered_once
-    from shared.project_scope import git_env_without_location
-
-    command = ["git"]
-    if start is not None:
-        command += ["-C", str(start)]
-    command += ["rev-parse", "--git-dir"]
+    # git already ran out of time in this pass: not waited on again.
+    answers = DETECTION_ANSWERS.get()
+    if answers is not None and answers.get(_GIT_TIMED_OUT):
+        return False
     try:
-        result = answered_once(
-            command,
-            lambda: subprocess.run(
-                command,
-                capture_output=True,
-                text=False,
-                timeout=5,
-                env=git_env_without_location(),
-            ),
-            text=False,
-            env=git_env_without_location(),
-        )
+        result = _git_dir_result(start)
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError, ValueError):
         return False
     if result.returncode == 0:
@@ -3457,25 +3487,17 @@ def detect_id_for_root(
         )
     if submodule_controlled:
         return _refuse_submodule_basename(root, common_dir, override_ignored)
-    if _is_unportable_transport(origin.value):
+    folder_name_detail = (
+        REMOTE_HELPER_DETAIL if _is_unportable_transport(origin.value)
+        else UNUSABLE_ORIGIN_DETAIL if _git_cannot_use(origin.value)
+        else LOOPBACK_ORIGIN_DETAIL if _is_loopback_origin(origin.value)
+        else None
+    )
+    if folder_name_detail is not None:
         folder = repository_folder_name(root, common_dir)
         if folder is None:
             return _bare_unread_decline(override_ignored, override_path)
         return RootIdentity(
-            folder, "basename", "basename", override_ignored, None, REMOTE_HELPER_DETAIL
-        )
-    if _git_cannot_use(origin.value):
-        folder = repository_folder_name(root, common_dir)
-        if folder is None:
-            return _bare_unread_decline(override_ignored, override_path)
-        return RootIdentity(
-            folder, "basename", "basename", override_ignored, None, UNUSABLE_ORIGIN_DETAIL
-        )
-    if _is_loopback_origin(origin.value):
-        folder = repository_folder_name(root, common_dir)
-        if folder is None:
-            return _bare_unread_decline(override_ignored, override_path)
-        return RootIdentity(
-            folder, "basename", "basename", override_ignored, None, LOOPBACK_ORIGIN_DETAIL
+            folder, "basename", "basename", override_ignored, None, folder_name_detail
         )
     return _folder_name_identity(root, common_dir, override_ignored, override_path)

@@ -3713,6 +3713,7 @@ class TestSearchByFileConfirmsTheStoredProject:
 
 
 class TestAVectorHitIsConfirmedAgainstTheStoredProject:
+    @pytest.mark.requires_embedding_backend
     def test_a_degraded_rekey_leaves_the_row_and_every_read_confirms_it(
         self, tmp_path, monkeypatch
     ):
@@ -3761,6 +3762,7 @@ class TestAVectorHitIsConfirmedAgainstTheStoredProject:
 
 
 class TestAFaultedCascadeKeepsTheReachableOldRow:
+    @pytest.mark.requires_embedding_backend
     def test_a_faulted_cascade_keeps_the_row_and_a_reissue_repairs_it(
         self, tmp_path, monkeypatch
     ):
@@ -3805,6 +3807,7 @@ class TestAFaultedCascadeKeepsTheReachableOldRow:
 
 
 class TestAnInterruptedCascadeIsFinishedByReissuing:
+    @pytest.mark.requires_embedding_backend
     def test_the_reissued_update_repairs_and_a_satisfied_one_stores_nothing(
         self, tmp_path, monkeypatch
     ):
@@ -4399,6 +4402,7 @@ class TestTheCascadeTriggersOnEachSoleDisjunct:
             ).fetchone()[0]
         return stale, fresh
 
+    @pytest.mark.requires_embedding_backend
     def test_only_the_file_partition_stale_triggers_the_repair(
         self, tmp_path, monkeypatch
     ):
@@ -4468,6 +4472,7 @@ class TestTheCascadeTriggersOnEachSoleDisjunct:
             "the retry did not repair the links"
         )
 
+    @pytest.mark.requires_embedding_backend
     def test_only_the_vector_partition_stale_triggers_the_repair(
         self, tmp_path, monkeypatch
     ):
@@ -4568,6 +4573,7 @@ class TestTheFilePartitionProbeIsNullSafe:
 
 
 class TestAStaleObservationForcesTheCascadeRestore:
+    @pytest.mark.requires_embedding_backend
     def test_a_successful_content_store_does_not_skip_a_stale_partition(
         self, tmp_path, monkeypatch
     ):

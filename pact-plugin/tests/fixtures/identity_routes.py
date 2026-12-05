@@ -496,6 +496,9 @@ _forged_worktree_config_dotgit.declines = "gitfile_redirect"
 _relative_foreign_gitdir.declines = "gitfile_redirect"
 _symlinked_git.declines = "gitfile_redirect"
 _symlinked_submodule_admin.declines = "gitfile_redirect"
+_worktree_inside_another_repository.declines = "gitfile_redirect"
+_worktree_inside_home_repository.declines = "gitfile_redirect"
+_worktree_outside_any_repository.declines = "gitfile_redirect"
 
 
 def _with_sub(build):
@@ -670,11 +673,12 @@ ROUTES = {
     "worktree identity record (forced)": (
         _worktree_identity_record, {"worktree identity record", "CLAUDE_PROJECT_DIR"},
     ),
-    "cwd marker": (_cwd_marker, {"cwd"}),
-    "cwd marker (ceiling one level down)": (_cwd_marker_deeper, {"cwd"}),
+    # The cwd rung names where a canonical id came from, as the git-root rung does.
+    "cwd marker": (_cwd_marker, {"cwd", "origin remote"}),
+    "cwd marker (ceiling one level down)": (_cwd_marker_deeper, {"cwd", "origin remote"}),
     # The setting answers only where the cwd marker finds no repository.
     "user setting over a cwd marker (forced)": (
-        _user_setting_over_cwd_marker, {"cwd", "user setting"},
+        _user_setting_over_cwd_marker, {"cwd", "origin remote", "user setting"},
     ),
 }
 

@@ -712,11 +712,11 @@ class TestLegacyScopeStatesAreDocumented:
         assert (
             "It is null when no identity resolves, when the store does not exist "
             "yet, when the id is supplied, or when this checkout has no "
-            "pre-change name that differs from its id"
+            "old folder name that differs from its id"
         ) in body
         assert (
             "Otherwise it is an object, and its candidate is null when no bucket "
-            "in the store matches that pre-change name"
+            "in the store matches that old folder name"
         ) in body
         assert "when this checkout has no legacy candidate to report" not in body
 
@@ -975,7 +975,7 @@ class TestRepositorySessionsNeverWriteAFolderNameBucket:
             "payload project_id that is not a canonical host/owner/repo id, "
             "and update refuses a session_id change on a row stored under a "
             "folder-name bucket. Both fail with LEGACY_BUCKET_WRITE_REFUSED, "
-            "exit 2 and write nothing."
+            "exit 1 and write nothing."
         ) in _body(SKILL)
 
     def test_a_rekey_into_another_repository_needs_the_flag(self):
@@ -999,9 +999,14 @@ class TestRepositorySessionsNeverWriteAFolderNameBucket:
     def test_the_exit_code_table_lists_the_legacy_write_refusal(self):
         body = _body(SKILL)
         table = body[body.index("| Code | Meaning |"):body.index("| 3 | Operational fault")]
-        row2 = next((line for line in table.split("|") if line.strip().startswith("Bad input")), None)
-        assert row2 is not None, f"the exit-code table has no Bad input row: {table!r}"
-        assert "LEGACY_BUCKET_WRITE_REFUSED" in row2
+        cells = [cell.strip() for cell in table.split("|")]
+        refusal = next((cell for cell in cells if cell.startswith("User error or refusal")), None)
+        bad_input = next((cell for cell in cells if cell.startswith("Bad input")), None)
+        assert refusal is not None, f"the exit-code table has no refusal row: {table!r}"
+        assert bad_input is not None, f"the exit-code table has no Bad input row: {table!r}"
+        assert "LEGACY_BUCKET_WRITE_REFUSED" in refusal
+        # A refusal is not bad input: the payload is well formed.
+        assert "LEGACY_BUCKET_WRITE_REFUSED" not in bad_input
 
     def test_the_remedy_is_the_one_the_refusal_prints(self, tmp_path, monkeypatch):
         from scripts.database import sqlite3
@@ -1992,6 +1997,19 @@ def override_read_matrix(tmp_path_factory):
         )
         return out.stdout.strip() if out.returncode == 0 else None
 
+    def raw_git(where, *args):
+        """git's answer with only its line end removed: a path may end in a space."""
+        out = subprocess.run([real_git, "-C", where, *args], capture_output=True, timeout=30)
+        return os.fsdecode(out.stdout[:-1]) if out.returncode == 0 and out.stdout else None
+
+    def work_tree_elsewhere(target):
+        toplevel = raw_git(str(target), "rev-parse", "--show-toplevel")
+        git_dir = raw_git(str(target), "rev-parse", "--absolute-git-dir")
+        if not toplevel or not git_dir:
+            return False
+        there = raw_git(toplevel, "rev-parse", "--absolute-git-dir")
+        return os.path.realpath(there or os.sep) != os.path.realpath(git_dir)
+
     def properties(target, home):
         common = git_out(target, "rev-parse", "--path-format=absolute", "--git-common-dir")
         git_dir = git_out(target, "rev-parse", "--absolute-git-dir")
@@ -2009,6 +2027,8 @@ def override_read_matrix(tmp_path_factory):
             "home_root": os.path.realpath(target) == os.path.realpath(home) or (
                 toplevel is not None and os.path.realpath(toplevel) == os.path.realpath(home)
             ),
+            # git, asked at the top level it names, answers another git dir or none.
+            "work_tree_elsewhere": work_tree_elsewhere(target),
         }
 
     cells = {}
@@ -2151,6 +2171,10 @@ class TestOverrideIsReadOnEveryRouteItIsSaidToBe:
             "when the checkout the session is in is the user's home directory "
             "(a linked worktree included)"
         ),
+        "work_tree_elsewhere": (
+            "when the repository's core.worktree names a folder other than "
+            "the one holding its .git"
+        ),
     }
     NO_GIT_DIR = (
         "or when no git directory is found (a broken .git marker or a "
@@ -2206,7 +2230,8 @@ class TestOverrideIsReadOnEveryRouteItIsSaidToBe:
         `.git` at HOME included, the cell is a home-directory root and never
         reads the file, the user-setting route included; where it is a
         worktree outside a home main checkout, it is not one and reads the
-        file. The expected verdict is derived from the shape's own documented
+        file; where the repository's `core.worktree` names a folder inside
+        that HOME, it is not one and never reads the file. The expected verdict is derived from the shape's own documented
         HOME, not typed per shape, and the population holds a cell of each
         kind: the target at HOME, only git's checkout at HOME, and neither."""
         from fixtures import identity_routes as routes
@@ -2225,7 +2250,11 @@ class TestOverrideIsReadOnEveryRouteItIsSaidToBe:
         assert not_at_home == {}, f"a home shape ran away from its documented HOME: {not_at_home}"
         wrong = {}
         for key, cell in cells.items():
-            expected = (True, False) if cell["toplevel"] == cell["home_expected"] else (False, True)
+            expected = (
+                (True, False) if cell["toplevel"] == cell["home_expected"]
+                else (False, False) if cell["work_tree_elsewhere"]
+                else (False, True)
+            )
             if (cell["home_root"], cell["read"]) != expected or not cell["reached"]:
                 wrong[key] = {"home_root": cell["home_root"], "read": cell["read"], "reached": cell["reached"]}
         assert wrong == {}, f"a home shape's verdict differs from the skill's: {wrong}"

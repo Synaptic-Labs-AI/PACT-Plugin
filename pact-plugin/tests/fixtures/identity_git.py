@@ -569,6 +569,10 @@ def positional_constructions(tree: ast.AST, class_name: str) -> list:
     passed to `map`, chosen by a conditional expression, held in a
     container).
 
+    A class read from an instance and called outside a method's own
+    `type(self)` (`type(record)(...)`) is not read here either;
+    `unread_class_references` returns it.
+
     NOT COVERED: a class reached through `getattr`, a registry keyed by a
     string or a call's result, which only adversarial code would write.
     """
@@ -635,7 +639,12 @@ def unread_class_references(tree: ast.AST, class_name: str) -> list:
     uncalled `_make`, the first argument of `functools.partial`, the class
     tested by `isinstance`/`issubclass`, and any use inside an annotation.
     Anything else (the class passed to `map` or `starmap`, chosen by a
-    conditional expression, held in a list or dict, returned) is returned."""
+    conditional expression, held in a list or dict, returned) is returned.
+
+    A class taken from an instance and called (`type(x)(...)`,
+    `x.__class__(...)`) outside a method's own `type(self)` is returned
+    too, whatever `x` is: the scan cannot tell which class that instance
+    has, so it does not assume it is another one."""
     imports, names, is_class = _class_names(tree, class_name)
     parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     annotations = set()
@@ -648,12 +657,27 @@ def unread_class_references(tree: ast.AST, class_name: str) -> list:
         node.lineno for node in ast.walk(tree)
         if is_class(node) and _class_use_is_unread(node, parents, imports, annotations)
     }
+    own = set()
     for _owner, method, refers in _own_methods(tree, names, imports):
+        referring = [node for node in ast.walk(method) if refers(node)]
+        own.update(id(node) for node in referring)
         lines.update(
-            node.lineno for node in ast.walk(method)
-            if refers(node) and _class_use_is_unread(node, parents, imports, annotations)
+            node.lineno for node in referring
+            if _class_use_is_unread(node, parents, imports, annotations)
         )
+    lines.update(
+        node.lineno for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and _class_of_an_instance(node.func) and id(node.func) not in own
+    )
     return sorted(lines)
+
+
+def _class_of_an_instance(node) -> bool:
+    """`type(x)` or `x.__class__`: a class read from an instance."""
+    return (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == "type" and len(node.args) == 1 and not node.keywords
+    ) or (isinstance(node, ast.Attribute) and node.attr == "__class__")
 
 
 def _class_use_is_unread(node, parents: dict, imports: dict, annotations: set) -> bool:

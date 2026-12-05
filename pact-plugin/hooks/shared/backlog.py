@@ -233,6 +233,15 @@ def _memory_api():
 _PROJECT_NAMES: Dict[tuple, Optional[str]] = {}
 
 
+def _memory_dir_override_error() -> type:
+    """pact-memory's error for a PACT_TEST_MEMORY_DIR that names no directory,
+    imported lazily as `_memory_api` is."""
+    _memory_api()
+    from scripts import config
+
+    return config.MemoryDirOverrideError
+
+
 def _project_name() -> Optional[str]:
     """This location's pre-change project name, detected once per input."""
     detector = _memory_api().PACTMemory.detect_project_basename
@@ -2336,6 +2345,12 @@ def _main(args: argparse.Namespace, backlog_dir: Optional[Path], held: _HeldWarn
     except BacklogWriteError as exc:
         held.replay()
         print(f"refused: {exc}", file=sys.stderr)
+        return _EXIT_REFUSED
+    except _memory_dir_override_error() as exc:
+        # The project name's last rung reads the user's memory settings; an
+        # override that names no directory is the caller's to fix, not a crash.
+        held.replay()
+        print(f"refused: {exc} Nothing was written.", file=sys.stderr)
         return _EXIT_REFUSED
 
 

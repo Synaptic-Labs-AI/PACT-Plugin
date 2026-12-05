@@ -254,6 +254,9 @@ _REMOTE_HELPER_WARNED: set = set()
 # emptied with `_LEGACY_SCOPE_CACHE` when the pass ends), and the ones named.
 _EARLIER_CANONICAL: Dict[tuple, Dict[str, Optional[str]]] = {}
 _EARLIER_CANONICAL_WARNED: set = set()
+# Beside each `_EARLIER_CANONICAL` answer: the origin-named bucket nothing
+# places here (`PACTMemory.unplaced_origin_bucket`), under the same key.
+_UNPLACED_ORIGIN: Dict[tuple, Tuple[str, int]] = {}
 
 # Set while a command reads the scope only to act on the bucket it names
 # (`legacy_notices_quiet`): the legacy notices advise a move, and printing
@@ -410,26 +413,12 @@ def hidden_legacy_buckets(state: Optional[Dict[str, Any]]) -> List[str]:
     ]
 
 
-def _store_stamp(store: str) -> tuple:
-    """The stat of `store` and its `-wal`, (None for an absent file), to key
-    an answer that holds only while neither changes."""
-    stamp = []
-    for path in (store, store + "-wal"):
-        try:
-            st = os.stat(path)
-        except (OSError, ValueError):
-            stamp.append(None)
-            continue
-        stamp.append((st.st_ino, st.st_size, st.st_mtime_ns))
-    return tuple(stamp)
-
-
 def _pass_bucket_census(store: str) -> Dict[str, int]:
     """`read_project_bucket_census(store)`, read once per detection pass while
     the store and its WAL are unchanged (`_BUCKET_CENSUS_CACHE`); outside a
     pass every call reads."""
     in_pass = project_identity.DETECTION_ANSWERS.get() is not None
-    key = (store, _store_stamp(store))
+    key = (store, _store_stat_key(store))
     if in_pass and key in _BUCKET_CENSUS_CACHE:
         return _BUCKET_CENSUS_CACHE[key]
     census = read_project_bucket_census(store)
@@ -765,7 +754,11 @@ def _legacy_session_census(
 
     def where(record: Any) -> Optional[str]:
         try:
-            project_dir = os.path.realpath(record.get("project_dir"))
+            recorded = record.get("project_dir")
+            # An empty or relative path would resolve against the reader's cwd.
+            if not isinstance(recorded, str) or not os.path.isabs(recorded):
+                return None
+            project_dir = os.path.realpath(recorded)
         except Exception:
             return None
         if not os.path.exists(project_dir):
@@ -1302,7 +1295,7 @@ def _may_be_earlier_name(bucket: str, scope: str) -> bool:
 def _note_earlier_canonical(
     store: str, bucket: str, scope: str, memories: int, linked: int,
     command: Optional[str], in_submodules: int = 0, by_sessions: int = 0,
-    unattributed: int = 0,
+    unattributed: int = 0, origin_named: bool = False,
 ) -> None:
     """Name, once per process, a canonical bucket that may be this repository
     under an earlier id (`PACTMemory._earlier_canonical_buckets`), with the
@@ -1312,13 +1305,31 @@ def _note_earlier_canonical(
     bucket gets no command. `by_sessions`, for a bucket named by sessions
     alone (`_may_be_earlier_name`), counts its memories written by sessions
     recorded at this checkout, and `unattributed` those no recorded session
-    wrote. A bucket with no memories is not named."""
+    wrote. `origin_named` is for the bucket this checkout's own origin names
+    while a pin gives the checkout another id and nothing places its rows
+    here: it is named with no command. A bucket with no memories is
+    not named."""
     if _LEGACY_NOTICES_QUIET.get() or not memories:
         return
     key = (store, bucket, scope)
     if key in _EARLIER_CANONICAL_WARNED:
         return
     _EARLIER_CANONICAL_WARNED.add(key)
+    if origin_named:
+        logger.warning(
+            "project bucket %r holds %d memor%s and is the id this checkout's "
+            "own origin names. The pin gives this checkout the id %r instead, "
+            "so that bucket is NOT in this read scope. No file row and no "
+            "session recorded at this checkout places its rows here, and "
+            "another clone of the same origin may be using it, so no rekey "
+            "command is offered: moving it takes `--from-another-repository`, "
+            "only with the user's approval that the rows are this repository's.",
+            bucket,
+            memories,
+            "y" if memories == 1 else "ies",
+            scope,
+        )
+        return
     if in_submodules:
         logger.warning(
             "project bucket %r holds %d memor%s, %d linked to files in this "
@@ -1482,6 +1493,16 @@ _REDIRECT_MOVED_REMEDY = (
     "running `git worktree repair` in it; the user runs that, not an agent."
 )
 
+# A working tree named elsewhere is the repository's own setting, so the
+# remedy names the setting and not the marker.
+_REDIRECT_WORK_TREE_REMEDY = (
+    "The repository's `core.worktree` setting names that other folder. The "
+    "user can unset it (`git config --unset core.worktree`, run here) so "
+    "this folder is the working tree again, or work from the folder it names, "
+    "which is read as whatever repository holds that folder; an agent does "
+    "not change the setting."
+)
+
 
 def _folded_payload_project(payload_id: Any) -> Any:
     """A caller's `project_id` through `database.folded_github_id`, the fold
@@ -1524,7 +1545,8 @@ def _decline_remedy(
 
     A redirect names its marker (`_REDIRECT_REMEDY`), and adds the repair
     sentence only when its detail is the moved worktree's
-    (`_REDIRECT_MOVED_REMEDY`); a decline that names the override file that
+    (`_REDIRECT_MOVED_REMEDY`); a working tree named elsewhere names the
+    setting (`_REDIRECT_WORK_TREE_REMEDY`); a decline that names the override file that
     would fix it offers that file; any other cause takes its own
     `_UNPINNABLE_REMEDIES` entry.
     """
@@ -1535,6 +1557,8 @@ def _decline_remedy(
     if token == "gitfile_redirect":
         if cause_detail == _REDIRECT_CAUSE_DETAILS[REDIRECT_MOVED]:
             return _REDIRECT_MOVED_REMEDY
+        if cause_detail == _REDIRECT_CAUSE_DETAILS[REDIRECT_WORK_TREE_ELSEWHERE]:
+            return _REDIRECT_WORK_TREE_REMEDY
         return _REDIRECT_REMEDY
     override_path = (record or {}).get("override_path")
     if cause_detail == project_identity.BARE_UNREAD_DETAIL:
@@ -1549,8 +1573,8 @@ def _decline_remedy(
 
 
 def _pin_remedy(override_path: Any) -> str:
-    """The remedy that writes an operator-chosen id to `override_path`."""
-    return f"Write an operator-chosen canonical id to {str(override_path)!r}."
+    """The remedy that has the user write a canonical id to `override_path`."""
+    return f"Ask the user to write a canonical id to {str(override_path)!r}."
 
 
 def _warn_declined(
@@ -1579,11 +1603,18 @@ def _warn_declined(
     if detail:
         cause = f"{cause} ({detail})"
     remedy = _decline_remedy(record, cause_detail)
+    # A declaration that names no directory ends that rung only.
+    following = (
+        " The working directory is asked next."
+        if token == "declaration_unresolved"
+        else ""
+    )
     logger.warning(
-        "%s, so no project id was derived.%s%s",
+        "%s, so no project id was derived.%s%s%s",
         cause,
         f" {remedy}" if remedy else "",
         _show_remedy(" Run the `project-id show` verb to inspect the detected identity."),
+        following,
         extra={"pact_identity_decline": True, **_IDENTITY_RECORD},
     )
 
@@ -1699,6 +1730,7 @@ def _root_guard(
     root: Optional[Path] = None,
     toplevel: Any = _TOPLEVEL_UNASKED,
     no_working_tree_detail: Optional[str] = None,
+    git_dir: Any = None,
 ) -> "Optional[_DetectedIdentity]":
     """The repository guards every rung runs before it derives an id.
 
@@ -1721,7 +1753,7 @@ def _root_guard(
     Returns the decline, or None when the root passes. The arm is chosen by
     `_root_guard_arm`, which `root_check_refusal` asks too.
     """
-    arm = _root_guard_arm(asked_root, common_dir, toplevel=toplevel)
+    arm = _root_guard_arm(asked_root, common_dir, toplevel=toplevel, git_dir=git_dir)
     if arm is None:
         return None
     cause_detail = _REDIRECT_CAUSE_DETAILS[arm[1]] if arm[1] is not None else None
@@ -1779,6 +1811,7 @@ def _root_guard_arm(
     *,
     toplevel: Any = _TOPLEVEL_UNASKED,
     listing: Any = _LISTING_UNASKED,
+    git_dir: Any = None,
 ) -> Optional[Tuple[str, Optional[str], Optional[Path]]]:
     """THE ONE PLACE the root guard's arm is chosen, in the order
     `_root_guard` lists them, for `_root_guard` and `root_check_refusal`
@@ -1791,7 +1824,9 @@ def _root_guard_arm(
     `asked_root` (`find_git_marker`), at or above it, for the two arms that
     rest on one (a broken marker and a redirect), else None. `toplevel` and
     `listing` are the caller's answers when it holds them, as in
-    `_root_guard` and `_worktree_redirect_cause`."""
+    `_root_guard` and `_worktree_redirect_cause`; so is `git_dir`, git's
+    git dir for `asked_root`, which is asked only when no other cause was
+    found."""
     if common_dir is None:
         marker = _unanswerable_repository(asked_root) if asked_root is not None else None
         if marker is None:
@@ -1813,6 +1848,11 @@ def _root_guard_arm(
         if asked_root is not None
         else None
     )
+    if cause is None and asked_root is not None:
+        # The root finder gives no top level for this shape, so git is asked.
+        named = toplevel or _git_rev_parse(str(asked_root), "--show-toplevel")
+        if named and _work_tree_elsewhere(git_dir or _git_dir_asked_at(asked_root), named):
+            cause = REDIRECT_WORK_TREE_ELSEWHERE
     if cause is not None:
         return "gitfile_redirect", cause, find_git_marker(asked_root)
     if toplevel is None:
@@ -1924,7 +1964,8 @@ def _warn_home_landing(root: Path) -> None:
     logger.warning(
         "project_id resolved to the HOME directory (%r); memories "
         "will be scoped to user scope %r, not a project. Run from "
-        "the project directory or set CLAUDE_PROJECT_DIR.",
+        "the project directory or set CLAUDE_PROJECT_DIR. A checkout whose "
+        "root is the HOME directory itself takes no repository id.",
         str(root),
         root.name,
         extra=_IDENTITY_RECORD,
@@ -2211,6 +2252,8 @@ def _invalidate_legacy_scope_cache() -> None:
     in-process write."""
     _LEGACY_SCOPE_CACHE.clear()
     _EARLIER_CANONICAL.clear()
+    _UNPLACED_ORIGIN.clear()
+    _BUCKET_CENSUS_CACHE.clear()
 
 
 # Set while a read that found the store changing under an immutable open is
@@ -2383,6 +2426,7 @@ def _stable_read_only(store: str, read: Callable[[], Any]) -> Any:
             _LEGACY_SCOPE_CACHE.pop(key, None)
         for key in [key for key in _EARLIER_CANONICAL if key[:2] == ("earlier", store)]:
             del _EARLIER_CANONICAL[key]
+            _UNPLACED_ORIGIN.pop(key, None)
         locked = _LOCKED_READS_ONLY.set(True)
         try:
             return read()
@@ -2408,7 +2452,7 @@ def _store_schema_present(store: str) -> bool:
     already exist. This function only inspects a store that is present.
     """
     try:
-        if not Path(store).exists():
+        if not _store_present(store):
             return False
         def read() -> bool:
             with closing(_read_only_connection(store)) as connection:
@@ -2419,6 +2463,20 @@ def _store_schema_present(store: str) -> bool:
         if _read_only_store_unavailable(exc, store):
             return False
         raise
+
+
+def _store_present(store: Any) -> bool:
+    """Whether the store's path exists. A path this process cannot look at (a
+    parent directory it may not search) is a fault with its remedy
+    (`StoreFaultError`), never an absent store."""
+    try:
+        return Path(store).exists()
+    except OSError as exc:
+        raise StoreFaultError(
+            f"the store at {str(store)!r} cannot be reached ({exc}). Check that "
+            "this process can traverse its parent directory; no memory was read "
+            "or written."
+        ) from exc
 
 
 def _connection_has_memories_table(conn: Any) -> bool:
@@ -2454,7 +2512,7 @@ def present_store_fault(exc: Exception, store: str) -> Optional[str]:
     """
     if isinstance(exc, StoreFaultError):
         return str(exc)
-    if not Path(store).exists():
+    if not _store_present(store):
         return None
     errorname = getattr(exc, "sqlite_errorname", "")
     text = str(exc).lower()
@@ -2475,6 +2533,16 @@ def present_store_fault(exc: Exception, store: str) -> Optional[str]:
     return (
         f"the store at {store!r} exists but cannot be opened ({exc}). Check "
         f"{check}; no memory was written to it."
+    )
+
+
+def _hot_journal_fault(store: str, journal: str) -> str:
+    """The remedy for a store whose interrupted write left a rollback journal
+    that a read-only open cannot roll back."""
+    return (
+        f"the store at {store!r} has an interrupted write beside it "
+        f"({journal!r}) that a read cannot roll back. A command that writes to "
+        "the store (a `save`) rolls it back; no memory was read."
     )
 
 
@@ -2499,6 +2567,11 @@ def _read_only_store_unavailable(
         not errorname and "readonly" in text and "database" in text
     )
     if readonly:
+        # A HOT ROLLBACK JOURNAL also refuses a read-only open, and that store
+        # holds rows: answering "no schema yet" would read it as empty.
+        journal = os.path.realpath(store) + "-journal"
+        if os.path.lexists(journal):
+            raise StoreFaultError(_hot_journal_fault(store, journal)) from exc
         return True
     remedy = present_store_fault(exc, store)
     if remedy is not None:
@@ -2568,7 +2641,7 @@ def read_project_bucket_census(store: str) -> Dict[str, int]:
     (`present_store_fault`), which the CLI reports as exit 3: "no buckets"
     for an unreadable store would hide its rows.
     """
-    if not Path(store).exists():
+    if not _store_present(store):
         return {}
     from .database import project_bucket_counts
 
@@ -2793,6 +2866,7 @@ def detection_pass():
             var.reset(token)
         _LEGACY_SCOPE_CACHE.clear()
         _EARLIER_CANONICAL.clear()
+        _UNPLACED_ORIGIN.clear()
         _BUCKET_CENSUS_CACHE.clear()
 
 
@@ -2881,7 +2955,10 @@ def main_repo_common_dir(start: Optional[str] = None) -> Optional[Path]:
             base = Path(start) if start is not None else Path.cwd()
             common = base / common
         return common.resolve()
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError, ValueError):
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError, ValueError) as exc:
+        if isinstance(exc, subprocess.TimeoutExpired):
+            # Noted for the pass, so the ownership question does not wait again.
+            project_identity.note_git_timeout()
         # git not installed, not a repo, command timed out, a subprocess-level
         # refusal (ValueError: e.g. an embedded NUL), or the path could not be
         # resolved. NOT an undecodable answer: stdout is bytes and decoded by
@@ -2898,6 +2975,7 @@ REDIRECT_UNLISTABLE = "unlistable"
 REDIRECT_UNREADABLE_LISTING = "unreadable_listing"
 REDIRECT_EMPTY_LISTING = "empty_listing"
 REDIRECT_MOVED = "moved"
+REDIRECT_WORK_TREE_ELSEWHERE = "work_tree_elsewhere"
 
 # Each cause's `cause_detail`: what was observed, and nothing more.
 _REDIRECT_CAUSE_DETAILS = {
@@ -2920,7 +2998,49 @@ _REDIRECT_CAUSE_DETAILS = {
         "git lists the worktree entry its `.git` names at another path, which "
         "git marks prunable, and not at this checkout"
     ),
+    REDIRECT_WORK_TREE_ELSEWHERE: (
+        "git names a working tree for it that is not the folder holding its "
+        "`.git` (the repository's core.worktree names another folder)"
+    ),
 }
+
+
+def _work_tree_elsewhere(git_dir: Any, toplevel: Any) -> bool:
+    """Whether git's top level is a folder whose own `.git` does not lead to
+    `git_dir`, the git dir git reported for the same start.
+
+    A `core.worktree` in a repository's own config can name any directory,
+    another repository's checkout included, and every judgment keyed on the
+    identity root (which old bucket is this checkout's, which rekey needs an
+    approval flag) would then be made about that directory. In every layout
+    git itself writes, the top level holds the `.git` that leads to the git
+    dir: a directory, a symlink to one, or a gitfile naming it. No top level,
+    or a git dir that is no directory on disk, is not this shape; a
+    comparison that cannot be made refuses."""
+    if not git_dir or not toplevel:
+        return False
+    try:
+        if not os.path.isdir(git_dir):
+            return False
+        top = Path(os.fsdecode(toplevel))
+        marker = top / ".git"
+        if marker.is_dir():
+            return not os.path.samefile(marker, git_dir)
+        text = project_identity.read_git_file(marker) if marker.is_file() else None
+        target = project_identity.gitfile_target(text) if text is not None else None
+        if target is None:
+            return True
+        return not os.path.samefile(top / target, git_dir)
+    except (OSError, ValueError):
+        return True
+
+
+def _git_dir_asked_at(asked_root: Any) -> Optional[Path]:
+    """git's `--git-dir` for `asked_root` as a path from it, or None."""
+    raw = _git_rev_parse(str(asked_root), "--git-dir")
+    if raw is None:
+        return None
+    return Path(asked_root) / raw
 
 
 def _worktree_redirect(
@@ -2971,6 +3091,9 @@ def _worktree_redirect_cause(
     the one cause whose remedy names `git worktree repair`. A git that does
     not answer with a toplevel is not refused here: that shape has no working
     tree, and `_root_guard` declines it `no_working_tree`.
+    `REDIRECT_WORK_TREE_ELSEWHERE` is not an answer of this check: the root guard
+    gives it when git's top level is not the folder holding the `.git`
+    (`_work_tree_elsewhere`).
     """
     if asked_root is None or common_dir is None:
         return None
@@ -3326,6 +3449,10 @@ def main_repo_root(
         root = _resolved(Path(toplevel))
     except (OSError, RuntimeError, ValueError):
         return None
+    # NO ROOT GIT'S CONFIG ALONE CHOSE: the caller's guard names the cause
+    # (`REDIRECT_WORK_TREE_ELSEWHERE`).
+    if _work_tree_elsewhere(git_dir, toplevel):
+        return None
     if git_dir != common_path:
         # `<common parent>/.git` matters only to a linked worktree, so only
         # here may a loop there decline the root.
@@ -3383,7 +3510,8 @@ class LegacyBucketWriteRefusedError(ValueError):
     """A repository session's write into a folder-name bucket was refused
     (`PACTMemory._refuse_legacy_write`). Caller input the session may not
     write, so a ValueError, but not a field-validation error: the CLI reports
-    it as `LEGACY_BUCKET_WRITE_REFUSED`, exit 2, with no field list."""
+    it as `LEGACY_BUCKET_WRITE_REFUSED`, a refusal (exit 1), with no field
+    list."""
 
 
 class PayloadIdRefusedError(ValueError):
@@ -3421,6 +3549,9 @@ class PACTMemory:
 
     Provides a clean API for saving, searching, and managing memories
     with automatic project/session detection and file tracking.
+
+    One instance serves one thread: a read keeps its per-call state on the
+    instance.
 
     Usage:
         memory = PACTMemory()
@@ -4273,6 +4404,7 @@ class PACTMemory:
                     )
                 guarded = _root_guard(
                     cwd_root, cwd_common_dir, "cwd", root=cwd_root, toplevel=marker_toplevel,
+                    git_dir=marker_git_dir,
                 )
                 if guarded is not None:
                     return guarded._replace(pre_change_name=cwd_root.name)
@@ -4324,7 +4456,7 @@ class PACTMemory:
             # lands a HOME checkout on its folder name and warns.
             cwd_root = cast(Path, cwd_root)
             disclosure = {"override_ignored": ignored_setting} if ignored_setting is not None else {}
-            return PACTMemory._identity_at_root(
+            detected = PACTMemory._identity_at_root(
                 cwd_root,
                 cwd_common_dir,
                 asked_root=cwd_root,
@@ -4333,6 +4465,10 @@ class PACTMemory:
                 decline_label="unresolved",
                 toplevel=marker_toplevel,
             )._replace(pre_change_name=cwd_root.name, **disclosure)
+            # A canonical id discloses its remote, as on the git-root rung.
+            if detected.source == "cwd" and is_canonical(detected.project_id):
+                return detected._replace(source="origin remote")
+            return detected
         except OSError:
             logger.debug("Failed to detect project_id from cwd")
         return unresolved
@@ -4452,7 +4588,7 @@ class PACTMemory:
             store = get_db_path()
         except (OSError, RuntimeError, ValueError):
             store = self._db_path or resolve_db_path()
-        if not Path(store).exists():
+        if not _store_present(store):
             return store_path_origin() in DERIVED_STORE_ORIGINS
         return _store_schema_present(str(store))
 
@@ -4480,10 +4616,11 @@ class PACTMemory:
             store = get_db_path()
         except (OSError, RuntimeError, ValueError):
             store = self._db_path or resolve_db_path()
-        if Path(store).exists() and not judge_scope:
+        present = _store_present(store)
+        if present and not judge_scope:
             with read_only_scope(), catchup_projects(()):
                 _ensure_ready()
-        elif Path(store).exists():
+        elif present:
             with read_only_scope():
                 # The catch-up embeds only the rows this read covers.
                 try:
@@ -4531,6 +4668,9 @@ class PACTMemory:
         key = ("verdict", store, _store_stat_key(store), str(repo_root), bucket)
         in_pass = project_identity.DETECTION_ANSWERS.get() is not None
         cached = _LEGACY_SCOPE_CACHE.get(key) if in_pass else None
+        # The gate the verdict was decided on, for the caller's placed-here
+        # split; None when the verdict came from the cache.
+        self._verdict_gate = None
         if cached is not None:
             self._verdict_here = (bucket, cached[1])
             return cached[0]
@@ -4540,6 +4680,7 @@ class PACTMemory:
             roots, common = memo[1]
         else:
             roots, common = self._legacy_gate_roots(repo_root)
+        self._verdict_gate = (roots, common)
         own = self._own_identity(common)
         evidence = bucket_evidence(
             connection, bucket, roots or None, root_common=common,
@@ -4560,26 +4701,71 @@ class PACTMemory:
         verdict = decide_bucket(evidence, sessions)
         self._verdict_here = (bucket, frozenset(here))
         if in_pass:
+            # The key carries the store's stat, so each write leaves the old
+            # verdict behind: drop it, as the scope keys are dropped.
+            for stale in [
+                old for old in _LEGACY_SCOPE_CACHE
+                if old != key and old[:2] == key[:2] and old[3:] == key[3:]
+            ]:
+                _LEGACY_SCOPE_CACHE.pop(stale, None)
             _LEGACY_SCOPE_CACHE[key] = (verdict, frozenset(here))
         return verdict
 
+    @_with_store_scope
+    def unplaced_origin_bucket(self) -> Optional[Dict[str, Any]]:
+        """`{"id", "memory_count"}` for the bucket this checkout's own origin
+        names while a pin gives the checkout another id and nothing places
+        the bucket's rows here, as the last read judged it; else None. That
+        bucket is not read and has no rekey command."""
+        unplaced = getattr(self, "_unplaced_origin", None)
+        if not unplaced or not unplaced[1]:
+            return None
+        return {"id": unplaced[0], "memory_count": unplaced[1]}
+
+    @_with_store_scope
+    def identity_decline_report(self) -> Optional[Dict[str, Any]]:
+        """Why this session's reads return nothing, for a caller's stdout:
+        None when a project id resolved, else `{decline_reason, folder_bucket,
+        memory_count}`: the structured decline (None when none was recorded),
+        this checkout's folder-name bucket that no read sees (None when it is
+        empty or no pin would bring it back) and its row count. Raises
+        `StoreFaultError` for a store that is present and cannot be read."""
+        if self._project_scope() is not None:
+            return None
+        bucket, census = self._declined_bucket_census()
+        return {
+            "decline_reason": copy.deepcopy(self._decline_reason),
+            "folder_bucket": bucket,
+            "memory_count": census.get(bucket, 0) if bucket else 0,
+        }
+
     def _declined_folder_bucket(self) -> Optional[str]:
+        """`_declined_bucket_census`'s bucket."""
+        return self._declined_bucket_census()[0]
+
+    def _declined_bucket_census(self) -> Tuple[Optional[str], Dict[str, int]]:
         """This checkout's folder-name bucket when its identity declined for a
-        cause a pin remedies and the bucket holds memories, else None. No read
+        cause a pin remedies and the bucket holds memories, else None, with
+        the store's bucket census it was read from. No read
         sees that bucket while no id resolves, so it is disclosed once per
-        process with the pin that brings it back into judgment. Never raises:
-        a store that cannot be read answers None."""
+        process with the pin that brings it back into judgment. A store that
+        is present and cannot be read raises `StoreFaultError`; any other
+        failure answers (None, {})."""
         legacy = self._legacy_project_basename
         override = (self._decline_reason or {}).get("override_path")
         if not legacy or override is None:
-            return None
+            return None, {}
         store = str(self._db_path or resolve_db_path())
         try:
-            count = read_project_bucket_census(store).get(legacy, 0)
+            census = _pass_bucket_census(store)
+        except StoreFaultError:
+            # A store that is present and unreadable is a fault, not "no bucket".
+            raise
         except Exception:  # noqa: BLE001 — a disclosure never fails the read
-            return None
+            return None, {}
+        count = census.get(legacy, 0)
         if not count:
-            return None
+            return None, census
         key = (store, legacy)
         if key not in _DECLINED_BUCKET_WARNED and not _LEGACY_NOTICES_QUIET.get():
             _DECLINED_BUCKET_WARNED.add(key)
@@ -4599,7 +4785,7 @@ class PACTMemory:
                 "y" if count == 1 else "ies",
                 str(override),
             )
-        return legacy
+        return legacy, census
 
     def _earlier_canonical_buckets(self, scope: str, conn: Any = None) -> Dict[str, Optional[str]]:
         """{bucket: rekey command} for each CANONICAL bucket other than
@@ -4608,8 +4794,22 @@ class PACTMemory:
         every existing absolute file row lies in this checkout (none foreign
         or outside). Such a bucket may be this repository's under an earlier
         id. It is not read; one notice per process names it with the command
-        that moves it into `scope`. Every other bucket stays silent. Never raises: a store that
-        cannot be read answers {}."""
+        that moves it into `scope`. Two more buckets are named the same
+        way: one sessions recorded at this checkout alone wrote
+        (`_may_be_earlier_name`), and the one this checkout's own origin names
+        while a pin gives it another id, each unless
+        an existing file row outside this checkout rules it out. Every other
+        bucket stays silent. A store that
+        cannot be read (`sqlite3.Error`, `OSError`, `StoreFaultError`) answers
+        {}; any other exception propagates. The origin-named bucket nothing
+        places here is kept for `unplaced_origin_bucket`."""
+        found, self._unplaced_origin = self._earlier_canonical_scan(scope, conn)
+        return found
+
+    def _earlier_canonical_scan(self, scope: str, conn: Any = None) -> tuple:
+        """The scan behind `_earlier_canonical_buckets`: its answer, and
+        `(bucket, memory count)` for the origin-named bucket nothing places
+        here, else None."""
         from .database import (
             _linked_after_description,
             bucket_evidence,
@@ -4620,17 +4820,18 @@ class PACTMemory:
         root = self._project_identity_root
         stat_key = _store_stat_key(store)
         if root is None or stat_key is None:
-            return {}
+            return {}, None
         key = ("earlier", store, stat_key, str(root), scope)
         # HELD FOR ONE DETECTION PASS, as `_LEGACY_SCOPE_CACHE` is: the answer
         # depends on worktree listings, session records and `description`,
         # which the store stamp does not cover.
         in_pass = project_identity.DETECTION_ANSWERS.get() is not None
         if in_pass and key in _EARLIER_CANONICAL:
-            return _EARLIER_CANONICAL[key]
+            return _EARLIER_CANONICAL[key], _UNPLACED_ORIGIN.get(key)
         found: Dict[str, Optional[str]] = {}
-        counts: Dict[str, Tuple[int, int]] = {}
+        counts: Dict[str, Tuple[int, int, int]] = {}
         by_sessions: Dict[str, Tuple[int, int]] = {}
+        origin_named: Optional[Tuple[str, int]] = None
         try:
             with _legacy_probe_context(store, conn) as (connection, _reason):
                 if connection is not None:
@@ -4642,9 +4843,12 @@ class PACTMemory:
                     prefixes = sorted({str(root), os.path.realpath(str(root))})
                     clauses, params = [], [scope]
                     for prefix in prefixes:
-                        under = prefix.rstrip(os.sep) + os.sep
-                        clauses.append("path = ? OR substr(path, 1, ?) = ?")
-                        params += [prefix, len(under), under]
+                        # A RANGE, which the (path, project_id) index serves:
+                        # every path under the root sorts from `root/` up to
+                        # the character after the separator.
+                        base = prefix.rstrip(os.sep)
+                        clauses.append("path = ? OR (path >= ? AND path < ?)")
+                        params += [prefix, base + os.sep, base + chr(ord(os.sep) + 1)]
                     with_files = [
                         row[0] for row in connection.execute(
                             "SELECT DISTINCT project_id FROM files "
@@ -4761,6 +4965,18 @@ class PACTMemory:
                     # recorded at its own checkout, so it stays silent.
                     # Only a bucket with a recorded session can be named, so one
                     # with none asks git nothing.
+                    # THE ID THIS CHECKOUT'S OWN ORIGIN NAMES, UNDER A PIN: rows
+                    # saved before the pin sit there. It is judged by the same
+                    # session evidence whatever its name.
+                    overridden = None
+                    if self._project_id_source == "override file":
+                        if roots is None:
+                            roots, common = self._legacy_gate_roots(root)
+                            self._read_gate_roots = (str(root), (roots, common))
+                            own = self._own_identity(common)
+                        overridden = self._origin_id_under_pin(common)
+                        if overridden == scope:
+                            overridden = None
                     named = [
                         bucket for (bucket,) in connection.execute(
                             "SELECT DISTINCT project_id FROM memories "
@@ -4770,13 +4986,14 @@ class PACTMemory:
                         ).fetchall()
                         if bucket not in found
                         and bucket not in ruled_out
-                        and _may_be_earlier_name(bucket, scope)
+                        and (_may_be_earlier_name(bucket, scope) or bucket == overridden)
                         # A bucket with an existing file outside this
                         # checkout is another live repository's.
                         and not has_file_outside(bucket)
                     ]
                     if named and roots is None:
                         roots, common = self._legacy_gate_roots(root)
+                        self._read_gate_roots = (str(root), (roots, common))
                         own = self._own_identity(common)
                     # A SESSION THAT ALSO WROTE INTO THIS ID is no evidence: a
                     # rename falls between sessions, while one session writing
@@ -4799,17 +5016,30 @@ class PACTMemory:
                             found[bucket] = runnable_rekey_command(bucket, scope, db_path=store)
                             counts[bucket] = (memories, 0, 0)
                             by_sessions[bucket] = (here, census["unattributed"])
+                    # NOTHING PLACES THE ORIGIN-NAMED BUCKET HERE: another clone
+                    # of the same origin may be using it, so it is disclosed
+                    # with no command and stays behind the rekey flag.
+                    if (
+                        overridden is not None
+                        and overridden not in found
+                        and overridden not in ruled_out
+                        and not has_file_outside(overridden)
+                    ):
+                        origin_named = (overridden, count_project_memories(connection, overridden))
         except (sqlite3.Error, OSError, StoreFaultError):
-            return {}
+            return {}, None
         # A QUIET RUN (a rekey --apply) is not cached: its notice was
         # suppressed, and a cached answer would keep a later read silent.
         if _LEGACY_NOTICES_QUIET.get():
-            return found
+            return found, origin_named
         if in_pass:
             # One entry per store, root and scope: a newer store stamp replaces it.
             for stale in [k for k in _EARLIER_CANONICAL if k[1] == store and k[3:] == key[3:]]:
                 del _EARLIER_CANONICAL[stale]
+                _UNPLACED_ORIGIN.pop(stale, None)
             _EARLIER_CANONICAL[key] = found
+            if origin_named is not None:
+                _UNPLACED_ORIGIN[key] = origin_named
         for bucket, command in found.items():
             memories, linked, in_submodules = counts.get(bucket, (0, 0, 0))
             sessions_here, unattributed = by_sessions.get(bucket, (0, 0))
@@ -4817,7 +5047,11 @@ class PACTMemory:
                 store, bucket, scope, memories, linked, command, in_submodules,
                 sessions_here, unattributed,
             )
-        return found
+        if origin_named is not None:
+            _note_earlier_canonical(
+                store, origin_named[0], scope, origin_named[1], 0, None, origin_named=True,
+            )
+        return found, origin_named
 
     def _own_identity(self, common: Any) -> Optional[Tuple[str, Optional[str]]]:
         """(canonical id, origin url) for a canonical session, else None: what
@@ -4837,6 +5071,17 @@ class PACTMemory:
         if project_identity.read_override(Path(common)).value is not None:
             return own_id, None
         return own_id, origin_url_in_config(Path(common) / "config")
+
+    @staticmethod
+    def _origin_id_under_pin(common: Any) -> Optional[str]:
+        """The id this repository's own origin names, by the rule that
+        derives an id (`read_origin`); None with no common dir or no usable
+        origin."""
+        if common is None:
+            return None
+        return project_identity.normalize_remote_url(
+            project_identity.read_origin(Path(common)).value
+        )
 
     def _folder_name_gated(self) -> bool:
         """Whether this folder-name id's LEGACY CANDIDATE (a pre-change name
@@ -4998,6 +5243,7 @@ class PACTMemory:
         # The canonical legacy candidate's verdict, read by the defaulted rekey.
         self._legacy_verdict = None
         self._earlier_canonical = {}
+        self._unplaced_origin = None
         self._read_gate_roots = None
         self._declined_legacy = None
         scope = self._project_scope()
@@ -5009,7 +5255,7 @@ class PACTMemory:
             # transferred or respelled) is not read, but it is named once
             # with its rekey command (`_earlier_canonical_buckets`).
             self._earlier_canonical = self._earlier_canonical_buckets(scope, conn)
-        if not is_canonical(scope):
+        else:
             # A FOLDER-NAME ID'S OWN BUCKET IS NOT JUDGED: it is read and saved
             # into as before this change, shared with any same-name folder.
             legacy = self._legacy_project_basename
@@ -5174,7 +5420,9 @@ class PACTMemory:
                 if foreign_held:
                     from .database import placed_memory_split
 
-                    gate_roots, gate_common = self._legacy_gate_roots(repo_root)
+                    gate_roots, gate_common = (
+                        self._verdict_gate or self._legacy_gate_roots(repo_root)
+                    )
                     # Sessions place memories only where the census ran: a
                     # bucket whose file rows decide it foreign skips it. The
                     # census the verdict ran gives them (`_bucket_verdict`).
@@ -5295,7 +5543,7 @@ class PACTMemory:
         could create the session evidence that admits that bucket to its own
         reads, so a delivered checkout sharing a folder name could read
         another project's memories. A refusal of caller input
-        (`LegacyBucketWriteRefusedError`, exit 2).
+        (`LegacyBucketWriteRefusedError`, exit 1).
         """
         if isinstance(target, str) and "/" in target:
             # The case hint only where the host holds an upper-case letter.
@@ -5362,12 +5610,7 @@ class PACTMemory:
         reported id name no rows. Display escaping belongs to messages,
         warnings and log lines, not to payloads.
         """
-        if (
-            self._session_id is not None
-            and _unusable_identifier(self._session_id)
-        ):
-            return None
-        if self._session_id is None:
+        if self._session_id is None or _unusable_identifier(self._session_id):
             return None
         return self._session_id
 
@@ -5381,10 +5624,7 @@ class PACTMemory:
         and sync always agree. Display escaping stays in messages, warnings
         and log lines.
         """
-        project_scope = self._project_scope()
-        if project_scope is None:
-            return None
-        return project_scope
+        return self._project_scope()
 
     @property
     def session_id(self) -> Optional[str]:
@@ -5813,43 +6053,16 @@ class PACTMemory:
         # silent way this channel exists to remove.
         self._last_sync_status = None
 
-        # Clear the scope disclosure for the same reason, and CLEAR ONLY --
-        # this field is deliberately NOT populated on the refusal path the way
-        # `last_sync_status` is twelve lines above. THE TWO HAVE DIFFERENT
-        # DOMAINS, which is the whole of why they differ: `last_sync_status` is
-        # an OUTCOME channel and REFUSED is a member of its value set, so
-        # setting it on a refusal uses that domain. `last_project_scope`
-        # DESCRIBES A COMPLETED FILING -- which project, decided by which of
-        # the six sources, against which repo -- and no member of THAT domain
-        # means "no filing occurred" except absence. A refusal forced into it
-        # would have to emit `location_divergence: False`, which reads as "these
-        # agree" when the truth is "nothing was compared": a false negative in
-        # the one field whose purpose is removing ambiguous silence. Putting a
-        # refusal into `source` instead would overload a key whose documented
-        # domain is the six resolution sources.
-        #
-        # AT ENTRY RATHER THAN BESIDE EACH EARLY EXIT, because the set of early
-        # exits is NOT RELIABLY ENUMERABLE. Grepping `raise` between here and
-        # the assignment finds ONE site; there are NINE CALLABLES in that range
-        # and every one of them can propagate. A clear at entry is correct
-        # without knowing the set. Populating at each known exit is correct only
-        # for the exits someone remembered, and the obvious instrument for
-        # remembering them under-counts by eight.
+        # Cleared at entry and never populated on a refusal: this field
+        # describes a completed filing, so only its absence means "no filing
+        # occurred". A clear here covers every early exit below; a clear
+        # beside each exit covers only the exits someone listed.
         self._last_project_scope = None
 
-        # And the embedding status, for the same reason and against a WIDER
-        # window than either sibling -- it is not assigned until after the
-        # store write, ~150 lines below, so every exit above it could leave a
-        # previous call's `degraded:<mode>` or `fault` readable as this one's.
-        #
-        # ITS PARTIALITY IS NOT A LICENCE TO SKIP THIS, and that is the step a
-        # reader is most likely to get wrong here. `last_embedding_status` is
-        # PARTIAL -- absent means "nothing to report" rather than "no call ran"
-        # -- so the temptation is to conclude a gap is expected and staleness
-        # tolerable. PARTIAL GOVERNS WHAT ABSENCE MEANS, NOT WHETHER A STALE
-        # VALUE IS WRONG. The docstring promises a code from "the most recent
-        # save() or update()", and a value surviving from an earlier call is
-        # not from the most recent one, whatever absence would have meant.
+        # Cleared at entry too: it is assigned only after the store write, so
+        # an earlier exit would leave a previous call's status readable as
+        # this one's. That absence means "nothing to report" does not make a
+        # stale value right.
         self._last_embedding_status = None
 
         # FAIL CLOSED on an env/record disagreement, BEFORE any store work: the
@@ -6144,80 +6357,19 @@ class PACTMemory:
                 f"under project {effective_project!r} after save"
             )
 
-        # DISCLOSURE (primary): report, IN THIS CALL'S RETURN VALUE, how this
-        # save decided its project. It judges nothing.
+        # DISCLOSURE: how this save decided its project, in this call's return
+        # value. It judges nothing and is written to no store: it lives on the
+        # instance and in the save envelope, so a later audit reads the
+        # caller's captured output, not this field.
         #
-        # IT IS NOT PERSISTED, AND THE COMMENT HERE USED TO IMPLY OTHERWISE.
-        # The old wording read "today's misfile was undetectable after the fact
-        # by any means; with this recorded it is one field away". The second
-        # half is false: `project_scope` is not a column, appears nowhere in
-        # database.py or models.py, and is written to no store. It lives on the
-        # instance and in the save envelope, and it is gone when the process
-        # exits. Nothing about it is one field away after the fact.
+        # ASSIGNED AFTER THE READ-BACK, so presence means a filing that was
+        # written and read back. Absence means only "this process did not
+        # confirm a filing": no save ran, or one exited before this line,
+        # which can be after the row was written.
         #
-        # WHAT IT ACTUALLY BUYS, stated at its real size. The misfile was
-        # undetectable because NOTHING WAS EMITTED. Something is emitted now,
-        # so the resolution is visible AT THE TIME OF THE SAVE, and afterwards
-        # only for as long as whoever called it kept their output. That is a
-        # genuine move from "never knowable" to "knowable then, and later only
-        # if someone kept the receipt" -- worth having, and strictly weaker
-        # than the promise the old sentence made. Do not plan a later audit
-        # around this field; plan it around the caller's captured output.
-        #
-        # BELOW THE VERIFIED WRITE, NOT ABOVE IT, AND THAT PLACEMENT IS THE
-        # WHOLE CONTRACT. Assigned before the write, this field was TWO-VALUED
-        # in the present direction: a save raising at `create_memory` left a
-        # populated dict BYTE-IDENTICAL to a successful one, so a reader could
-        # not tell a completed filing from one that never landed. Measured, not
-        # reasoned -- the failing arm returned the same four keys and the same
-        # four values as the succeeding arm.
-        #
-        # WHY THE IN-LINE CALLER NEVER SAW IT, and why that is not a defence.
-        # Control flow settles it for them: `save()` assigns on the single path
-        # to its one return, so a normal return implies present and present
-        # implies filed. The ambiguous reader was the one holding NEITHER a
-        # return value NOR an exception -- reading the field across calls, from
-        # another instance, or in a `finally`. That reader is rarer than the
-        # in-line one and is not hypothetical, which is why presence was worth
-        # collapsing even though the common path never showed the defect.
-        #
-        # AND NOT THE AFTER-THE-FACT READER, WHO CANNOT REACH THIS FIELD AT
-        # ALL. An earlier version of this comment rested the argument on the
-        # sentence above about after-the-fact detection. That sentence was
-        # false -- nothing persists this field -- so an after-the-fact reader
-        # never gets here to be confused. The fix stands on the narrower and
-        # true ground: within a single process, presence must not lie.
-        #
-        # THE RESIDUAL, STATED BECAUSE IT IS REAL AND IT GOT WIDER. Absence
-        # now means only "this process did not confirm a filing": no save ran,
-        # or a save ran and exited between the clear at entry and this line --
-        # a window that now spans the whole store write and the read-back
-        # rather than stopping short of them. BECAUSE THE WINDOW NOW CONTAINS
-        # THE WRITE, AN ABSENT FIELD NO LONGER IMPLIES AN ABSENT ROW: exit
-        # after `create_memory` returns and the record is in the store with
-        # this field None. That is the honest cost of moving the assignment
-        # down and it must be stated, not implied. That is the
-        # correct trade and not a regression: a WIDE HONEST ABSENCE beats a
-        # NARROW LYING PRESENCE, because absence sends a reader to look while a
-        # false presence answers them. The surfaces that describe absence must
-        # therefore describe two states, and they do.
-        #
-        # AFTER THE READ-BACK AND NOT MERELY AFTER `create_memory`. The
-        # verification above exists because a `create_memory` that returns is
-        # not proof the row persisted -- its own comment says so. Landing this
-        # assignment above that check would leave PRESENT meaning "a row we
-        # could not read back", which is presence lying in a NARROWER window.
-        # That is worse than the wide absence, not better: nobody goes looking
-        # inside a narrow window.
-        #
-        # THIS NOW DISAGREES WITH THE DIVERGENCE WARNING ABOVE, DELIBERATELY,
-        # AND IT WILL READ AS A BUG. That warning fires before the store write
-        # and describes an ATTEMPT; this describes a COMPLETED FILING. They are
-        # two different events, so a save that warns and then fails emits a
-        # warning with NO disclosure beside it. That pairing is correct. Any
-        # test asserting the warning and `location_divergence` agree must be
-        # scoped to the SUCCESS path, because on the failure path they are
-        # required to disagree.
+        # The divergence warning above fires before the store write and
+        # describes an attempt, so a save that warns and then fails carries
+        # the warning with no disclosure beside it.
         filed_under = memory.get("project_id")
         # THE SAME ID COMPARISON THE WARNING USES, through the same helper, so
         # the two fields always describe one derivation — override included.
@@ -7344,7 +7496,10 @@ class PACTMemory:
                     (memory_id,)
                 )
             except sqlite3.OperationalError as exc:
-                if "no such table" not in str(exc):
+                # "no such module": the table exists and this process lacks
+                # the vector extension. The vector row stays; reads drop a
+                # vector whose memory is gone.
+                if "no such table" not in str(exc) and "no such module" not in str(exc):
                     raise
 
             deleted = delete_memory(conn, memory_id)
@@ -7430,10 +7585,11 @@ class PACTMemory:
 
             return memories
 
-    def _sessions_recorded_here(self, bucket: str) -> set:
+    def _sessions_recorded_here(self, bucket: str) -> Optional[set]:
         """The ids of `bucket`'s writing sessions the session census counts
-        as recorded at this checkout (live record or prune ledger). Empty
-        when the store or the records cannot be read. Never raises."""
+        as recorded at this checkout (live record or prune ledger). None,
+        with one warning, when the store or the records cannot be read: that
+        is not "no sessions". Never raises."""
         here: set = set()
         try:
             roots, common = self._legacy_gate_roots(self._project_identity_root)
@@ -7451,8 +7607,13 @@ class PACTMemory:
             # Through the stable-read retry, as every read-only open is: an
             # immutable read beside a writer can miss rows.
             return _stable_read_only(store, read)
-        except Exception:
-            return set()
+        except Exception as exc:  # noqa: BLE001 — sync reports, never raises
+            logger.warning(
+                "Could not read which sessions were recorded at this checkout "
+                "(%s); the Working Memory section was left as it is.",
+                exc,
+            )
+            return None
 
     @_with_store_scope
     def sync(self, claude_md_root: Optional[Path] = None) -> List[str]:
@@ -7524,7 +7685,9 @@ class PACTMemory:
         if not self._schema_present():
             self._last_sync_status = SyncResult.EMPTY
             return []
-        records = self.list(limit=MAX_WORKING_MEMORIES)
+        # THE SCOPE IS JUDGED FIRST, and handed to the list below
+        # (`_ready_read_scope`), so the list is run once at the right size.
+        self._ready_read_scope = self._read_project_scopes()
         # A BUCKET READ ON SESSION EVIDENCE ALONE (`included_unverified`) is
         # projected only through its rows written by a session recorded at
         # this checkout: Working Memory goes into this repository's CLAUDE.md,
@@ -7533,8 +7696,14 @@ class PACTMemory:
         # the bucket's size so the section still gets its full count.
         legacy = self._legacy_scope_state or {}
         unverified = legacy.get("candidate") if legacy.get("included_unverified") else None
-        if unverified is not None:
+        if unverified is None:
+            records = self.list(limit=MAX_WORKING_MEMORIES)
+        else:
             here = self._sessions_recorded_here(unverified)
+            if here is None:
+                self._ready_read_scope = None
+                self._last_sync_status = SyncResult.FAILED
+                return []
             widened = self.list(limit=MAX_WORKING_MEMORIES + int(legacy.get("memory_count") or 0))
             records = [
                 r for r in widened if r.project_id != unverified or r.session_id in here
@@ -7714,7 +7883,16 @@ class PACTMemory:
         project_id = self._project_id_for_envelope()
         session_id = self._session_id_for_envelope()
         if project_scope is None:
-            return self._empty_status_envelope()
+            # NO ID RESOLVED: the counts stay zero, but the buckets the store
+            # holds are still listed, this checkout's own folder-name bucket
+            # among them, so stdout alone shows that rows exist.
+            envelope = self._empty_status_envelope()
+            bucket, census = self._declined_bucket_census()
+            if bucket is not None:
+                envelope["project_candidates"] = project_candidate_rows(
+                    census, current_id=None, legacy_state=None, declined_legacy=bucket,
+                )
+            return envelope
 
         from .database import get_memory_count, project_bucket_counts
         from .graph import get_graph_stats
@@ -7739,7 +7917,6 @@ class PACTMemory:
                 legacy_state=self._legacy_scope_state,
                 # THE SAME CENSUS `project-id show` builds, earlier ids included.
                 earlier=getattr(self, "_earlier_canonical", None),
-                declined_legacy=getattr(self, "_declined_legacy", None),
             )
 
         capabilities = get_search_capabilities()

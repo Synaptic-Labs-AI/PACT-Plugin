@@ -411,7 +411,7 @@ def test_the_remote_and_the_pin_share_one_unreserved_set():
 
 
 def test_a_mixed_case_pin_and_its_lower_case_origin_are_one_owner(tmp_path, monkeypatch):
-    """The cold review's layout: clone B pinned to github.com/Acme/Widget and
+    """Clone B pinned to github.com/Acme/Widget and
     clone A on origin github.com/acme/widget have one id. Judged from A, B
     is the same owner. Judged from B the answer is one-way on purpose: B's
     session asks `_own_identity`, which gives no origin url for a pinned

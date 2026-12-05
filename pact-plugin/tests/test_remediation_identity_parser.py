@@ -2606,6 +2606,12 @@ class TestEveryReaderOpensWithoutAnOptionalFlag:
         (tmp_path / ".git").write_text("gitdir: /x\n")
         assert pi.read_git_file(tmp_path / ".git") == "gitdir: /x\n"
 
+    def test_the_head_reader(self, tmp_path, without_optional_open_flags):
+        from shared import git_helpers
+
+        (tmp_path / "HEAD").write_text("ref: refs/heads/main\n")
+        assert git_helpers.valid_headref(str(tmp_path / "HEAD")) is True
+
     def test_the_override_reader(self, tmp_path, without_optional_open_flags):
         (tmp_path / "pact-project-id").write_text("github.com/me/p\n")
         read = pi.read_override(tmp_path)
@@ -2771,6 +2777,8 @@ _RUN_WITHOUT_OPTIONAL_FLAGS = {
         TestEveryReaderOpensWithoutAnOptionalFlag.test_the_user_setting_reader,
     ("shared.git_helpers", "read_git_file"):
         TestEveryReaderOpensWithoutAnOptionalFlag.test_the_git_file_reader,
+    ("shared.git_helpers", "valid_headref"):
+        TestEveryReaderOpensWithoutAnOptionalFlag.test_the_head_reader,
     ("scripts.memory_api", "_pruned_session_records"):
         TestEveryReaderOpensWithoutAnOptionalFlag.test_the_prune_ledger_reader,
     ("session_end", "_open_locked_ledger"):

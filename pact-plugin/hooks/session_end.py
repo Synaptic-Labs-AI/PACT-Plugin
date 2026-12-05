@@ -854,6 +854,20 @@ def _write_all(fd: int, data: bytes) -> None:
         data = data[os.write(fd, data):]
 
 
+def _read_ledger_tail(fd: int, size: int) -> bytes:
+    """The last `_PRUNE_LEDGER_KEEP_BYTES` of the ledger open on `fd`, the
+    window its reader sees. Leaves the file offset where it was."""
+    start = max(0, size - _PRUNE_LEDGER_KEEP_BYTES)
+    chunks = []
+    while start < size:
+        chunk = os.pread(fd, size - start, start)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        start += len(chunk)
+    return b"".join(chunks)
+
+
 def _ledger_cause(exc: BaseException) -> str:
     """The cause a ledger fault is reported with: the OS's words for an
     errno, else the exception's type."""
@@ -870,6 +884,11 @@ def _append_ledger_line(
     regular file), or the write itself failed. A caller keeps the folder, and can
     try its remaining appends with `wait=False` (one lock attempt, no wait)
     rather than wait again for each.
+
+    A line the reader's window already holds is not written again and answers
+    True: a folder whose removal failed is recorded once, however many sweeps
+    retry it. A ledger whose last byte is not a newline gets one first, so
+    the line never joins onto a record that was cut short.
 
     `faults`, when given, gets the cause of a failure that a later sweep
     would meet again (a ledger that is not a regular file, an open or write
@@ -905,8 +924,14 @@ def _append_ledger_line(
             return False
         try:
             before = os.fstat(fd).st_size
+            data = line.encode("utf-8")
+            tail = _read_ledger_tail(fd, before)
+            if b"\n" + data in b"\n" + tail:
+                return True
+            if tail and not tail.endswith(b"\n"):
+                data = b"\n" + data
             try:
-                _write_all(fd, line.encode("utf-8"))
+                _write_all(fd, data)
             except BaseException:
                 # A short write (ENOSPC) would leave a partial line the next
                 # append joins onto; cut back to the last whole line.

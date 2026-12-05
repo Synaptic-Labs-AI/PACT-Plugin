@@ -34,9 +34,9 @@ THE MECHANISM.
     test_the_derived_route_still_creates. An arm proving only the refusal would
     pass against a fix that broke each production caller.
 
-  PINS AN ACCEPTED TRADE RATHER THAN A DESIRED OUTCOME:
-    test_an_absent_path_is_reported_before_malformed_input. Read its docstring
-    before you change the boundary check.
+  PINS THE ORDER OF THE BOUNDARY CHECK:
+    test_malformed_input_is_reported_before_an_absent_path and its two
+    neighbours. Read their docstrings before you change the boundary check.
 """
 
 from __future__ import annotations
@@ -309,11 +309,11 @@ class TestTheCreatingRouteKeepsItsHardening:
 class TestAPresentButUnreadableStoreIsAnError:
     """A store that EXISTS but cannot be read must not answer as a success.
 
-    MEASURED at 3ac1d896: `chmod 000` on a valid store made `cli list` return
+    MEASURED: `chmod 000` on a valid store made `cli list` return
     `{"ok": true, "result": []}` with exit 0, and `status` a zeroed envelope
-    with no degraded marker. Before the read-purity arc the same fault raised
-    `SYSTEM_ERROR`. An empty success is the silent-loss shape this whole arc
-    exists to remove: a permission fault is not "this project has no
+    with no degraded marker, where a read that opened the store raised
+    `SYSTEM_ERROR`. An empty success is the silent-loss shape a pure read
+    must not have: a permission fault is not "this project has no
     memories", and the operator is told nothing.
     """
 
@@ -359,44 +359,36 @@ class TestAPresentButUnreadableStoreIsAnError:
 
 
 class TestTheOrderOfTheBoundaryCheck:
-    def test_an_absent_path_is_reported_before_malformed_input(self, tmp_path):
-        """PINS AN ACCEPTED TRADE. DO NOT READ THIS AS A DESIRED OUTCOME.
-
-        The boundary check runs BEFORE the handler, so a caller who makes TWO
-        mistakes at one time, an absent `--db-path` AND malformed JSON, hears
-        about the PATH and not about the JSON.
-
-        WHY THAT ORDER SHIPS. To report the JSON first, the check must move
-        after input validation, which means placing it inside each handler that
-        opens a store. That is the per-caller seam this design rejected, and it
-        returns the refusal to a place that cannot tell a person from a library
-        caller.
-
-        WHY IT IS TOLERABLE. The message is TRUE rather than misleading. The
-        save cannot land anywhere, whatever the JSON says.
-
-        THIS ARM MAKES THE TRADE VISIBLE. Without it the order is untested
-        rather than chosen, and a later reader cannot tell which it was. If you
-        change the boundary check, change this arm deliberately.
+    def test_malformed_input_is_reported_before_an_absent_path(self, tmp_path):
+        """A caller who makes TWO mistakes at one time, an absent `--db-path`
+        AND malformed JSON, hears about the JSON: a wrong argument is wrong
+        whether or not the store is there, and it is refused before any path
+        is looked at. Neither order may create the absent store.
         """
         absent = tmp_path / "not-there.db"
 
         proc = _run("save", "--db-path", str(absent), "{not valid json")
 
-        assert proc.returncode != 0
-        assert _envelope(proc)["error"] == "DB_PATH_NOT_FOUND", (
-            "the boundary check no longer precedes handler input validation. "
-            "That may be an improvement. Read this docstring and decide, rather "
-            "than update the expected string to whatever the code now returns."
-        )
+        assert proc.returncode == 2
+        assert _envelope(proc)["error"] == "INVALID_JSON"
         assert not absent.exists()
 
-    def test_an_absent_path_precedes_malformed_input_to_update_too(self, tmp_path):
+    def test_well_formed_input_to_an_absent_path_names_the_path(self, tmp_path):
+        """CONTROL: with the JSON well formed, the same absent path is the
+        refusal, so the arm above is reading an order and not a missing check."""
+        absent = tmp_path / "not-there.db"
+
+        proc = _run("save", "--db-path", str(absent), '{"context": "x"}')
+
+        assert proc.returncode != 0
+        assert _envelope(proc)["error"] == "DB_PATH_NOT_FOUND"
+        assert not absent.exists()
+
+    def test_malformed_input_precedes_an_absent_path_to_update_too(self, tmp_path):
         """THE SECOND HANDLER OF THE PAIR, SO NEITHER ONE STANDS ALONE.
 
-        `cmd_save` and `cmd_update` are the ONLY two handlers that report an
-        error before they open a store. An arm on one of them leaves the other
-        free to drift. This arm is the same claim on `cmd_update`.
+        `cmd_save` and `cmd_update` are the two handlers that take a JSON
+        payload. An arm on one of them leaves the other free to drift.
         """
         absent = tmp_path / "not-there.db"
 
@@ -404,8 +396,8 @@ class TestTheOrderOfTheBoundaryCheck:
             "update", "--db-path", str(absent), "a" * 32, "{not valid json"
         )
 
-        assert proc.returncode != 0
-        assert _envelope(proc)["error"] == "DB_PATH_NOT_FOUND"
+        assert proc.returncode == 2
+        assert _envelope(proc)["error"] == "INVALID_JSON"
         assert not absent.exists()
 
     @pytest.mark.parametrize(

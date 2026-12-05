@@ -1,0 +1,193 @@
+"""Inputs the memory scripts normalise before use: a read scope handed to
+`search`, and the two directory variables a test harness sets.
+
+Location: pact-plugin/tests/test_memory_scope_and_directory_inputs.py
+
+- `search._scope_or_none` is `database.normalise_project_scopes`, so every
+  search path refuses a value that is no scope by name.
+- `PACT_TEST_MEMORY_DIR` (config.py) names a directory only as an absolute
+  path; a set value that is not one is refused by name, never read as unset.
+- `PACT_TEST_MARKER_DIR` (memory_init.py) counts only when absolute and
+  otherwise falls back to `/tmp`.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from scripts import config, memory_init, search
+from scripts.database import normalise_project_scopes
+
+_SKILL_ROOT = Path(__file__).parent.parent / "skills" / "pact-memory"
+
+
+@pytest.mark.parametrize(
+    "scope", [None, "", "repo", (), [], ("a", "b"), ["a", "", "a"]],
+    ids=["none", "empty-str", "str", "empty-tuple", "empty-list", "pair", "repeat-and-empty"],
+)
+def test_search_normalises_a_scope_as_the_database_does(scope):
+    assert search._scope_or_none(scope) == normalise_project_scopes(scope)
+
+
+@pytest.mark.parametrize("not_a_scope", [b"repo", 5], ids=["bytes", "int"])
+def test_search_refuses_a_value_that_is_no_scope_by_name(not_a_scope):
+    with pytest.raises(ValueError, match="a read scope is None, a project id"):
+        search._scope_or_none(not_a_scope)
+
+
+@pytest.fixture
+def home_default(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    return tmp_path / "home" / ".claude" / "pact-memory"
+
+
+def test_an_absolute_memory_directory_is_used(monkeypatch, tmp_path, home_default):
+    monkeypatch.setenv(config.MEMORY_DIR_ENV, str(tmp_path / "elsewhere"))
+    assert config.get_memory_dir() == tmp_path / "elsewhere"
+    assert config.get_user_memory_dir() == tmp_path / "elsewhere"
+    assert config.store_path_origin() == config.STORE_ORIGIN_ENV
+    assert config.home_default_db_path() is None
+
+
+@pytest.mark.parametrize(
+    "value", ["relative/dir", ".", "~pact-no-such-user-for-this-test/x"],
+    ids=["relative", "dot", "unknown-user"],
+)
+@pytest.mark.parametrize(
+    "resolver",
+    ["memory_dir_override", "get_memory_dir", "get_user_memory_dir", "resolve_db_path",
+     "store_path_origin", "home_default_db_path"],
+)
+def test_a_set_memory_directory_that_is_not_absolute_is_refused_by_name(
+    monkeypatch, tmp_path, home_default, value, resolver
+):
+    """No resolver answers the home default, or a place under the working
+    directory, for a variable somebody set."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(config.MEMORY_DIR_ENV, value)
+    with pytest.raises(config.MemoryDirOverrideError) as refusal:
+        getattr(config, resolver)()
+    assert config.MEMORY_DIR_ENV in str(refusal.value) and repr(value) in str(refusal.value)
+    assert isinstance(refusal.value, ValueError)
+
+
+@pytest.mark.parametrize("resolver", ["get_memory_dir", "get_user_memory_dir"])
+def test_an_empty_memory_directory_is_unset(monkeypatch, home_default, resolver):
+    monkeypatch.setenv(config.MEMORY_DIR_ENV, "")
+    assert getattr(config, resolver)() == home_default
+    assert config.store_path_origin() == config.STORE_ORIGIN_HOME
+
+
+def test_a_bound_store_scope_is_answered_without_reading_the_variable(monkeypatch, tmp_path):
+    monkeypatch.setenv(config.MEMORY_DIR_ENV, "relative/dir")
+    with config.store_scope(tmp_path / "s" / "store.db"):
+        assert config.get_memory_dir() == tmp_path / "s"
+        assert config.store_path_origin() == config.STORE_ORIGIN_SCOPE
+
+
+_HOOKS = Path(__file__).parent.parent / "hooks"
+
+
+@pytest.mark.parametrize("hook", ["session_init.py", "session_end.py"])
+def test_a_hook_stays_alive_with_an_unusable_memory_directory(tmp_path, hook):
+    """A guard, green before and after: the refusal is the CLI's to print, and
+    a session hook run with the same variable must still exit as it does
+    without it, with no traceback and nothing created under the cwd."""
+    payload = '{"session_id": "s1", "source": "startup", "reason": "exit", "cwd": "%s"}' % tmp_path
+    outcomes = []
+    for value in (None, "relative/dir"):
+        env = {
+            "PATH": os.environ["PATH"], "HOME": str(tmp_path / "home"),
+            "CLAUDE_CONFIG_DIR": str(tmp_path / "home" / ".claude"),
+            "CLAUDE_PROJECT_DIR": str(tmp_path),
+        }
+        if value is not None:
+            env[config.MEMORY_DIR_ENV] = value
+        proc = subprocess.run(
+            [sys.executable, str(_HOOKS / hook)], input=payload, env=env,
+            cwd=str(tmp_path), capture_output=True, text=True, timeout=120,
+        )
+        assert "Traceback" not in proc.stderr, proc.stderr
+        outcomes.append(proc.returncode)
+    assert outcomes[0] == outcomes[1] == 0, outcomes
+    assert not (tmp_path / "relative").exists()
+
+
+def _hook_imports(path: Path) -> set[Path]:
+    """The hook-tree files one hook file imports, function-level imports included."""
+    found = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names = [node.module] + [f"{node.module}.{alias.name}" for alias in node.names]
+        else:
+            continue
+        for name in names:
+            candidate = _HOOKS.joinpath(*name.split(".")).with_suffix(".py")
+            if candidate.is_file():
+                found.add(candidate)
+    return found
+
+
+def test_no_registered_hook_can_reach_the_memory_scripts():
+    """The memory scripts raise for an unusable directory variable, so a hook
+    that loaded them could die on it. None does: the one hook-tree file that
+    imports them is the backlog command, and no registered hook imports it."""
+    registry = (_HOOKS / "hooks.json").read_text(encoding="utf-8")
+    json.loads(registry)
+    registered = {_HOOKS / name for name in re.findall(r"hooks/(\w+\.py)", registry)}
+    assert len(registered) > 20 and all(path.is_file() for path in registered), sorted(registered)
+
+    closure, pending = set(), list(registered)
+    while pending:
+        path = pending.pop()
+        if path not in closure:
+            closure.add(path)
+            pending.extend(_hook_imports(path))
+    assert _HOOKS / "shared" / "backlog_store.py" in closure  # the walk does follow imports
+
+    loads_memory_scripts = {
+        path for path in _HOOKS.rglob("*.py")
+        if any(
+            isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "scripts"
+            or isinstance(node, ast.Import) and any(a.name.split(".")[0] == "scripts" for a in node.names)
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        )
+    }
+    assert loads_memory_scripts == {_HOOKS / "shared" / "backlog.py"}, sorted(loads_memory_scripts)
+    assert not loads_memory_scripts & closure, sorted(loads_memory_scripts & closure)
+
+
+def test_a_tilde_memory_directory_expands_to_an_absolute_path(monkeypatch, home_default):
+    monkeypatch.setenv(config.MEMORY_DIR_ENV, "~/store")
+    assert config.get_memory_dir() == home_default.parent.parent / "store"
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(None, "/tmp"), ("", "/tmp"), ("markers", "/tmp"), ("./markers", "/tmp"), ("/abs/markers", "/abs/markers")],
+    ids=["unset", "empty", "relative", "dot-relative", "absolute"],
+)
+def test_the_marker_directory_counts_only_when_absolute(value, expected):
+    assert memory_init._marker_dir(value) == Path(expected)
+
+
+def test_a_relative_marker_directory_does_not_follow_the_working_directory(tmp_path):
+    """Read at import in a fresh interpreter, as the CLI's child processes do."""
+    env = {**os.environ, memory_init.MARKER_DIR_ENV: "markers", "PYTHONPATH": str(_SKILL_ROOT)}
+    proc = subprocess.run(
+        [sys.executable, "-c",
+         "from scripts import memory_init; print(memory_init._MARKER_DIR)"],
+        cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "/tmp"
