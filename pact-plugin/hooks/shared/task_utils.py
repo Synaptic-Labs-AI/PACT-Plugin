@@ -761,7 +761,9 @@ def _blocker_ids(source: object) -> list[str]:
     ))
 
 
-TASK_FILE_MAX_BYTES = 1024 * 1024
+# Bounds one read of a polled task file. Far above any task the platform
+# writes, so a large but valid task stays readable.
+TASK_FILE_MAX_BYTES = 64 * 1024 * 1024
 
 
 def read_regular_file(

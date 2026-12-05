@@ -7,15 +7,17 @@ wait_filler_gate.py's locked per-session file. Acceptance and rejection remain
 lead actions; this hook only counts non-resolution calls and stops the turn.
 
 The hook runs on every tool call of every session, so a frame of another event,
-an uncounted tool, or a frame whose agent_type is not a lead spelling exits
-before the shared package is imported. A frame with a lead agent_type, or with
-none, pays for that import.
+an uncounted tool, a frame whose agent_type is not a lead spelling, or a frame
+with no agent_type in a session that can resolve no team exits before the
+shared package is imported. A frame with a lead agent_type, or an untyped one
+in a session that may resolve a team, pays for that import.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sys
 from typing import NamedTuple
@@ -23,6 +25,7 @@ from typing import NamedTuple
 _ALLOW_OUTPUT = json.dumps({"suppressOutput": True})
 _MAX_NON_RESOLUTION = 3
 _WAKE_FIELD = "acceptance_wakes"
+_READ_FIELD = "acceptance_reads"
 _MAX_WAKE_CREDITS = 64
 _MAX_NAMED_PENDING = 8
 _SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
@@ -41,6 +44,56 @@ class PendingTeachback(NamedTuple):
     revision: int
     content_sha256: str
     owner: str
+
+
+def _config_root() -> str:
+    """Mirrors shared.paths.get_claude_config_dir so the early exit does not
+    import the shared package; a test pins the two together."""
+    raw = (os.environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+    home = os.path.expanduser("~")
+    if not raw:
+        return os.path.join(home, ".claude")
+    if raw == "~":
+        return home
+    if raw.startswith("~/"):
+        return os.path.join(home, raw[2:])
+    return raw
+
+
+def may_resolve_a_team(frame: dict) -> bool:
+    """Standard-library superset of the routes by which the lead's own frame
+    resolves a team (shared.background_work.frame_team_and_name): a session
+    context file, the frame's own team_name, or a teammate-registry row.
+    False means no store can resolve, so nothing could be counted. Any doubt
+    answers True and the full check runs. The name@team agent_id route is
+    left out: the lead's own frame carries no agent_id."""
+    if isinstance(frame.get("team_name"), str):
+        return True
+    session_id = frame.get("session_id")
+    if not session_id:
+        return False
+    if not isinstance(session_id, str) or not _SAFE_SESSION_ID.fullmatch(session_id):
+        return True
+    try:
+        sessions = os.path.join(_config_root(), "pact-sessions")
+        try:
+            registry_path = os.path.join(sessions, ".teammate-registry.jsonl")
+            with open(registry_path, encoding="utf-8") as registry:
+                if session_id in registry.read():
+                    return True
+        except FileNotFoundError:
+            pass
+        with os.scandir(sessions) as slugs:
+            return any(
+                os.path.exists(os.path.join(
+                    slug.path, session_id, "pact-session-context.json"
+                ))
+                for slug in slugs
+            )
+    except FileNotFoundError:
+        return False
+    except Exception:  # noqa: BLE001 — doubt runs the full check
+        return True
 
 
 def _task_id(value: object) -> str:
@@ -301,9 +354,10 @@ def _record_decision(
     entry: PendingTeachback,
     decision: str,
 ) -> None:
-    # One credit per decided task, so the paired wake is not counted whatever
-    # order the decisions and wakes arrive in. It becomes usable only after
-    # the decision is visible in the task store.
+    # One credit per decided task, granted when the decision's frame is seen,
+    # so the paired wake is not counted whether or not the task store shows
+    # the decision yet. A wake whose frame arrives before its decision's
+    # frame has no credit and is counted.
     credit = {
         "team": team,
         "owner": entry.owner,
@@ -345,22 +399,19 @@ def _credit_shape(credit: object) -> bool:
     )
 
 
-def _decision_observed(team: str, task_id: str, credit: dict) -> bool:
+def _decision_uncontradicted(team: str, task_id: str, credit: dict) -> bool:
+    """False when the store shows the credited decision cannot stand: the task
+    has another owner, or an accepted or rejected task has no record. A task
+    still in its undecided state passes, because the wake's frame may be seen
+    before the decision is written."""
     from shared import task_utils
 
     for task in task_utils.iter_team_task_jsons(team):
-        if _task_id(task.get("id")) != task_id:
-            continue
-        if credit["decision"] == "deleted":
-            return task.get("status") == "deleted"
-        if task.get("owner") != credit["owner"]:
-            return False
-        if credit["decision"] == "accepted":
-            return task.get("status") == "completed"
-        metadata = task.get("metadata")
-        return isinstance(metadata, dict) and _rejection_current(
-            metadata.get("teachback_rejection"), credit["revision"]
-        )
+        if _task_id(task.get("id")) == task_id:
+            return (
+                credit["decision"] == "deleted"
+                or task.get("owner") == credit["owner"]
+            )
     return credit["decision"] == "deleted"
 
 
@@ -370,7 +421,7 @@ def _matching_wake(
     """The credited task this message wakes and the message hash, or None.
 
     A wake goes to the decided task's owner, names "Task #<id>" and follows a
-    decision already visible on disk. Once a wake is recorded, only the same
+    decision whose frame this hook saw. Once a wake is recorded, only the same
     message again is credited, so a retry after a send failure stays free.
     """
     if not isinstance(tool_input, dict):
@@ -395,7 +446,7 @@ def _matching_wake(
         reference = rf"\btask #{re.escape(task_id)}\b"
         if re.search(reference, message, re.IGNORECASE) is None:
             continue
-        if _decision_observed(team, task_id, credit):
+        if _decision_uncontradicted(team, task_id, credit):
             return task_id, digest
     return None
 
@@ -418,6 +469,70 @@ def _without_answered_credits(credits: dict, team: str, tool_input: object) -> d
             and credit.get("message_sha256") is not None
         )
     }
+
+
+def pending_read(
+    tool_name: object,
+    tool_input: object,
+    pending: list[PendingTeachback],
+    team: str,
+) -> PendingTeachback | None:
+    """The pending gate whose own task file this call reads, or None: a Read
+    of that file, or exactly the documented
+    cat "<file>" | jq .metadata.teachback_submit."""
+    if not isinstance(tool_input, dict) or tool_name not in ("Read", "Bash"):
+        return None
+    from shared.paths import get_claude_config_dir
+
+    unquotable = set('"$`\\\n')
+    for entry in pending:
+        if not _SAFE_SESSION_ID.fullmatch(entry.task_id) or set(team) & unquotable:
+            continue
+        tail = f"/tasks/{team}/{entry.task_id}.json"
+        path = str(get_claude_config_dir()) + tail
+        if tool_name == "Read":
+            target = tool_input.get("file_path")
+            if isinstance(target, str) and (
+                os.path.realpath(target) == os.path.realpath(path)
+            ):
+                return entry
+            continue
+        command = tool_input.get("command")
+        spellings = ["${CLAUDE_CONFIG_DIR:-$HOME/.claude}" + tail]
+        if not set(path) & unquotable:
+            spellings.append(path)
+        if isinstance(command, str) and any(
+            re.fullmatch(
+                r'\s*cat\s+"' + re.escape(spelling)
+                + r'''"\s*\|\s*jq\s+('?)\.metadata\.teachback_submit\1\s*''',
+                command,
+            )
+            for spelling in spellings
+        ):
+            return entry
+    return None
+
+
+def _claim_read(
+    frame: dict, pending: list[PendingTeachback], entry: PendingTeachback
+) -> bool:
+    """Record the one uncounted read of this submission; False when it was
+    already used, so repeated reads are counted like any other call."""
+    key = [entry.task_id, entry.revision, entry.content_sha256]
+    current = _entries(pending)
+
+    def apply(data: dict, section: dict, agent_key: str):
+        used = section.get(_READ_FIELD)
+        used = [item for item in used if item in current] if isinstance(used, list) else []
+        if key in used:
+            return json.dumps(data), False, False
+        return (
+            _with_section_key(data, section, agent_key, _READ_FIELD, used + [key]),
+            True,
+            True,
+        )
+
+    return _update_state(frame, apply)
 
 
 def _advance_persisted(
@@ -481,11 +596,14 @@ def terminal_reason(pending: list[PendingTeachback]) -> str:
     if more > 0:
         named += f", and {more} more"
     return (
-        "PACT acceptance-stall: ended this turn after 3 non-resolution calls "
-        "with valid teachbacks awaiting acceptance. The denied call did not run. "
+        "PACT acceptance-stall: this turn is ended. 3 non-resolution calls were "
+        "made while valid teachbacks await acceptance, and each further one is "
+        "denied until they are decided. The denied call did not run. "
         f"Pending: {named}. "
         "Accept or reject each pending teachback and send its paired wake, "
-        "or delete the task or stop its owner."
+        "or delete the task. One read of each pending task's file stays "
+        "allowed when its payload is no longer in context. Stopping a task's "
+        "owner is allowed but does not clear this stop."
     )
 
 
@@ -524,6 +642,9 @@ def main() -> int:
         if agent_type and not lead_typed:
             print(_ALLOW_OUTPUT)
             return 0
+        if not agent_type and not may_resolve_a_team(frame):
+            print(_ALLOW_OUTPUT)
+            return 0
 
         from shared import pact_context, wait_target
 
@@ -544,6 +665,10 @@ def main() -> int:
             print(_ALLOW_OUTPUT)
             return 0
         if is_owner_stop(tool_name, tool_input, pending, identity.member_team):
+            print(_ALLOW_OUTPUT)
+            return 0
+        read = pending_read(tool_name, tool_input, pending, identity.store_team)
+        if read is not None and _claim_read(frame, pending, read):
             print(_ALLOW_OUTPUT)
             return 0
         if not pending and not (

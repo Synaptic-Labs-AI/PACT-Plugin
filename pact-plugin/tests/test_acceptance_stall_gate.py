@@ -30,13 +30,16 @@ TEAM = "session-acceptance-stall"
 LEAD_SESSION = "aaaaaaaa-0000-4000-8000-000000000101"
 LEAD_TYPE = "PACT:pact-orchestrator"
 TERMINAL_PREFIX = (
-    "PACT acceptance-stall: ended this turn after 3 non-resolution calls "
-    "with valid teachbacks awaiting acceptance. The denied call did not run. "
+    "PACT acceptance-stall: this turn is ended. 3 non-resolution calls were "
+    "made while valid teachbacks await acceptance, and each further one is "
+    "denied until they are decided. The denied call did not run. "
     "Pending: "
 )
 TERMINAL_SUFFIX = (
     ". Accept or reject each pending teachback and send its paired wake, "
-    "or delete the task or stop its owner."
+    "or delete the task. One read of each pending task's file stays "
+    "allowed when its payload is no longer in context. Stopping a task's "
+    "owner is allowed but does not clear this stop."
 )
 
 
@@ -438,7 +441,7 @@ def test_unrelated_and_alternating_messages_reach_terminal(seam):
     assert seam.stall()["stopped"] is True
 
 
-def test_wake_requires_observed_decision_and_supports_identical_retry(seam):
+def test_wake_follows_its_decision_and_supports_identical_retry(seam):
     _allow(seam.invoke())
     assert seam.stall()["count"] == 1
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
@@ -571,13 +574,33 @@ def test_stopped_role_control_precedes_acceptance_and_preserves_state(seam):
 
 
 @pytest.mark.parametrize("decision", ["accept_input", "reject_input", "delete_input"])
-def test_failed_resolution_releases_neither_latch_nor_wake(seam, decision):
+def test_decision_frame_keeps_the_latch_and_frees_the_wake_before_it_lands(
+    seam, decision
+):
+    """The wake's frame may be seen before the decision is written: it is
+    allowed at the bound, and a decision that never lands releases nothing."""
     seam.seed_stopped()
     before = seam.stall()
     _allow(seam.invoke("TaskUpdate", getattr(seam, decision)("101")))
     assert seam.stall() == before
-    _terminal(seam.invoke("SendMessage", seam.wake_input()))
+    _allow(seam.invoke("SendMessage", seam.wake_input()))
     assert seam.stall() == before
+    _terminal(seam.invoke())
+    assert seam.stall() == before
+
+
+def test_wake_is_free_at_the_bound_after_the_decision_landed(seam):
+    seam.seed_stopped()
+    before = seam.stall()
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    seam.land("101", status="completed")
+    _allow(seam.invoke("SendMessage", seam.wake_input()))
+    assert seam.stall() == before  # not counted: no new episode was started
+
+
+def test_wake_seen_before_its_decision_frame_is_counted(seam):
+    _allow(seam.invoke("SendMessage", seam.wake_input()))
+    assert seam.stall()["count"] == 1
 
 
 def test_full_accept_reject_wake_and_revision_sequence(seam):
@@ -1109,8 +1132,16 @@ print("shared" in sys.modules, file=sys.stderr)
         ({"tool_name": "AskUserQuestion"}, "False"),
         ({}, "True"),
         ({"role": "plain"}, "True"),
+        (
+            {"role": "plain",
+             "session_id": "eeeeeeee-0000-4000-8000-000000000105"},
+            "False",
+        ),
     ],
-    ids=["teammate", "subagent", "uncounted-tool", "lead", "untyped"],
+    ids=[
+        "teammate", "subagent", "uncounted-tool", "lead", "untyped",
+        "untyped-no-team",
+    ],
 )
 def test_non_lead_agent_types_and_uncounted_tools_exit_before_the_shared_import(
     seam, frame_kwargs, loads_shared
@@ -1333,3 +1364,171 @@ def test_session_id_that_cannot_be_a_file_name_fails_open_visibly(seam):
     named = {"team_name": TEAM, "teammate_name": "coder-1"}
     _fail_open(seam.invoke(session_id="lead.session", extra=named))
     assert not (seam.config / "pact-filler-state").exists()
+
+
+# --- untyped frames: the early exit must not skip a real lead -----------------
+
+
+def _drop_context(seam: Seam) -> None:
+    for path in (seam.config / "pact-sessions").glob("*/*/pact-session-context.json"):
+        path.unlink()
+
+
+@pytest.mark.parametrize("route", ["team_name", "registry"])
+def test_untyped_lead_frame_without_a_context_is_still_counted(seam, route):
+    """Each route that resolves a team without a session context keeps the
+    full check: the session is the one the team config records as its lead."""
+    _drop_context(seam)
+    extra = {}
+    if route == "team_name":
+        extra = {"team_name": TEAM, "teammate_name": "coder-1"}
+    else:
+        registry = seam.config / "pact-sessions" / ".teammate-registry.jsonl"
+        registry.write_text(
+            json.dumps({"session_id": LEAD_SESSION, "value": f"coder-1@{TEAM}"})
+            + "\n",
+            encoding="utf-8",
+        )
+    for _ in range(2):
+        _allow(seam.invoke(role="plain", extra=extra))
+    _terminal(seam.invoke(role="plain", extra=extra))
+
+
+@pytest.mark.parametrize("extra", [{}, {"agent_id": f"coder-1@{TEAM}"}], ids=["bare", "agent-id"])
+def test_untyped_frame_that_can_resolve_no_team_writes_nothing(seam, extra):
+    """The lead's own frame carries no agent_id, so a name@team agent_id alone
+    does not keep an untyped frame in the full check."""
+    _drop_context(seam)
+    for _ in range(4):
+        _allow(seam.invoke(role="plain", extra=extra))
+    assert not (seam.config / "pact-filler-state").exists()
+
+
+@pytest.mark.parametrize("raw", [None, "", "  ", "~", "~/cfg", "/abs/cfg", "rel"])
+def test_local_config_root_matches_the_shared_resolver(monkeypatch, raw):
+    import acceptance_stall_gate as gate
+    from shared.paths import get_claude_config_dir
+
+    # The suite redirects Path.home; the hook's own process reads HOME.
+    monkeypatch.setenv("HOME", str(Path.home()))
+    if raw is None:
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    else:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", raw)
+    assert gate._config_root() == str(get_claude_config_dir())
+
+
+def test_may_resolve_a_team_answers_true_on_every_doubt(seam, monkeypatch):
+    import acceptance_stall_gate as gate
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(seam.config))
+    other = "eeeeeeee-0000-4000-8000-000000000105"
+    assert gate.may_resolve_a_team({"session_id": LEAD_SESSION}) is True
+    assert gate.may_resolve_a_team({"session_id": other}) is False
+    assert gate.may_resolve_a_team({}) is False
+    assert gate.may_resolve_a_team({"session_id": "lead.session"}) is True
+    assert gate.may_resolve_a_team({"session_id": 7}) is True
+    assert gate.may_resolve_a_team({"session_id": other, "team_name": "t"}) is True
+    assert gate.may_resolve_a_team({"session_id": other, "agent_id": "a@t"}) is False
+    monkeypatch.setattr(gate, "_config_root", lambda: 1 / 0)
+    assert gate.may_resolve_a_team({"session_id": other}) is True
+
+
+# --- one uncounted read of each pending teachback's own task file -------------
+
+
+def _cat(path: str, jq: str = ".metadata.teachback_submit") -> dict:
+    return {"command": f'cat "{path}" | jq {jq}'}
+
+
+def test_one_read_of_each_pending_task_file_is_allowed_while_stopped(seam):
+    seam.seed_stopped()
+    before = seam.stall()
+    own = str(seam.tasks_dir / "101.json")
+    _allow(seam.invoke("Read", {"file_path": own}))
+    assert seam.stall() == before
+    _terminal(seam.invoke("Read", {"file_path": own}))
+    _allow(seam.invoke("Read", {"file_path": str(seam.tasks_dir / "102.json")}))
+    documented = "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" + f"/tasks/{TEAM}/103.json"
+    _allow(seam.invoke("Bash", _cat(documented)))
+    _terminal(seam.invoke("Bash", _cat(documented)))
+    _allow(seam.invoke(
+        "Bash", _cat(str(seam.tasks_dir / "104.json"), "'.metadata.teachback_submit'")
+    ))
+    assert seam.stall() == before
+    _terminal(seam.invoke())
+
+
+def test_free_read_is_not_counted_before_the_stop(seam):
+    _allow(seam.invoke("Read", {"file_path": str(seam.tasks_dir / "101.json")}))
+    assert "acceptance_stall" not in seam.section()
+    _allow(seam.invoke("Read", {"file_path": str(seam.tasks_dir / "101.json")}))
+    assert seam.stall()["count"] == 1
+
+
+def test_resubmitted_teachback_can_be_read_once_more(seam):
+    own = {"file_path": str(seam.tasks_dir / "101.json")}
+    _allow(seam.invoke("Read", own))
+    gate = seam.pending_gates()[0]
+    gate["metadata"]["teachback_submit"] = _submission("revised")
+    seam.write_task(gate)
+    _allow(seam.invoke("Read", own))
+    assert "acceptance_stall" not in seam.section()
+    assert len(seam.section()["acceptance_reads"]) == 1
+
+
+@pytest.mark.parametrize(
+    "tool_name, tool_input",
+    [
+        ("Read", {"file_path": "TASKS/201.json"}),
+        ("Read", {"file_path": "TASKS/../config.json"}),
+        ("Read", {"file_path": 5}),
+        ("Grep", {"path": "TASKS/101.json", "pattern": "x"}),
+        ("Bash", {"command": 'cat "TASKS/101.json"'}),
+        ("Bash", {"command": 'cat "TASKS/101.json" | jq .metadata'}),
+        ("Bash", {"command": 'cat "TASKS/101.json" | jq .metadata.teachback_submit; true'}),
+        ("Bash", {"command": 'cat "TASKS/101.json" "TASKS/102.json" | jq .metadata.teachback_submit'}),
+        ("Bash", {"command": 'cat TASKS/101.json | jq .metadata.teachback_submit'}),
+        ("Bash", {"command": 'cat "$(true)TASKS/101.json" | jq .metadata.teachback_submit'}),
+    ],
+    ids=[
+        "work-task", "other-file", "path-not-a-string", "another-tool",
+        "cat-alone", "another-filter", "trailing-command", "two-files",
+        "unquoted", "substitution",
+    ],
+)
+def test_reads_that_are_not_the_bound_teachback_read_stay_contained(
+    seam, tool_name, tool_input
+):
+    seam.seed_stopped()
+    tool_input = {
+        key: value.replace("TASKS", str(seam.tasks_dir))
+        if isinstance(value, str) else value
+        for key, value in tool_input.items()
+    }
+    _terminal(seam.invoke(tool_name, tool_input))
+
+
+def test_owner_stop_text_and_behaviour_agree(seam):
+    """The stop text says an owner stop does not clear the stop; it does not."""
+    seam.seed_stopped()
+    shutdown = {"to": "coder-1", "message": {"type": "shutdown_request"}}
+    _allow(seam.invoke("SendMessage", shutdown))
+    reason = _terminal(seam.invoke())
+    assert "owner is allowed but does not clear this stop" in reason
+    assert "or stop its owner" not in reason
+
+
+def test_message_retires_only_the_credits_of_its_own_team(seam):
+    """One session can hold sent-wake credits for the same owner name on two
+    teams; a message on this team leaves the other team's credit alone."""
+    sent = {
+        "owner": "coder-1", "revision": 1, "decision": "accepted",
+        "message_sha256": "a" * 64,
+    }
+    seam.write_state({LEAD_TYPE: {"acceptance_wakes": {
+        "101": dict(sent, team=TEAM),
+        "901": dict(sent, team="another-team"),
+    }}})
+    _allow(seam.invoke("SendMessage", {"to": "coder-1", "message": "status"}))
+    assert list(seam.section()["acceptance_wakes"]) == ["901"]

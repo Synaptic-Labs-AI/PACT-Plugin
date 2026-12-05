@@ -1731,8 +1731,10 @@ def arm_candidates(
     metadata: the written task, live only, predicate by rejection kind.
     Adding a blocker (addBlockedBy alone) can only make a task not ready;
     an addBlockedBy carried by an E1 or E2 write counts as open for it.
-    Duplicates are harmless: the watcher fast-exits when the deliverable is
-    present and holds a rejected one until its revision. Both teams come
+    A repeated arm line is safe: a second watcher from the same session
+    exits 4 with DUPLICATE and leaves the first running, and a watcher
+    fast-exits when the deliverable is present and holds a rejected one
+    until its revision. Both teams come
     from shared/wait_target.wait_identity: tasks are read from store_team,
     owner roles from member_team.
 

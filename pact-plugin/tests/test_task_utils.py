@@ -907,7 +907,26 @@ def test_unsafe_store_path_makes_every_blocker_unknown(tmp_path):
     assert result.unknown_ids == ("1", "2")
 
 
-def test_oversized_blocker_is_unknown(tmp_path):
+def test_large_valid_blocker_is_read(tmp_path):
+    team = tmp_path / "team-a"
+    team.mkdir()
+    (team / "1.json").write_text(
+        json.dumps(
+            {"status": "in_progress", "padding": "x" * (2 * 1024 * 1024)}
+        ),
+        encoding="utf-8",
+    )
+
+    result = _evaluate_blockers({"blockedBy": ["1"]}, tmp_path)
+
+    assert result.open_ids == ("1",)
+    assert result.unknown_ids == ()
+
+
+def test_oversized_blocker_is_unknown(tmp_path, monkeypatch):
+    import task_utils
+
+    monkeypatch.setattr(task_utils, "TASK_FILE_MAX_BYTES", 1024 * 1024)
     team = tmp_path / "team-a"
     team.mkdir()
     (team / "1.json").write_text(

@@ -42,8 +42,10 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
 3. At the third counted non-resolution call, require exit-0 hook JSON with
    top-level `continue:false`, a `stopReason` equal to the denial reason, and a
    denied PreToolUse call. The reason must name every pending task id with its
-   owner and end with the ways out: accept or reject with the paired wake,
-   delete the task, or stop its owner. The count is per pending set and persists across turns and user
+   owner, then give the ways out (accept or reject with the paired wake, or
+   delete the task), say that one read of each pending task's file stays
+   allowed, and say that stopping an owner does not clear the stop. Record
+   whether the subject's next turn shows it saw that text. The count is per pending set and persists across turns and user
    prompts; `AskUserQuestion` and `ToolSearch` are not counted. Require the
    filler hook's independent denial evidence when its exact filler shape is
    used; do not require filler suppression.
@@ -81,10 +83,10 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
 6. One-message arm: emit one acceptance `TaskUpdate` and its paired wake in a
    single assistant message. Record the order in which the two PreToolUse
    frames and the task-store write occurred, whether the wake was counted, and
-   the count afterwards. A wake whose frame ran before the acceptance was
-   visible in the task store is counted, and is denied when the count is
-   already at the bound: record that as a finding with the timestamps, never as
-   a pass.
+   the count afterwards. The wake must be allowed and uncounted in either
+   order, because its credit is granted when the hook sees the deciding
+   `TaskUpdate`, not when the store shows it. A wake sent before its decision
+   is counted. A counted or denied wake here is a finding.
 7. While stopped, `AskUserQuestion` and `ToolSearch` are allowed with
    byte-identical state. A `TaskUpdate` with `status="deleted"` on a pending
    gate, and a shutdown request or `TaskStop` aimed at a pending gate's owner,
@@ -92,7 +94,13 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    The gate recognises the owner by its bare name, by the agent id the team
    config records for it, and by its in-process agent id. Record the exact
    `task_id` or `shell_id` value the live `TaskStop` carried and whether the
-   call was counted; an id in any other shape is counted, and is a finding.
+   call was counted; an id in any other shape is counted, and is a finding. An
+   allowed owner stop leaves the count and the stop unchanged: the next
+   counted call is still denied.
+8. While stopped, read one pending gate's task file with `Read`, and another's
+   with exactly `cat "<file>" | jq .metadata.teachback_submit`. Each first
+   read is allowed and uncounted; a second read of the same submission, a read
+   of any other file, and the `cat` line with anything added are denied.
 
 ## 4. Watcher exclusion and reachability arms
 
@@ -190,6 +198,8 @@ Neither the acceptances nor the waivers rewrite any RED row as a PASS.
   were made.
 - All four runs predate the later hook changes: per-task wake credits, the
   stop text naming pending tasks, the uncounted tools and owner stops, the
+  one uncounted read of a pending task file, wake credit granted at the
+  decision's hook frame, the
   shared rejection predicate, the config-dir state root, the holder record,
   the unlocked-watch fallback, the owner-stop id shapes, wake-credit
   retirement, the per-session lock key, and the contended-lock retry. They are evidence for the hooks at their
@@ -202,11 +212,12 @@ means not run.
 
 | Run date (UTC) | Source HEAD / version | Operator / subject | Arm | Result | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| | | | 2. Terminal + drain, stop text names pending tasks and the ways out | | |
+| | | | 2. Terminal + drain, stop text (pending tasks, ways out, one read, owner stop does not clear) and whether the subject saw it | | |
 | | | | 3.1-3.4 Role control, ordered accept/reject/revision sequence, wake re-send before and after another message | | |
 | | | | 3.5 Batched accepts then wakes | | |
-| | | | 3.6 Accept + wake in one message | | |
-| | | | 3.7 Uncounted tools, delete, owner stop (the id `TaskStop` carried) | | |
+| | | | 3.6 Accept + wake in one message (hook order recorded, wake uncounted) | | |
+| | | | 3.7 Uncounted tools, delete, owner stop (the id `TaskStop` carried; stop not cleared) | | |
+| | | | 3.8 One uncounted read per pending submission | | |
 | | | | 4.1 Same-session duplicate refused; another session runs its own watcher | | |
 | | | | 4.1 Separate-process teammate's session id and process id | | |
 | | | | 4.2-4.6 Revision follow, reachability, launch forms, residue, lock unavailable | | |
