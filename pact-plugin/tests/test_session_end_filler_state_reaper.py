@@ -108,21 +108,31 @@ def test_default_root_resolves_under_claude_config_dir(
     assert not (tmp_path / "pact-filler-state" / "stale.json").exists()
 
 
-def test_stale_watcher_lock_uses_the_same_ttl_and_live_watch_cannot_age_out(tmp_path):
-    import pact_wait
-    import session_end
-
+def test_unheld_watcher_lock_is_reaped_after_one_day_and_other_state_after_thirty(
+    tmp_path,
+):
+    """An unheld watcher lock belongs to a watch that has ended, so it goes
+    after a day; counter state of the same age stays for its 30 days."""
     root = tmp_path / "pact-filler-state"
-    stale = _touch(root, "wait-stale.lock", age_days=40)
-    fresh = _touch(root, "wait-fresh.lock", age_days=1)
+    stale = _touch(root, "wait-stale.lock", age_days=2)
+    fresh = _touch(root, "wait-fresh.lock", age_days=0.5)
+    counters = _touch(root, "session.json", age_days=2)
+    old_counters = _touch(root, "old-session.json", age_days=40)
     reaped, skipped = cleanup_old_filler_state(state_base_dir=str(root))
-    assert (reaped, skipped) == (1, 0)
-    assert not stale.exists()
-    assert fresh.exists()
-    assert (
-        pact_wait.MAX_DEADLINE_SECONDS
-        < session_end._FILLER_STATE_MAX_AGE_DAYS * 86400
-    )
+    assert (reaped, skipped) == (2, 0)
+    assert not stale.exists() and not old_counters.exists()
+    assert fresh.exists() and counters.exists()
+    assert session_end._WATCHER_LOCK_MAX_AGE_DAYS == 1
+    assert session_end._FILLER_STATE_MAX_AGE_DAYS == 30
+
+
+def test_a_caller_ttl_shorter_than_a_day_applies_to_watcher_locks_too(tmp_path):
+    root = tmp_path / "pact-filler-state"
+    lock = _touch(root, "wait-x.lock", age_days=0.5)
+    assert cleanup_old_filler_state(
+        state_base_dir=str(root), max_age_days=0.25
+    ) == (1, 0)
+    assert not lock.exists()
 
 
 def test_backdated_live_lock_survives_cleanup_and_rejects_a_contender(tmp_path):
@@ -186,8 +196,8 @@ def test_fresh_watcher_lock_is_never_locked_by_the_reaper(tmp_path, monkeypatch)
     """Only a lock file already past the TTL is locked: locking a fresh one
     would make a watcher arming at that moment see its lock as held."""
     root = tmp_path / "pact-filler-state"
-    fresh = _touch(root, "wait-fresh.lock", age_days=1)
-    stale = _touch(root, "wait-stale.lock", age_days=40)
+    fresh = _touch(root, "wait-fresh.lock", age_days=0.5)
+    stale = _touch(root, "wait-stale.lock", age_days=2)
     taken = _spy_on_lock(monkeypatch)
     assert cleanup_old_filler_state(state_base_dir=str(root)) == (1, 0)
     assert taken == ["wait-stale.lock"]
@@ -200,7 +210,7 @@ def test_watcher_arming_during_cleanup_of_a_fresh_lock_is_not_rejected(
     """While the reaper is inside its pass over a fresh lock file, a watcher
     taking that lock succeeds."""
     root = tmp_path / "pact-filler-state"
-    fresh = _touch(root, "wait-fresh.lock", age_days=1)
+    fresh = _touch(root, "wait-fresh.lock", age_days=0.5)
     real_stat = Path.stat
     outcomes = []
 

@@ -153,7 +153,9 @@ def get_task_list(tasks_base_dir: str | None = None) -> list[dict[str, Any]] | N
                 if not isinstance(task, dict):
                     continue
                 tasks.append(task)
-            except (IOError, json.JSONDecodeError):
+            # ValueError covers a JSON error and bytes that are not UTF-8;
+            # JSON nested too deep to parse raises RecursionError.
+            except (OSError, ValueError, RecursionError):
                 continue
     except Exception:
         return None
@@ -549,6 +551,62 @@ def resolve_task_dir(tasks_base_dir: str | Path | None = None) -> Path | None:
         return None
 
 
+def iter_team_task_files(
+    team_name: str,
+    tasks_base_dir: str | None = None,
+) -> Iterator[tuple[str, bytes | None]]:
+    """Yield (file stem, raw bytes) for each task file of one team, each
+    file opened and read exactly once per iteration.
+
+    Addresses exactly tasks/{team_name}/ through task_dir_for, so the same
+    containment holds as for iter_team_task_jsons. Dotfile names and
+    symlinks are not yielded: the platform writes neither, and a symlink
+    could resolve outside the store.
+
+    A file that is gone by the time it is read is not yielded (a deleted
+    task). Any other error reading it yields (stem, None): the task is
+    present and cannot be read, which a caller must be able to tell from
+    absent. Never raises; an error on the directory itself ends the
+    iteration.
+    """
+    team_dir = task_dir_for(team_name, tasks_base_dir=tasks_base_dir)
+    if team_dir is None or not team_dir.is_dir():
+        return
+    try:
+        for task_file in team_dir.glob("*.json"):
+            if task_file.name.startswith("."):
+                continue
+            try:
+                if task_file.is_symlink():
+                    continue
+            except OSError:
+                continue
+            try:
+                raw = task_file.read_bytes()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                raw = None
+            yield task_file.stem, raw
+    except OSError:
+        return
+
+
+def parse_task_bytes(raw: bytes | None) -> dict | None:
+    """The task object in `raw`, or None when there is none to read: None
+    itself, bytes that are not UTF-8, invalid JSON, JSON that is not an
+    object, or JSON nested too deep to parse. Never raises."""
+    if raw is None:
+        return None
+    try:
+        task = json.loads(raw.decode("utf-8"))
+    # ValueError covers a JSON error and bytes that are not UTF-8; JSON
+    # nested too deep to parse raises RecursionError.
+    except (ValueError, RecursionError):
+        return None
+    return task if isinstance(task, dict) else None
+
+
 def iter_team_task_jsons(
     team_name: str,
     tasks_base_dir: str | None = None,
@@ -584,37 +642,10 @@ def iter_team_task_jsons(
     Yields:
         dict per successfully-parsed task JSON file.
     """
-    team_dir = task_dir_for(team_name, tasks_base_dir=tasks_base_dir)
-    if team_dir is None or not team_dir.is_dir():
-        return
-    try:
-        for task_file in team_dir.glob("*.json"):
-            # Exclude dotfile-prefixed JSON files: pathlib glob includes
-            # them, but the platform's task system never writes them.
-            # An attacker dropping one into the team's tasks dir could
-            # otherwise inflate the active-task count.
-            if task_file.name.startswith("."):
-                continue
-            # Per-file symlink defense: glob() returns symlink entries
-            # as their raw paths. Even though resolved_team_dir is
-            # asserted under tasks_root, a symlink inside it could
-            # resolve outside. Skip symlinks silently — the platform
-            # task system writes only regular files.
-            try:
-                if task_file.is_symlink():
-                    continue
-            except OSError:
-                continue
-            try:
-                content = task_file.read_text(encoding="utf-8")
-                task = json.loads(content)
-            # ValueError covers a JSON error and bytes that are not UTF-8.
-            except (OSError, ValueError):
-                continue
-            if isinstance(task, dict):
-                yield task
-    except (IOError, OSError):
-        return
+    for _stem, raw in iter_team_task_files(team_name, tasks_base_dir):
+        task = parse_task_bytes(raw)
+        if task is not None:
+            yield task
 
 
 def fold_team_name(team_name: object) -> str:
@@ -731,7 +762,8 @@ def read_task_json(
                 task = json.loads(task_file.read_text(encoding="utf-8"))
                 # A list or scalar file is no task: callers .get() the result.
                 return task if isinstance(task, dict) else {}
-        except (json.JSONDecodeError, IOError, ValueError):
+        # RecursionError: JSON nested too deep to parse is a malformed file.
+        except (OSError, ValueError, RecursionError):
             return {}
 
     return {}

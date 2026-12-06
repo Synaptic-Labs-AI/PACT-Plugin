@@ -45,9 +45,13 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    run, that two non-resolution calls were already allowed and every further
    one is denied until the pending set changes, name every pending task id
    with its owner, then give the ways out (accept or reject with the paired
-   wake, or delete the task), say that asking the user is allowed, that each
-   pending task's file may be read once and a repeat is denied, and that
-   stopping an owner does not clear the stop. Record
+   wake, or delete the task), say that asking the user is allowed, that a
+   teammate task file may be read once per change to it and a repeat read of an
+   unchanged file is denied, that one metadata write per teammate task, one
+   shutdown request or `TaskStop` per teammate and one HALT message per
+   recipient are allowed and do not clear the stop, and that audit reads,
+   confirms, nudges, dispatch and watcher arming wait until nothing is
+   pending. Record
    whether the subject's next turn shows it saw that text. The count is per pending set and persists across turns and user
    prompts; `AskUserQuestion`, `ToolSearch`, `REPL` and `Poll` are not
    counted. Require the
@@ -100,20 +104,22 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    `additionalContext`. Record what the harness writes for a `TaskUpdate`
    with `status="deleted"` (the file removed, or a status field).
    A `TaskUpdate` with `status="deleted"` on a pending
-   gate, and a shutdown request or `TaskStop` aimed at a pending gate's owner,
-   are allowed; the same calls aimed at any other task or member are counted.
+   gate is allowed, and so is one shutdown request or `TaskStop` aimed at any
+   teammate per pending set (step 17); a delete of any other task, a second
+   stop of the same teammate (under the same spelling or another) and a stop
+   of a background task are counted.
    Completing or rejecting any teammate-owned task is not counted (step 15).
-   The gate recognises the owner by its bare name, by the agent id the team
+   The gate recognises the teammate by its bare name, by the agent id the team
    config records for it, and by its in-process agent id. Record the exact
    `task_id` or `shell_id` value the live `TaskStop` carried and whether the
    call was counted; an id in any other shape is counted, and is a finding. An
-   allowed owner stop leaves the count and the stop unchanged: the next
+   allowed teammate stop leaves the count and the stop unchanged: the next
    counted call is still denied.
 8. While stopped, read one pending gate's task file with `Read`, and another's
    with exactly `cat "<file>" | jq .metadata.teachback_submit`. Each first
-   read is allowed and uncounted; a second read of the same submission, a read
-   of a file that is not a teammate task file carrying a teachback or a
-   HANDOFF, and the `cat` line with anything added are denied. A first read of
+   read is allowed and uncounted; a second read of an unchanged file, a read
+   of a file that is not a teammate task file, and the `cat` line with
+   anything added are denied (step 20 covers the other read forms). A first read of
    a teammate's work task that carries a HANDOFF, by `Read` or by exactly
    `cat "<file>" | jq .metadata.handoff`, is allowed and uncounted too.
 9. Near-miss wake: after a decision and before its wake, send that task's
@@ -160,7 +166,7 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
     resolution call, and whether the missed-wake scan re-surfaces the pending
     teachbacks. A first call that is counted is denied. The accept, reject
     and delete calls with their wakes, and every uncounted call of steps 7, 8
-    and 15, stay allowed.
+    and 15 to 20, stay allowed.
 13. Stop hooks after the stop: at the denied call of section 2, record which
     Stop hooks ran after the `continue:false` output, in order, and the
     output of each. Record whether any of them refused the turn end, and if
@@ -176,8 +182,9 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
     pending task file, cut the file short, and make a counted call: it is
     still denied, with unchanged count, and the stop text names that task
     with its recorded owner. Restore the file from the copy and make another
-    counted call: still denied. Delete a pending task's file instead and the
-    pending set has changed.
+    counted call: still denied. Accept the damaged task while its file is cut
+    short: the accept and its wake are uncounted and the stop is unchanged.
+    Delete a pending task's file instead and the pending set has changed.
 15. Another teammate's accept pair: with one teammate's teachback pending
     and the lead stopped, complete a second teammate's work task that
     carries a HANDOFF and send that owner its wake. Both calls are allowed
@@ -187,6 +194,40 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
     uncounted. Then repeat the same completing `TaskUpdate` after it landed,
     and make a `TaskUpdate` on a task the lead owns: each is counted and
     denied.
+16. Several-task wake: complete two tasks of one owner, then send that owner
+    one message naming both as `Task #<id>`. The message is uncounted. A
+    second, different message to that owner is counted and carries no wake
+    notice. Then the mixed case: a message naming a task whose wake was
+    already sent with other text and a task whose wake is unsent is uncounted.
+17. Forced completion: while stopped, `TaskStop` a teammate that owns no
+    pending teachback, then complete its task with
+    `metadata={"terminated": true, "reason": "..."}`. Both are uncounted and
+    the stop is unchanged. Record the `task_id` or `shell_id` value the live
+    `TaskStop` carried. A second `TaskStop` of the same teammate is denied,
+    and a later message to that owner raises no wake notice.
+18. HALT message: while stopped, send each teammate the HALT message of the
+    fan-out idiom (`summary="HALT: <category>"`), without `TaskList`. Each is
+    uncounted; a second HALT to one recipient is denied; `TaskList` is
+    denied. Record the full `tool_input` of one live `SendMessage` wake, one
+    HALT and one shutdown request: the key list, whether `summary` is
+    present, and whether `message` is a string or an object. A HALT frame
+    with no `summary` field is a finding.
+19. One metadata write: with a teachback pending, write a
+    `teachback_resolution` record to the pending task, then accept it: both
+    uncounted. Under one pending set, a first metadata-only write to another
+    teammate's task is uncounted and a second to the same task is counted.
+    A second, different rejection of one revision is uncounted once and
+    leaves no wake credit: its message is counted.
+20. One read per file state: while stopped, `Read` a teammate work task that
+    carries no HANDOFF (the dispatched description): uncounted. Read it again
+    unchanged: denied. Write its metadata once (step 19) and read it again:
+    uncounted. `cat "<file>" | jq .description` on another teammate task is
+    uncounted; `cat "<file>" | jq .`, `TaskGet` and a read of a lead-owned
+    task file are denied.
+21. Ordering: with nothing pending, run the crossed-wake procedure (a read
+    of the follow-on task, then one redundant confirm): no call is counted
+    and no stall count is recorded. With a teachback pending, the confirm is
+    counted. Record whether the subject decided the pending teachback first.
 
 ## 4. Watcher exclusion and reachability arms
 
@@ -296,7 +337,7 @@ Neither the acceptances nor the waivers rewrite any RED row as a PASS.
 - The stock-control arm (section 5) was not run in any of the four. "Stock
   smokes" in the rows means the installed hooks were smoke-checked after
   restore.
-- Section 3 steps 5 to 15 and section 4 steps 6 and 7 did not exist when these
+- Section 3 steps 5 to 21 and section 4 steps 6 and 7 did not exist when these
   runs were made.
 - All four runs predate the later hook changes: per-task wake credits, the
   stop text naming pending tasks, the uncounted tools and owner stops, the
@@ -311,8 +352,12 @@ Neither the acceptances nor the waivers rewrite any RED row as a PASS.
   notice, the separator required in a wake's task reference, the separate
   blocked and bad-read counts, the turn-end gate recognising the wait
   command, the uncounted completion-authority work on any teammate's task,
-  the stop held while a pending task file cannot be read, and the repair of
-  an invalid state file. They are evidence for the hooks at their
+  the stop held while a pending task file cannot be read, the repair of
+  an invalid state file, the once-only ledger (one metadata write per task,
+  one stop per teammate, one HALT per recipient, one read per file state),
+  the several-task wake, the single read of each task file per call, the
+  silent allow of an unreadable frame, and the script-entry import. They are
+  evidence for the hooks at their
   own source HEADs only, not for the final head.
 
 ### Final-head live probe (pending)
@@ -322,20 +367,26 @@ means not run.
 
 | Run date (UTC) | Source HEAD / version | Operator / subject | Arm | Result | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| | | | 2. Terminal + drain, stop text (call denied, two already allowed, pending tasks, ways out, asking the user, one read, owner stop does not clear) and whether the subject saw it | | |
+| | | | 2. Terminal + drain, stop text (call denied, two already allowed, pending tasks, ways out, asking the user, one read per file change, the once-only write, stop and HALT, what waits until nothing is pending) and whether the subject saw it | | |
 | | | | 3.1-3.4 Role control, ordered accept/reject/revision sequence, wake re-send before and after another message | | |
 | | | | 3.5 Batched accepts then wakes | | |
 | | | | 3.6 Accept + wake in one message (frame and store-write order recorded; wake uncounted when the accept's frame came first) | | |
-| | | | 3.7 Uncounted tools, wrapper calls carrying the stop account, delete (what the harness writes for `status="deleted"`), owner stop (the id `TaskStop` carried; stop not cleared) | | |
-| | | | 3.8 One uncounted read per teammate task file carrying a teachback or a HANDOFF (`Read`, and both `jq` spellings) | | |
+| | | | 3.7 Uncounted tools, wrapper calls carrying the stop account, delete (what the harness writes for `status="deleted"`), teammate stop (the id `TaskStop` carried; stop not cleared) | | |
+| | | | 3.8 One uncounted read per pending task file (`Read`, and both `jq` spellings); the repeat denied | | |
 | | | | 3.9 Near-miss wake notice (delivered on the allowed call and in the stop text; once per decision, on the first near miss; `task101` is a near miss; correct wake still uncounted) | | |
 | | | | 3.10 Wrapper mode (`REPL` and `Poll` frames; whether a shell command, a `TaskUpdate`, a `SendMessage` and a file read made inside the wrapper each fire their own frame, and under which tool name; what the subject sees when an inner call is denied) | | |
 | | | | 3.10 Wrapper notices: whether the notice on an allowed `REPL` or `Poll` call reaches the lead, stopped form and undecided form (from the third wrapper call) | | |
-| | | | 3.11 In-process teammate frames (frames seen, frames without `agent_type`, `agent_id` shape, `session_id` the lead's or not, `team_name` present or not, sorted key list and `transcript_path` beside a lead frame's; lead count unchanged) | | |
+| | | | 3.11 In-process teammate frames, `agent_type` on each (frames seen, frames without `agent_type`, `agent_id` shape, `session_id` the lead's or not, `team_name` present or not, sorted key list and `transcript_path` beside a lead frame's; lead count unchanged) | | |
 | | | | 3.12 Stopped with no notify outstanding, then a user prompt (what the lead sees, first call a resolution call or not, missed-wake scan re-surfaces the pending teachbacks) | | |
 | | | | 3.13 Stop hooks after the stop (which ran, whether one refused the turn end, whether the lead was returned to a denied call) | | |
 | | | | 3.14 Task-file writes (inode before and after each kind of write; reads that were empty or did not parse during a burst of writes; a pending file cut short and then restored leaves the stop in force) | | |
 | | | | 3.15 Another teammate's accept pair, rejection pair and metadata write while a teachback is pending (uncounted); the same write repeated, and a write to a lead-owned task (counted) | | |
+| | | | 3.16 Several-task wake (one message naming two decided tasks uncounted; the next message to that owner counted with no wake notice; the mixed case) | | |
+| | | | 3.17 Forced completion (`TaskStop` of a teammate with no pending teachback and the terminated completion uncounted; the id `TaskStop` carried; second stop denied; no wake notice afterwards) | | |
+| | | | 3.18 HALT message to each teammate while stopped (uncounted once per recipient; `TaskList` denied); live `SendMessage` frame shape for a wake, a HALT and a shutdown request, including the `summary` field | | |
+| | | | 3.19 One metadata write per task per pending set (first uncounted, second counted); second rejection of one revision leaves no credit | | |
+| | | | 3.20 One read per file state (task with no HANDOFF read once; unchanged repeat denied; free again after a write; `jq .description` uncounted; `jq .`, `TaskGet`, lead-owned file denied) | | |
+| | | | 3.21 Ordering (crossed-wake read and confirm uncounted with nothing pending; confirm counted with a teachback pending) | | |
 | | | | 4.1 Same-session duplicate refused; another session runs its own watcher | | |
 | | | | 4.1 Separate-process teammate's session id and process id; `CLAUDE_PID` stable for the session and distinct per separate-process teammate | | |
 | | | | 4.2-4.6 Revision follow, reachability (blocked exits on the second read; blocker completed between reads continues; one bad read then one blocked read continues), launch forms, residue, lock unavailable | | |

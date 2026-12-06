@@ -40,12 +40,6 @@ def _handoff_task(produced) -> dict:
     return {"metadata": {"handoff": {"produced": produced, "decisions": "d"}}}
 
 
-def _no_spin(sleeps: list) -> None:
-    """Fail a poll loop that sleeps without end: on the driven clock a
-    zero-length sleep never reaches the deadline."""
-    assert len(sleeps) <= 50, "the poll loop sleeps without reaching its deadline"
-
-
 def test_poll_interval_is_the_documented_five_seconds(tmp_path, monkeypatch):
     """The poll loop's real cadence is the documented 5.0s: the first sleep
     request of a default-interval watch (deadline 12 > interval, delivery
@@ -77,9 +71,9 @@ def test_final_sleep_is_truncated_to_the_remaining_deadline(tmp_path, monkeypatc
     the 0.3s it has left, on a clock only its own sleeps move. Removes the
     min() and the single request is 5.0; shrinks the interval to 0.1 and
     there are three requests; zeroes the sleep and the loop never reaches
-    its deadline, which the spin guard reds."""
+    its deadline, which the driven clock's own guard reds."""
     _write_task(tmp_path, "team-a", "7", {"metadata": {}})
-    sleeps = _drive_clock(monkeypatch, lambda _seconds: _no_spin(sleeps))
+    sleeps = _drive_clock(monkeypatch)
     rc = pact_wait.wait_for_deliverable(
         "team-a", "7", "handoff", deadline=0.3,
         tasks_base_dir=str(tmp_path),
@@ -121,13 +115,17 @@ def test_non_finite_deadline_exits_2_before_any_watching(text):
     assert excinfo.value.code == 2
 
 
-def test_finite_deadline_control_still_runs_the_watch_contract(tmp_path):
+def test_finite_deadline_control_still_runs_the_watch_contract(
+    tmp_path, monkeypatch
+):
     """Finite control for the S1 rejection: a sane deadline parses, the
     watch RUNS, and the exit comes through the watch contract (TERMINAL on
-    the target missing on two consecutive reads) — the rejection must not
-    over-block finite values."""
+    the target missing on two consecutive reads, one sleep apart) — the
+    rejection must not over-block finite values."""
+    sleeps = _drive_clock(monkeypatch)
     rc = pact_wait.main([
         "--team", "team-a", "--task", "7", "--predicate", "handoff",
         "--deadline", "1", "--tasks-base-dir", str(tmp_path),
     ])
     assert rc == pact_wait.EXIT_TERMINAL
+    assert sleeps == [1.0]

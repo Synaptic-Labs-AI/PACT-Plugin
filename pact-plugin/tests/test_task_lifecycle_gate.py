@@ -1265,6 +1265,20 @@ def test_main_no_op_on_malformed_stdin(capsys):
     assert json.loads(out) == {"suppressOutput": True}
 
 
+def test_main_no_op_on_stdin_nested_too_deep(capsys):
+    """JSON nested past the parser's depth raises RecursionError, not
+    ValueError; it is the same no-op as malformed stdin."""
+    too_deep = '{"a":' * 100_000 + "1" + "}" * 100_000
+    with pytest.raises(RecursionError):
+        json.loads(too_deep)
+    with patch.object(sys, "stdin", io.StringIO(too_deep)):
+        with pytest.raises(SystemExit) as exc:
+            tlg.main()
+    assert exc.value.code == 0
+    out = capsys.readouterr().out.strip()
+    assert json.loads(out) == {"suppressOutput": True}
+
+
 # =============================================================================
 # Exception-safety (negative property) — hook level.
 #
@@ -6473,6 +6487,115 @@ def test_rejected_handoff_behind_an_unreadable_blocker_explains_the_withheld_arm
     )
     assert arms == []
     assert unreadable == {"B": ["X"]}
+
+
+# --- a task blocked by itself: the withheld arm names the self-reference -----
+
+_SELF_BLOCKED = "it lists itself in blockedBy"
+
+
+def _self_wiring_context(
+    tmp_path, blocked_by, subject="implement x", blocker_status=None,
+    owner="backend-coder", metadata=None,
+):
+    """Through the real hook: the lead wires task B whose blockedBy is
+    `blocked_by`; X, when given a status, is a readable task record."""
+    sid = "aaaa1111-0000-4000-8000-000000000001"
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    env, config = _hook_world(
+        tmp_path, ctx_team="s-team", session_id=sid, tasks=["s-team"],
+        configs={"s-team": {"leadSessionId": sid, "members": _MEMBERS}},
+    )
+    store = config / "tasks" / "s-team"
+    (store / "B.json").write_text(json.dumps({
+        "id": "B", "subject": subject, "status": "pending",
+        "owner": owner, "blockedBy": blocked_by,
+    }))
+    if blocker_status is not None:
+        (store / "X.json").write_text(json.dumps({"id": "X", "status": blocker_status}))
+    return _run_lifecycle_hook(env, {
+        "session_id": sid, "agent_type": "PACT:pact-orchestrator",
+        "hook_event_name": "PostToolUse", "tool_name": "TaskUpdate",
+        "tool_input": {
+            "taskId": "B", "owner": owner,
+            **({"metadata": metadata} if metadata is not None else {}),
+        },
+        "tool_response": {"success": True, "taskId": "B", "updatedFields": ["owner"]},
+    })
+
+
+@pytest.mark.parametrize(
+    "subject,predicate",
+    [("implement x", "handoff"),
+     ("backend-coder: TEACHBACK for x", "teachback_submit")],
+)
+@pytest.mark.parametrize(
+    "blocked_by,blocker_status",
+    [(["B"], None), (["X", "B"], "completed"), (["B", "X"], "pending")],
+)
+def test_self_blocked_task_withholds_the_arm_and_names_the_self_reference(
+    tmp_path, subject, predicate, blocked_by, blocker_status
+):
+    context = _self_wiring_context(tmp_path, blocked_by, subject, blocker_status)
+    assert f"--task B --predicate {predicate}" not in context, context
+    assert _WITHHELD in context, context
+    assert _SELF_BLOCKED in context, context
+    assert "Remove the self-reference from blockedBy" in context, context
+    assert "could not be read" not in context, context
+    assert context.count(_WITHHELD) == 1, context
+
+
+def test_a_task_not_blocked_by_itself_is_never_called_self_blocked(tmp_path):
+    """Matched controls: the same wiring with another task as the blocker
+    arms (completed) or stays silent (open); neither names a self-reference."""
+    armed = _self_wiring_context(tmp_path / "done", ["X"], blocker_status="completed")
+    assert "--task B --predicate handoff" in armed, armed
+    assert _SELF_BLOCKED not in armed, armed
+    held = _self_wiring_context(tmp_path / "open", ["X"], blocker_status="pending")
+    assert "--task B --predicate handoff" not in held, held
+    assert _WITHHELD not in held, held
+
+
+def test_a_self_blocked_task_that_is_not_otherwise_ready_gets_no_advisory(tmp_path):
+    """The self-reference is named only where it is what withholds the arm:
+    a task the secretary owns is never armed, so nothing is said about it."""
+    held = _self_wiring_context(tmp_path / "coder", ["B"])
+    assert _SELF_BLOCKED in held, held
+    quiet = _self_wiring_context(tmp_path / "secretary", ["B"], owner="secretary")
+    assert _SELF_BLOCKED not in quiet, quiet
+    assert _WITHHELD not in quiet, quiet
+
+
+def test_rejected_handoff_on_a_self_blocked_task_names_the_self_reference(
+    tmp_path, monkeypatch, pact_context
+):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    pact_context(team_name="test-team", session_id="test-session")
+    _seed_task_a(
+        tmp_path, "test-team", "B",
+        subject="implement hook core", status="in_progress", owner="backend-coder",
+        blockedBy=["B"],
+        metadata={"handoff_rejection": {"revision_number": 1}},
+    )
+    unreadable: dict = {}
+    self_blocked: list = []
+    arms = tlg.arm_candidates(
+        "TaskUpdate",
+        {"taskId": "B", "metadata": {"handoff_rejection": {"revision_number": 1}}},
+        {}, "test-team", unreadable=unreadable, self_blocked=self_blocked,
+    )
+    assert arms == []
+    assert unreadable == {}
+    assert self_blocked == ["B"]
+
+
+def test_a_write_that_reaches_the_blocker_check_twice_names_the_task_once(tmp_path):
+    """One write that both wires the owner and carries a rejection evaluates
+    the self-blocked task on two paths; the advisory appears once."""
+    context = _self_wiring_context(
+        tmp_path, ["B"], metadata={"handoff_rejection": {"revision_number": 1}},
+    )
+    assert context.count(_SELF_BLOCKED) == 1, context
 
 
 # --- blocker records come from the store as named, like the watcher ----------

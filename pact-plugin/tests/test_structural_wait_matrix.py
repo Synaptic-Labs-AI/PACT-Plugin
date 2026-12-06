@@ -40,7 +40,7 @@ from pathlib import Path
 import pytest
 
 import pact_wait  # noqa: E402
-from test_pact_wait import _step_file_between_polls  # noqa: E402
+from test_pact_wait import _drive_clock, _step_file_between_polls  # noqa: E402
 import task_lifecycle_gate as tlg  # noqa: E402
 import wait_filler_gate  # noqa: E402
 from shared import wait_target  # noqa: E402
@@ -505,11 +505,14 @@ def test_watch_armed_after_a_rejection_fires_only_on_the_revision(
     rejected = {"metadata": {key: deliverable, rejection_key: {"revision_number": 1}}}
     task_file.write_text(json.dumps(rejected), encoding="utf-8")
 
-    # Not fired: the stale original alone runs the watch to EXPIRED.
+    # Not fired: the stale original alone runs the watch to EXPIRED, after
+    # the four polls its deadline holds (counted on a driven clock).
+    expired_sleeps = _drive_clock(monkeypatch)
     assert pact_wait.wait_for_deliverable(
         "team-x", "12", predicate, deadline=0.2,
         tasks_base_dir=str(tmp_path), poll_interval=0.05,
     ) == pact_wait.EXIT_EXPIRED
+    assert len(expired_sleeps) == 4
 
     # Fired: the revision lands between the first and second poll.
     revised = {"metadata": {**rejected["metadata"], "revision_number": 2}}

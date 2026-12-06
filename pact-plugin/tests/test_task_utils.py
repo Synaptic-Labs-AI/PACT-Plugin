@@ -9,6 +9,7 @@ Tests cover:
 5. find_blockers: blocker/algedonic task detection
 """
 import json
+import os
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -969,6 +970,208 @@ def test_one_task_id_normaliser_serves_the_evaluator_and_the_lifecycle_gate():
     assert not hasattr(task_utils, "_blocker_id")
     assert [normalize_task_id(v) for v in (7, " 7 ", True, None, "")] == [
         "7", "7", "", "", "",
+    ]
+
+
+# Nested far past what the JSON parser will descend: json.loads raises
+# RecursionError on it, which is not a ValueError.
+_TOO_DEEP_JSON = '{"a":' * 100_000 + "1" + "}" * 100_000
+
+
+def test_team_task_iteration_skips_a_file_nested_too_deep_to_parse(tmp_path):
+    """One such file is skipped like an unparseable one; the other tasks in
+    the directory are still yielded and nothing raises into the caller."""
+    import json
+    from task_utils import iter_team_task_jsons
+
+    team = tmp_path / "team-a"
+    team.mkdir()
+    for name in ("1", "3"):
+        (team / f"{name}.json").write_text(json.dumps({"id": name}))
+    (team / "2.json").write_text(_TOO_DEEP_JSON)
+    with pytest.raises(RecursionError):
+        json.loads(_TOO_DEEP_JSON)
+    found = iter_team_task_jsons("team-a", tasks_base_dir=str(tmp_path))
+    assert sorted(task["id"] for task in found) == ["1", "3"]
+
+
+def test_read_task_json_reads_a_file_nested_too_deep_as_no_task(tmp_path):
+    from task_utils import read_task_json
+
+    team = tmp_path / "team-a"
+    team.mkdir()
+    (team / "2.json").write_text(_TOO_DEEP_JSON)
+    assert read_task_json("2", "team-a", tasks_base_dir=str(tmp_path)) == {}
+
+
+def test_solo_task_list_skips_a_file_nested_too_deep_to_parse(
+    tmp_path, monkeypatch, pact_context
+):
+    """The solo-session listing keeps its other tasks; one such file must
+    not turn the whole list into None."""
+    from task_utils import get_task_list
+
+    pact_context(session_id="test-session", team_name="")
+    monkeypatch.delenv("CLAUDE_CODE_TASK_LIST_ID", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    tasks_dir = tmp_path / ".claude" / "tasks" / "test-session"
+    tasks_dir.mkdir(parents=True)
+    write_task(tasks_dir, "1", {"subject": "Good task", "status": "pending"})
+    (tasks_dir / "2.json").write_text(_TOO_DEEP_JSON)
+    (tasks_dir / "3.json").write_bytes(b"\x00\xff")
+    result = get_task_list()
+    assert result is not None and [task["id"] for task in result] == ["1"]
+
+
+def _mixed_team_dir(tmp_path):
+    """One team directory holding every kind of task file the iterator must
+    tell apart. Returns (team dir, {stem: bytes} of the files it must yield)."""
+    team = tmp_path / "team-a"
+    team.mkdir()
+    yielded = {
+        "1": json.dumps({"id": "1"}).encode(),
+        "2": json.dumps({"id": "2", "status": "pending"}).encode(),
+        "cut": b'{"id": "cut", "sta',
+        "empty": b"",
+        "bytes": b"\x00\xff",
+        "list": b"[1, 2, 3]",
+        "deep": _TOO_DEEP_JSON.encode(),
+    }
+    for stem, raw in yielded.items():
+        (team / f"{stem}.json").write_bytes(raw)
+    (team / ".hidden.json").write_text(json.dumps({"id": "hidden"}))
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"id": "outside"}))
+    (team / "link.json").symlink_to(outside)
+    (team / "notes.txt").write_text("not a task file")
+    return team, yielded
+
+
+def test_task_file_iteration_yields_each_file_once_with_its_raw_bytes(
+    tmp_path, monkeypatch
+):
+    """Every regular *.json file is opened once and yielded as (stem, bytes),
+    parseable or not; a dotfile, a symlink and a non-JSON name are not."""
+    from task_utils import iter_team_task_files
+
+    team, yielded = _mixed_team_dir(tmp_path)
+    opened = []
+    real_read_bytes = Path.read_bytes
+
+    def counting(self):
+        opened.append(self.name)
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", counting)
+    found = list(iter_team_task_files("team-a", tasks_base_dir=str(tmp_path)))
+    assert dict(found) == yielded
+    assert len(found) == len(yielded)
+    assert sorted(opened) == sorted(f"{stem}.json" for stem in yielded)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [None, b"", b'{"id": "cut", "sta', b"\x00\xff", b'{"id": "\xff"}', b"[1, 2, 3]",
+     b'"text"', b"7", _TOO_DEEP_JSON.encode()],
+    ids=["none", "empty", "cut-short", "not-utf8", "object-with-a-non-utf8-byte",
+         "list", "string", "number", "too-deep"],
+)
+def test_parse_task_bytes_reads_anything_but_a_json_object_as_no_task(raw):
+    from task_utils import parse_task_bytes
+
+    assert parse_task_bytes(raw) is None
+
+
+def test_parse_task_bytes_returns_the_task_object():
+    from task_utils import parse_task_bytes
+
+    assert parse_task_bytes('{"id": "7", "subject": "é"}'.encode()) == {
+        "id": "7", "subject": "é",
+    }
+    assert parse_task_bytes(b"{}") == {}
+
+
+def test_task_file_that_cannot_be_read_is_yielded_as_present_without_bytes(
+    tmp_path, monkeypatch
+):
+    """A read error other than not-found yields (stem, None): present and
+    unreadable. It does not end the iteration or hide the file."""
+    from task_utils import iter_team_task_files, iter_team_task_jsons
+
+    team = tmp_path / "team-a"
+    team.mkdir()
+    for name in ("1", "2", "3"):
+        (team / f"{name}.json").write_text(json.dumps({"id": name}))
+    real_read_bytes = Path.read_bytes
+
+    def denied(self):
+        if self.name == "2.json":
+            raise PermissionError(13, "denied")
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+    found = dict(iter_team_task_files("team-a", tasks_base_dir=str(tmp_path)))
+    assert set(found) == {"1", "2", "3"}
+    assert found["2"] is None and found["1"] is not None
+    tasks = iter_team_task_jsons("team-a", tasks_base_dir=str(tmp_path))
+    assert sorted(task["id"] for task in tasks) == ["1", "3"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_task_file_without_read_permission_is_yielded_without_bytes(tmp_path):
+    """The same through the real filesystem: a mode-000 task file."""
+    from task_utils import iter_team_task_files
+
+    team = tmp_path / "team-a"
+    team.mkdir()
+    (team / "1.json").write_text(json.dumps({"id": "1"}))
+    locked = team / "2.json"
+    locked.write_text(json.dumps({"id": "2"}))
+    locked.chmod(0)
+    try:
+        found = dict(iter_team_task_files("team-a", tasks_base_dir=str(tmp_path)))
+    finally:
+        locked.chmod(0o600)
+    assert found == {"1": json.dumps({"id": "1"}).encode(), "2": None}
+
+
+def test_task_file_gone_before_it_is_read_is_not_yielded(tmp_path, monkeypatch):
+    """A file deleted between the listing and the read is a deleted task."""
+    from task_utils import iter_team_task_files
+
+    team = tmp_path / "team-a"
+    team.mkdir()
+    for name in ("1", "2"):
+        (team / f"{name}.json").write_text(json.dumps({"id": name}))
+    real_read_bytes = Path.read_bytes
+
+    def vanish(self):
+        if self.name == "2.json":
+            self.unlink()
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", vanish)
+    found = dict(iter_team_task_files("team-a", tasks_base_dir=str(tmp_path)))
+    assert set(found) == {"1"}
+
+
+def test_task_file_iteration_yields_nothing_for_an_unsafe_or_missing_team(tmp_path):
+    from task_utils import iter_team_task_files
+
+    (tmp_path / "team-a").mkdir()
+    for team in ("../team-a", "no-such-team", "", None):
+        assert list(iter_team_task_files(team, tasks_base_dir=str(tmp_path))) == []
+
+
+def test_team_task_jsons_yield_the_parseable_objects_of_a_mixed_directory(tmp_path):
+    """iter_team_task_jsons over the same directory: exactly the task
+    objects, with every other file skipped."""
+    from task_utils import iter_team_task_jsons
+
+    _mixed_team_dir(tmp_path)
+    tasks = list(iter_team_task_jsons("team-a", tasks_base_dir=str(tmp_path)))
+    assert sorted(tasks, key=lambda task: task["id"]) == [
+        {"id": "1"}, {"id": "2", "status": "pending"},
     ]
 
 

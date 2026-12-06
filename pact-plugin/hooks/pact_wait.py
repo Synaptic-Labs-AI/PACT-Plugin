@@ -47,8 +47,8 @@ diagnostic only and decides nothing; lock existence is not liveness. A lock
 found held is tried once more after a 0.2 s pause before the arm is refused,
 so the reaper's momentary hold on a stale lock file is not read as a watcher;
 a true duplicate is refused 0.2 s later than it otherwise would be. A lock
-file left behind is removed by the filler-state TTL reaper once it is old and
-unheld. Exclusion is auxiliary to the wait: when a lock file cannot be created
+file left behind is removed by the filler-state TTL reaper once it is a day
+old and unheld. Exclusion is auxiliary to the wait: when a lock file cannot be created
 or opened, the watcher says so on stderr and polls without it.
 
 Exclusion is per launching session: the lock keys include the session id and
@@ -89,7 +89,7 @@ from contextlib import ExitStack, contextmanager, suppress
 
 from shared import state_file, wait_target
 from shared.paths import get_claude_config_dir
-from shared.task_utils import sanitize_task_id, task_dir_for
+from shared.task_utils import normalize_task_id, sanitize_task_id, task_dir_for
 
 # Poll cadence. The bounded internal poll is the ONE permitted sleep loop in
 # the wait discipline: it runs inside this subprocess, invisible to the
@@ -282,12 +282,21 @@ def _watcher_lock_paths(
     )))
 
 
-def _reachability_details(evaluation) -> str:
-    """The blocker state the deciding read saw, for a terminal outcome."""
-    return (
+def _reachability_details(evaluation, task_id) -> str:
+    """The blocker state the deciding read saw, for a terminal outcome. A
+    task that lists itself as a blocker is still reported blocked, and the
+    line says so: no other task's completion clears that entry."""
+    details = (
         f"open_ids={list(evaluation.open_ids)}; "
         f"unknown_ids={list(evaluation.unknown_ids)}"
     )
+    own = normalize_task_id(task_id)
+    if own and own in evaluation.open_ids:
+        details += (
+            f"; task {own} lists itself in blockedBy, which no other task's "
+            "completion clears — remove the self-reference"
+        )
+    return details
 
 
 def _poll_deliverable(
@@ -334,7 +343,9 @@ def _poll_deliverable(
             if len(streak) >= MAX_CONSECUTIVE_BAD_READS:
                 detail = ""
                 if "reachability" in seen:
-                    detail = "; " + _reachability_details(seen["reachability"])
+                    detail = "; " + _reachability_details(
+                        seen["reachability"], task_id
+                    )
                 # Name each read when they differ, so the line states what
                 # was read.
                 read = outcome if len(set(streak)) == 1 else " then ".join(streak)

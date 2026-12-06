@@ -329,6 +329,8 @@ def _drive_clock(monkeypatch, on_sleep=None) -> list:
 
     def _sleep(seconds):
         sleeps.append(seconds)
+        # A sleep that does not move this clock would poll for ever.
+        assert seconds > 0, f"the watcher slept {seconds!r}s: its clock cannot advance"
         now[0] += seconds
         if on_sleep is not None:
             on_sleep(seconds)
@@ -372,15 +374,28 @@ def test_fires_after_delayed_appearance(tmp_path, monkeypatch):
     assert len(sleeps) == 1
 
 
-def test_expires_loud_at_deadline(tmp_path, capsys):
+def test_drive_clock_fails_a_sleep_that_does_not_advance_it(monkeypatch):
+    """The driven clock's own guard: a zero or negative sleep is a failure,
+    not an endless poll."""
+    sleeps = _drive_clock(monkeypatch)
+    pact_wait.time.sleep(0.5)
+    for stuck in (0, -1):
+        with pytest.raises(AssertionError, match="cannot advance"):
+            pact_wait.time.sleep(stuck)
+    assert sleeps == [0.5, 0, -1]
+    assert pact_wait.time.monotonic() == 0.5
+
+
+def test_expires_loud_at_deadline(tmp_path, capsys, monkeypatch):
     _write_task(tmp_path, "team-a", "7", {"metadata": {}})
-    start = time.monotonic()
+    sleeps = _drive_clock(monkeypatch)
     rc = pact_wait.wait_for_deliverable(
         "team-a", "7", "handoff", deadline=0.3,
         tasks_base_dir=str(tmp_path), poll_interval=0.1,
     )
     assert rc == pact_wait.EXIT_EXPIRED
-    assert time.monotonic() - start >= 0.3
+    # Not before the deadline: the watch slept the whole 0.3 s, in polls.
+    assert len(sleeps) == 3 and sum(sleeps) == pytest.approx(0.3)
     captured = capsys.readouterr()
     assert "EXPIRED" in captured.err
     assert "team-a" in captured.err and "7" in captured.err
@@ -500,20 +515,38 @@ def test_usage_errors_exit_2(argv, tmp_path):
 
 def test_subprocess_standalone_smoke(tmp_path):
     # Run as a real script from an arbitrary cwd: the shared.* import must
-    # resolve via the script directory, and the full contract must hold
-    # end-to-end. The task file EXISTS but the deliverable never lands, so
-    # the watch runs to completion and expires loud (a missing file would
-    # correctly exit TERMINAL before any watching starts).
-    _write_task(tmp_path, "team-a", "7", {"metadata": {}})
+    # resolve via the script directory, and the contract must hold end to
+    # end. The deliverable is already there, so the exit comes from the first
+    # read and no clock is involved.
+    _write_task(tmp_path, "team-a", "7", _handoff_task("delivered"))
     cmd = [
         sys.executable, str(HOOKS_DIR / "pact_wait.py"),
         "--team", "team-a", "--task", "7",
-        "--predicate", "handoff", "--deadline", "0.5",
+        "--predicate", "handoff", "--deadline", str(_NO_EXPIRY),
         "--tasks-base-dir", str(tmp_path),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, cwd="/", timeout=30)
-    assert proc.returncode == pact_wait.EXIT_EXPIRED
-    assert "EXPIRED" in proc.stderr
+    proc = subprocess.run(cmd, capture_output=True, text=True, cwd="/", timeout=120)
+    assert proc.returncode == pact_wait.EXIT_FIRED, proc.stderr
+    assert "pact-wait FIRED" in proc.stdout
+    assert proc.stderr == ""
+
+
+def test_cli_entry_expires_loud_when_the_deliverable_never_lands(
+    tmp_path, capsys, monkeypatch
+):
+    """Through main(): the task file exists but the deliverable never
+    lands, so the watch runs its whole deadline and exits EXPIRED on stderr
+    (a missing file would exit TERMINAL instead)."""
+    _write_task(tmp_path, "team-a", "7", {"metadata": {}})
+    sleeps = _drive_clock(monkeypatch)
+    rc = pact_wait.main([
+        "--team", "team-a", "--task", "7", "--predicate", "handoff",
+        "--deadline", "0.5", "--tasks-base-dir", str(tmp_path),
+    ])
+    assert rc == pact_wait.EXIT_EXPIRED
+    assert sleeps == [0.5]
+    captured = capsys.readouterr()
+    assert "pact-wait EXPIRED" in captured.err and captured.out == ""
 
 
 # --- TEST-phase matrix (watcher-unit arms) ----------------------------------
@@ -1285,6 +1318,7 @@ def test_same_identity_contender_rejects_before_polling_and_revision_two_fires(
                     pass
             except state_file.AlreadyLocked:
                 break
+            assert incumbent.poll() is None, "incumbent exited before taking its lock"
             if time.monotonic() >= lock_deadline:
                 raise AssertionError("incumbent never acquired the watcher lock")
             time.sleep(0.02)
@@ -1379,6 +1413,7 @@ def test_replacement_directory_contender_rejects_before_polling(tmp_path, monkey
                     pass
             except state_file.AlreadyLocked:
                 break
+            assert incumbent.poll() is None, "incumbent exited before taking its lock"
             if time.monotonic() >= lock_deadline:
                 raise AssertionError("incumbent never acquired the watcher lock")
             time.sleep(0.02)
@@ -1429,7 +1464,8 @@ def test_exception_releases_the_identity_for_a_consecutive_wait(
     ) == pact_wait.EXIT_FIRED
 
 
-def test_fire_and_expiry_both_release_the_identity(tmp_path):
+def test_fire_and_expiry_both_release_the_identity(tmp_path, monkeypatch):
+    _drive_clock(monkeypatch)
     _write_task(tmp_path, "team-a", "7", _handoff_task("first"))
     for _ in range(2):
         assert pact_wait.wait_for_deliverable(
@@ -1629,6 +1665,32 @@ def test_blocked_on_two_reads_is_terminal_and_unblock_rearm_succeeds(
     ) == pact_wait.EXIT_FIRED
 
 
+@pytest.mark.parametrize(
+    "blocked_by,open_ids,says_self",
+    [
+        (["7"], "['7']", True),
+        ([7, "1"], "['7', '1']", True),
+        (["1"], "['1']", False),
+    ],
+)
+def test_a_task_blocked_by_itself_is_reported_blocked_and_the_line_says_so(
+    tmp_path, capsys, monkeypatch, blocked_by, open_ids, says_self
+):
+    """A self-reference in blockedBy is an open blocker no other task
+    clears. The watch still ends TERMINAL, every open id is still listed (a
+    real blocker beside it is not hidden), and the line names the cause."""
+    _write_task(tmp_path, "team-a", "1", {"status": "in_progress"})
+    _write_task(tmp_path, "team-a", "7", {"blockedBy": blocked_by, "metadata": {}})
+    _drive_clock(monkeypatch)
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 60, tasks_base_dir=str(tmp_path)
+    ) == pact_wait.EXIT_TERMINAL
+    err = capsys.readouterr().err
+    assert f"open_ids={open_ids}" in err
+    assert ("task 7 lists itself in blockedBy" in err) is says_self
+    assert ("remove the self-reference" in err) is says_self
+
+
 def test_direct_cli_blocked_target_names_the_open_blocker(tmp_path):
     _write_task(tmp_path, "team-a", "1", {"status": "in_progress"})
     _write_task(tmp_path, "team-a", "7", {"blockedBy": ["1"], "metadata": {}})
@@ -1681,7 +1743,8 @@ def test_different_identities_remain_independent_while_one_is_held(
             return real_evaluate(team, task, predicate, **kwargs)
         entered.set()
         assert release.wait(timeout=60)
-        return wait_target.EVAL_NOT_PRESENT
+        # Delivered once released: the held watch ends on this read, FIRED.
+        return wait_target.EVAL_PRESENT
 
     monkeypatch.setattr(wait_target, "evaluate_target", controlled)
     first = threading.Thread(target=lambda: pact_wait.wait_for_deliverable(
@@ -1788,6 +1851,7 @@ def test_unusable_lock_directory_still_expires_at_the_deadline(
     config.mkdir()
     (config / "pact-filler-state").write_text("not a directory", encoding="utf-8")
     _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    _drive_clock(monkeypatch)
     assert pact_wait.wait_for_deliverable(
         "team-a", "7", "handoff", 0.01,
         tasks_base_dir=str(tasks_base), poll_interval=0.001,
@@ -2169,8 +2233,10 @@ def test_real_reaper_pass_over_a_stale_lock_does_not_refuse_a_watcher(
     watcher_pausing = threading.Event()
     reaper_done = threading.Event()
     result = []
+    pauses = []
 
-    def _pause(_seconds):
+    def _pause(seconds):
+        pauses.append(seconds)
         watcher_pausing.set()
         assert reaper_done.wait(timeout=60)
 
@@ -2200,6 +2266,9 @@ def test_real_reaper_pass_over_a_stale_lock_does_not_refuse_a_watcher(
             watcher.join(timeout=60)
     assert result == [pact_wait.EXIT_FIRED]
     assert "DUPLICATE" not in capsys.readouterr().err
+    # One pause, and a real one: the reaper's hold lasts an instant, and a
+    # zero pause would retry while it is still held.
+    assert pauses == [0.2]
 
 
 # --- exclusion is per launching session -------------------------------------
@@ -2228,8 +2297,9 @@ def _watch(tasks_base, env, deadline, *, wait=True):
     )
 
 
-def _await_incumbent_lock(monkeypatch, config, tasks_base, session, pid):
-    """Block until the incumbent launched with this identity holds its lock."""
+def _await_incumbent_lock(monkeypatch, config, tasks_base, session, pid, *, proc):
+    """Block until the watcher process `proc`, launched with this identity,
+    holds its lock; fail at once if it has exited instead."""
     for name in pact_wait._LAUNCHER_ENV:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
@@ -2246,6 +2316,7 @@ def _await_incumbent_lock(monkeypatch, config, tasks_base, session, pid):
                 pass
         except state_file.AlreadyLocked:
             return
+        assert proc.poll() is None, "the watcher exited before taking its lock"
         assert time.monotonic() < give_up, "incumbent never took its lock"
         time.sleep(0.02)
 
@@ -2254,8 +2325,8 @@ def _await_incumbent_lock(monkeypatch, config, tasks_base, session, pid):
     "contender,expected,phrase",
     [
         (("session-one", "101"), pact_wait.EXIT_TERMINAL, "if you armed it, do not arm another"),
-        (("session-two", "202"), pact_wait.EXIT_EXPIRED, "pact-wait EXPIRED"),
-        (("session-one", "303"), pact_wait.EXIT_EXPIRED, "pact-wait EXPIRED"),
+        (("session-two", "202"), pact_wait.EXIT_FIRED, "pact-wait FIRED"),
+        (("session-one", "303"), pact_wait.EXIT_FIRED, "pact-wait FIRED"),
     ],
     ids=["same-launcher", "other-session", "same-session-new-process"],
 )
@@ -2263,26 +2334,41 @@ def test_duplicate_exclusion_is_per_launching_session(
     tmp_path, monkeypatch, contender, expected, phrase
 ):
     """Real watcher processes on one target: the same launcher's second arm
-    is a DUPLICATE; a different launcher runs its own watch (here to its
-    short deadline), and the incumbent still fires."""
+    is a DUPLICATE on its first read; a different launcher arms its own
+    watch beside the incumbent, and the one delivery fires both."""
     config, tasks_base = tmp_path / "config", tmp_path / "tasks"
     _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    duplicate = expected == pact_wait.EXIT_TERMINAL
     incumbent = _watch(
         tasks_base, _launcher_env(config, "session-one", "101"), _NO_EXPIRY, wait=False
     )
+    second = None
     try:
-        _await_incumbent_lock(monkeypatch, config, tasks_base, "session-one", "101")
-        second = _watch(tasks_base, _launcher_env(config, *contender), 0.5)
-        assert second.returncode == expected, second.stderr
-        assert phrase in second.stderr
-        assert ("DUPLICATE" in second.stderr) is (expected == pact_wait.EXIT_TERMINAL)
+        _await_incumbent_lock(
+            monkeypatch, config, tasks_base, "session-one", "101", proc=incumbent
+        )
+        second = _watch(
+            tasks_base, _launcher_env(config, *contender), _NO_EXPIRY, wait=False
+        )
+        if not duplicate:
+            # Its own lock is held while the incumbent's is: both are armed.
+            _await_incumbent_lock(
+                monkeypatch, config, tasks_base, *contender, proc=second
+            )
+            assert incumbent.poll() is None and second.poll() is None
+            _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
+        second_out, second_err = second.communicate(timeout=120)
+        assert second.returncode == expected, second_err
+        assert phrase in second_out + second_err
+        assert ("DUPLICATE" in second_err) is duplicate
         _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
         stdout, stderr = incumbent.communicate(timeout=120)
         assert incumbent.returncode == pact_wait.EXIT_FIRED, stderr
     finally:
-        if incumbent.poll() is None:
-            incumbent.terminate()
-            incumbent.communicate(timeout=60)
+        for proc in (incumbent, second):
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                proc.communicate(timeout=60)
 
 
 def test_unidentified_launchers_share_one_key(tmp_path, monkeypatch):
@@ -2294,7 +2380,9 @@ def test_unidentified_launchers_share_one_key(tmp_path, monkeypatch):
     env = _launcher_env(config, None, None)
     incumbent = _watch(tasks_base, env, _NO_EXPIRY, wait=False)
     try:
-        _await_incumbent_lock(monkeypatch, config, tasks_base, None, None)
+        _await_incumbent_lock(
+            monkeypatch, config, tasks_base, None, None, proc=incumbent
+        )
         second = _watch(tasks_base, env, 0.5)
         assert second.returncode == pact_wait.EXIT_TERMINAL, second.stderr
         assert "DUPLICATE" in second.stderr
@@ -2318,7 +2406,9 @@ def test_duplicate_line_ends_with_a_wait_that_returns_when_the_holder_exits(
     incumbent = _watch(tasks_base, env, _NO_EXPIRY, wait=False)
     waiter = None
     try:
-        _await_incumbent_lock(monkeypatch, config, tasks_base, "session-one", "101")
+        _await_incumbent_lock(
+            monkeypatch, config, tasks_base, "session-one", "101", proc=incumbent
+        )
         second = _watch(tasks_base, env, 0.5)
         assert second.returncode == pact_wait.EXIT_TERMINAL, second.stderr
         command = second.stderr.rstrip("\n").rsplit("\n", 1)[-1]

@@ -1422,6 +1422,19 @@ def _wait_arm_withheld_advisory(task_id: str, blocker_ids: list) -> tuple[str, s
     )
 
 
+def _wait_arm_self_blocked_advisory(task_id: str) -> tuple[str, str]:
+    """The (rule, message) advisory saying why no arm command was supplied
+    for a task this write would otherwise have made ready: it lists itself
+    in blockedBy, so no other task's completion can make it ready."""
+    return "wait_arm_withheld_self_blocker", (
+        f"PACT task_lifecycle_gate: no wait-watcher arm command is supplied "
+        f"for Task {task_id}: it lists itself in blockedBy, which no other "
+        "task's completion clears, so it cannot become ready. Remove the "
+        "self-reference from blockedBy, then arm the watcher for this task "
+        "yourself before you wait on it."
+    )
+
+
 def _is_non_lead_frame(input_data: dict) -> bool:
     """True iff this frame's agent_type positively names a NON-lead actor —
     a teammate (in-process or separate-process) or an Agent-tool subagent.
@@ -1499,6 +1512,8 @@ def _open_blockers(
     added: object = None,
     done: frozenset = frozenset(),
     unreadable: list | None = None,
+    task_id: str = "",
+    self_blocked: list | None = None,
 ) -> list:
     """Open or unreadable blockers; either class makes a target unready.
 
@@ -1509,7 +1524,10 @@ def _open_blockers(
 
     `unreadable` (out-parameter): when a list is passed and no blocker is
     confirmed open, the unreadable blocker ids are appended, so the caller
-    can say why it supplied no arm command."""
+    can say why it supplied no arm command.
+
+    `self_blocked` (out-parameter): when a list is passed and `task_id`
+    (the task's own id) is among its open blockers, that id is appended."""
     evaluation = open_blocker_ids(
         task,
         store_team,
@@ -1518,6 +1536,9 @@ def _open_blockers(
     )
     if unreadable is not None and not evaluation.open_ids:
         unreadable.extend(evaluation.unknown_ids)
+    own = _norm_id(task_id)
+    if self_blocked is not None and own and own in evaluation.open_ids:
+        self_blocked.append(own)
     return list(evaluation.open_ids + evaluation.unknown_ids)
 
 
@@ -1528,13 +1549,15 @@ def _handoff_ready(
     added: object = None,
     member_team: str = "",
     unreadable: list | None = None,
+    self_blocked: list | None = None,
 ) -> bool:
     """HANDOFF-READY: the task is live, is not a teachback gate, is owned by
     a specialist who is not the lead or the secretary, and has no open
     blocker. Task records come from the store team; the owner's role comes
     from the membership team's config (they differ in a config-less
     substrate). The blocker check runs last, so `unreadable` receives ids
-    only for a task that unreadable blockers alone keep from being ready."""
+    only for a task that unreadable blockers alone keep from being ready,
+    and `self_blocked` the task's id only when it is otherwise ready."""
     record = read_task_json(task_id, store_team, base_fallback=False)
     owner = record.get("owner")
     member_team = member_team or store_team
@@ -1546,7 +1569,9 @@ def _handoff_ready(
         and is_pact_specialist_owner(owner, member_team)
         and not _owner_resolves_to_lead(owner, member_team)
         and not _secretary_owned(owner, member_team)
-        and not _open_blockers(record, store_team, added, done, unreadable)
+        and not _open_blockers(
+            record, store_team, added, done, unreadable, task_id, self_blocked
+        )
     )
 
 
@@ -1565,6 +1590,7 @@ def _teachback_ready(
     added: object = None,
     claimed: bool = False,
     unreadable: list | None = None,
+    self_blocked: list | None = None,
 ) -> bool:
     """TEACHBACK-READY: a teachback gate handed to its teammate (pending,
     with an owner who is not the secretary), not yet accepted, and with no
@@ -1582,7 +1608,9 @@ def _teachback_ready(
         and isinstance(owner, str)
         and bool(owner.strip())
         and not _secretary_owned(owner, member_team or store_team)
-        and not _open_blockers(record, store_team, added, done, unreadable)
+        and not _open_blockers(
+            record, store_team, added, done, unreadable, task_id, self_blocked
+        )
     )
 
 
@@ -1719,6 +1747,7 @@ def arm_candidates(
     store_team: str,
     member_team: str = "",
     unreadable: dict | None = None,
+    self_blocked: list | None = None,
 ) -> list:
     """The (task_id, predicate, shape) arms this lead write supplies under
     the arming invariant: every task the write could have made ready, whose
@@ -1742,15 +1771,24 @@ def arm_candidates(
 
     `unreadable` (out-parameter): when a dict is passed, each task that
     would have been armed but for blockers whose records cannot be read is
-    recorded as task_id -> those blocker ids."""
+    recorded as task_id -> those blocker ids.
+
+    `self_blocked` (out-parameter): when a list is passed, each task that
+    would have been armed but lists itself in blockedBy is appended once."""
     out: list = []
     member_team = member_team or store_team
 
+    def note_self_blocked(task_id, own):
+        if own and self_blocked is not None and task_id not in self_blocked:
+            self_blocked.append(task_id)
+
     def ready(check, task_id, *args, **kwargs):
         ids: list = []
-        result = check(task_id, *args, unreadable=ids, **kwargs)
+        own: list = []
+        result = check(task_id, *args, unreadable=ids, self_blocked=own, **kwargs)
         if ids and unreadable is not None:
             unreadable.setdefault(task_id, ids)
+        note_self_blocked(task_id, own)
         return result
 
     def add(task_id, predicate, shape):
@@ -1833,13 +1871,18 @@ def arm_candidates(
             if not _live(record):
                 continue
             unread: list = []
+            own: list = []
             if (
                 predicate == "handoff"
                 and not handoff_present(record)
-                and _open_blockers(record, store_team, unreadable=unread)
+                and _open_blockers(
+                    record, store_team, unreadable=unread,
+                    task_id=task_id, self_blocked=own,
+                )
             ):
                 if unread and unreadable is not None:
                     unreadable.setdefault(task_id, unread)
+                note_self_blocked(task_id, own)
                 continue
             add(task_id, predicate, "deliverable rejected")
     return out
@@ -2964,15 +3007,19 @@ def evaluate_lifecycle(
     if not _is_non_lead_frame(input_data):
         store_team = identity.store_team
         unreadable: dict = {}
+        self_blocked: list = []
         for arm_task_id, predicate, shape in arm_candidates(
             tool_name, tool_input, tool_response, store_team,
             identity.member_team, unreadable=unreadable,
+            self_blocked=self_blocked,
         ):
             advisories.append(
                 _wait_arm_advisory(shape, store_team, arm_task_id, predicate)
             )
         for held_task_id, blocker_ids in unreadable.items():
             advisories.append(_wait_arm_withheld_advisory(held_task_id, blocker_ids))
+        for held_task_id in self_blocked:
+            advisories.append(_wait_arm_self_blocked_advisory(held_task_id))
 
     return advisories
 
@@ -3153,8 +3200,9 @@ def _extend_launch_records_on_claim(input_data: dict) -> None:
 def main() -> None:
     try:
         input_data = json.loads(sys.stdin.read(_STDIN_READ_MAX))
-    except (json.JSONDecodeError, ValueError):
-        # Malformed stdin → no-op (input-side failure is harness's domain).
+    except (json.JSONDecodeError, ValueError, RecursionError):
+        # Malformed stdin, or JSON nested too deep to parse → no-op
+        # (input-side failure is harness's domain).
         print(_SUPPRESS_OUTPUT)
         sys.exit(0)
 

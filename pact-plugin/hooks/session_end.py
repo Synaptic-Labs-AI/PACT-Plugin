@@ -242,7 +242,8 @@ _SESSION_MAX_AGE_DAYS = 30
 # past this threshold.
 _PAUSED_SESSION_MAX_AGE_DAYS = 180
 
-# TTL for filler-gradient counters, acceptance-stall state, and watcher locks.
+# TTL for filler-gradient counters and acceptance-stall state, and the upper
+# bound on the watcher-lock TTL below.
 # Separate constant from _SESSION_MAX_AGE_DAYS (same split rationale as the
 # teams/tasks TTL fields): the counter state is bounded by session count
 # and a file is a few hundred bytes, but 30 days still caps the
@@ -250,6 +251,11 @@ _PAUSED_SESSION_MAX_AGE_DAYS = 180
 # acceptance_stall_gate.py, and pact_wait.py; held locally here because
 # session_end must not import a PreToolUse hook module to learn a string.
 _FILLER_STATE_MAX_AGE_DAYS = 30
+
+# TTL for an unheld watcher lock. A watcher holds its lock for the whole watch
+# and a held lock is never reaped, so an unheld one belongs to a watch that has
+# ended; it is kept one day for a reader who runs the holder-wait command late.
+_WATCHER_LOCK_MAX_AGE_DAYS = 1
 _FILLER_STATE_DIRNAME = "pact-filler-state"
 
 
@@ -889,9 +895,11 @@ def cleanup_old_filler_state(
     - Age probe is the FILE's own mtime: state_file writes replace the
       file atomically on every update, so mtime tracks the last touch
       exactly — no child-mtime walk is needed (unlike the teams reaper).
-    - Watcher locks (`wait-*.lock`) younger than the TTL are left alone
-      without being opened or locked, so this reaper never makes a watcher
-      arming at the same moment see its lock as held. One past the TTL is
+    - Watcher locks (`wait-*.lock`) have their own, shorter TTL: the smaller
+      of `max_age_days` and `_WATCHER_LOCK_MAX_AGE_DAYS`. One younger than
+      that is left alone without being opened or locked, so this reaper
+      never makes a watcher arming at the same moment see its lock as held.
+      One past the TTL is
       reaped only while holding its own inode's nonblocking flock. A live
       holder skips cleanup; after acquiring, the reaper rechecks that the
       pathname still names the same regular file and that it is still past
@@ -903,7 +911,8 @@ def cleanup_old_filler_state(
     Args:
         state_base_dir: Override for the base directory (testing).
             Defaults to <config>/pact-filler-state.
-        max_age_days: TTL in days (default: 30).
+        max_age_days: TTL in days (default: 30); watcher locks use the
+            smaller of this and one day.
 
     Returns:
         (reaped, skipped) — `reaped` counts attempted unlinks,
@@ -920,6 +929,7 @@ def cleanup_old_filler_state(
 
     reaped = 0
     skipped = 0
+    lock_max_age_days = min(max_age_days, _WATCHER_LOCK_MAX_AGE_DAYS)
     try:
         for entry in base.iterdir():
             # Skip symlinks (live or dangling) — same lstat-first
@@ -933,7 +943,7 @@ def cleanup_old_filler_state(
                     unlocked_age_days = (
                         time.time() - entry.stat(follow_symlinks=False).st_mtime
                     ) / 86400
-                    if unlocked_age_days <= max_age_days:
+                    if unlocked_age_days <= lock_max_age_days:
                         continue
                     with state_file.hold_lock_nonblocking(
                         entry, base, create=False
@@ -951,7 +961,7 @@ def cleanup_old_filler_state(
                             skipped += 1
                             continue
                         age_days = (time.time() - locked.st_mtime) / 86400
-                        if age_days > max_age_days:
+                        if age_days > lock_max_age_days:
                             entry.unlink()
                             reaped += 1
                 except state_file.AlreadyLocked:

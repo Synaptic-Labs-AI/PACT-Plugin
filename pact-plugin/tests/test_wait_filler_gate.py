@@ -1953,3 +1953,44 @@ def test_catch_all_names_no_ci_wait():
     for role in wait_filler_gate.OUTLET:
         text = wait_filler_gate.render_outlet(wait_filler_gate.OUTLET[role])
         assert not re.search(r"\bCI\b", text), role
+
+
+# ---------------------------------------------------------------------------
+# JSON nested past the parser's depth is handled like any malformed JSON.
+# ---------------------------------------------------------------------------
+
+_TOO_DEEP_JSON = '{"a":' * 100_000 + "1" + "}" * 100_000
+
+
+def test_too_deep_json_is_not_a_value_error():
+    """Control: the input these tests feed does raise RecursionError, so
+    they exercise that branch and not the malformed-text one."""
+    with pytest.raises(RecursionError):
+        json.loads(_TOO_DEEP_JSON)
+
+
+def test_stdin_nested_too_deep_fails_open_as_malformed_stdin(capsys):
+    code, payload, err = _invoke(_TOO_DEEP_JSON, capsys)
+    assert code == 0
+    assert payload is None or "hookSpecificOutput" not in payload
+    assert "malformed stdin JSON" in err, err
+
+
+def test_state_file_nested_too_deep_denies_at_tier1(tmp_path, monkeypatch, capsys):
+    """A state file nested too deep to parse takes the same path as one
+    that does not parse at all: the tier-1 deny, the file untouched, and
+    no internal-error note on stderr."""
+    import wait_filler_gate
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    state = _state_path(tmp_path)
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text("not json {{{", encoding="utf-8")
+    _code, _payload, corrupt_err = _invoke(_gradient_frame("true"), capsys)
+    state.write_text(_TOO_DEEP_JSON, encoding="utf-8")
+    code, payload, err = _invoke(_gradient_frame("true"), capsys)
+    assert code == 2
+    assert _deny_reason(payload) == wait_filler_gate._DENY_REASON
+    assert state.read_text(encoding="utf-8") == _TOO_DEEP_JSON
+    assert "filler-state error" not in err, err
+    assert err == corrupt_err

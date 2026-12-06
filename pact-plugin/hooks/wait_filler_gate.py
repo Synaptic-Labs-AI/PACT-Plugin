@@ -434,7 +434,7 @@ def _escalate(input_data, normalized):
             leaves the file untouched."""
             try:
                 data = json.loads(text) if text else {}
-            except ValueError:
+            except (ValueError, RecursionError):
                 return text, False, None
             if not isinstance(data, dict):
                 return text, False, None
@@ -737,7 +737,7 @@ def main() -> None:
     try:
         try:
             input_data = json.load(sys.stdin)
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             print(
                 f"wait_filler_gate: malformed stdin JSON — allowing "
                 f"(fail-open): {error}",

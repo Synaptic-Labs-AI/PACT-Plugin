@@ -467,7 +467,7 @@ def _sessions_root() -> Path:
 def _parse_told(text: str) -> list:
     try:
         data = json.loads(text) if text.strip() else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         return []
     ids = data.get("ids") if isinstance(data, dict) else None
     return [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []
