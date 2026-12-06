@@ -411,8 +411,8 @@ def test_the_session_census_is_skipped_only_when_file_rows_show_another_owner(
     lies in a different checkout of the same folder name, a rival owner by
     file rows, so the census is skipped and the read reports no session
     counts. this-root and nested-checkout (a row in a checkout nested in
-    the root is no rival owner): the census runs. RED WHEN the rule runs the census for a bucket
-    with a foreign row, or skips it for one with none."""
+    the root is no rival owner): the census runs. RED WHEN the rule runs the
+    census for a bucket with a foreign row, or skips it for one with none."""
     from fixtures.identity_git import make_repo
     from scripts import memory_api
     from scripts.database import bucket_evidence, db_connection

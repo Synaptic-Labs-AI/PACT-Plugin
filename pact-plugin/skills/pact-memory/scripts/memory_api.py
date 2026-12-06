@@ -1029,7 +1029,8 @@ _UNPROVEN_CAUSES = {
 
 # The clauses that differ when git names no repository for the session's
 # folder (the count `no_repository`, set by `PACTMemory._bucket_verdict`: a
-# canonical user setting or supplied id in a plain folder). Such a folder has
+# canonical user setting in a plain folder; a supplied id has no legacy
+# candidate, so no verdict). Such a folder has
 # no linked worktree and no `description` file, so no session can be dated
 # there and only a file row places a bucket.
 _NO_REPOSITORY_LIMIT = (
@@ -4887,8 +4888,11 @@ class PACTMemory:
             else _legacy_session_census(connection, bucket, roots, common, own, here_sessions=here)
         )
         # NO COMMON DIR means git names no repository for the identity root:
-        # the count words the notices for a folder (`_unproven_cause`). It is
-        # in no stdout record (`_evidence_part` and `_census_part` pick keys).
+        # the count words the notices for a folder (`_unproven_cause`). A
+        # repository git fails to answer for does not reach here: detection
+        # declines at its `.git` marker, so there is no id and no candidate.
+        # The count is in no stdout record (`_evidence_part` and
+        # `_census_part` pick keys).
         evidence["no_repository"] = int(common is None)
         verdict = decide_bucket(evidence, sessions)
         self._verdict_here = (bucket, frozenset(here))
@@ -8009,8 +8013,9 @@ class PACTMemory:
         and the file was not touched. One exception: when a resolved id has no
         records and this read hides a bucket of this checkout (an old
         folder-name bucket that is unproven, excluded, a case variant, an
-        ambiguous match or a submodule's suppressed name, or an earlier
-        canonical id), a section whose every entry's Memory ID names a row of
+        ambiguous match or a submodule's suppressed name, an earlier
+        canonical id, or the folder's own bucket that a folder-name user
+        setting hides), a section whose every entry's Memory ID names a row of
         a hidden bucket is rewritten with no entries (`wrote`), so it never
         shows what reads no longer return; a section holding an entry this
         sync may not clear (one with no Memory ID, or the id of a row no
@@ -8088,8 +8093,12 @@ class PACTMemory:
         payload = [r.to_dict() for r in records]
         # AN EARLIER CANONICAL ID OF THIS REPOSITORY (an origin renamed or
         # transferred) is not read either, so its rows' entries are as stale.
-        hidden = hidden_legacy_buckets(self._legacy_scope_state) + list(
-            getattr(self, "_earlier_canonical", None) or {}
+        # So are those of THE BUCKET A FOLDER-NAME USER SETTING HIDES (the
+        # folder's own name, `_setting_hidden_bucket`).
+        hidden = (
+            hidden_legacy_buckets(self._legacy_scope_state)
+            + list(getattr(self, "_earlier_canonical", None) or {})
+            + list((getattr(self, "_setting_hidden_folder", None) or ())[:1])
         )
         if not payload and not hidden:
             # NOTHING HIDDEN (a fresh store, or no old bucket): the section is

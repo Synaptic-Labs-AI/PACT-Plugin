@@ -146,6 +146,32 @@ class TestAnAbsentFolderStillLetsTheLedgerStandIn:
         assert _evidence(store, repo) is False
 
 
+def _runs_under(filename: str, folders: tuple, known: dict) -> bool:
+    """Whether the file a frame runs is under one of `folders` (resolved,
+    each ending in the separator), by its own resolved path: code imported
+    through a symlinked folder is still under the folder the link names.
+    `known` holds each file's answer. A file is entered as False before it
+    is resolved, because resolving joins paths, and a counted join asks
+    here again."""
+    if filename not in known:
+        known[filename] = False
+        known[filename] = os.path.realpath(filename).startswith(folders)
+    return known[filename]
+
+
+def test_a_file_reached_through_a_symlinked_folder_runs_under_the_folder_it_names(tmp_path):
+    """RED WHEN the caller's path is compared as spelled, so plugin code
+    imported through a link is counted as no plugin code."""
+    real = tmp_path / "real" / "hooks"
+    real.mkdir(parents=True)
+    (real / "hook.py").write_text("")
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    folders = (f"{real.resolve()}{os.sep}",)
+    assert _runs_under(str(tmp_path / "link" / "hooks" / "hook.py"), folders, {}) is True
+    assert _runs_under(str(real / "hook.py"), folders, {}) is True
+    assert _runs_under(str(tmp_path / "real" / "hooks.py"), folders, {}) is False  # control: a neighbour
+
+
 class TestTheCensusBuildsNoPathPerSlugPerSession:
     """A sessions root of many slug folders costs no path join per writing
     session per slug: a listed slug is decided by set membership, and a path
@@ -164,7 +190,7 @@ class TestTheCensusBuildsNoPathPerSlugPerSession:
     every slug for every session, which cost about 0.5 s per command at the
     3,665 slug folders one real config root holds."""
 
-    def test_unrelated_slug_folders_build_no_paths(self, tmp_path, monkeypatch):
+    def test_unrelated_slug_folders_build_no_paths(self, tmp_path):
         """RED WHEN the census builds a path per session per slug (the count
         passes 301), or lists the slug folders through a spelling the
         counter does not see (the count falls below 201)."""
@@ -177,21 +203,22 @@ class TestTheCensusBuildsNoPathPerSlugPerSession:
             (slug_dir.parent / f"filler-{index:03d}" / "other-session").mkdir(parents=True)
         plugin = Path(memory_api.__file__).resolve().parents[3]
         plugin_code = (f"{plugin / 'hooks'}{os.sep}", f"{plugin / 'skills'}{os.sep}")
-        joins = []
+        joins, known = [], {}
 
         def counted(spelling, real):
             def counting(*args, **kwargs):
-                if sys._getframe(1).f_code.co_filename.startswith(plugin_code):
+                if _runs_under(sys._getframe(1).f_code.co_filename, plugin_code, known):
                     joins.append(spelling)
                 return real(*args, **kwargs)
 
             return counting
 
-        monkeypatch.setattr(pathlib.PurePath, "__truediv__", counted("/", pathlib.PurePath.__truediv__))
-        monkeypatch.setattr(pathlib.PurePath, "joinpath", counted("joinpath", pathlib.PurePath.joinpath))
-        monkeypatch.setattr(os.path, "join", counted("os.path.join", os.path.join))
-        found = _evidence(store, repo)
-        monkeypatch.undo()
+        # Its own patcher, so leaving the block undoes these three and nothing else.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(pathlib.PurePath, "__truediv__", counted("/", pathlib.PurePath.__truediv__))
+            patch.setattr(pathlib.PurePath, "joinpath", counted("joinpath", pathlib.PurePath.joinpath))
+            patch.setattr(os.path, "join", counted("os.path.join", os.path.join))
+            found = _evidence(store, repo)
         assert found is True  # control: the census ran and found the session
         # One join per slug folder lists it; anything per session per slug is extra.
         assert 201 <= len(joins) < 201 + 100, (

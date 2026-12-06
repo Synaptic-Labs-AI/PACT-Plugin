@@ -549,7 +549,6 @@ def test_the_vector_table_these_arms_build_is_the_stores(tmp_path, monkeypatch):
     column's name, type or key role; the dimension is given to production as
     3, so each statement must then be the same text."""
     pytest.importorskip("sqlite_vec")
-    pytest.importorskip("pysqlite3")
     if not db.SQLITE_EXTENSIONS_ENABLED:
         pytest.skip("this sqlite3 build cannot load extensions")
     import re

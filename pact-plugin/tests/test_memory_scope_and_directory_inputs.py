@@ -129,12 +129,26 @@ def _hook_imports(path: Path, source: str | None = None) -> set[Path]:
     file's folder, one folder up for each dot after the first. A package
     named on the way brings its `__init__.py`. A file loaded by path
     (`importlib.util.spec_from_file_location`) is named by the `.py` strings
-    of the function that loads it: every hook-tree file of such a name is
-    taken, which can only widen the answer. A load whose function names no
-    hook-tree file fails here, since what it loads cannot be read off.
-    `source` stands in for the file's text."""
+    of that load's own path argument: of the expression itself, or, when it
+    is a name, of every value the function holding the load (or the module)
+    assigns that name. Every hook-tree file of such a name is taken, which
+    can only widen the answer. A load whose path names no hook-tree file (a
+    parameter, a name bound to another name, a file outside the tree) fails
+    here, since what it loads cannot be read off, and so does a module
+    loaded by a name built at run time (`import_module`, `__import__`) or
+    through `SourceFileLoader`. NOT COVERED: source run some other way
+    (`runpy`, `exec` of a file's text). `source` stands in for the file's
+    text."""
     found = set()
     tree = ast.parse(path.read_text(encoding="utf-8") if source is None else source)
+    calls = {
+        getattr(node.func, "attr", getattr(node.func, "id", None)): node
+        for node in ast.walk(tree) if isinstance(node, ast.Call)
+    }
+    for unread in ("import_module", "__import__", "SourceFileLoader"):
+        assert unread not in calls, (
+            f"{path.name}:{calls[unread].lineno} loads a module through {unread}, which this walk does not read"
+        )
     loads = [
         node for node in ast.walk(tree) if isinstance(node, ast.Call)
         and getattr(node.func, "attr", getattr(node.func, "id", None)) == "spec_from_file_location"
@@ -146,10 +160,19 @@ def _hook_imports(path: Path, source: str | None = None) -> set[Path]:
         # The innermost function that holds the load, or the module.
         holders = [list(ast.walk(function)) for function in functions]
         scope = min((nodes for nodes in holders if load in nodes), key=len, default=list(ast.walk(tree)))
+        given = load.args[1:2] + [keyword.value for keyword in load.keywords if keyword.arg == "location"]
+        values = [
+            value for argument in given for value in (
+                [node.value for node in scope if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
+                 and any(isinstance(target, ast.Name) and target.id == argument.id
+                         for target in getattr(node, "targets", [getattr(node, "target", None)]))]
+                if isinstance(argument, ast.Name) else [argument]
+            )
+        ]
         named = {
             candidate
-            for node in scope if isinstance(node, ast.Constant) and isinstance(node.value, str)
-            and node.value.endswith(".py")
+            for value in values for node in ast.walk(value)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.endswith(".py")
             for candidate in _HOOKS.rglob(Path(node.value).name)
         }
         assert named, f"{path.name}:{load.lineno} loads a file by path that this walk cannot name"
@@ -197,8 +220,11 @@ def test_the_hook_import_walk_follows_a_file_loaded_by_path():
     """Control for `_hook_imports`: a file a function loads with
     `spec_from_file_location` is seen, the real loader in
     `stop_background_gate.py` among them, and a load that names no hook-tree
-    file fails the walk. RED WHEN a path load is not followed, so a hook
-    could reach the memory scripts through one unseen."""
+    file fails the walk. Each load is read from its own path: a function
+    that loads one file by a constant and a second by a parameter fails for
+    the second. RED WHEN a path load is not followed, or a load is credited
+    with a `.py` string that belongs to another load of its function, so a
+    hook could reach the memory scripts through one unseen."""
     load = (
         "import os\n\ndef _load():\n    import importlib.util\n"
         "    path = os.path.join(os.path.dirname(__file__), 'shared', {name!r})\n"
@@ -209,6 +235,32 @@ def test_the_hook_import_walk_follows_a_file_loaded_by_path():
     assert _HOOKS / "shared" / "turn_end_jobs.py" in _hook_imports(_HOOKS / "stop_background_gate.py")
     with pytest.raises(AssertionError, match="importer.py:6 loads a file by path"):
         _hook_imports(_HOOKS / "importer.py", source=load.format(name="no_such_hook_file.py"))
+    two_loads = load.format(name="backlog.py") + (
+        "\ndef _load_both(other):\n    import importlib.util\n"
+        "    path = os.path.join(os.path.dirname(__file__), 'shared', 'backlog.py')\n"
+        "    first = importlib.util.spec_from_file_location('_first', path)\n"
+        "    return first, importlib.util.spec_from_file_location('_second', {second})\n"
+    )
+    with pytest.raises(AssertionError, match="importer.py:12 loads a file by path"):
+        _hook_imports(_HOOKS / "importer.py", source=two_loads.format(second="other"))
+    # control: the same function with both paths readable, one given inline and by keyword
+    inline = "location=os.path.join(os.path.dirname(__file__), 'session_init.py')"
+    assert _hook_imports(_HOOKS / "importer.py", source=two_loads.format(second=inline)) == {
+        _HOOKS / "shared" / "backlog.py", _HOOKS / "session_init.py",
+    }
+
+
+@pytest.mark.parametrize("line", [
+    "import importlib\nmodule = importlib.import_module('shared.' + 'backlog')",
+    "module = __import__('shared.backlog')",
+    "from importlib.machinery import SourceFileLoader\nloader = SourceFileLoader('_loaded', path)",
+])
+def test_the_hook_import_walk_fails_on_a_load_it_does_not_read(line):
+    """A hook that loads a module by a name built at run time, or through
+    `SourceFileLoader`, could reach the memory scripts unseen, so the walk
+    fails on it and names the call. RED WHEN such a load passes the walk."""
+    with pytest.raises(AssertionError, match=r"importer.py:\d+ loads a module through"):
+        _hook_imports(_HOOKS / "importer.py", source=line + "\n")
 
 
 def test_no_registered_hook_can_reach_the_memory_scripts():

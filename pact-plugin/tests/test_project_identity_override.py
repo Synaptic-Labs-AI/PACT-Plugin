@@ -25,6 +25,7 @@ from fixtures.identity_git import (
     make_repo,
     make_separate_git_dir_repo,
     make_worktree,
+    run_git,
     write_common_dir_override,
 )
 from scripts.memory_api import PACTMemory, main_repo_common_dir
@@ -153,6 +154,10 @@ class TestOverrideLocation:
         )
         superproject = make_repo(identity_env / "super")
         write_common_dir_override(superproject, "super.example.com/pinned/super")
+        return superproject, self._add_submodule(superproject, sub)
+
+    @staticmethod
+    def _add_submodule(superproject, sub):
         # A local-path submodule needs the file protocol explicitly allowed.
         result = subprocess.run(
             [
@@ -193,7 +198,7 @@ class TestOverrideLocation:
             timeout=30,
             env=git_env_without_location(),
         )
-        return superproject, submodule
+        return submodule
 
     def test_a_submodule_uses_its_own_common_dir_for_the_override(
         self, identity_env, monkeypatch
@@ -251,17 +256,16 @@ class TestOverrideLocation:
             "use it"
         )
 
-    def test_a_separate_git_dir_repo_keeps_its_own_canonical_id(
-        self, identity_env, monkeypatch
-    ):
-        """A `--separate-git-dir` repository keeps its own canonical id: the
-        common dir is outside the work tree, so `common_dir.parent` names
-        the external directory's parent, not the checkout root."""
+    @staticmethod
+    def _separate_git_dir_repo(identity_env):
         # The git dir under another parent than the checkout's, so the id
         # cannot come out right from whichever parent the code took.
-        repo = make_separate_git_dir_repo(
+        return TestOverrideLocation._add_origin(make_separate_git_dir_repo(
             identity_env / "checkout", identity_env / "gitdirs" / "external.git"
-        )
+        ))
+
+    @staticmethod
+    def _add_origin(repo):
         subprocess.run(
             ["git", "remote", "add", "origin", "https://github.com/o/sep.git"],
             cwd=str(repo),
@@ -271,6 +275,43 @@ class TestOverrideLocation:
             timeout=30,
             env=git_env_without_location(),
         )
+        return repo
+
+    def test_the_set_up_git_calls_act_on_their_own_repository_under_a_git_dir_from_the_shell(
+        self, identity_env, monkeypatch
+    ):
+        """With GIT_DIR naming another repository while these arms build
+        theirs, each set-up git call still acts on the repository it is run
+        in: the submodule and the separate-git-dir checkout get their
+        origins and the other repository's config is left as it was. RED
+        WHEN one of the three set-up calls runs with the shell's location
+        variables (its `env=git_env_without_location()` removed)."""
+        decoy = make_repo(identity_env / "decoy")
+        decoy_config = decoy / ".git" / "config"
+        before = decoy_config.read_bytes()
+        sub = make_repo(identity_env / "sub-origin", remote="https://github.com/o/sub.git")
+        superproject = make_repo(identity_env / "super")
+        separate = make_separate_git_dir_repo(
+            identity_env / "checkout", identity_env / "gitdirs" / "external.git"
+        )
+        # Set only around the three calls: the repository builders above run
+        # git with the process environment as it is.
+        monkeypatch.setenv("GIT_DIR", str(decoy / ".git"))
+        submodule = self._add_submodule(superproject, sub)
+        self._add_origin(separate)
+        monkeypatch.delenv("GIT_DIR")
+        assert decoy_config.read_bytes() == before
+        assert not (decoy / ".git" / "modules").exists()
+        assert run_git("remote", "get-url", "origin", cwd=submodule) == "https://github.com/o/sub.git"
+        assert run_git("remote", "get-url", "origin", cwd=separate) == "https://github.com/o/sep.git"
+
+    def test_a_separate_git_dir_repo_keeps_its_own_canonical_id(
+        self, identity_env, monkeypatch
+    ):
+        """A `--separate-git-dir` repository keeps its own canonical id: the
+        common dir is outside the work tree, so `common_dir.parent` names
+        the external directory's parent, not the checkout root."""
+        repo = self._separate_git_dir_repo(identity_env)
         monkeypatch.chdir(repo)
         assert PACTMemory._detect_project_id_with_source() == (
             "github.com/o/sep",

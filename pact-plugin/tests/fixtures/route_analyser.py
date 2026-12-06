@@ -79,7 +79,10 @@ def _own_bindings(function) -> frozenset:
     or a def nested in it declares `global` (a read in that nested def is
     the module's name). The body of a nested def, lambda or class and the
     targets of a comprehension bind in their own scopes and are not read,
-    but a walrus inside a comprehension binds here. An import is left out:
+    but a walrus inside a comprehension binds here. NOT READ: a walrus in a
+    nested def's default (`def inner(x=(reader := None))`) binds here too
+    and is left out; the name is then not read as a local, which only adds
+    reports. An import is left out:
     the module's one alias table reads it. A pass opening
     (`_pass_openings`) is read as it is built: the parameters of its
     function and the statements of its block, not what the function binds
@@ -113,7 +116,9 @@ def _both_definitions(first, later):
     """One def holding two definitions of a name: the statements of both in
     order, every decorator, and the parameters of the one that takes more
     (the later one when they take as many). It starts on the first one's
-    line and ends on the later one's."""
+    line and ends on the later one's. It stands in no class body, so it
+    keeps the later definition as `written_as`, which is how its class is
+    found (`_DetectionGraph._owner_class`)."""
     import ast
 
     def taken(node):
@@ -126,7 +131,20 @@ def _both_definitions(first, later):
     )
     ast.copy_location(made, first)
     made.end_lineno, made.end_col_offset = later.end_lineno, later.end_col_offset
+    made.written_as = later
     return made
+
+
+def _relative_base(package: list, level: int):
+    """The name parts of the package a relative import of `level` dots
+    names, read from a module whose own package is `package`; None when it
+    climbs past the top. The top itself (no parts) is an answer: a memory
+    script is named by its file stem, so its package has no parts and its
+    `from .config import x` names the script `config`. The one reading of a
+    relative import, for `_DetectionGraph.load`, `_imported_callable`, the
+    import census of the detection modules and the read of a function that
+    returns a tuple."""
+    return package[: len(package) - (level - 1)] if level - 1 <= len(package) else None
 
 
 def _script_module(name: str) -> str:
@@ -253,7 +271,7 @@ class _DetectionGraph:
         for node in ast.walk(tree):
             if not (isinstance(node, ast.ImportFrom) and node.level):
                 continue
-            base = package[: len(package) - (node.level - 1)] if node.level - 1 <= len(package) else None
+            base = _relative_base(package, node.level)
             for alias in node.names:
                 bound = alias.asname or alias.name
                 if base is None:
@@ -634,10 +652,12 @@ class _DetectionGraph:
 
     def _owner_class(self, module: str, function):
         """The qualified name of the class of `module`, at any depth
-        (`Outer.Inner`), whose body defines `function`."""
+        (`Outer.Inner`), whose body defines `function`, or defines the
+        definition a merged `function` was made from (`_both_definitions`)."""
+        written = getattr(function, "written_as", function)
         for classes in self.class_names.get(module, {}).values():
             for name, node in classes.items():
-                if any(item is function for item in node.body):
+                if any(item is written for item in node.body):
                     return name
         return None
 
@@ -1944,8 +1964,8 @@ def _computed_callee_calls(graph) -> list:
             for sub in ast.walk(function):
                 if isinstance(sub, ast.Name) and sub.id == name and not isinstance(sub.ctx, ast.Load):
                     return False
-                if isinstance(sub, ast.ImportFrom) and sub.level - 1 <= len(package):
-                    base = package[: len(package) - (sub.level - 1)] if sub.level else []
+                base = (_relative_base(package, sub.level) if sub.level else []) if isinstance(sub, ast.ImportFrom) else None
+                if base is not None:
                     origin = ".".join([*base, *([sub.module] if sub.module else [])])
                     sources += [f"{origin}.{alias.name}" for alias in sub.names if (alias.asname or alias.name) == name]
             found_all = sources and all(graph.follow(source) is not None for source in sources)
@@ -2234,9 +2254,9 @@ def route_inputs() -> dict:
                 named.update(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
                 if node.level:
-                    if node.level - 1 > len(package):
+                    base = _relative_base(package, node.level)
+                    if base is None:
                         continue
-                    base = package[: len(package) - (node.level - 1)]
                     owner = ".".join([*base, *([node.module] if node.module else [])])
                 else:
                     owner = _script_module(node.module or "")
@@ -2973,7 +2993,8 @@ def _traced_sources(graph, starts, unresolved=None, parents=None, barriers=froze
     follows a callable unpacked from a call's tuple (`is_canonical_id, _ =
     _server_identity_impl()` in project_identity) into both of the tuple's
     functions, which adds flows the store-work census cannot resolve
-    (measured: 97 of them, and the trace ran ten times as long). A local
+    (measured: about a hundred of them, and the trace ran more than twice
+    as long). A local
     USED AS A VALUE is read as the local (`_DetectionGraph.refers_to`). A
     class attribute's default (`class Config: root = read_row()`, read as
     `Config.root`) is not followed to the expression the class body binds,
@@ -3369,9 +3390,11 @@ def _imported_callable(graph, module: str, function, name: str):
     to a project function; [] for one bound to a standard-library or
     third-party name; None when it names a project object that is not a
     function. A relative import is resolved against `module`'s package, as
-    `load` reads it: a package's `__init__` (named by the package) is the
-    package itself, and a plain module's package is its dotted name less the
-    last part. An import that climbs past the top answers None."""
+    `load` reads it (`_relative_base`): a package's `__init__` (named by
+    the package) is the package itself, and a plain module's package is its
+    dotted name less the last part. An import that lands on the top names a
+    top-level module (`from . import config` in a memory script is the
+    script `config`); one that climbs past the top answers None."""
     import ast
 
     for node in ast.walk(function):
@@ -3389,15 +3412,17 @@ def _imported_callable(graph, module: str, function, name: str):
                 package = module.split(".")
                 if path is None or path.name != "__init__.py":
                     package = package[:-1]
-                if node.level > len(package):
-                    # Above the top package: nothing this read can follow.
+                parts = _relative_base(package, node.level)
+                if parts is None:
+                    # Past the top: nothing this read can follow.
                     return None
-                stem = ".".join(package[:len(package) - (node.level - 1)])
-                base = f"{stem}.{base}".strip(".") if base else stem
+                base = ".".join([*parts, *([base] if base else [])])
             source = _script_module(base)
-            if graph._path(source) is None:
+            # With no package left the imported name is itself the module.
+            dotted = f"{source}.{alias.name}" if source else alias.name
+            if graph._path(source or alias.name) is None:
                 return []
-            target = graph.follow(f"{source}.{alias.name}")
+            target = graph.follow(dotted)
             return [(module, function, target)] if target is not None else None
     return None
 

@@ -573,6 +573,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "tests/test_backlog_slug_from_remote.py",
         "tests/test_backlog_store_resolved_loop.py",
         "tests/test_bare_repo_marker.py",
+        "tests/test_bare_repository_name.py",
         "tests/test_bucket_evidence_reused_folder.py",
         "tests/test_bucket_row_counts_raise_store_faults.py",
         "tests/test_canonical_host_labels.py",
@@ -753,9 +754,9 @@ class TestIdentityFilesCarryNoPlanningLabels:
          "finding, corpus-row or design id"),
         # A review-finding id: two or three capitals, a hyphen and a number,
         # or one capital, a hyphen, a capital and a number; not a standard's
-        # name (`UTF-8`, `UTF-16`, `UTF-32`, `SHA-1`) and not a regex class
-        # range after `[`.
-        (re.compile(r"(?<![%+\w\[-])(?!UTF-(?:8|16|32)\b|SHA-1\b)(?:[A-Z]{2,3}-[A-Z]?|[A-Z]-[A-Z])\d{1,2}(?![\w+])"),
+        # name (`UTF-8`, `UTF-16`, `UTF-32`, `SHA-1`, the ssh protocol's
+        # version string `SSH-2.0`) and not a regex class range after `[`.
+        (re.compile(r"(?<![%+\w\[-])(?!UTF-(?:8|16|32)\b|SHA-1\b|SSH-(?:2\.0)\b)(?:[A-Z]{2,3}-[A-Z]?|[A-Z]-[A-Z])\d{1,2}(?![\w+])"),
          "review finding id"),
         # The review bot's name, which marks a row as a review finding.
         (re.compile(r"\bBugbot\b"), "review tool name"),
@@ -774,8 +775,14 @@ class TestIdentityFilesCarryNoPlanningLabels:
         # A numbered section of a plan or design document, and a decision
         # credited to the user: neither can be opened from the repository.
         # A section of a published standard is named with its RFC, on
-        # either side, and is not one.
-        (re.compile(r"(?i)(?<!RFC \d{4} )\bsections? \d+(?:\.\d+)*\b(?! of RFC\b)"), "plan section number"),
+        # either side, and is not one: an RFC number of one to five digits
+        # before it, with or without a comma, or ` of RFC` after the whole
+        # dotted number (a lookbehind has one width, so each is written out).
+        (re.compile(
+            "(?i)"
+            + "".join(rf"(?<!RFC \d{{{digits}}}{comma} )" for digits in range(1, 6) for comma in ("", ","))
+            + r"\bsections? \d+(?:\.\d+)*\b(?!\.?\d)(?! of RFC\b)"
+        ), "plan section number"),
         (re.compile(r"(?i)\buser[- ]ruling\b"), "decision record"),
         # Who looked, and when: a review lane, a reviewer's role, a review
         # or audit event. None of them is the behaviour under test.
@@ -840,6 +847,8 @@ class TestIdentityFilesCarryNoPlanningLabels:
         ("# " + "C" + "B" + "-1: a bucket shared with another checkout", "review finding id"),
         ("# " + "C" + "S" + "-10 / " + "C" + "S" + "-11: the save refusal", "review finding id"),
         ('"""' + "N" + "-" + "S" + "5: a rival checkout", "review finding id"),
+        ("# " + "SSH" + "-" + "2: the port finding", "review finding id"),
+        ("# " + "SSH" + "-" + "2.5 of the list", "review finding id"),
         ("# the " + "Bug" + "bot finding this closes", "review tool name"),
         ("MEASURED at " + "3ac1" + "d896: the list was empty", "commit id"),
         ('"""The ' + "693a" + "df3d shape: a held connection", "commit id"),
@@ -848,6 +857,9 @@ class TestIdentityFilesCarryNoPlanningLabels:
         ("# Sec" + "tion 10.2: elsewhere-only evidence", "plan section number"),
         ('"""Sec' + "tions 3 and 10.5: a text states", "plan section number"),
         ("names (sec" + "tion 7): a marked folder", "plan section number"),
+        ("as sec" + "tion 3.2 of the plan has it", "plan section number"),
+        ("the rule of sec" + "tion 3.", "plan section number"),
+        ("RFC 3986 and the plan's sec" + "tion 4", "plan section number"),
         ("is judged (user ru" + "ling): its column", "decision record"),
         ("in the co" + "ld review's probe shape", "review lane name"),
         ('"""The co' + "ld probe: one bucket, two checkouts", "review lane name"),
@@ -879,6 +891,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "DEL plus the full C1 block, and the non-line-breaking C1 characters",
         're.compile(r"O_[A-Z0-9_]+").fullmatch',
         "a SHA-1 digest of the UTF-8 text",
+        "answered with an `SSH-2.0-` banner on port 22",
         "a UTF-16 file and a UTF-32 one",
         'the id "abcd1234", the prefix deadbeef and the row 0123456789ab',
         "at 12345678 rows the scan stops; the decade 1990s",
@@ -888,6 +901,10 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "every agent judging this arc reads the same baseline",
         "an amendment to the row, the 2 amended rows",
         "RFC 3986 section 3.2.2 and section 5 of RFC 2606",
+        "section 3.2 of RFC 3986",
+        "RFC 791 section 3",
+        "RFC 3986, section 3.2",
+        "RFC 2 section 1.1 and RFC 12345, sections 4.10",
         "the [core] section, 3 keys in a section, sections of 2 files",
         "an origin basenames by ruling; a ruling the user can change with a pin",
         'review tasks #3, #5, #7 and the colour "#708090"',

@@ -296,6 +296,15 @@ canonical id. Move its rows with
 the user's approval; that explicit `--to` is the one non-canonical target a
 rekey accepts.
 
+A bare repository without a portable origin has one folder-name id, from the
+bare directory and from every worktree: the bare directory's name without one
+trailing `.git` (`a` for `repos/a.git`), or, when that leaves nothing, a name
+that starts with a dot (`proj/.bare`) or a name that holds a control
+character, the name of the folder holding the bare directory (`proj`). A bare directory named `bare.git` gives the id
+`bare`, shared with every repository laid out that way: when `project-id show`
+reports such an id, ask the user to write a canonical id to
+`<git-common-dir>/pact-project-id`.
+
 A `project_id` or `session_id` DETECTED from the environment or the session
 context is held to the same rule, and the outcome depends on the operation. A
 write that would bind the value is refused at that point, and the message
@@ -734,7 +743,7 @@ Shows recent memories (default: 20).
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py" sync
 ```
-The Working Memory section of CLAUDE.md is a derived view of the store. `sync` replaces it with this project's newest 3 memories, each under its own date; to change what the section shows, `update` or `delete` the record, then run `sync` again. A `sync_status` of `empty` means either that no project identity resolved or that the resolved project has no memories; the file was not touched. A resolved project with no memories whose section's every entry names, by its Memory ID, a row of a bucket this read hides for this checkout (the old folder-name bucket when unproven or excluded, a case variant or ambiguous match of it, a submodule's suppressed name, or an earlier canonical id of this repository) has the section rewritten with none, and `sync_status` is `wrote`. When such a project's section holds entries that do not all name hidden rows, the section is left as it is and `sync_status` is `kept`. Check the envelope's `project_id` against the project you expected: `null` means no project identity resolved.
+The Working Memory section of CLAUDE.md is a derived view of the store. `sync` replaces it with this project's newest 3 memories, each under its own date; to change what the section shows, `update` or `delete` the record, then run `sync` again. A `sync_status` of `empty` means either that no project identity resolved or that the resolved project has no memories; the file was not touched. A resolved project with no memories whose section's every entry names, by its Memory ID, a row of a bucket this read hides for this checkout (the old folder-name bucket when unproven or excluded, a case variant or ambiguous match of it, a submodule's suppressed name, an earlier canonical id of this repository, or the folder's own bucket that a folder-name user setting hides) has the section rewritten with none, and `sync_status` is `wrote`. When such a project's section holds entries that do not all name hidden rows, the section is left as it is and `sync_status` is `kept`. Check the envelope's `project_id` against the project you expected: `null` means no project identity resolved.
 
 ## Best Practices
 

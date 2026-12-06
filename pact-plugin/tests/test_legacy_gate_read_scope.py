@@ -995,9 +995,10 @@ def test_core_bare_is_an_answer_only_when_git_gives_one(tmp_path, monkeypatch, a
         assert declined.decline_reason["reason"] == "origin_unreadable"
         assert declined.detail == pi.BARE_UNREAD_DETAIL
     else:
-        # A worktree of a bare repository takes the name of the folder that
-        # holds the bare directory; otherwise the git dir's own name.
-        assert pi.repository_folder_name(root, common) == (tmp_path.name if expected else common.name)
+        # Bare or not, a git dir of an ordinary name gives that name: a bare
+        # directory is named by `database.bare_repository_name`, another git
+        # dir by its own name.
+        assert pi.repository_folder_name(root, common) == common.name
 
 
 @pytest.mark.parametrize("override_path", [None, "/r/.git/pact-project-id"])
@@ -1080,18 +1081,34 @@ def test_core_bare_from_the_config_file_matches_git(tmp_path, bare):
     assert core_bare_answer(str(common)) is None
 
 
-# The git whose answers the rows of the next test hold.
+# The git whose answers the rows of the config-reader test hold: the only
+# git they were read on.
 _ROWS_READ_BY_GIT = "2.56.1"
 
 
+def _git_version_of(shown: str) -> str:
+    """The version in what `git --version` prints: its third word, since a
+    vendor build adds words after it (`git version 2.39.5 (Apple
+    Git-154)`)."""
+    return shown.split()[2]
+
+
+@pytest.mark.parametrize(("shown", "version"), [
+    ("git version 2.56.1\n", "2.56.1"),
+    ("git version 2.39.5 (Apple Git-154)\n", "2.39.5"),
+    ("git version 2.47.1.windows.2\n", "2.47.1.windows.2"),
+])
+def test_the_git_version_is_the_third_word(shown, version):
+    """RED WHEN a vendor's trailing words are taken for the version."""
+    assert _git_version_of(shown) == version
+
+
 def _installed_git_version() -> str:
-    """The version `git --version` prints, as its last word."""
     import subprocess
 
-    shown = subprocess.run(
+    return _git_version_of(subprocess.run(
         ["git", "--version"], capture_output=True, text=True, check=True, env=_git_env()
-    ).stdout
-    return shown.split()[-1]
+    ).stdout)
 
 
 @pytest.mark.parametrize(
@@ -1133,10 +1150,10 @@ def test_the_config_file_reader_agrees_with_the_identity(tmp_path, text, expecte
     case, and a file or value git refuses is None in both. Every row states
     the answer, so two readers wrong the same way fail; the expected answers
     pin git's own reading too. They were taken from git version
-    `_ROWS_READ_BY_GIT`. On that git a row with another answer fails. On any
-    other git the two readers must still agree, and a row both read another
-    way is skipped, naming the two versions. RED WHEN a reader gives another
-    answer."""
+    `_ROWS_READ_BY_GIT`, the only git they were read on. A row with another
+    answer fails on any git, and the failure names both versions: on another
+    git that is a difference to rule on, not one to skip. RED WHEN a reader
+    gives another answer."""
     from scripts import project_identity as pi
     from scripts.database import core_bare_answer
 
@@ -1147,22 +1164,22 @@ def test_the_config_file_reader_agrees_with_the_identity(tmp_path, text, expecte
     (common / "config").write_bytes(text.encode("utf-8"))
     answer = pi._git_dir_is_bare(common)
     assert core_bare_answer(str(common)) is answer
-    installed = _installed_git_version()
-    if answer is not expected and installed != _ROWS_READ_BY_GIT:
-        pytest.skip(
-            f"git {installed} reads this config as {answer}; the row holds "
-            f"git {_ROWS_READ_BY_GIT}'s answer, {expected}"
-        )
-    assert answer is expected, (text, answer)
+    assert answer is expected, (
+        f"git {_installed_git_version()} reads {text!r} as {answer}; the row holds "
+        f"git {_ROWS_READ_BY_GIT}'s answer, {expected}"
+    )
 
 
-def test_a_bare_repositorys_worktree_is_no_rival_under_the_bare_directorys_name(
+def test_a_bare_repositorys_worktree_is_a_rival_under_each_name_it_has_filed_under(
     tmp_path, monkeypatch, scopes_clean
 ):
-    """A bare repository's linked worktree is a rival under the name of the
-    folder holding the bare directory and under its own folder's name, never
-    under the bare directory's own name. RED WHEN the rival check credits it
-    with the bare directory's name, or drops either of the other two."""
+    """A bare repository's linked worktree is a rival under the bare
+    directory's name with its `.git` removed (the name it files under now),
+    under the name of the folder holding the bare directory (the name before
+    this change) and under its own folder's name; never under the bare
+    directory's name as spelled, `.git` included. RED WHEN the rival check
+    drops any of the three, or credits the worktree with the unstripped
+    name."""
     import subprocess
 
     assert_outside_repository(tmp_path)
@@ -1182,14 +1199,12 @@ def test_a_bare_repositorys_worktree_is_no_rival_under_the_bare_directorys_name(
     (wt / "f.py").write_text("x\n")
     mine = make_repo(tmp_path / "mine", remote=ORIGIN)
     store = tmp_path / "store.db"
-    _seed(store, "hub", files=[wt / "f.py"])
-    assert _evidence(store, "hub", [mine])["foreign_checkout_rows"] == 0
-    store2 = tmp_path / "store2.db"
-    _seed(store2, "lane", files=[wt / "f.py"])
-    assert _evidence(store2, "lane", [mine])["foreign_checkout_rows"] == 1
-    store3 = tmp_path / "store3.db"
-    _seed(store3, "hubs", files=[wt / "f.py"])
-    assert _evidence(store3, "hubs", [mine])["foreign_checkout_rows"] == 1
+    foreign = {}
+    for name in ("hub", "hubs", "lane", "hub.git"):
+        store = tmp_path / f"store-{name}.db"
+        _seed(store, name, files=[wt / "f.py"])
+        foreign[name] = _evidence(store, name, [mine])["foreign_checkout_rows"]
+    assert foreign == {"hub": 1, "hubs": 1, "lane": 1, "hub.git": 0}
 
 
 def test_a_linked_worktree_is_a_rival_under_its_own_folder_name(

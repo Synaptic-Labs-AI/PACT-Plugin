@@ -96,8 +96,10 @@ ROW = {
 ROW_MARKS = [_marked(field) for field in (*ROW, "rationale", "notes")]
 FILE_ROW = f"{MARK}-file-row/notes.txt"
 OTHER_BUCKET = f"{MARK}-bucket"
-# A bucket seeded to be moved out, into another repository's id.
-AWAY_BUCKET = f"{MARK}-bucket-away"
+# A bucket seeded to be moved out, into another repository's id. Neither
+# bucket's name is part of the other's, so finding one in the output is not
+# finding the other.
+AWAY_BUCKET = f"{MARK}-away"
 ANOTHER_REPOSITORY = "example.com/o/other"
 CURRENT_SESSION = f"{MARK}-current-session"
 LEGACY_LIVE = f"{MARK}-legacy-live"
@@ -469,8 +471,6 @@ def test_no_store_work_value_reaches_a_git_command(rig):
         else:
             assert done.returncode == 0, (label, done.stdout, done.stderr)
 
-    # Controls: each marked value was read in this run, and each route that
-    # prints rows printed a marked one.
     # Controls: the applied move moved its row, and the partial move planned
     # the legacy rows, so each flag's read ran on rows.
     moved = {label: json.loads(done.stdout)["result"]["memories"] for label, done, _asked in runs
@@ -478,6 +478,8 @@ def test_no_store_work_value_reaches_a_git_command(rig):
     assert moved == {"rekey --into-another-repository": 1,
                      "rekey --only-placed-here": len(LEGACY_ROWS)}, moved
 
+    # Controls: each marked value was read in this run, and each route that
+    # prints rows printed a marked one.
     silent = [label for label, done, _asked in runs
               if label in ROUTES_THAT_PRINT_ROWS and ROW["context"] not in done.stdout]
     assert silent == [], f"these routes printed no marked row: {silent}"
@@ -485,8 +487,10 @@ def test_no_store_work_value_reaches_a_git_command(rig):
     # The values `update` writes are inputs to that write, not reads, so
     # they are checked for leaks but need no read evidence. The other
     # bucket's mark is its id, which the rekey commands read and print.
-    unread = [value for value in (*ROW_MARKS, *LEGACY_ROWS, FILE_ROW, OTHER_BUCKET, AWAY_BUCKET)
-              if value not in printed]
+    marked = (*ROW_MARKS, *LEGACY_ROWS, FILE_ROW, OTHER_BUCKET, AWAY_BUCKET)
+    # No marked value is part of another, so one in the output is itself.
+    assert [(a, b) for a in marked for b in marked if a != b and a in b] == []
+    unread = [value for value in marked if value not in printed]
     opened = rig["read_log"].read_text(encoding="utf-8") if rig["read_log"].exists() else ""
     unread += [name for name, path in rig["records"].items() if str(path) not in opened]
     assert unread == [], f"no evidence these marked values were read: {unread}"

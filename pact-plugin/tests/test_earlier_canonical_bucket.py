@@ -901,9 +901,13 @@ def test_the_origin_named_bucket_a_pin_overrides_is_not_called_an_earlier_name(
         "It is the id this checkout's own origin names, and the pin gives this checkout the id "
         f"{PINNED!r} instead, so it is NOT in this read scope."
     )
-    assert (pin_wording in note) is origin_named, note
-    assert ("earlier" in note) is not origin_named, note
-    assert "rename" not in note, note
+    # The prose only: the printed command's script path and store path may
+    # hold any word.
+    prose = note.split(" preview the move with:")[0]
+    assert prose != note  # control: the notice does print a command after its prose
+    assert (pin_wording in prose) is origin_named, note
+    assert ("earlier" in prose) is not origin_named, note
+    assert "rename" not in prose, note
     assert f"project-id rekey --from={bucket} --to={PINNED}" in note, note
     _fresh(monkeypatch, repo)
     with pytest.raises(SystemExit) as listed:

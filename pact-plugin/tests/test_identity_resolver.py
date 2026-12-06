@@ -5061,35 +5061,64 @@ def _bare_repository_with_worktrees(folder: Path, bare_name: str, elsewhere: Pat
     return bare, worktrees
 
 
-@pytest.mark.parametrize("bare_name", ["bare.git", ".bare", "proj.git"])
-def test_every_worktree_of_a_bare_repository_takes_the_name_of_the_folder_holding_it(identity_env, bare_name):
-    """A worktree of a bare repository with no usable remote is filed under
-    the name of the folder that holds the bare directory, whatever the
-    worktree and the bare directory are called and wherever the worktree
-    lies, so every worktree shares one bucket: the name such a worktree had
-    before ids were derived from the repository. RED WHEN a worktree takes
-    its own name or the bare directory's."""
+# (a bare directory's name, the folder-name id of its repository), each kept
+# in a folder named `proj-folder`: one trailing `.git` goes, case-sensitively
+# and once; a name that is then empty or dot-led is a role, and the folder
+# holding it names the repository; a trailing dot or space stays. A name that
+# is then one space or one dash is kept: a plain checkout folder of that name
+# already has that id, so the bare rule adds no new kind of id; so is one
+# with a no-break or zero-width space. A name holding a character no id may
+# hold (a control character, a lone surrogate) falls back like a dot-led
+# one: as an id it would be refused, and the repository would have none.
+_BARE_DIRECTORY_NAMES = [
+    ("a.git", "a"), ("bare.git", "bare"), ("proj.git", "proj"), ("hub", "hub"),
+    (".bare", "proj-folder"), (".git", "proj-folder"), (".repo", "proj-folder"),
+    ("..git", "proj-folder"), (".git.git", "proj-folder"),
+    ("a.GIT", "a.GIT"), ("a.git.git", "a.git"), ("a..git", "a."), ("a .git", "a "),
+    ("a.git.", "a.git."), ("a.git ", "a.git "), (" .git", " "), ("-.git", "-"),
+    ("\u00a0.git", "\u00a0"), ("\u200b.git", "\u200b"), ("a b.git", "a b"),
+    ("\t.git", "proj-folder"), ("a\tb.git", "proj-folder"), ("a\nb.git", "proj-folder"),
+    ("a\x7f.git", "proj-folder"), ("a\x85b.git", "proj-folder"), ("a\x1fb", "proj-folder"),
+    ("\udc80.git", "proj-folder"), ("a\t.git.git", "proj-folder"),
+]
+
+
+@pytest.mark.parametrize("bare_name, expected", _BARE_DIRECTORY_NAMES)
+def test_a_bare_repository_and_each_of_its_worktrees_take_one_name(identity_env, bare_name, expected):
+    """A bare repository with no usable remote is named by its bare
+    directory (`_BARE_DIRECTORY_NAMES`), the same whichever worktree is
+    asked, wherever it lies and whatever it is called, and when the bare
+    directory itself is asked as the root, so one repository has one bucket
+    and the name is never empty. Both readers of the name agree, and the id
+    a worktree resolves to is that name. RED WHEN a worktree takes its own
+    name, a name that is not dot-led takes the holding folder's, a dot-led
+    one does not, or the bare directory answers another name than its
+    worktrees."""
+    from scripts import database
+
     bare, worktrees = _bare_repository_with_worktrees(identity_env / "proj-folder", bare_name, identity_env)
-    named = {
-        worktree.name: project_identity.detect_id_for_root(worktree, bare).project_id
-        for worktree in worktrees
-    }
-    assert named == {"main-tree": "proj-folder", "feature": "proj-folder", "far": "proj-folder"}
+    assert [w.name for w in worktrees] == ["main-tree", "feature", "far"]  # control: none is the expected name
+    assert {project_identity.repository_folder_name(root, bare) for root in [bare, *worktrees]} == {expected}
+    # The store's reader is asked about the worktrees only: its one caller
+    # hands it a directory found by its `.git` entry, which a bare directory
+    # does not hold, so it is never asked about the bare directory itself.
+    assert {database.own_folder_name(str(worktree)) for worktree in worktrees} == {expected}
+    assert {project_identity.detect_id_for_root(worktree, bare).project_id for worktree in worktrees} == {expected}
 
 
 def test_control_the_other_folder_names_are_as_before(identity_env, monkeypatch):
-    """The neighbours of a bare repository's worktree keep their names: the
-    bare directory asked as the root keeps its own, a non-bare repository's
-    linked worktree keeps the main checkout's, and a bare repository git
-    cannot read `core.bare` for still gives no name (the caller declines).
-    RED WHEN the folder-holding-the-bare-directory rule reaches one of them."""
+    """The neighbours of a bare repository keep their answers: a non-bare
+    repository's linked worktree keeps the main checkout's name, and a bare
+    repository git cannot read `core.bare` for still gives no name (the
+    caller declines). RED WHEN the bare-directory rule reaches one of them."""
     bare, worktrees = _bare_repository_with_worktrees(identity_env / "proj-folder", "bare.git", identity_env)
-    assert project_identity.repository_folder_name(bare, bare) == "bare.git"
     plain = make_repo(identity_env / "plain")
     linked = make_worktree(plain, identity_env / "plain-wt")
     assert project_identity.detect_id_for_root(linked, plain / ".git").project_id == "plain"
+    assert project_identity.repository_folder_name(worktrees[0], bare) == "bare"  # control: named before the patch
     monkeypatch.setattr(project_identity, "_git_dir_is_bare", lambda common: None)
     assert project_identity.repository_folder_name(worktrees[0], bare) is None
+    assert project_identity.repository_folder_name(bare, bare) is None
 
 
 def test_two_folders_each_holding_a_bare_directory_of_one_name_keep_two_names(identity_env):
@@ -5104,13 +5133,10 @@ def test_two_folders_each_holding_a_bare_directory_of_one_name_keep_two_names(id
     ] == ["first", "second"]
 
 
-def test_bare_directories_side_by_side_share_their_folders_name_until_one_is_pinned(identity_env):
-    """THE KNOWN LIMIT, pinned as ruled: two bare repositories kept in one
-    folder (`repos/a.git`, `repos/b.git`), with worktrees elsewhere, both
-    answer that folder's name, as two unrelated folders of one name share a
-    folder-name id; a pin gives one its own id and leaves the other's. RED
-    WHEN the two stop sharing the name without a pin (the limit is gone and
-    this arm with it), or a pin does not separate them."""
+def _side_by_side_bare_repositories(identity_env: Path) -> tuple:
+    """(the folder `repos`, {name: worktree}): bare repositories
+    `repos/a.git` and `repos/b.git` with no remote, each with one worktree
+    under `elsewhere`."""
     source = make_repo(identity_env / "source")
     repos = identity_env / "repos"
     repos.mkdir()
@@ -5121,6 +5147,16 @@ def test_bare_directories_side_by_side_share_their_folders_name_until_one_is_pin
         run_git("remote", "remove", "origin", cwd=bare)
         worktrees[name] = identity_env / "elsewhere" / f"{name}-tree"
         run_git("worktree", "add", "-q", str(worktrees[name]), "-b", f"w-{name}", cwd=bare)
+    return repos, worktrees
+
+
+def test_bare_directories_side_by_side_each_take_their_own_name(identity_env):
+    """Two bare repositories kept in one folder (`repos/a.git`,
+    `repos/b.git`), with worktrees elsewhere, answer `a` and `b`: neither
+    reads or writes the other's bucket, and a pin on one leaves the other's
+    name. RED WHEN the two share a name (the folder's), or a pin on one
+    moves the other."""
+    repos, worktrees = _side_by_side_bare_repositories(identity_env)
 
     def ids():
         return [
@@ -5128,55 +5164,99 @@ def test_bare_directories_side_by_side_share_their_folders_name_until_one_is_pin
             for name in ("a", "b")
         ]
 
-    assert ids() == ["repos", "repos"]
+    assert ids() == ["a", "b"]
     (repos / "b.git" / "pact-project-id").write_text("github.com/o/b\n", encoding="utf-8")
-    assert ids() == ["repos", "github.com/o/b"]
+    assert ids() == ["a", "github.com/o/b"]
 
 
-def test_control_a_remote_or_a_pin_still_outranks_the_bare_folder_name(identity_env):
+def test_control_a_remote_or_a_pin_still_outranks_the_bare_directorys_name(identity_env):
     """A bare repository's worktree with a usable remote keeps the remote's
-    id, and one with a pin keeps the pin: the folder holding the bare
-    directory names only a repository with neither. RED WHEN the folder
+    id, and one with a pin keeps the pin: the bare directory's name is the
+    id only of a repository with neither. RED WHEN the bare directory's
     name answers before either."""
     bare, worktrees = _bare_repository_with_worktrees(identity_env / "proj-folder", "bare.git", identity_env)
+    assert project_identity.detect_id_for_root(worktrees[0], bare).project_id == "bare"  # control: neither yet
     run_git("remote", "add", "origin", "https://example.com/o/hub.git", cwd=bare)
     assert project_identity.detect_id_for_root(worktrees[0], bare).project_id == "example.com/o/hub"
     (bare / "pact-project-id").write_text("github.com/o/pinned\n", encoding="utf-8")
     assert project_identity.detect_id_for_root(worktrees[0], bare).project_id == "github.com/o/pinned"
 
 
-def test_a_bare_directory_in_a_folder_with_no_name_gives_the_worktrees_own_name(identity_env, monkeypatch):
-    """A bare directory at the root `/` lies in a folder with no name, so
-    its worktree keeps its own: an empty id is no id. The nameless folder is
-    stood in for (no test may write to `/`). RED WHEN the empty name binds
-    or declines."""
+def test_a_dot_led_bare_directory_in_a_folder_with_no_name_gives_the_asked_roots_own_name(identity_env, monkeypatch):
+    """A dot-led bare directory at the root `/` lies in a folder with no
+    name, so its worktree keeps its own: an empty id is no id. The nameless
+    folder is stood in for (no test may write to `/`). A bare directory
+    whose own name answers never asks for the folder's. RED WHEN the empty
+    name binds or declines, or the folder is asked for a name that is not
+    dot-led."""
     from scripts import database
 
-    bare, worktrees = _bare_repository_with_worktrees(identity_env / "proj-folder", "bare.git", identity_env)
+    bare, worktrees = _bare_repository_with_worktrees(identity_env / "proj-folder", ".bare", identity_env)
+    named, named_trees = _bare_repository_with_worktrees(
+        identity_env / "second" / "other-folder", "hub.git", identity_env / "second"
+    )
     monkeypatch.setattr(database, "common_dir_parent_name", lambda common: "")
     assert project_identity.repository_folder_name(worktrees[0], bare) == "main-tree"
     assert database.own_folder_name(str(worktrees[0])) == "main-tree"
+    assert project_identity.repository_folder_name(bare, bare) == ".bare"
+    assert project_identity.repository_folder_name(named_trees[0], named) == "hub"
+    assert database.own_folder_name(str(named_trees[0])) == "hub"
+
+
+def test_a_bare_dot_git_at_the_root_never_gives_an_empty_name(monkeypatch):
+    """A bare `/.git` has no name of its own and no named folder holding
+    it: a worktree of it takes the worktree's name, and asked as the root it
+    keeps `.git`, the root's own name. The paths are not built (no test may
+    write to `/`); git's answer that the directory is bare is stood in for.
+    RED WHEN either name is empty."""
+    monkeypatch.setattr(project_identity, "_git_dir_is_bare", lambda common: True)
+    assert project_identity.repository_folder_name(Path("/no-such-folder/tree"), Path("/.git")) == "tree"
+    assert project_identity.repository_folder_name(Path("/.git"), Path("/.git")) == ".git"
 
 
 def test_the_two_readers_of_a_folder_name_agree_on_every_layout(identity_env):
     """`project_identity.repository_folder_name` (asks git) and
     `database.own_folder_name` (reads files) give one name for every
     checkout layout with no usable remote: a main checkout and its linked
-    worktree, a separate-git-dir checkout and its linked worktree, and a
-    bare repository's worktrees beside it and elsewhere. RED WHEN one copy
-    of the rule changes without the other."""
+    worktree, a separate-git-dir checkout and its linked worktree, and the
+    worktrees of bare repositories: two kept side by side in one folder, a
+    `.bare`, a bare `.git` and a `bare.git` each in its own folder. Where
+    `core.bare` cannot be read the two differ on purpose: the first gives no
+    name (its caller declines) and the second the git directory's own. RED
+    WHEN one reader's rule changes without the other's."""
     from fixtures.identity_git import common_dir
     from scripts import database
 
     plain = make_repo(identity_env / "plain")
     separate = make_separate_git_dir_repo(identity_env / "sep", identity_env / "stores" / "sep-store.git")
     run_git("commit", "-q", "--allow-empty", "-m", "i", cwd=separate)
-    _bare, bare_trees = _bare_repository_with_worktrees(identity_env / "proj-folder", ".bare", identity_env)
+    _repos, side_by_side = _side_by_side_bare_repositories(identity_env / "side")
     checkouts = [
         plain, make_worktree(plain, identity_env / "plain-wt"),
         separate, make_worktree(separate, identity_env / "sep-wt"),
-        *bare_trees,
+        *side_by_side.values(),
     ]
+    expected = {
+        "plain": ("plain", "plain"), "plain-wt": ("plain", "plain"),
+        "sep": ("sep-store", "sep-store"), "sep-wt": ("sep-store", "sep-store"),
+        "a-tree": ("a", "a"), "b-tree": ("b", "b"),
+    }
+    for index, (bare_name, name) in enumerate([(".bare", "proj"), (".git", "proj"), ("bare.git", "bare")]):
+        _bare, trees = _bare_repository_with_worktrees(identity_env / f"l{index}" / "proj", bare_name, identity_env / f"l{index}")
+        for tree in trees:
+            renamed = tree.rename(tree.with_name(f"{tree.name}-{index}"))
+            run_git("worktree", "repair", str(renamed), cwd=_bare)
+            checkouts.append(renamed)
+            expected[renamed.name] = (name, name)
+    unread, unread_trees = _bare_repository_with_worktrees(identity_env / "unread" / "proj", "hub.git", identity_env / "unread")
+    with open(unread / "config", "a", encoding="utf-8") as config:
+        config.write("[core]\n\tbare = perhaps\n")
+    # Asked with the bare directory itself: git, which would name the common
+    # dir, refuses the repository whole.
+    assert (
+        project_identity.repository_folder_name(unread_trees[0], unread),
+        database.own_folder_name(str(unread_trees[0])),
+    ) == (None, "hub")
     names = {
         checkout.name: (
             project_identity.repository_folder_name(checkout, common_dir(checkout)),
@@ -5184,12 +5264,7 @@ def test_the_two_readers_of_a_folder_name_agree_on_every_layout(identity_env):
         )
         for checkout in checkouts
     }
-    assert names == {
-        "plain": ("plain", "plain"), "plain-wt": ("plain", "plain"),
-        "sep": ("sep-store", "sep-store"), "sep-wt": ("sep-store", "sep-store"),
-        "main-tree": ("proj-folder", "proj-folder"), "feature": ("proj-folder", "proj-folder"),
-        "far": ("proj-folder", "proj-folder"),
-    }
+    assert names == expected
 
 
 class TestAStartInsideAGitDirIsItsCheckout:

@@ -2140,8 +2140,10 @@ def read_origin(git_dir: Path, own_dir: Optional[Path] = None) -> OriginRead:
     read is `not_own_file`. A url key with no value (`url` and no `=`) reads
     here as an empty value, so in an included file it is skipped the same
     way and in the own file it is `empty_entry`. Git may then report no url
-    (an included empty value after the own one) or refuse remote commands (an
-    included key with no value), and the id still follows the own file. A
+    (an included empty value after the own one), fetch a later included url
+    (git 2.46 and later: an included empty value followed by an included
+    url) or refuse remote commands (an included key with no value), and the
+    id still follows the own file. A
     whitespace-only value is not empty: it is an ordinary url, and the first
     url binds the id as usual. Git 2.46 reads an
     empty value as clearing the urls before it, and earlier versions do not
@@ -3450,20 +3452,19 @@ def repository_folder_name(root: Path, common_dir: Path) -> Optional[str]:
     `.git` (its parent's name when the git dir is named `.git`), the same
     for the main checkout and every linked worktree.
 
-    A WORKTREE OF A BARE REPOSITORY takes the name of the folder that holds
-    the bare directory (`proj` for `proj/.bare` or `proj/bare.git`, whatever
-    the worktree is called), the same for every worktree. One repository
-    has one id: under each worktree's own name, a memory saved from one
-    worktree would never be read from the others. A non-bare repository's
-    worktrees likewise all take its main checkout's folder name, and a
-    worktree's own name (`main`) is one many repositories share. It is also
-    the name such a worktree was filed under before ids were derived from
-    the repository. The worktree's own name when that folder has none (a
-    bare directory at the root `/`). KNOWN LIMIT: bare directories kept
-    side by side in one folder (`~/git/a.git`, `~/git/b.git`) share that
-    folder's name, as two unrelated folders of one name share a folder-name
-    id; a pin gives each its own id. The bare directory itself, asked as
-    the root, keeps its own name.
+    A BARE REPOSITORY is named by `database.bare_repository_name`, the one
+    copy of the rule, whichever of its worktrees is asked and when the bare
+    directory itself is asked as the root, so one repository has one id:
+    the bare directory's own name without one trailing `.git` (`a` for
+    `repos/a.git`, so bare directories kept side by side in one folder
+    each have their own id), or, when what is left is empty, starts with a
+    dot (`proj/.bare`, a bare `proj/.git`) or holds a character no id may
+    hold (a control character such as a tab), the name of the folder that
+    holds the bare directory (`proj`). The asked root's own name when
+    neither gives a name (a dot-led bare directory at the root `/`). KNOWN
+    LIMIT: only a dot-led name is read as a role, so `proj/bare.git` is
+    named `bare`, as is every other repository laid out that way; a pin
+    gives each its own id.
 
     None when git cannot say whether the repository is bare
     (`_git_dir_is_bare`): the caller declines rather than guess between two
@@ -3481,10 +3482,10 @@ def repository_folder_name(root: Path, common_dir: Path) -> Optional[str]:
     bare = _git_dir_is_bare(common)
     if bare is None:
         return None
-    from .database import common_dir_parent_name, git_dir_own_name
+    from .database import bare_repository_name, git_dir_own_name
 
     if bare:
-        return name if asked == common else common_dir_parent_name(common) or name
+        return bare_repository_name(common) or name
     return git_dir_own_name(common) or name
 
 
@@ -3593,8 +3594,8 @@ def detect_id_for_root(
       the repository's folder name (`repository_folder_name`: the
       checkout's name, or the git dir's own name for a `--separate-git-dir`
       repository, shared by its main checkout and every linked worktree, or
-      the name of the folder holding the bare directory for a worktree of a
-      bare repository),
+      the bare directory's name without `.git` for a bare repository, or
+      that of the folder holding it when that name is empty or dot-led),
       EXCEPT in a submodule: there
       the checkout path is chosen by the superproject's tracked `.gitmodules`,
       so a basename would let a repository name another project's bucket. A

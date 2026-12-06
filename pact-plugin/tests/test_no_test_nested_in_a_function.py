@@ -180,7 +180,9 @@ def _shadowed_tests(tree) -> list:
     """(line, name) of each test defined again in the same module or class
     body, or assigned to there, where the later binding hides it. The blocks
     of a compound statement belong to the body that holds it
-    (`_alternatives`)."""
+    (`_alternatives`). A hidden test is listed once, however many later
+    bindings hide it (one in a block and one after it, or one on each side
+    of an `if`)."""
     found = []
 
     def scan(body, owner, seen):
@@ -215,7 +217,7 @@ def _shadowed_tests(tree) -> list:
                 seen[node.name] = node.lineno
 
     scan(tree.body, "", {})
-    return sorted(found)
+    return sorted(set(found))
 
 
 def _unreached_tests(tree) -> dict:
@@ -350,6 +352,22 @@ def test_the_scan_sees_a_test_hidden_under_a_block_or_by_an_assignment():
         (3, "test_a"), (8, "test_b"), (15, "test_c"), (19, "test_d"), (22, "test_e"),
         (28, "test_f"), (33, "test_g"), (54, "TestK.test_k"),
     ]
+
+
+def test_a_test_hidden_by_several_later_bindings_is_listed_once():
+    """A test rebound inside a block and defined again after the block, and
+    one rebound on one side of an `if` and defined again on the other, are
+    each one hidden test. RED WHEN each later binding adds its own row for
+    the same test."""
+    source = (
+        "import sys\n"                                                        # 1
+        "def test_a():\n    pass\n"                                           # 2-3
+        "if sys.platform:\n    test_a = None\n"                               # 4-5
+        "def test_a():\n    pass\n"                                           # 6-7
+        "def test_b():\n    pass\n"                                           # 8-9
+        "if sys.platform:\n    test_b = None\nelse:\n    def test_b():\n        pass\n"  # 10-14
+    )
+    assert _shadowed_tests(ast.parse(source)) == [(2, "test_a"), (8, "test_b")]
 
 
 def test_the_guard_runs_every_scan():

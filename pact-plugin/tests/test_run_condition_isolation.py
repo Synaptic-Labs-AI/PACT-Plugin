@@ -275,7 +275,13 @@ from pathlib import Path
 from fixtures.session_marker import embedding_marker, importer_session_id
 
 
+def _record_marker_directory():
+    with Path(__file__).with_name("marker-dirs.txt").open("a") as out:
+        out.write(str(embedding_marker("any").parent) + "\\n")
+
+
 def test_leaves_a_marker_under_an_importer_id():
+    _record_marker_directory()
     session_id = importer_session_id()
     marker = embedding_marker(session_id)
     Path(__file__).with_name("marker.txt").write_text(str(marker))
@@ -283,6 +289,7 @@ def test_leaves_a_marker_under_an_importer_id():
 
 
 def test_registers_an_importer_id_and_leaves_no_marker():
+    _record_marker_directory()
     importer_session_id()
 '''
 
@@ -298,11 +305,11 @@ def test_the_embedding_markers_are_confined_to_this_test(tmp_path_factory):
     assert embedding_marker("s").parent == memory_init._MARKER_DIR
 
 
-def test_each_test_gets_a_marker_directory_of_its_own(tmp_path_factory):
-    """The marker directory is a new empty folder for this test, inside the
-    one `markers` folder of the run's base temp directory. RED WHEN the
-    tests share one marker directory, so a marker one test writes is the
-    "already attempted" the next one reads."""
+def test_a_marker_directory_starts_empty_in_the_runs_markers_folder(tmp_path_factory):
+    """The marker directory is an empty folder inside the one `markers`
+    folder of the run's base temp directory. RED WHEN it is placed anywhere
+    else, or handed over holding a file. That two tests get two directories
+    is held by `test_two_tests_get_two_marker_directories`."""
     from scripts import memory_init
 
     mine = memory_init._MARKER_DIR
@@ -325,31 +332,52 @@ def _summary_counts(output):
             for count, key in re.findall(r"(\d+) ([a-z]+)", summary)}
 
 
-def test_the_conftest_fails_a_test_that_leaves_a_marker_under_an_importer_id(tmp_path):
-    (tmp_path / "conftest.py").write_text(
+@pytest.fixture(scope="module")
+def marker_rig(tmp_path_factory):
+    """One run of the rig's two tests in a child pytest, under the suite's
+    real marker fixtures: (the finished process, the rig's folder). The
+    marker the first rig test leaves is removed afterwards."""
+    folder = tmp_path_factory.mktemp("marker_rig")
+    (folder / "conftest.py").write_text(
         _MARKER_RIG_CONFTEST.format(conftest=str(_CONFTEST)), encoding="utf-8")
-    (tmp_path / "test_marker_rig.py").write_text(_MARKER_RIG_TESTS, encoding="utf-8")
-    # No PYTEST_* name from the shell that runs the suite reaches the child.
-    env = env_without_pytest_vars()
-    record = tmp_path / "marker.txt"
+    (folder / "test_marker_rig.py").write_text(_MARKER_RIG_TESTS, encoding="utf-8")
+    record = folder / "marker.txt"
     try:
-        proc = subprocess.run(
+        # No PYTEST_* name from the shell that runs the suite reaches the child.
+        yield subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider",
              "-p", "no:randomly", "test_marker_rig.py"],
-            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300)
-        output = proc.stdout + proc.stderr
-        assert record.exists(), output
-        marker = Path(record.read_text())
-        # A teardown error is counted beside its passed call, so the marker test
-        # shows as one of the two passes and as the one error. Read by key, so a
-        # counted warning or another outcome does not break the match.
-        counts = _summary_counts(output)
-        assert counts.get("passed") == 2 and counts.get("error") == 1, (counts, output)
-        assert proc.returncode == 1, output
-        assert ("ERROR test_marker_rig.py::test_leaves_a_marker_under_an_importer_id"
-                in output), output
-        assert "fixtures.session_marker.fresh_session_id" in output, output
-        assert not marker.exists(), "the guard failed the test but left its marker behind"
+            cwd=folder, env=env_without_pytest_vars(), capture_output=True, text=True, timeout=300), folder
     finally:
         if record.exists():
             Path(record.read_text()).unlink(missing_ok=True)
+
+
+def test_the_conftest_fails_a_test_that_leaves_a_marker_under_an_importer_id(marker_rig):
+    proc, folder = marker_rig
+    output = proc.stdout + proc.stderr
+    record = folder / "marker.txt"
+    assert record.exists(), output
+    marker = Path(record.read_text())
+    # A teardown error is counted beside its passed call, so the marker test
+    # shows as one of the two passes and as the one error. Read by key, so a
+    # counted warning or another outcome does not break the match.
+    counts = _summary_counts(output)
+    assert counts.get("passed") == 2 and counts.get("error") == 1, (counts, output)
+    assert proc.returncode == 1, output
+    assert ("ERROR test_marker_rig.py::test_leaves_a_marker_under_an_importer_id"
+            in output), output
+    assert "fixtures.session_marker.fresh_session_id" in output, output
+    assert not marker.exists(), "the guard failed the test but left its marker behind"
+
+
+def test_two_tests_get_two_marker_directories(marker_rig):
+    """Each of the rig's two tests records the marker directory it was
+    given. RED WHEN the tests share one marker directory, so a marker one
+    test writes is the "already attempted" the next one reads."""
+    proc, folder = marker_rig
+    output = proc.stdout + proc.stderr
+    directories = [Path(line) for line in (folder / "marker-dirs.txt").read_text().splitlines()]
+    assert len(directories) == 2, (directories, output)  # control: both rig tests ran and recorded
+    assert directories[0] != directories[1], directories
+    assert {directory.parent.name for directory in directories} == {"markers"}, directories

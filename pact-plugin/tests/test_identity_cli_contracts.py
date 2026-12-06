@@ -3604,6 +3604,109 @@ def test_only_placed_here_moves_the_memories_a_session_recorded_here_wrote(
     }
 
 
+@pytest.mark.parametrize("placed_by", ["sessions", "files"])
+def test_a_holding_folder_bucket_two_sibling_bare_repositories_wrote_is_shared(
+    identity_env, store, monkeypatch, capfd, caplog, placed_by
+):
+    """repos/a.git and repos/b.git are bare, each with a worktree and no
+    remote. A release that named such a worktree after the folder holding
+    its bare directory filed both under 'repos'; each now has its own id
+    ('a', 'b'), and 'repos' is their old bucket. RED WHEN, from either
+    worktree, that bucket is read, is left unnamed on stdout or stderr, is
+    offered a whole-bucket move without the user's approval, or its
+    placed-only move takes the sibling's memory."""
+    from fixtures.identity_git import run_git, seed_session_evidence
+    from scripts import memory_api
+
+    config = identity_env / "home" / ".claude"
+    trees = {}
+    for name in ("a", "b"):
+        bare = identity_env / "repos" / f"{name}.git"
+        run_git("clone", "-q", "--bare", str(make_repo(identity_env / "src" / name)), str(bare), cwd=identity_env)
+        run_git("remote", "remove", "origin", cwd=bare)
+        trees[name] = identity_env / "work" / name
+        run_git("worktree", "add", "-q", str(trees[name]), cwd=bare)
+        if placed_by == "sessions":
+            seed_session_evidence(config, trees[name], f"sess-{name}")
+            _seed_session_memory(store, "repos", f"mem-{name}", f"sess-{name}")
+        else:
+            (trees[name] / "f.py").write_text("x\n", encoding="utf-8")
+            _seed_linked(store, "repos", f"mem-{name}", [str(trees[name] / "f.py")])
+    def from_tree(name):
+        for registry in memory_api._notice_registries():
+            registry.clear()
+        memory_api._LEGACY_SCOPE_CACHE.clear()
+        monkeypatch.chdir(trees[name])
+        caplog.clear()
+        with caplog.at_level("WARNING", logger=memory_api.__name__):
+            code, listed = _cli(["list", "--db-path", str(store)], capfd)
+        assert code == 0, listed
+        return listed
+
+    for name in ("a", "b"):
+        listed = from_tree(name)
+        assert listed["result"] == [], listed
+        legacy = listed["legacy_scope"]
+        assert (legacy["candidate"], legacy["included"]) == ("repos", False), legacy
+        command = legacy["rekey"]
+        assert f" --from=repos --to={name} --only-placed-here " in command, command
+        (notice,) = [text for text in caplog.messages if text.startswith("legacy project bucket 'repos'")]
+        assert "is NOT in this read scope" in notice and command in notice, notice
+        assert notice.count("project-id rekey --from") == 1, notice
+        whole = ["project-id", "rekey", "--from=repos", f"--to={name}", "--apply", "--db-path", str(store)]
+        refused, refusal = _cli(whole, capfd)
+        assert (refused, refusal["error"]) == (1, "REKEY_REFUSED"), refusal
+    assert _placed_rows(store)["memories"] == {"mem-a": "repos", "mem-b": "repos"}
+    monkeypatch.chdir(trees["a"])
+    code, applied = _cli(
+        ["project-id", "rekey", "--from=repos", "--to=a", "--only-placed-here", "--apply",
+         "--db-path", str(store)], capfd,
+    )
+    assert code == 0 and applied["result"]["memories"] == 1, applied
+    assert _placed_rows(store)["memories"] == {"mem-a": "a", "mem-b": "repos"}
+    # What is left in 'repos' is b's alone: a no longer sees a bucket to
+    # judge its own, and b reads it.
+    assert [row["id"] for row in from_tree("a")["result"]] == ["mem-a"]
+    assert [row["id"] for row in from_tree("b")["result"]] == ["mem-b"]
+
+
+def test_a_holding_folder_bucket_nothing_places_is_named_with_its_command(
+    identity_env, store, monkeypatch, capfd, caplog
+):
+    """The old 'repos' bucket of a worktree of bare repos/a.git, holding a
+    memory with no recorded session and no file row: nothing shows whose it
+    is, as for any two checkouts that shared a folder name, so the whole
+    move runs with a warning; refusing it would strand the rows. RED WHEN it
+    is read, or is missing from stdout or stderr, or is named with no
+    command, or the notice and the move drop the warning that another
+    checkout may have written the row."""
+    from fixtures.identity_git import run_git
+    from scripts import memory_api
+
+    bare = identity_env / "repos" / "a.git"
+    run_git("clone", "-q", "--bare", str(make_repo(identity_env / "src" / "a")), str(bare), cwd=identity_env)
+    run_git("remote", "remove", "origin", cwd=bare)
+    tree = identity_env / "work" / "a"
+    run_git("worktree", "add", "-q", str(tree), cwd=bare)
+    _seed_session_memory(store, "repos", "mem-x", None)
+    monkeypatch.chdir(tree)
+    with caplog.at_level("WARNING", logger=memory_api.__name__):
+        code, listed = _cli(["list", "--db-path", str(store)], capfd)
+    assert code == 0 and listed["result"] == [], listed
+    legacy = listed["legacy_scope"]
+    assert (legacy["candidate"], legacy["unproven"], legacy["unproven_reason"]) == ("repos", True, "no_session"), legacy
+    command = legacy["rekey"]
+    assert " --from=repos --to=a " in command and "--only-placed-here" not in command, command
+    (notice,) = [text for text in caplog.messages if text.startswith("legacy project bucket 'repos'")]
+    assert "is NOT in this read scope" in notice and command in notice, notice
+    assert "may have been written by a different checkout with the same folder name" in notice, notice
+    code, moved = _cli(["project-id", "rekey", "--from=repos", "--to=a", "--apply", "--db-path", str(store)], capfd)
+    assert code == 0 and moved["result"]["memories"] == 1, moved
+    (warning,) = moved["result"]["warnings"]
+    assert "a different checkout with the same folder name may have written them" in warning, warning
+    assert _placed_rows(store)["memories"] == {"mem-x": "a"}
+
+
 def test_a_session_placed_memory_with_a_file_row_elsewhere_stays(
     two_widgets, identity_env, store, monkeypatch, capfd
 ):
@@ -4296,6 +4399,10 @@ def test_an_applied_rekey_that_left_vectors_behind_lets_the_next_command_move_th
     _seed(store, "old", memory_id="old00001", path="rel.py")
     real = database.rekey_project
 
+    # THE COUNT IS INJECTED: the store here has no vector table, so the real
+    # move leaves none pending. A real pending vector is counted in
+    # tests/test_rekey_vector_count_bound.py
+    # (test_an_unopened_vector_table_marks_the_pending_count_as_a_bound).
     def moved(*args, **kwargs):
         counters = real(*args, **kwargs)
         counters["vectors_pending"] = pending
@@ -4349,6 +4456,10 @@ def test_an_applied_rekey_whose_marker_cannot_be_removed_still_succeeds_and_name
     _seed(store, "old", memory_id="old00001", path="rel.py")
     real = database.rekey_project
 
+    # THE COUNT IS INJECTED: the store here has no vector table, so the real
+    # move leaves none pending. A real pending vector is counted in
+    # tests/test_rekey_vector_count_bound.py
+    # (test_an_unopened_vector_table_marks_the_pending_count_as_a_bound).
     def moved(*args, **kwargs):
         counters = real(*args, **kwargs)
         counters["vectors_pending"] = 1
@@ -4363,7 +4474,8 @@ def test_an_applied_rekey_whose_marker_cannot_be_removed_still_succeeds_and_name
             raise PermissionError(13, "Permission denied")
 
         monkeypatch.setattr(memory_init, "_unlink_marker", refuse)
-    else:
+    mode = marker.parent.stat().st_mode
+    if fault == "read-only-folder":
         marker.parent.chmod(0o555)
     from scripts.cli import main
 
@@ -4372,7 +4484,8 @@ def test_an_applied_rekey_whose_marker_cannot_be_removed_still_succeeds_and_name
             main(["project-id", "rekey", "--from=old", "--to=github.com/o/proj", "--apply",
                   "--from-another-repository", "--db-path", str(store)])
     finally:
-        marker.parent.chmod(0o755)
+        if fault == "read-only-folder":
+            marker.parent.chmod(mode)
     captured = capfd.readouterr()
     assert exit_info.value.code == 0, captured.err
     envelope = json.loads(captured.out)
@@ -4387,13 +4500,14 @@ def test_an_applied_rekey_whose_marker_cannot_be_removed_still_succeeds_and_name
     assert f"warning: {warning}" in captured.err, captured.err
 
 
-@pytest.mark.parametrize("status", ["wrote", "kept", "empty"])
+@pytest.mark.parametrize("status, written", [("wrote", 1), ("wrote", 2), ("kept", 0), ("empty", 0)])
 def test_a_fault_in_the_sync_report_says_what_the_sync_did_to_the_section(
-    identity_env, store, monkeypatch, capfd, status
+    identity_env, store, monkeypatch, capfd, status, written
 ):
     """The report's reads run after the sync. RED WHEN a store fault in them
     says the section was written although the sync kept it (an entry it may
-    not clear) or left it (nothing to write), or says neither."""
+    not clear) or left it (nothing to write), says neither, or counts one
+    written entry as "1 entries"."""
     from scripts import cli
 
     repo = make_repo(identity_env / "proj", remote="https://github.com/o/proj.git")
@@ -4401,6 +4515,8 @@ def test_a_fault_in_the_sync_report_says_what_the_sync_did_to_the_section(
     original = "# proj\n"
     if status == "wrote":
         _seed(store, "github.com/o/proj", memory_id="canon001", path="a.py")
+        if written == 2:
+            _seed(store, "github.com/o/proj", memory_id="canon002", path="b.py")
     elif status == "kept":
         # A hidden folder-name bucket and a section entry naming a row it
         # does not hold: the sync may not clear it.
@@ -4418,7 +4534,11 @@ def test_a_fault_in_the_sync_report_says_what_the_sync_did_to_the_section(
     assert (code, envelope["error"]) == (3, "SYSTEM_ERROR"), envelope
     message = envelope["message"]
     said = {
-        "wrote": "the Working Memory section was written with 1 entries; only this report of it failed.",
+        "wrote": (
+            "the Working Memory section was written with "
+            + {0: "0 entries", 1: "1 entry", 2: "2 entries"}[written]
+            + "; only this report of it failed."
+        ),
         "kept": (
             "the Working Memory section holds an entry the sync may not clear and was kept "
             "as it was; only this report of it failed."
@@ -4451,6 +4571,63 @@ def _folder_under_a_user_setting(root, monkeypatch, setting, folder="proj"):
 
 
 _SETTING_HIDDEN_NOTICE = "this folder's own folder-name bucket"
+
+
+@pytest.mark.parametrize("named, status", [("own000001", "wrote"), ("foreign00001", "kept")])
+def test_the_bucket_a_folder_name_setting_hides_is_a_hidden_bucket_to_sync(
+    identity_env, store, monkeypatch, capfd, named, status
+):
+    """Under a folder-name user setting with no rows of its own, the
+    folder's own bucket is hidden and reported as `setting_hidden_folder`.
+    RED WHEN sync leaves a section whose every entry names a row of that
+    bucket (it must be rewritten with none, `wrote`), or clears a section
+    holding an entry that names a row of another bucket (`kept`)."""
+    from scripts.working_memory import WORKING_MEMORY_COMMENT
+
+    where = _folder_under_a_user_setting(identity_env, monkeypatch, "othername")
+    _seed(store, "proj", memory_id="own000001", path="a.py")
+    _seed(store, "elsewhere", memory_id="foreign00001", path="z.py")
+    target = where / "CLAUDE.md"
+    original = TestTheSyncHelpMatchesWhatSyncReports.STALE.format(memory_id=named)
+    target.write_text(original, encoding="utf-8")
+    code, envelope = _cli(["sync", "--db-path", str(store), "--claude-md-root", str(where)], capfd)
+    assert code == 0, envelope
+    assert envelope["setting_hidden_folder"] == {"id": "proj", "memory_count": 1}, envelope
+    assert envelope["result"]["sync_status"] == status, envelope
+    text = target.read_text(encoding="utf-8")
+    if status == "kept":
+        assert text == original
+    else:
+        assert "an old folder-name memory" not in text and WORKING_MEMORY_COMMENT in text
+
+
+@pytest.mark.parametrize("git", ["absent", "exits-1"])
+def test_a_repository_git_cannot_answer_for_declines_and_is_not_worded_as_a_folder(
+    identity_env, store, monkeypatch, capfd, caplog, tmp_path, git
+):
+    """A real repository under a canonical user-scope setting, with git off
+    PATH or exiting non-zero. RED WHEN the session takes the setting's id
+    and its folder-name bucket is judged with the wording for a folder git
+    names no repository for, instead of declining at the `.git` marker."""
+    from fixtures.identity_git import run_git, seed_session_evidence
+    from scripts import memory_api
+
+    where = _folder_under_a_user_setting(identity_env, monkeypatch, "user.example.com/me/pinned")
+    run_git("init", "-q", cwd=where)
+    seed_session_evidence(identity_env / "home" / ".claude", where, "legacy-session")
+    _seed_session_memory(store, "proj", "row000001", "legacy-session")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    if git == "exits-1":
+        (bindir / "git").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        (bindir / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir))
+    with caplog.at_level("WARNING", logger=memory_api.__name__):
+        code, envelope = _cli(["list", "--db-path", str(store)], capfd)
+    assert code == 0 and envelope["result"] == [], envelope
+    assert not [text for text in caplog.messages if "git names no repository" in text], caplog.messages
+    assert "legacy_scope" not in envelope, envelope
+    assert envelope["identity_declined"]["decline_reason"]["reason"] == "broken_git_marker", envelope
 
 
 @pytest.mark.parametrize("verb", [["list"], ["search", "x"], ["sync"]])
@@ -4493,7 +4670,7 @@ def test_a_folder_name_setting_names_the_folders_own_bucket_it_hides(
 
 
 @pytest.mark.parametrize(
-    "shape", ["own-name", "empty-bucket", "canonical-setting", "supplied-id", "home-landing", "one-memory"]
+    "shape", ["own-name", "empty-bucket", "canonical-setting", "supplied-id", "another-source", "one-memory"]
 )
 def test_only_a_populated_bucket_a_folder_name_setting_hides_is_named(
     identity_env, store, monkeypatch, capfd, caplog, shape
@@ -4503,11 +4680,12 @@ def test_only_a_populated_bucket_a_folder_name_setting_hides_is_named(
     folder's own bucket holds nothing. canonical-setting: the setting is a
     canonical id, so the folder's bucket is judged like any legacy bucket
     and reported as `legacy_scope`. supplied-id: the id is passed by the
-    caller, not set. home-landing: the same folder and store read as a
-    session that landed in the home folder (the other source whose
-    folder-name id is not judged; its two fields are set on the instance), so
-    no setting hid the bucket. one-memory: the hidden bucket holds one row
-    (singular). RED WHEN any but one-memory carries the record or the
+    caller, not set. another-source: the same folder, store and id with the
+    source and home-landing fields of a session that landed in the home
+    folder set on the instance by hand (the resolver gives such a session
+    its own folder's name, so it cannot build this state): the record and
+    the notice are for the user setting alone. one-memory: the hidden bucket
+    holds one row (singular). RED WHEN any but one-memory carries the record or the
     notice, or a bucket other than the id in force is read."""
     from scripts import memory_api
     from scripts.memory_api import PACTMemory
@@ -4520,7 +4698,7 @@ def test_only_a_populated_bucket_a_folder_name_setting_hides_is_named(
     with caplog.at_level("WARNING", logger=memory_api.__name__):
         if shape == "supplied-id":
             memory = PACTMemory(project_id="othername", db_path=store)
-        elif shape == "home-landing":
+        elif shape == "another-source":
             memory = PACTMemory(db_path=store)
             assert memory._project_id_source == "user setting"  # control: the fields below are what differ
             memory._project_id_source, memory._project_home_landing = "cwd", True
@@ -4536,7 +4714,7 @@ def test_only_a_populated_bucket_a_folder_name_setting_hides_is_named(
         return
     assert memory.setting_hidden_folder_bucket() is None
     assert named == [], named
-    if shape in ("supplied-id", "home-landing"):
+    if shape in ("supplied-id", "another-source"):
         return
     assert "setting_hidden_folder" not in envelope, envelope
     in_view = [row["id"] for row in envelope["result"]]
@@ -4650,8 +4828,9 @@ _INSTRUCTION_SENTENCES = {
         "names, by its Memory ID, a row of a bucket this read hides for this "
         "checkout (the old folder-name bucket when unproven or excluded, a "
         "case variant or ambiguous match of it, a submodule's suppressed "
-        "name, or an earlier canonical id of this repository) has the "
-        "section rewritten with none, and `sync_status` is `wrote`.",
+        "name, an earlier canonical id of this repository, or the folder's own "
+        "bucket that a folder-name user setting hides) has the section "
+        "rewritten with none, and `sync_status` is `wrote`.",
     ),
     # The secretary's binding rule, one entry per sentence the count arm
     # acts out: where the scope comes from, what an included-unverified

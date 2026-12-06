@@ -1827,6 +1827,35 @@ def git_dir_own_name(common: Any) -> str:
     return path.name
 
 
+def bare_repository_name(common: Any) -> str:
+    """The folder-name id of a repository with no portable origin whose
+    resolved git dir `common` is bare. THE ONE COPY: `own_folder_name` and
+    `project_identity.repository_folder_name` both end here.
+
+    The bare directory's own name with ONE trailing `.git` removed
+    (`repos/a.git` gives `a`, `a.git.git` gives `a.git`; the match is
+    case-sensitive, so `a.GIT` stays `a.GIT`). When what is left is empty or
+    starts with a dot (`proj/.bare`, a bare `proj/.git`, `..git`,
+    `.git.git`), the directory is named for its role and the folder holding
+    it is the project: that folder's name (`proj`). The same when what is
+    left is a name no id may be (`_unusable_identifier`: a control character
+    or a lone surrogate, as in a directory named with a tab): a session
+    under such an id reads nothing, so the name such a repository had before
+    is kept. The holding folder's name is returned as it is, unchecked, as
+    before. `""` when that folder has
+    no name either; the caller supplies its own last name, so no id is empty.
+    No other name is read as a role: `proj/bare.git` gives `bare`. A trailing
+    dot or space is part of the name. Whether `common` is bare is the
+    caller's question (`core_bare_answer`). Reads no file but the path.
+    Never raises."""
+    name = Path(common).name
+    if name.endswith(".git"):
+        name = name[: -len(".git")]
+    if not name.startswith(".") and not _unusable_identifier(name):
+        return name
+    return common_dir_parent_name(common)
+
+
 def core_bare_answer(common: Any) -> Optional[bool]:
     """`core.bare` from the git dir's own `config` file, with the answers
     `project_identity._git_dir_is_bare` takes from `git config --local
@@ -2012,9 +2041,14 @@ def own_folder_name(directory: str, cache: Optional[Dict[Any, Any]] = None) -> A
     files under after this change: its git dir's own name when that git dir
     is not `<directory>/.git` and the repository is not bare
     (`git_dir_own_name`, `core_bare_answer`); for a worktree of a bare
-    repository, the name of the folder holding the bare directory
-    (`common_dir_parent_name`), or the worktree's own name when that folder
-    has none; else the folder's name. An
+    repository, the bare directory's name (`bare_repository_name`:
+    `repos/a.git` gives `a`, `proj/.bare` gives `proj`), or the worktree's
+    own name when that gives none; else the folder's name. `directory` is a
+    checkout found by its `.git` entry (the one caller, the rival check
+    `_foreign_kind`, passes what `_nearest_checkout` returns), so a bare
+    directory itself is never asked about here and has no branch: asked
+    anyway, it would answer the directory's full name (`a.git`), where
+    `project_identity.repository_folder_name` answers `a`. An
     unreadable `core.bare` takes the git dir's name, which the rival check
     adds to the folder's name rather than replacing it.
     UNKNOWN_NAME when its `.git` cannot be read. Read from files, cached in
@@ -2028,11 +2062,10 @@ def own_folder_name(directory: str, cache: Optional[Dict[Any, Any]] = None) -> A
     elif common is None or os.path.dirname(os.path.realpath(common)) == os.path.realpath(directory):
         name = os.path.basename(directory)
     elif core_bare_answer(os.path.realpath(common)) is True:
-        # A worktree of a bare repository files under the name of the folder
-        # that holds the bare directory, as
-        # `project_identity.repository_folder_name` gives it (its own name
-        # when that folder has none).
-        name = common_dir_parent_name(os.path.realpath(common)) or os.path.basename(directory)
+        # A worktree of a bare repository files under the bare directory's
+        # name, from the helper `project_identity.repository_folder_name`
+        # calls too (its own name when the helper gives none).
+        name = bare_repository_name(os.path.realpath(common)) or os.path.basename(directory)
     else:
         name = git_dir_own_name(os.path.realpath(common))
     if cache is not None:
@@ -2301,7 +2334,7 @@ def folded_github_id(value: Any, what: str) -> Any:
     Any
     other host's value is returned unchanged except that, as for every
     value holding a `/`, leading and trailing spaces are stripped first, as a
-    pin's are; a non-string is returned unchanged, and so is a value with no
+    pin's are, and a numeric port is judged by its number (below); a non-string is returned unchanged, and so is a value with no
     `/` (a folder name, even one that spells a GitHub host), SPACES
     INCLUDED: a folder's sessions read the bucket named by the folder's
     name as it is spelled, so a stripped name would be another bucket. THE
@@ -2322,8 +2355,16 @@ def folded_github_id(value: Any, what: str) -> Any:
     naming `what` for a GitHub-host value whose port is not ASCII digits
     (`github.com:22a/o/r`, and `github.com:Own/Repo`, a userless scp-style
     remote typed as an id): rows filed under it are rows no session reads.
-    A GitHub-host value on another numeric port that is no canonical id
-    (`github.com:81/`) is returned as written, as any other host's is."""
+    A numeric port is judged by its number on every host, as a remote's is:
+    leading zeros are dropped first (`github.com:022/o/r` is
+    `github.com/o/r`, `github.com:081/o/r` is `github.com:81/o/r`,
+    `h.example:081/o/r` is `h.example:81/o/r`), and a number that is 0 or
+    over 65535 raises ValueError naming `what`, since no remote names such
+    a port. Nothing else about another host's value is judged: a port that
+    is not ASCII digits, a second `:`, a scheme's default port and a value
+    with nothing before its `:` are returned as written. A GitHub-host
+    value on another numeric port that is no canonical id (`github.com:81/`)
+    is returned as written but for those zeros."""
     if not isinstance(value, str):
         return value
     if not value.strip(" "):
@@ -2337,23 +2378,38 @@ def folded_github_id(value: Any, what: str) -> Any:
     if ";" in value:
         raise ValueError(f"{what} {PATH_PARAMETER_RULE}")
     host, colon, port = hostport.partition(":")
-    if host.lower() not in ("github.com", "www.github.com", "ssh.github.com"):
+    github = host.lower() in ("github.com", "www.github.com", "ssh.github.com")
+    if not github and not (host and port and port.isascii() and port.isdigit()):
         return value
-    if _unusable_identifier(value):
+    if github and _unusable_identifier(value):
         raise ValueError(
             f"{what} holds a control character or a lone surrogate, so it "
             "names no bucket."
         )
-    if ":" in port:
+    if github and ":" in port:
         raise ValueError(
             f"{what} names no GitHub repository: it holds a second ':' before "
             "its path, and a host takes one port."
         )
-    if port and not (port.isascii() and port.isdigit()):
+    if github and port and not (port.isascii() and port.isdigit()):
         raise ValueError(
             f"{what} names no GitHub repository: the text after its ':' is "
             "not a port number. A GitHub id is spelled github.com/owner/repo."
         )
+    if port:
+        # The port is judged by its number on every host, as a remote's is
+        # (`project_identity.normalize_remote_url`): `:022` is port 22.
+        number = port.lstrip("0")
+        if not number or len(number) > 5 or int(number) > 65535:
+            raise ValueError(
+                f"{what} names no repository: its port is not a number "
+                "from 1 to 65535, so no remote names it."
+            )
+        if number != port:
+            port = number
+            value = f"{host}:{port}{slash}{path}"
+    if not github:
+        return value
     if github_default_port(host.lower(), colon, port):
         # An empty port (`github.com:/o/r`) is no canonical id, so it is
         # dropped before the pin's reader sees it; the rule is the pin's.
@@ -2363,9 +2419,12 @@ def folded_github_id(value: Any, what: str) -> Any:
         return pin_spelled
     if not colon or github_default_port(host.lower(), colon, port):
         raise ValueError(f"{what} names no GitHub repository: {GITHUB_ID_RULE}")
-    # A GitHub host on another port is another endpoint, so a value there that
-    # is no canonical id (`github.com:81/`) is returned as written, as any
-    # other host's value is.
+    # A GitHub host on a port that is no scheme's default. A remote there
+    # declines (`project_identity` judges the endpoint before the port
+    # folds), so only a pin gives a session such an id; a canonical one was
+    # returned above as the pin spells it. A value there that is no canonical
+    # id (`github.com:81/`) is returned as written, its port without leading
+    # zeros, as any other host's value is.
     return value
 
 
@@ -2567,7 +2626,8 @@ def _foreign_kind(
     (a) Its nearest checkout is not nested inside a gate root, and that
     checkout's pre-change name, its folder's name or its folder-name id
     (`own_folder_name`: its git dir's own name for a `--separate-git-dir`
-    checkout) is the bucket's, or
+    checkout, the bare directory's name for a worktree of a bare repository)
+    is the bucket's, or
     its name cannot be read: a rival checkout. Under folder-name keying a checkout with another name could
     only have written another bucket, so a row in it is a cross-reference,
     whether the checkout lies elsewhere or around a root (a `$HOME` dotfiles

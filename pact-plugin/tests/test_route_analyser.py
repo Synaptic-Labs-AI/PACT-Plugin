@@ -1437,7 +1437,9 @@ def _store_work_taint_for(fingerprint: tuple) -> tuple:
 def _table_sizes(graph) -> dict:
     """{table: (entries, items its entries hold)} for each dict the graph
     keeps: what a module loaded into it, or a row written into one of its
-    tables, changes."""
+    tables, changes. Sizes only: a change that leaves every size as it was
+    (one entry replaced by another, a held node edited in place) is not
+    seen."""
     return {
         name: (len(table), sum(len(held) for held in table.values() if hasattr(held, "__len__")))
         for name, table in vars(graph).items() if isinstance(table, dict)
@@ -1916,6 +1918,10 @@ class TestEveryRouteEntryConditionIsARoute:
         ),
         ("call", "git_dir_own_name"): (
             "names a --separate-git-dir repository's folder-name id from its git dir's path, "
+            "which the identity already resolved; it reads no input"
+        ),
+        ("call", "bare_repository_name"): (
+            "database's one copy of the name of a bare repository, from its git dir's path, "
             "which the identity already resolved; it reads no input"
         ),
         ("call", "core_bare_answer_from"): (
@@ -3910,12 +3916,16 @@ def test_a_walrus_in_a_function_is_no_module_binding():
     assert not {"inner", "late", "attr"} & set(found), found
 
 
-def test_a_relative_import_above_its_package_names_no_callable():
+def test_a_relative_import_in_a_function_is_read_as_the_loader_reads_it():
     """`_imported_callable` reads a relative import against the importing
-    module's package: one that climbs past the top package names nothing it
-    can follow, and a package's `__init__` (named by the package) is the
-    package itself. RED WHEN a plain module's import is read against the
-    module's own name, or an `__init__`'s one level above its package."""
+    module's package, by the rule `load` uses (`_relative_base`): a
+    package's `__init__` (named by the package) is the package itself, an
+    import that lands on the top names a top-level module, which is where a
+    memory script named by its file stem finds its siblings, and one that
+    climbs past the top names nothing it can follow. RED WHEN a plain
+    module's import is read against the module's own name, an `__init__`'s
+    one level above its package, or a script's `from .sibling import f` is
+    refused."""
     import ast
     from pathlib import Path
 
@@ -3926,13 +3936,48 @@ def test_a_relative_import_above_its_package_names_no_callable():
         def follow(self, name):
             return ("pkg", name)
 
-    function = ast.parse("def f():\n    from .. import helper\n    from . import local\n").body[0]
-    assert _imported_callable(Graph(), "pkg.m", function, "helper") is None
+    function = ast.parse(
+        "def f():\n    from .. import helper\n    from . import local\n"
+        "    from ... import far\n    from .sibling import fn\n"
+    ).body[0]
     # control: an import inside the package is followed
     assert _imported_callable(Graph(), "pkg.m", function, "local") == [("pkg.m", function, ("pkg", "pkg.local"))]
-    # the package's `__init__`: `.` is the package, `..` is above the top
+    # one level above the package is the top: a top-level module, as `load` reads it
+    assert _imported_callable(Graph(), "pkg.m", function, "helper") == [("pkg.m", function, ("pkg", "helper"))]
+    assert _imported_callable(Graph(), "pkg.m", function, "far") is None
+    # the package's `__init__`: `.` is the package, `..` is the top
     assert _imported_callable(Graph(), "pkg", function, "local") == [("pkg", function, ("pkg", "pkg.local"))]
-    assert _imported_callable(Graph(), "pkg", function, "helper") is None
+    assert _imported_callable(Graph(), "pkg", function, "helper") == [("pkg", function, ("pkg", "helper"))]
+    # a module named by its stem: its siblings are top-level modules
+    assert _imported_callable(Graph(), "m", function, "fn") == [("m", function, ("pkg", "sibling.fn"))]
+    assert _imported_callable(Graph(), "m", function, "local") == [("m", function, ("pkg", "local"))]
+    assert _imported_callable(Graph(), "m", function, "helper") is None
+
+
+def test_the_loader_and_the_function_reader_read_one_relative_import_alike(tmp_path, monkeypatch):
+    """A real project of a package and a module named by its stem: a
+    function-level relative import names the def that the same import at
+    module level names. RED WHEN the two readers take different bounds, or
+    a module imported from the top is read as a name from outside the
+    project."""
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    (tmp_path / "pkg" / "side.py").write_text("def fn():\n    return 1\n")
+    (tmp_path / "side.py").write_text("def fn():\n    return 2\n")
+    (tmp_path / "pkg" / "m.py").write_text("from .side import fn\n\ndef f():\n    from .side import fn\n")
+    (tmp_path / "stem.py").write_text(
+        "from .side import fn\n\ndef f():\n    from .side import fn\n    from . import side\n")
+    monkeypatch.setattr(route_analyser, "_PROJECT_ROOTS", (tmp_path,))
+    graph = route_analyser._DetectionGraph()
+    for module, target in (("pkg.m", ("pkg.side", "fn")), ("stem", ("side", "fn"))):
+        assert graph.load(module)
+        function = graph.defs[(module, "f")]
+        assert graph.follow(graph.aliases[module]["fn"]) == target  # control: the loader's reading
+        assert _imported_callable(graph, module, function, "fn") == [(module, function, target)]
+    # `from . import side` at the top names the project module `side`: a
+    # project object that is no function, not a name from outside the project
+    assert _imported_callable(graph, "stem", graph.defs[("stem", "f")], "side") is None
+    assert _imported_callable(graph, "stem", graph.defs[("stem", "f")], "absent") is None  # control: no such import
 
 
 # The shared code readers (fixtures/code_readers.py) the analyser and the
@@ -4190,7 +4235,10 @@ def test_a_function_used_as_a_value_is_still_read(tmp_path, monkeypatch, use, wh
 
 
 _DEFINED_AGAIN = {
-    # A property's getter stays in use beside its setter.
+    # A property's getter stays in use beside its setter. The caller reaches
+    # the name with a call, which a real property does not take: the census
+    # does not follow an attribute read to a property, so this row shows that
+    # the name holds both definitions, not that a read reaches the getter.
     "a property's getter and setter": (
         "import os\n\nclass K:\n    @property\n    def root(self):\n        return os.environ.get('FIRST')\n\n"
         "    @root.setter\n    def root(self, value):\n        self._root = os.environ.get('SECOND')\n\n"
@@ -4211,10 +4259,32 @@ _DEFINED_AGAIN = {
 def test_a_name_defined_again_with_a_decorator_is_read_as_both(tmp_path, monkeypatch, form):
     """A module or class body that defines a name twice, with a decorator on
     either definition, has both read: a decorator can keep the first in use.
-    RED WHEN the later definition replaces the first there, so a property's
-    getter is never read; or when two plain definitions are both read."""
+    RED WHEN the later definition replaces the first there, so the body of
+    a property's getter is left out; or when two plain definitions are both
+    read."""
     source, expected = _DEFINED_AGAIN[form]
     assert _env_conditions(tmp_path, monkeypatch, source) == expected, form
+
+
+def test_a_method_defined_again_with_a_decorator_keeps_its_class(tmp_path, monkeypatch):
+    """The one def that holds a getter and its setter is still a method of
+    their class, so a call on an attribute of `self` in the setter is
+    reported as a call to no function, as it is in a method defined once
+    (the control). The caller names the property with a call, as the
+    property row of `_DEFINED_AGAIN` does. RED WHEN the merged def is read
+    as a function of no class, which skips that call."""
+    setter = "    def root(self, value):\n        self.store.write(value)\n\n"
+    caller = "def caller():\n    return K.root()\n"
+    report = ("call", "<call to no function pkg.m: self.store.write>")
+    (tmp_path / "once").mkdir()
+    once = _single_module_inputs(tmp_path / "once", monkeypatch, "class K:\n" + setter + caller)
+    assert report in once, once  # control
+    (tmp_path / "twice").mkdir()
+    twice = _single_module_inputs(
+        tmp_path / "twice", monkeypatch,
+        "class K:\n    @property\n    def root(self):\n        return self._root\n\n    @root.setter\n" + setter + caller,
+    )
+    assert report in twice, twice
 
 
 def test_control_a_name_defined_once_under_a_condition_reports_nothing(tmp_path, monkeypatch):

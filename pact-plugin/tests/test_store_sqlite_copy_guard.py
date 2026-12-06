@@ -35,6 +35,17 @@ BARE_MEMORY_MODULES = frozenset({
     "database", "memory_api", "memory_init", "embedding_catchup", "working_memory", "setup_memory",
 })
 
+def _tree(path):
+    """The parsed module at `path`, or an empty module when the file is gone:
+    another test process may plant and remove a file under `tests/` between a
+    walk listing it and reading it, and a file that no longer exists holds no
+    import."""
+    try:
+        return ast.parse(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return ast.parse("")
+
+
 def _imports(tree):
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -59,7 +70,7 @@ def _store_fixtures(directory=None):
     """The fixtures modules (of `directory`, the suite's fixtures by default)
     that reach the store, directly or through another fixtures module."""
     directory = TESTS / "fixtures" if directory is None else directory
-    trees = {path.stem: ast.parse(path.read_text(encoding="utf-8")) for path in directory.glob("*.py")}
+    trees = {path.stem: _tree(path) for path in directory.glob("*.py")}
     found = {stem for stem, tree in trees.items() if _reads_the_store(tree, frozenset(), {})}
     while True:
         more = {stem for stem, tree in trees.items() if stem not in found and _imports_a_store_fixture(tree, found)}
@@ -81,7 +92,7 @@ def _store_helpers(directory=None):
     for path in directory.glob("*.py"):
         if path.name.startswith("test_") or path.stem in ("conftest", "__init__"):
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = _tree(path)
         functions = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
         outside = ast.Module(body=[node for node in tree.body if node not in functions], type_ignores=[])
         names = {"*"} if _reads_the_store(outside, fixtures, {}) else {
@@ -103,14 +114,15 @@ def _imports_the_memory_scripts(module, name):
 def _store_hooks(directory=None):
     """The hook modules that import the memory scripts anywhere, a function
     body included (`shared.backlog` imports `scripts.memory_api` where it
-    writes), each named as a test imports it: its dotted path below
-    `directory`, the plugin's `hooks/` by default."""
+    writes), each named by its dotted path below `directory`, the plugin's
+    `hooks/` by default (`shared.backlog`). `_reads_the_store` also takes
+    the spelling from the plugin root (`hooks.shared.backlog`)."""
     directory = HOOKS if directory is None else directory
     found = set()
     for path in directory.rglob("*.py"):
         if "__pycache__" in path.parts:
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = _tree(path)
         if any(_imports_the_memory_scripts(module, name) for module, name in _imports(tree)):
             found.add(".".join(path.relative_to(directory).with_suffix("").parts))
     return frozenset(found)
@@ -120,11 +132,14 @@ def _reads_the_store(tree, store_fixtures=None, store_helpers=None, store_hooks=
     """A module reads the store when it imports the memory scripts, a
     fixtures module that does, a name of a support module that does
     (`_store_helpers`; the whole module imported counts), or a hook module
-    that does (`_store_hooks`). NOT COVERED, kept as stated limits: a store
-    reached only through a conftest fixture argument (this reader follows
-    imports, and a fixture argument is not one), and a store reached through
-    a hook module that imports no memory script itself and gets there through
-    another hook module."""
+    that does (`_store_hooks`), spelled from the hooks folder
+    (`shared.backlog`) or from the plugin root (`hooks.shared.backlog`).
+    NOT COVERED, kept as stated limits: a store reached only through a
+    conftest fixture argument (this reader follows imports, and a fixture
+    argument is not one); a store reached through a hook module that imports
+    no memory script itself and gets there through another hook module; and
+    a module imported by a name built at run time (`importlib.import_module`)
+    or by a relative import."""
     if store_fixtures is None:
         store_fixtures = _store_fixtures()
     if store_helpers is None:
@@ -134,7 +149,8 @@ def _reads_the_store(tree, store_fixtures=None, store_helpers=None, store_hooks=
     if _imports_a_store_fixture(tree, store_fixtures):
         return True
     for module, name in _imports(tree):
-        if module in store_hooks or (name is not None and f"{module}.{name}" in store_hooks):
+        spelled = [module] if name is None else [module, f"{module}.{name}"]
+        if any(one.removeprefix("hooks.") in store_hooks for one in spelled):
             return True
         reaching = store_helpers.get(module)
         if reaching and (name is None or "*" in reaching or name in reaching):
@@ -165,7 +181,7 @@ def _offenders():
     for path in sorted(TESTS.rglob("*.py")):
         if "__pycache__" in path.parts:
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = _tree(path)
         if _reads_the_store(tree, store_fixtures, store_helpers) and _imports_stdlib_sqlite3(tree):
             found.add(path.relative_to(TESTS).as_posix())
     return found
@@ -205,6 +221,16 @@ def test_every_allowlisted_module_still_needs_its_entry():
     beside the memory scripts, so its entry has gone stale."""
     stale = sorted(set(ALLOWED) - _offenders())
     assert not stale, stale
+
+
+def test_a_file_removed_after_it_was_listed_reads_as_an_empty_module(tmp_path):
+    """RED WHEN a walk fails on a file another process removed after the walk
+    listed it."""
+    gone = tmp_path / "gone.py"
+    gone.write_text("import sqlite3\n", encoding="utf-8")
+    assert list(_imports(_tree(gone))) == [("sqlite3", None)]  # control: a file that exists is read
+    gone.unlink()
+    assert list(_imports(_tree(gone))) == []
 
 
 def test_the_guard_sees_both_import_shapes():
@@ -264,9 +290,10 @@ def test_the_guard_sees_a_store_reached_through_a_support_module(tmp_path):
 
 def test_the_guard_sees_a_store_reached_through_a_hook_module(tmp_path):
     """RED WHEN a module that imports a hook module that imports the memory
-    scripts (in any import shape, the hook's import inside a function
-    included) and the standard `sqlite3` escapes, or a hook module that
-    never imports them is counted."""
+    scripts (in any import shape, spelled from the hooks folder or from the
+    plugin root, the hook's import inside a function included) and the
+    standard `sqlite3` escapes, or a hook module that never imports them,
+    or one under another package of the same inner name, is counted."""
     (tmp_path / "shared").mkdir()
     (tmp_path / "shared" / "writer.py").write_text(
         "def save():\n    from scripts import memory_api\n    return memory_api\n"
@@ -282,6 +309,14 @@ def test_the_guard_sees_a_store_reached_through_a_hook_module(tmp_path):
         "import sqlite3\nimport top_hook\n": True,
         "import sqlite3\nfrom shared import reader\n": False,
         "import sqlite3\nfrom shared.reader import load\n": False,
+        # The same modules spelled from the plugin root.
+        "import sqlite3\nfrom hooks.shared import writer\n": True,
+        "import sqlite3\nfrom hooks.shared.writer import save\n": True,
+        "import sqlite3\nimport hooks.shared.writer\n": True,
+        "import sqlite3\nfrom hooks import top_hook\n": True,
+        "import sqlite3\nfrom hooks.shared import reader\n": False,
+        "import sqlite3\nfrom hooks.shared.reader import load\n": False,
+        "import sqlite3\nfrom other.shared.writer import save\n": False,
     }
     for source, offends in cases.items():
         tree = ast.parse(source)
@@ -629,7 +664,7 @@ def test_the_listed_plugin_modules_are_all_that_open_the_standard_sqlite3():
             or path.name.startswith("test_") or SCRIPTS in path.parents
         ):
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = _tree(path)
         if any(module.split(".")[0] == "sqlite3" for module, _name in _imports(tree)):
             found.add(relative.as_posix())
     listed = {"scripts/" + dotted.replace(".", "/") + ".py" for dotted in STDLIB_SQLITE3_USERS}
@@ -646,4 +681,4 @@ def test_a_plugin_module_that_opens_the_standard_sqlite3_counts():
     plugin = TESTS.parent
     for dotted in STDLIB_SQLITE3_USERS:
         path = plugin / "scripts" / (dotted.replace(".", "/") + ".py")
-        assert _imports_stdlib_sqlite3(ast.parse(path.read_text(encoding="utf-8"))), dotted
+        assert _imports_stdlib_sqlite3(_tree(path)), dotted

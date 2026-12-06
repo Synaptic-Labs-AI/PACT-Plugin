@@ -43,21 +43,40 @@ def _body(path: Path) -> str:
 
 def _between(path: Path, start: str, end: str) -> str:
     """The text between two anchors, which may themselves be headings, with
-    the heading lines inside it dropped. Both anchors sit outside a code
-    fence, so the region opens outside one."""
+    the heading lines inside it dropped. Both anchors must sit outside a code
+    fence, so the region opens outside one: an anchor inside a fence fails
+    here."""
     text = path.read_text(encoding="utf-8")
     assert start in text and end in text, (start, end)
-    return _flatten("\n".join(_text_body_lines(text.split(start, 1)[1].split(end, 1)[0])))
+    before, rest = text.split(start, 1)
+    region = rest.split(end, 1)[0]
+    for anchor, lead in ((start, before), (end, before + start + region)):
+        # A heading line is dropped outside a fence and kept inside one.
+        assert _text_body_lines(lead + "\n# probe")[-1] != "# probe", f"{anchor!r} sits inside a code fence"
+    return _flatten("\n".join(_text_body_lines(region)))
 
 
-def _sets_key(script: str, key: str, source: str | None = None) -> bool:
+def _sets_key(script: str, key: str, source: str | None = None, beside: str | None = None) -> bool:
     """Whether the memory script `script` (or `source`, when given) sets
     `key`: a dict literal holds it as a key, or a statement assigns to
     `<name>["<key>"]`. The key inside a string, a comment or a docstring does
-    not count, and neither does a read of it."""
+    not count, and neither does a read of it. With `beside`, only a dict
+    literal that holds both keys counts, either of them directly or in a dict
+    literal nested in it (a `**` spread), so one result is told from another
+    that sets the same key."""
     if source is None:
         source = (SKILL_DIR / "scripts" / script).read_text(encoding="utf-8")
     tree = ast.parse(source)
+    if beside is not None:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict):
+                held = {
+                    k.value for inner in ast.walk(node) if isinstance(inner, ast.Dict)
+                    for k in inner.keys if isinstance(k, ast.Constant)
+                }
+                if key in held and beside in held:
+                    return True
+        return False
     for node in ast.walk(tree):
         if isinstance(node, ast.Dict) and any(
                 isinstance(k, ast.Constant) and k.value == key for k in node.keys):
@@ -97,8 +116,10 @@ def test_no_region_reader_returns_a_heading(tmp_path):
     """RED WHEN a heading line inside the release section, inside a
     `_between` region or inside the store bar reaches a search, where it
     could satisfy the clause it names, or `_sets_key` takes a mention or a
-    read of a key for setting it. The control: the body line beside each
-    heading is returned, and each of the two ways of setting a key is read."""
+    read of a key for setting it, or `_between` accepts an anchor inside a
+    code fence, or `_sets_key` with `beside` credits one dict with a key
+    another dict sets. The control: the body line beside each heading is
+    returned, and each of the two ways of setting a key is read."""
     assert _release_section(
         f"## v{RELEASE}: title\n### The clause\nThe body.\n## v0.0.1\nOlder.\n"
     ) == "The body."
@@ -114,6 +135,15 @@ def test_no_region_reader_returns_a_heading(tmp_path):
     assert _sets_key("", "k", source='result = {"k": 1}\n')
     assert _sets_key("", "k", source='result["k"] = 1\n')
     assert not _sets_key("", "k", source='"""The "k" key."""\n# "k"\nvalue = result["k"]\ntext = \'"k"\'\n')
+    two = 'first = {"k": 1, "a": 2}\nsecond = {**({"k": 1} if w else {}), "b": 2}\n'
+    assert _sets_key("", "k", source=two, beside="a") and _sets_key("", "k", source=two, beside="b")
+    assert not _sets_key("", "k", source='first = {"k": 1, "a": 2}\nsecond = {"b": 2}\n', beside="b")
+    fenced = tmp_path / "fenced.md"
+    fenced.write_text("Start:\nBetween.\n```\nStop.\n```\nAfter.\n", encoding="utf-8")
+    assert _between(fenced, "Start:", "After.") == "Between. Stop."
+    for start, end in (("Start:", "Stop."), ("Stop.", "After.")):
+        with pytest.raises(AssertionError, match="sits inside a code fence"):
+            _between(fenced, start, end)
 
 
 def test_the_release_section_is_chosen_by_version():
@@ -432,9 +462,12 @@ class TestADeclinedIdentityIsReportedOnStdout:
         ) in rules
 
     def test_the_rekey_rules_name_the_warnings_list(self):
-        """RED WHEN the rekey result stops setting a `warnings` key and the
-        skill still sends the reader to it."""
-        assert _sets_key("cli.py", "warnings")
+        """RED WHEN the rekey result that carries the moved counts stops
+        setting a `warnings` key and the skill still sends the reader to it.
+        `only_placed_here` is a key only that result sets; the result for an
+        absent store sets `warnings` too and is not the one read here."""
+        assert _sets_key("cli.py", "warnings", beside="only_placed_here")
+        assert not _sets_key("cli.py", "store_absent", beside="only_placed_here")
         rules = _between(SKILL, "`project-id rekey` rules:", "Decline remedies.")
         assert "the result's warnings list" in rules
 
@@ -784,23 +817,51 @@ class TestTheNotesStateTheRemoteWriteAndStoreEdges:
         "that bucket holds memories a read names it once on stderr with its "
         "count, and list, search and sync carry it on stdout as "
         "setting_hidden_folder (id, memory_count), with no rekey command.",
+        "The folder's own bucket that a folder-name user-scope setting hides "
+        "counts among those rows.",
         "A folder whose .git file names another checkout's .git directory is "
         "declined by the memory store and accepted by the backlog, on purpose: "
         "the backlog file holds no memory rows, and its key is the folder "
         "holding the git dir, so that folder and the checkout it names share "
         "one backlog file, as a git init --separate-git-dir pair does.",
-        "A worktree of a bare repository with no usable remote is filed under "
-        "the name of the folder that holds the bare directory (proj for "
-        "proj/.bare with worktrees proj/main and proj/feature), the same for "
-        "every worktree and the same name as before this release, so its "
-        "existing memories stay in view; bare directories kept side by side in "
-        "one folder share that name unless pinned.",
+        "A bare repository with no usable remote is filed under its bare "
+        "directory's name without one trailing .git (a for repos/a.git), "
+        "the same from every worktree and from the bare directory itself, "
+        "so bare directories kept side by side in one folder each have "
+        "their own id.",
+        "A bare directory whose name is then empty, starts with a dot or holds "
+        "a control character is named for the folder that holds it (proj for "
+        "proj/.bare with "
+        "worktrees proj/main and proj/feature), the same name as before "
+        "this release, so its existing memories stay in view.",
+        "No other name is read that way: proj/bare.git is filed under "
+        "bare, as is every repository laid out so; a pin gives each its own "
+        "id.",
+        "Before this release a worktree of repos/a.git was filed under "
+        "repos. That bucket is now its old folder-name bucket and is judged "
+        "as one: when worktrees of a sibling repository wrote it too, it is "
+        "not read, a whole-bucket move is refused without "
+        "--from-another-repository, and where memories are placed in this "
+        "worktree the notice gives the command that moves only those "
+        "(--only-placed-here).",
+        "With no recorded session and no file row placing it, it is not read "
+        "and is named with the whole-bucket project-id rekey command and the "
+        "warning that another checkout of the same folder name may have "
+        "written it.",
+        "The backlog file keeps the name released versions used, so worktrees "
+        "of repos/a.git and repos/b.git still share one backlog file "
+        "(repos.json) although their memory ids are now a and b.",
         "A GitHub id written with a second : before its path "
         "(github.com:22:22/o/r) is refused as naming no GitHub repository.",
         "So is one whose port is not a number (github.com:22a/o/r, or a "
         "userless scp-style remote typed as an id, github.com:Own/Repo), by "
         "save, update and project-id rekey, where it used to be written under "
         "that text.",
+        "A numeric port in a supplied id is read by its number on every host: "
+        "leading zeros are dropped (h.example:081/o/r is filed as "
+        "h.example:81/o/r, and github.com:022/o/r as github.com/o/r, 22 being "
+        "a default GitHub port), and port 0 or a number above 65535 is refused "
+        "as bad input.",
         "The session-start test of the ledger removes a leftover "
         ".prune-ledger-trial.* file that an earlier process left in the "
         "project's session folder when it was killed mid-test.",
@@ -889,6 +950,29 @@ class TestTheNotesStateTheRemoteWriteAndStoreEdges:
     def test_the_notes_state_it(self, sentence):
         assert sentence in _release_section()
 
+    def test_a_bare_repository_is_named_as_the_notes_and_the_skill_say(self):
+        """RED WHEN the name of a bare repository with no usable remote stops
+        being the one the notes and the skill give for `repos/a.git`,
+        `proj/.bare` or `proj/bare.git`, or the skill drops the remedy for
+        the last."""
+        from scripts import database
+
+        for common, name in (("/x/repos/a.git", "a"), ("/x/proj/.bare", "proj"), ("/x/proj/bare.git", "bare"),
+                             ("/x/proj/a\tb.git", "proj"), ("/x/proj/a b.git", "a b")):
+            assert database.bare_repository_name(common) == name, common
+        assert (
+            "A bare repository without a portable origin has one folder-name id, "
+            "from the bare directory and from every worktree: the bare "
+            "directory's name without one trailing .git (a for repos/a.git), or, "
+            "when that leaves nothing, a name that starts with a dot "
+            "(proj/.bare) or a name that holds a control character, the name of "
+            "the folder holding the bare directory "
+            "(proj). A bare directory named bare.git gives the id bare, shared "
+            "with every repository laid out that way: when project-id show "
+            "reports such an id, ask the user to write a canonical id to "
+            "<git-common-dir>/pact-project-id."
+        ) in _body(SKILL)
+
     def test_the_remote_shapes_answer_as_the_notes_say(self):
         """RED WHEN the resolver answers one of the remote shapes the notes
         name in another way."""
@@ -915,6 +999,13 @@ class TestTheNotesStateTheRemoteWriteAndStoreEdges:
         for unnumbered in ("github.com:22a/o/r", "github.com:Own/Repo"):
             with pytest.raises(ValueError, match="is not a port number"):
                 database.folded_github_id(unnumbered, "project_id")
+        assert database.folded_github_id("github.com:022/o/r", "project_id") == "github.com/o/r"
+        assert database.folded_github_id("github.com:081/o/r", "project_id") == "github.com:81/o/r"
+        assert database.folded_github_id("github.com:65535/o/r", "project_id") == "github.com:65535/o/r"
+        assert database.folded_github_id("h.example:081/o/r", "project_id") == "h.example:81/o/r"
+        for unserved in ("github.com:0/o/r", "github.com:65536/o/r", "h.example:0/o/r", "h.example:65536/o/r"):
+            with pytest.raises(ValueError, match="names no repository: its port is not a number from 1 to 65535"):
+                database.folded_github_id(unserved, "project_id")
         assert identity.normalize_remote_url("git@host:a~b/repo") == "host/~b/repo"
         assert identity.normalize_remote_url("ssh://git@host/a~b/repo") == "host/a~b/repo"
 
@@ -1000,7 +1091,7 @@ class TestTheNotesStateTheLaterRefusalsAndReports:
             assert f'refused("{reason}")' in identity, reason
         cli = (scripts / "cli.py").read_text(encoding="utf-8")
         assert '_exit_store_fault(exc, store, "REKEY_FAILED")' in cli
-        assert "entries; only this report of it failed." in cli
+        assert "{'entry' if len(memory_ids) == 1 else 'entries'}; only this report of it failed.\"" in cli
         assert '"section holds an entry the sync may not clear and was kept as it was; "' in cli
         assert '"Memory section as it was; only this report of it failed."' in cli
         assert 'mover = "the first memory command of the next session"' in cli
@@ -1008,6 +1099,7 @@ class TestTheNotesStateTheLaterRefusalsAndReports:
         assert "hidden bucket holds), sync reports 'kept' and leaves the file \"" in cli
         api = (scripts / "memory_api.py").read_text(encoding="utf-8")
         assert '"whole-bucket " if placed_command else "",' in api
+        assert '+ list((getattr(self, "_setting_hidden_folder", None) or ())[:1])' in api
         assert '"{elsewhere} of its memories {were} written by sessions recorded at "' in api
         assert "f\"It is the id this checkout's own origin names, and the pin gives \"" in api
         assert '"git names no repository for this folder, so no session can be dated "' in api

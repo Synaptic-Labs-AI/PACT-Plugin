@@ -119,10 +119,11 @@ def _spying_connect(writes, seen):
     process opens while it is installed is recorded from its first
     statement, whichever function opened it.
 
-    The recording sits on the cursor: a connection's own `execute`,
-    `executemany` and `executescript` each open a cursor through
-    `cursor()` and run on it, so one hook there sees all six channels once
-    (`test_the_write_spy_observes_every_statement_channel`). A script is
+    The recording sits on the cursor. On the interpreter and driver
+    `test_the_write_spy_observes_every_statement_channel` ran on, a
+    connection's own `execute`, `executemany` and `executescript` each
+    open a cursor through `cursor()` and run on it, so one hook there sees
+    all six channels once; that test fails where they do not. A script is
     recorded as a write whatever it holds: a read path has no use for one,
     and `_record` would read only its first verb."""
     real_connect = db_sqlite3.connect

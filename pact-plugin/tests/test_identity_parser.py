@@ -271,6 +271,42 @@ class TestTheOriginIsTheUrlGitFetches:
         assert pi.read_origin(repo / ".git") == pi.OriginRead(pi.ORIGIN_EMPTY_ENTRY, None)
         assert pi.detect_id_for_root(repo, common_dir(repo)).project_id is None
 
+    @pytest.mark.parametrize("included_line, from_2_46", [
+        ("url =", "origin"),
+        ("url =\n\turl = git@inc.example:o/inc.git", "git@inc.example:o/inc.git"),
+        ("url", None),
+    ], ids=["empty", "empty-then-url", "no-value"])
+    def test_the_installed_git_does_what_the_origin_rule_says_it_may(self, tmp_path, included_line, from_2_46):
+        """What `read_origin`'s docstring says git may do with an included
+        empty or valueless url after the own one, asked of the installed
+        git: it lists the own url first and an empty value after it; a key
+        with no value makes `git remote get-url` refuse on any version; from
+        2.46 an empty value clears the urls before it, so git reports no url
+        (it answers the remote's name) or, with an included url after the
+        empty one, that url, and before 2.46 it keeps the own url. The id
+        follows the own file in every case. RED WHEN the installed git does
+        otherwise, or the id follows what git fetches."""
+        own = "git@own.example:o/own.git"
+        repo = self._repo_with_config_text(tmp_path, self._OWN_URL_LINES + "{include}", included_line)
+
+        def asked(*args):
+            return subprocess.run(
+                ["git", "-C", str(repo), *args],
+                capture_output=True, text=True, timeout=30, env=git_env_without_location(),
+            )
+
+        listed = asked("config", "--get-all", "remote.origin.url")
+        assert listed.returncode == 0 and listed.stdout.split("\n")[:2] == [own, ""], listed
+        fetched = asked("remote", "get-url", "origin")
+        if from_2_46 is None:
+            assert fetched.returncode == 128 and "missing value for 'remote.origin.url'" in fetched.stderr, fetched
+        else:
+            version = tuple(int(part) for part in asked("--version").stdout.split()[2].split(".")[:2])
+            assert fetched.returncode == 0, fetched
+            assert fetched.stdout.strip() == (own if version < (2, 46) else from_2_46), (version, fetched)
+        assert pi.read_origin(repo / ".git") == pi.OriginRead(pi.ORIGIN_PRESENT, own)
+        assert _origin_id(repo) == (CANONICAL, "own.example/o/own")
+
     @pytest.mark.parametrize(
         "urls, expected",
         [
@@ -2502,27 +2538,42 @@ def _wait_until_waiting_in_open(proc):
     """Return once `proc` waits in a FIFO open for a reader, which Linux
     names `wait_for_partner` in /proc. SKIPS THE TEST where that cannot be
     read (no /proc, or a kernel that hides the wait channel and answers "0"
-    for good): only the reading shows the writer is waiting, and without it
-    the caller's arm would pass whether or not the reader met a waiting
-    writer."""
+    even for a process known to be asleep): only the reading shows the
+    writer is waiting, and without it the caller's arm would pass whether
+    or not the reader met a waiting writer. Where the channel of a sleeping
+    process can be read, a writer whose channel reads "0" has only not
+    reached its open yet, so this waits for it to the deadline and fails."""
     import time
 
     unreadable = "the writer's wait in its FIFO open cannot be read here (no /proc wait channel)"
     wchan = Path(f"/proc/{proc.pid}/wchan")
-    if not wchan.exists():
+    if not wchan.exists() or not _wait_channel_is_readable():
         pytest.skip(unreadable)
     deadline = time.monotonic() + 30
-    named = False
     while True:
         assert proc.poll() is None, "the writer exited before its open waited"
-        state = wchan.read_text()
-        if state == "wait_for_partner":
+        if wchan.read_text() == "wait_for_partner":
             return
-        named = named or state != "0"
-        if not named and time.monotonic() > deadline - 28:
-            pytest.skip(unreadable)
         assert time.monotonic() < deadline, "the writer never waited in its open"
         time.sleep(0.01)
+
+
+def _wait_channel_is_readable() -> bool:
+    """Whether /proc names the wait channel of a process that is asleep: a
+    child in `time.sleep` reads something other than "0" within 10 s."""
+    import time
+
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if Path(f"/proc/{sleeper.pid}/wchan").read_text() != "0":
+                return True
+            time.sleep(0.01)
+        return False
+    finally:
+        sleeper.kill()
+        sleeper.wait()
 
 
 class TestAGitFileThatIsNotARegularFileNamesNothing:
@@ -4453,8 +4504,13 @@ def test_an_origin_whose_id_keeps_a_port_is_noted(url, noted):
     a ported origin that has an id gets no note, or an origin with a
     port-less id or with no id gets one."""
     assert (pi.ssh_alias_detail(url) == pi.PORT_SPLIT_DETAIL) is noted, url
+    outcome, project_id = pi.classify_remote_origin(url)
     if noted:
-        assert ":2222/" in pi.classify_remote_origin(url)[1]
+        assert ":2222/" in project_id
+    elif "github.com:2222/" in url:
+        assert (outcome, project_id) == (pi.OUTCOME_DECLINE, None), url
+    else:
+        assert outcome == pi.OUTCOME_CANONICAL and ":" not in project_id, (url, project_id)
 
 
 @pytest.mark.parametrize("url", [

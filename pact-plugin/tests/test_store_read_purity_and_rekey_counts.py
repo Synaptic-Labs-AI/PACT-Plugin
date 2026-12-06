@@ -428,9 +428,13 @@ class TestExtensionLoadingIsTurnedBackOff:
         else:
             monkeypatch.setattr(api, "_drop_existing_vector",
                                 staticmethod(lambda *a, **k: True))
-            # `db_path=None` resolves the store from the working directory.
-            monkeypatch.chdir(tmp_path)
-            api(db_path=None)._store_embedding(
+            # `db_path=None` resolves the project and the store from the
+            # session's surroundings. The suite declares this test's folder
+            # as the project dir, so nothing is read from where the runner
+            # stands; the assertion fails if that stops holding.
+            memory = api(db_path=None)
+            assert memory._project_identity_root.resolve() == tmp_path.resolve()
+            memory._store_embedding(
                 conn, "m1", {"id": "m1", "context": "x", "project_id": "proj"})
         # Control: the path loaded sqlite-vec on this connection, so loading
         # being off afterwards is a measurement of that load.

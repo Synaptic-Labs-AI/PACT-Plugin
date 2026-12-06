@@ -1129,7 +1129,8 @@ def cmd_sync(args, db_path=None):
             "SYSTEM_ERROR",
             done=(
                 f"The sync itself had finished before this fault: the Working Memory section "
-                f"was written with {len(memory_ids)} entries; only this report of it failed."
+                f"was written with {len(memory_ids)} "
+                f"{'entry' if len(memory_ids) == 1 else 'entries'}; only this report of it failed."
                 if memory.last_sync_status == "wrote"
                 else "The sync itself had finished before this fault: the Working Memory "
                 "section holds an entry the sync may not clear and was kept as it was; "

@@ -89,7 +89,12 @@ def test_rows_a_session_recorded_here_wrote_still_get_their_command(tmp_path, mo
     assert list(pinned._earlier_canonical) == [ORIGIN_ID]
     command = pinned._earlier_canonical[ORIGIN_ID]
     assert f"--from={ORIGIN_ID}" in command and f"--to={PINNED}" in command
-    assert _origin_notices(caplog) == []  # named once, by its evidence
+    # Named once, by its evidence and with its command; the notice for rows
+    # nothing places here is not printed beside it.
+    named = [r.getMessage() for r in caplog.records if r.getMessage().startswith(f"project bucket {ORIGIN_ID!r}")]
+    assert len(named) == 1 and command in named[0], named
+    assert "no rekey command is offered" not in named[0], named
+    assert _origin_notices(caplog) == named  # the one notice says whose id the bucket is
     assert pinned.unplaced_origin_bucket() is None
     rows = {row["id"]: row for row in pinned.get_status()["project_candidates"]}
     assert rows[ORIGIN_ID]["relation"] == "earlier_id"

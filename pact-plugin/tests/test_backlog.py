@@ -3722,7 +3722,11 @@ def test_the_file_key_and_project_path_name_different_folders_by_design(tmp_path
       such submodules in different superprojects share that one file;
     - a `--separate-git-dir` repository keys to the folder holding its git
       dir, so two unrelated repositories whose git dirs share a folder
-      (`~/gitdirs/a.git` and `~/gitdirs/b.git`) share `gitdirs.json`.
+      (`~/gitdirs/a.git` and `~/gitdirs/b.git`) share `gitdirs.json`;
+    - a linked worktree of a bare repository keys to the folder holding the
+      bare directory, so worktrees of two bare repositories kept in one
+      folder (`repos/a.git` and `repos/b.git`) share `repos.json`
+      (`test_two_bare_repositories_in_one_folder_share_one_backlog_file`).
     In each, the second write's roots replace the first's, since a recorded
     root is kept only while its `.git` names the writing repository's git
     dir. This test pins the key, not that the key is unique; the collision
@@ -3756,7 +3760,8 @@ def test_two_origin_less_submodules_share_one_backlog_file(tmp_path):
     holding the git dir. Changing it would strand every backlog file written
     under the folder-name key, and the layouts that collide (origin-less
     submodules, `--separate-git-dir` repositories whose git dirs share a
-    folder) are ones a user builds by hand. This pins what a collision does,
+    folder, bare repositories kept in one folder) are ones a user builds by
+    hand. This pins what a collision does,
     so a change to it is a decision: both writes land in `modules.json`,
     both items are kept, project_path stays the first writer's root and the
     recorded roots become the second writer's. The memory store's repository
@@ -3782,6 +3787,39 @@ def test_two_origin_less_submodules_share_one_backlog_file(tmp_path):
     # the last writer, since the first's `.git` names another git dir.
     assert document["project_path"] == str(starts[0])
     assert document["roots"] == [str(starts[1])]
+
+
+def test_two_bare_repositories_in_one_folder_share_one_backlog_file(tmp_path):
+    """A linked worktree of a bare repository with no remote keys its backlog
+    file to the folder holding the bare directory, whatever the bare
+    directory is called: worktrees of `repos/a.git` and `repos/b.git` both
+    write `repos.json`, and a worktree of `proj/.bare` writes `proj.json`.
+    The memory store names such a repository by its bare directory; the
+    backlog file does not follow that name, under the ruling above: a file
+    an earlier version wrote as `repos.json` stays the file that is read.
+    RED WHEN the backlog file takes the bare directory's own name.
+
+    Real repositories, real git, the CLI."""
+    store = tmp_path / "store"
+    store.mkdir()
+    source = _repo(tmp_path / "source")
+    starts = {}
+    for bare, tree in (("repos/a.git", "wa"), ("repos/b.git", "wb"), ("proj/.bare", "wp")):
+        hub = tmp_path / bare
+        hub.parent.mkdir(exist_ok=True)
+        subprocess.run(["git", "clone", "-q", "--bare", str(source), str(hub)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(hub), "remote", "remove", "origin"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(hub), "worktree", "add", "-q", str(tmp_path / "trees" / tree), "-b", tree],
+                       check=True, capture_output=True)
+        starts[tree] = (tmp_path / "trees" / tree).resolve()
+    runs = {tree: _cli_run(start, store, "add", f"from {tree}") for tree, start in starts.items()}
+    assert {tree: run.returncode for tree, run in runs.items()} == dict.fromkeys(starts, 0), [
+        run.stderr for run in runs.values()]
+    titles = {
+        path.name: sorted(item["title"] for item in json.loads(path.read_text(encoding="utf-8"))["items"])
+        for path in store.glob("*.json")
+    }
+    assert titles == {"repos.json": ["from wa", "from wb"], "proj.json": ["from wp"]}
 
 
 def test_a_refusal_the_root_check_does_not_give_names_what_git_did_not_give(tmp_path, monkeypatch):

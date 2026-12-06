@@ -281,6 +281,14 @@ def test_a_github_endpoint_that_serves_nothing_declines(url):
     reaches nothing, so it declines, as a .git.git path does, and gives no
     backlog slug. RED WHEN it folds onto github.com's id, or keeps its port
     and binds an id of its own (`github.com:81/acme/widget`)."""
+    # HOW THE SSH AND GIT PORTS WERE MEASURED, since the suite cannot ask the
+    # network: on 2026-12-06 a TCP connection (python3
+    # socket.create_connection((host, port), timeout=5), then the first bytes
+    # read) to github.com, www.github.com and ssh.github.com answered with an
+    # `SSH-2.0-` banner on port 22 of all three and on port 443 of
+    # ssh.github.com only (443 on the other two opened with no ssh banner),
+    # and did not connect on 2222, 9418 or 81 of any of them. The https and
+    # http rows were not re-measured that day.
     from shared import backlog
 
     assert pi.normalize_remote_url(url) is None

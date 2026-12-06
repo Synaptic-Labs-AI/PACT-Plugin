@@ -1766,10 +1766,14 @@ def _layout_form_key(function: str, kind: str, form: str) -> tuple:
     return (function, kind, form)
 
 
-def _named_layout_forms() -> set:
-    """The NAMED_LAYOUT_FORMS keys (`_layout_form_key`) of the forms the
-    layout walk does not read (`_layout_predicate_forms`)."""
-    return {_layout_form_key(*site) for site in _layout_predicate_forms()[1]}
+def _named_layout_forms() -> collections.Counter:
+    """How many sites each NAMED_LAYOUT_FORMS key (`_layout_form_key`) has
+    among the forms the layout walk does not read
+    (`_layout_predicate_forms`)."""
+    sites: collections.Counter = collections.Counter()
+    for site, count in _layout_predicate_forms()[1].items():
+        sites[_layout_form_key(*site)] += count
+    return sites
 
 
 # Every form the layout walk does not read, on the tree as it is, keyed by
@@ -1780,7 +1784,8 @@ def _named_layout_forms() -> set:
 # annotation the walk reads the same way changes no row.
 # `test_each_named_layout_reason_states_the_code_at_its_site` derives each
 # reason's text from the code at each site and requires the reason to equal
-# it; a new form, or a form that calls another function, fails the census arm.
+# it; a new form, or a form that calls another function, fails the census arm,
+# and so does a site added to or taken from a named form (LAYOUT_FORM_SITES).
 # KNOWN LIMIT: a refactor that moves or respells these forms with no change in
 # behaviour fails the arm too; the table is then rewritten to the new code.
 NAMED_LAYOUT_FORMS = {
@@ -1809,6 +1814,16 @@ NAMED_LAYOUT_FORMS = {
     ('git_dir_answer', 'calls', 'DETECTION_GIT_DIRS.get'): 'calls a method on `DETECTION_GIT_DIRS`, a module-level assignment of a `contextvars.ContextVar(...)` call, in `git_dir_answer` (not a predicate)',
     ('_redirect_target_refusal', 'uses', 'an `if` or `elif` test: a call to _submodule_admin_dir'): 'uses a call to `_submodule_admin_dir` (predicate) in an `if` or `elif` test in `_redirect_target_refusal` (refusal)',
     ('_submodule_checkout', 'uses', 'an `if` or `elif` test: a call to _submodule_admin_dir'): 'uses a call to `_submodule_admin_dir` (predicate) in an `if` or `elif` test in `_submodule_checkout` (predicate)',
+}
+
+# How many sites a named form has, for each form with more than one; every
+# other form has exactly one. Another site of a named form is another layout
+# decision under a name already listed, so the census arm compares the count
+# of every form and names the form whose count changed.
+LAYOUT_FORM_SITES = {
+    ('_admin_dir_refusal', 'binds', 'a call to loopfree_resolve'): 2,
+    ('_marker_target', 'binds', 'a call to loopfree_resolve'): 2,
+    ('find_git_marker', 'uses', 'an `if` or `elif` test: a call to _is_git_directory'): 2,
 }
 
 
@@ -1958,8 +1973,9 @@ def _layout_predicate_forms() -> tuple:
     the `return` or direct argument above it would otherwise read it; and a
     call that only a read form would cover, in the body of a nested def or
     lambda. The census arm
-    compares the keys of the Counter with NAMED_LAYOUT_FORMS' by name, so a
-    new form fails it and the failure names the form.
+    compares the keys of the Counter with NAMED_LAYOUT_FORMS' by name and
+    each key's count with LAYOUT_FORM_SITES, so a new form, or another site
+    of a named one, fails it and the failure names the form.
 
     The walk reads project_identity's text and, through `_resolved`, the
     values its module globals hold, so it runs once per process for each
@@ -2613,17 +2629,24 @@ class TestTheMeasuredGitCallCounts:
         exist."""
         _measured, reached = git_calls
         predicates, _unresolved = _layout_predicate_forms()
-        unresolved = _named_layout_forms()
+        sites = _named_layout_forms()
+        unresolved = set(sites)
         assert all(NAMED_LAYOUT_FORMS.values())
-        # BY NAME, NOT BY COUNT: a form is its key, and every site of a key
-        # is held to the key's reason by
-        # `test_each_named_layout_reason_states_the_code_at_its_site`, so a
-        # second site of a named form needs no new row.
         new = sorted(unresolved - set(NAMED_LAYOUT_FORMS))
         gone = sorted(set(NAMED_LAYOUT_FORMS) - unresolved)
         assert new == [] and gone == [], (
             f"layout-walk forms with no NAMED_LAYOUT_FORMS row: {new}; rows whose form is gone: {gone}"
         )
+        # BY NAME AND BY COUNT: a form is its key, and the reason of a key is
+        # derived from the key's own parts, so a second site of a named form
+        # passes the per-site reason arm; only its count shows it.
+        assert set(LAYOUT_FORM_SITES) <= set(NAMED_LAYOUT_FORMS), set(LAYOUT_FORM_SITES) - set(NAMED_LAYOUT_FORMS)
+        assert all(count > 1 for count in LAYOUT_FORM_SITES.values()), LAYOUT_FORM_SITES
+        changed = {
+            key: (LAYOUT_FORM_SITES.get(key, 1), count)
+            for key, count in sites.items() if count != LAYOUT_FORM_SITES.get(key, 1)
+        }
+        assert changed == {}, f"(listed, found) sites of a named layout form (LAYOUT_FORM_SITES): {changed}"
         assert {"_marker_names_external_git_dir", "_submodule_checkout"} <= predicates  # control
         assert set(NOT_A_FLOOR_LAYOUT) <= predicates, set(NOT_A_FLOOR_LAYOUT) - predicates
         outcomes = _layout_outcomes(predicates)
@@ -2969,14 +2992,15 @@ def pinned_answers(tmp_path_factory):
     layout's common dir, on every route, the user-setting route included."""
     answers = {}
     for layout, shape in FLOOR_LAYOUTS.items():
-        # One build per layout, read by every route (see `matrix`).
-        base = tmp_path_factory.mktemp("pinned")
-        assert_outside_repository(base)
-        target = SHAPES[shape](base)
-        assert plant_unusable_pin(target, PIN_ID + "\n") is not None, layout
-        elsewhere = base / "elsewhere"
-        elsewhere.mkdir()
         for route, (run, _sources) in ROUTES.items():
+            # One build per cell: some routes leave folders, links or a user
+            # config behind in the layout, and no cell may read another's.
+            base = tmp_path_factory.mktemp("pinned")
+            assert_outside_repository(base)
+            target = SHAPES[shape](base)
+            assert plant_unusable_pin(target, PIN_ID + "\n") is not None, layout
+            elsewhere = base / "elsewhere"
+            elsewhere.mkdir()
             with pytest.MonkeyPatch.context() as cell_patch:
                 _clear(cell_patch)
                 answers[(layout, route)] = _answer(run(cell_patch, target, elsewhere))

@@ -10,6 +10,7 @@ Used by: the test suite; no production code imports it.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
@@ -182,6 +183,36 @@ def test_a_trial_file_another_sweep_took_does_not_change_the_answer(tmp_path, mo
 
     monkeypatch.setattr(pact_context.os, "close", close_and_take)
     assert pact_context.prune_ledger_writable(root, "slug") is True
+
+
+@pytest.mark.parametrize("call", ["lstat", "unlink"])
+def test_a_trial_file_the_sweep_cannot_read_or_remove_is_left(tmp_path, monkeypatch, call):
+    """A stale trial file whose `lstat` or `unlink` fails with an error that
+    is no permission error (an I/O error here) is left where it is, and the
+    check still answers for the ledger. RED WHEN that error leaves the sweep,
+    which turns a writable ledger's answer to False."""
+    root = tmp_path / "pact-sessions"
+    slug_dir = root / "slug"
+    slug_dir.mkdir(parents=True)
+    before = pact_context._LOADED_AT - 60
+    stuck = slug_dir / (pact_context._PRUNE_LEDGER_TRIAL_PREFIX + "stuck")
+    stuck.write_text("", encoding="utf-8")
+    os.utime(stuck, (before, before))
+    real = getattr(os, call)
+    failed = []
+
+    def failing(path, *args, **kwargs):
+        if os.fspath(path) == str(stuck):
+            failed.append(path)
+            raise OSError(errno.EIO, "Input/output error", str(stuck))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(pact_context.os, call, failing)
+    assert pact_context._drop_stale_trials(slug_dir) is None
+    assert pact_context.prune_ledger_writable(root, "slug") is True
+    monkeypatch.undo()
+    assert len(failed) == 2  # control: each sweep met the error
+    assert os.listdir(slug_dir) == [stuck.name]
 
 
 def test_a_fixed_ledger_that_exists_is_left_as_it_was(start):
