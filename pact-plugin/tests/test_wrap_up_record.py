@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from clock_shift.clock_shift_env import carry_clock_shift
 from shared.session_journal import wrap_up_closed
+from helpers import CHILD_PYTHON
 
 CLI = Path(__file__).resolve().parents[1] / "hooks" / "shared" / "wrap_up_record.py"
 
@@ -59,7 +59,7 @@ def _run(tmp_path: Path, session_dir: str | None = None,
         "CLAUDE_CONFIG_DIR": str(tmp_path),
     })
     return subprocess.run(
-        [sys.executable, str(CLI), "--session-dir", sd],
+        [CHILD_PYTHON, str(CLI), "--session-dir", sd],
         capture_output=True, text=True, env=env, cwd=str(cwd or tmp_path),
         timeout=60, check=False,
     )

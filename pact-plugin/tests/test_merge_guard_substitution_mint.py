@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -30,6 +29,7 @@ from shared.merge_guard_common import (
     is_dangerous_command,
     normalize_command_text,
 )
+from helpers import CHILD_PYTHON
 
 FORCE = "git push --" + "force origin "
 MERGE = "gh pr " + "merge "
@@ -257,7 +257,7 @@ class TestAnApprovalWithNoSuccessSignalRunsOnce:
 
     def _hook(self, name: str, payload: dict, root: Path) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, str(HOOKS / name)], input=json.dumps({"session_id": "s1", **payload}),
+            [CHILD_PYTHON, str(HOOKS / name)], input=json.dumps({"session_id": "s1", **payload}),
             capture_output=True, text=True, cwd=str(root), timeout=60, check=False,
             env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(root),
                  "CLAUDE_CONFIG_DIR": str(root / ".claude")})

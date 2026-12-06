@@ -28,7 +28,6 @@ import argparse
 import json
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -36,6 +35,7 @@ import pytest
 
 import pact_wait
 from shared import wait_target
+from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 
@@ -480,7 +480,7 @@ def test_subprocess_standalone_smoke(tmp_path):
     # correctly exit TERMINAL before any watching starts).
     _write_task(tmp_path, "team-a", "7", {"metadata": {}})
     cmd = [
-        sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+        CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"),
         "--team", "team-a", "--task", "7",
         "--predicate", "handoff", "--deadline", "0.5",
         "--tasks-base-dir", str(tmp_path),
@@ -799,7 +799,7 @@ def _run_default_base(env_overrides: dict, drop: tuple = ()) -> subprocess.Compl
     env = {k: v for k, v in os.environ.items() if k not in drop}
     env.update(env_overrides)
     cmd = [
-        sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+        CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"),
         "--team", "team-a", "--task", "7",
         "--predicate", "handoff", "--deadline", "5",
     ]
@@ -947,7 +947,7 @@ def test_non_regular_task_file_ends_the_watch_within_its_deadline(tmp_path, kind
     exit 4) inside its 1 s deadline instead of blocking on the read."""
     _special_target(tmp_path, kind)
     proc = subprocess.run(
-        [sys.executable, str(HOOKS_DIR / "pact_wait.py"), "--team", "team-a",
+        [CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"), "--team", "team-a",
          "--task", "7", "--predicate", "handoff", "--deadline", "1",
          "--tasks-base-dir", str(tmp_path)],
         capture_output=True, text=True, timeout=30,
@@ -997,7 +997,7 @@ def test_symlink_looped_team_dir_ends_the_watch_terminal(tmp_path):
     returns, the second missing read is (target_missing)."""
     resolve_raises = _looped_team(tmp_path)
     proc = subprocess.run(
-        [sys.executable, str(HOOKS_DIR / "pact_wait.py"), "--team", "team-a",
+        [CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"), "--team", "team-a",
          "--task", "7", "--predicate", "handoff", "--deadline", "5",
          "--tasks-base-dir", str(tmp_path)],
         capture_output=True, text=True, timeout=30,

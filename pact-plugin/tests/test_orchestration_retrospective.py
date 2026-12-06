@@ -15,7 +15,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
@@ -30,6 +29,7 @@ from shared.variety_divergence import (  # noqa: E402
     extract_final_dispatch_coverage,
     resolve_arc_start,
 )
+from helpers import CHILD_PYTHON
 
 WRAPUP_PATH = Path(__file__).parent.parent / "commands" / "wrap-up.md"
 
@@ -1043,7 +1043,7 @@ _SJ_SCRIPT = str(
 
 
 def _journal_cli(session_dir, *args, data=None):
-    command = [sys.executable, _SJ_SCRIPT, *args, "--session-dir", str(session_dir)]
+    command = [CHILD_PYTHON, _SJ_SCRIPT, *args, "--session-dir", str(session_dir)]
     if data is not None:
         command.extend(["--data", json.dumps(data)])
     result = subprocess.run(

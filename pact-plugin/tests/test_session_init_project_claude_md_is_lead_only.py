@@ -28,7 +28,7 @@ import pytest
 
 import session_init  # noqa: E402
 from session_init import _UNKNOWN_ROLE_NOTICE, _should_warn_unknown_role  # noqa: E402
-from helpers import doc_at  # noqa: E402
+from helpers import doc_at, CHILD_PYTHON  # noqa: E402
 from helpers import session_doc  # noqa: E402
 
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -582,7 +582,6 @@ class TestWorktreeTeammateWritesNothing:
         lock, the poll and the timeout branch are the real ones.
         """
         import subprocess
-        import sys
 
         from shared import claude_md_manager
 
@@ -608,7 +607,7 @@ class TestWorktreeTeammateWritesNothing:
             "time.sleep(60)\n"
         )
         holder = subprocess.Popen(
-            [sys.executable, "-c", holder_script, str(lock_path)],
+            [CHILD_PYTHON, "-c", holder_script, str(lock_path)],
             stdout=subprocess.PIPE, text=True,
         )
         monkeypatch.setattr(claude_md_manager, "_LOCK_TIMEOUT_SECONDS", 0.3)

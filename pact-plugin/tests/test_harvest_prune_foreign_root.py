@@ -31,10 +31,10 @@ WHAT IS EXECUTED AND WHAT IS READ, stated so neither is mistaken for the other:
 import json
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from helpers import CHILD_PYTHON
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 SKILL_FILE = PLUGIN_ROOT / "skills" / "pact-handoff-harvest" / "SKILL.md"
@@ -135,7 +135,7 @@ def read_last(session_dir, event_type, step3):
     script = PLUGIN_ROOT / script_rel
     assert script.is_file(), script
     done = subprocess.run(
-        [sys.executable, str(script), subcommand,
+        [CHILD_PYTHON, str(script), subcommand,
          "--session-dir", str(session_dir), "--type", event_type],
         capture_output=True, text=True, check=True,
     )

@@ -52,7 +52,6 @@ the broken wiring" -> caught by UN-MOCKING the seam, not by revert alone.
 import json
 import os
 import subprocess
-import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -69,6 +68,7 @@ from fixtures.role_frames import (  # noqa: E402
     captured_plain_userpromptsubmit,
     captured_teammate_sessionstart,
 )
+from helpers import CHILD_PYTHON
 
 # A valid Agent-Teams team name (pact-<slug>; lowercased by get_team_name,
 # hyphen-safe per is_safe_path_component — mirrors the real pact-<uuid8> shape).
@@ -458,7 +458,7 @@ def _start_idle_hook(config: Path) -> subprocess.Popen:
     """Launch the real TeammateIdle hook as a subprocess and feed its frame."""
     frame, env = _idle_frame_and_env(config)
     hook = subprocess.Popen(
-        [sys.executable, str(GRACE_HOOK)], stdin=subprocess.PIPE,
+        [CHILD_PYTHON, str(GRACE_HOOK)], stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
     )
     hook.stdin.write(json.dumps(frame))

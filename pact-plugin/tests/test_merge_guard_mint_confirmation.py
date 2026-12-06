@@ -17,11 +17,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from merge_guard_post import _mint_confirmation
+from helpers import CHILD_PYTHON
 
 _HOOK = Path(__file__).resolve().parent.parent / "hooks" / "merge_guard_post.py"
 M = "gh pr " + "merge"
@@ -44,7 +44,7 @@ def _post(tmp_path, questions, answer):
         "tool_response": {"answers": {questions[0]["question"]: answer}},
     }
     proc = subprocess.run(
-        [sys.executable, str(_HOOK)],
+        [CHILD_PYTHON, str(_HOOK)],
         input=json.dumps(payload),
         capture_output=True,
         text=True,

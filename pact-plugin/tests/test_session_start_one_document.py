@@ -20,7 +20,6 @@ import io
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -28,7 +27,7 @@ import pytest
 
 import session_init
 from shared.claude_md_manager import ensure_project_memory_md
-from helpers import doc_at  # noqa: E402
+from helpers import doc_at, CHILD_PYTHON  # noqa: E402
 
 LEAD = "PACT:pact-orchestrator"
 SESSION_ID = "abababab-cdcd-efef-0101-232323232323"
@@ -232,7 +231,7 @@ def test_a_worktree_lead_is_told_the_main_document_over_the_real_seam(
         {"session_id": SESSION_ID, "source": "startup", "agent_type": LEAD}
     )
     result = subprocess.run(
-        [sys.executable, str(hook)], input=stdin, cwd=str(worktree), env=env,
+        [CHILD_PYTHON, str(hook)], input=stdin, cwd=str(worktree), env=env,
         capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stderr[-500:]
@@ -357,7 +356,7 @@ def _hook_context(env, cwd):
         {"session_id": SESSION_ID, "source": "startup", "agent_type": LEAD}
     )
     result = subprocess.run(
-        [sys.executable, str(Path(session_init.__file__))], input=stdin,
+        [CHILD_PYTHON, str(Path(session_init.__file__))], input=stdin,
         cwd=str(cwd), env=env, capture_output=True, text=True, timeout=120,
     )
     assert result.returncode == 0, result.stderr[-500:]
@@ -366,7 +365,7 @@ def _hook_context(env, cwd):
 
 def _cli_line(env, cwd):
     result = subprocess.run(
-        [sys.executable, str(_CLI), "project-file"],
+        [CHILD_PYTHON, str(_CLI), "project-file"],
         cwd=str(cwd), env=env, capture_output=True, text=True, timeout=120,
     )
     return result.returncode, result.stdout

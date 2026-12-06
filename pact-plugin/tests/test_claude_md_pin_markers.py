@@ -19,7 +19,6 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -43,6 +42,7 @@ from shared.pin_markers import (
     plan_insertion,
 )
 from tests import test_pin_marker_writer as _writer_tests
+from helpers import CHILD_PYTHON
 
 build_claude_md = _writer_tests.build_claude_md
 production_head_and_tail = _writer_tests.production_head_and_tail
@@ -267,7 +267,7 @@ class TestWorkingMemoryUsesTheFinder:
         env = {key: value for key, value in os.environ.items()
                if key != "PYTHONPATH" and not key.startswith("CLAUDE_")}
         env.update(PYTHONPATH=str(SKILL_ROOT), HOME=str(tmp_path), CLAUDE_PROJECT_DIR=str(tmp_path))
-        result = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env,
+        result = subprocess.run([CHILD_PYTHON, "-c", code], cwd=tmp_path, env=env,
                                 capture_output=True, text=True, timeout=600)
         assert result.returncode == 0, result.stderr
         expected = SKILL_ROOT.parent.parent / "hooks" / "shared" / "claude_md_markers.py"

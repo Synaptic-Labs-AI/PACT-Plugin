@@ -13,10 +13,10 @@ process can make it pass.
 
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from helpers import CHILD_PYTHON
 
 PLUGIN = Path(__file__).resolve().parents[1]
 HOOKS = PLUGIN / "hooks"
@@ -27,7 +27,7 @@ def _run(probe: str, tmp_path: Path) -> subprocess.CompletedProcess:
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path),
            "CLAUDE_CONFIG_DIR": str(tmp_path),
            "PYTHONPATH": os.pathsep.join((str(HOOKS), str(PLUGIN / "scripts")))}
-    return subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True,
+    return subprocess.run([CHILD_PYTHON, "-c", probe], capture_output=True, text=True,
                           env=env, cwd=tmp_path, timeout=600)
 
 

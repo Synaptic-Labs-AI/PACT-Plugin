@@ -10,13 +10,26 @@ the index of a pin in the `evictable_pins` list that `check_pin_caps.py
 CLAUDE.md, saves it to pact-memory via the memory CLI, re-fetches the saved
 record by the returned `memory_id`, and asserts that the pin block is
 present in the fetched record. It emits a three-outcome verdict as JSON on
-stdout and ALWAYS exits 0.
+stdout. Every successful run exits 0; a non-zero exit means no verdict was
+produced and is treated as UNEVALUABLE -- an argparse usage error and the
+import-time interpreter refusal described below are examples, not an
+exhaustive list.
 
 **It never deletes anything.** The eviction Edit stays with the command, so
 the destructive act remains visible to the curator and to the pin_caps_gate
 PreToolUse hook. This script measures; it does not decide.
 
-    The SCRIPT never refuses -- it measures and reports.
+    The SCRIPT never refuses -- it measures and reports -- with ONE exception:
+    at import, a non-string, empty, bare-name or NUL-containing sys.executable,
+    a relative spelling whose resolved path does not exist, or an OSError
+    during resolution is refused by raising,
+    before any verdict, because no absolute interpreter path can be formed
+    and the working directory is not a substitute. That is a broken
+    interpreter, not a pin verdict. Every invocation that produces a verdict
+    exits 0 with the JSON on stdout; a non-zero exit means no verdict was
+    produced -- an argparse usage error and the import-time interpreter
+    refusal are examples, not an exhaustive list -- and is treated as
+    UNEVALUABLE.
     The COMMAND refuses, in prose, on the reported verdict.
 
 That split is why a fail-open here does not become a fail-open DECISION. A
@@ -30,10 +43,12 @@ Usage:
   python3 .../pact-memory/scripts/cli.py setup --db-path /tmp/test.db
   python3 archive_pin.py --index 0 --db-path /tmp/test.db
 
-Output (stdout, JSON, ALWAYS exit 0). `outcome`, `heading`, `claude_md_path`
-and `delete_string` are present as KEYS in every verdict; when a value is null
-that is governed by the invariant below, not by a per-failure enumeration.
-`heading` is NEVER derived from the requested index:
+Output (stdout, JSON; exit 0 whenever a verdict is produced -- a non-zero
+exit means no verdict). `outcome`,
+`heading`, `claude_md_path` and `delete_string` are present as KEYS in every
+verdict; when a value is null that is governed by the invariant below, not by
+a per-failure enumeration. `heading` is NEVER derived from the requested
+index:
 
   {"outcome": "ARCHIVED",               "heading": str, "claude_md_path": str,
    "delete_string": str, "memory_id": str, "chars": int, "contained": true,
@@ -171,6 +186,63 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+# Mirror of the canonical interpreter-resolution block in
+# pact-plugin/tests/helpers.py; correct it there first.
+# The interpreter that launched this process, made absolute ONCE. Captured at
+# import: a call-time resolution would resolve a relative sys.executable
+# (relative PATH entry) against whatever directory a chdir'ing caller left
+# behind. An already-absolute spelling passes through BYTE-IDENTICALLY; a
+# relative one resolves its DIRECTORY physically with os.path.realpath and
+# keeps the basename, so a symlink-shaped PATH entry matches kernel
+# resolution while keeping the interpreter NAME. Physical resolution is
+# required, not cosmetic: the kernel follows a symlink before `..`, so a
+# lexical abspath would name a file that does not exist when `..` crosses
+# one. The environment is not always preserved: a directory-symlink PATH
+# entry resolves physically into the venv, so the child may enter the venv
+# environment even though the parent did not.
+# A bare name (`os.path.dirname` empty) is refused too: it would name
+# `<cwd>/<name>`, and a value containing NUL is refused whatever its
+# spelling: an ABSOLUTE NUL passes os.path.isabs and would be stored, then
+# raise at launch. A relative spelling that passes the component check but
+# resolves to a path that does not exist (for example whose directory was
+# removed) is refused by the explicit existence check after resolution, and
+# a genuine OSError from the resolution itself is refused by the wrapper; a
+# NUL never reaches either because the component check refuses it first.
+if (not isinstance(sys.executable, str) or not sys.executable
+        or not os.path.dirname(sys.executable)
+        or "\x00" in sys.executable):
+    raise RuntimeError(
+        "cannot launch the memory CLI: sys.executable is "
+        f"{sys.executable!r}, which has no absolute form. An empty value or "
+        "a bare name would name the working directory; a non-string value "
+        "fails inside os.path.isabs; a value containing NUL cannot be used "
+        "as a path. Refusing at import rather than launching the wrong path. "
+        "Launch the memory CLI by an absolute interpreter path instead."
+    )
+try:
+    _resolved_python = (
+        sys.executable
+        if os.path.isabs(sys.executable)
+        else os.path.join(
+            os.path.realpath(os.path.dirname(sys.executable)),
+            os.path.basename(sys.executable),
+        )
+    )
+    if (not os.path.isabs(sys.executable)
+            and not os.path.exists(_resolved_python)):
+        raise OSError(
+            f"the resolved path does not exist: {_resolved_python!r}")
+    _ABSOLUTE_PYTHON = _resolved_python
+except (OSError, ValueError, TypeError) as exc:
+    # The cause is embedded in the message and the chain is suppressed, so
+    # the documented refusal is the only exception rendered.
+    raise RuntimeError(
+        "cannot launch the memory CLI: sys.executable is "
+        f"{sys.executable!r}, which has no absolute form: {exc}. Refusing "
+        "at import rather than launching the wrong path. Launch the memory "
+        "CLI by an absolute interpreter path instead."
+    ) from None
 
 # Load pin_caps and staleness from hooks/ by explicit file path. Identical
 # rationale to check_pin_caps.py: `sys.path.insert(0, hooks_dir)` would
@@ -666,7 +738,7 @@ def _run_memory_cli(args, db_path=None, stdin_data=None, cwd=None):
             "Pass a real temp path, or None if this call cannot reach a store."
         )
 
-    argv = [sys.executable, str(_MEMORY_CLI), *args]
+    argv = [_ABSOLUTE_PYTHON, str(_MEMORY_CLI), *args]
     if db_path:
         argv += ["--db-path", db_path]
 
@@ -1441,7 +1513,10 @@ def build_verdict(index: int, *, db_path) -> dict:
 
 
 def main(argv=None) -> int:
-    """Entry point. ALWAYS returns 0; the verdict is carried in-band."""
+    """Entry point. Returns 0 whenever a verdict is produced; a non-zero exit
+    means no verdict was produced -- for example, an argparse usage error, the
+    import-time interpreter refusal, or an uncaught exception before a verdict
+    exists."""
     parser = argparse.ArgumentParser(
         prog="archive_pin",
         description=(

@@ -36,7 +36,6 @@ import io
 import json
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -58,7 +57,7 @@ from fixtures.team_split import (
 
 import bootstrap_marker_writer
 from shared import session_resume
-from helpers import doc_at  # noqa: E402
+from helpers import doc_at, CHILD_PYTHON  # noqa: E402
 
 OLD_TASKS = (
     {"id": "202", "subject": "in flight", "status": "in_progress"},
@@ -276,7 +275,7 @@ def test_concurrent_records_of_one_move_write_one_event(tmp_path, monkeypatch):
     for n in range(12):
         ready = tmp_path / f"ready-{n}"
         racers.append((ready, subprocess.Popen(
-            [sys.executable, "-c", _RACER, str(ready), str(go),
+            [CHILD_PYTHON, "-c", _RACER, str(ready), str(go),
              str(world.session_dir), OLD_TEAM, NEW_TEAM],
             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True,

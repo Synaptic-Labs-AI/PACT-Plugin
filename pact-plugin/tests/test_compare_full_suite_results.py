@@ -12,7 +12,6 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
-import sys
 import types
 import xml.etree.ElementTree as ET
 
@@ -29,7 +28,7 @@ if not SCRIPT.is_file():
         allow_module_level=True)
 
 import ci_contract  # noqa: E402  (repo-local helper; after the layout guard)
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
 SPEC = importlib.util.spec_from_file_location("compare_full_suite_results", SCRIPT)
 comparator = importlib.util.module_from_spec(SPEC)
@@ -242,7 +241,7 @@ def make_run(root, name, run_id=100, nodes=None, cases=None, dist=None,
 def invoke(tmp_path, first, second, output_name="out"):
     output = tmp_path / output_name
     completed = subprocess.run(
-        [sys.executable, str(SCRIPT), "--expected-sha", SHA,
+        [CHILD_PYTHON, str(SCRIPT), "--expected-sha", SHA,
          "--output-dir", str(output), f"--run=one={first}", f"--run=two={second}"],
         capture_output=True, text=True, check=False)
     comparison = None
@@ -1462,7 +1461,7 @@ import sys
 
 def test_starts_an_unblocked_child():
     try:
-        subprocess.run([sys.executable, "-m", "pytest", "--version"], check=False)
+        subprocess.run([{python}, "-m", "pytest", "--version"], check=False)
     except Exception:
         pass
 
@@ -1473,6 +1472,16 @@ def test_prints_a_census_shaped_line():
 """
 
 
+def test_the_generated_rig_launches_by_the_passed_interpreter() -> None:
+    """The generated rig embeds the absolute interpreter the parent passes
+    instead of a raw sys.executable spelling."""
+    python = repr(str(CHILD_PYTHON))
+    assert "sys.executable" not in RIG_TESTS
+    assert "{python}" in RIG_TESTS
+    rendered = RIG_TESTS.format(shape="SHAPE", python=python)
+    assert python in rendered and "sys.executable" not in rendered
+
+
 @pytest.mark.parametrize("parallel", [(), ("-n", "2")], ids=["serial", "xdist"])
 def test_real_census_output_lands_in_the_session_finish_span(tmp_path, parallel):
     """Real pytest output: the census header is read where pytest writes it, and a
@@ -1481,10 +1490,12 @@ def test_real_census_output_lands_in_the_session_finish_span(tmp_path, parallel)
     rig.mkdir()
     (rig / "conftest.py").write_text(RIG_CONFTEST, encoding="utf-8")
     shape = CHILD_CENSUS_HEADER.replace(": 1 ", ": 9 ")
-    (rig / "test_rig.py").write_text(RIG_TESTS.format(shape=shape), encoding="utf-8")
+    (rig / "test_rig.py").write_text(
+        RIG_TESTS.format(shape=shape, python=repr(str(CHILD_PYTHON))),
+        encoding="utf-8")
     env = {**child_env(), "PYTHONPATH": str(Path(__file__).parent)}
     completed = subprocess.run(
-        [sys.executable, "-m", "pytest", "-ra", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-ra", "-p", "no:cacheprovider",
          "-p", "no:randomly", *parallel],
         cwd=rig, env=env, capture_output=True, text=True, timeout=300, check=False)
     assert completed.returncode == 1, completed.stdout + completed.stderr
@@ -1524,10 +1535,12 @@ def test_real_logging_error_before_the_census_keeps_it_in_the_span(tmp_path, par
     rig.mkdir()
     (rig / "conftest.py").write_text(LOGGING_ERROR_RIG_CONFTEST, encoding="utf-8")
     shape = CHILD_CENSUS_HEADER.replace(": 1 ", ": 9 ")
-    (rig / "test_rig.py").write_text(RIG_TESTS.format(shape=shape), encoding="utf-8")
+    (rig / "test_rig.py").write_text(
+        RIG_TESTS.format(shape=shape, python=repr(str(CHILD_PYTHON))),
+        encoding="utf-8")
     env = {**child_env(), "PYTHONPATH": str(Path(__file__).parent)}
     completed = subprocess.run(
-        [sys.executable, "-m", "pytest", "-ra", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-ra", "-p", "no:cacheprovider",
          "-p", "no:randomly", *parallel],
         cwd=rig, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, timeout=300, check=False)
@@ -1583,7 +1596,7 @@ def test_a_real_seeded_session_is_read_by_the_comparator_and_the_seed_gate(tmp_p
         part for part in (str(Path(__file__).parent), env.get("PYTHONPATH")) if part)
     env["SEEDED_RIG_LOADED"] = str(loaded)
     completed = subprocess.run(
-        [sys.executable, "-c", "import sys, pytest; sys.exit(pytest.main(sys.argv[1:]))",
+        [CHILD_PYTHON, "-c", "import sys, pytest; sys.exit(pytest.main(sys.argv[1:]))",
          "-ra", "-p", "no:cacheprovider", "-p", "randomly", "--randomly-seed=4242",
          "--randomly-dont-reset-seed", *parallel],
         cwd=rig, env=env, capture_output=True, text=True, timeout=300, check=False)
@@ -1663,7 +1676,7 @@ def test_the_ci_shuffle_shape_runs_shuffled_with_its_seed(tmp_path, parallel):
         loaded, order = tmp_path / f"{name}-loaded.txt", tmp_path / f"{name}-order"
         order.mkdir()
         completed = subprocess.run(
-            [sys.executable, "-c", "import sys, pytest; sys.exit(pytest.main(sys.argv[1:]))",
+            [CHILD_PYTHON, "-c", "import sys, pytest; sys.exit(pytest.main(sys.argv[1:]))",
              "-ra", "-p", "no:cacheprovider", *extra, *parallel],
             cwd=rig, env={**env, "SEEDED_RIG_LOADED": str(loaded), "SEEDED_RIG_ORDER": str(order)},
             capture_output=True, text=True, timeout=300, check=False)
@@ -2304,7 +2317,7 @@ def test_real_reasons_junitxml_rewrites_are_matched(tmp_path, parallel):
         encoding="utf-8")
     junit = tmp_path / "junit.xml"
     completed = subprocess.run(
-        [sys.executable, "-m", "pytest", "-ra", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-ra", "-p", "no:cacheprovider",
          "-p", "no:randomly", f"--junitxml={junit}", *parallel],
         cwd=rig, env={**child_env(), "CI": "true"}, capture_output=True, text=True,
         timeout=300, check=False)
@@ -2378,7 +2391,7 @@ def test_real_ci_short_summary_shape(tmp_path, parallel):
     env = {**child_env(), "CI": "true"}
     junit = tmp_path / "junit.xml"
     completed = subprocess.run(
-        [sys.executable, "-m", "pytest", "-ra", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-ra", "-p", "no:cacheprovider",
          "-p", "no:randomly", f"--junitxml={junit}", *parallel],
         cwd=rig, env=env, capture_output=True, text=True, timeout=300, check=False)
     assert completed.returncode == 1, completed.stdout + completed.stderr
@@ -2435,7 +2448,7 @@ def test_real_ra_entry_order(tmp_path, parallel):
     rig.mkdir()
     (rig / "test_order.py").write_text(RA_ORDER_RIG, encoding="utf-8")
     completed = subprocess.run(
-        [sys.executable, "-m", "pytest", "-ra", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-ra", "-p", "no:cacheprovider",
          "-p", "no:randomly", *parallel],
         cwd=rig, env={**child_env(), "CI": "true"}, capture_output=True, text=True,
         timeout=300, check=False)
@@ -2473,7 +2486,7 @@ def test_real_child_reports_refuse_the_run(tmp_path, parallel):
     rig.mkdir()
     (rig / "test_rig.py").write_text(CHILD_REPORT_RIG, encoding="utf-8")
     completed = subprocess.run(
-        [sys.executable, "-m", "pytest", "-ra", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-ra", "-p", "no:cacheprovider",
          "-p", "no:randomly", *parallel],
         cwd=rig, env={**child_env(), "CI": "true"}, capture_output=True, text=True,
         timeout=300, check=False)
@@ -2667,7 +2680,7 @@ def test_real_pytest_junit_xpass_and_duplicate_representation(tmp_path):
     for key in ("GITHUB_ACTIONS", "GITHUB_WORKSPACE", "PACT_FULL_RUN_RECORD_OWNER"):
         env.pop(key, None)
     completed = subprocess.run(
-        [sys.executable, "-m", "pytest", "-ra", f"--junitxml={xml_path}"],
+        [CHILD_PYTHON, "-m", "pytest", "-ra", f"--junitxml={xml_path}"],
         cwd=child, env=env, capture_output=True, text=True, timeout=300, check=False)
     assert completed.returncode == 1, completed.stdout + completed.stderr
     raw_log = completed.stdout + completed.stderr
@@ -2750,7 +2763,7 @@ def test_real_pytest_xfail_teardown_shape_needs_no_pass_accounting(tmp_path):
     for key in ("GITHUB_ACTIONS", "GITHUB_WORKSPACE", "PACT_FULL_RUN_RECORD_OWNER"):
         env.pop(key, None)
     completed = subprocess.run(
-        [sys.executable, "-m", "pytest", "-ra", f"--junitxml={xml_path}"],
+        [CHILD_PYTHON, "-m", "pytest", "-ra", f"--junitxml={xml_path}"],
         cwd=child, env=env, capture_output=True, text=True, timeout=300, check=False)
     assert completed.returncode == 0, completed.stdout + completed.stderr
     root = ET.parse(xml_path).getroot()
@@ -3007,7 +3020,7 @@ def test_real_pytest_pins_teardown_and_collection_shapes(tmp_path):
            "PYTHONPATH": str(tests_dir)}
     env.pop("PACT_FULL_RUN_RECORD_OWNER", None)
     completed = subprocess.run(
-        [sys.executable, "-m", "pytest", "-ra", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-ra", "-p", "no:cacheprovider",
          "-p", "no:randomly", f"--junitxml={xml}"],
         cwd=child, env=env, capture_output=True, text=True, timeout=300, check=False)
     assert completed.returncode == 1, (
@@ -3426,7 +3439,7 @@ def test_ambient_script_override_cannot_redirect_the_subject(tmp_path):
     decoy = tmp_path / "decoy.py"
     decoy.write_text("raise SystemExit('decoy loaded')\n", encoding="utf-8")
     completed = subprocess.run(
-        [sys.executable, "-c",
+        [CHILD_PYTHON, "-c",
          "import test_compare_full_suite_results as module; print(module.SCRIPT)"],
         cwd=Path(__file__).parent,
         env={**os.environ, "PACT_COMPARE_FULL_SUITE_SCRIPT": str(decoy)},
@@ -3442,7 +3455,7 @@ def test_module_skips_loudly_outside_the_repo_layout(tmp_path):
     copied = layout / Path(__file__).name
     shutil.copy(Path(__file__), copied)
     completed = subprocess.run(
-        [sys.executable, "-m", "pytest", str(copied), "-q", "-rA",
+        [CHILD_PYTHON, "-m", "pytest", str(copied), "-q", "-rA",
          "--noconftest", "-p", "no:cacheprovider", "-p", "no:randomly"],
         cwd=layout, env=child_env(), capture_output=True, text=True, timeout=300, check=False)
     output = completed.stdout + completed.stderr

@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ElementTree
 import pytest
 
 from fixtures.tracked_files import census_directory, tracked_files, tracked_glob
-from helpers import env_without_pytest_vars
+from helpers import CHILD_PYTHON, env_without_pytest_vars
 
 
 def _repo(root):
@@ -524,16 +524,6 @@ def _child_env():
     return env
 
 
-def _interpreter():
-    """The interpreter as an absolute path, however this process spells it.
-
-    A process found through a relative PATH entry spells ``sys.executable``
-    relative to the directory it was started in, and a child started by that
-    path from another working directory is not found.
-    """
-    return os.path.abspath(sys.executable)
-
-
 def _child_of_this_arm():
     """True only in a child the nested arm started: there the marker is the PID
     of the child's parent. No value a shell exports equals the shell's own PID
@@ -605,7 +595,7 @@ def test_census_modules_pass_in_an_installed_layout_without_templates(tmp_path):
     env = _child_env()
     try:
         child = subprocess.run(
-            [_interpreter(), "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
+            [CHILD_PYTHON, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
              "-p", "no:randomly", f"--junitxml={report}", *_CENSUS_MODULES],
             cwd=install, env=env, capture_output=True, text=True,
             timeout=_CHILD_TIMEOUT)
@@ -820,7 +810,7 @@ def test_a_child_that_collects_this_module_does_not_start_a_grandchild(tmp_path)
     child's parent is this process. The child collects the arm and skips it."""
     report = tmp_path / "child-report.xml"
     child = subprocess.run(
-        [_interpreter(), "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
          "-p", "no:randomly", f"--junitxml={report}",
          f"tests/{Path(__file__).name}::{_NESTED_ARM}"],
         cwd=_PLUGIN_ROOT, env=_child_env(), capture_output=True, text=True,
@@ -861,7 +851,7 @@ def test_the_failure_arms_fail_rather_than_skip_in_a_child_of_this_module(tmp_pa
     """
     report = tmp_path / "child-report.xml"
     child = subprocess.run(
-        [_interpreter(), "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
          "-p", "no:randomly", f"--junitxml={report}",
          *[f"tests/{Path(__file__).name}::{arm}" for arm in _FAILURE_ARMS]],
         cwd=_PLUGIN_ROOT, env=_child_env(), capture_output=True, text=True,
@@ -887,27 +877,46 @@ _CHILD_STARTING_ARMS = (
 
 @pytest.mark.parametrize("arm", _CHILD_STARTING_ARMS,
                          ids=["nested-run", "grandchild-guard", "failure-arms"])
-def test_an_arm_that_starts_a_child_survives_a_relative_interpreter_path(
+def test_an_arm_that_starts_a_child_uses_the_import_time_constant(
         tmp_path, monkeypatch, arm):
-    """The arm starts its child by an absolute interpreter path, however this
-    process spells the interpreter.
+    """The arm still starts its child by an absolute interpreter path when
+    this process spells the interpreter relatively.
 
     A process found through a relative PATH entry spells ``sys.executable``
     relative to the directory it was started in, and a child started by that
-    path from another working directory is not found. Each of these arms
-    starts its child from another directory: a copy of the plugin, or the
-    plugin root. This process is moved to the arm's own temporary directory
-    first, so that the plugin root is another directory too. Then the
-    interpreter is spelled that way and the arm runs as it is: it reaches its
-    child and reads what the child reported. A skip escaping it is a failure
-    here, as it is in the arms that forbid an export of the marker.
+    path from another working directory is not found. This process is moved
+    to the arm's own temporary directory and ``sys.executable`` is
+    monkeypatched to a relative spelling that cannot resolve from the arm's
+    child cwd: a raw ``sys.executable`` launch would pass that spelling on,
+    and the child could not start. The arm's launch uses the import-time
+    ``CHILD_PYTHON`` constant, so the child receives an absolute path and
+    runs to completion; the arm reads what the child reported. A skip
+    escaping it is a failure here, as it is in the arms that forbid an export
+    of the marker.
 
-    An absolute path that climbs with ``..`` is not spelled: it is found from
-    every directory.
+    The mocked spelling is a made-up relative path, not a relpath of the real
+    interpreter: a relpath computed from this directory can climb to ``/``
+    and then name the real absolute tail in a shallow checkout, which would
+    let a raw launch resolve and the arm pass anyway. A made-up spelling
+    cannot resolve from any child cwd, so the premise holds in every layout.
+
+    The constant's resolution is pinned by ``test_child_python_constant.py``
+    and the shipped-script launches by ``test_script_interpreter_pins.py``.
+    Reverting a launch in one of these arms to raw ``sys.executable`` reddens
+    that parametrization because the child cannot start from the mocked
+    spelling.
     """
-    absolute = os.path.abspath(sys.executable)
+    child_cwds = {
+        test_census_modules_pass_in_an_installed_layout_without_templates.__name__:
+            tmp_path / "PACT" / "installed",
+        test_a_child_that_collects_this_module_does_not_start_a_grandchild.__name__:
+            _PLUGIN_ROOT,
+        test_the_failure_arms_fail_rather_than_skip_in_a_child_of_this_module.__name__:
+            _PLUGIN_ROOT,
+    }
+    child_cwd = child_cwds[arm.__name__]
     monkeypatch.chdir(tmp_path)
-    relative = os.path.join(os.curdir, os.path.relpath(absolute))
-    assert not os.path.isabs(relative) and os.path.samefile(relative, absolute)
+    relative = os.path.join(os.curdir, "no-such-interpreter-dir", "python3")
+    assert not os.path.exists(os.path.join(child_cwd, relative))
     monkeypatch.setattr(sys, "executable", relative)
     _answering(lambda: arm(tmp_path))

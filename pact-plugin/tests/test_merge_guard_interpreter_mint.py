@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -26,6 +25,7 @@ from merge_guard_post import (
 )
 from merge_guard_pre import _token_matches_command
 from shared.merge_guard_common import normalize_command_text
+from helpers import CHILD_PYTHON
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 G = "gh pr " + "merge"
@@ -44,7 +44,7 @@ def _env(tmp_path: Path) -> dict:
 
 
 def _hook(name: str, payload: dict, tmp_path: Path) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, str(HOOKS / name)], input=json.dumps(payload),
+    return subprocess.run([CHILD_PYTHON, str(HOOKS / name)], input=json.dumps(payload),
                           capture_output=True, text=True, env=_env(tmp_path),
                           cwd=str(tmp_path), timeout=60, check=False)
 

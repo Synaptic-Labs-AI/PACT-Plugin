@@ -25,13 +25,13 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from merge_guard_post import write_token
 from merge_guard_pre import check_merge_authorization
 from shared.merge_guard_common import _single_destructive_leg, extract_command_context
+from helpers import CHILD_PYTHON
 
 _PLUGIN = Path(__file__).resolve().parent.parent
 _HOOK = _PLUGIN / "hooks" / "merge_guard_post.py"
@@ -71,7 +71,7 @@ def _post(rig, command, response, state="MERGED", rc=0):
         "FAKE_GH_RC": str(rc),
     }
     proc = subprocess.run(
-        [sys.executable, str(_HOOK)], input=json.dumps(payload), capture_output=True,
+        [CHILD_PYTHON, str(_HOOK)], input=json.dumps(payload), capture_output=True,
         text=True, env=env, cwd=str(rig["tmp"]), timeout=30, check=False,
     )
     assert proc.returncode == 0, proc.stderr
@@ -214,7 +214,7 @@ def _post_failure(rig, command, error, interrupted=False, state="MERGED"):
         "FAKE_GH_STATE": state,
     }
     proc = subprocess.run(
-        [sys.executable, str(_HOOK)], input=json.dumps(payload), capture_output=True,
+        [CHILD_PYTHON, str(_HOOK)], input=json.dumps(payload), capture_output=True,
         text=True, env=env, cwd=str(rig["tmp"]), timeout=30, check=False,
     )
     assert proc.returncode == 0, proc.stderr
