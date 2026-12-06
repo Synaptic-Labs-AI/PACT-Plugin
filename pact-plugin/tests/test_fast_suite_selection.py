@@ -2418,9 +2418,21 @@ class TestChildPythonIsAnInterpreter:
         assert _classify(core, tmp_path, source) == ()
 
     def test_a_parameter_named_sys_is_not_the_module(self, core, tmp_path):
-        """A parameter named sys is not the imported module, so the same
+        """A parameter named sys shadows the imported module, so the same
         spelling is unproven; a whole-expression fast path must not accept
         it on the spelling alone."""
+        source = (
+            "import subprocess, sys\n"
+            "def test_x(tmp_path, sys):\n"
+            "    subprocess.run([sys.executable, '-m', 'pytest', '-q'], "
+            "cwd=tmp_path)\n")
+        sites = _classify(core, tmp_path, source)
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_an_unimported_sys_spelling_is_not_the_module(
+            self, core, tmp_path):
+        """Without `import sys` the spelling is not an I/O-module reference
+        at all, so it is unproven for that reason rather than by shadowing."""
         source = (
             "import subprocess\n"
             "def test_x(tmp_path, sys):\n"
@@ -2428,6 +2440,27 @@ class TestChildPythonIsAnInterpreter:
             "cwd=tmp_path)\n")
         sites = _classify(core, tmp_path, source)
         assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_local_named_sys_is_not_the_module(self, core, tmp_path):
+        """A local assignment shadows the imported module in its scope."""
+        source = (
+            "import subprocess, sys\n"
+            "def test_x(tmp_path):\n"
+            "    sys = object()\n"
+            "    subprocess.run([sys.executable, '-m', 'pytest', '-q'], "
+            "cwd=tmp_path)\n")
+        sites = _classify(core, tmp_path, source)
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_the_monkeypatched_sys_executable_value_stays_proven(
+            self, core, tmp_path):
+        """The shadow rule does not reject a plain imported sys.executable
+        passed as a value."""
+        source = (
+            "import subprocess, sys\n"
+            "def test_x(monkeypatch):\n"
+            "    monkeypatch.setattr(subprocess, 'run', sys.executable)\n")
+        assert _classify(core, tmp_path, source) == ()
 
     def test_an_unconfined_program_is_still_unproven(self, core, tmp_path):
         source = (
@@ -2915,6 +2948,87 @@ class TestChildPythonIsAnInterpreter:
             "from helpers import CHILD_PYTHON\n"
             "class C:\n"
             "    locals()['CHILD_PYTHON'] = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    @pytest.mark.parametrize("write", [
+        "globals().update(CHILD_PYTHON='git')",
+        "globals().setdefault('CHILD_PYTHON', 'git')",
+    ])
+    def test_a_dynamic_method_write_stays_unproven(
+            self, core, tmp_path, write):
+        """A module-namespace `.update`/`.setdefault` may bind any key, so
+        the file-wide proof must refuse the bare spelling."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            f"{write}\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_setattr_modules_name_write_stays_unproven(
+            self, core, tmp_path):
+        """`setattr(sys.modules[__name__], ...)` writes the module
+        namespace, so the file-wide proof must refuse the bare spelling."""
+        source = (
+            "import subprocess, sys\n"
+            "from helpers import CHILD_PYTHON\n"
+            "setattr(sys.modules[__name__], 'CHILD_PYTHON', 'git')\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_plain_dict_update_stays_proven(self, core, tmp_path):
+        """The clean twin: a plain dict update is not the module namespace,
+        even when it writes the same key."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "box = {}\n"
+            "box.update(CHILD_PYTHON='git')\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    def test_a_plain_object_setattr_stays_proven(self, core, tmp_path):
+        """The clean twin: setattr on a plain object writes no module name."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "class Box:\n"
+            "    pass\n"
+            "box = Box()\n"
+            "setattr(box, 'CHILD_PYTHON', 'git')\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    def test_a_function_local_update_does_not_poison_the_module(
+            self, core, tmp_path):
+        """A function-local `.update` names that function's namespace, not
+        the module, so the module-level proven launch stays proven."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def helper():\n"
+            "    locals().update(CHILD_PYTHON='git')\n"
             "def test_x():\n"
             "    subprocess.run([CHILD_PYTHON, '--version'])\n")
         sites = _classify(

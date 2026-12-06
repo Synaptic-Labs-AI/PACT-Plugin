@@ -160,6 +160,29 @@ def test_non_string_executable_is_refused_with_the_clear_message() -> None:
         "the refusal did not fire before os.path.isabs: " + proc.stderr)
 
 
+def test_a_resolution_oserror_is_the_documented_refusal() -> None:
+    """The wrapped resolution covers a genuine OSError: a relative spelling
+    whose directory was removed must surface the documented RuntimeError,
+    not a bare resolution exception. A NUL never reaches this branch because
+    the component check refuses it first."""
+    code = (
+        "import os, sys\n"
+        "original = os.path.realpath\n"
+        "def _missing(path, *args, **kwargs):\n"
+        "    if str(path).endswith('gone'):\n"
+        "        raise OSError('the directory was removed')\n"
+        "    return original(path, *args, **kwargs)\n"
+        "os.path.realpath = _missing\n"
+        "sys.executable = 'gone/python3'\n"
+        "import archive_pin\n")
+    proc = _run_child(CHILD_PYTHON, code)
+
+    assert proc.returncode != 0
+    assert "cannot launch the memory CLI" in proc.stderr
+    assert "which has no absolute form" in proc.stderr
+    assert "OSError" not in proc.stderr, proc.stderr
+
+
 def test_bare_name_executable_is_refused_at_import() -> None:
     """A bare name has no directory component; the refusal must fire rather
     than naming <cwd>/python3."""

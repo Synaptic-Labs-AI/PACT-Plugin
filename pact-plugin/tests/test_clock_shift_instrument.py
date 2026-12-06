@@ -1041,3 +1041,24 @@ def test_a_bare_name_process_spelling_captures_none(monkeypatch):
         assert fresh._state["python_children"] == 1
     finally:
         sys.modules.pop("_clock_census_bare_probe", None)
+
+
+def test_a_resolution_oserror_captures_none(monkeypatch):
+    """The wrapped resolution yields None for a genuine OSError: a relative
+    spelling whose directory was removed must not escape as a bare
+    exception. A NUL never reaches this branch because the component check
+    refuses it first."""
+    original = os.path.realpath
+
+    def _missing(path, *args, **kwargs):
+        if str(path).endswith("gone"):
+            raise OSError("the directory was removed")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", _missing)
+    monkeypatch.setattr(sys, "executable", "gone/python3")
+    fresh = _clock_census_fresh("_clock_census_oserror_probe")
+    try:
+        assert fresh._PROCESS_INTERPRETER is None
+    finally:
+        sys.modules.pop("_clock_census_oserror_probe", None)

@@ -288,3 +288,40 @@ def test_a_broken_executable_is_refused_at_import(
     assert "IMPORTED" not in proc.stdout, proc.stdout
     assert "RuntimeError" in proc.stderr, proc.stderr
     assert "ValueError" not in proc.stderr, proc.stderr
+
+
+@pytest.mark.parametrize("script,label", [
+    (RUNNER, "cannot launch the fast suite"),
+    (VERIFIER, "cannot run the full-collection guard"),
+], ids=["fast-suite", "full-collection"])
+def test_a_resolution_oserror_is_the_documented_refusal(
+        script: Path, label: str) -> None:
+    """The wrapped resolution covers a genuine OSError: a relative spelling
+    whose directory was removed must surface the documented RuntimeError,
+    not a bare resolution exception. A NUL never reaches this branch because
+    the component check refuses it first."""
+    code = (
+        "import importlib.util\n"
+        "import os\n"
+        "import sys\n"
+        "original = os.path.realpath\n"
+        "def _missing(path, *args, **kwargs):\n"
+        "    if str(path).endswith('gone'):\n"
+        "        raise OSError('the directory was removed')\n"
+        "    return original(path, *args, **kwargs)\n"
+        "os.path.realpath = _missing\n"
+        "sys.executable = 'gone/python3'\n"
+        "spec = importlib.util.spec_from_file_location(\n"
+        f"    'oserror_probe', {str(script)!r})\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "print('IMPORTED')\n"
+    )
+    proc = _run_child(code)
+
+    assert proc.returncode != 0, proc.stdout
+    assert label in proc.stderr, proc.stderr
+    assert "which has no absolute form" in proc.stderr, proc.stderr
+    assert "OSError" not in proc.stderr, proc.stderr
+    assert "IMPORTED" not in proc.stdout, proc.stdout
+    assert "RuntimeError" in proc.stderr, proc.stderr

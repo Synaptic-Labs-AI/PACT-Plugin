@@ -26,6 +26,23 @@ _CONFTEST = Path(__file__).resolve().with_name("conftest.py")
 _BLOCK = ["-p", "no:randomly"]
 
 
+def test_the_capture_returns_none_when_resolution_raises_oserror(monkeypatch):
+    """The wrapped resolution yields None for a genuine OSError: a relative
+    spelling whose directory was removed must not escape as a bare
+    exception. A NUL never reaches this branch because the component check
+    refuses it first."""
+    original = census.os.path.realpath
+
+    def _missing(path, *args, **kwargs):
+        if str(path).endswith("gone"):
+            raise OSError("the directory was removed")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(census.os.path, "realpath", _missing)
+    monkeypatch.setattr(census.sys, "executable", "gone/python3")
+    assert census._capture_process_interpreter() is None
+
+
 def _child_env():
     """This process's environment without its PYTEST_* names, so a child
     pytest does not take PYTEST_ADDOPTS, PYTEST_PLUGINS or

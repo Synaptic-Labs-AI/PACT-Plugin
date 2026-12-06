@@ -3980,6 +3980,28 @@ def test_the_constant_is_none_for_a_nul_executable_without_raising_in_a_child():
     assert _printed(proc.stdout, "VALUE") == "None"
 
 
+def test_the_constant_is_none_when_resolution_raises_oserror_in_a_child():
+    """The wrapped resolution yields None for a genuine OSError: a relative
+    spelling whose directory was removed must not escape as a bare
+    exception. A NUL never reaches this branch because the component check
+    refuses it first."""
+    proc = _memory_child(
+        "import os, sys\n"
+        "original = os.path.realpath\n"
+        "def _missing(path, *args, **kwargs):\n"
+        "    if str(path).endswith('gone'):\n"
+        "        raise OSError('the directory was removed')\n"
+        "    return original(path, *args, **kwargs)\n"
+        "os.path.realpath = _missing\n"
+        "sys.executable = 'gone/python3'\n"
+        "import scripts.memory_init as m\n"
+        "print('IMPORTED')\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert "IMPORTED" in proc.stdout, proc.stdout
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
 def test_the_constant_is_none_for_an_absolute_nul_executable_in_a_child():
     """An ABSOLUTE NUL passes os.path.isabs and the passthrough would store
     it; the component check must yield None instead."""

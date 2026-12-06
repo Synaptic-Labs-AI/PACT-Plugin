@@ -779,6 +779,18 @@ def _literal_int(node: ast.AST) -> int | None:
     return None
 
 
+def _os_path_call_value(
+        node: ast.Call, keyword_names: tuple[str, ...]) -> ast.AST | None:
+    """The path argument of an ``os.path`` call: the first positional
+    argument, else the documented keyword spelling."""
+    if node.args:
+        return node.args[0]
+    for keyword in node.keywords:
+        if keyword.arg in keyword_names:
+            return keyword.value
+    return None
+
+
 def _is_relative_program(
     node: ast.AST,
     child_python_raw: bool = False,
@@ -787,8 +799,9 @@ def _is_relative_program(
 ) -> bool:
     """A program expression that strips absoluteness from an accepted form.
 
-    ``os.path.basename(<accepted>)`` and ``os.path.relpath(<accepted>)``
-    return a relative spelling by construction. An f-string, ``%``
+    ``os.path.basename(<accepted>)`` (positional, ``p=`` or ``path=``) and
+    ``os.path.relpath(<accepted>)`` (positional or ``path=``; ``start=`` is
+    not the path) return a relative spelling by construction. An f-string, ``%``
     substitution or string concatenation is refused whenever it carries an
     accepted form: absoluteness here is proved structurally, and string
     composition is not evaluated, so even a literal absolute prefix is not
@@ -824,9 +837,14 @@ def _is_relative_program(
     if _is_os_path_join(node):
         return _is_relative_join(
             node, child_python_raw, helpers_raw, resolve)
-    if _is_os_path_call(node, "basename") or _is_os_path_call(node, "relpath"):
-        return bool(node.args) and _contains_accepted_absolute(
-            node.args[0], child_python_raw, helpers_raw, resolve)
+    if _is_os_path_call(node, "basename"):
+        value = _os_path_call_value(node, ("path", "p"))
+        return value is not None and _contains_accepted_absolute(
+            value, child_python_raw, helpers_raw, resolve)
+    if _is_os_path_call(node, "relpath"):
+        value = _os_path_call_value(node, ("path",))
+        return value is not None and _contains_accepted_absolute(
+            value, child_python_raw, helpers_raw, resolve)
     if isinstance(node, ast.IfExp):
         # Each arm supplies argv[0] when it runs: a literal container arm is
         # judged by its first element, an empty literal arm supplies nothing
@@ -1555,6 +1573,55 @@ def _dynamic_namespace_target(
     return enclosing is None or isinstance(enclosing, ast.Module)
 
 
+def _module_namespace_expression(
+        node: ast.AST, parents: dict[ast.AST, ast.AST],
+        sys_modules: set[str]) -> bool:
+    """An expression naming the module's own namespace: ``globals()`` at any
+    scope, ``locals()``/no-argument ``vars()`` at module scope, and
+    ``sys.modules[__name__]``."""
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"globals", "locals", "vars"}
+        and not node.args
+        and not node.keywords
+    ):
+        if node.func.id == "globals":
+            return True
+        enclosing = next(_enclosing_scopes(node, parents), None)
+        return enclosing is None or isinstance(enclosing, ast.Module)
+    return (
+        isinstance(node, ast.Subscript)
+        and isinstance(node.slice, ast.Name)
+        and node.slice.id == "__name__"
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == "modules"
+        and isinstance(node.value.value, ast.Name)
+        and node.value.value.id in sys_modules
+    )
+
+
+def _dynamic_namespace_call_write(
+        node: ast.AST, parents: dict[ast.AST, ast.AST],
+        sys_modules: set[str]) -> bool:
+    """A module-namespace write through ``.update(...)``, ``.setdefault(...)``
+    or ``setattr(...)``. Fail-closed like the subscript spelling: every key
+    or name the call may bind counts."""
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Attribute) and func.attr in (
+            "update", "setdefault"):
+        return _module_namespace_expression(
+            func.value, parents, sys_modules)
+    return (
+        isinstance(func, ast.Name)
+        and func.id == "setattr"
+        and bool(node.args)
+        and _module_namespace_expression(node.args[0], parents, sys_modules)
+    )
+
+
 def _setattr_write(node: ast.AST, names: set[str]) -> bool:
     """``setattr(name, ...)`` or ``X.setattr(name, ...)``: an attribute write
     on any of ``names`` (the module root or one of its aliases)."""
@@ -1589,8 +1656,8 @@ def _dict_update_write(node: ast.AST, names: set[str]) -> bool:
 
 
 def _other_binding_forms(
-        tree: ast.AST, name: str,
-        parents: dict[ast.AST, ast.AST]) -> list[str]:
+        tree: ast.AST, name: str, parents: dict[ast.AST, ast.AST],
+        sys_modules: set[str]) -> list[str]:
     """Binding forms of ``name`` other than its allow-listed import.
 
     A plain same-file assignment stays subject to the separate value scan
@@ -1681,6 +1748,8 @@ def _other_binding_forms(
                 forms.append("setattr write")
             if _dict_update_write(node, attribute_names):
                 forms.append("dict update write")
+            if _dynamic_namespace_call_write(node, parents, sys_modules):
+                forms.append("dynamic namespace write")
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 bound = alias.asname or alias.name.split(".")[0]
@@ -3193,12 +3262,13 @@ def _violations_in_file(
     # ``helpers`` anywhere disables the form for the whole file.
     helpers_raw = (
         not _helpers_module_imported(tree)
-        or bool(_other_binding_forms(tree, "helpers", parents))
+        or bool(_other_binding_forms(tree, "helpers", parents, sys_modules))
         or bool(_assigned_values(tree, "helpers"))
     )
     child_python_raw = False if is_helpers_definition else (
         not _child_python_established(tree, helpers_raw)
-        or bool(_other_binding_forms(tree, "CHILD_PYTHON", parents))
+        or bool(_other_binding_forms(tree, "CHILD_PYTHON", parents,
+                                     sys_modules))
         or any(
             # Only a provably accepted absolute form keeps the name usable;
             # a non-raw value of unknown provenance is as untrusted as a raw
@@ -3542,6 +3612,41 @@ def _violations_in_file(
                     ((raw_node.lineno, raw_node.col_offset),),
                 )
             )
+
+    # A module-scope method-call write is judged by the values it supplies:
+    # ``globals().update(PY=sys.executable)`` and
+    # ``setattr(globals(), 'PY', sys.executable)`` bind a raw spelling under
+    # any name, the same hazard as the subscript spelling.
+    for node in ast.walk(tree):
+        if not _dynamic_namespace_call_write(node, parents, sys_modules):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "update":
+            values = [*node.args,
+                      *(keyword.value for keyword in node.keywords)]
+        elif isinstance(func, ast.Attribute) and func.attr == "setdefault":
+            values = list(node.args[1:])
+        else:
+            values = list(node.args[2:])
+        for value in values:
+            for raw_node in _disallowed_raw(
+                value,
+                sys_modules,
+                sys_executables,
+                parents,
+                node,
+                child_python_raw=child_python_raw,
+                helpers_raw=helpers_raw,
+            ):
+                found.append(
+                    Violation(
+                        path,
+                        raw_node.lineno,
+                        "alias",
+                        f"{ast.unparse(node)}",
+                        ((raw_node.lineno, raw_node.col_offset),),
+                    )
+                )
 
     # A raw interpreter binding is refused at its own definition. A binding
     # shared through an import reaches a file that carries no scan token, so
@@ -4083,6 +4188,65 @@ _SEEDED = {
         "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
         "alias",
         2,
+    ),
+    "dynamic_update_method": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "globals().update(CHILD_PYTHON='python3')\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "dynamic_setdefault_method": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "globals().setdefault('CHILD_PYTHON', 'python3')\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "dynamic_setattr_modules_name": (
+        "import subprocess, sys\n"
+        "from helpers import CHILD_PYTHON\n"
+        "setattr(sys.modules[__name__], 'CHILD_PYTHON', 'python3')\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "dynamic_update_raw_value": (
+        "import subprocess, sys\n"
+        "globals().update(PY=sys.executable)\n"
+        "subprocess.run([PY, 'x.py'])\n",
+        "alias",
+    ),
+    "dynamic_setattr_raw_value": (
+        "import subprocess, sys\n"
+        "setattr(globals(), 'PY', sys.executable)\n"
+        "subprocess.run([PY, 'x.py'])\n",
+        "alias",
+    ),
+    "function_globals_update": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def f():\n"
+        "    globals().update(CHILD_PYTHON='python3')\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "relative_basename_p_keyword": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([os.path.basename(p=CHILD_PYTHON), 'x.py'])\n",
+        "relative",
+    ),
+    "relative_basename_path_keyword": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([os.path.basename(path=CHILD_PYTHON), 'x.py'])\n",
+        "relative",
+    ),
+    "relative_relpath_path_keyword": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([os.path.relpath(path=CHILD_PYTHON), 'x.py'])\n",
+        "relative",
     ),
     "dynamic_global_raw_name": (
         "import subprocess, sys\n"
@@ -5161,6 +5325,37 @@ _LEGITIMATE = {
         "class C:\n"
         "    locals()['CHILD_PYTHON'] = 'git'\n"
         "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
+    ),
+    "function_locals_update_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def f():\n"
+        "    locals().update(CHILD_PYTHON='git')\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
+    ),
+    "dynamic_update_plain_dict_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "box = {}\n"
+        "box.update(CHILD_PYTHON='git')\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
+    ),
+    "dynamic_setattr_plain_object_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "class Box:\n"
+        "    pass\n"
+        "box = Box()\n"
+        "setattr(box, 'CHILD_PYTHON', 'git')\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
+    ),
+    "basename_keyword_clean": (
+        "import os, subprocess\n"
+        "subprocess.run([os.path.basename(p='relative/tool'), 'x.py'])\n"
+    ),
+    "relpath_keyword_clean": (
+        "import os, subprocess\n"
+        "subprocess.run([os.path.relpath(path='relative/tool'), 'x.py'])\n"
     ),
     "delegation_clean": (
         "from helpers import CHILD_PYTHON\n"

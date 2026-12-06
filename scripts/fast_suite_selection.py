@@ -2684,6 +2684,21 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 return True
         return False
 
+    def _module_root_shadowed(node: ast.AST) -> bool:
+        """True when the root name of a module-rooted spelling is a parameter
+        or a local assignment in an enclosing scope, so the spelling does not
+        name the imported module. Imports are not shadows; a missing ancestor
+        is not one either (the module reading stays as it was)."""
+        root = root_name(node)
+        if not isinstance(root, ast.Name):
+            return False
+        current = scope_of.get(id(node), tree)
+        while current is not None:
+            if root.id in params(current) or root.id in bindings_of(current):
+                return True
+            current = enclosing.get(id(current))
+        return False
+
     def confined(expr: ast.AST, local: set[str], anchors: bool = True) -> bool:
         """Built only from confined names and strings. With anchors=False a
         __file__ anchor is not confined: an injected checkout path lets the
@@ -2712,6 +2727,11 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         for sub in ast.walk(expr):
             if id(sub) in proven_spellings:
                 continue
+            if (isinstance(sub, (ast.Name, ast.Attribute)) and io_rooted(sub)
+                    and _module_root_shadowed(sub)):
+                # A parameter or local named sys/os/... is not the module, so
+                # its spellings pass no location.
+                return False
             if isinstance(sub, (ast.Name, ast.Attribute)):
                 spelling = canonical(sub)
                 if spelling in ("CHILD_PYTHON", "helpers.CHILD_PYTHON"):
@@ -3135,6 +3155,42 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             return True
         return _enclosing_scope_is_module(target)
 
+    def _module_namespace_expression(node: ast.AST) -> bool:
+        """An expression naming the module's own namespace: ``globals()`` at
+        any scope, ``locals()``/no-argument ``vars()`` at module scope, and
+        ``sys.modules[__name__]``."""
+        if (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in {"globals", "locals", "vars"}
+                and not node.args and not node.keywords):
+            if node.func.id == "globals":
+                return True
+            return _enclosing_scope_is_module(node)
+        return (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.slice, ast.Name)
+            and node.slice.id == "__name__"
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr == "modules"
+            and isinstance(node.value.value, ast.Name)
+            and node.value.value.id in io_names)
+
+    def _dynamic_namespace_call_write(node: ast.AST) -> bool:
+        """A module-namespace write through ``.update(...)``,
+        ``.setdefault(...)`` or ``setattr(...)``. Fail-closed like the
+        subscript spelling: every key or name the call may bind counts."""
+        if not isinstance(node, ast.Call):
+            return False
+        func = node.func
+        if (isinstance(func, ast.Attribute)
+                and func.attr in ("update", "setdefault")):
+            return _module_namespace_expression(func.value)
+        return (
+            isinstance(func, ast.Name)
+            and func.id == "setattr"
+            and bool(node.args)
+            and _module_namespace_expression(node.args[0]))
+
     def _file_wide_rebinding_uncached(name: str) -> bool:
         """True when ``name`` is rebound anywhere in the file.
 
@@ -3170,7 +3226,8 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 if name in bound_names(node.target):
                     return True
             elif isinstance(node, ast.Call):
-                if _indirect_attribute_write(node, write_names):
+                if (_indirect_attribute_write(node, write_names)
+                        or _dynamic_namespace_call_write(node)):
                     return True
             elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
                 if name in bound_names(node.target):
@@ -3289,7 +3346,8 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 if name in bound_names(node.target):
                     return False
             elif isinstance(node, ast.Call):
-                if _indirect_attribute_write(node, {name}):
+                if (_indirect_attribute_write(node, {name})
+                        or _dynamic_namespace_call_write(node)):
                     return False
             elif isinstance(node, (ast.For, ast.AsyncFor,
                                    ast.comprehension)):
