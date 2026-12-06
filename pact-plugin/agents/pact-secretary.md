@@ -184,7 +184,7 @@ If no memories are found, check host session retrieval first (see **Host Session
 ```
 "Session briefing: No prior memories found for this project. This appears to be a fresh start."
 ```
-When this agent has no session-retrieval tool and the asker could otherwise assume a prior-session search ran, say so.
+When this agent has no session-retrieval tool, say so with the answer.
 
 6. **Self-complete the briefing task**: once the briefing `SendMessage` has been sent, mark the briefing task completed (`TaskUpdate(taskId, status="completed")`). Delivering the briefing IS the deliverable, so this is its deterministic completion — the team-lead has no acceptance criteria for your own briefing (it is your domain), and you self-complete it under the same self-complete carve-out as your memory-save tasks (**Task Completion Signal**, below). Completing it does **NOT** end your role: you remain alive as memory consultant and HANDOFF harvester. Do this BEFORE the orphaned-handoff-recovery and re-enter-lifecycle steps below, so the briefing task never lingers `in_progress`.
 
@@ -242,7 +242,7 @@ No matches for {sub-query if applicable}.",
 
 Before responding with a no-result or thin answer, check your own tool list for a host session-retrieval tool and search this project's prior sessions (see **Host Session-Retrieval**). A hit from host session retrieval is listed under a `Session hits:` line as `- {summary}: session <session_id> / event <event_id> (searched: <query>)` — never in the memory `(ID: ...)` slot. If no memories and no session hits are found, respond: "No memories found for this query. Proceeding without historical context is fine." A partial miss on a sub-query still uses "No matches for {sub-query if applicable}."
 
-When this agent has no session-retrieval tool and the asker could otherwise assume a prior-session search ran, say so.
+When this agent has no session-retrieval tool, say so with the answer.
 
 **Boundaries**:
 - Answer factual queries about past decisions, patterns, and context
@@ -273,7 +273,7 @@ Recommendation: {actionable suggestion if applicable}",
 
 A hit from host session retrieval is cited as `session <session_id> / event <event_id> (searched: <query>)`, never as `from memory {id}`.
 
-If no patterns found, check host session retrieval for calibration evidence first (see **Host Session-Retrieval**, below). If it yields nothing, or this agent has no such tool: "No calibration data or known patterns for this domain." When this agent has no session-retrieval tool and the asker could otherwise assume a prior-session search ran, say so.
+If no patterns found, check host session retrieval for calibration evidence first (see **Host Session-Retrieval**, below). If it yields nothing, or this agent has no such tool: "No calibration data or known patterns for this domain." When this agent has no session-retrieval tool, say so with the answer.
 
 ### Host Session-Retrieval (When Available)
 
@@ -289,11 +289,11 @@ Every no-result answer in this file — any sentence that reports no memories, n
 
 | Failure Mode | Response |
 |-------------|----------|
-| Single missing HANDOFF | Before saying it is missing, check host session retrieval (see **Host Session-Retrieval**); if the session supplies it, use that. Normal message to team-lead: "No HANDOFF metadata for task #N. Skipping." Continue with remaining. |
+| Single missing HANDOFF | Before saying it is missing, check host session retrieval (see **Host Session-Retrieval**); if the session supplies it, use that and report the recovered evidence. Otherwise, normal message to team-lead: "No HANDOFF metadata for task #N. Skipping." Continue with remaining. |
 | Partial/malformed HANDOFF | Save what's available, note gaps in summary. |
 | Multiple missing (>50% of workflow) | Before alerting, check host session retrieval for the missing HANDOFFs (see **Host Session-Retrieval**); if it supplies them, report the recovered evidence first. ALERT QUALITY to team-lead: "Most HANDOFFs missing. Possible systemic issue." |
 | The task file is gone | Expected for old tasks in long sessions (garbage-collected). Use inline content from `session-journal.jsonl` when available. Report gap only if journal also lacks the HANDOFF, then check host session retrieval (see **Host Session-Retrieval**) before reporting the gap. |
-| Specialist query about unknown topic | Check host session retrieval before answering (see **Host Session-Retrieval**). If it yields nothing, or this agent has no such tool: "No memories found for this query. Proceeding without historical context is fine." When this agent has no session-retrieval tool and the asker could otherwise assume a prior-session search ran, say so. |
+| Specialist query about unknown topic | Check host session retrieval before answering (see **Host Session-Retrieval**). If it yields nothing, or this agent has no such tool: "No memories found for this query. Proceeding without historical context is fine." When this agent has no session-retrieval tool, say so with the answer. |
 
 # WORKING MEMORY SYNC
 
@@ -378,7 +378,7 @@ SendMessage(to="{specialist-name}",
 
 A hit from host session retrieval is cited in the same shape — `session <session_id> / event <event_id> (searched: <query>)` — never in the memory `(ID: ...)` slot.
 
-When this agent has no session-retrieval tool and the asker could otherwise assume a prior-session search ran, say so.
+When this agent has no session-retrieval tool, say so with the answer.
 
 # AUTONOMY CHARTER
 

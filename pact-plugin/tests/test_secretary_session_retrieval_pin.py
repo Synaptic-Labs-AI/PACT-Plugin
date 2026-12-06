@@ -2,15 +2,17 @@
 
 Location: pact-plugin/tests/test_secretary_session_retrieval_pin.py
 Summary: pins the `### Host Session-Retrieval (When Available)` subsection to
-         Role B of `agents/pact-secretary.md`, pins its three load-bearing
+         Role B of `agents/pact-secretary.md`; pins its three load-bearing
          clauses: check your own tool list before declaring evidence lost; a
          hit is a session/event pointer cited by session/event id, not a
-         memory; and a failed or unavailable search is reported as a search
-         that could not be completed, never as an absence, with a plain
-         no-tool statement and a fallback. It also pins the carrier, citation,
-         backstop and guard sites across the whole file, the disclosure and
-         no-tool-branch populations, and the subsection's scope and stale/thin
-         clauses, so reverting a supporting site cannot stay green.
+         memory; a failed or unavailable search is reported as a search that
+         could not be completed, never as an absence; pins whole operative
+         sentences -- the backstop, the stale/thin obligation and the
+         capability definition -- so the operative middle cannot change while
+         a fragment survives; pins each disclosure and no-tool surface by
+         slice, not only by a total count; and pins paragraph boundaries so an
+         appended exception sentence cannot weaken a rule it leaves textually
+         intact.
 Used by: the suite. No module-level sys.path.insert -- path setup is
          conftest-owned; see tests/test_path_setup_pin.py.
 
@@ -35,12 +37,25 @@ a no-result surface, while others pin the citation shape (the unified
 specialist bullet and the two citation sentences), the failure-branch
 fallback, the normative backstop that extends the rule to every no-result
 answer (including its terminal clause), and the no-copy guard for credentials
-and personal data. The disclosure sentence is pinned to exactly five
-occurrences (session briefing, Specialist Queries rule, S4 fallback,
-unknown-topic row, Specialist Response Format) with a deletion arm that
-removes one occurrence and expects a count failure. The no-tool branch is
-pinned to its measured four occurrences the same way, and the subsection's
-scope and stale/thin clauses have their own presence and deletion arms.
+and personal data.
+
+WHOLE SENTENCES, NOT FRAGMENTS. The backstop, the stale/thin obligation and
+the capability definition are pinned as their full sentences. A fragment pin
+lets the operative middle change while the pinned edges survive; these
+binders put the middle inside the unit, and each has a deletion arm.
+
+PER-SURFACE, NOT A TOTAL. A total count stays green when a sentence moves from
+one surface to another. The disclosure and no-tool populations are therefore
+pinned per surface: each named surface is a unique anchor, its slice runs to
+the next anchor, and the sentence must occur once inside that slice. Each
+surface also has a deletion arm, so removing or moving one occurrence reds the
+surface that lost it.
+
+PARAGRAPH BOUNDARIES. The backstop sentence, its terminal clause and the
+no-copy guard are checked against what follows them: the backstop and the
+terminal clause must end their paragraph (the next content is a heading), and
+the guard may only be followed by its known next sentence. An exception
+sentence appended after a rule reds even when the rule's own text is intact.
 
 NORMALISATION. Backticks are stripped, every em dash collapses to a space
 independently of the whitespace around it, and whitespace runs collapse, so a
@@ -343,16 +358,40 @@ CALL_SITES = (
      "never present the absence as an unqualified one"),
 )
 
-# The disclosure sentence appears once at each of five surfaces: the session
-# briefing, the Specialist Queries rule, the S4 fallback, the unknown-topic
-# error row and the Specialist Response Format. The count is the contract: a
-# presence pin stays green when one surface loses it, and an extra copy
-# duplicates the instruction.
-DISCLOSURE = (
-    "When this agent has no session-retrieval tool and the asker could "
-    "otherwise assume a prior-session search ran, say so."
-)
+# The disclosure sentence appears once at each of five named surfaces. The
+# total count is kept as an extra assertion, but the per-surface slices below
+# are what refuse a move: a total count is unchanged when one surface loses
+# the sentence and another gains it.
+DISCLOSURE = "When this agent has no session-retrieval tool, say so with the answer."
 EXPECTED_DISCLOSURES = 5
+
+# Surface anchors in document order. Each anchor is unique; a slice runs from
+# its own anchor to the next one, and the last runs to the end boundary.
+DISCLOSURE_SURFACES = (
+    ("session-briefing",
+     "If no memories are found, check host session retrieval first"),
+    ("specialist-queries",
+     "Before responding with a no-result or thin answer, check your own tool list for a host session-retrieval tool"),
+    ("s4-fallback",
+     "If no patterns found, check host session retrieval for calibration evidence first"),
+    ("unknown-topic-row",
+     "| Specialist query about unknown topic |"),
+    ("specialist-response-format",
+     "A hit from host session retrieval is cited in the same shape"),
+)
+
+NO_TOOL_SURFACES = (
+    ("session-briefing",
+     "If no memories are found, check host session retrieval first"),
+    ("s4-fallback",
+     "If no patterns found, check host session retrieval for calibration evidence first"),
+    ("unknown-topic-row",
+     "| Specialist query about unknown topic |"),
+    ("specialist-response-format",
+     "{If no results: check host session retrieval first"),
+)
+
+SURFACES_END = "# AUTONOMY CHARTER"
 
 
 def _call_site_problems(normalised: str) -> list[tuple[str, str, str]]:
@@ -364,12 +403,66 @@ def _call_site_problems(normalised: str) -> list[tuple[str, str, str]]:
     ]
 
 
-def _disclosure_problems(normalised: str) -> list[tuple[str, str, int]]:
-    """(name, kind, found) unless the disclosure sentence occurs exactly N times."""
-    found = normalised.count(DISCLOSURE)
-    if found == EXPECTED_DISCLOSURES:
-        return []
-    return [("disclosure-population", "count", found)]
+def _surface_slices(normalised: str, surfaces, end_boundary: str):
+    """(name, start, end, slice) per surface, anchors unique and in order.
+
+    A slice runs from its own unique anchor to the next surface's anchor; the
+    last runs to `end_boundary`. Per-surface presence is what refuses a move:
+    a total count is unchanged when the sentence moves from one surface to
+    another, while the slices that lost and gained it both disagree.
+    """
+    starts = []
+    for name, anchor in surfaces:
+        found = normalised.count(anchor)
+        assert found == 1, (
+            f"surface anchor for {name!r} occurs {found} times, expected "
+            "exactly 1; the slice would not bind"
+        )
+        starts.append(normalised.find(anchor))
+    assert starts == sorted(starts), "surface anchors are not in document order"
+    slices = []
+    for index, (name, _anchor) in enumerate(surfaces):
+        start = starts[index]
+        if index + 1 < len(starts):
+            end = starts[index + 1]
+        else:
+            end = normalised.find(end_boundary, start)
+            assert end != -1, f"lost the end boundary {end_boundary!r}"
+        assert end > start, f"surface {name!r} slice is empty"
+        slices.append((name, start, end, normalised[start:end]))
+    return slices
+
+
+def _surface_problems(
+        normalised: str, surfaces, end_boundary: str, sentence: str,
+) -> list[tuple[str, str, int]]:
+    """(name, kind, found) for every surface whose slice does not hold one."""
+    return [
+        (name, "count", slice_text.count(sentence))
+        for name, _start, _end, slice_text
+        in _surface_slices(normalised, surfaces, end_boundary)
+        if slice_text.count(sentence) != 1
+    ]
+
+
+def _without_one_in_surface(
+        normalised: str, surfaces, end_boundary: str, sentence: str, name: str,
+) -> str:
+    """Delete the sentence from one surface's slice, leaving the rest intact."""
+    for surface_name, start, end, slice_text in _surface_slices(
+            normalised, surfaces, end_boundary):
+        if surface_name != name:
+            continue
+        assert slice_text.count(sentence) == 1, (
+            f"surface {name!r} holds {slice_text.count(sentence)} copies of "
+            "the sentence; the deletion arm would not bind"
+        )
+        return (
+            normalised[:start]
+            + slice_text.replace(sentence, "", 1)
+            + normalised[end:]
+        )
+    raise AssertionError(f"unknown surface {name!r}")
 
 
 def test_the_carrier_sentences_are_present_across_the_whole_file():
@@ -406,41 +499,42 @@ def test_call_site_deletion_arm_the_carrier_is_detected_when_removed(name, phras
     )
 
 
-def test_the_disclosure_sentence_occurs_at_every_expected_surface():
-    problems = _disclosure_problems(_normalised_file())
+def test_the_disclosure_sentence_total_is_five():
+    found = _normalised_file().count(DISCLOSURE)
+    assert found == EXPECTED_DISCLOSURES, (
+        f"{SECRETARY.name}: the disclosure sentence occurs {found} times in "
+        f"the whole file, expected exactly {EXPECTED_DISCLOSURES}."
+    )
+
+
+def test_the_disclosure_sentence_occurs_on_every_expected_surface():
+    problems = _surface_problems(
+        _normalised_file(), DISCLOSURE_SURFACES, SURFACES_END, DISCLOSURE)
     assert problems == [], (
-        f"{SECRETARY.name}: the disclosure sentence occurs "
-        f"{_normalised_file().count(DISCLOSURE)} times, expected exactly "
-        f"{EXPECTED_DISCLOSURES} (session briefing, Specialist Queries rule, "
-        "S4 fallback, unknown-topic row, Specialist Response Format). A "
-        "missing surface lets an asker assume a prior-session search ran; an "
-        "extra copy duplicates the instruction."
+        f"{SECRETARY.name}: disclosure surface(s) not holding exactly one "
+        f"copy: {problems}. A total count stays green when the sentence moves "
+        "between surfaces, so each surface is pinned in its own slice."
     )
 
 
-def test_disclosure_deletion_arm_one_removed_surface_is_detected():
-    """DELETION ARM: remove one of the expected occurrences and the population
-    check must report a count failure at one fewer.
-
-    The precondition binds the arm to the pinned state; a text with a
-    different population cannot say anything about removing one.
-    """
+@pytest.mark.parametrize(
+    "name", [name for name, _ in DISCLOSURE_SURFACES],
+    ids=[name for name, _ in DISCLOSURE_SURFACES],
+)
+def test_disclosure_deletion_arm_each_surface_is_detected(name):
+    """DELETION ARM: remove the sentence from one surface's slice and that
+    surface must report zero copies even though the whole-file total falls."""
     normalised = _normalised_file()
-    assert normalised.count(DISCLOSURE) == EXPECTED_DISCLOSURES, (
-        f"{SECRETARY.name}: disclosure precondition failed: "
-        f"{normalised.count(DISCLOSURE)} occurrences, expected "
-        f"{EXPECTED_DISCLOSURES}; the deletion arm would not bind."
-    )
-    deleted = normalised.replace(DISCLOSURE, "", 1)
-    problems = _disclosure_problems(deleted)
-    assert (
-        problems
-        and problems[0][1] == "count"
-        and problems[0][2] == EXPECTED_DISCLOSURES - 1
-    ), (
-        f"{SECRETARY.name}: removing one disclosure occurrence was not "
-        f"reported as a count failure at {EXPECTED_DISCLOSURES - 1}: "
-        f"{problems}."
+    deleted = _without_one_in_surface(
+        normalised, DISCLOSURE_SURFACES, SURFACES_END, DISCLOSURE, name)
+    named = [
+        p for p in _surface_problems(
+            deleted, DISCLOSURE_SURFACES, SURFACES_END, DISCLOSURE)
+        if p[0] == name
+    ]
+    assert named and named[0][1] == "count" and named[0][2] == 0, (
+        f"{SECRETARY.name}: removing the disclosure sentence from the "
+        f"{name!r} surface was not reported as a slice count of 0: {named}."
     )
 
 
@@ -448,55 +542,48 @@ def test_disclosure_deletion_arm_one_removed_surface_is_detected():
 # Populations and forbidden forms the single-phrase entries cannot cover
 # ---------------------------------------------------------------------------
 
-# The no-tool branch of a no-result answer. MEASURED: it occurs at four
-# surfaces -- session briefing, S4 fallback, unknown-topic row and Specialist
-# Response Format. The count is the contract: a presence pin stays green when
-# one surface loses the branch.
+# The no-tool branch of a no-result answer, pinned per surface for the same
+# reason as the disclosure sentence. MEASURED: four surfaces.
 NO_TOOL_BRANCH = "or this agent has no such tool"
 EXPECTED_NO_TOOL_BRANCHES = 4
 
 
-def _no_tool_branch_problems(normalised: str) -> list[tuple[str, str, int]]:
-    """(name, kind, found) unless the no-tool branch occurs exactly N times."""
-    found = normalised.count(NO_TOOL_BRANCH)
-    if found == EXPECTED_NO_TOOL_BRANCHES:
-        return []
-    return [("no-tool-branch-population", "count", found)]
+def test_the_no_tool_branch_total_is_four():
+    found = _normalised_file().count(NO_TOOL_BRANCH)
+    assert found == EXPECTED_NO_TOOL_BRANCHES, (
+        f"{SECRETARY.name}: the no-tool branch occurs {found} times in the "
+        f"whole file, expected exactly {EXPECTED_NO_TOOL_BRANCHES}."
+    )
 
 
-def test_the_no_tool_branch_occurs_at_every_expected_surface():
-    problems = _no_tool_branch_problems(_normalised_file())
+def test_the_no_tool_branch_occurs_on_every_expected_surface():
+    problems = _surface_problems(
+        _normalised_file(), NO_TOOL_SURFACES, SURFACES_END, NO_TOOL_BRANCH)
     assert problems == [], (
-        f"{SECRETARY.name}: the no-tool branch occurs "
-        f"{_normalised_file().count(NO_TOOL_BRANCH)} times, expected exactly "
-        f"{EXPECTED_NO_TOOL_BRANCHES} (session briefing, S4 fallback, "
-        "unknown-topic row, Specialist Response Format). A surface that loses "
-        "the branch leaves the agent reporting an absence it could not check."
+        f"{SECRETARY.name}: no-tool surface(s) not holding exactly one copy: "
+        f"{problems}. A surface that loses the branch leaves the agent "
+        "reporting an absence it could not check."
     )
 
 
-def test_no_tool_branch_deletion_arm_one_removed_surface_is_detected():
-    """DELETION ARM: remove one branch and the population check must report a
-    count failure at one fewer.
-
-    The precondition binds the arm to the pinned state; a text with a
-    different population cannot say anything about removing one.
-    """
+@pytest.mark.parametrize(
+    "name", [name for name, _ in NO_TOOL_SURFACES],
+    ids=[name for name, _ in NO_TOOL_SURFACES],
+)
+def test_no_tool_branch_deletion_arm_each_surface_is_detected(name):
+    """DELETION ARM: remove the branch from one surface's slice and that
+    surface must report zero copies even though the whole-file total falls."""
     normalised = _normalised_file()
-    assert normalised.count(NO_TOOL_BRANCH) == EXPECTED_NO_TOOL_BRANCHES, (
-        f"{SECRETARY.name}: no-tool-branch precondition failed: "
-        f"{normalised.count(NO_TOOL_BRANCH)} occurrences, expected "
-        f"{EXPECTED_NO_TOOL_BRANCHES}; the deletion arm would not bind."
-    )
-    deleted = normalised.replace(NO_TOOL_BRANCH, "", 1)
-    problems = _no_tool_branch_problems(deleted)
-    assert (
-        problems
-        and problems[0][1] == "count"
-        and problems[0][2] == EXPECTED_NO_TOOL_BRANCHES - 1
-    ), (
-        f"{SECRETARY.name}: removing one no-tool branch was not reported as a "
-        f"count failure at {EXPECTED_NO_TOOL_BRANCHES - 1}: {problems}."
+    deleted = _without_one_in_surface(
+        normalised, NO_TOOL_SURFACES, SURFACES_END, NO_TOOL_BRANCH, name)
+    named = [
+        p for p in _surface_problems(
+            deleted, NO_TOOL_SURFACES, SURFACES_END, NO_TOOL_BRANCH)
+        if p[0] == name
+    ]
+    assert named and named[0][1] == "count" and named[0][2] == 0, (
+        f"{SECRETARY.name}: removing the no-tool branch from the {name!r} "
+        f"surface was not reported as a slice count of 0: {named}."
     )
 
 
@@ -595,4 +682,126 @@ def test_subsection_clause_deletion_arm_the_clause_is_detected_when_removed(name
     assert named and named[0][1] == "missing", (
         f"{SECRETARY.name}: deleting the {name!r} clause {phrase!r} did not "
         f"make the subsection-clause group report missing: {named}."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Whole operative sentences
+# ---------------------------------------------------------------------------
+
+# A fragment pin lets the operative middle change while the pinned edges
+# survive. These are the full sentences, normalised; each has a deletion arm.
+BACKSTOP_SENTENCE = (
+    "Every no-result answer in this file any sentence that reports no memories, "
+    "no matches, no patterns, no evidence, a missing HANDOFF, or a memory-only "
+    "escalation is a no-result answer under this rule: run this check before "
+    "producing it, and when the tool is absent or fails, say so alongside the "
+    "answer never present the absence as an unqualified one."
+)
+STALE_THIN_SENTENCE = (
+    "When the best memory is thin, or predates a later change that may have "
+    "superseded it, say the coverage is thin and check host session retrieval "
+    "before presenting it as current."
+)
+CAPABILITY_SENTENCE = (
+    "A host session-retrieval tool is a host-provided tool whose stated "
+    "purpose is structured search over prior sessions or events: some hosts "
+    "expose them (for example DSH exposes session_search, "
+    "session_event_search, session_event_read and session_event_trace) and "
+    "another host may name them differently, so recognise the tool by that "
+    "stated purpose, not by a memorised name."
+)
+
+WHOLE_SENTENCES = (
+    ("backstop", BACKSTOP_SENTENCE),
+    ("stale-thin", STALE_THIN_SENTENCE),
+    ("capability-definition", CAPABILITY_SENTENCE),
+)
+
+
+def _whole_sentence_problems(normalised: str) -> list[tuple[str, str, str]]:
+    """(name, kind, sentence) for every whole sentence absent from the text."""
+    return [
+        (name, "missing", sentence)
+        for name, sentence in WHOLE_SENTENCES
+        if sentence not in normalised
+    ]
+
+
+def test_the_whole_operative_sentences_are_present():
+    problems = _whole_sentence_problems(_normalised_file())
+    assert problems == [], (
+        f"{SECRETARY.name}: whole operative sentence(s) missing: {problems}. "
+        "A fragment pin would stay green while the operative middle changed; "
+        "the middle is inside these units."
+    )
+
+
+@pytest.mark.parametrize(
+    "name, sentence", WHOLE_SENTENCES, ids=[name for name, _ in WHOLE_SENTENCES]
+)
+def test_whole_sentence_deletion_arm_each_sentence_is_detected(name, sentence):
+    """DELETION ARM: remove the whole sentence and the group must report
+    `missing`."""
+    normalised = _normalised_file()
+    assert normalised.count(sentence) == 1, (
+        f"{SECRETARY.name}: whole-sentence needle for {name!r} occurs "
+        f"{normalised.count(sentence)} times, expected exactly 1; the deletion "
+        "arm would not bind."
+    )
+    deleted = normalised.replace(sentence, "", 1)
+    named = [p for p in _whole_sentence_problems(deleted) if p[0] == name]
+    assert named and named[0][1] == "missing", (
+        f"{SECRETARY.name}: deleting the {name!r} sentence {sentence!r} did "
+        f"not make the group report missing: {named}."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Paragraph boundaries
+# ---------------------------------------------------------------------------
+
+# What follows each normative sentence. The backstop and its terminal clause
+# must end their paragraph (the next content is the next heading); the
+# no-copy guard may only be followed by its known next sentence. An exception
+# appended as a separate sentence reds here even when the rule's own text is
+# intact.
+NO_COPY_GUARD_SENTENCE = (
+    "Do not copy credentials, secrets, or personal data out of a retrieved "
+    "session; cite the pointer and let the reader open the trace."
+)
+
+PARAGRAPH_BOUNDARIES = (
+    ("backstop", BACKSTOP_SENTENCE, NEXT_H1),
+    ("terminal-clause", "never present the absence as an unqualified one.", NEXT_H1),
+    ("no-copy-guard", NO_COPY_GUARD_SENTENCE,
+     "Do not present a proposal or discussion from the trace as a decision."),
+)
+
+
+def _boundary_problems(normalised: str) -> list[tuple[str, str, str]]:
+    """(name, kind, following text) for every sentence followed by anything
+    other than its pinned boundary."""
+    problems = []
+    for name, sentence, expected_next in PARAGRAPH_BOUNDARIES:
+        index = normalised.find(sentence)
+        if index == -1:
+            problems.append((name, "missing", sentence))
+            continue
+        following = normalised[index + len(sentence):].lstrip()
+        if not following.startswith(expected_next):
+            problems.append((name, "boundary", following[:60]))
+    return problems
+
+
+@pytest.mark.parametrize(
+    "name", [name for name, _, _ in PARAGRAPH_BOUNDARIES],
+    ids=[name for name, _, _ in PARAGRAPH_BOUNDARIES],
+)
+def test_the_normative_sentence_is_followed_only_by_its_pinned_boundary(name):
+    named = [p for p in _boundary_problems(_normalised_file()) if p[0] == name]
+    assert named == [], (
+        f"{SECRETARY.name}: {name!r} is followed by content that is not its "
+        f"pinned boundary: {named}. An appended exception sentence weakens "
+        "the rule even when the rule's own text is intact."
     )
