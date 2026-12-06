@@ -608,7 +608,8 @@ def iter_team_task_jsons(
             try:
                 content = task_file.read_text(encoding="utf-8")
                 task = json.loads(content)
-            except (IOError, OSError, json.JSONDecodeError):
+            # ValueError covers a JSON error and bytes that are not UTF-8.
+            except (OSError, ValueError):
                 continue
             if isinstance(task, dict):
                 yield task

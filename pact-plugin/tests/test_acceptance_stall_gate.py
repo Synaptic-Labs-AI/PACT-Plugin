@@ -1,7 +1,11 @@
 """Real-store contract tests for the lead acceptance-stall PreToolUse hook.
 
-The hook runs as a subprocess against real team, task and state files, and
-each guard clause in the hook has an arm here that fails when it is removed.
+The hook runs as a subprocess against real team, task and state files. Each
+guard in the hook has an arm here that fails when it is removed, in this
+sense: every if and while test forced false, each ternary forced each way,
+each operand of an and/or dropped, and each comprehension filter dropped.
+Comparison operators, constants, patterns and except clauses are not covered
+by that statement.
 
 REVERT-CARDINALITY NON-VACUITY: reverting the non-lead agent_type exit in an
 isolated copy fails these arms and no others:
@@ -401,39 +405,83 @@ def test_advance_stall_counts_latches_and_resets():
     assert (repaired["count"], repaired["stopped"], terminal) == (3, True, True)
 
 
-def test_is_resolution_admits_only_decisions_on_a_pending_gate():
-    from acceptance_stall_gate import PendingTeachback, is_resolution
+def _owned(**records):
+    from acceptance_stall_gate import TaskRecord
 
+    return {
+        task_id: TaskRecord(
+            fields.get("owner", "coder"), fields.get("revision", 1),
+            fields.get("status", "in_progress"), fields.get("metadata", {}), "hash",
+        )
+        for task_id, fields in records.items()
+    }
+
+
+def _decision(tool_name, tool_input, owned, pending=()):
+    from acceptance_stall_gate import authority_write
+
+    write = authority_write(tool_name, tool_input, owned, list(pending))
+    return None if write is None else write.decision
+
+
+def test_authority_write_names_the_decisions_on_a_teammate_task():
+    from acceptance_stall_gate import PendingTeachback
+
+    owned = _owned(**{"101": {}})
     pending = [PendingTeachback("101", 1, "hash", "coder")]
-    assert is_resolution("TaskUpdate", {"taskId": "101", "status": "completed"}, pending)
     rejection = {
         "reason": "revise",
         "corrections": ["correct the omission"],
         "since": "2026-12-03T00:00:00+00:00",
         "revision_number": 1,
     }
-    assert is_resolution(
-        "TaskUpdate", {"taskId": "101", "metadata": {"teachback_rejection": rejection}}, pending
-    )
-    assert is_resolution(
-        "TaskUpdate", {"taskId": "101", "metadata": {"teachback_rejection": {}}}, pending
-    )
-    assert is_resolution("TaskUpdate", {"taskId": 101, "status": "deleted"}, pending)
-    second_revision = [PendingTeachback("101", 2, "hash", "coder")]
-    assert not is_resolution(
-        "TaskUpdate",
-        {"taskId": "101", "metadata": {"teachback_rejection": rejection}},
-        second_revision,
-    )
-    assert not is_resolution(
-        "TaskUpdate", {"taskId": "101", "metadata": {"teachback_rejection": "no"}}, pending
-    )
-    assert not is_resolution("TaskUpdate", {"taskId": "101", "status": "pending"}, pending)
-    assert not is_resolution(
-        "TaskUpdate", {"taskId": "102", "status": "completed"}, pending
-    )
-    assert not is_resolution("SendMessage", {"to": "coder", "message": "wake"}, pending)
-    assert not is_resolution("TaskGet", {"taskId": "101"}, pending)
+
+    def update(**fields):
+        return _decision("TaskUpdate", dict({"taskId": "101"}, **fields), owned, pending)
+
+    assert update(status="completed") == "accepted"
+    assert update(metadata={"teachback_rejection": rejection}) == "rejected"
+    assert update(metadata={"handoff_rejection": rejection}) == "rejected"
+    assert update(metadata={"teachback_rejection": {}}) == "rejected"
+    assert _decision("TaskUpdate", {"taskId": 101, "status": "deleted"}, owned, pending) == "deleted"
+    # A write that decides nothing is still the lead's work on that task.
+    assert update(metadata={"teachback_resolution": {"conditions_met": True}}) == ""
+    assert update(metadata={"teachback_rejection": "no"}) == ""
+    # A rejection of an earlier revision decides nothing.
+    second = _owned(**{"101": {"revision": 2}})
+    stale = {"taskId": "101", "metadata": {"teachback_rejection": rejection}}
+    assert _decision("TaskUpdate", stale, second, pending) == ""
+    # Not a write to a teammate's task at all.
+    assert update(status="pending") is None
+    assert update(status="in_progress") is None
+    assert update(owner="coder-2") is None
+    assert update(metadata={}) is None
+    assert update(metadata="note") is None
+    assert _decision("TaskUpdate", {"taskId": "102", "status": "completed"}, owned, pending) is None
+    assert _decision("TaskUpdate", {"taskId": "101", "status": "deleted"}, owned) is None
+    assert _decision("TaskUpdate", "101", owned, pending) is None
+
+
+def test_authority_write_that_changes_nothing_is_an_ordinary_call():
+    rejection = {"reason": "revise", "revision_number": 1}
+    owned = _owned(**{
+        "205": {
+            "status": "completed",
+            "metadata": {"handoff_rejection": rejection, "note": "seen"},
+        },
+    })
+
+    def update(**fields):
+        return _decision("TaskUpdate", dict({"taskId": "205"}, **fields), owned)
+
+    assert update(status="completed") is None
+    assert update(metadata={"handoff_rejection": rejection}) is None
+    assert update(metadata={"note": "seen"}) is None
+    assert update(metadata={"absent": None}) is None
+    assert update(status="completed", metadata={"note": "seen"}) is None
+    assert update(metadata={"note": "changed"}) == ""
+    assert update(metadata={"note": None}) == ""
+    assert update(status="completed", metadata={"terminated": True}) == ""
 
 
 def test_pending_selection_validates_and_hashes_content(seam, monkeypatch):
@@ -601,16 +649,21 @@ def test_stale_rejection_neither_resolves_nor_suppresses_pending(seam, monkeypat
     seam.write_task(gate)
     stale = {"reason": "revise", "corrections": ["fix it"], "revision_number": 1}
     update = {"taskId": "101", "metadata": {"teachback_rejection": stale}}
+    # The write is the lead's work on a teammate's task, so it is not counted;
+    # it decides nothing, so it leaves no wake credit and the gate stays pending.
     _allow(seam.invoke("TaskUpdate", update))
-    assert seam.stall()["count"] == 1
+    assert not seam.state_path.exists()
 
     seam.land("101", metadata={"teachback_rejection": stale})
+    _allow(seam.invoke("TaskUpdate", update))
+    assert seam.stall()["count"] == 1
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(seam.config))
     from acceptance_stall_gate import pending_teachbacks
 
     assert "101" in [entry.task_id for entry in pending_teachbacks(TEAM, TEAM)]
     _allow(seam.invoke())
     assert seam.stall()["count"] == 2
+    assert "acceptance_wakes" not in seam.section()
 
 
 def test_stopped_role_control_precedes_acceptance_and_preserves_state(seam):
@@ -770,12 +823,27 @@ def test_third_call_state_fault_fails_open_without_a_terminal_claim(
     assert seam.state_path.read_bytes() == before
 
 
-def test_corrupt_state_fails_open_loudly_without_a_write(seam):
+@pytest.mark.parametrize(
+    "state",
+    ["{not json", '["not", "an", "object"]', json.dumps({LEAD_TYPE: "not an object", "other-agent": {"total": 2}})],
+    ids=["not-json", "file-not-object", "agent-section-not-object"],
+)
+def test_state_that_is_not_an_object_is_replaced_on_the_next_write(seam, state):
+    """Such a file holds nothing of this gate to keep. It reads as empty, the
+    call is checked as usual with no fault message, and the write the call
+    makes leaves a usable file; another agent's section survives."""
     seam.state_path.parent.mkdir(parents=True)
-    seam.state_path.write_text("{not json", encoding="utf-8")
-    before = seam.state_path.read_bytes()
-    _fail_open(seam.invoke())
-    assert seam.state_path.read_bytes() == before
+    seam.state_path.write_text(state, encoding="utf-8")
+    # A call that writes nothing leaves the file as it was.
+    _allow(seam.invoke("REPL", {}))
+    _allow(seam.invoke("REPL", {}))
+    assert _context(seam.invoke("REPL", {})).startswith(WRAPPER_UNDECIDED_PREFIX)
+    _allow(seam.invoke())
+    assert seam.stall()["count"] == 1
+    if "other-agent" in state:
+        assert json.loads(seam.state_path.read_text())["other-agent"] == {"total": 2}
+    _allow(seam.invoke())
+    _terminal(seam.invoke())
 
 
 def test_no_pending_or_plain_consumer_performs_no_state_write(seam):
@@ -852,18 +920,6 @@ def test_invalid_stall_section_is_reset_and_the_gate_keeps_working(seam):
     assert state["other-agent"] == {"total": 2}
     _allow(seam.invoke())
     _terminal(seam.invoke())
-
-
-@pytest.mark.parametrize(
-    "state",
-    [["not", "an", "object"], {LEAD_TYPE: "not an object"}],
-    ids=["file-not-object", "agent-section-not-object"],
-)
-def test_state_the_gate_does_not_own_fails_open_visibly_without_a_write(seam, state):
-    seam.write_state(state)
-    before = seam.state_path.read_bytes()
-    _fail_open(seam.invoke())
-    assert seam.state_path.read_bytes() == before
 
 
 def test_exact_filler_denial_composes_with_the_terminal_decision(seam):
@@ -1547,14 +1603,12 @@ def test_non_lead_agent_types_and_uncounted_tools_exit_before_the_shared_import(
 # --- one arm per guard clause -------------------------------------------------
 
 
-def test_only_a_task_update_can_resolve():
-    from acceptance_stall_gate import PendingTeachback, is_resolution
-
-    pending = [PendingTeachback("101", 1, "hash", "coder")]
+def test_only_a_task_update_is_an_authority_write():
+    owned = _owned(**{"101": {}})
     completed = {"taskId": "101", "status": "completed"}
-    assert is_resolution("TaskUpdate", completed, pending)
-    assert not is_resolution("TaskGet", completed, pending)
-    assert not is_resolution("TaskCreate", completed, pending)
+    assert _decision("TaskUpdate", completed, owned) == "accepted"
+    assert _decision("TaskGet", completed, owned) is None
+    assert _decision("TaskCreate", completed, owned) is None
 
 
 def test_pending_selection_needs_a_teachback_subject_an_owner_and_an_id(
@@ -1615,6 +1669,7 @@ def test_advance_stall_starts_over_from_a_record_it_cannot_use(record):
     new, terminal = advance_stall(record, team=TEAM, signature="s1")
     assert new == {
         "version": 1, "team": TEAM, "signature": "s1", "count": 1, "stopped": False,
+        "owners": {},
     }
     assert terminal is False
 
@@ -1924,3 +1979,706 @@ def test_one_read_is_bound_on_the_default_config_root(tmp_path):
     _terminal(world.invoke("Bash", _cat(documented)))
     _allow(world.invoke("Bash", _cat(str(world.tasks_dir / "102.json"))))
     _terminal(world.invoke("Bash", _cat(str(world.tasks_dir / "102.json"))))
+
+
+# --- completion-authority work on any teammate's task is never counted --------
+
+_HANDOFF = {"produced": "the safeguards", "decisions": "none"}
+_REJECTION = {
+    "reason": "revise",
+    "corrections": ["correct the omission"],
+    "since": "2026-12-03T00:00:00+00:00",
+    "revision_number": 1,
+}
+
+
+def _work_delivered(seam: Seam, number: int = 5) -> str:
+    """Another teammate's work task with its HANDOFF in, while the five
+    teachbacks of the fixture are still pending."""
+    task_id = str(200 + number)
+    seam.land(task_id, status="in_progress", metadata={"handoff": dict(_HANDOFF)})
+    return task_id
+
+
+def _documented(task_id: str, field: str = "handoff") -> dict:
+    path = "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" + f"/tasks/{TEAM}/{task_id}.json"
+    return _cat(path, f".metadata.{field}")
+
+
+# Every call pact-completion-authority.md has the lead make on a teammate's
+# task, as (name, calls). Each call is (tool, input, what lands in the store
+# when the harness runs it).
+_AUTHORITY_CALLS = {
+    "accept-pair": [
+        ("TaskUpdate", {"taskId": "205", "status": "completed"}, {"status": "completed"}),
+        ("SendMessage", {
+            "to": "coder-5",
+            "message": "[team-lead→coder-5] Task #205 accepted. Work complete.",
+            "summary": "Task accepted",
+        }, None),
+    ],
+    "handoff-rejection-pair": [
+        ("TaskUpdate", {"taskId": "205", "metadata": {"handoff_rejection": _REJECTION}},
+         {"metadata": {"handoff_rejection": _REJECTION}}),
+        ("SendMessage", {
+            "to": "coder-5",
+            "message": "[team-lead→coder-5] HANDOFF rejected on Task #205. Revise.",
+        }, None),
+    ],
+    "accept-pair-to-name-at-team": [
+        ("TaskUpdate", {"taskId": "205", "status": "completed"}, {"status": "completed"}),
+        ("SendMessage", {"to": f"coder-5@{TEAM}", "message": "Task #205 accepted"}, None),
+    ],
+    "forced-completion": [
+        ("TaskUpdate", {
+            "taskId": "205", "status": "completed",
+            "metadata": {"terminated": True, "reason": "unrecoverable"},
+        }, {"status": "completed"}),
+        ("SendMessage", {"to": "coder-5", "message": "Task #205 closed"}, None),
+    ],
+    "audit-read-then-accept-pair": [
+        ("Bash", _documented("205"), None),
+        ("TaskUpdate", {"taskId": "205", "status": "completed"}, {"status": "completed"}),
+        ("SendMessage", {"to": "coder-5", "message": "Task #205 accepted"}, None),
+    ],
+    "accept-pair-then-deferred-audit-read": [
+        ("TaskUpdate", {"taskId": "205", "status": "completed"}, {"status": "completed"}),
+        ("SendMessage", {"to": "coder-5", "message": "Task #205 accepted"}, None),
+        ("Read", {"file_path": "TASKS/205.json"}, None),
+    ],
+    "integrity-finding": [
+        ("TaskUpdate", {"taskId": "205", "metadata": {"integrity_finding": "disk differs"}},
+         {"metadata": {"integrity_finding": "disk differs"}}),
+    ],
+    "payload-repair": [
+        ("TaskUpdate", {"taskId": "205", "metadata": {"handoff": {"produced": "from the message"}}},
+         {"metadata": {"handoff": {"produced": "from the message"}}}),
+    ],
+    "resolution-record-on-a-completed-gate": [
+        ("TaskUpdate", {"taskId": "106", "metadata": {"teachback_resolution": {"conditions_met": True}}},
+         {"metadata": {"teachback_resolution": {"conditions_met": True}}}),
+    ],
+    "accept-then-reject-two-owners": [
+        ("TaskUpdate", {"taskId": "205", "status": "completed"}, {"status": "completed"}),
+        ("TaskUpdate", {"taskId": "204", "metadata": {"handoff_rejection": _REJECTION}},
+         {"metadata": {"handoff_rejection": _REJECTION}}),
+        ("SendMessage", {"to": "coder-4", "message": "Rejected on Task #204. Revise."}, None),
+        ("SendMessage", {"to": "coder-5", "message": "Task #205 accepted"}, None),
+    ],
+}
+
+
+@pytest.mark.parametrize("lands", [False, True], ids=["frames-first", "store-written"])
+@pytest.mark.parametrize("name", list(_AUTHORITY_CALLS))
+def test_completion_authority_calls_on_another_task_are_free_while_stopped(
+    seam, name, lands
+):
+    """With other teammates' teachbacks pending and the stop in force, every
+    call the completion-authority protocol has the lead make on any teammate's
+    task is allowed and leaves the count alone, whether or not the store shows
+    each write before the next call. The stop itself stays in force."""
+    _work_delivered(seam, 5)
+    _work_delivered(seam, 4)
+    seam.write_task({
+        "id": "106", "subject": "coder-5: TEACHBACK for the audit",
+        "status": "completed", "owner": "coder-5",
+        "metadata": {"teachback_submit": _submission()},
+    })
+    seam.seed_stopped()
+    stopped = seam.stall()
+    for tool_name, tool_input, landing in _AUTHORITY_CALLS[name]:
+        tool_input = {
+            key: value.replace("TASKS", str(seam.tasks_dir))
+            if isinstance(value, str) else value
+            for key, value in tool_input.items()
+        }
+        _allow(seam.invoke(tool_name, tool_input))
+        if lands and landing:
+            seam.land(tool_input["taskId"], **json.loads(json.dumps(landing)))
+        assert seam.stall() == stopped
+    _terminal(seam.invoke())
+
+
+def test_another_teammates_accept_pair_is_never_split(seam):
+    """The reported sequence, from a clean count: read the HANDOFF, complete
+    the task, wake its owner. None of the three is counted, so the two calls
+    the lead is allowed are still unspent afterwards."""
+    task_id = _work_delivered(seam)
+    _allow(seam.invoke("Bash", _documented(task_id)))
+    _allow(seam.invoke("TaskUpdate", seam.accept_input(task_id)))
+    seam.land(task_id, status="completed")
+    _allow(seam.invoke("SendMessage", {"to": "coder-5", "message": "Task #205 accepted"}))
+    assert "acceptance_stall" not in seam.section()
+    _allow(seam.invoke())
+    _allow(seam.invoke())
+    _terminal(seam.invoke())
+
+
+@pytest.mark.parametrize(
+    "tool_name, tool_input, landing",
+    [
+        ("TaskUpdate", {"taskId": "205", "status": "completed"}, {"status": "completed"}),
+        ("TaskUpdate", {"taskId": "205", "metadata": {"handoff_rejection": _REJECTION}},
+         {"metadata": {"handoff_rejection": _REJECTION}}),
+        ("TaskUpdate", {"taskId": "205", "metadata": {"integrity_finding": "x"}},
+         {"metadata": {"integrity_finding": "x"}}),
+        ("Read", {"file_path": "TASKS/205.json"}, None),
+    ],
+    ids=["accept", "rejection", "audit-note", "read"],
+)
+def test_authority_call_repeated_after_it_landed_is_an_ordinary_call(
+    seam, tool_name, tool_input, landing
+):
+    """Each is free once. The same call again, with the store already showing
+    it, changes nothing and is denied while stopped like any other call."""
+    _work_delivered(seam)
+    seam.seed_stopped()
+    tool_input = {
+        key: value.replace("TASKS", str(seam.tasks_dir))
+        if isinstance(value, str) else value
+        for key, value in tool_input.items()
+    }
+    _allow(seam.invoke(tool_name, tool_input))
+    if landing:
+        seam.land("205", **json.loads(json.dumps(landing)))
+    _terminal(seam.invoke(tool_name, tool_input))
+
+
+@pytest.mark.parametrize(
+    "tool_input",
+    [
+        {"taskId": "205", "status": "in_progress"},
+        {"taskId": "205", "status": "pending"},
+        {"taskId": "205", "status": "deleted"},
+        {"taskId": "205", "owner": "coder-2"},
+        {"taskId": "205", "subject": "coder-5: something else"},
+        {"taskId": "205", "addBlockedBy": ["101"]},
+        {"taskId": "205", "metadata": {}},
+        {"taskId": "205", "metadata": "a note"},
+        {"taskId": "301", "status": "completed"},
+        {"taskId": "301", "metadata": {"note": "x"}},
+        {"taskId": "302", "status": "completed"},
+        {"taskId": "303", "status": "completed"},
+        {"taskId": "999", "status": "completed"},
+        {"status": "completed"},
+    ],
+    ids=[
+        "claim", "back-to-pending", "delete-a-work-task", "reassign", "rename",
+        "add-blocker", "empty-metadata", "metadata-not-an-object",
+        "lead-owned-complete", "lead-owned-note", "main-owned", "unowned",
+        "no-such-task", "no-task-id",
+    ],
+)
+def test_task_updates_outside_completion_authority_stay_contained(seam, tool_input):
+    """Only a completion, a rejection or another metadata write on a task a
+    TEAMMATE owns is the lead's completion-authority work."""
+    _work_delivered(seam)
+    for task_id, owner in (("301", "team-lead"), ("302", "main"), ("303", "")):
+        seam.write_task({
+            "id": task_id, "subject": "feature task", "status": "in_progress",
+            "owner": owner, "metadata": {"handoff": dict(_HANDOFF)},
+        })
+    seam.seed_stopped()
+    _terminal(seam.invoke("TaskUpdate", tool_input))
+
+
+@pytest.mark.parametrize(
+    "tool_name, tool_input",
+    [
+        ("Read", {"file_path": "TASKS/204.json"}),
+        ("Read", {"file_path": "TASKS/301.json"}),
+        ("Read", {"file_path": "TASKS/205.txt"}),
+        ("Read", {"file_path": "TASKS/sub/205.json"}),
+        ("Bash", {"command": 'cat "TASKS/204.json" | jq .metadata.handoff'}),
+        ("Bash", {"command": 'cat "TASKS/205.json" | jq .metadata.intentional_wait'}),
+        ("Bash", {"command": 'cat "TASKS/205.json" | jq .metadata.handoff.produced'}),
+    ],
+    ids=[
+        "no-deliverable-yet", "lead-owned", "another-suffix", "a-copy-elsewhere",
+        "cat-no-deliverable-yet", "another-field", "a-deeper-filter",
+    ],
+)
+def test_reads_of_tasks_with_nothing_to_judge_stay_contained(seam, tool_name, tool_input):
+    """Reading the file of a task that has delivered nothing is watching, not
+    judging: it is counted. So is a task the lead owns."""
+    _work_delivered(seam)
+    seam.write_task({
+        "id": "301", "subject": "feature task", "status": "in_progress",
+        "owner": "team-lead", "metadata": {"handoff": dict(_HANDOFF)},
+    })
+    (seam.tasks_dir / "sub").mkdir()
+    (seam.tasks_dir / "sub" / "205.json").write_text("{}", encoding="utf-8")
+    (seam.tasks_dir / "205.txt").write_text("{}", encoding="utf-8")
+    seam.seed_stopped()
+    tool_input = {
+        key: value.replace("TASKS", str(seam.tasks_dir)) for key, value in tool_input.items()
+    }
+    _terminal(seam.invoke(tool_name, tool_input))
+
+
+def test_task_id_that_needs_quoting_is_never_a_free_cat(seam):
+    """An id the shell would expand inside the double quotes cannot be the
+    documented read, although a task file of that name exists and delivers."""
+    seam.write_task({
+        "id": "$(id)", "subject": "coder-5: implement", "status": "in_progress",
+        "owner": "coder-5", "metadata": {"handoff": dict(_HANDOFF)},
+    })
+    seam.seed_stopped()
+    _terminal(seam.invoke("Bash", _documented("$(id)")))
+    _terminal(seam.invoke("Bash", _cat(str(seam.tasks_dir / "$(id).json"), ".metadata.handoff")))
+    assert seam.stall()["count"] == 3
+
+
+def test_decision_with_nothing_pending_still_frees_its_wake(seam):
+    """An accept made while no teachback is pending leaves its credit, so the
+    wake is not counted when a teachback lands between the two calls."""
+    for gate in seam.pending_gates():
+        seam.land(gate["id"], status="completed")
+    task_id = _work_delivered(seam)
+    _allow(seam.invoke("TaskUpdate", seam.accept_input(task_id)))
+    assert seam.section()["acceptance_wakes"][task_id]["owner"] == "coder-5"
+    seam.land(task_id, status="completed")
+    seam.add_gate(1)
+    _allow(seam.invoke())
+    _allow(seam.invoke())
+    _allow(seam.invoke("SendMessage", {"to": "coder-5", "message": "Task #205 accepted"}))
+    assert seam.stall()["count"] == 2
+    _terminal(seam.invoke())
+
+
+def test_other_task_wake_credit_follows_the_same_rules(seam):
+    """The credit for another teammate's task is one exchange: a message that
+    does not name the task is counted and told once, the wake is then free,
+    and a different message afterwards retires it."""
+    task_id = _work_delivered(seam)
+    _allow(seam.invoke("TaskUpdate", seam.accept_input(task_id)))
+    seam.land(task_id, status="completed")
+    stray = {"to": "coder-5", "message": "good work"}
+    _noticed(seam.invoke("SendMessage", stray), _notice("coder-5", "205"))
+    assert seam.stall()["count"] == 1
+    wake = {"to": "coder-5", "message": "Task #205 accepted"}
+    _allow(seam.invoke("SendMessage", wake))
+    _allow(seam.invoke("SendMessage", wake))
+    assert seam.stall()["count"] == 1
+    _allow(seam.invoke("SendMessage", {"to": "coder-5", "message": "task205 next"}))
+    assert seam.stall()["count"] == 2
+    _terminal(seam.invoke("SendMessage", wake))
+
+
+# --- a task file that cannot be read is not a change of the pending set ------
+
+
+def _stop_by_calls(seam: Seam) -> dict:
+    _allow(seam.invoke())
+    _allow(seam.invoke())
+    _terminal(seam.invoke())
+    return seam.stall()
+
+
+@pytest.mark.parametrize(
+    "damage", ["", '{"id": "101", "status"', "[1, 2]", "\x00\xff"],
+    ids=["truncated-empty", "cut-part-way", "not-an-object", "not-text"],
+)
+def test_unreadable_pending_file_keeps_the_stop_and_its_restore_gives_no_calls(
+    seam, damage
+):
+    stopped = _stop_by_calls(seam)
+    assert stopped["owners"]["101"] == "coder-1"
+    path = seam.tasks_dir / "101.json"
+    whole = path.read_bytes()
+    before = seam.state_path.read_bytes()
+    path.write_bytes(damage.encode("latin-1"))
+    reason = _terminal(seam.invoke())
+    assert _named(1, 2, 3, 4, 5) in reason
+    assert _context(seam.invoke("REPL", {})).startswith(WRAPPER_STOPPED_PREFIX)
+    path.write_bytes(whole)
+    _terminal(seam.invoke())
+    assert seam.state_path.read_bytes() == before
+
+
+def test_unreadable_pending_file_does_not_reset_the_count(seam):
+    _allow(seam.invoke())
+    path = seam.tasks_dir / "103.json"
+    whole = path.read_bytes()
+    path.write_bytes(b"")
+    _allow(seam.invoke())
+    assert seam.stall()["count"] == 2
+    path.write_bytes(whole)
+    _terminal(seam.invoke())
+
+
+def test_unreadable_pending_gate_can_still_be_decided(seam):
+    """The lead is not locked in by a damaged file: the decision on that gate
+    stays free, as does a read of any other pending gate."""
+    _stop_by_calls(seam)
+    (seam.tasks_dir / "101.json").write_bytes(b"")
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    _allow(seam.invoke("TaskUpdate", seam.reject_input("101")))
+    _allow(seam.invoke("TaskUpdate", seam.delete_input("101")))
+    _allow(seam.invoke("Read", {"file_path": str(seam.tasks_dir / "102.json")}))
+    _terminal(seam.invoke())
+
+
+def test_pending_file_that_is_gone_or_changed_is_a_change(seam):
+    """A deleted file is a deleted task and a file that reads is whatever it
+    says: both start a new episode, as before."""
+    _stop_by_calls(seam)
+    (seam.tasks_dir / "101.json").unlink()
+    _allow(seam.invoke())
+    assert seam.stall()["count"] == 1
+    assert "101" not in seam.stall()["owners"]
+    seam.land("102", status="completed")
+    _allow(seam.invoke())
+    assert seam.stall()["count"] == 1
+
+
+def test_unreadable_file_of_a_task_the_record_does_not_count_changes_nothing(seam):
+    """Only a gate the stall record counts is kept: a damaged file with no
+    record behind it is not pending, and a record of another team is not used."""
+    (seam.tasks_dir / "101.json").write_bytes(b"")
+    _allow(seam.invoke())
+    assert json.loads(seam.stall()["signature"])[0][0] == "102"
+    seam.write_state({LEAD_TYPE: {"acceptance_stall": dict(
+        seam.stall(), team="another-team", count=3, stopped=True,
+        signature=json.dumps([["101", 1, "h"]]),
+    )}})
+    _allow(seam.invoke())
+    assert seam.stall()["count"] == 1
+
+
+def test_stop_names_an_unreadable_gate_without_a_recorded_owner(seam):
+    """A record written before owners were kept still holds the gate."""
+    seam.seed_stopped()
+    (seam.tasks_dir / "101.json").write_bytes(b"")
+    reason = _terminal(seam.invoke())
+    assert "Task #101 (owner unread), Task #102 (coder-2)" in reason
+
+
+# --- guards a removed clause used to survive ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "acoder-1-0123", "acoder-1-0123456789abcdef0", "acoder-1-0123456789abcdeg",
+        "acoder-1-", "acoder-1-0123456789ABCDEF", "xacoder-1-0123456789abcdef",
+    ],
+    ids=["short", "long", "not-hex", "empty", "upper-case", "prefixed"],
+)
+def test_in_process_id_of_another_shape_is_not_an_owner_stop(seam, target):
+    seam.seed_stopped()
+    _terminal(seam.invoke("TaskStop", {"task_id": target}))
+
+
+def test_wrapper_call_ignores_a_stop_recorded_for_another_team(seam):
+    """The same pending signature under another team's name is not this
+    lead's stop: the wrapper call is silent and starts its own tally."""
+    seam.seed_stopped()
+    seam.write_state({LEAD_TYPE: {"acceptance_stall": dict(seam.stall(), team="another-team")}})
+    _allow(seam.invoke("Poll", {}))
+    assert seam.section()["acceptance_wrappers"]["count"] == 1
+
+
+def test_task_id_is_a_string_or_an_integer_and_nothing_else():
+    from acceptance_stall_gate import _task_id
+
+    assert [_task_id(value) for value in (True, False, None, 1.5, ["7"], {"id": 7})] == [""] * 6
+    assert (_task_id(7), _task_id(" 7 ")) == ("7", "7")
+
+
+@pytest.mark.parametrize(
+    "tool_name, tool_input",
+    [
+        ("TaskStop", "coder-1"),
+        ("TaskStop", ["coder-1"]),
+        ("TaskStop", {"task_id": 5}),
+        ("SendMessage", "Task #101 accepted"),
+        ("SendMessage", {"to": 5, "message": "Task #101 accepted"}),
+        ("SendMessage", {"to": ["coder-1"], "message": "Task #101 accepted"}),
+        ("Read", "/tmp/file"),
+        ("Bash", "true"),
+        ("Bash", {"command": 7}),
+        ("Read", {"file_path": 7}),
+    ],
+    ids=[
+        "stop-text", "stop-list", "stop-number", "message-text", "to-number",
+        "to-list", "read-text", "bash-text", "command-number", "path-number",
+    ],
+)
+def test_malformed_tool_input_is_counted_and_not_failed_open(seam, tool_name, tool_input):
+    """A value of the wrong type is an ordinary call: plain allow, one count.
+    The decision first leaves a credit, so the recipient comparisons run."""
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    _allow(seam.invoke(tool_name, tool_input))
+    assert seam.stall()["count"] == 1
+
+
+@pytest.mark.parametrize("tool_name", ["Grep", "Monitor", "TaskGet"])
+def test_documented_read_under_another_tool_name_is_an_ordinary_call(seam, tool_name):
+    seam.seed_stopped()
+    _terminal(seam.invoke(tool_name, _documented("101", "teachback_submit")))
+    _allow(seam.invoke("Bash", _documented("101", "teachback_submit")))
+
+
+def test_unreadable_check_stays_inside_the_team_task_directory(seam, monkeypatch):
+    import acceptance_stall_gate as gate
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(seam.config))
+    (seam.tasks_dir / "101.json").write_bytes(b"{")
+    (seam.tasks_dir.parent / "outside.json").write_bytes(b"{")
+    assert gate._unreadable_task_file(TEAM, "101") is True
+    assert gate._unreadable_task_file(TEAM, "102") is False
+    (seam.tasks_dir / "103.json").unlink()
+    (seam.tasks_dir / "103.json").symlink_to(seam.tasks_dir.parent / "outside.json")
+    assert gate._unreadable_task_file(TEAM, "103") is False
+    assert gate._unreadable_task_file(TEAM, "../outside") is False
+    assert gate._unreadable_task_file("no/such team", "101") is False
+
+
+_GOOD_STALL = {"version": 1, "team": TEAM, "signature": "[]", "count": 3, "stopped": True}
+_GOOD_CREDIT = {"team": TEAM, "owner": "coder-1", "revision": 1, "decision": "accepted"}
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"version": 2}, {"team": 7}, {"team": ""}, {"signature": 7}, {"signature": ""},
+        {"count": "3"}, {"count": True, "stopped": False}, {"count": -1, "stopped": False},
+        {"count": 4, "stopped": False}, {"stopped": 1}, {"count": 2},
+    ],
+    ids=lambda damage: ",".join(f"{key}={value!r}" for key, value in damage.items()),
+)
+def test_stall_record_with_one_wrong_field_is_not_a_record(damage):
+    from acceptance_stall_gate import _valid_stall
+
+    assert _valid_stall(dict(_GOOD_STALL)) is True
+    assert _valid_stall(dict(_GOOD_STALL, count=0, stopped=False)) is True
+    assert _valid_stall(dict(_GOOD_STALL, **damage)) is False
+    assert _valid_stall([_GOOD_STALL]) is False
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"decision": "maybe"}, {"team": 7}, {"team": ""}, {"owner": 7}, {"owner": ""},
+        {"revision": True}, {"revision": "1"}, {"revision": 0},
+        {"message_sha256": 7}, {"message_sha256": "abc"},
+    ],
+    ids=lambda damage: ",".join(f"{key}={value!r}" for key, value in damage.items()),
+)
+def test_wake_credit_with_one_wrong_field_is_not_a_credit(damage):
+    from acceptance_stall_gate import _credit_shape
+
+    assert _credit_shape(dict(_GOOD_CREDIT)) is True
+    assert _credit_shape(dict(_GOOD_CREDIT, message_sha256="a" * 64)) is True
+    assert _credit_shape(dict(_GOOD_CREDIT, **damage)) is False
+    assert _credit_shape([_GOOD_CREDIT]) is False
+
+
+_NO_TEAM_SESSION = "eeeeeeee-0000-4000-8000-000000000105"
+
+
+@pytest.mark.parametrize(
+    "tool_name, tool_input",
+    [
+        ("TaskGet", {"taskId": "101"}),
+        ("TaskUpdate", {"taskId": "101", "status": "completed"}),
+        ("TaskStop", {"task_id": "coder-1"}),
+        ("SendMessage", {"to": "coder-1", "message": "Task #101 accepted"}),
+        ("Read", {"file_path": "/tmp/101.json"}),
+        ("Poll", {}),
+    ],
+    ids=["get", "accept", "stop", "message", "read", "wrapper"],
+)
+def test_lead_frame_that_resolves_no_team_is_allowed_and_writes_nothing(
+    seam, tool_name, tool_input
+):
+    for _ in range(4):
+        _allow(seam.invoke(tool_name, tool_input, session_id=_NO_TEAM_SESSION))
+    assert not (seam.config / "pact-filler-state").exists()
+
+
+def test_session_id_that_is_not_text_fails_open_naming_it(seam):
+    proc = seam.invoke(session_id=7, extra={"team_name": TEAM, "teammate_name": "coder-1"})
+    _fail_open(proc)
+    assert "missing or unsafe session_id" in _output(proc)["systemMessage"]
+
+
+def _written(seam) -> tuple[int, int]:
+    stat = seam.state_path.stat()
+    return stat.st_ino, stat.st_mtime_ns
+
+
+def test_call_that_changes_no_state_writes_no_state(seam):
+    """A repeated decision and a denied call leave the state file untouched."""
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    before = _written(seam)
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    assert _written(seam) == before
+    seam.seed_stopped()
+    before = _written(seam)
+    _terminal(seam.invoke())
+    _terminal(seam.invoke("SendMessage", {"to": "coder-2", "message": "status?"}))
+    assert _written(seam) == before
+
+
+@pytest.mark.parametrize(
+    "change", [{"team": "another-team"}, {"version": 2}], ids=["other-team", "not-a-record"]
+)
+def test_unreadable_file_is_kept_only_from_this_teams_valid_record(seam, change):
+    """A record of another team, or one that is no record, lends no gate."""
+    seam.seed_stopped()
+    seam.write_state({LEAD_TYPE: {"acceptance_stall": dict(seam.stall(), **change)}})
+    (seam.tasks_dir / "101.json").write_bytes(b"{")
+    _allow(seam.invoke())
+    assert [entry[0] for entry in json.loads(seam.stall()["signature"])] == [
+        "102", "103", "104", "105"
+    ]
+
+
+def test_teachback_task_whose_owner_is_not_text_is_not_pending(seam):
+    gate = seam.add_gate(6)
+    seam.write_task(dict(gate, owner=7))
+    _allow(seam.invoke())
+    assert [entry[0] for entry in json.loads(seam.stall()["signature"])] == [
+        "101", "102", "103", "104", "105"
+    ]
+
+
+def test_teammate_tasks_keeps_only_tasks_a_teammate_owns():
+    from acceptance_stall_gate import PendingTeachback, teammate_tasks
+
+    owned = teammate_tasks(
+        [
+            {"owner": "coder-1"},
+            {"id": "1", "owner": 7},
+            {"id": "2", "owner": "  "},
+            {"id": "3", "owner": "team-lead"},
+            {"id": "4", "owner": " main "},
+            {"id": "5", "owner": "coder-5", "metadata": ["handoff"]},
+            {"id": 6, "owner": "coder-6", "status": "in_progress",
+             "metadata": {"handoff": {"produced": "x"}, "revision_number": 2}},
+            {"id": "7", "owner": "coder-7", "metadata": {"handoff": {}, "teachback_submit": "x"}},
+        ],
+        [PendingTeachback("6", 9, "other", "ignored"), PendingTeachback("8", 1, "hash", "coder-8")],
+    )
+    assert sorted(owned) == ["5", "6", "7", "8"]
+    assert owned["5"] == ("coder-5", 1, None, {}, "")
+    assert owned["6"][:3] == ("coder-6", 2, "in_progress") and len(owned["6"][4]) == 64
+    assert owned["7"].content_sha256 == ""
+    assert owned["8"] == ("coder-8", 1, None, {}, "hash")
+
+
+def test_read_of_a_file_that_is_not_a_task_file_is_an_ordinary_call(seam):
+    """A sibling whose name only starts with a task id is not that task."""
+    seam.seed_stopped()
+    sibling = seam.tasks_dir / "101abcde"
+    sibling.write_text("{}", encoding="utf-8")
+    _terminal(seam.invoke("Read", {"file_path": str(sibling)}))
+    _allow(seam.invoke("Read", {"file_path": str(seam.tasks_dir / "101.json")}))
+
+
+@pytest.mark.parametrize("count", [True, -1, "2", None])
+def test_wrapper_tally_with_an_unusable_count_starts_over(seam, count):
+    signature = seam.pending_signature()
+    seam.write_state({LEAD_TYPE: {"acceptance_wrappers": {"signature": signature, "count": count}}})
+    _allow(seam.invoke("Poll", {}))
+    assert seam.section()["acceptance_wrappers"] == {"signature": signature, "count": 1}
+
+
+def test_wrapper_call_before_the_stop_is_silent_after_a_counted_call(seam):
+    _allow(seam.invoke())
+    _allow(seam.invoke("Poll", {}))
+    assert seam.section()["acceptance_wrappers"]["count"] == 1
+    assert seam.stall()["count"] == 1
+
+
+@pytest.mark.parametrize("stdin", ["[1]", '"text"', "7", "null"])
+def test_stdin_that_is_not_an_object_is_allowed_quietly(tmp_path, stdin):
+    env = os.environ.copy()
+    env["CLAUDE_CONFIG_DIR"] = str(tmp_path / "config")
+    proc = subprocess.run(
+        [sys.executable, str(HOOK)], input=stdin, capture_output=True, text=True,
+        env=env, timeout=30, check=False,
+    )
+    _allow(proc)
+    assert proc.stderr == ""
+
+
+def test_tool_name_that_is_not_text_is_an_ordinary_call(seam):
+    _allow(seam.invoke(extra={"tool_name": ["Read"]}))
+    assert seam.stall()["count"] == 1
+
+
+def test_agent_type_that_is_not_text_is_not_the_lead(seam):
+    seam.seed_stopped()
+    before = seam.state_path.read_bytes()
+    _allow(seam.invoke(extra={"agent_type": [LEAD_TYPE]}))
+    assert seam.state_path.read_bytes() == before
+
+
+def test_typed_lead_is_judged_even_when_the_cheap_team_check_says_no(
+    seam, monkeypatch, capsys
+):
+    """The cheap no-team exit is for frames with no agent type: a wrong "no"
+    from it must not silence the gate for a frame that names the lead type."""
+    seam.seed_stopped()
+    monkeypatch.setenv("HOME", str(seam.root))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(seam.config))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(seam.project))
+    import acceptance_stall_gate
+
+    monkeypatch.setattr(acceptance_stall_gate, "may_resolve_a_team", lambda frame: False)
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO(json.dumps(seam.frame("TaskGet", {"taskId": "101"})))
+    )
+    assert acceptance_stall_gate.main() == 0
+    assert json.loads(capsys.readouterr().out)["continue"] is False
+
+
+def test_team_member_whose_name_is_not_text_is_no_owner(seam):
+    config = seam.config / "teams" / TEAM / "config.json"
+    value = json.loads(config.read_text(encoding="utf-8"))
+    value["members"].append({"name": ["coder-1"], "agentId": "odd-id"})
+    _write_json(config, value)
+    _allow(seam.invoke("TaskStop", {"task_id": "odd-id"}))
+    assert seam.stall()["count"] == 1
+
+
+def test_identical_wake_sent_again_writes_no_state(seam):
+    wake = {"to": "coder-1", "message": "Task #101 accepted"}
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    _allow(seam.invoke("SendMessage", wake))
+    before = _written(seam)
+    _allow(seam.invoke("SendMessage", wake))
+    assert _written(seam) == before
+
+
+def test_gate_read_twice_is_carried_once(seam, monkeypatch):
+    """A file that tears between the store walk and the check adds no second
+    entry for a gate the walk already read."""
+    import acceptance_stall_gate as gate
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(seam.config))
+    seam.seed_stopped()
+    pending = gate.pending_teachbacks(TEAM, TEAM, tasks_base_dir=str(seam.config / "tasks"))
+    monkeypatch.setattr(gate, "_unreadable_task_file", lambda team, task_id: True)
+    frame = {"session_id": LEAD_SESSION, "agent_type": LEAD_TYPE}
+    assert gate._with_unreadable(frame, TEAM, pending) == pending
+    # The seeded record keeps no owners, so the carried gate has none.
+    assert gate._with_unreadable(frame, TEAM, pending[1:]) == [
+        pending[0]._replace(owner="")
+    ] + pending[1:]
+
+
+def test_near_miss_notice_marks_only_the_recipients_decisions(seam):
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("102")))
+    _noticed(
+        seam.invoke("SendMessage", {"to": "coder-1", "message": "status?"}),
+        _notice("coder-1", "101"),
+    )
+    _noticed(
+        seam.invoke("SendMessage", {"to": "coder-2", "message": "status?"}),
+        _notice("coder-2", "102"),
+    )

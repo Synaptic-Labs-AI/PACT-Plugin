@@ -6,6 +6,12 @@ Used by: hooks.json as an all-tool PreToolUse entry; the state shares
 wait_filler_gate.py's locked per-session file. Acceptance and rejection remain
 lead actions; this hook only counts non-resolution calls and stops the turn.
 
+Never counted, whichever teachback is pending: the lead's completion-authority
+work on any task a teammate owns (the write that completes or rejects it or
+records the review in its metadata, the paired wake, one read of the task's
+file). A pending task file that cannot be read is not a change of the pending
+set, so it neither clears the stop nor restarts the count.
+
 The hook runs on every tool call of every session, so a frame of another event,
 an uncounted tool, a frame whose agent_type is not a lead spelling, or a frame
 with no agent_type in a session that can resolve no team exits before the
@@ -59,6 +65,25 @@ class PendingTeachback(NamedTuple):
     revision: int
     content_sha256: str
     owner: str
+
+
+class TaskRecord(NamedTuple):
+    """A task a teammate owns, as the store shows it. content_sha256 is ""
+    when the task carries no teachback and no HANDOFF."""
+    owner: str
+    revision: int
+    status: object
+    metadata: dict
+    content_sha256: str
+
+
+class AuthorityWrite(NamedTuple):
+    """A lead write to a teammate's task. decision is "" for a write that
+    decides nothing (an audit note, a repaired payload)."""
+    task_id: str
+    owner: str
+    revision: int
+    decision: str
 
 
 def _config_root() -> str:
@@ -136,17 +161,24 @@ def pending_teachbacks(
     A submission the lead already rejected is selected by the same predicate
     the watcher and the teammate use, so the two sides agree on that state.
     """
+    from shared import task_utils
+
+    return _pending_among(
+        task_utils.iter_team_task_jsons(store_team, tasks_base_dir=tasks_base_dir),
+        member_team,
+    )
+
+
+def _pending_among(tasks, member_team: str) -> list[PendingTeachback]:
     from shared import intentional_wait, task_utils, wait_target
     from shared.teachback_schema import validate_teachback_submit
 
     pending = []
-    for task in task_utils.iter_team_task_jsons(
-        store_team, tasks_base_dir=tasks_base_dir
-    ):
+    for task in tasks:
         owner = task.get("owner")
         if (
             task.get("status") != "in_progress"
-            or not task_utils.is_teachback_subject(task.get("subject") or "")
+            or not task_utils.is_teachback_subject(task.get("subject"))
             or not isinstance(owner, str)
             or not owner.strip()
             or intentional_wait.is_teachback_exempt(owner, member_team)
@@ -187,38 +219,83 @@ def _rejection_current(rejection: object, revision: int) -> bool:
     )
 
 
-def resolution_decision(
+def teammate_tasks(tasks, pending: list[PendingTeachback]) -> dict[str, TaskRecord]:
+    """Every task a teammate owns, by id. A pending gate whose file cannot be
+    read right now is kept as the stall record has it."""
+    from shared import pact_context, wait_target
+
+    owned = {}
+    for task in tasks:
+        task_id = _task_id(task.get("id"))
+        owner = task.get("owner")
+        if (
+            not task_id
+            or not isinstance(owner, str)
+            or not owner.strip()
+            or owner.strip() in pact_context.LEAD_ADDRESSES
+        ):
+            continue
+        metadata = task.get("metadata")
+        metadata = metadata if isinstance(metadata, dict) else {}
+        deliverable = next(
+            (
+                metadata[key]
+                for key in ("teachback_submit", "handoff")
+                if isinstance(metadata.get(key), dict) and metadata[key]
+            ),
+            None,
+        )
+        owned[task_id] = TaskRecord(
+            owner,
+            wait_target.revision_number(metadata.get("revision_number")),
+            task.get("status"),
+            metadata,
+            _content_hash(deliverable) if deliverable is not None else "",
+        )
+    for entry in pending:
+        owned.setdefault(entry.task_id, TaskRecord(
+            entry.owner, entry.revision, None, {}, entry.content_sha256
+        ))
+    return owned
+
+
+def authority_write(
     tool_name: object,
     tool_input: object,
+    owned: dict[str, TaskRecord],
     pending: list[PendingTeachback],
-) -> tuple[PendingTeachback, str] | None:
-    """The pending gate a TaskUpdate decides and how, or None."""
+) -> AuthorityWrite | None:
+    """The lead's completion-authority write this TaskUpdate makes to a
+    teammate's task, or None. Completing the task, writing a rejection, and
+    deleting a pending teachback task are decisions; any other metadata write
+    (an audit record, a repaired payload) decides nothing and is still the
+    lead's work on that task. A call that would change nothing in the store
+    is not one: the same write repeated is an ordinary call."""
     if tool_name != "TaskUpdate" or not isinstance(tool_input, dict):
         return None
     task_id = _task_id(tool_input.get("taskId"))
-    entry = next((item for item in pending if item.task_id == task_id), None)
-    if entry is None:
+    record = owned.get(task_id)
+    if record is None:
         return None
     status = tool_input.get("status")
-    if status == "completed":
-        return entry, "accepted"
-    if status == "deleted":
-        return entry, "deleted"
     metadata = tool_input.get("metadata")
-    if isinstance(metadata, dict) and _rejection_current(
-        metadata.get("teachback_rejection"), entry.revision
+    metadata = metadata if isinstance(metadata, dict) else {}
+    decision = ""
+    if status == "completed" and record.status != "completed":
+        decision = "accepted"
+    elif status == "deleted" and any(entry.task_id == task_id for entry in pending):
+        decision = "deleted"
+    elif any(
+        _rejection_current(metadata.get(key), record.revision)
+        and metadata[key] != record.metadata.get(key)
+        for key in ("teachback_rejection", "handoff_rejection")
     ):
-        return entry, "rejected"
+        decision = "rejected"
+    if decision or any(
+        value != record.metadata.get(key) for key, value in metadata.items()
+    ):
+        return AuthorityWrite(task_id, record.owner, record.revision, decision)
     return None
-
-
-def is_resolution(
-    tool_name: object,
-    tool_input: object,
-    pending: list[PendingTeachback],
-) -> bool:
-    """Admit an accept, reject or delete write to a pending gate."""
-    return resolution_decision(tool_name, tool_input, pending) is not None
 
 
 def _names_pending_owner(
@@ -292,6 +369,7 @@ def advance_stall(
     *,
     team: str,
     signature: str,
+    owners: dict | None = None,
 ) -> tuple[dict, bool]:
     """Advance one non-resolution call, returning the new state and verdict.
 
@@ -309,6 +387,8 @@ def advance_stall(
             "signature": signature,
             "count": 0,
             "stopped": False,
+            # Who owns each pending task, for a file that turns unreadable.
+            "owners": owners or {},
         }
     new = dict(current)
     new["count"] = min(_MAX_NON_RESOLUTION, current["count"] + 1)
@@ -329,6 +409,11 @@ def _fail_open(stage: str, error: object) -> None:
     }))
 
 
+def _agent_key(frame: dict) -> str:
+    agent_type = frame.get("agent_type")
+    return agent_type if isinstance(agent_type, str) else ""
+
+
 def _update_state(frame: dict, apply):
     from shared import state_file
     from shared.paths import get_claude_config_dir
@@ -336,18 +421,22 @@ def _update_state(frame: dict, apply):
     session_id = frame.get("session_id")
     if not isinstance(session_id, str) or not _SAFE_SESSION_ID.fullmatch(session_id):
         raise ValueError("missing or unsafe session_id")
-    agent_type = frame.get("agent_type")
-    agent_key = agent_type if isinstance(agent_type, str) else ""
+    agent_key = _agent_key(frame)
     root = get_claude_config_dir()
     path = root / "pact-filler-state" / f"{session_id}.json"
 
     def locked_apply(text: str):
-        data = json.loads(text) if text else {}
+        # A file or section that is not an object holds nothing to keep: it
+        # reads as empty and the next write replaces it.
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = {}
         if not isinstance(data, dict):
-            raise ValueError("filler state is not an object")
-        section = data.get(agent_key, {})
+            data = {}
+        section = data.get(agent_key)
         if not isinstance(section, dict):
-            raise ValueError("agent state section is not an object")
+            section = {}
         return apply(data, section, agent_key)
 
     return state_file.locked_update(path, locked_apply, root, timeout=2.0)
@@ -366,12 +455,7 @@ def _credits(section: dict) -> dict:
     return dict(value) if isinstance(value, dict) else {}
 
 
-def _record_decision(
-    frame: dict,
-    team: str,
-    entry: PendingTeachback,
-    decision: str,
-) -> None:
+def _record_decision(frame: dict, team: str, entry: AuthorityWrite) -> None:
     # One credit per decided task, granted when the decision's frame is seen,
     # so the paired wake is not counted whether or not the task store shows
     # the decision yet. A wake whose frame arrives before its decision's
@@ -380,7 +464,7 @@ def _record_decision(
         "team": team,
         "owner": entry.owner,
         "revision": entry.revision,
-        "decision": decision,
+        "decision": entry.decision,
     }
 
     def apply(data: dict, section: dict, agent_key: str):
@@ -424,13 +508,12 @@ def _decision_uncontradicted(team: str, task_id: str, credit: dict) -> bool:
     before the decision is written."""
     from shared import task_utils
 
+    if credit["decision"] == "deleted":
+        return True
     for task in task_utils.iter_team_task_jsons(team):
         if _task_id(task.get("id")) == task_id:
-            return (
-                credit["decision"] == "deleted"
-                or task.get("owner") == credit["owner"]
-            )
-    return credit["decision"] == "deleted"
+            return task.get("owner") == credit["owner"]
+    return False
 
 
 def _matching_wake(
@@ -450,7 +533,6 @@ def _matching_wake(
     if (
         not isinstance(recipient, str)
         or not isinstance(message, str)
-        or not message.strip()
     ):
         return None
     digest = hashlib.sha256(message.encode("utf-8")).hexdigest()
@@ -537,55 +619,55 @@ def near_miss_notice(recipient: object, task_ids: list[str]) -> str:
     )
 
 
-def pending_read(
+def deliverable_read(
     tool_name: object,
     tool_input: object,
-    pending: list[PendingTeachback],
+    owned: dict[str, TaskRecord],
     team: str,
-) -> PendingTeachback | None:
-    """The pending gate whose own task file this call reads, or None: a Read
-    of that file, or exactly the documented
-    cat "<file>" | jq .metadata.teachback_submit."""
+) -> str | None:
+    """The teammate task whose own file this call reads, when that task
+    carries a teachback or a HANDOFF, or None: a Read of that file, or exactly
+    the documented cat "<file>" | jq .metadata.teachback_submit (or
+    .metadata.handoff). The id is matched as a bare word, so no id that would
+    need quoting inside the double quotes can pass."""
     if not isinstance(tool_input, dict) or tool_name not in ("Read", "Bash"):
         return None
     from shared.paths import get_claude_config_dir
 
-    unquotable = set('"$`\\\n')
-    for entry in pending:
-        if not _SAFE_SESSION_ID.fullmatch(entry.task_id) or set(team) & unquotable:
-            continue
-        tail = f"/tasks/{team}/{entry.task_id}.json"
-        path = str(get_claude_config_dir()) + tail
-        if tool_name == "Read":
-            target = tool_input.get("file_path")
-            if isinstance(target, str) and (
-                os.path.realpath(target) == os.path.realpath(path)
-            ):
-                return entry
-            continue
+    root = str(get_claude_config_dir())
+    task_id = None
+    if tool_name == "Read":
+        target = tool_input.get("file_path")
+        if isinstance(target, str) and target.endswith(".json"):
+            real = os.path.realpath(target)
+            if os.path.dirname(real) == os.path.realpath(f"{root}/tasks/{team}"):
+                task_id = os.path.basename(real)[: -len(".json")]
+    else:
         command = tool_input.get("command")
-        spellings = [_SHELL_ROOT_PATTERN + re.escape(tail)]
-        if not set(path) & unquotable:
-            spellings.append(re.escape(path))
-        if isinstance(command, str) and any(
-            re.fullmatch(
-                r'\s*cat\s+"' + spelling
-                + r'''"\s*\|\s*jq\s+('?)\.metadata\.teachback_submit\1\s*''',
-                command,
-            )
-            for spelling in spellings
-        ):
-            return entry
-    return None
+        roots = [_SHELL_ROOT_PATTERN]
+        if not set(root) & set('"$`\\\n'):
+            roots.append(re.escape(root))
+        match = isinstance(command, str) and re.fullmatch(
+            r'\s*cat\s+"(?:' + "|".join(roots) + ")"
+            + re.escape(f"/tasks/{team}/")
+            + r'''(?P<id>[A-Za-z0-9_-]+)\.json"\s*\|\s*jq\s+(?P<q>'?)'''
+            + r"\.metadata\.(?:teachback_submit|handoff)(?P=q)\s*",
+            command,
+        )
+        if match:
+            task_id = match.group("id")
+    record = owned.get(task_id)
+    return task_id if record is not None and record.content_sha256 else None
 
 
-def _claim_read(
-    frame: dict, pending: list[PendingTeachback], entry: PendingTeachback
-) -> bool:
+def _claim_read(frame: dict, owned: dict[str, TaskRecord], task_id: str) -> bool:
     """Record the one uncounted read of this submission; False when it was
     already used, so repeated reads are counted like any other call."""
-    key = [entry.task_id, entry.revision, entry.content_sha256]
-    current = _entries(pending)
+    current = [
+        [item, record.revision, record.content_sha256]
+        for item, record in owned.items()
+    ]
+    key = [task_id, owned[task_id].revision, owned[task_id].content_sha256]
 
     def apply(data: dict, section: dict, agent_key: str):
         used = section.get(_READ_FIELD)
@@ -599,6 +681,53 @@ def _claim_read(
         )
 
     return _update_state(frame, apply)
+
+
+def _unreadable_task_file(team: str, task_id: str) -> bool:
+    """True when the task's file is there but cannot be read as a task now: a
+    write caught part-way, or a damaged file. A file that is gone is a deleted
+    task, and one that reads is whatever it says."""
+    from shared import task_utils
+
+    directory = task_utils.task_dir_for(team)
+    if directory is None or not _SAFE_SESSION_ID.fullmatch(task_id):
+        return False
+    path = directory / f"{task_id}.json"
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        return not isinstance(json.loads(path.read_text(encoding="utf-8")), dict)
+    except (OSError, ValueError):
+        return True
+
+
+def _with_unreadable(
+    frame: dict, team: str, pending: list[PendingTeachback]
+) -> list[PendingTeachback]:
+    """The pending set, with each gate the stall record counts whose file
+    cannot be read now kept as recorded. Only a change of target, revision or
+    content starts a new episode; a read that fails is none of those."""
+    from shared.paths import get_claude_config_dir
+
+    try:
+        path = get_claude_config_dir() / "pact-filler-state" / f"{frame['session_id']}.json"
+        stall = json.loads(path.read_text(encoding="utf-8"))[_agent_key(frame)][
+            "acceptance_stall"
+        ]
+        if not _valid_stall(stall) or stall["team"] != team:
+            return pending
+        recorded = json.loads(stall["signature"])
+        owners = stall.get("owners")
+        owners = owners if isinstance(owners, dict) else {}
+        known = {entry.task_id for entry in pending}
+        kept = [
+            PendingTeachback(task_id, revision, content, str(owners.get(task_id, "")))
+            for task_id, revision, content in recorded
+            if task_id not in known and _unreadable_task_file(team, task_id)
+        ]
+    except (OSError, ValueError, KeyError, TypeError):
+        return pending
+    return sorted(pending + kept)
 
 
 def _advance_persisted(
@@ -641,7 +770,12 @@ def _advance_persisted(
             unsent = _unsent_wakes(credits, team, wake_input)
 
         current = section.get("acceptance_stall")
-        new, terminal = advance_stall(current, team=team, signature=signature)
+        new, terminal = advance_stall(
+            current,
+            team=team,
+            signature=signature,
+            owners={entry.task_id: entry.owner for entry in pending},
+        )
         new_section = dict(section, acceptance_stall=new)
         if wake_input is not None:
             # A denied message was never sent, so it retires nothing.
@@ -704,7 +838,7 @@ def _pending_account(pending: list[PendingTeachback]) -> str:
     """The pending gates and the calls that decide them, as every notice of
     this hook names them."""
     named = ", ".join(
-        f"Task #{entry.task_id[:40]} ({' '.join(entry.owner.split())[:60]})"
+        f"Task #{entry.task_id[:40]} ({' '.join(entry.owner.split())[:60] or 'owner unread'})"
         for entry in pending[:_MAX_NAMED_PENDING]
     )
     more = len(pending) - _MAX_NAMED_PENDING
@@ -800,18 +934,20 @@ def main() -> int:
             print(_ALLOW_OUTPUT)
             return 0
 
-        from shared import pact_context, wait_target
+        from shared import pact_context, task_utils, wait_target
 
+        # With no team the store walk below finds nothing and every call is
+        # allowed without a state write, so no separate exit is needed.
         identity = wait_target.wait_identity(frame)
-        if not identity.store_team:
-            print(_ALLOW_OUTPUT)
-            return 0
         if not pact_context.is_lead(frame) and not pact_context.is_lead_session_frame(
             frame, identity.member_team
         ):
             print(_ALLOW_OUTPUT)
             return 0
-        pending = pending_teachbacks(identity.store_team, identity.member_team)
+        tasks = list(task_utils.iter_team_task_jsons(identity.store_team))
+        pending = _with_unreadable(
+            frame, identity.store_team, _pending_among(tasks, identity.member_team)
+        )
         if isinstance(tool_name, str) and tool_name in _WRAPPER_TOOLS:
             told = _wrapper_call(frame, identity.store_team, pending) if pending else ""
             if told:
@@ -820,21 +956,24 @@ def main() -> int:
                 print(_ALLOW_OUTPUT)
             return 0
         tool_input = frame.get("tool_input")
-        decision = resolution_decision(tool_name, tool_input, pending)
-        if decision is not None:
-            _record_decision(frame, identity.store_team, *decision)
+        # The lead's completion-authority work on any teammate's task is not
+        # counted, whoever's teachback is pending: the write, its paired wake
+        # (through the credit recorded here) and one read of the task's file.
+        owned = teammate_tasks(tasks, pending)
+        write = authority_write(tool_name, tool_input, owned, pending)
+        if write is not None:
+            if write.decision:
+                _record_decision(frame, identity.store_team, write)
             print(_ALLOW_OUTPUT)
             return 0
         if is_owner_stop(tool_name, tool_input, pending, identity.member_team):
             print(_ALLOW_OUTPUT)
             return 0
-        read = pending_read(tool_name, tool_input, pending, identity.store_team)
-        if read is not None and _claim_read(frame, pending, read):
+        if not pending and tool_name != "SendMessage":
             print(_ALLOW_OUTPUT)
             return 0
-        if not pending and not (
-            tool_name == "SendMessage" and isinstance(tool_input, dict)
-        ):
+        read = deliverable_read(tool_name, tool_input, owned, identity.store_team)
+        if read is not None and _claim_read(frame, owned, read):
             print(_ALLOW_OUTPUT)
             return 0
         wake_input = None

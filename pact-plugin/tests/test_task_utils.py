@@ -970,3 +970,18 @@ def test_one_task_id_normaliser_serves_the_evaluator_and_the_lifecycle_gate():
     assert [normalize_task_id(v) for v in (7, " 7 ", True, None, "")] == [
         "7", "7", "", "", "",
     ]
+
+
+def test_team_task_iteration_skips_a_file_that_is_not_utf8(tmp_path):
+    """One undecodable file is skipped like an unparseable one; it does not
+    end the iteration or raise into the hook that called it."""
+    import json
+    from task_utils import iter_team_task_jsons
+
+    team = tmp_path / "team-a"
+    team.mkdir()
+    for name in ("1", "3"):
+        (team / f"{name}.json").write_text(json.dumps({"id": name}))
+    (team / "2.json").write_bytes(b"\x00\xff")
+    found = iter_team_task_jsons("team-a", tasks_base_dir=str(tmp_path))
+    assert sorted(task["id"] for task in found) == ["1", "3"]
