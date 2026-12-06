@@ -439,7 +439,7 @@ def test_a_submodule_row_does_not_hide_a_superprojects_earlier_id(tmp_path, monk
     assert "github.com/acme/oldsuper" in memory._earlier_canonical
 
 
-def test_a_bucket_mostly_in_a_submodule_gets_no_rekey_command(tmp_path, monkeypatch, caplog, capsys):
+def test_a_bucket_mostly_in_a_submodule_gets_no_rekey_command(tmp_path, monkeypatch, caplog, capfd):
     """Five memories link a file in the submodule and one links the
     superproject's README, all after the clone: the bucket is still named,
     but its submodule rows are left out of the linked count, the notice says
@@ -483,8 +483,27 @@ def test_a_bucket_mostly_in_a_submodule_gets_no_rekey_command(tmp_path, monkeypa
     with pytest.raises(SystemExit) as exit_info:
         main(["project-id", "show", "--db-path", str(store)])
     assert exit_info.value.code == 0
-    rows = {row["id"]: row for row in json.loads(capsys.readouterr().out)["result"]["candidates"]}
+    rows = {row["id"]: row for row in json.loads(capfd.readouterr().out)["result"]["candidates"]}
     assert (rows[bucket]["relation"], rows[bucket]["rekey"]) == ("earlier_id", None), rows
+    # NO COMMAND IS SHOWN, SO NONE IS ACCEPTED: a flagless rekey, dry run and
+    # --apply alike, is refused, and --from-another-repository moves it. RED
+    # WHEN the rekey moves a bucket show offers no move without the flag.
+    argv = ["project-id", "rekey", f"--from={bucket}", "--to=github.com/acme/super", "--db-path", str(store)]
+    for extra in ([], ["--apply"]):
+        _fresh(monkeypatch, sup)
+        with pytest.raises(SystemExit) as exit_info:
+            main(argv + extra)
+        captured = capfd.readouterr()
+        # The envelope starts a line; the read's notice may precede it.
+        raw = (captured.out or captured.err).strip()
+        refused = json.loads(raw[raw.rfind("\n{") + 1:])
+        assert exit_info.value.code == 1 and refused["error"] == "REKEY_REFUSED", refused
+        assert "submodule" in refused["message"] and "--from-another-repository" in refused["message"], refused
+    _fresh(monkeypatch, sup)
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv + ["--from-another-repository", "--apply"])
+    applied = json.loads(capfd.readouterr().out)
+    assert exit_info.value.code == 0 and applied["result"]["memories"] == 6, applied
 
 
 def test_many_submodule_rows_do_not_hide_the_notice(tmp_path, monkeypatch):
