@@ -1052,17 +1052,18 @@ def test_task_file_iteration_yields_each_file_once_with_its_raw_bytes(
 ):
     """Every regular *.json file is opened once and yielded as (stem, bytes),
     parseable or not; a dotfile, a symlink and a non-JSON name are not."""
+    import task_utils
     from task_utils import iter_team_task_files
 
     team, yielded = _mixed_team_dir(tmp_path)
     opened = []
-    real_read_bytes = Path.read_bytes
+    real_read = task_utils.read_regular_bytes
 
-    def counting(self):
-        opened.append(self.name)
-        return real_read_bytes(self)
+    def counting(path, root, **kwargs):
+        opened.append(Path(path).name)
+        return real_read(path, root, **kwargs)
 
-    monkeypatch.setattr(Path, "read_bytes", counting)
+    monkeypatch.setattr(task_utils, "read_regular_bytes", counting)
     found = list(iter_team_task_files("team-a", tasks_base_dir=str(tmp_path)))
     assert dict(found) == yielded
     assert len(found) == len(yielded)
@@ -1096,20 +1097,21 @@ def test_task_file_that_cannot_be_read_is_yielded_as_present_without_bytes(
 ):
     """A read error other than not-found yields (stem, None): present and
     unreadable. It does not end the iteration or hide the file."""
+    import task_utils
     from task_utils import iter_team_task_files, iter_team_task_jsons
 
     team = tmp_path / "team-a"
     team.mkdir()
     for name in ("1", "2", "3"):
         (team / f"{name}.json").write_text(json.dumps({"id": name}))
-    real_read_bytes = Path.read_bytes
+    real_read = task_utils.read_regular_bytes
 
-    def denied(self):
-        if self.name == "2.json":
+    def denied(path, root, **kwargs):
+        if Path(path).name == "2.json":
             raise PermissionError(13, "denied")
-        return real_read_bytes(self)
+        return real_read(path, root, **kwargs)
 
-    monkeypatch.setattr(Path, "read_bytes", denied)
+    monkeypatch.setattr(task_utils, "read_regular_bytes", denied)
     found = dict(iter_team_task_files("team-a", tasks_base_dir=str(tmp_path)))
     assert set(found) == {"1", "2", "3"}
     assert found["2"] is None and found["1"] is not None
@@ -1143,16 +1145,73 @@ def test_task_file_gone_before_it_is_read_is_not_yielded(tmp_path, monkeypatch):
     team.mkdir()
     for name in ("1", "2"):
         (team / f"{name}.json").write_text(json.dumps({"id": name}))
-    real_read_bytes = Path.read_bytes
+    import task_utils
 
-    def vanish(self):
-        if self.name == "2.json":
-            self.unlink()
-        return real_read_bytes(self)
+    real_read = task_utils.read_regular_bytes
 
-    monkeypatch.setattr(Path, "read_bytes", vanish)
+    def vanish(path, root, **kwargs):
+        if Path(path).name == "2.json":
+            Path(path).unlink()
+        return real_read(path, root, **kwargs)
+
+    monkeypatch.setattr(task_utils, "read_regular_bytes", vanish)
     found = dict(iter_team_task_files("team-a", tasks_base_dir=str(tmp_path)))
     assert set(found) == {"1"}
+
+
+def test_task_file_that_is_no_regular_file_is_yielded_without_bytes(tmp_path):
+    """A FIFO is never opened for reading, so it cannot hold the caller; it
+    and a directory named like a task file are present and unreadable."""
+    from task_utils import iter_team_task_files
+
+    team = tmp_path / "team-a"
+    team.mkdir()
+    (team / "1.json").write_text(json.dumps({"id": "1"}))
+    os.mkfifo(team / "2.json")
+    (team / "3.json").mkdir()
+    found = dict(iter_team_task_files("team-a", tasks_base_dir=str(tmp_path)))
+    assert found == {"1": json.dumps({"id": "1"}).encode(), "2": None, "3": None}
+
+
+def test_task_file_over_the_read_bound_is_yielded_without_bytes(tmp_path, monkeypatch):
+    """The bound the watcher uses: a file one byte over it is present and
+    unreadable, a file exactly at it is read whole."""
+    import task_utils
+    from task_utils import iter_team_task_files
+
+    team = tmp_path / "team-a"
+    team.mkdir()
+    (team / "1.json").write_bytes(b"x" * 16)
+    (team / "2.json").write_bytes(b"x" * 17)
+    monkeypatch.setattr(task_utils, "TASK_FILE_MAX_BYTES", 16)
+    found = dict(iter_team_task_files("team-a", tasks_base_dir=str(tmp_path)))
+    assert found == {"1": b"x" * 16, "2": None}
+    assert task_utils.TASK_FILE_MAX_BYTES == 16
+
+
+def test_task_file_read_bound_is_the_watchers():
+    import task_utils
+
+    assert task_utils.TASK_FILE_MAX_BYTES == 64 * 1024 * 1024
+
+
+def test_regular_file_bytes_are_returned_undecoded(tmp_path):
+    """read_regular_bytes hands back the bytes as they are; read_regular_file
+    is the same read decoded, and refuses bytes that are not UTF-8."""
+    from task_utils import read_regular_bytes, read_regular_file
+
+    (tmp_path / "a").write_bytes(b"\x00\xff")
+    (tmp_path / "b").write_bytes("é".encode())
+    os.mkfifo(tmp_path / "c")
+    assert read_regular_bytes(tmp_path / "a", tmp_path) == b"\x00\xff"
+    assert read_regular_bytes(tmp_path / "b", tmp_path, max_bytes=2) == "é".encode()
+    assert read_regular_bytes(tmp_path / "c", tmp_path) is None
+    assert read_regular_file(tmp_path / "b", tmp_path) == "é"
+    assert read_regular_file(tmp_path / "c", tmp_path) is None
+    with pytest.raises(ValueError):
+        read_regular_file(tmp_path / "a", tmp_path)
+    with pytest.raises(ValueError):
+        read_regular_bytes(tmp_path / "b", tmp_path, max_bytes=1)
 
 
 def test_task_file_iteration_yields_nothing_for_an_unsafe_or_missing_team(tmp_path):

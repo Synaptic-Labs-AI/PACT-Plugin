@@ -6,12 +6,13 @@ Used by: hooks.json as an all-tool PreToolUse entry; the state shares
 wait_filler_gate.py's locked per-session file. Acceptance and rejection remain
 lead actions; this hook only counts non-resolution calls and stops the turn.
 
-Only a call that changes something or messages someone is counted. Reading is
-never counted and never denied: Read, Grep, Glob, TaskList, TaskGet,
-ToolSearch, WebFetch, WebSearch, Skill, asking the user, the wrapper tools,
-and a foreground shell command every segment of which is on a short read-only
-list (read_only_command; a command it does not recognise is counted). A lead
-that only reads is therefore not stopped by this hook.
+Only the tools on one list are counted (_COUNTED_TOOLS): each changes
+something or messages someone. Every other tool is never counted and never
+denied, also one this hook has never heard of, so an unlisted tool that writes
+is not counted. Of the listed tools, a foreground shell command every segment
+of which is on a short read-only list is not counted either (read_only_command;
+a command it does not recognise is counted). A lead that only reads is
+therefore not stopped by this hook.
 
 Of the calls that write or message, these are free while a teachback is
 pending, each bounded by keys in one ledger kept for the pending set:
@@ -20,17 +21,29 @@ pending, each bounded by keys in one ledger kept for the pending set:
   teachback) is free three times per state of the task's file, so a decision
   that never lands does not stay free; one further metadata change per task
   is free once, unless it would change a pending teachback's submission,
-  revision, owner, subject or status, which is counted. Of a task whose file
-  cannot be read, one write and one delete of a pending teachback are free.
+  revision, owner, subject or status. That write is counted: as one of the
+  first two counted calls it runs, and the count goes on from there, also
+  when the write makes the pending set another one (an owner change does
+  not; a removed owner, a subject, status, submission or revision change
+  does); from the third counted call it is denied, so it cannot clear a stop
+  that is in force. A pending set that changes with no such write before it
+  starts the count again. Of a task whose file cannot be read, one write and
+  one delete of a pending teachback are free. A full ledger never counts a
+  decision.
+- HALT and blocker bookkeeping: a TaskCreate of a signal task (metadata.type
+  "algedonic" or "blocker"), eight per pending set; a TaskUpdate that
+  completes a signal task, once per task; and a TaskUpdate that only adds
+  blockedBy or blocks edges to or from a signal task, once per task and edge
+  list.
 - SendMessage: the wake for decided tasks of its recipient that it names, at
   most three sends per decision and within an hour of it; a HALT, once per
   teammate, and once per other recipient for at most eight of them (a HALT
   addressed to the lead is counted).
 - TaskStop or a shutdown request aimed at a teammate: once per teammate.
-Everything else that writes, spawns or messages is counted. The third and
-fourth counted calls are denied and the turn goes on, so a lead that already
-holds the payload can decide in the same turn; the fifth and every later one
-are denied and end the turn. Nothing in this hook starts the next turn: a
+Every other call of a listed tool is counted. The third and fourth counted
+calls are denied and the turn goes on, so a lead that already holds the
+payload can decide in the same turn; the fifth and every later one are denied
+and end the turn. Nothing in this hook starts the next turn: a
 turn that ended with no teammate message queued waits for the user.
 
 Each task file is read once per call, into one snapshot every rule uses, so a
@@ -38,11 +51,12 @@ file cannot be unreadable for one check and readable for the next. A pending
 task file that cannot be read is not a change of the pending set.
 
 The hook runs on every tool call of every session, so a frame of another
-event, an uncounted tool, a read-only shell command, a frame whose agent_type
-is not a lead spelling, or a frame with no agent_type in a session that can
-resolve no team exits before the shared package is imported. A frame the hook cannot use (no JSON object, no
-usable session id, no tool_input object) is allowed without a word, because
-the hook cannot tell whose call it is. Run as a script, the hook loads the
+event, a tool that is not counted, a read-only shell command, a frame whose
+agent_type is not a lead spelling, or a frame with no agent_type in a session
+that can resolve no team exits before the shared package is imported. A frame
+the hook cannot use (no JSON object, no usable session id, no tool_input
+object) is allowed without a word, because the hook cannot tell whose call it
+is. Run as a script, the hook loads the
 shared modules without running the shared package's own imports, which no
 module on its path needs.
 """
@@ -71,8 +85,8 @@ _CREDIT_TTL_SECONDS = 3600
 _WAKE_FIELD = "acceptance_wakes"
 _LEDGER_FIELD = "acceptance_ledger"
 _MAX_WAKE_CREDITS = 64
-# A full ledger counts the call. No key is ever dropped to make room: a
-# dropped key would make its once-only call free again.
+# A full ledger counts the call, unless it is a decision. No key is ever
+# dropped to make room: a dropped key would make its once-only call free again.
 _MAX_LEDGER_KEYS = 256
 _MAX_NAMED_PENDING = 8
 _SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
@@ -80,14 +94,21 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 # Mirrors shared.pact_context.LEAD_AGENT_TYPES so a teammate frame exits before
 # the shared package is imported; a test pins the two together.
 _LEAD_AGENT_TYPES = frozenset({"PACT:pact-orchestrator", "pact-orchestrator"})
-# Never counted and never denied: none of these changes anything or messages a
-# teammate. AskUserQuestion hands control to the user and ToolSearch loads a
-# tool definition (the accept/reject tool itself may need loading).
-_UNCOUNTED_TOOLS = frozenset({
-    "AskUserQuestion", "ToolSearch", "Read", "Grep", "Glob", "TaskList",
-    "TaskGet", "WebFetch", "WebSearch", "Skill",
-})
-# Wrappers, also never counted and never denied: each tool call made inside one
+# Mirrors shared.agent_handoff_marker.SIGNAL_TASK_TYPES; a test pins the two.
+_SIGNAL_TASK_TYPES = ("blocker", "algedonic")
+# The only tools this hook counts: each changes something or messages someone.
+# Any other tool is allowed with nothing written, also one this hook has never
+# heard of; a tool that writes and is not listed here is therefore not counted.
+_COUNTED_TOOL_NAMES = (
+    "Edit", "MultiEdit", "Write", "NotebookEdit", "Bash", "TaskCreate",
+    "TaskUpdate", "TaskStop", "SendMessage", "Agent", "Task", "CronCreate",
+    "CronDelete", "Workflow", "RemoteTrigger", "PushNotification",
+    "EnterWorktree", "ExitWorktree", "KillShell",
+)
+_COUNTED_TOOLS = frozenset(_COUNTED_TOOL_NAMES)
+# Free signal tasks (HALT, blocker) per pending set.
+_MAX_SIGNAL_TASKS = 8
+# Wrappers, never counted and never denied: each tool call made inside one
 # fires its own frame and is judged there, the harness adds Poll calls the lead
 # did not choose, and a lead that reaches every tool through a wrapper could
 # decide nothing if the wrapper were denied. A lead that only polls, or runs
@@ -115,6 +136,11 @@ _PLAIN_READERS = frozenset({
 _CONNECTIVES = frozenset({"echo", "printf", "true", "false", "test", "[", "cd"})
 _OPERATOR_CHARS = frozenset("|&;<>()")
 _SEGMENT_OPERATORS = frozenset({"|", "&&", "||", ";"})
+# A line break between two commands: it separates them as ";" does.
+_LINE_BREAK = (";", True)
+# date options that take the next argument as their value, each with the
+# length of its shortest prefix GNU date completes.
+_DATE_VALUE_OPTIONS = (("--date", 4), ("--reference", 4), ("--file", 3))
 # A redirection that writes no file, with whitespace before it.
 _NULL_REDIRECT = re.compile(r"(?<=\s)(?:2>&1|[12&]?>\s?/dev/null)(?=\s|[|;&]|\Z)")
 _FIND_WRITES = frozenset({
@@ -254,9 +280,12 @@ def may_resolve_a_team(frame: dict) -> bool:
 
 def _shell_words(command: str) -> list | None:
     """The command as (text, is an operator) pairs, or None for a command
-    this hook does not read: a command or backtick substitution, a backslash
-    outside quotes, a comment, a line break outside single quotes, an
-    unclosed quote. Quoted text is never an operator."""
+    this hook does not read: a command or backtick substitution, ANSI-C or
+    locale quoting ($' and $"), a backslash outside quotes that is not a line
+    continuation, a line break inside double quotes, a carriage return, an
+    unclosed quote. A line break between commands reads as ";", one at the
+    end is dropped, and a comment is skipped. Quoted text is never an
+    operator."""
     tokens: list = []
     word = None
     quote = ""
@@ -268,33 +297,50 @@ def _shell_words(command: str) -> list | None:
                 quote = ""
             else:
                 word += char
-        elif char in "`\n\r" or command.startswith("$(", index):
+        elif (
+            char in "`\r"
+            or command.startswith("$(", index)
+            or (char == "\n" and quote)
+        ):
             return None
         elif quote == '"':
             if char == '"':
                 quote = ""
             elif char == "\\" and index + 1 < len(command):
                 index += 1
-                word += command[index]
+                # A backslash before a line break joins the lines.
+                if command[index] != "\n":
+                    word += command[index]
             else:
                 word += char
+        elif command.startswith(("$'", '$"'), index):
+            return None
+        elif command.startswith("\\\n", index):
+            index += 1
         elif char == "\\":
             return None
         elif char in "'\"":
             quote = char
             word = word or ""
-        elif char in " \t" or char in _OPERATOR_CHARS:
+        elif char in " \t\n" or char in _OPERATOR_CHARS:
             if word is not None:
                 tokens.append((word, False))
                 word = None
-            if char in _OPERATOR_CHARS:
+            if char == "\n":
+                # After an operator the line break only continues the list.
+                if tokens and not tokens[-1][1]:
+                    tokens.append(_LINE_BREAK)
+            elif char in _OPERATOR_CHARS:
                 # Two operator characters side by side are one operator.
                 if tokens and command[index - 1] in _OPERATOR_CHARS:
                     tokens[-1] = (tokens[-1][0] + char, True)
                 else:
                     tokens.append((char, True))
         elif word is None and char == "#":
-            return None
+            # A comment runs to the end of its line.
+            end = command.find("\n", index)
+            index = len(command) if end < 0 else end
+            continue
         else:
             word = (word or "") + char
         index += 1
@@ -302,6 +348,8 @@ def _shell_words(command: str) -> list | None:
         return None
     if word is not None:
         tokens.append((word, False))
+    if tokens and tokens[-1] is _LINE_BREAK:
+        tokens.pop()
     return tokens
 
 
@@ -338,14 +386,21 @@ def _gh_reads(args: list) -> bool:
     return len(args) > 1 and args[1] in _GH_READS.get(args[0], ())
 
 
-def _plugin_helper_reads(args: list) -> bool:
+def _plugin_helper_reads(args: list, cwd: str | None) -> bool:
     """True for python3 run on one of this plugin's listed helpers with
     exactly its listed arguments. The script is this installation's own file,
-    whatever spelling of its path the command uses."""
+    whatever spelling of its path the command uses. A relative path is read
+    from cwd, the directory the command runs in; with none known (the frame
+    names none, or a cd came before) it is not recognised."""
     if not args:
         return False
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    script = os.path.realpath(args[0])
+    script = args[0]
+    if not os.path.isabs(script):
+        if cwd is None:
+            return False
+        script = os.path.join(cwd, script)
+    script = os.path.realpath(script)
     return any(
         script == os.path.realpath(os.path.join(root, *helper.split("/")))
         and tuple(args[1:]) == arguments
@@ -353,9 +408,37 @@ def _plugin_helper_reads(args: list) -> bool:
     )
 
 
-def _segment_reads(words: list) -> bool:
+def _date_reads(args: list) -> bool:
+    """False for a date that sets the clock: -s (also behind the flags that
+    take no value, "-us"; after one that takes a value the letters are that
+    value, "-Iseconds"), --set, or an argument that is neither an option, an
+    option's value nor a +FORMAT."""
+    value = False
+    for arg in args:
+        if value:
+            value = False
+        elif arg.startswith("--"):
+            if arg.startswith("--s"):
+                return False
+            # With "=" the value is attached, and no option name starts so.
+            value = any(
+                len(arg) >= shortest and option.startswith(arg)
+                for option, shortest in _DATE_VALUE_OPTIONS
+            )
+        elif arg.startswith("-"):
+            if re.match(r"-[uR]*s", arg):
+                return False
+            value = re.fullmatch(r"-[A-Za-z]*[drf]", arg) is not None
+        elif not arg.startswith("+"):
+            return False
+    return True
+
+
+def _segment_reads(words: list, cwd: str | None = None, piped: bool = False) -> bool:
     """True for one simple command known to change nothing. A long option is
-    refused by its shortest prefix, because GNU tools complete a prefix."""
+    refused by its shortest prefix, because GNU tools complete a prefix. cwd
+    is the directory the command runs in when that is known; piped says the
+    command reads the output of the one before it."""
     name, args = words[0], words[1:]
     # A read that follows or watches never returns: it holds the turn open.
     if any(arg.startswith("--watch") for arg in args):
@@ -374,12 +457,7 @@ def _segment_reads(words: list) -> bool:
             for arg in args
         )
     if name == "date":
-        # -s sets the clock, also behind the flags that take no value
-        # ("-us"); after one that takes a value the letters are that value
-        # ("-Iseconds").
-        return not any(
-            arg.startswith("--s") or re.match(r"-[uR]*s", arg) for arg in args
-        )
+        return _date_reads(args)
     if name == "find":
         return not any(arg in _FIND_WRITES for arg in args)
     if name == "sed":
@@ -394,34 +472,51 @@ def _segment_reads(words: list) -> bool:
     if name == "gh":
         return _gh_reads(args)
     if name == "python3":
-        return _plugin_helper_reads(args)
+        # The JSON pretty-printer writes a file when given two paths, so only
+        # the form that reads a pipe and prints.
+        return (piped and args == ["-m", "json.tool"]) or _plugin_helper_reads(
+            args, cwd
+        )
     return False
 
 
-def read_only_command(command: object) -> bool:
+def read_only_command(command: object, cwd: object = None) -> bool:
     """True for a shell command that only reads: simple commands joined by |,
-    &&, || or ;, each on the short list above and at least one of them
-    reading something, with no redirection other than to /dev/null or 2>&1.
-    Anything else, and anything this cannot parse, is not recognised, and the
-    caller counts it."""
+    &&, ||, ; or a line break, each on the short list above and at least one
+    of them reading something, with no redirection other than to /dev/null,
+    2>&1, or jq reading a file through "<". cwd is the directory the command
+    runs in, as the frame names it. Anything else, and anything this cannot
+    parse, is not recognised, and the caller counts it."""
     if not isinstance(command, str):
         return False
     tokens = _shell_words(_NULL_REDIRECT.sub(" ", command))
     if not tokens:
         return False
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        cwd = None
     segment: list = []
     reads = False
-    for text, operator in tokens + [(";", True)]:
+    piped = False
+    stream = iter(tokens + [(";", True)])
+    for text, operator in stream:
         if not operator:
             segment.append(text)
+        elif text == "<" and segment[:1] == ["jq"]:
+            # The file jq reads: one word. The closing ";" is always there.
+            if next(stream)[1]:
+                return False
         elif (
             text not in _SEGMENT_OPERATORS
             or not segment
-            or not _segment_reads(segment)
+            or not _segment_reads(segment, cwd, piped)
         ):
             return False
         else:
             reads = reads or segment[0] not in _CONNECTIVES
+            # After a cd the directory is no longer the frame's.
+            if segment[0] == "cd":
+                cwd = None
+            piped = text == "|"
             segment = []
     return reads
 
@@ -501,7 +596,7 @@ def _pending_among(tasks, member_team: str) -> list[PendingTeachback]:
 def _entries(pending: list[PendingTeachback]) -> list[list[object]]:
     return [
         [entry.task_id, entry.revision, entry.content_sha256]
-        for entry in sorted(pending)
+        for entry in pending
     ]
 
 
@@ -664,7 +759,6 @@ def stopped_teammate(
         record = _teammate_record(task)
         if record is not None:
             names.add(record.owner.strip())
-    names.discard("")
     if target in names:
         return target
     for name in sorted(names):
@@ -728,24 +822,40 @@ def _current_stall(value: object, team: str, signature: str) -> bool:
     )
 
 
+def _stall_for(current: object, team: str, signature: str, owners: dict | None) -> dict:
+    """The record of this pending set. A missing or invalid record, another
+    team's, or another pending set's starts a new episode; after the lead's
+    own edit of a pending teachback the new episode keeps the count, once, so
+    that the edit does not buy further counted calls."""
+    if _current_stall(current, team, signature):
+        return current
+    new = _new_stall(team, signature, owners)
+    if _valid_stall(current) and current["team"] == team and current.get("edited") is True:
+        new["count"] = current["count"]
+    return new
+
+
 def advance_stall(
     current: object,
     *,
     team: str,
     signature: str,
     owners: dict | None = None,
+    edit: bool = False,
 ) -> tuple[dict, bool]:
     """Advance one counted call, returning the new state and whether the call
-    is denied.
-
-    A missing or invalid record, another team's, or another pending set's
-    starts a new episode. A record at the last count stays there.
+    is denied. A record at the last count stays there. edit marks the lead's
+    own edit of a pending teachback for the next call; a call that is denied
+    did not run and leaves no mark, so a stop is still cleared by any change
+    of the pending set.
     """
-    if not _current_stall(current, team, signature):
-        current = _new_stall(team, signature, owners)
+    current = _stall_for(current, team, signature, owners)
     new = dict(current)
     new["count"] = min(_END_TURN_AT, current["count"] + 1)
     new["stopped"] = new["count"] >= _MAX_NON_RESOLUTION
+    new.pop("edited", None)
+    if edit and not new["stopped"]:
+        new["edited"] = True
     return new, new["stopped"]
 
 
@@ -808,13 +918,14 @@ def _draw(
     key: list,
     limit: int = 1,
     group_limit: int = 0,
+    capped: bool = True,
 ) -> bool:
     """Take a key from the ledger of this pending set, at most limit times.
-    False when the key is used up, the ledger is full, or group_limit keys
-    with the same first item were already taken: the call is then counted
-    like any other. Another pending set starts an empty ledger. The pending
-    set is recorded with the first key, so a pending file that turns
-    unreadable afterwards is still the same set and keeps this ledger."""
+    False when the key is used up, the ledger is full (for a capped key), or
+    group_limit keys with the same first item were already taken: the call is
+    then counted like any other. Another pending set starts an empty ledger.
+    The pending set is recorded with the first key, so a pending file that
+    turns unreadable afterwards is still the same set and keeps this ledger."""
     signature = _signature(pending)
 
     def apply(data: dict, section: dict, agent_key: str):
@@ -829,16 +940,18 @@ def _draw(
         group = sum(1 for held in keys if isinstance(held, list) and held[:1] == key[:1])
         if (
             slot is None
-            or len(keys) >= _MAX_LEDGER_KEYS
+            or (capped and len(keys) >= _MAX_LEDGER_KEYS)
             or (group_limit and group >= group_limit)
         ):
             return json.dumps(data), False, False
         new_section = dict(section)
         new_section[_LEDGER_FIELD] = {"signature": signature, "keys": keys + [slot]}
-        if not _current_stall(section.get("acceptance_stall"), team, signature):
-            new_section["acceptance_stall"] = _new_stall(
-                team, signature, {entry.task_id: entry.owner for entry in pending}
-            )
+        new_section["acceptance_stall"] = _stall_for(
+            section.get("acceptance_stall"),
+            team,
+            signature,
+            {entry.task_id: entry.owner for entry in pending},
+        )
         return json.dumps(dict(data, **{agent_key: new_section})), True, True
 
     return _update_state(frame, apply)
@@ -1119,7 +1232,8 @@ def _advance_persisted(
     pending: list[PendingTeachback],
     snapshot: Snapshot,
     wake_input: dict | None = None,
-) -> tuple[bool, list[str]]:
+    edit: bool = False,
+) -> tuple[str, list[str]]:
     """Count this call unless it is a credited wake. Returns "" for a call
     that runs, "deny" for one that is denied and "end" for one that also ends
     the turn, and for a counted message the recipient's decided tasks whose
@@ -1156,6 +1270,7 @@ def _advance_persisted(
             team=team,
             signature=signature,
             owners={entry.task_id: entry.owner for entry in pending},
+            edit=edit,
         )
         terminal = (
             "end" if new["count"] >= _END_TURN_AT else "deny" if denied else ""
@@ -1237,13 +1352,16 @@ def _stop_account(pending: list[PendingTeachback]) -> str:
         "already allowed while these valid teachbacks await acceptance, and "
         "every further one is denied until the pending set changes. "
         + _pending_account(pending)
-        + " Reading is never counted or denied (Read, Grep, Glob, TaskList, "
-        "TaskGet, a shell command made only of read-only commands), and "
-        "asking the user is allowed. One metadata write per teammate task "
+        + " Only calls to these tools are counted: "
+        + ", ".join(_COUNTED_TOOL_NAMES[:-1])
+        + f" and {_COUNTED_TOOL_NAMES[-1]}. A call to any other tool is never "
+        "counted or denied, and neither is a foreground shell command made "
+        "only of read-only commands. One metadata write per teammate task "
         "that leaves a pending teachback's submission, revision, owner, "
         "subject and status as they are, one shutdown request or TaskStop "
         "per teammate, and one HALT message per teammate are allowed and do "
-        "not clear this stop. "
+        "not clear this stop; so are a HALT or blocker signal task, the "
+        "blocking edges to it and closing it. "
         + _ORDERING
     )
 
@@ -1300,16 +1418,99 @@ def _deny(pending: list[PendingTeachback], ended: bool, notice: str = "") -> Non
     print(json.dumps(output))
 
 
+_DECISION_VERBS = {"accepted": "accept", "rejected": "reject", "deleted": "delete"}
+
+
+def spent_notice(write: AuthorityWrite) -> str:
+    """What to tell the lead about a decision that is counted because its free
+    attempts are used up: that it is not landing, and what is still free."""
+    task = f"Task #{write.task_id[:40]}"
+    head = (
+        f"PACT acceptance-stall: this {_DECISION_VERBS[write.decision]} of "
+        f"{task} was counted as a non-resolution call. "
+    )
+    if write.key[0] == "decide":
+        others = " or a ".join(
+            other for decision, other in _DECISION_VERBS.items()
+            if decision != write.decision
+        )
+        return (
+            f"{head}It was already sent {write.limit} times and the task's "
+            "file has not changed since, so it is not landing; sending it "
+            f"again changes nothing. Still free for {task}: a {others} (a "
+            "delete only of a pending teachback), and one metadata write that "
+            "leaves its submission, revision, owner, subject and status as "
+            "they are."
+        )
+    head += (
+        f"The file of {task} cannot be read, so nothing shows what a write to "
+        "it would change. "
+    )
+    if write.key[0] == "delete":
+        return head + "Its one free delete was already used, and no further write to it is free."
+    return (
+        head + "One write to it was free and was already used; a delete of a "
+        "pending teachback is still free once."
+    )
+
+
+def signal_bookkeeping(tool_name: object, tool_input: dict, snapshot: Snapshot) -> list | None:
+    """The ledger key of a HALT or blocker bookkeeping call, or None for any
+    other call: a TaskCreate of a signal task, a TaskUpdate that completes
+    one, or a TaskUpdate that carries nothing but blockedBy or blocks edges
+    to or from one."""
+    from shared import task_utils
+
+    def is_signal_task(metadata: object) -> bool:
+        return isinstance(metadata, dict) and metadata.get("type") in _SIGNAL_TASK_TYPES
+
+    if tool_name == "TaskCreate":
+        if not is_signal_task(tool_input.get("metadata")):
+            return None
+        canonical = json.dumps(tool_input, sort_keys=True, separators=(",", ":"))
+        return ["signal-create", hashlib.sha256(canonical.encode("utf-8")).hexdigest()]
+    if tool_name != "TaskUpdate":
+        return None
+
+    def signal(task_id: object) -> bool:
+        stem = snapshot.by_id.get(task_utils.normalize_task_id(task_id))
+        return stem is not None and is_signal_task(snapshot.tasks[stem].get("metadata"))
+
+    target = tool_input.get("taskId")
+    if tool_input.get("status") == "completed" and signal(target):
+        return ["signal-close", task_utils.normalize_task_id(target)]
+    keys = [key for key in ("addBlockedBy", "addBlocks") if key in tool_input]
+    edges = [tool_input[key] for key in keys]
+    if (
+        not edges
+        or set(tool_input) != {"taskId", *keys}
+        or not all(isinstance(ids, list) and ids for ids in edges)
+    ):
+        return None
+    others = [task_id for ids in edges for task_id in ids]
+    if not signal(target) and not all(signal(task_id) for task_id in others):
+        return None
+    return [
+        "signal-edge",
+        task_utils.normalize_task_id(target),
+        *sorted(task_utils.normalize_task_id(task_id) for task_id in others),
+    ]
+
+
 def _free(frame: dict, team: str, pending, snapshot, tool_name, tool_input) -> bool:
     """True when one of the per-tool rules makes this call free. A rule draws
     its key only while something is pending: with nothing pending nothing is
     counted, so there is nothing to bound."""
 
-    def once(key: list, limit: int = 1, group_limit: int = 0) -> bool:
-        return not pending or _draw(frame, team, pending, key, limit, group_limit)
+    def once(key: list, limit: int = 1, group_limit: int = 0, capped: bool = True) -> bool:
+        return not pending or _draw(
+            frame, team, pending, key, limit, group_limit, capped
+        )
 
     write = authority_write(tool_name, tool_input, snapshot, pending)
-    if write is not None and once(write.key, write.limit):
+    # A full ledger never makes a decision a counted call: the decision is
+    # what changes the pending set.
+    if write is not None and once(write.key, write.limit, capped=not write.decision):
         if write.credited:
             _record_decision(frame, team, write)
         return True
@@ -1320,6 +1521,9 @@ def _free(frame: dict, team: str, pending, snapshot, tool_name, tool_input) -> b
         return True
     if not pending:
         return tool_name != "SendMessage"
+    signal = signal_bookkeeping(tool_name, tool_input, snapshot)
+    if signal is not None:
+        return once(signal, group_limit=_MAX_SIGNAL_TASKS if signal[0] == "signal-create" else 0)
     recipient = tool_input.get("to")
     if (
         tool_name != "SendMessage"
@@ -1354,7 +1558,9 @@ def main() -> int:
             print(_ALLOW_OUTPUT)
             return 0
         tool_name = frame.get("tool_name")
-        if isinstance(tool_name, str) and tool_name in _UNCOUNTED_TOOLS:
+        named = isinstance(tool_name, str)
+        wrapper = named and tool_name in _WRAPPER_TOOLS
+        if not wrapper and not (named and tool_name in _COUNTED_TOOLS):
             print(_ALLOW_OUTPUT)
             return 0
         tool_input = frame.get("tool_input")
@@ -1362,7 +1568,7 @@ def main() -> int:
             tool_name == "Bash"
             and isinstance(tool_input, dict)
             and not tool_input.get("run_in_background")
-            and read_only_command(tool_input.get("command"))
+            and read_only_command(tool_input.get("command"), frame.get("cwd"))
         ):
             print(_ALLOW_OUTPUT)
             return 0
@@ -1383,7 +1589,6 @@ def main() -> int:
         if not isinstance(session_id, str) or not _SAFE_SESSION_ID.fullmatch(session_id):
             print(_ALLOW_OUTPUT)
             return 0
-        wrapper = isinstance(tool_name, str) and tool_name in _WRAPPER_TOOLS
         if not wrapper and not isinstance(tool_input, dict):
             print(_ALLOW_OUTPUT)
             return 0
@@ -1419,10 +1624,31 @@ def main() -> int:
             print(_ALLOW_OUTPUT)
             return 0
         wake_input = tool_input if tool_name == "SendMessage" else None
+        write = authority_write(tool_name, tool_input, snapshot, pending)
+        # The lead's own edit of a pending teachback: a counted TaskUpdate to
+        # it that is no completion-authority write. A Bash, Write or Edit call
+        # that changes the task's file is counted and not marked, so it can
+        # start a new count: writing a task file by hand is no call the lead
+        # is told to make, and reading shell text for such writes would stop
+        # honest commands. An edit that takes the last pending teachback out
+        # of the pending set (owner removed, status set to pending) runs, and
+        # with nothing pending nothing is counted: reassigning or withdrawing
+        # a task is the lead's to do.
+        from shared import task_utils
+
+        edit = (
+            tool_name == "TaskUpdate"
+            and write is None
+            and task_utils.normalize_task_id(tool_input.get("taskId"))
+            in {entry.task_id for entry in pending}
+        )
         terminal, unsent = _advance_persisted(
-            frame, team, pending, snapshot, wake_input=wake_input
+            frame, team, pending, snapshot, wake_input=wake_input, edit=edit
         )
         notice = near_miss_notice(wake_input.get("to"), unsent) if unsent else ""
+        if write is not None and write.decision:
+            # A decision reaches here only with its free attempts used up.
+            notice = spent_notice(write)
         if terminal:
             _deny(pending, terminal == "end", notice)
         elif notice:

@@ -84,7 +84,7 @@ def main():
         stdin_data = {}
         try:
             stdin_data = json.load(sys.stdin)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             pass
 
         compact_summary = ""

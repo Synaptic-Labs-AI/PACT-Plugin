@@ -2617,3 +2617,59 @@ def test_launcher_identity_reads_only_the_two_session_variables(monkeypatch):
     assert pact_wait._launcher_identity() == ["", "42"]
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "abc")
     assert pact_wait._launcher_identity() == ["abc", "42"]
+
+
+# --- the autouse clock fixture fails a test whose watcher swallowed a fault ---
+
+_CLOCK_PROBE = Path(__file__).parent / "fixtures" / "watcher_clock_probe.py"
+
+
+def _run_clock_probe(name: str) -> subprocess.CompletedProcess:
+    """One probe test in a child pytest, under the real conftest fixtures."""
+    return subprocess.run(
+        [
+            sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+            "-p", "no:xdist", "-p", "no:randomly", f"{_CLOCK_PROBE}::{name}",
+        ],
+        capture_output=True, text=True, timeout=120, cwd=str(_CLOCK_PROBE.parents[2]),
+    )
+
+
+def test_the_autouse_clock_fixture_fails_a_test_that_swallowed_a_fault():
+    done = _run_clock_probe("test_probe_swallows_a_clock_fault")
+    assert done.returncode == 1, done.stdout + done.stderr
+    # The body passed; the failure is the fixture's teardown.
+    assert "1 passed, 1 error" in done.stdout, done.stdout
+    assert "the watcher's clock faulted" in done.stdout, done.stdout
+    # Matched control: a probe that leaves the clock clean passes.
+    clean = _run_clock_probe("test_probe_leaves_the_clock_clean")
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+    assert "1 passed" in clean.stdout and "error" not in clean.stdout, clean.stdout
+
+
+# --- a lock file that cannot be opened reads as held by a watcher -------------
+
+
+def test_a_lock_file_that_cannot_be_opened_reads_as_held_exclusively(tmp_path):
+    lock = tmp_path / "watcher.lock"
+    lock.write_text("")
+    link = tmp_path / "link.lock"
+    link.symlink_to(lock)
+    assert pact_wait._held_exclusively(tmp_path / "absent.lock") is True
+    assert pact_wait._held_exclusively(link) is True
+    # Matched control: the same file, opened directly and unlocked, is free.
+    assert pact_wait._held_exclusively(lock) is False
+
+
+def test_a_lock_that_cannot_be_opened_is_refused_after_one_pause(tmp_path, monkeypatch):
+    """Through the lock taker: holders that cannot be examined get the single
+    pause a live watcher gets, not the longer wait shared holders get."""
+    sleeps = _drive_clock(monkeypatch)
+
+    def refuse(path, root):
+        raise state_file.AlreadyLocked(str(path))
+
+    monkeypatch.setattr(state_file, "hold_lock_nonblocking", refuse)
+    with pytest.raises(state_file.AlreadyLocked):
+        pact_wait._take_watcher_lock(tmp_path / "absent.lock", tmp_path)
+    assert sleeps == [pact_wait._CONTENDED_RETRY_PAUSE_SECONDS]

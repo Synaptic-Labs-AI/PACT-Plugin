@@ -1435,6 +1435,20 @@ def _wait_arm_self_blocked_advisory(task_id: str) -> tuple[str, str]:
     )
 
 
+def _wait_arm_open_blockers_advisory(task_id: str, blocker_ids: list) -> tuple[str, str]:
+    """The (rule, message) advisory saying why a rejection supplied no arm
+    command: the task's HANDOFF is absent until revised and blockers still
+    hold the task, so a watcher armed now would exit as blocked."""
+    return "wait_arm_withheld_open_blockers", (
+        f"PACT task_lifecycle_gate: no wait-watcher arm command is supplied "
+        f"for Task {task_id}: its HANDOFF was rejected and blocker task(s) "
+        f"{', '.join(blocker_ids)} are open or could not be read, so a watcher "
+        "armed now would exit as blocked. An arm command is supplied when the "
+        "last of them completes; if you remove one from blockedBy instead, "
+        "arm the watcher for this task yourself before you wait on it."
+    )
+
+
 def _is_non_lead_frame(input_data: dict) -> bool:
     """True iff this frame's agent_type positively names a NON-lead actor —
     a teammate (in-process or separate-process) or an Agent-tool subagent.
@@ -1748,6 +1762,7 @@ def arm_candidates(
     member_team: str = "",
     unreadable: dict | None = None,
     self_blocked: list | None = None,
+    rejected_behind_blockers: dict | None = None,
 ) -> list:
     """The (task_id, predicate, shape) arms this lead write supplies under
     the arming invariant: every task the write could have made ready, whose
@@ -1774,7 +1789,11 @@ def arm_candidates(
     recorded as task_id -> those blocker ids.
 
     `self_blocked` (out-parameter): when a list is passed, each task that
-    would have been armed but lists itself in blockedBy is appended once."""
+    would have been armed but lists itself in blockedBy is appended once.
+
+    `rejected_behind_blockers` (out-parameter): when a dict is passed, a task
+    whose HANDOFF this write rejects while blockers hold it, and that neither
+    reason above explains, is recorded as task_id -> those blocker ids."""
     out: list = []
     member_team = member_team or store_team
 
@@ -1872,17 +1891,20 @@ def arm_candidates(
                 continue
             unread: list = []
             own: list = []
-            if (
-                predicate == "handoff"
-                and not handoff_present(record)
-                and _open_blockers(
+            blockers = (
+                _open_blockers(
                     record, store_team, unreadable=unread,
                     task_id=task_id, self_blocked=own,
                 )
-            ):
+                if predicate == "handoff" and not handoff_present(record)
+                else []
+            )
+            if blockers:
                 if unread and unreadable is not None:
                     unreadable.setdefault(task_id, unread)
                 note_self_blocked(task_id, own)
+                if not unread and not own and rejected_behind_blockers is not None:
+                    rejected_behind_blockers.setdefault(task_id, blockers)
                 continue
             add(task_id, predicate, "deliverable rejected")
     return out
@@ -3008,10 +3030,12 @@ def evaluate_lifecycle(
         store_team = identity.store_team
         unreadable: dict = {}
         self_blocked: list = []
+        rejected_behind_blockers: dict = {}
         for arm_task_id, predicate, shape in arm_candidates(
             tool_name, tool_input, tool_response, store_team,
             identity.member_team, unreadable=unreadable,
             self_blocked=self_blocked,
+            rejected_behind_blockers=rejected_behind_blockers,
         ):
             advisories.append(
                 _wait_arm_advisory(shape, store_team, arm_task_id, predicate)
@@ -3020,6 +3044,10 @@ def evaluate_lifecycle(
             advisories.append(_wait_arm_withheld_advisory(held_task_id, blocker_ids))
         for held_task_id in self_blocked:
             advisories.append(_wait_arm_self_blocked_advisory(held_task_id))
+        for held_task_id, blocker_ids in rejected_behind_blockers.items():
+            advisories.append(
+                _wait_arm_open_blockers_advisory(held_task_id, blocker_ids)
+            )
 
     return advisories
 

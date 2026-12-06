@@ -6598,6 +6598,145 @@ def test_a_write_that_reaches_the_blocker_check_twice_names_the_task_once(tmp_pa
     assert context.count(_SELF_BLOCKED) == 1, context
 
 
+# --- a rejected HANDOFF behind an open blocker: the withheld arm is explained -
+
+_OPEN_BLOCKED = "are open or could not be read"
+_REJECTED = {"handoff": {"produced": "p"}, "handoff_rejection": {"revision_number": 1}}
+
+
+def _rejection_context(
+    tmp_path, blocked_by, blockers, key="handoff_rejection", completing=None
+):
+    """Through the real hook: the lead rejects the deliverable of work task B,
+    whose blockedBy is `blocked_by`; `blockers` maps a blocker id to its
+    record body on disk. With `completing`, the write is instead the lead
+    completing that blocker of the already rejected B."""
+    sid = "aaaa1111-0000-4000-8000-000000000001"
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    env, config = _hook_world(
+        tmp_path, ctx_team="s-team", session_id=sid, tasks=["s-team"],
+        configs={"s-team": {"leadSessionId": sid, "members": _MEMBERS}},
+    )
+    store = config / "tasks" / "s-team"
+    (store / "B.json").write_text(json.dumps({
+        "id": "B", "subject": "implement x", "status": "in_progress",
+        "owner": "backend-coder", "blockedBy": blocked_by, "metadata": _REJECTED,
+    }))
+    for blocker_id, body in blockers.items():
+        (store / f"{blocker_id}.json").write_text(body)
+    tool_input = {"taskId": "B", "metadata": {key: {"revision_number": 1}}}
+    tool_response = {"success": True, "taskId": "B", "updatedFields": ["metadata"]}
+    if completing:
+        tool_input = {"taskId": completing, "status": "completed"}
+        tool_response = {
+            "success": True, "taskId": completing, "updatedFields": ["status"],
+            "statusChange": {"from": "in_progress", "to": "completed"},
+        }
+    return _run_lifecycle_hook(env, {
+        "session_id": sid, "agent_type": "PACT:pact-orchestrator",
+        "hook_event_name": "PostToolUse", "tool_name": "TaskUpdate",
+        "tool_input": tool_input, "tool_response": tool_response,
+    })
+
+
+def _task_body(task_id, status):
+    return json.dumps({"id": task_id, "status": status})
+
+
+@pytest.mark.parametrize("status", ["pending", "in_progress"])
+def test_rejected_handoff_behind_an_open_blocker_explains_the_withheld_arm(
+    tmp_path, status
+):
+    context = _rejection_context(tmp_path, ["X"], {"X": _task_body("X", status)})
+    assert "--task B --predicate handoff" not in context, context
+    assert context.count(_WITHHELD) == 1, context
+    assert "blocker task(s) X " + _OPEN_BLOCKED in context, context
+    assert "its HANDOFF was rejected" in context, context
+    assert "could not be read (missing" not in context, context
+    assert _SELF_BLOCKED not in context, context
+
+
+def test_rejected_handoff_behind_several_blockers_names_each_that_holds_it(tmp_path):
+    context = _rejection_context(
+        tmp_path, ["X", "Y", "Z"],
+        {"X": _task_body("X", "pending"), "Y": _task_body("Y", "completed"), "Z": "{torn"},
+    )
+    assert "blocker task(s) X, Z " + _OPEN_BLOCKED in context, context
+    assert context.count(_WITHHELD) == 1, context
+
+
+def test_a_rejection_no_open_blocker_holds_gets_the_arm_and_no_withheld_note(tmp_path):
+    """Matched controls: the same rejection with the blocker completed, or with
+    no blocker, supplies the arm command and says nothing about withholding."""
+    for name, blocked_by, blockers in (
+        ("done", ["X"], {"X": _task_body("X", "completed")}),
+        ("none", [], {}),
+    ):
+        context = _rejection_context(tmp_path / name, blocked_by, blockers)
+        assert "--task B --predicate handoff" in context, (name, context)
+        assert _WITHHELD not in context, (name, context)
+
+
+def test_completing_the_last_blocker_supplies_the_arm_the_note_promised(tmp_path):
+    """The note says the arm comes when the last blocker completes: it does,
+    and not while another blocker is still open."""
+    last = _rejection_context(
+        tmp_path / "last", ["X"], {"X": _task_body("X", "completed")}, completing="X"
+    )
+    assert "--task B --predicate handoff" in last, last
+    not_last = _rejection_context(
+        tmp_path / "more", ["X", "Y"],
+        {"X": _task_body("X", "completed"), "Y": _task_body("Y", "pending")},
+        completing="X",
+    )
+    assert "--task B --predicate handoff" not in not_last, not_last
+
+
+def test_the_other_withheld_reasons_keep_their_own_note_on_a_rejection(tmp_path):
+    """An unreadable blocker alone, and a self-reference, are each named by
+    their own advisory, not by the open-blocker one."""
+    unreadable = _rejection_context(tmp_path / "torn", ["X"], {"X": "{torn"})
+    assert "blocker record(s) X could not be read" in unreadable, unreadable
+    assert _OPEN_BLOCKED not in unreadable, unreadable
+    own = _rejection_context(tmp_path / "self", ["B", "X"], {"X": _task_body("X", "pending")})
+    assert _SELF_BLOCKED in own, own
+    assert _OPEN_BLOCKED not in own, own
+    assert own.count(_WITHHELD) == 1, own
+
+
+def test_a_teachback_rejection_is_not_held_by_blockers(tmp_path):
+    """A teachback rejection arms whatever blocks the task, so it is never
+    given the open-blocker note."""
+    context = _rejection_context(
+        tmp_path, ["X"], {"X": _task_body("X", "pending")}, key="teachback_rejection"
+    )
+    assert _WITHHELD not in context, context
+
+
+def test_arm_candidates_reports_a_rejection_held_by_open_blockers(
+    tmp_path, monkeypatch, pact_context
+):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    pact_context(team_name="test-team", session_id="test-session")
+    _seed_task_a(
+        tmp_path, "test-team", "B",
+        subject="implement hook core", status="in_progress", owner="backend-coder",
+        blockedBy=["X"], metadata=dict(_REJECTED),
+    )
+    _seed_task_a(tmp_path, "test-team", "X", subject="blocker", status="pending")
+    unreadable: dict = {}
+    self_blocked: list = []
+    held: dict = {}
+    arms = tlg.arm_candidates(
+        "TaskUpdate",
+        {"taskId": "B", "metadata": {"handoff_rejection": {"revision_number": 1}}},
+        {}, "test-team", unreadable=unreadable, self_blocked=self_blocked,
+        rejected_behind_blockers=held,
+    )
+    assert arms == [] and unreadable == {} and self_blocked == []
+    assert held == {"B": ["X"]}
+
+
 # --- blocker records come from the store as named, like the watcher ----------
 
 

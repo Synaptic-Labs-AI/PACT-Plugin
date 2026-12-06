@@ -775,7 +775,7 @@ def _project_session_records(sessions_root: Path) -> list[tuple[Path, dict]]:
                 if isinstance(data, dict):
                     dated.append((context_file.stat().st_mtime_ns,
                                   resolved, data))
-            except (OSError, ValueError, TypeError, AttributeError):
+            except (OSError, ValueError, TypeError, AttributeError, RecursionError):
                 continue
         dated.sort(key=lambda item: item[0], reverse=True)
         records = [(resolved, data) for _, resolved, data in dated]
@@ -1011,7 +1011,7 @@ def _resume_census_candidates(
                     data,
                 ))
             except (OSError, json.JSONDecodeError, ValueError, TypeError,
-                    AttributeError):
+                    AttributeError, RecursionError):
                 # Unreadable / malformed sibling — skip it, keep scanning.
                 continue
         return candidates
@@ -1161,7 +1161,7 @@ def _clear_carryover_team(
                          context_file.stat().st_mtime, entry.name)
                 if newest is None or order > newest[0]:
                     newest = (order, str(data.get("team_name", "")))
-            except (OSError, ValueError, TypeError, AttributeError):
+            except (OSError, ValueError, TypeError, AttributeError, RecursionError):
                 continue
         if newest is None:
             return None
@@ -1200,7 +1200,7 @@ def identity_matched_team(session_id: str, teams_dir: str | None = None) -> str:
                     continue
                 return entry.name
             except (OSError, json.JSONDecodeError, ValueError, TypeError,
-                    AttributeError):
+                    AttributeError, RecursionError):
                 continue
         return ""
     except Exception:
@@ -2550,7 +2550,7 @@ def set_harness_stamp(value: str, input_data: dict | None = None) -> bool:
             return False
         try:
             recorded = json.loads(_context_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return False
         if not isinstance(recorded, dict):
             return False

@@ -564,7 +564,9 @@ def iter_team_task_files(
     could resolve outside the store.
 
     A file that is gone by the time it is read is not yielded (a deleted
-    task). Any other error reading it yields (stem, None): the task is
+    task). Any other error reading it yields (stem, None), and so does a
+    name that is no regular file (a FIFO is never opened for reading, so it
+    cannot hold the caller) and a file over TASK_FILE_MAX_BYTES: the task is
     present and cannot be read, which a caller must be able to tell from
     absent. Never raises; an error on the directory itself ends the
     iteration.
@@ -582,10 +584,12 @@ def iter_team_task_files(
             except OSError:
                 continue
             try:
-                raw = task_file.read_bytes()
+                raw = read_regular_bytes(
+                    task_file, team_dir.parent, max_bytes=TASK_FILE_MAX_BYTES
+                )
             except FileNotFoundError:
                 continue
-            except OSError:
+            except (OSError, ValueError):
                 raw = None
             yield task_file.stem, raw
     except OSError:
@@ -802,7 +806,16 @@ TASK_FILE_MAX_BYTES = 64 * 1024 * 1024
 def read_regular_file(
     path: Path, root: Path, *, max_bytes: int | None = None
 ) -> str | None:
-    """Read a regular file below root without following the final symlink.
+    """read_regular_bytes, decoded as UTF-8 (ValueError when it is not)."""
+    raw = read_regular_bytes(path, root, max_bytes=max_bytes)
+    return None if raw is None else raw.decode("utf-8")
+
+
+def read_regular_bytes(
+    path: Path, root: Path, *, max_bytes: int | None = None
+) -> bytes | None:
+    """Read a regular file below root without following the final symlink;
+    None for a name that is no regular file.
 
     The parent walk and final open share one descriptor-relative operation. A
     bounded read uses max_bytes + 1 bytes and raises ValueError on overflow.
@@ -823,7 +836,7 @@ def read_regular_file(
             raw = handle.read() if max_bytes is None else handle.read(max_bytes + 1)
         if max_bytes is not None and len(raw) > max_bytes:
             raise ValueError(f"over {max_bytes} bytes")
-        return raw.decode("utf-8")
+        return raw
     finally:
         if descriptor >= 0:
             os.close(descriptor)

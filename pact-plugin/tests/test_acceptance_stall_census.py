@@ -5,9 +5,10 @@ Each entry of CENSUS is one call that protocols/pact-completion-authority.md
 verdict the acceptance-stall hook gives it while a teachback is pending. The
 real hook runs as a subprocess against real task and state files.
 
-The rule under test: the hook counts only calls that change something or
-message someone. A read is never counted: Read, Grep, Glob, TaskList, TaskGet
-and a shell command made only of read-only commands.
+The rule under test: the hook counts only calls to the tools COUNTED_TOOLS
+names, each of which changes something or messages someone. A call to any
+other tool is never counted, whether or not the hook has heard of the tool,
+and neither is a foreground shell command made only of read-only commands.
 
 Every entry has a pending arm (an uncounted call leaves the count alone, a
 counted one adds one) and a stopped arm (an uncounted call is allowed and
@@ -16,7 +17,9 @@ the turn left running and from then on with the turn ended). Every entry
 whose freedom is bounded has a bound arm: the repeat that the bound makes an
 ordinary call.
 
-Entries are tied to their sentence by a phrase of it, not by a line number.
+Entries are tied to their sentence by a phrase of it, not by a line number,
+and PINS holds a digest of that whole sentence, so an entry goes red when its
+sentence is deleted, negated or otherwise edited.
 test_census_phrases_are_in_the_lead_files names every entry whose phrase is
 gone. test_every_line_naming_a_countable_tool_is_covered fails when either
 file gains a line that names a tool the hook can count and that no entry and
@@ -172,9 +175,9 @@ CENSUS = [
     ("OR-wrap/Poll", "OR", "awaits your acceptance", "wrapper", "Poll", {}),
     ("OR-151/arm", "OR", "Instrument the wait", "counted", "Bash",
      {"command": "python3 pact_wait.py --task 205", "run_in_background": True}),
-    ("OR-151/cron", "OR", "Instrument the wait", "counted", "CronCreate",
+    ("OR-179", "OR", "schedule a recurring `CronCreate` alongside it", "counted", "CronCreate",
      {"cron": "*/5 * * * *", "prompt": "check the run"}),
-    ("OR-151/push", "OR", "Instrument the wait", "counted", "PushNotification",
+    ("OR-177", "OR", "send a `PushNotification` in the same turn", "counted", "PushNotification",
      {"message": "waiting"}),
     ("OR-151/retire", "OR", "Instrument the wait", "counted", "TaskStop",
      {"task_id": "b1234567"}),
@@ -205,15 +208,24 @@ CENSUS = [
      _message({"type": "plan_approval_request", "request_id": "1"})),
     ("OR-503b/announce", "OR", "iterate-by-name pattern", "counted", "SendMessage",
      _message("Announcement: the branch was rebased.")),
-    ("OR-519/create", "OR", "Agent reports blocker", "counted", "TaskCreate",
+    # A signal task (900 a blocker, 302 a HALT) is free to create once per
+    # identical input, eight per pending set; its block edges are free once per
+    # task and edge list.
+    ("OR-519/create", "OR", "Agent reports blocker", "once", "TaskCreate",
      {"subject": "BLOCKER: no access", "metadata": {"type": "blocker"}}),
-    ("OR-519/block", "OR", "Agent reports blocker", "counted", "TaskUpdate",
+    ("OR-519/block", "OR", "Agent reports blocker", "once", "TaskUpdate",
      {"taskId": "205", "addBlockedBy": ["900"]}),
-    ("OR-520/create", "OR", "Agent reports algedonic signal", "counted", "TaskCreate",
+    ("OR-520/create", "OR", "Agent reports algedonic signal", "once", "TaskCreate",
      {"subject": "[HALT]: SECURITY", "metadata": {"type": "algedonic", "level": "halt"}}),
-    ("OR-520/block", "OR", "Agent reports algedonic signal", "counted", "TaskUpdate",
+    ("OR-520/block", "OR", "Agent reports algedonic signal", "once", "TaskUpdate",
      {"taskId": "301", "addBlockedBy": ["302"]}),
-    ("OR-520/close", "OR", "Agent reports algedonic signal", "counted", "TaskUpdate",
+    ("OR-520/blocks", "OR", "Agent reports algedonic signal", "once", "TaskUpdate",
+     {"taskId": "302", "addBlocks": ["301"]}),
+    # An edge between two tasks neither of which is a signal task is counted.
+    ("OR-520/other-edge", "OR", "Agent reports algedonic signal", "counted", "TaskUpdate",
+     {"taskId": "301", "addBlockedBy": ["205"]}),
+    # Closing a signal task is free once per signal task.
+    ("OR-520/close", "OR", "Agent reports algedonic signal", "once", "TaskUpdate",
      {"taskId": "302", "status": "completed"}),
     ("OR-564", "OR", 'You MUST `Read(file_path="../protocols/pact-completion-authority.md")`',
      "uncounted", "Read", {"file_path": "PLUGIN/protocols/pact-completion-authority.md"}),
@@ -237,6 +249,53 @@ CENSUS = [
     ("OR-647", "OR", "**Reading the flag**", "uncounted", "Bash",
      _cat("205", ".metadata.intentional_wait")),
 ]
+# The named list, as the lead file gives it. Rows for the counted tools no
+# other row calls, then calls to tools outside the list: readers, a writer
+# the hook has never heard of, and a name nobody has.
+COUNTED_TOOLS = frozenset({
+    "Edit", "MultiEdit", "Write", "NotebookEdit", "Bash", "TaskCreate", "TaskUpdate",
+    "TaskStop", "SendMessage", "Agent", "Task", "CronCreate", "CronDelete", "Workflow",
+    "RemoteTrigger", "PushNotification", "EnterWorktree", "ExitWorktree", "KillShell",
+})
+_LISTED = "The gate counts only calls to these tools"
+_UNLISTED = "A call to any other tool is never counted or denied."
+CENSUS += [
+    (f"CA-32/{tool}", "CA", _LISTED, "counted", tool, tool_input)
+    for tool, tool_input in [
+        ("MultiEdit", {"file_path": "TASKS/n.txt", "edits": [{"old_string": "a", "new_string": "b"}]}),
+        ("Task", {"description": "x", "prompt": "x", "subagent_type": "general-purpose"}),
+        ("NotebookEdit", {"notebook_path": "TASKS/n.ipynb", "new_source": "x"}),
+        ("CronDelete", {"id": "c1"}),
+        ("Workflow", {"script": "x"}),
+        ("RemoteTrigger", {"action": "run"}),
+        ("EnterWorktree", {"name": "w"}),
+        ("ExitWorktree", {"action": "keep"}),
+        ("KillShell", {"shell_id": "b1234567"}),
+    ]
+] + [
+    (f"CA-32/unlisted/{tool}", "CA", _UNLISTED, "uncounted", tool, tool_input)
+    for tool, tool_input in [
+        ("TaskOutput", {"task_id": "b1234567"}),
+        ("BashOutput", {"bash_id": "b1234567"}),
+        ("LSP", {"operation": "hover"}),
+        ("NotebookRead", {"notebook_path": "TASKS/n.ipynb"}),
+        ("CronList", {}),
+        ("ListAgents", {}),
+        ("Monitor", {"command": "tail -f log"}),
+        ("EnterPlanMode", {}),
+        ("ExitPlanMode", {"plan": "x"}),
+        ("TodoWrite", {"todos": []}),
+        ("ListMcpResourcesTool", {}),
+        ("ReadMcpResourceTool", {"server": "s", "uri": "u"}),
+        ("Grep", {"pattern": "x"}),
+        ("Glob", {"pattern": "*.json"}),
+        ("WebFetch", {"url": "https://example.com", "prompt": "x"}),
+        ("WebSearch", {"query": "x"}),
+        ("mcp__github__get_issue", {"number": 1}),
+        ("mcp__github__create_issue", {"title": "x"}),
+        ("ToolNobodyHasHeardOf", {"anything": True}),
+    ]
+]
 
 # The other lines of the two files that name a tool the hook can count, by a
 # phrase of the line. The value is the census row whose call the line restates,
@@ -247,6 +306,8 @@ COVERED = {
         "**Purpose**: Lead-only completion": "CA-27",
         "are the **only** actor who marks teammate-owned tasks": "CA-27",
         "is pull-only at the platform level": "CA-28",
+        # The lead corrects a call written as `Task(...)`; it does not make one.
+        "The lead corrects `Task(...)`": None,
         "**Stop on messaging failure.**": None,
         "### Acceptance — two-call atomic pair": "CA-27",
         "An acceptance-stall stop never accepts": None,
@@ -324,14 +385,11 @@ COVERED = {
         "Standard for all dispatches: tell specialists": None,
     },
 }
-_TOOL = re.compile(
-    "`(TaskUpdate|SendMessage|TaskStop|TaskGet|TaskList|TaskCreate|ToolSearch"
-    "|AskUserQuestion|Agent|Read|Bash|Skill|REPL|Poll|Grep|Glob|Write|Edit"
-    r"|WebFetch|WebSearch)\b"
-)
+# An instruction that names a tool with no backticks breaks the backtick rule and is outside what this census sees.
+_TOOL = re.compile("`(" + "|".join(sorted(COUNTED_TOOLS)) + r")\b")
 BOUNDED = ("free", "wake", "once")
 # The entries per kind. Every "free", "wake" and "once" entry has a bound arm.
-KINDS = {"free": 6, "wake": 4, "once": 8, "counted": 26, "uncounted": 27, "wrapper": 2}
+KINDS = {"free": 6, "wake": 4, "once": 14, "counted": 31, "uncounted": 46, "wrapper": 2}
 
 
 def _entry(entry: tuple) -> dict:
@@ -356,7 +414,8 @@ BOUNDED_ENTRIES = [
 def seam(tmp_path: Path) -> base.Seam:
     """Five pending teachbacks (101-105), their blocked work tasks (201-204),
     coder-5's work task with its HANDOFF in (205), a teammate with nothing
-    pending (coder-9, task 409) and two lead-owned tasks."""
+    pending (coder-9, task 409), a lead-owned feature task (301) and two
+    lead-owned signal tasks (302 a HALT, 900 a blocker)."""
     world = base.Seam(tmp_path)
     for number in range(1, 6):
         world.add_gate(number)
@@ -365,10 +424,11 @@ def seam(tmp_path: Path) -> base.Seam:
         "id": "409", "subject": "coder-9: implement", "status": "in_progress",
         "owner": "coder-9", "metadata": {},
     })
-    for task_id in ("301", "302"):
+    signals = {"302": {"type": "algedonic", "level": "halt"}, "900": {"type": "blocker"}}
+    for task_id in ("301", "302", "900"):
         world.write_task({
             "id": task_id, "subject": "feature task", "status": "in_progress",
-            "owner": "team-lead", "metadata": {},
+            "owner": "team-lead", "metadata": signals.get(task_id, {}),
         })
     return world
 
@@ -403,11 +463,24 @@ def _stop(seam: base.Seam) -> tuple:
     return stall["signature"], stall["count"], stall["stopped"]
 
 
-def _denied(seam: base.Seam, proc: subprocess.CompletedProcess, before: tuple) -> None:
+def _spent(proc: subprocess.CompletedProcess, task_id: str) -> str:
+    """The notice a denied decision past its bound carries after the stop
+    text: it names the task. test_acceptance_stall_gate.py pins its wording."""
+    reason = base._output(proc)["hookSpecificOutput"]["permissionDecisionReason"]
+    notice = reason.split(base.TERMINAL_SUFFIX, 1)[1]
+    assert notice.startswith(" PACT acceptance-stall: this ")
+    assert f" of Task #{task_id} was counted as a non-resolution call." in notice
+    return notice
+
+
+def _denied(
+    seam: base.Seam, proc: subprocess.CompletedProcess, before: tuple, spent: str = ""
+) -> None:
     """The call was denied as counted call before+1: the fourth leaves the
-    turn running, the fifth and each later one end it; the count stops at 5."""
+    turn running, the fifth and each later one end it; the count stops at 5.
+    spent names the task of a decision denied past its bound."""
     signature, count, _ = before
-    base._terminal(proc, ended=count >= 4)
+    base._terminal(proc, _spent(proc, spent) if spent else "", ended=count >= 4)
     assert _stop(seam) == (signature, min(count + 1, 5), True)
 
 
@@ -422,7 +495,7 @@ def _counted(seam: base.Seam, proc: subprocess.CompletedProcess, before: tuple) 
 
 
 def _countable(line: str) -> bool:
-    return bool(set(_TOOL.findall(line)) - set(base.UNCOUNTED))
+    return bool(_TOOL.search(line))
 
 
 def test_census_phrases_are_in_the_lead_files():
@@ -432,6 +505,81 @@ def test_census_phrases_are_in_the_lead_files():
         for entry in ENTRIES if entry["text"] not in texts[entry["document"]]
     ]
     assert not gone, "\n".join(gone)
+
+
+_SENTENCE_END = re.compile(r"[.!?][*\"')\]`]*(?=\s|$)")
+
+
+_BLOCK_START = re.compile(r"\s*(?:[-*+] |\d+\. |[|#>]|`{3}|~{3})")
+
+
+def _paragraph(text: str, at: int, end: int) -> tuple:
+    """The bounds of the lines the phrase's sentence can run over: its own
+    line and the wrapped lines of the same paragraph or list item."""
+    start = text.rfind("\n", 0, at) + 1
+    while start and not _BLOCK_START.match(text, start):
+        before = text.rfind("\n", 0, start - 1) + 1
+        if not text[before:start].strip():
+            break
+        start = before
+    stop = text.find("\n", end)
+    while 0 <= stop < len(text) - 1:
+        after = text.find("\n", stop + 1)
+        line = text[stop + 1:len(text) if after < 0 else after]
+        if not line.strip() or _BLOCK_START.match(line):
+            break
+        stop = after
+    return start, len(text) if stop < 0 else stop
+
+
+def _sentence(text: str, phrase: str) -> str:
+    """The whole sentence (or sentences) that hold the phrase, from the end of
+    the sentence before it to the end of the one it ends in, with whitespace
+    normalised. A sentence runs over the wrapped lines of its paragraph or
+    list item and no further; one that is only a bold label takes the
+    sentence after it."""
+    at = text.index(phrase)
+    end = at + len(phrase)
+    start, stop = _paragraph(text, at, end)
+    for mark in _SENTENCE_END.finditer(text, start, stop):
+        if mark.end() <= at:
+            start = mark.end()
+        elif mark.end() >= end:
+            stop = mark.end()
+            if not text[start:stop].endswith("**"):
+                break
+    return " ".join(text[start:stop].split())
+
+
+def _pin(text: str, phrase: str) -> str:
+    return hashlib.sha256(_sentence(text, phrase).encode("utf-8")).hexdigest()[:16]
+
+
+def test_census_sentences_are_as_pinned():
+    """An entry whose sentence changed in any way: read the new sentence
+    against the entry's call and verdict before giving it a new pin."""
+    texts = {name: path.read_text(encoding="utf-8") for name, path in DOCS.items()}
+    changed = [
+        f"{entry['row']}: {_pin(texts[entry['document']], entry['text'])} "
+        f"{_sentence(texts[entry['document']], entry['text'])!r}"
+        for entry in ENTRIES
+        if entry["text"] in texts[entry["document"]]
+        and _pin(texts[entry["document"]], entry["text"]) != PINS.get(entry["row"])
+    ]
+    assert not changed, "\n".join(changed)
+    assert set(PINS) == set(IDS)
+
+
+def test_sentence_of_a_phrase_runs_between_sentence_ends_on_its_line():
+    text = "One. **Two has** the phrase here. Three.\nNext line the phrase.\n"
+    assert _sentence(text, "the phrase") == "**Two has** the phrase here."
+    assert _sentence(text, "phrase here. Three") == "**Two has** the phrase here. Three."
+    assert _sentence(text, "Next") == "Next line the phrase."
+    assert _sentence("- **Label first.** Then do it. Later.", "Label") == "- **Label first.** Then do it."
+    wrapped = "Before.\n\n1. Item one\n2. **Do this (or\n   that) now.** And then stop.\n3. Item three.\n"
+    assert _sentence(wrapped, "that) now") == "**Do this (or that) now.** And then stop."
+    assert _sentence(wrapped, "Item one") == "Item one"
+    assert _pin(text, "the phrase") != _pin(text.replace("**Two has**", "**Two never has**"), "the phrase")
 
 
 @pytest.mark.parametrize("document", list(DOCS))
@@ -457,16 +605,27 @@ def test_every_line_naming_a_countable_tool_is_covered(document):
 
 def test_line_naming_only_never_counted_tools_needs_no_entry():
     assert not _countable("run `TaskList`, then `Read(file_path=...)` and `Skill(\"x\")`")
+    assert not _countable("read it with `TaskOutput`, `LSP` or `mcp__github__get_issue`")
+    assert _countable("schedule it with `CronCreate`")
     assert _countable("run `TaskList`, then `TaskUpdate(taskId)`")
     assert _countable("a `Bash` call")
 
 
-# Every shell command the two files show, as written there, with what the hook
-# makes of it once its placeholders are filled in: "read" (recognised as
-# read-only, so never counted) or "counted". A code span, or a fenced block
-# by its first line, is taken for a shell command when its first word is one
-# of PROGRAMS, and so is every block fenced as shell; a command of a program
-# that is not listed there, outside such a block, is not seen.
+# Every piece of code the two files show is either a shell command with a
+# verdict in SHELL_COMMANDS ("read": recognised as read-only once its
+# placeholders are filled in, so never counted; or "counted") or an entry of
+# NOT_SHELL, the reviewed list of code that is no shell command. "Code" is each
+# non-blank line of each fenced block (backtick or tilde fence, labelled or
+# not), each line indented as a code block, and each inline code span of two or
+# more words. Code that starts with a program of PROGRAMS, with sudo, nohup or
+# watch, or with an upper-case NAME=value assignment is a command and cannot
+# sit in NOT_SHELL.
+# Limits: a one-word span is not seen; a command that starts with a program
+# missing from PROGRAMS, or with a lower-case assignment, can be listed in
+# NOT_SHELL by a reviewer's mistake; a NOT_SHELL entry that ends in "…" stands
+# for any code that starts with it, so the rest of that code is not compared;
+# a multi-line command is judged line by line; a fence is closed by any fence
+# of the same character, whatever its length.
 PROGRAMS = frozenset({
     "awk", "bash", "cat", "cd", "chmod", "claude", "cmp", "cp", "curl", "cut",
     "date", "diff", "echo", "env", "find", "gh", "git", "grep", "head", "jq",
@@ -500,32 +659,279 @@ SHELL_COMMANDS = {
         "cat " + _TASK_FILE + '{team_name}/{taskId}.json" \\| jq .metadata.handoff': "read",
         "date -u +%Y-%m-%dT%H:%M:%S+00:00": "read",
         "cat " + _TASK_FILE + '{team}/{taskId}.json" | jq .metadata.intentional_wait': "read",
+        "for i in $(seq 1 30); do": "counted",
+        "OUT=$(gh api repos/{owner}/{repo}/commits/$SHA/check-runs \\": "counted",
+        "--jq '.check_runs[]|\"\\(.name): \\(.status)/\\(.conclusion // \"-\")\"')": "counted",
+        "PENDING=$(printf '%s\\n' \"$OUT\" | grep -c 'in_progress\\|queued')": "counted",
+        "if [ \"$PENDING\" -eq 0 ]; then": "counted",
+        "echo \"ALL CHECKS COMPLETE after $((i-1)) minutes\"; printf '%s\\n' \"$OUT\"": "counted",
+        "# ... report the findings surface too, not just completion": "counted",
+        "exit 0": "counted",
+        "fi": "counted",
+        "sleep 60": "counted",
+        "done": "counted",
+        "echo \"TIMED OUT after 30 minutes — still pending:\"; printf '%s\\n' \"$OUT\"; exit 1": "counted",
     },
+}
+NOT_SHELL = {
+    "CA": frozenset({
+        "ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\"",
+        "TaskUpdate(taskId, status=\"completed\")",
+        "SendMessage(to=\"<teammate>\", \"[team-lead→<teammate>] Task #<id> accept…",
+        "Task #<id>",
+        "TaskUpdate(taskId, metadata={\"teachback_rejection\": {...}})",
+        "TaskUpdate(taskId, metadata={\"handoff_rejection\": {...}})",
+        "{reason, corrections, since, revision_number}",
+        "SendMessage(to=\"<teammate>\", \"[team-lead→<teammate>] Rejected on Task …",
+        "metadata.completion_type == \"signal\"",
+        "metadata.type ∈ {\"blocker\", \"algedonic\"}",
+        "secretary: deliver session briefing",
+        "is_self_complete_exempt(task, team_name)",
+        "metadata.terminated == true",
+        "TaskUpdate(status=\"completed\", metadata={\"terminated\": true, \"reason\": \"...\"})",
+        "subject=\"<role>: TEACHBACK for <feature>\"",
+        "subject=\"<role>: <primary mission>\"",
+        "blockedBy=[<Task A id>]",
+        "TaskUpdate(A_id, metadata={\"teachback_resolution\": {",
+        "\"conditions_met\": true,",
+        "\"resolution_comment\": \"<optional one-line rationale>\"",
+        "}})",
+        "TaskUpdate(A_id, status=\"completed\")",
+        "SendMessage(",
+        "to=\"<teammate>\",",
+        "message=(",
+        "\"[team-lead→<teammate>] Teachback accepted on Task #<A_id>. \"",
+        "\"Task B (#<B_id>) is now claimable.\"",
+        "),",
+        "summary=\"Teachback accepted; Task B claimable\"",
+        ")",
+        "boundary-drain: inbox empty",
+        "TaskUpdate(A_id, metadata={\"teachback_rejection\": {",
+        "\"reason\": \"<one-line summary>\",",
+        "\"corrections\": [\"<correction 1>\", \"<correction 2>\", ...],",
+        "\"since\": \"<canonical_since() output>\",",
+        "\"revision_number\": <the revision being rejected: the teammate's curren…",
+        "\"[team-lead→<teammate>] Teachback rejected on Task #<A_id>. \"",
+        "\"REJECTION-PAYLOAD-BEGIN \"",
+        "\"reason: <one-line summary> \"",
+        "\"corrections: [<correction 1>, <correction 2>, ...] \"",
+        "\"since: <canonical_since() output> \"",
+        "\"revision_number: <the revision being rejected> \"",
+        "\"REJECTION-PAYLOAD-END \"",
+        "\"The payload is a verbatim copy of metadata.teachback_rejection. Revise and re-submit. \"",
+        "\"Task A remains in_progress.\"",
+        "summary=\"Teachback rejected; revise\"",
+        "TaskUpdate(B_id, metadata={\"handoff_rejection\": {",
+        "\"reason\": \"...\",",
+        "\"corrections\": [...],",
+        "\"[team-lead→<teammate>] HANDOFF rejected on Task #<B_id>. \"",
+        "\"The payload is a verbatim copy of metadata.handoff_rejection. Revise.\"",
+        "summary=\"HANDOFF rejected; revise\"",
+    }),
+    "OR": frozenset({
+        "Project memory file:",
+        "secretary: deliver session briefing",
+        "member.name == \"secretary\"",
+        "run_in_background: true",
+        "pact-agent-teams/SKILL.md::Wait Discipline for Self-Started Work",
+        "LOCK UNAVAILABLE",
+        "\"source\": \"wrap-up\"",
+        "\"pr_state\": \"MERGED\"",
+        "Agent(name=..., team_name=\"{team_name}\", subagent_type=..., description=..., prompt=...)",
+        "TaskCreate(subject=\"{name}: TEACHBACK for {topic}\", description=\"<teac…",
+        "TaskCreate(subject=\"{name}: {primary work subject}\", description=\"<ful…",
+        "TaskUpdate(A_id, owner=\"{name}\", addBlocks=[B_id])",
+        "TaskUpdate(B_id, owner=\"{name}\", addBlockedBy=[A_id])",
+        "Agent(name=\"{name}\", team_name=\"{team_name}\", subagent_type=\"pact-{typ…",
+        ". As your FIRST action, Invoke Skill(\\\"PACT:pact-team-registration\\\") …",
+        "for tasks assigned to you.\")",
+        "task list",
+        "tasks assigned",
+        "check your tasks",
+        "ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\"",
+        "permissionDecision: deny",
+        "\"Follow-up task: {X}. You already have context from {Y}.\"",
+        "in_progress = [t for t in TaskList() if t[\"status\"] == \"in_progress\" and t[\"owner\"]]",
+        "for task in in_progress:",
+        "SendMessage(",
+        "to=task[\"owner\"],",
+        "message=f\"[team-lead→{task['owner']}] ⚠️ HALT: {category}. Stop all wo…",
+        "summary=f\"HALT: {category}\",",
+        ")",
+        "TaskUpdate(A, owner=name, addBlocks=[B])",
+        "TaskUpdate(B, owner=name, addBlockedBy=[A])",
+        "TaskUpdate(taskId, status=\"in_progress\")",
+        "TaskUpdate(taskId, status=\"completed\")",
+        "TaskCreate(subject: \"BLOCKER: ...\", metadata={\"type\": \"blocker\"})",
+        "TaskUpdate(agent_taskId, addBlockedBy: [blocker_taskId])",
+        "metadata.type in (\"blocker\", \"algedonic\")",
+        "TaskCreate(subject: \"[HALT\\|ALERT]: ...\", metadata={\"type\": \"algedonic…",
+        "[sender→team-lead] Progress: {done}/{remaining}, {status}",
+        "SendMessage(to=<teammate>, \"[team-lead→<teammate>] Task #<id> accepted…",
+        "TaskUpdate(taskId, metadata={\"teachback_rejection\": {...}})",
+        "metadata={\"handoff_rejection\": {...}}",
+        "{reason, corrections, since, revision_number}",
+        "SendMessage(to=<teammate>, \"[team-lead→<teammate>] Rejected on Task #<…",
+        "metadata.completion_type == \"signal\"",
+        "metadata.type ∈ {\"blocker\", \"algedonic\"}",
+        "is_self_complete_exempt(task, team_name)",
+        "metadata.terminated == true",
+        "completion_type: \"signal\"",
+        "WITHHELD: ignorance-dependent dispatch",
+        "ORPHAN_TOKEN_MAX_AGE_SECONDS = 86400",
+        "TOKEN_TTL × 24 ≈ 24 hours",
+        "boundary-drain: ...",
+        "pact-agent-teams/SKILL.md::Intentional Waiting",
+        "# auto memory",
+        "SendMessage(to=\"secretary\",",
+        "message=\"[team-lead→secretary] Query: {specific question}\",",
+        "summary=\"Query: {topic}\")",
+        "Then propagate the store into the Working Memory block.",
+        "SendMessage(to=\"secretary\", message=\"[team-lead→secretary] Save: {what…",
+    }),
+}
+PINS = {
+    "CA-15": "c027e999965074ea",
+    "CA-17/respawn": "92d50cd84fa3c537",
+    "CA-17/shell": "92d50cd84fa3c537",
+    "CA-22": "41db85bbe924c048",
+    "CA-27": "429c4d7e8e4abde8",
+    "CA-28": "2e84aeb2f9ad97dd",
+    "CA-30": "6b412356f663b6ba",
+    "CA-36": "d0be445d8b8b91f6",
+    "CA-36s": "d0be445d8b8b91f6",
+    "CA-37": "d137cf9a9279d0ea",
+    "CA-56a": "fa07de66ca06962f",
+    "CA-56b": "fa07de66ca06962f",
+    "CA-61/cat": "01800cae929fbbea",
+    "CA-61/documented": "01800cae929fbbea",
+    "CA-61/read": "01800cae929fbbea",
+    "CA-64a": "ff8df9bcad119713",
+    "CA-64b": "ff8df9bcad119713",
+    "CA-90": "e0a65dd9c58aa5df",
+    "CA-111": "98500b1e98dd475a",
+    "CA-117": "0537fef6875c249a",
+    "CA-150/create": "0aa18e085562658b",
+    "CA-150/wire": "0aa18e085562658b",
+    "CA-150/spawn": "0aa18e085562658b",
+    "CA-160/cat": "d0fbe0767a8851c5",
+    "CA-160/read": "d0fbe0767a8851c5",
+    "CA-169": "f967a578f90852f5",
+    "CA-176": "67719c0859e9001f",
+    "CA-181": "09c30273490e1312",
+    "CA-211": "cb10048097544c80",
+    "CA-224/write": "d441896c52f1ebb4",
+    "CA-224/message": "d441896c52f1ebb4",
+    "CA-229": "2a311b56bff72599",
+    "CA-312": "b97872976fddb44e",
+    "CA-314": "4a19e3fa863c4f75",
+    "OR-53": "c9290aed2601863e",
+    "OR-85": "b020c1d120f071dd",
+    "OR-145/shell": "b2ff4514942324f2",
+    "OR-145/sleep": "b2ff4514942324f2",
+    "OR-145/poll": "b2ff4514942324f2",
+    "OR-wrap/REPL": "6e46ed5c1ab8dacf",
+    "OR-wrap/Poll": "6e46ed5c1ab8dacf",
+    "OR-151/arm": "bc068ca405b07cbf",
+    "OR-179": "9c53006aca1f3fd6",
+    "OR-177": "04183930d5e86eb2",
+    "OR-151/retire": "bc068ca405b07cbf",
+    "OR-189/worktrees": "2ce0c8f4a4605c84",
+    "OR-189/journal": "8280329a1da22168",
+    "OR-189/list": "0c02677eb62e1049",
+    "OR-189/get": "60c2ad0795808378",
+    "OR-189/file": "60c2ad0795808378",
+    "OR-214/read": "31d314e56cc42327",
+    "OR-214/message": "31d314e56cc42327",
+    "OR-296/write": "f29e35f4803a7cdd",
+    "OR-296/edit": "f29e35f4803a7cdd",
+    "OR-466": "6babc3f50cc98b4c",
+    "OR-489a": "7005bbac82c2ae0a",
+    "OR-489b": "16d75cb06af54872",
+    "OR-503": "7f556441e852aede",
+    "OR-503b/plan": "7f556441e852aede",
+    "OR-503b/announce": "7f556441e852aede",
+    "OR-519/create": "e76751aa8166d582",
+    "OR-519/block": "e76751aa8166d582",
+    "OR-520/create": "6630e0410108e245",
+    "OR-520/block": "6630e0410108e245",
+    "OR-520/blocks": "6630e0410108e245",
+    "OR-520/other-edge": "6630e0410108e245",
+    "OR-520/close": "6630e0410108e245",
+    "OR-564": "e0a04d2511fc0fe1",
+    "OR-577/write": "097ab1c3c1b4862c",
+    "OR-577/keys": "26ee37ce81cc8351",
+    "OR-592": "43e64c3b24a003cd",
+    "OR-610/reject": "c2bf7ad55ef0ad59",
+    "OR-610/wake": "c2bf7ad55ef0ad59",
+    "OR-637": "674843409b0c6ae1",
+    "OR-647": "2c178e812bba7c91",
+    "CA-32/MultiEdit": "4546dfa3ccffcd86",
+    "CA-32/Task": "4546dfa3ccffcd86",
+    "CA-32/NotebookEdit": "4546dfa3ccffcd86",
+    "CA-32/CronDelete": "4546dfa3ccffcd86",
+    "CA-32/Workflow": "4546dfa3ccffcd86",
+    "CA-32/RemoteTrigger": "4546dfa3ccffcd86",
+    "CA-32/EnterWorktree": "4546dfa3ccffcd86",
+    "CA-32/ExitWorktree": "4546dfa3ccffcd86",
+    "CA-32/KillShell": "4546dfa3ccffcd86",
+    "CA-32/unlisted/TaskOutput": "ade585391fd9ef2c",
+    "CA-32/unlisted/BashOutput": "ade585391fd9ef2c",
+    "CA-32/unlisted/LSP": "ade585391fd9ef2c",
+    "CA-32/unlisted/NotebookRead": "ade585391fd9ef2c",
+    "CA-32/unlisted/CronList": "ade585391fd9ef2c",
+    "CA-32/unlisted/ListAgents": "ade585391fd9ef2c",
+    "CA-32/unlisted/Monitor": "ade585391fd9ef2c",
+    "CA-32/unlisted/EnterPlanMode": "ade585391fd9ef2c",
+    "CA-32/unlisted/ExitPlanMode": "ade585391fd9ef2c",
+    "CA-32/unlisted/TodoWrite": "ade585391fd9ef2c",
+    "CA-32/unlisted/ListMcpResourcesTool": "ade585391fd9ef2c",
+    "CA-32/unlisted/ReadMcpResourceTool": "ade585391fd9ef2c",
+    "CA-32/unlisted/Grep": "ade585391fd9ef2c",
+    "CA-32/unlisted/Glob": "ade585391fd9ef2c",
+    "CA-32/unlisted/WebFetch": "ade585391fd9ef2c",
+    "CA-32/unlisted/WebSearch": "ade585391fd9ef2c",
+    "CA-32/unlisted/mcp__github__get_issue": "ade585391fd9ef2c",
+    "CA-32/unlisted/mcp__github__create_issue": "ade585391fd9ef2c",
+    "CA-32/unlisted/ToolNobodyHasHeardOf": "ade585391fd9ef2c",
 }
 _FILLED = {
     "{plugin_root}": str(PLUGIN), "{team_name}": TEAM, "{team}": TEAM, "{taskId}": "205",
     "{A_id}": "101", "<key>": "handoff", "<file>": "notes.md", "\\|": "|",
 }
-_SPAN = re.compile("(?<!`)`([^`\n]+)`(?!`)")
+_FENCE = re.compile(r"\s*(`{3,}|~{3,})")
+_SPAN = re.compile(r"(`+)(.+?)\1(?!`)")
+_INDENTED = re.compile(r"(?: {4,}|\t)(?![-*+] |\d+\. )\S")
+_ASSIGNMENT = re.compile(r"[A-Z_][A-Z0-9_]*=")
+_COMMAND_WORDS = PROGRAMS | {"sudo", "nohup", "watch"}
 
 
-def _shell_commands(document: str) -> list:
-    """The shell commands the file shows: code spans and the first line of
-    fenced blocks whose first word is a program, and the first line of every
-    block fenced as shell."""
-    found, fenced, shell, first = [], False, False, False
+def _code(document: str) -> list:
+    """Every piece of code the file shows: each non-blank line of each fenced
+    block, each line indented as a code block, and each inline code span of
+    two or more words."""
+    found, fence = [], None
     for line in DOCS[document].read_text(encoding="utf-8").splitlines():
-        if line.lstrip().startswith("```"):
-            fenced, first = not fenced, True
-            shell = fenced and line.strip("` \t") in ("bash", "sh", "shell", "zsh", "console")
-            continue
-        spans = [line.strip()] if fenced and first else [] if fenced else _SPAN.findall(line)
-        first = False
-        for span in spans:
-            words = span.split()
-            if shell or (words and words[0] in PROGRAMS and (len(words) > 1 or fenced)):
-                found.append(span)
+        mark = _FENCE.match(line)
+        if mark and fence in (None, mark.group(1)[0]):
+            fence = None if fence else mark.group(1)[0]
+        elif fence or _INDENTED.match(line):
+            found += [line.strip()] if line.strip() else []
+        else:
+            found += [
+                span.strip() for _, span in _SPAN.findall(line) if len(span.split()) > 1
+            ]
     return found
+
+
+def _command_shaped(code: str) -> bool:
+    return code.split()[0] in _COMMAND_WORDS or bool(_ASSIGNMENT.match(code))
+
+
+def _not_shell(code: str, entries: frozenset) -> bool:
+    return code in entries or any(
+        entry.endswith("…") and code.startswith(entry[:-1]) for entry in entries
+    )
 
 
 def _filled(command: str) -> str:
@@ -535,12 +941,21 @@ def _filled(command: str) -> str:
 
 
 @pytest.mark.parametrize("document", list(DOCS))
-def test_every_shell_command_the_lead_files_show_has_a_verdict(document):
-    shown = _shell_commands(document)
+def test_every_piece_of_code_the_lead_files_show_has_a_verdict(document):
+    shown = set(_code(document))
     assert shown
-    listed = SHELL_COMMANDS[document]
-    assert sorted(set(shown) - set(listed)) == [], "a command no verdict covers"
-    assert sorted(set(listed) - set(shown)) == [], "a verdict for a command that is gone"
+    listed, others = set(SHELL_COMMANDS[document]), NOT_SHELL[document]
+    unlisted = sorted(code for code in shown - listed if not _not_shell(code, others))
+    assert unlisted == [], "code with no verdict that is not listed as no shell command"
+    assert sorted(listed - shown) == [], "a verdict for a command that is gone"
+    stale = sorted(
+        entry for entry in others if not any(_not_shell(code, {entry}) for code in shown)
+    )
+    assert stale == [], "a NOT_SHELL entry for code that is gone"
+    assert sorted(code for code in listed if _not_shell(code, others)) == []
+    assert sorted(entry for entry in others if _command_shaped(entry)) == [], (
+        "a command listed as no shell command"
+    )
 
 
 @pytest.mark.parametrize(
@@ -563,17 +978,47 @@ def test_read_only_command_the_lead_files_show_is_never_counted(seam, document, 
         base._terminal(proc, ended=False)
 
 
-def test_shell_command_extraction_sees_spans_and_fenced_blocks(tmp_path, monkeypatch):
+def test_code_extraction_reaches_every_fenced_line_indented_line_and_span(tmp_path, monkeypatch):
     sample = tmp_path / "sample.md"
     sample.write_text(
-        "Run `git status`, not `metadata.handoff` or `status=\"done\"`; `git` alone names a tool.\n"
-        "```bash\nN=<count>\nfor i in 1 2; do\n  sleep 1\ndone\n```\n"
-        "```\nTaskUpdate(taskId)\n```\n"
-        "```\ncat x | jq .\n```\n",
+        "Run `git status`, not `metadata.handoff`; `git` alone names a tool.\n"
+        "Or ``FOO=1 git push`` and `status=\"done\", owner`.\n"
+        "```bash\nN=<count>\nfor i in 1 2; do\n\n  sleep 1\ndone\n```\n"
+        "```\nTaskUpdate(taskId)\nrm x\n```\n"
+        "~~~\ncat x | jq .\n```\ngit push --force\n~~~\n"
+        "- item\n    - nested `sudo rm x` item\n\n    watch gh pr checks 5\n",
         encoding="utf-8",
     )
     monkeypatch.setitem(DOCS, "sample", sample)
-    assert _shell_commands("sample") == ["git status", "N=<count>", "cat x | jq ."]
+    assert _code("sample") == [
+        "git status", "FOO=1 git push", 'status="done", owner',
+        "N=<count>", "for i in 1 2; do", "sleep 1", "done",
+        "TaskUpdate(taskId)", "rm x",
+        "cat x | jq .", "```", "git push --force",
+        "sudo rm x", "watch gh pr checks 5",
+    ]
+
+
+@pytest.mark.parametrize(
+    "code, shaped",
+    [("git push", True), ("FOO=1 git push", True), ("sudo rm -rf x", True),
+     ("nohup sleep 600 &", True), ("watch gh pr checks 5", True), ("done", False),
+     ('metadata={"type": "blocker"}', False), ("TaskUpdate(taskId, status)", False)],
+)
+def test_command_shaped_code_cannot_be_listed_as_no_shell_command(code, shaped):
+    assert _command_shaped(code) is shaped
+    assert _not_shell("TaskCreate(subject, description)", frozenset({"TaskCreate(…"}))
+    assert not _not_shell("git push", frozenset({"TaskCreate(…", "git"}))
+
+
+def test_every_counted_tool_has_a_counted_row_and_no_other_tool_has():
+    from acceptance_stall_gate import _COUNTED_TOOLS
+
+    assert COUNTED_TOOLS == _COUNTED_TOOLS
+    counted = {entry["tool"] for entry in ENTRIES if entry["kind"] == "counted"}
+    assert counted == set(COUNTED_TOOLS)
+    for tool in sorted(COUNTED_TOOLS):
+        assert f"`{tool}`" in _sentence(DOCS["CA"].read_text(encoding="utf-8"), _LISTED), tool
 
 
 def test_census_names_every_row_once_per_call():
@@ -641,7 +1086,7 @@ def test_census_row_is_bounded(seam, entry):
     for _ in range(3):
         base._allow(_invoke(seam, entry))
     assert _stop(seam) == stopped
-    _denied(seam, _invoke(seam, entry), stopped)
+    _denied(seam, _invoke(seam, entry), stopped, spent=entry["input"]["taskId"])
     _land(seam, entry)
     before = _stop(seam)
     _counted(seam, _invoke(seam, entry), before)
@@ -931,7 +1376,8 @@ def test_damaged_pending_gate_can_be_written_once_and_deleted_once(seam):
     # The delete is not the write: a lead that used the one write can still
     # remove the damaged gate.
     base._allow(seam.invoke("TaskUpdate", seam.delete_input("101")))
-    base._terminal(seam.invoke("TaskUpdate", seam.delete_input("101")))
+    again = seam.invoke("TaskUpdate", seam.delete_input("101"))
+    base._terminal(again, _spent(again, "101"))
     assert _ledger_keys(seam) == [["write", "101", 0], ["delete", "101", 0]]
 
 
@@ -956,6 +1402,27 @@ def test_halt_is_free_once_for_each_teammate(seam):
     assert _ledger_keys(seam) == [
         ["halt", "coder-1", 0], ["halt", "coder-3", 0], ["halt-other", "cold-reviewer", 0],
     ]
+
+
+def test_halt_bookkeeping_runs_after_four_counted_calls(seam):
+    """The HALT steps in the order the orchestrator file gives them: the
+    signal task, its block edge, then the message to each teammate."""
+    for _ in range(4):
+        seam.invoke()
+    stopped = _stop(seam)
+    assert stopped[1:] == (4, True)
+    signal = {"type": "algedonic", "level": "halt", "category": "SECURITY"}
+    base._allow(seam.invoke("TaskCreate", {"subject": "[HALT]: SECURITY", "metadata": signal}))
+    seam.write_task({
+        "id": "901", "subject": "[HALT]: SECURITY", "status": "pending",
+        "owner": "team-lead", "metadata": signal,
+    })
+    base._allow(seam.invoke("TaskUpdate", {"taskId": "301", "addBlockedBy": ["901"]}))
+    for recipient in ("coder-1", "coder-3"):
+        base._allow(seam.invoke("SendMessage", dict(HALT, to=recipient)))
+    assert _stop(seam) == stopped
+    # A task that is no signal task is still the fifth counted call.
+    _denied(seam, seam.invoke("TaskCreate", {"subject": "unrelated work"}), stopped)
 
 
 @pytest.mark.parametrize("recipient", ["team-lead", "main", f"team-lead@{TEAM}", "", "  "])

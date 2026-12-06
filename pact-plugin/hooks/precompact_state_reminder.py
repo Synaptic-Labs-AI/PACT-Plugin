@@ -147,7 +147,7 @@ def main():
         # Parse stdin (PreCompact provides session_id, transcript_path, etc.)
         try:
             input_data = json.load(sys.stdin)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             input_data = {}
 
         # Coerce non-dict JSON (null / [] / scalar) to {} so it degrades
