@@ -6117,10 +6117,11 @@ def test_the_real_tree_is_clean(project_scan: _PROJECT_SCAN) -> None:
     assert violations == []
     # Non-vacuity: discovery must keep the out-of-root skills modules in the
     # scanned population, and the token prefilter must hand at least the
-    # measured 208 files (this head) to the analyzer. The skills modules are
-    # token-free, so they are population members, not analyzed ones; the floor
-    # leaves headroom for legitimate churn while a prefilter regression (which
-    # would analyze none) reddens.
+    # enforced floor of 190 files to the analyzer; 208 token-bearing files
+    # were measured at this head, and the 18-file headroom is deliberate so
+    # legitimate churn does not redden. The skills modules are token-free, so
+    # they are population members, not analyzed ones; a prefilter regression
+    # that analyzes none still falls below the floor.
     names = {str(path.relative_to(TESTS_DIR.parent)) for path in population}
     assert "skills/pact-handoff-harvest/test_skill_loading_harvest.py" in names
     assert "skills/pact-agent-teams/test_skill_loading_agent_teams.py" in names
