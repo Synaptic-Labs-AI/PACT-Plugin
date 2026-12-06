@@ -28,8 +28,14 @@ THE GUARD REFUSES NINE SHAPES:
               resolution (``PY = sys.executable``; ``cmd = [sys.executable,
               ...]``). A raw-valued binding is refused AT THE BINDING even
               when the defining file never launches it, because another file
-              can import the name; a binding the same file launches is
-              reported at the launch instead, so the two do not double-count
+              can import the name. A binding read in the launch's PROGRAM
+              position is reported at the launch instead, so the two do not
+              double-count; a name used only in a non-program argument
+              (``cwd=``, ``env=``, another keyword) does not suppress the
+              definition-site finding, and a launch-side finding for that
+              use is reported beside it. The program read resolves in the
+              innermost enclosing scope that binds the name, so a shadowed
+              same-spelling binding stays its own definition-site finding
   executable  the program is the ``executable=`` keyword and carries a raw
               interpreter reference (``subprocess`` runs the keyword in place
               of argv[0], so this is the same launch; precedent:
@@ -151,8 +157,10 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     reach the same over-approximation, and a parameter named CHILD_PYTHON in
     ANY function disables the bare-name allow-list for the WHOLE file (the
     binding-form scan treats that parameter as a non-assignment binding of
-    the name). This is deliberate: a false positive costs one conversion, a
-    false negative costs the class
+    the name). The definition-site dedupe suppresses only the innermost
+    enclosing binding of a program name, so an outer same-spelling raw
+    definition stays refused even while shadowed. This is deliberate: a
+    false positive costs one conversion, a false negative costs the class
   - three or more name hops and dict-held program aliases are not resolved.
     Tuple-unpacking from a same-file call's returned list/tuple is resolved
     by BOTH checks (the raw walk and the relative check); tuple-unpacking
@@ -2182,6 +2190,59 @@ def _program_values(program: ast.AST) -> list[ast.AST]:
     return [program]
 
 
+def _program_binding_statements(
+    call: ast.Call, parents: dict[ast.AST, ast.AST]
+) -> list[ast.AST]:
+    """Assignments that supply the launch's program-position reads.
+
+    The launch scan resolves every Name in the program expression (and in
+    the positional argv when ``executable=`` carries the program) through
+    the enclosing scope chain. Python resolves a name in the innermost scope
+    that binds it, so only that scope's assignments are the read the launch
+    makes; an outer same-spelling binding is shadowed and stays its own
+    definition-site finding. A parameter default or loop target in the
+    nearest binding scope is not an assignment statement and supplies no
+    statement to suppress.
+    """
+    keywords = _launch_keywords(call)
+    program, origin = _program_expression(call)
+    targets: list[ast.AST] = []
+    if program is not None:
+        targets.append(program)
+    if origin == "executable":
+        args_program = call.args[0] if call.args else keywords.get("args")
+        if args_program is not None:
+            targets.append(args_program)
+    statements: list[ast.AST] = []
+    for target in targets:
+        for value in _program_values(target):
+            for child in ast.walk(value):
+                if isinstance(child, ast.Name):
+                    statements.extend(
+                        _nearest_binding_scope_assignments(
+                            child.id, call, parents))
+    return statements
+
+
+def _nearest_binding_scope_assignments(
+    name: str, launch: ast.AST, parents: dict[ast.AST, ast.AST]
+) -> list[ast.AST]:
+    """Assignments to ``name`` in the innermost scope that binds it."""
+    for scope in _enclosing_scopes(launch, parents):
+        assignments = [
+            statement
+            for statement in _assignments_in_scope(scope)
+            if _assigned_to_name(statement, name)
+        ]
+        if assignments:
+            return assignments
+        if _parameter_default(scope, name) is not None:
+            return []
+        if _loop_bindings(scope, name):
+            return []
+    return []
+
+
 def _returned_program_values(
         value: ast.AST, tree: ast.AST) -> list[tuple[ast.AST, ast.AST]]:
     """(expression, anchor) pairs from a same-file helper call.
@@ -2921,6 +2982,9 @@ def _violations_in_file(
         )
     )
     found: list[Violation] = []
+    # Raw spans the launch scan reports for PROGRAM-position targets. Only
+    # these cover a definition-site binding; an env or shebang span does not.
+    program_raw_lines: set[int] = set()
 
     for node in ast.walk(tree):
         if _is_launch_call(node, modules, functions):
@@ -2994,6 +3058,8 @@ def _violations_in_file(
                 ]
                 if not raw_nodes:
                     continue
+                program_raw_lines.update(
+                    raw_node.lineno for raw_node in raw_nodes)
                 reported.update(
                     (raw_node.lineno, raw_node.col_offset)
                     for raw_node in raw_nodes)
@@ -3072,7 +3138,7 @@ def _violations_in_file(
             )
 
     for argument in _launch_helper_arguments(tree, modules, functions):
-        for raw_node in _disallowed_raw(
+        helper_raw = _disallowed_raw(
             argument,
             sys_modules,
             sys_executables,
@@ -3080,7 +3146,11 @@ def _violations_in_file(
             argument,
             child_python_raw=child_python_raw,
             helpers_raw=helpers_raw,
-        ):
+        )
+        # A helper argument feeds the helper's program position, so the span
+        # is a program read for the definition-site dedupe.
+        program_raw_lines.update(raw_node.lineno for raw_node in helper_raw)
+        for raw_node in helper_raw:
             found.append(
                 Violation(
                     path,
@@ -3201,21 +3271,24 @@ def _violations_in_file(
 
     # A raw interpreter binding is refused at its own definition. A binding
     # shared through an import reaches a file that carries no scan token, so
-    # no launch in the defining file is needed for the hazard; a binding the
-    # same file launches is already reported there, so its raw span line is
-    # skipped here. Class-body bindings are the `class attribute` category.
+    # no launch in the defining file is needed for the hazard. A binding the
+    # same file reads in a launch's program position (or whose raw span the
+    # program walk reports) is already that finding; a non-program use such
+    # as env= does not cover it. Class-body bindings are the `class
+    # attribute` category.
     if not is_helpers_definition:
-        reported_raw_lines = {
-            line for violation in found for line, _column in violation.spans
-        }
-        # A name read inside a launch call is already covered by the launch
-        # scan in this file, so its binding is not reported again here.
-        launch_used_names: set[str] = set()
+        # The launch scan resolves a program Name through the nearest
+        # enclosing binding; that binding is the read the launch makes and
+        # its definition is the only one the launch finding covers. A name
+        # in `cwd=`, `env=` or another non-program position is not a program
+        # read and does not suppress the binding.
+        program_binding_statements: set[int] = set()
         for node in ast.walk(tree):
             if _is_launch_call(node, modules, functions):
-                launch_used_names.update(
-                    child.id for child in ast.walk(node)
-                    if isinstance(child, ast.Name))
+                program_binding_statements.update(
+                    id(statement)
+                    for statement in _program_binding_statements(
+                        node, parents))
         binding_statements: list[
             tuple[ast.AST, set[str], ast.AST]] = []
         for statement in ast.walk(tree):
@@ -3262,7 +3335,7 @@ def _violations_in_file(
             if not _is_raw_binding_value(
                     value, raw_names, sys_modules, sys_executables):
                 continue
-            if targets & launch_used_names:
+            if id(statement) in program_binding_statements:
                 continue
             # A binding whose own value carries a launch (an IfExp arm, a
             # lambda body) is already covered by the launch scan.
@@ -3271,7 +3344,7 @@ def _violations_in_file(
                 for child in ast.walk(statement)
             ):
                 continue
-            if statement.lineno in reported_raw_lines:
+            if statement.lineno in program_raw_lines:
                 continue
             if statement.lineno in seen_binding_lines:
                 continue
@@ -3857,20 +3930,6 @@ _SEEDED = {
         "cmd = (PY, 'x.py')\n"
         "subprocess.run(cmd)\n",
         "alias",
-    ),
-    "family_env_dirname": (
-        "import os, subprocess, sys\n"
-        "PY = sys.executable\n"
-        "env = {'PATH': os.path.dirname(PY) + ':/usr/bin'}\n"
-        "subprocess.run(['bash', '-c', 'x'], env=env)\n",
-        "env",
-    ),
-    "family_shebang": (
-        "import sys\n"
-        "from pathlib import Path\n"
-        "PY = sys.executable\n"
-        "Path('s').write_text(f'#!{PY}\\nprint(1)\\n')\n",
-        "shebang",
     ),
     "shebang_percent": (
         "import sys\n"
@@ -5364,6 +5423,200 @@ def test_a_binding_shared_across_files_is_refused_at_its_definition(
         (violation.category, violation.path.name, violation.line)
         for violation in find_violations(corpus)
     ] == [("alias", "interp.py", 2)]
+
+
+def test_a_binding_used_only_outside_the_program_position_is_still_refused(
+        tmp_path: Path) -> None:
+    """A `cwd=`, `env=` or shebang use is not a program read.
+
+    The launch scan reports the launch-side site where it has one, and the
+    definition site is refused beside it. The dedupe keys on the program
+    position only, so neither report masks the other: a file-wide name set
+    dropped the binding for all four shapes.
+    """
+    corpus = tmp_path / "outside_program"
+    _write_corpus(corpus, {
+        "cwd_only": (
+            "import subprocess, sys\n"
+            "PYTHON = sys.executable\n"
+            "subprocess.run(['/bin/true'], cwd=PYTHON)\n"
+        ),
+        "env_only": (
+            "import subprocess, sys\n"
+            "PYTHON = sys.executable\n"
+            "subprocess.run(['/bin/true'], env={'X': PYTHON})\n"
+        ),
+        "env_dirname": (
+            "import os, subprocess, sys\n"
+            "PY = sys.executable\n"
+            "env = {'PATH': os.path.dirname(PY) + ':/usr/bin'}\n"
+            "subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        ),
+        "shebang": (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "PY = sys.executable\n"
+            "Path('s').write_text(f'#!{PY}\\nprint(1)\\n')\n"
+        ),
+    })
+    assert sorted(
+        (violation.path.name, violation.category, violation.line,
+         violation.detail)
+        for violation in find_violations(corpus)
+    ) == [
+        ("cwd_only.py", "alias", 2, "PYTHON = sys.executable"),
+        ("env_dirname.py", "alias", 2, "PY = sys.executable"),
+        ("env_dirname.py", "env", 2,
+         "interpreter path reaches a child environment"),
+        ("env_only.py", "alias", 2, "PYTHON = sys.executable"),
+        ("env_only.py", "env", 2,
+         "interpreter path reaches a child environment"),
+        ("shebang.py", "alias", 3, "PY = sys.executable"),
+        ("shebang.py", "shebang", 3,
+         "written shebang interpolates a raw interpreter reference"),
+    ], scan(corpus)
+
+
+def test_a_program_position_binding_is_reported_once(tmp_path: Path) -> None:
+    """The launch scan already reports the raw value a program Name resolves
+    to, so the definition site must not add a second violation.
+
+    The multiline assignment keeps the statement line away from the reported
+    raw span, so the statement-level dedupe, not the raw-span line check, is
+    the clause that suppresses the definition site there.
+    """
+    corpus = tmp_path / "program_read"
+    _write_corpus(corpus, {
+        "direct": (
+            "import subprocess, sys\n"
+            "PYTHON = sys.executable\n"
+            "subprocess.run([PYTHON])\n"
+        ),
+        "helper_argument": (
+            "import subprocess, sys\n"
+            "def helper(prog):\n"
+            "    subprocess.run([prog])\n"
+            "PY = sys.executable\n"
+            "helper(PY)\n"
+        ),
+        "multiline": (
+            "import subprocess, sys\n"
+            "PYTHON = (\n"
+            "    sys.executable\n"
+            ")\n"
+            "subprocess.run([PYTHON])\n"
+        ),
+    })
+    assert sorted(
+        (violation.path.name, violation.category, violation.line,
+         violation.detail)
+        for violation in find_violations(corpus)
+    ) == [
+        ("direct.py", "alias", 2, "[PYTHON]"),
+        ("helper_argument.py", "alias", 4,
+         "interpreter path reaches a launch helper argument"),
+        ("multiline.py", "alias", 3, "[PYTHON]"),
+    ], scan(corpus)
+
+
+def test_a_scope_shadowed_same_name_binding_stays_reported(
+        tmp_path: Path) -> None:
+    """A differently-scoped binding must not mask the module binding.
+
+    The innermost binding is the one the launch reads, so the scoped dedupe
+    suppresses only that definition. The module-level raw binding stays in
+    the launch scan's conservative scope-chain read and is reported: with a
+    local accepted constant as the sole remaining violation, and with a raw
+    local as a second span on the launch violation. The multiline module
+    value keeps its statement line away from the raw span, so the module
+    definition is reported as its own violation: a name-wide or union-of-
+    scopes dedupe would suppress it.
+    """
+    corpus = tmp_path / "shadowed_binding"
+    _write_corpus(corpus, {
+        "accepted_local": (
+            "import subprocess, sys\n"
+            "from helpers import CHILD_PYTHON\n"
+            "PYTHON = sys.executable\n"
+            "def f():\n"
+            "    PYTHON = CHILD_PYTHON\n"
+            "    subprocess.run([PYTHON])\n"
+        ),
+        "multiline_accepted_local": (
+            "import subprocess, sys\n"
+            "from helpers import CHILD_PYTHON\n"
+            "PYTHON = (\n"
+            "    sys.executable\n"
+            ")\n"
+            "def f():\n"
+            "    PYTHON = CHILD_PYTHON\n"
+            "    subprocess.run([PYTHON])\n"
+        ),
+        "raw_local": (
+            "import subprocess, sys\n"
+            "PYTHON = sys.executable\n"
+            "def f():\n"
+            "    PYTHON = sys.executable\n"
+            "    subprocess.run([PYTHON])\n"
+        ),
+    })
+    violations = find_violations(corpus)
+    assert sorted(
+        (violation.path.name, violation.category, violation.line,
+         violation.detail)
+        for violation in violations
+    ) == [
+        ("accepted_local.py", "alias", 3, "[PYTHON]"),
+        ("multiline_accepted_local.py", "alias", 3,
+         "PYTHON = sys.executable"),
+        ("multiline_accepted_local.py", "alias", 4, "[PYTHON]"),
+        ("raw_local.py", "alias", 4, "[PYTHON]"),
+    ], scan(corpus)
+    assert sorted(
+        violation.spans for violation in violations
+    ) == [((3, 0),), ((3, 9),), ((4, 4),), ((4, 13), (2, 9))], scan(corpus)
+
+
+def test_a_global_or_nonlocal_rebinding_is_refused_at_its_definition(
+        tmp_path: Path) -> None:
+    """A `global`/`nonlocal` write inside a function is the binding the
+    launch reads after the call.
+
+    The launch scan resolves names by lexical scope, so the module-level
+    ``PY = None`` it finds is not raw and the launch reports nothing; the
+    definition-site scan must still refuse the raw assignment inside the
+    function. A name-wide dedupe keyed on the launch call hid both shapes.
+    """
+    corpus = tmp_path / "scope_override"
+    _write_corpus(corpus, {
+        "global_write": (
+            "import subprocess, sys\n"
+            "PY = None\n"
+            "def f():\n"
+            "    global PY\n"
+            "    PY = sys.executable\n"
+            "f()\n"
+            "subprocess.run([PY, 'x'])\n"
+        ),
+        "nonlocal_write": (
+            "import subprocess, sys\n"
+            "def outer():\n"
+            "    PY = None\n"
+            "    def inner():\n"
+            "        nonlocal PY\n"
+            "        PY = sys.executable\n"
+            "    inner()\n"
+            "    subprocess.run([PY, 'x'])\n"
+        ),
+    })
+    assert sorted(
+        (violation.path.name, violation.category, violation.line,
+         violation.detail)
+        for violation in find_violations(corpus)
+    ) == [
+        ("global_write.py", "alias", 5, "PY = sys.executable"),
+        ("nonlocal_write.py", "alias", 6, "PY = sys.executable"),
+    ], scan(corpus)
 
 
 @pytest.mark.parametrize("name", sorted(_SEEDED))

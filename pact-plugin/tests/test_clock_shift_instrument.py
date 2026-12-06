@@ -287,9 +287,73 @@ def _launch(argv, site=None):
     return LAUNCH.format(argv=argv, site=site)
 
 
+_CLOCK_SHIFT_ARGV_FUNCTIONS = (
+    "_run_xdist",
+    "test_under_xdist_a_worker_child_that_skips_the_shim_fails_the_run",
+    "test_under_xdist_a_crashed_workers_ledger_line_is_not_a_childs",
+    "test_under_xdist_a_crash_alone_does_not_fail_check_2",
+)
+
+
+def _interpreter_argv_f_strings(
+        function: ast.FunctionDef) -> list[ast.JoinedStr]:
+    """F-strings in ``function`` that interpolate ``str(CHILD_PYTHON)`` with
+    ``!r``: the generated rigs' argv expressions."""
+    found: list[ast.JoinedStr] = []
+    for node in ast.walk(function):
+        if not isinstance(node, ast.JoinedStr):
+            continue
+        if any(
+            isinstance(value, ast.FormattedValue)
+            and value.conversion == ord("r")
+            and isinstance(value.value, ast.Call)
+            and isinstance(value.value.func, ast.Name)
+            and value.value.func.id == "str"
+            and len(value.value.args) == 1
+            and isinstance(value.value.args[0], ast.Name)
+            and value.value.args[0].id == "CHILD_PYTHON"
+            for value in node.values
+        ):
+            found.append(node)
+    return found
+
+
+def _rendered_pinned_argv(node: ast.JoinedStr) -> str:
+    """Render an f-string built only from literal text and
+    ``str(CHILD_PYTHON)!r``.
+
+    Any other interpolation returns a marker instead, so the pin fails rather
+    than silently accepting an expression it cannot read.
+    """
+    parts: list[str] = []
+    for value in node.values:
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            parts.append(value.value)
+            continue
+        if (
+            isinstance(value, ast.FormattedValue)
+            and value.conversion == ord("r")
+            and isinstance(value.value, ast.Call)
+            and isinstance(value.value.func, ast.Name)
+            and value.value.func.id == "str"
+            and len(value.value.args) == 1
+            and isinstance(value.value.args[0], ast.Name)
+            and value.value.args[0].id == "CHILD_PYTHON"
+        ):
+            parts.append(repr(str(CHILD_PYTHON)))
+            continue
+        return "<unsupported interpolation>"
+    return "".join(parts)
+
+
 def test_generated_rigs_launch_by_the_passed_interpreter() -> None:
     """The generated child suites embed the absolute interpreter the parent
-    passes instead of a raw sys.executable spelling."""
+    passes instead of a raw sys.executable spelling.
+
+    The clock-shift rigs build argv in four places: the ``_run_xdist``
+    default and three call sites. Each is pinned at its own function, so a
+    revert to a raw spelling reddens here and not only in a behavioural arm.
+    """
     python = repr(str(CHILD_PYTHON))
     rendered = INHERITED.format(python=python)
     assert python in rendered and "sys.executable" not in rendered
@@ -297,6 +361,27 @@ def test_generated_rigs_launch_by_the_passed_interpreter() -> None:
         argv=f"[{str(CHILD_PYTHON)!r}, '-c', 'pass']", env="None")
     assert str(CHILD_PYTHON) in rendered_xdist
     assert "sys.executable" not in rendered_xdist
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    functions = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+    }
+    for name in _CLOCK_SHIFT_ARGV_FUNCTIONS:
+        function = functions.get(name)
+        assert function is not None, name
+        expressions = _interpreter_argv_f_strings(function)
+        assert len(expressions) == 1, (name, len(expressions))
+        expression = expressions[0]
+        assert not any(
+            isinstance(child, ast.Name) and child.id == "sys"
+            for child in ast.walk(expression)
+        ), (name, ast.unparse(expression))
+        rendered_argv = _rendered_pinned_argv(expression)
+        assert "unsupported interpolation" not in rendered_argv, (
+            name, ast.unparse(expression))
+        assert str(CHILD_PYTHON) in rendered_argv, (name, rendered_argv)
+        assert "sys.executable" not in rendered_argv, (name, rendered_argv)
 
 
 def _child_environ():
