@@ -147,6 +147,7 @@ def test_a_github_id_whose_port_is_no_port_number_is_refused(host, port):
     ("H.Example:065535/o/r", "H.Example:65535/o/r"),
     (" h.example:081/o/r ", "h.example:81/o/r"),
     ("h.example:081/", "h.example:81/"),
+    ("h.example:081/o@r", "h.example:81/o@r"),
 ])
 def test_another_hosts_port_is_judged_by_its_number_too(value, folded):
     """A remote on `h.example:081` gives the id `h.example:81/o/r`, so a
@@ -268,6 +269,7 @@ def test_a_bracketed_hosts_id_whose_port_is_no_port_number_is_refused(port):
     "[2001:db8::1:081/o/r", "[2001:db8::1]x:081/o/r", "[2001:db8::1]:081:1/o/r",
     "[2001:db8::1]:08a/o/r", "[2001:db8::1]",
     "[[2001:db8::1]]:081/o/r", "[2001:db8::1]x]:0/o/r", "[2001:db8::1]]:081/o/r",
+    "[::1]:22]:081/o/r",
 ])
 def test_control_a_bracketed_host_with_no_port_number_is_kept_as_written(value):
     """No port, an empty port, a port without zeros, an unclosed bracket

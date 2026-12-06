@@ -121,6 +121,17 @@ def test_a_hook_stays_alive_with_an_unusable_memory_directory(tmp_path, hook):
     assert not (tmp_path / "relative").exists()
 
 
+def _own_scope(node):
+    """The nodes of `node`'s own scope: its body, without the bodies of a
+    def, lambda or class nested in it."""
+    pending = list(ast.iter_child_nodes(node))
+    while pending:
+        child = pending.pop()
+        yield child
+        if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            pending.extend(ast.iter_child_nodes(child))
+
+
 def _hook_imports(path: Path, source: str | None = None) -> set[Path]:
     """The hook-tree files one hook file imports or loads by path,
     function-level imports included. An absolute name is looked up from the
@@ -131,16 +142,19 @@ def _hook_imports(path: Path, source: str | None = None) -> set[Path]:
     (`importlib.util.spec_from_file_location`) is named by the `.py` strings
     of that load's own path argument: of the expression itself, or, when it
     is a name, of every value the innermost function holding the load
-    assigns that name (the whole module's assignments when the load is at
-    module level). Every hook-tree file of such a name is taken, which can
-    only widen the answer. A load whose path names no hook-tree file fails
-    here, since what it loads cannot be read off: a parameter, a name bound
-    to another name, a file outside the tree, a name assigned more than once
-    where any one value names no hook-tree file, and a name the function
-    does not assign itself, a module-level name included. So does a module
-    loaded by a name built at run time (`import_module`, `__import__`) or
-    through a loader this walk does not read (`SourceFileLoader`,
-    `SourcelessFileLoader`, `ExtensionFileLoader`, `spec_from_loader`).
+    assigns that name in its own body, not in a def, lambda or class nested
+    in it (the module's own assignments when the load is at module level).
+    Every hook-tree file of such a name is taken, which can only widen the
+    answer. A load whose path names no hook-tree file fails here, since what
+    it loads cannot be read off: a parameter, a name bound to another name,
+    a file outside the tree, a name assigned more than once where any one
+    value names no hook-tree file, and a name the holding function (or, for
+    a load at module level, the module) does not assign in its own body,
+    such as a module-level name or one only a nested def assigns. So does a
+    module loaded by a name built at run time (`import_module`,
+    `__import__`) or through a loader this walk does not read
+    (`SourceFileLoader`, `SourcelessFileLoader`, `ExtensionFileLoader`,
+    `spec_from_loader`).
     NOT COVERED: source run some other way (`runpy`, `exec` of a file's
     text). `source` stands in for the file's text."""
     found = set()
@@ -164,9 +178,11 @@ def _hook_imports(path: Path, source: str | None = None) -> set[Path]:
         node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     ] if loads else []
     for load in loads:
-        # The innermost function that holds the load, or the module.
-        holders = [list(ast.walk(function)) for function in functions]
-        scope = min((nodes for nodes in holders if load in nodes), key=len, default=list(ast.walk(tree)))
+        # The innermost function that holds the load, or the module; only
+        # the names its own body assigns, not a nested scope's.
+        holders = [(len(list(ast.walk(function))), function) for function in functions if load in ast.walk(function)]
+        holder = min(holders, key=lambda pair: pair[0], default=(0, tree))[1]
+        scope = list(_own_scope(holder))
         given = load.args[1:2] + [keyword.value for keyword in load.keywords if keyword.arg == "location"]
         values = [
             value for argument in given for value in (
@@ -287,6 +303,51 @@ def test_the_hook_import_walk_fails_on_a_path_name_it_cannot_read_every_value_of
     )
     with pytest.raises(AssertionError, match="importer.py:7 loads a file by path"):
         _hook_imports(_HOOKS / "importer.py", source=module_level)
+
+
+def test_the_hook_import_walk_reads_a_path_name_in_the_innermost_function():
+    """A load in a nested function reads its path name from that function's
+    own body: not from the function around it, which binds the same name to
+    a value the walk cannot read, and not from a def nested in the holding
+    function, whose value is not the one the load reads when it runs; a load
+    at module level reads only the module's own assignments. RED WHEN the
+    outer function's values are taken, or a nested scope's assignment is
+    credited to the load."""
+    nested = (
+        "import os\n\ndef _outer(other):\n    path = other\n\n"
+        "    def _load():\n        import importlib.util\n"
+        "        path = os.path.join(os.path.dirname(__file__), 'shared', 'backlog.py')\n"
+        "        return importlib.util.spec_from_file_location('_loaded', path)\n\n"
+        "    return _load\n"
+    )
+    assert _hook_imports(_HOOKS / "importer.py", source=nested) == {_HOOKS / "shared" / "backlog.py"}
+    only_nested_assigns = (
+        "import os\n\ndef _load(other):\n    import importlib.util\n\n"
+        "    def _pick():\n"
+        "        path = os.path.join(os.path.dirname(__file__), 'shared', 'backlog.py')\n"
+        "        return path\n\n"
+        "    return importlib.util.spec_from_file_location('_loaded', path)\n"
+    )
+    with pytest.raises(AssertionError, match="importer.py:10 loads a file by path"):
+        _hook_imports(_HOOKS / "importer.py", source=only_nested_assigns)
+    only_a_class_assigns = (
+        "import os\n\ndef _load(other):\n    import importlib.util\n\n"
+        "    class Paths:\n"
+        "        path = os.path.join(os.path.dirname(__file__), 'shared', 'backlog.py')\n\n"
+        "    return importlib.util.spec_from_file_location('_loaded', path)\n"
+    )
+    with pytest.raises(AssertionError, match="importer.py:9 loads a file by path"):
+        _hook_imports(_HOOKS / "importer.py", source=only_a_class_assigns)
+    module_load = (
+        "import importlib.util\nimport os\n\ndef _pick():\n"
+        "    PATH = os.path.join(os.path.dirname(__file__), 'shared', 'backlog.py')\n"
+        "    return PATH\n\nSPEC = importlib.util.spec_from_file_location('_loaded', PATH)\n"
+    )
+    with pytest.raises(AssertionError, match="importer.py:8 loads a file by path"):
+        _hook_imports(_HOOKS / "importer.py", source=module_load)
+    # control: the same module load with the module assigning PATH itself
+    module_assigns = module_load.replace("\nSPEC =", "\nPATH = os.path.join(os.path.dirname(__file__), 'session_init.py')\nSPEC =")
+    assert _hook_imports(_HOOKS / "importer.py", source=module_assigns) == {_HOOKS / "session_init.py"}
 
 
 @pytest.mark.parametrize("line", [
