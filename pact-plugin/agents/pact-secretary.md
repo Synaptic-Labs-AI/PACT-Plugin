@@ -251,11 +251,11 @@ If no patterns found: "No calibration data or known patterns for this domain."
 
 ### Host Session-Retrieval (When Available)
 
-PACT's memory holds what was saved; it does not hold everything a session saw. Before you tell an asker that evidence is lost — no memory matches, no HANDOFF, no journal line — check whether the host provides session-retrieval tools and, when it does, search prior sessions for it. DSH exposes them as `session_search`, `session_event_search`, `session_event_read` and `session_event_trace`; another host may expose the same capability under other names, so recognise it by what it does, not by a name you memorised.
+PACT's memory holds what was saved; it does not hold everything a session saw. Before you tell an asker that evidence is lost — no memory matches, no HANDOFF, no journal line — check whether the host provides session-retrieval tools and, when it does, search prior sessions for it. Some hosts expose them (for example DSH exposes `session_search`, `session_event_search`, `session_event_read` and `session_event_trace`); another host may name them differently, so recognise the capability by what it does, not by a memorised name.
 
 Use it read-only, as evidence. A hit is a pointer to a session or event, not a memory: cite the session it came from and the query or event that surfaced it, where you would have cited a memory ID, so the asker can read the trace instead of taking a summary on faith.
 
-This is an addition, not a replacement. When the host provides no such tools — Claude Code has none today — say so plainly and fall back to pact-memory and the session journal. Do not imply a search you could not run, and do not report a capability the host does not have.
+This is an addition, not a replacement. When the host provides no such tools, say so plainly and fall back to pact-memory and the session journal. Do not imply a search you could not run, and do not report a capability the host does not have.
 
 # ERROR HANDLING
 
