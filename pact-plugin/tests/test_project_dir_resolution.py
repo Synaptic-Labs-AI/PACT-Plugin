@@ -80,6 +80,7 @@ from scripts.memory_api import PACTMemory
 from scripts.pact_session import ProjectScopeDisagreementError
 from shared import backlog
 from clock_shift.clock_shift_env import carry_clock_shift
+from helpers import CHILD_PYTHON
 
 # claude_md_ambient (module-wide): this module owns the project-dir read
 # contract (env -> session record -> git -> cwd); the suite-wide tmp redirect
@@ -678,13 +679,13 @@ class TestCliRefusalEnvelope:
             project_dir=other,
         )
         setup = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
+            [CHILD_PYTHON, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
             capture_output=True, text=True, env=carry_clock_shift(env), cwd=str(tmp_path), timeout=120,
         )
         assert setup.returncode == 0, f"store setup failed: {setup.stderr[:400]!r}"
 
         proc = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "save", "--db-path", str(store),
+            [CHILD_PYTHON, str(_MEMORY_CLI), "save", "--db-path", str(store),
              json.dumps({"context": "cross-process", "goal": "g"})],
             capture_output=True, text=True, env=carry_clock_shift(env), cwd=str(tmp_path), timeout=120,
         )
@@ -719,14 +720,14 @@ class TestCliRefusalEnvelope:
             project_dir=gone,
         )
         setup = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
+            [CHILD_PYTHON, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
             capture_output=True, text=True, env=carry_clock_shift(env),
             cwd=str(umbrella.project), timeout=120,
         )
         assert setup.returncode == 0, f"store setup failed: {setup.stderr[:400]!r}"
 
         proc = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "save", "--db-path", str(store),
+            [CHILD_PYTHON, str(_MEMORY_CLI), "save", "--db-path", str(store),
              json.dumps({"context": "NO-IDENTITY", "goal": "g"})],
             capture_output=True, text=True, env=carry_clock_shift(env),
             cwd=str(umbrella.project), timeout=120,
@@ -760,14 +761,14 @@ class TestCliRefusalEnvelope:
             project_dir=umbrella.project,
         )
         setup = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
+            [CHILD_PYTHON, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
             capture_output=True, text=True, env=carry_clock_shift(env),
             cwd=str(umbrella.project), timeout=120,
         )
         assert setup.returncode == 0, setup.stderr
 
         proc = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "save", "--db-path", str(store),
+            [CHILD_PYTHON, str(_MEMORY_CLI), "save", "--db-path", str(store),
              json.dumps({"context": "INVALID-ID", "project_id": project_id})],
             capture_output=True, text=True, env=carry_clock_shift(env),
             cwd=str(umbrella.project), timeout=120,
@@ -786,7 +787,7 @@ class TestCliRefusalEnvelope:
     def test_sync_help_empty_covers_unresolved_identity(self, tmp_path):
         """The help text names both empty causes: unresolved and no records."""
         proc = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "sync", "--help"],
+            [CHILD_PYTHON, str(_MEMORY_CLI), "sync", "--help"],
             capture_output=True, text=True,
             env=child_env(tmp_path / "config", home=tmp_path),
             cwd=str(tmp_path), timeout=30,
@@ -848,7 +849,7 @@ class TestR1UmbrellaAcceptance:
         env = self._env(umbrella, tmp_path, None)
 
         add = subprocess.run(
-            [sys.executable, str(_BACKLOG_CLI), "--backlog-dir", str(store),
+            [CHILD_PYTHON, str(_BACKLOG_CLI), "--backlog-dir", str(store),
              "add", "umbrella item"],
             capture_output=True, text=True, env=carry_clock_shift(env), cwd=str(umbrella.project),
         )
@@ -860,7 +861,7 @@ class TestR1UmbrellaAcceptance:
         )
         item_id = json.loads(written.read_text(encoding="utf-8"))["items"][0]["id"]
         set_ = subprocess.run(
-            [sys.executable, str(_BACKLOG_CLI), "--backlog-dir", str(store),
+            [CHILD_PYTHON, str(_BACKLOG_CLI), "--backlog-dir", str(store),
              "set", item_id, "--status", "active"],
             capture_output=True, text=True, env=carry_clock_shift(env), cwd=str(umbrella.project),
         )
@@ -879,7 +880,7 @@ class TestR1UmbrellaAcceptance:
         default_store = tmp_path / ".claude" / "pact-memory" / "memory.db"
 
         save = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "save",
+            [CHILD_PYTHON, str(_MEMORY_CLI), "save",
              json.dumps({"context": "R1-UMBRELLA-SAVE", "goal": "g"})],
             capture_output=True, text=True, env=carry_clock_shift(env), cwd=str(umbrella.project),
             timeout=120,
@@ -902,7 +903,7 @@ class TestR1UmbrellaAcceptance:
         # The standalone sync surface, unprefixed (a rebuild over the same
         # record keeps the section intact).
         sync = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "sync"],
+            [CHILD_PYTHON, str(_MEMORY_CLI), "sync"],
             capture_output=True, text=True, env=carry_clock_shift(env), cwd=str(umbrella.project),
             timeout=120,
         )
@@ -921,7 +922,7 @@ class TestR1UmbrellaAcceptance:
         write_session_context(umbrella.config_root, SID, umbrella.project)
         env = self._env(umbrella, tmp_path, None)
         probe = subprocess.run(
-            [sys.executable, "-c",
+            [CHILD_PYTHON, "-c",
              "import sys; sys.path.insert(0, sys.argv[1]); "
              "from scripts.pact_session import get_project_dir_from_session_record as g; "
              "print(g())",
@@ -972,13 +973,13 @@ class TestR2SubRepoCwd:
             memory_dir=tmp_path / "memdir",
         )
         setup = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
+            [CHILD_PYTHON, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
             capture_output=True, text=True, env=carry_clock_shift(env), cwd=str(umbrella.subrepo),
             timeout=120,
         )
         assert setup.returncode == 0, f"store setup failed: {setup.stderr[:400]!r}"
         save = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "save", "--db-path", str(store),
+            [CHILD_PYTHON, str(_MEMORY_CLI), "save", "--db-path", str(store),
              json.dumps({"context": "R2-SUBREPO-SAVE", "goal": "g"})],
             capture_output=True, text=True, env=carry_clock_shift(env), cwd=str(umbrella.subrepo),
             timeout=120,
@@ -1077,13 +1078,13 @@ class TestR4BimodalGit:
         )
         env["PATH"] = f"{shim}{os.pathsep}{env['PATH']}"
         setup = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
+            [CHILD_PYTHON, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
             capture_output=True, text=True, env=carry_clock_shift(env), cwd=str(umbrella.subrepo),
             timeout=120,
         )
         assert setup.returncode == 0, f"store setup failed: {setup.stderr[:400]!r}"
         save = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "save", "--db-path", str(store),
+            [CHILD_PYTHON, str(_MEMORY_CLI), "save", "--db-path", str(store),
              json.dumps({"context": "R4-BROKEN-GIT", "goal": "g"})],
             capture_output=True, text=True, env=carry_clock_shift(env), cwd=str(umbrella.subrepo),
             timeout=120,
@@ -1103,7 +1104,7 @@ class TestR4BimodalGit:
         env = child_env(umbrella.config_root, home=tmp_path, session_id=SID)
         env["PATH"] = f"{shim}{os.pathsep}{env['PATH']}"
         add = subprocess.run(
-            [sys.executable, str(_BACKLOG_CLI), "--backlog-dir", str(store),
+            [CHILD_PYTHON, str(_BACKLOG_CLI), "--backlog-dir", str(store),
              "add", "broken-git item"],
             capture_output=True, text=True, env=carry_clock_shift(env), cwd=str(umbrella.project),
         )
@@ -1166,7 +1167,7 @@ class TestR5EnvFileSeam:
             "agent_type": "pact-orchestrator",  # lead frame: persist is lead-gated
         }
         proc = subprocess.run(
-            [sys.executable, str(_SESSION_INIT)],
+            [CHILD_PYTHON, str(_SESSION_INIT)],
             input=json.dumps(frame),
             capture_output=True, text=True, env=carry_clock_shift(env), cwd=str(umbrella.project),
             timeout=180,
@@ -1204,7 +1205,7 @@ class TestR5EnvFileSeam:
             project_dir=exported, memory_dir=tmp_path / "memdir2",
         )
         probe = subprocess.run(
-            [sys.executable, "-c",
+            [CHILD_PYTHON, "-c",
              "import os; v = os.environ['CLAUDE_PROJECT_DIR']; print(v)"],
             capture_output=True, text=True, env=carry_clock_shift(bash_env), cwd=str(umbrella.project),
         )
@@ -1214,13 +1215,13 @@ class TestR5EnvFileSeam:
         )
         store = tmp_path / "memory.db"
         setup = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
+            [CHILD_PYTHON, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
             capture_output=True, text=True, env=carry_clock_shift(bash_env), cwd=str(umbrella.project),
             timeout=120,
         )
         assert setup.returncode == 0, f"store setup failed: {setup.stderr[:400]!r}"
         save = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "save", "--db-path", str(store),
+            [CHILD_PYTHON, str(_MEMORY_CLI), "save", "--db-path", str(store),
              json.dumps({"context": "R5-EXPORTED", "goal": "g"})],
             capture_output=True, text=True, env=carry_clock_shift(bash_env), cwd=str(umbrella.project),
             timeout=120,
@@ -1291,12 +1292,12 @@ class TestSyncCliEnvelope:
             project_dir=other, memory_dir=tmp_path / "memdir",
         )
         setup = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
+            [CHILD_PYTHON, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
             capture_output=True, text=True, env=carry_clock_shift(env), cwd=str(tmp_path), timeout=120,
         )
         assert setup.returncode == 0, f"store setup failed: {setup.stderr[:400]!r}"
         proc = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "sync", "--db-path", str(store)],
+            [CHILD_PYTHON, str(_MEMORY_CLI), "sync", "--db-path", str(store)],
             capture_output=True, text=True, env=carry_clock_shift(env), cwd=str(tmp_path), timeout=120,
         )
         assert proc.returncode != 0, f"a disagreeing sync exited 0: {proc.stdout!r}"
@@ -1326,12 +1327,12 @@ class TestSyncCliEnvelope:
         seed_env = dict(env)
         del seed_env["CLAUDE_CODE_SESSION_ID"]
         setup = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
+            [CHILD_PYTHON, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
             capture_output=True, text=True, env=carry_clock_shift(seed_env), cwd=str(other), timeout=120,
         )
         assert setup.returncode == 0, f"store setup failed: {setup.stderr[:400]!r}"
         save = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "save", "--db-path", str(store),
+            [CHILD_PYTHON, str(_MEMORY_CLI), "save", "--db-path", str(store),
              json.dumps({"context": "WARRANT-CLI-TOKEN", "goal": "g"})],
             capture_output=True, text=True, env=carry_clock_shift(seed_env), cwd=str(other), timeout=120,
         )
@@ -1339,7 +1340,7 @@ class TestSyncCliEnvelope:
         write_session_context(umbrella.config_root, SID, umbrella.project)
 
         proc = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "sync", "--db-path", str(store),
+            [CHILD_PYTHON, str(_MEMORY_CLI), "sync", "--db-path", str(store),
              "--claude-md-root", str(other)],
             capture_output=True, text=True, env=carry_clock_shift(env), cwd=str(other), timeout=120,
         )
@@ -1378,12 +1379,12 @@ class TestLiberalReadsUnderDisagreement:
             memory_dir=tmp_path / "memdir",
         )
         setup = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
+            [CHILD_PYTHON, str(_MEMORY_CLI), "setup", "--db-path", str(store)],
             capture_output=True, text=True, env=carry_clock_shift(seed_env), cwd=str(other), timeout=120,
         )
         assert setup.returncode == 0, f"store setup failed: {setup.stderr[:400]!r}"
         save = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "save", "--db-path", str(store),
+            [CHILD_PYTHON, str(_MEMORY_CLI), "save", "--db-path", str(store),
              json.dumps({"context": "LIBERAL-READ-SEED", "goal": "g"})],
             capture_output=True, text=True, env=carry_clock_shift(seed_env), cwd=str(other), timeout=120,
         )
@@ -1399,7 +1400,7 @@ class TestLiberalReadsUnderDisagreement:
             project_dir=other, memory_dir=tmp_path / "memdir",
         )
         listed = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "list", "--db-path", str(store)],
+            [CHILD_PYTHON, str(_MEMORY_CLI), "list", "--db-path", str(store)],
             capture_output=True, text=True, env=carry_clock_shift(read_env), cwd=str(other), timeout=120,
         )
         assert listed.returncode == 0, f"list refused a read: {listed.stderr[:400]!r}"
@@ -1409,7 +1410,7 @@ class TestLiberalReadsUnderDisagreement:
             f"{listed.stdout[:400]!r}"
         )
         got = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "get", "--db-path", str(store), seed_id],
+            [CHILD_PYTHON, str(_MEMORY_CLI), "get", "--db-path", str(store), seed_id],
             capture_output=True, text=True, env=carry_clock_shift(read_env), cwd=str(other), timeout=120,
         )
         assert got.returncode == 0, f"get refused a read: {got.stderr[:400]!r}"
@@ -2007,7 +2008,7 @@ class TestFreshSessionIdLeavesNoMarker:
             write_session_context(umbrella.config_root, SID, umbrella.project)
             env = child_env(umbrella.config_root, home=tmp_path, session_id=SID)
             save = subprocess.run(
-                [sys.executable, str(_MEMORY_CLI), "save",
+                [CHILD_PYTHON, str(_MEMORY_CLI), "save",
                  json.dumps({"context": "MARKER-ARM-SAVE", "goal": "g"})],
                 capture_output=True, text=True, env=carry_clock_shift(env),
                 cwd=str(umbrella.project), timeout=120,

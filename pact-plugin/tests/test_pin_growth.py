@@ -1087,7 +1087,7 @@ def test_the_module_imports_nothing_heavy_at_load():
         "import sys; sys.path.insert(0, sys.argv[1]); import shared; before = set(sys.modules); "
         "import shared.pin_growth; print(' '.join(sorted(set(sys.modules) - before)))"
     )
-    result = subprocess.run([sys.executable, "-c", probe, str(HOOKS)], capture_output=True, text=True, check=True)
+    result = subprocess.run([CHILD_PYTHON, "-c", probe, str(HOOKS)], capture_output=True, text=True, check=True)
     loaded = set(result.stdout.split())
     assert "shared.pin_growth" in loaded  # the probe saw the import
     assert not loaded & {"staleness", "dataclasses", "subprocess", "datetime"}, loaded
@@ -1109,6 +1109,7 @@ def test_clause_functions_are_the_ten_named_seams():
 # agent's chain of allowed changes.
 
 from fixtures.pin_growth import rows as FR  # noqa: E402
+from helpers import CHILD_PYTHON
 
 
 class _Exclusions(NamedTuple):

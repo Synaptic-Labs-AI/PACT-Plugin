@@ -46,7 +46,6 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -62,6 +61,7 @@ from shared.session_journal import (  # noqa: E402
     make_event,
     resolve_latest_artifacts,
 )
+from helpers import CHILD_PYTHON
 
 _CLI = _HOOKS_DIR / "shared" / "pact_harvest.py"
 _PY = "/Users/mj/.pyenv/versions/3.13.7/bin/python3"
@@ -77,7 +77,7 @@ def _run_cli(*args: str) -> subprocess.CompletedProcess:
     only mode where the sys.path bootstrap, exit codes, and stdout contract
     actually exist). Uses the same interpreter the suite runs under."""
     return subprocess.run(
-        [sys.executable, str(_CLI), *args],
+        [CHILD_PYTHON, str(_CLI), *args],
         capture_output=True,
         text=True,
     )
@@ -428,7 +428,7 @@ class TestImportSeamBootstrap:
             {"project_dir": "/p", "session_id": "s"}), encoding="utf-8")
         # Run from an arbitrary cwd (tmp_path) to exercise script-mode sys.path.
         r = subprocess.run(
-            [sys.executable, str(_CLI), "resolve-session-dir",
+            [CHILD_PYTHON, str(_CLI), "resolve-session-dir",
              "--context-file", str(ctx)],
             capture_output=True, text=True, cwd=str(tmp_path),
         )
@@ -459,7 +459,7 @@ class TestReadEmitsJsonArrayContract:
             "open_questions": "n"}))
         sj = str(_HOOKS_DIR / "shared" / "session_journal.py")
         r = subprocess.run(
-            [sys.executable, sj, "read", "--session-dir", session_dir,
+            [CHILD_PYTHON, sj, "read", "--session-dir", session_dir,
              "--type", "agent_handoff"],
             capture_output=True, text=True,
         )

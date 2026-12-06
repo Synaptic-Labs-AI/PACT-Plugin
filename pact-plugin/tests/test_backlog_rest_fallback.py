@@ -130,6 +130,7 @@ from tests.test_backlog import (
     _item,
     _repo,
 )
+from helpers import CHILD_PYTHON
 
 
 # ---------------------------------------------------------------------------
@@ -379,7 +380,7 @@ def test_the_origin_slug_works_on_a_git_without_path_format(tmp_path, monkeypatc
     bindir.mkdir()
     fake = bindir / "git"
     fake.write_text(
-        f"#!{sys.executable}\n"
+        f"#!{CHILD_PYTHON}\n"
         "import os, sys\n"
         "args = sys.argv[1:]\n"
         "for arg in args:\n"
@@ -1136,7 +1137,7 @@ def test_r1_run_capture_survives_nul_bytes_and_undecodable_output():
     """
     assert backlog._run_capture(["git", "-C", "/no\x00such", "status"]) is None
     script = "import sys; sys.stdout.buffer.write(b'ok \\xff')"
-    assert backlog._run_capture([sys.executable, "-c", script]) == "ok �"
+    assert backlog._run_capture([CHILD_PYTHON, "-c", script]) == "ok �"
     assert backlog._origin_repo_slug("/no\x00such") is None
 
 
@@ -1849,7 +1850,7 @@ def test_the_show_process_exits_within_budget_while_gh_hangs(tmp_path):
     env = dict(os.environ, GH_REPO="owner/repo",
                PATH=f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
     try:
-        result = subprocess.run([sys.executable, "-c", child], cwd=project, env=env,
+        result = subprocess.run([CHILD_PYTHON, "-c", child], cwd=project, env=env,
                                 capture_output=True, text=True, timeout=15)
     except subprocess.TimeoutExpired:
         pytest.fail("`show` did not exit within 15 s while `gh` hung")

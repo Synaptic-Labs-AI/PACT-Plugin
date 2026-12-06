@@ -23,7 +23,7 @@ import subprocess
 import pytest
 
 import shared.project_scope as project_scope
-from helpers import known_root, root_or_input
+from helpers import known_root, root_or_input, CHILD_PYTHON
 
 
 def _git(*args, cwd):
@@ -610,7 +610,6 @@ def test_project_file_from_a_bare_repository_at_a_folders_git_asks_each_question
     and Claude config directory, and a `git` first on PATH that logs each
     command with the directory it ran in."""
     import shutil
-    import sys
     from pathlib import Path
 
     folder = tmp_path / "bare-at-dot-git"
@@ -639,7 +638,7 @@ def test_project_file_from_a_bare_repository_at_a_folders_git_asks_each_question
     cli = Path(__file__).resolve().parent.parent / "skills" / "pact-memory" / "scripts" / "cli.py"
     documents = {p: p.read_bytes() for p in tmp_path.rglob("CLAUDE.md")}
     done = subprocess.run(
-        [sys.executable, str(cli), "project-file"], env=env, cwd=str(folder),
+        [CHILD_PYTHON, str(cli), "project-file"], env=env, cwd=str(folder),
         capture_output=True, text=True, timeout=120,
     )
     assert done.returncode == 0, done.stderr

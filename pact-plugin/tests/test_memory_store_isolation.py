@@ -38,7 +38,7 @@ from scripts.config import (  # noqa: E402
     compute_db_path,
     get_memory_dir,
 )
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
 REAL_STORE_SUFFIX = os.path.join(".claude", "pact-memory")
 
@@ -126,7 +126,7 @@ def _run_child(code: str, env: dict) -> str:
     child_env = dict(os.environ)
     child_env.update(env)
     result = subprocess.run(
-        [sys.executable, "-c", code],
+        [CHILD_PYTHON, "-c", code],
         capture_output=True, text=True, env=child_env, timeout=60,
     )
     assert result.returncode == 0, f"child failed: {result.stderr}"
@@ -427,7 +427,7 @@ class TestAutouseResetIntegration:
         def run_pair(mode):
             plugin_control = [] if mode else ["-p", "no:xdist"]
             return subprocess.run(
-                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                  "-p", "no:randomly", *plugin_control, *mode,
                  "tests/test_autouse_reset_observer.py"],
                 cwd=plugin, env=env, capture_output=True, text=True, timeout=120,

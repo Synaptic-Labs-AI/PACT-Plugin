@@ -12,7 +12,6 @@ import os
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -21,7 +20,7 @@ import pytest
 # The logging git and the repeated-question reader the backlog tests share.
 # `_logging_git` below is this module's own: it puts the wrapper on a child
 # process's PATH, where test_backlog's sets this process's.
-from helpers import logging_git_wrapper as _git_wrapper
+from helpers import logging_git_wrapper as _git_wrapper, CHILD_PYTHON
 from helpers import repeated_questions as _repeated
 
 BACKLOG = Path(__file__).resolve().parent.parent / "hooks" / "shared" / "backlog.py"
@@ -62,7 +61,7 @@ def _run(start: Path, store: Path, tmp_path: Path, declared: bool, *command):
     if declared:
         env["CLAUDE_PROJECT_DIR"] = str(start)
     result = subprocess.run(
-        [sys.executable, str(BACKLOG), "--backlog-dir", str(store), *command],
+        [CHILD_PYTHON, str(BACKLOG), "--backlog-dir", str(store), *command],
         env=env, cwd=str(start), capture_output=True, text=True, timeout=60,
     )
     questions = log.read_text(encoding="utf-8").splitlines() if log.exists() else []

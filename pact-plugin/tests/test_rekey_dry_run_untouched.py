@@ -14,7 +14,8 @@ from scripts.database import sqlite3
 
 import pytest
 from fixtures.identity_git import assert_outside_repository, make_repo
-from helpers import cli_envelope as _cli
+from helpers import CHILD_PYTHON
+from memory_cli_envelope import cli_envelope as _cli
 from helpers import create_test_schema
 
 NOW = "2026-01-01T00:00:00+00:00"
@@ -151,7 +152,6 @@ def test_a_dry_run_whose_temporary_folder_fails_is_a_named_fault(tmp_path, monke
     it is read as a moved store and repeated with locking (sidecars)."""
     import os
     import subprocess
-    import sys
     import tempfile
 
     assert_outside_repository(tmp_path)
@@ -181,7 +181,7 @@ def test_a_dry_run_whose_temporary_folder_fails_is_a_named_fault(tmp_path, monke
             "main(sys.argv[2:])\n"
         )
         result = subprocess.run(
-            [sys.executable, "-c", script, str(folder), *argv],
+            [CHILD_PYTHON, "-c", script, str(folder), *argv],
             capture_output=True, text=True, env=env, cwd=repo,
         )
         code, envelope = result.returncode, json.loads(result.stderr.strip().splitlines()[-1])

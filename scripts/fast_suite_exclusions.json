@@ -56,6 +56,11 @@
       "reason": "All flagged sites operate on the caller's repository directory: subprocess.run executes git with an argv list and no shell; os.path.lexists and the os.path.abspath calls are path arithmetic, and the '.git' literal is the checkout marker the fallback refuses on; every .is_file/.rglob/.glob/.is_dir receiver is a path the caller supplied. Path.resolve and .is_relative_to are containment checks on that caller root: a scan start point or an enumerated file that resolves outside it is refused, while an in-root symlink still enumerates. The two directory scans are the documented gitless-export fallback, which refuses when a .git entry exists at or above the root and also serves a checkout-free copy nested in a repository that tracks nothing under it (git rev-parse --show-toplevel plus a whole-root ls-files query, both argv lists with no shell). It reads no fixed path, so extra_reads is empty.",
       "extra_reads": []
     },
+    "tests/helpers.py": {
+      "sha256": "416045d52834cc476eebe4d742dc3e41278e6d231c900cc6fd8fcb31e92ab8a4",
+      "reason": "Every flagged site operates on a caller-supplied path. point_resolver_at sets CLAUDE_PROJECT_DIR and chdirs to the project_dir every caller passes (tmp_path); doc_at reads CLAUDE_PROJECT_DIR as its base and resolves the project document under it; doc_for stats the explicit CLAUDE.md path the caller names; symlink_loop creates the folder its caller passes (a tmp_path child) and two symlinks inside it that name each other. No fixed path is read and no checkout file is touched.",
+      "extra_reads": []
+    },
     "tests/merge_guard_baseline_loader.py": {
       "sha256": "e5eb9a16c31a878f230bf1fef38b00978e092dff610f82a3c00a2c4c6ffee7e5",
       "reason": "Loads committed vendored copies of merge_guard_common.py from tests/fixtures/merge_guard_baseline/ through importlib, after a git-blob pin check. Those files have no import edge, so they are declared as extra_reads. The vendored modules import .paths through the shared package; hooks/shared/paths.py and shared/__init__.py are already in the closure.",
@@ -79,12 +84,12 @@
       "extra_reads": []
     },
     "tests/test_merge_guard_substitution_mint.py": {
-      "sha256": "1b58021a0647c14c690bd2b10100c09f98b4eefd0928bd2eb2ba3b20830d28b6",
-      "reason": "Flagged sites 259-266 are the _hook/_approve rig: it runs plugin hooks (hooks/merge_guard_*.py, in the closure) with sys.executable, cwd and HOME set to the caller's root, and every caller passes tmp_path. os.environ.get('PATH') only forwards the search path. It reads and writes nothing outside tmp_path and the plugin hooks. Line 1765 patches gh.check_pr_state with a lambda that records the cwd it is asked about and returns `state`, a PR-state literal ('MERGED' or 'OPEN') from the test's parametrize.",
+      "sha256": "2edb5af7ae4d2295988316537e44df0fbdeeb766f3c9831f6f24282526d3396d",
+      "reason": "Flagged sites 259-266 are the _hook/_approve rig: it runs plugin hooks (hooks/merge_guard_*.py, in the closure) with CHILD_PYTHON, cwd and HOME set to the caller's root, and every caller passes tmp_path. os.environ.get('PATH') only forwards the search path. It reads and writes nothing outside tmp_path and the plugin hooks. Line 1765 patches gh.check_pr_state with a lambda that records the cwd it is asked about and returns `state`, a PR-state literal ('MERGED' or 'OPEN') from the test's parametrize.",
       "extra_reads": []
     },
     "tests/test_pin_growth_populations.py": {
-      "sha256": "191aaf7cab7db018a707210f3b7647de03a79c69405d08e2030967a8aa6c0312",
+      "sha256": "c154776b7da49ce3388b3d4fa2cd2dad2b230cbe01fd990773e46b96500690c5",
       "reason": "os.environ.get('CI') chooses the slice or the full sweep; it reads no file. PACT_PIN_GROWTH_REAL_FILES and TRIM_DIFFERENTIAL are opt-in, operator-named inputs that are skipped when unset, which they are in both CI lanes. The real-files arm reads the CLAUDE.md files the operator names, never checkout files (it asserts none are test fixtures). Everything else is the population generators in fixtures/pin_growth (closure). Line 333 runs `python -c` with cwd=TESTS (the plugin's tests dir). The code only imports fixtures.pin_growth.generators (closure) and prints digests under a fixed PYTHONHASHSEED; it reads no file. Line 156 swaps each clause function in CLAUSES (a literal tuple) for spy(), a wrapper defined in the same function that calls the original and counts the result; it injects no location.",
       "extra_reads": []
     },
@@ -104,7 +109,8 @@
     "tests/test_audit_protocol.py",
     "tests/test_memory_store_isolation.py",
     "skills/pact-handoff-harvest/test_skill_loading_harvest.py",
-    "skills/pact-agent-teams/test_skill_loading_agent_teams.py"
+    "skills/pact-agent-teams/test_skill_loading_agent_teams.py",
+    "tests/test_absolute_interpreter_launches.py"
   ],
   "exclusions": [
     {
@@ -633,7 +639,21 @@
       "displayed_seconds": 12.26,
       "tests": 17,
       "mechanism": "clock-shift instrument subprocess probes",
-      "production_seams": []
+      "production_seams": [
+        "hooks/pin_caps.py",
+        "hooks/shared/background_work.py",
+        "hooks/shared/claude_md_manager.py",
+        "hooks/shared/claude_md_markers.py",
+        "hooks/shared/constants.py",
+        "hooks/shared/gh_helpers.py",
+        "hooks/shared/merge_guard_common.py",
+        "hooks/shared/pact_context.py",
+        "hooks/shared/project_scope.py",
+        "hooks/shared/session_journal.py",
+        "hooks/shared/session_resume.py",
+        "hooks/shared/stale_session.py",
+        "hooks/staleness.py"
+      ]
     },
     {
       "path": "tests/test_pin_caps_gate_credit.py",

@@ -18,10 +18,9 @@ test_resume_team_realign_1507.py and test_team_name_detect_align.py.
 import hashlib
 import json
 import os
-import sys
 from pathlib import Path
 from types import SimpleNamespace
-from helpers import doc_at  # noqa: E402
+from helpers import doc_at, CHILD_PYTHON  # noqa: E402
 
 # The session id every hook frame carries. It never changes across a resume.
 OLD_SID = "0001639f-a74f-41c4-bd0b-93d9d206e7f7"
@@ -298,7 +297,7 @@ def run_hook(world, hook, frame):
     """Run hooks/<hook>.py as a child of this test process and return the
     additionalContext it printed ('' when none)."""
     import subprocess
-    proc = subprocess.run([sys.executable, str(HOOKS_DIR / f"{hook}.py")],
+    proc = subprocess.run([CHILD_PYTHON, str(HOOKS_DIR / f"{hook}.py")],
                           input=json.dumps(frame), capture_output=True,
                           text=True, check=False, env=hook_env(world),
                           cwd=str(world.project_dir), timeout=120)
@@ -314,7 +313,7 @@ def child_process_key(world):
     import subprocess
     env = hook_env(world, PYTHONPATH=str(HOOKS_DIR))
     proc = subprocess.run(
-        [sys.executable, "-c",
+        [CHILD_PYTHON, "-c",
          "import shared.pact_context as c; print(c.current_process_key())"],
         capture_output=True, text=True, check=False, env=env,
         cwd=str(HOOKS_DIR), timeout=60)

@@ -118,7 +118,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 # child that inherits this environment find the repository, index and config
 # from their own directory, never from the shell that started the run. A test
 # that sets one itself (monkeypatch.setenv, its own env dict) still does.
-from helpers import is_git_redirecting_variable  # noqa: E402
+from helpers import CHILD_PYTHON, is_git_redirecting_variable  # noqa: E402
 
 for _name in [name for name in os.environ if is_git_redirecting_variable(name)]:
     del os.environ[_name]
@@ -1231,7 +1231,7 @@ def memory_store(tmp_path):
         if path.exists():
             return path
         proc = subprocess.run(
-            [sys.executable, str(_MEMORY_CLI), "setup", "--db-path", str(path)],
+            [CHILD_PYTHON, str(_MEMORY_CLI), "setup", "--db-path", str(path)],
             capture_output=True, text=True, timeout=600,
         )
         assert proc.returncode == 0, (

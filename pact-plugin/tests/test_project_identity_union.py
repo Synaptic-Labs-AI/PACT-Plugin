@@ -12,12 +12,12 @@ query), which returns the whole store instead of one project.
 from __future__ import annotations
 
 import logging
+from helpers import CHILD_PYTHON
 import os
 import re
 import shlex
 import struct
 import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1419,7 +1419,7 @@ class TestReviewDbSearchByFileOrder:
         for seed in ("0", "1"):
             out = subprocess.run(
                 [
-                    sys.executable,
+                    CHILD_PYTHON,
                     "-c",
                     script,
                     scripts_parent,
@@ -1805,7 +1805,7 @@ class TestZeroByteStoreStaysEmptyOnRead:
             for key, value in os.environ.items()
             if key != "CLAUDE_PROJECT_DIR"
         }
-        argv = [sys.executable, str(worker), verb, str(target)]
+        argv = [CHILD_PYTHON, str(worker), verb, str(target)]
         if derived:
             argv.append("derived")
         if home:

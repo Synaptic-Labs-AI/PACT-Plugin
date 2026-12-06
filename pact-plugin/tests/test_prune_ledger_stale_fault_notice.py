@@ -11,10 +11,10 @@ Used by: the test suite; no production code imports it.
 from __future__ import annotations
 
 import errno
+from helpers import CHILD_PYTHON
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -35,7 +35,7 @@ def _start_session(config: Path, project: Path, home: Path) -> str:
         HOME=str(home),
     )
     done = subprocess.run(
-        [os.path.abspath(sys.executable), str(HOOK)],
+        [CHILD_PYTHON, str(HOOK)],
         input=json.dumps({
             "session_id": SESSION,
             "source": "startup",

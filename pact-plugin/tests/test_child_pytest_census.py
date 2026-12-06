@@ -19,11 +19,51 @@ from pathlib import Path
 import pytest
 
 import child_pytest_census as census
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
-PY = sys.executable
+PY = CHILD_PYTHON
 _CONFTEST = Path(__file__).resolve().with_name("conftest.py")
 _BLOCK = ["-p", "no:randomly"]
+
+
+def test_the_capture_returns_none_for_a_missing_resolved_directory(
+        monkeypatch, tmp_path):
+    """realpath(strict=False) returns a dead path on POSIX; the explicit
+    existence check must leave the capture None rather than storing it. The
+    spelling-equality clause in _same_file_as_process_interpreter is separate
+    and unchanged."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(census.sys, "executable", "missing-r67/python3")
+    assert census._capture_process_interpreter() is None
+
+
+def test_a_relative_symlink_name_resolves_against_the_launch_cwd(tmp_path):
+    """The audit event's cwd is the launch cwd: a relative symlink name for
+    the process interpreter is recognized there even when the census process
+    runs in another directory, and `-m pytest -p no:randomly` is accepted."""
+    childdir = tmp_path / "child"
+    childdir.mkdir()
+    (childdir / "weird-python").symlink_to(census._PROCESS_INTERPRETER)
+    assert census._miss(
+        ["./weird-python", "-m", "pytest", "-p", "no:randomly"],
+        childdir, {}) is None
+
+
+def test_the_capture_returns_none_when_resolution_raises_oserror(monkeypatch):
+    """The wrapped resolution yields None for a genuine OSError: a relative
+    spelling whose directory was removed must not escape as a bare
+    exception. A NUL never reaches this branch because the component check
+    refuses it first."""
+    original = census.os.path.realpath
+
+    def _missing(path, *args, **kwargs):
+        if str(path).endswith("gone"):
+            raise OSError("the directory was removed")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(census.os.path, "realpath", _missing)
+    monkeypatch.setattr(census.sys, "executable", "gone/python3")
+    assert census._capture_process_interpreter() is None
 
 
 def _child_env():
@@ -1202,8 +1242,125 @@ def test_the_wrapper_refusal_names_the_program_and_the_remedy(monkeypatch):
         "t.py::x (call): pytest child [/usr/bin/timeout 60 python3 -m pytest -p no:randomly]"
         " (cwd /rig) starts through /usr/bin/timeout, which the census does not read,"
         " and `python3` may be the command it runs (family [wrapper]);"
-        " launch pytest directly, as in sys.executable -m pytest -p no:randomly,"
+        " launch pytest by the absolute interpreter path captured at import,"
+        " as in helpers.CHILD_PYTHON -m pytest -p no:randomly,"
         " or teach the census this program"), line
+
+
+def _load_census_fresh(name):
+    """A fresh census module loaded by explicit path, for import-time state."""
+    path = Path(census.__file__)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(spec.name, None)
+        raise
+    return module
+
+
+def test_a_physically_matching_nonstandard_interpreter_is_accepted(tmp_path):
+    """A same-file name for the process interpreter is not a wrapper: the
+    census judges physical identity, not the name regex. The link targets
+    the import-time capture, which is absolute, so the test does not depend
+    on the process's own spelling."""
+    link = tmp_path / "weird-interp"
+    link.symlink_to(census._PROCESS_INTERPRETER)
+    assert census._is_interpreter(str(link))
+    assert census._miss(
+        [str(link), "-m", "pytest", "-p", "no:randomly"], None, {}) is None
+
+
+def test_a_byte_identical_copy_is_refused(tmp_path):
+    """A copy is a different file with its own environment: only same-file
+    names (a symlink or hardlink) are accepted."""
+    copy = tmp_path / "copied-interp"
+    shutil.copy2(census._PROCESS_INTERPRETER, copy)
+    copy.chmod(0o755)
+    assert not census._is_interpreter(str(copy))
+    line = census._miss(
+        [str(copy), "-m", "pytest", "-p", "no:randomly"], None, {})
+    assert line is not None and "starts through" in line, line
+
+
+def test_a_relative_process_spelling_is_captured_absolutely(
+        tmp_path, monkeypatch):
+    """The target environment: at census import the process spells
+    sys.executable relatively; the capture resolves it against the start
+    directory, stays absolute, and a same-file link is accepted."""
+    link = tmp_path / "weird-interp"
+    link.symlink_to(census._PROCESS_INTERPRETER)
+    monkeypatch.setattr(
+        sys, "executable", os.path.relpath(census._PROCESS_INTERPRETER))
+    fresh = _load_census_fresh("_census_relative_probe")
+    try:
+        assert os.path.isabs(fresh._PROCESS_INTERPRETER)
+        assert os.path.samefile(
+            fresh._PROCESS_INTERPRETER, census._PROCESS_INTERPRETER)
+        assert fresh._is_interpreter(str(link))
+        assert fresh._miss(
+            [str(link), "-m", "pytest", "-p", "no:randomly"], None, {}) is None
+    finally:
+        sys.modules.pop("_census_relative_probe", None)
+
+
+def test_a_bare_name_process_spelling_captures_none(monkeypatch):
+    """A bare name has no directory component, so ``realpath("")`` would
+    fabricate ``<cwd>/<name>``; the capture refuses it. Spelling equality
+    with sys.executable and the interpreter name regex still classify a
+    bare-name launch."""
+    monkeypatch.setattr(sys, "executable", "python3")
+    fresh = _load_census_fresh("_census_bare_probe")
+    try:
+        assert fresh._PROCESS_INTERPRETER is None
+        assert fresh._is_interpreter("python3")
+        assert fresh._is_interpreter("python3.12")
+    finally:
+        sys.modules.pop("_census_bare_probe", None)
+
+
+def test_a_relative_spelling_of_a_different_interpreter_is_refused(
+        tmp_path, monkeypatch):
+    """The control: the recaptured path follows the relative spelling, so a
+    same-file link for the ORIGINAL interpreter is no longer accepted."""
+    link = tmp_path / "weird-interp"
+    link.symlink_to(census._PROCESS_INTERPRETER)
+    other = tmp_path / "other-interp"
+    shutil.copy2(census._PROCESS_INTERPRETER, other)
+    other.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", os.path.relpath(other))
+    fresh = _load_census_fresh("_census_other_probe")
+    try:
+        assert os.path.samefile(fresh._PROCESS_INTERPRETER, other)
+        assert not fresh._is_interpreter(str(link))
+        line = fresh._miss(
+            [str(link), "-m", "pytest", "-p", "no:randomly"], None, {})
+        assert line is not None and "starts through" in line, line
+    finally:
+        sys.modules.pop("_census_other_probe", None)
+
+
+def test_a_different_program_with_the_same_basename_is_refused(tmp_path):
+    """A different program with the same basename as the accepted link is not
+    the process interpreter, so it stays a wrapper refusal."""
+    other = tmp_path / "weird-interp"
+    other.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    other.chmod(0o755)
+    assert not census._is_interpreter(str(other))
+    line = census._miss(
+        [str(other), "-m", "pytest", "-p", "no:randomly"], None, {})
+    assert line is not None and "starts through" in line, line
+
+
+def test_a_standard_named_interpreter_is_still_accepted():
+    assert census._is_interpreter("python3.12")
+
+
+def test_a_missing_word_is_refused_without_a_traceback(tmp_path):
+    missing = tmp_path / "no-such-interp"
+    assert not census._is_interpreter(str(missing))
 
 
 def test_a_blocked_launch_through_such_a_program_is_refused_before_it_starts(census_state):
@@ -1723,7 +1880,7 @@ import sys
 
 def test_swallows_the_census_error():
     try:
-        subprocess.run([sys.executable, "-m", "pytest", "--version"{flag}],
+        subprocess.run([{python}, "-m", "pytest", "--version"{flag}],
                        capture_output=True, timeout=60)
     except Exception:
         pass
@@ -1766,7 +1923,8 @@ def _run_rig(tmp_path, flag):
     (tmp_path / "conftest.py").write_text(
         _RIG_CONFTEST.format(conftest=str(_CONFTEST)), encoding="utf-8")
     (tmp_path / "test_swallow.py").write_text(
-        _RIG_TESTS.format(flag=flag), encoding="utf-8")
+        _RIG_TESTS.format(
+            flag=flag, python=repr(str(CHILD_PYTHON))), encoding="utf-8")
     env = _child_env()
     proc = subprocess.run(
         [PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", *_BLOCK, "-n", "2",
@@ -1821,7 +1979,7 @@ import pytest
 @pytest.hookimpl(tryfirst=True)
 def pytest_sessionfinish(session):
     try:
-        subprocess.run([sys.executable, "-m", "pytest", "--version"],
+        subprocess.run([{python}, "-m", "pytest", "--version"],
                        capture_output=True, timeout=60)
         outcome = "ran"
     except Exception as exc:
@@ -1870,7 +2028,9 @@ def test_a_session_with_or_without_the_tests_conftest_refuses_an_unblocked_child
     plugin_root = Path(__file__).resolve().parents[1]
     _require_unless_absent_off_ci(plugin_root / _SKILLS_TEST)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    (tmp_path / "child_census_launch_probe.py").write_text(_UNBLOCKED_PROBE, encoding="utf-8")
+    (tmp_path / "child_census_launch_probe.py").write_text(
+        _UNBLOCKED_PROBE.format(python=repr(str(CHILD_PYTHON))),
+        encoding="utf-8")
     marker = tmp_path / "outcome"
     env = _session_env()
     assert not [name for name in env if name.startswith("GITHUB_")], sorted(env)
@@ -1905,7 +2065,7 @@ def pytest_runtest_call(item):
     target = os.environ["CHILD_CENSUS_PROBE_TARGET"]
     if item.nodeid != target and not item.nodeid.endswith("/" + target):
         return
-    argv = [sys.executable, "-m", "pytest", "--version"]
+    argv = [{python}, "-m", "pytest", "--version"]
     if os.environ.get("CHILD_CENSUS_PROBE_BLOCK"):
         argv += ["-p", "no:randomly"]
     try:
@@ -1916,6 +2076,19 @@ def pytest_runtest_call(item):
     with open(os.environ["CHILD_CENSUS_PROBE_MARKER"], "w", encoding="utf-8") as handle:
         handle.write("%s %s" % (os.environ.get("PYTEST_XDIST_WORKER", "-"), outcome))
 """
+
+
+def test_generated_rigs_launch_by_the_passed_interpreter() -> None:
+    """The generated probe suites embed the absolute interpreter the parent
+    passes instead of a raw sys.executable spelling."""
+    python = repr(str(CHILD_PYTHON))
+    for template, rendered in (
+        (_RIG_TESTS, _RIG_TESTS.format(flag="", python=python)),
+        (_UNBLOCKED_PROBE, _UNBLOCKED_PROBE.format(python=python)),
+        (_XDIST_PROBE, _XDIST_PROBE.format(python=python)),
+    ):
+        assert "sys.executable" not in template
+        assert python in rendered
 
 
 @pytest.mark.parametrize("blocked", [False, True], ids=["unblocked", "blocked"])
@@ -1931,7 +2104,9 @@ def test_under_xdist_the_real_root_conftest_fails_a_swallowed_miss(tmp_path, blo
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     pytest.importorskip("xdist")
     plugin_root = Path(__file__).resolve().parents[1]
-    (tmp_path / "child_census_xdist_probe.py").write_text(_XDIST_PROBE, encoding="utf-8")
+    (tmp_path / "child_census_xdist_probe.py").write_text(
+        _XDIST_PROBE.format(python=repr(str(CHILD_PYTHON))),
+        encoding="utf-8")
     marker = tmp_path / "outcome"
     env = _session_env()
     assert not [name for name in env if name.startswith("GITHUB_")], sorted(env)

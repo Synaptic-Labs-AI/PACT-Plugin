@@ -8,6 +8,7 @@ that cannot be pasted, a log line a directory name can forge.
 from __future__ import annotations
 
 import ast
+from helpers import CHILD_PYTHON
 import json
 import logging
 import os
@@ -1288,7 +1289,7 @@ class TestProjectIdShowRoots:
             pass
 
         show = subprocess.run(
-            [sys.executable, str(cli), "project-id", "show", "--db-path", str(store)],
+            [CHILD_PYTHON, str(cli), "project-id", "show", "--db-path", str(store)],
             capture_output=True, text=True, env=env, cwd=str(process_repo),
             timeout=120,
         )
@@ -1380,7 +1381,7 @@ class TestTheRenderedCommandExecutes:
             create_memory(conn, {"project_id": "Legacy-Bucket", "context": "x"})
 
         show = subprocess.run(
-            [sys.executable, str(cli), "project-id", "show", "--db-path", str(store)],
+            [CHILD_PYTHON, str(cli), "project-id", "show", "--db-path", str(store)],
             capture_output=True, text=True, env=env, cwd=str(tmp_path),
             timeout=120,
         )

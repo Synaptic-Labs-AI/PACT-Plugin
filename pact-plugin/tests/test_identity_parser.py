@@ -11,6 +11,7 @@ Used by: pytest. Shares the real-git helpers in `fixtures/identity_git.py`.
 from __future__ import annotations
 
 import ast
+from helpers import CHILD_PYTHON
 import itertools
 import json
 import os
@@ -2523,7 +2524,7 @@ def _in_child(code: str, *args: str) -> str:
     assert env.get("HF_HUB_OFFLINE") == "1", "the child would inherit no offline pin"
     try:
         result = subprocess.run(
-            [sys.executable, "-c", "import sys\n" + code, *args],
+            [CHILD_PYTHON, "-c", "import sys\n" + code, *args],
             capture_output=True, text=True, timeout=20, env=env,
         )
     except subprocess.TimeoutExpired as expired:
@@ -2567,7 +2568,7 @@ def _wait_channel_is_readable() -> bool:
     child in `time.sleep` reads something other than "0" within 10 s."""
     import time
 
-    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    sleeper = subprocess.Popen([CHILD_PYTHON, "-c", "import time; time.sleep(60)"])
     try:
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
@@ -2628,7 +2629,7 @@ class TestAGitFileThatIsNotARegularFileNamesNothing:
         assert pi.read_git_file(tmp_path / "regular") == "gitdir: /x\n"
         fifo = self._kinds(tmp_path / ".git", "fifo")
         writer = subprocess.Popen(
-            [sys.executable, "-c", "import sys; open(sys.argv[1], 'wb')", str(fifo)]
+            [CHILD_PYTHON, "-c", "import sys; open(sys.argv[1], 'wb')", str(fifo)]
         )
         try:
             _wait_until_waiting_in_open(writer)
@@ -3313,7 +3314,7 @@ class TestEveryOpenFlagReadInTheClaimingModulesIsPortable:
         modules = _platform_claim_modules()
         result = subprocess.run(
             [
-                sys.executable, "-c", _IMPORT_WITHOUT_OPTIONAL_FLAGS,
+                CHILD_PYTHON, "-c", _IMPORT_WITHOUT_OPTIONAL_FLAGS,
                 ",".join(modules), ",".join(sorted(_UNIVERSAL_OPEN_FLAGS)),
                 *map(str, modules.values()),
             ],
@@ -3926,7 +3927,7 @@ class TestTheSubmoduleWorktreeCheckNamesItsCause:
             "no git on PATH": (admin, a_path_with_git_as("empty", None), None),
             "a git that cannot run": (admin, a_path_with_git_as("broken", "\x00not a program\n"), None),
             "no answer in time": (admin, a_path_with_git_as(
-                "slow", f"#!/bin/sh\nexec '{sys.executable}' -c 'import time; time.sleep(5)'\n"
+                "slow", f"#!/bin/sh\nexec '{CHILD_PYTHON}' -c 'import time; time.sleep(5)'\n"
             ), 0.05),
         }
         answers = {}

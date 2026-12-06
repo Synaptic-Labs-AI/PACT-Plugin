@@ -20,7 +20,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -28,6 +27,7 @@ import pytest
 from merge_guard_post import write_token
 from shared import gh_helpers
 from shared.merge_guard_common import extract_command_context
+from helpers import CHILD_PYTHON
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 RECORD_CLI = HOOKS / "shared" / "wrap_up_record.py"
@@ -93,7 +93,7 @@ def fake_gh(tmp_path, monkeypatch):
     root = tmp_path / "fakegh"
     root.mkdir()
     gh = root / "gh"
-    gh.write_text(f"#!{sys.executable}\n{FAKE_GH}")
+    gh.write_text(f"#!{CHILD_PYTHON}\n{FAKE_GH}")
     gh.chmod(0o755)
 
     def set_routes(fast=None, numbered=None, rest=None):
@@ -231,7 +231,7 @@ def _guard_post(tmp_path, command, cwd: Path) -> None:
         "tool_response": {"stdout": "", "stderr": "", "interrupted": False},
     }
     env = {**os.environ, "HOME": str(tmp_path), "CLAUDE_CONFIG_DIR": str(tmp_path / ".claude")}
-    proc = subprocess.run([sys.executable, str(GUARD_POST)], input=json.dumps(payload),
+    proc = subprocess.run([CHILD_PYTHON, str(GUARD_POST)], input=json.dumps(payload),
                           capture_output=True, text=True, env=env, cwd=str(cwd),
                           timeout=30, check=False)
     assert proc.returncode == 0, proc.stderr
@@ -288,7 +288,7 @@ def test_merge_guard_with_rest_unreadable_ends_as_with_no_gh(tmp_path, fake_gh, 
 def _record(tmp_path, cwd: Path) -> dict:
     session = tmp_path / "session"
     session.mkdir(exist_ok=True)
-    proc = subprocess.run([sys.executable, str(RECORD_CLI), "--session-dir", str(session)],
+    proc = subprocess.run([CHILD_PYTHON, str(RECORD_CLI), "--session-dir", str(session)],
                           capture_output=True, text=True, env=dict(os.environ),
                           cwd=str(cwd), timeout=60, check=False)
     return dict(line.split("=", 1) for line in proc.stdout.splitlines())

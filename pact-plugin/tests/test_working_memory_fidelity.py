@@ -20,7 +20,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -31,7 +30,7 @@ from scripts.working_memory import (  # noqa: E402
     SyncResult,
     project_memories_to_claude_md,
 )
-from helpers import create_test_schema  # noqa: E402
+from helpers import create_test_schema, CHILD_PYTHON  # noqa: E402
 from test_memory_cli import _backdate  # noqa: E402
 from fixtures.hf_cache import hf_cache_env
 
@@ -60,7 +59,7 @@ def _run(env, cwd, *args):
     assert "HOME" in env, "the child env has no HOME: the caller must pass its redirected HOME"
     env = {**env, **hf_cache_env()}
     proc = subprocess.run(
-        [sys.executable, str(_CLI), *args],
+        [CHILD_PYTHON, str(_CLI), *args],
         env=env, cwd=str(cwd), capture_output=True, text=True, timeout=180,
     )
     assert proc.returncode == 0, f"rc={proc.returncode}\n{proc.stderr[:600]}"

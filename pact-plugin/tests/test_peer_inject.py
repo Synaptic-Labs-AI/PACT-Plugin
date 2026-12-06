@@ -20,13 +20,13 @@ import io
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from fixtures.tracked_files import tracked_files as _shared_tracked_files
+from helpers import CHILD_PYTHON
 
 HOOK = Path(__file__).resolve().parents[1] / "hooks" / "peer_inject.py"
 SUPPRESS = {"suppressOutput": True}
@@ -55,7 +55,7 @@ def _run_hook(tmp_path, frame, project_dir):
            if k not in ("CLAUDE_CONFIG_DIR", "CLAUDE_PROJECT_DIR", "CLAUDE_CODE_SESSION_ID")}
     env.update(HOME=str(tmp_path), CLAUDE_CONFIG_DIR=str(tmp_path / ".claude"),
                CLAUDE_PROJECT_DIR=project_dir)
-    proc = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(frame),
+    proc = subprocess.run([CHILD_PYTHON, str(HOOK)], input=json.dumps(frame),
                           capture_output=True, text=True, timeout=600, env=env)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout or "{}")

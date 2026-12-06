@@ -11,6 +11,7 @@ state they describe.
 from __future__ import annotations
 
 import contextlib
+from helpers import CHILD_PYTHON
 import os
 import subprocess
 import sys
@@ -46,7 +47,7 @@ def test_an_interrupted_write_is_a_fault_that_a_save_recovers(tmp_path):
     store = tmp_path / "store" / "memory.db"
     store.parent.mkdir()
     _memory(store).save({"context": "kept"})
-    subprocess.run([sys.executable, "-c", _INTERRUPTED_WRITER, str(store)], check=True)
+    subprocess.run([CHILD_PYTHON, "-c", _INTERRUPTED_WRITER, str(store)], check=True)
     journal = str(store) + "-journal"
     assert os.path.exists(journal)  # control: the writer left its journal
 
@@ -127,12 +128,12 @@ def test_an_interrupted_write_is_named_on_the_standard_library_driver(tmp_path):
     store = tmp_path / "store" / "memory.db"
     store.parent.mkdir()
     _memory(store).save({"context": "kept"})
-    subprocess.run([sys.executable, "-c", _INTERRUPTED_WRITER, str(store)], check=True)
+    subprocess.run([CHILD_PYTHON, "-c", _INTERRUPTED_WRITER, str(store)], check=True)
     journal = str(store) + "-journal"
     assert os.path.exists(journal)  # control: the writer left its journal
 
     done = subprocess.run(
-        [sys.executable, "-c", _STDLIB_DRIVER_READ, str(store), PROJECT],
+        [CHILD_PYTHON, "-c", _STDLIB_DRIVER_READ, str(store), PROJECT],
         env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)},
         capture_output=True, text=True, timeout=120,
     )

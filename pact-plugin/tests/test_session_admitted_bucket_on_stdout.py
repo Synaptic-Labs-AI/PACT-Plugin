@@ -18,9 +18,9 @@ same process has already made the disclosure.
 from __future__ import annotations
 
 import json
+from helpers import CHILD_PYTHON
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -160,7 +160,7 @@ def _child(repo: Path, home: Path, argv: list) -> subprocess.CompletedProcess:
         **hf_cache_env(),
     }
     result = subprocess.run(
-        [sys.executable, str(CLI), *[str(arg) for arg in argv]],
+        [CHILD_PYTHON, str(CLI), *[str(arg) for arg in argv]],
         cwd=str(repo), env=env, capture_output=True, text=True, timeout=120,
     )
     assert_no_model_download(home)

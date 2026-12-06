@@ -28,7 +28,7 @@ import yaml
 
 import ci_contract
 from fixtures.tracked_files import tracked_files as _tracked_files
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
 
 class TestEnsureMemoryReady:
@@ -2073,14 +2073,15 @@ class TestVerifyCiEnvironmentScript:
             verify.read_lock(constraints)
 
     def test_interpreter_mismatch_reports_the_unresolved_pair(self, verify, tmp_path, monkeypatch):
-        """A `python3` on PATH in another DIRECTORY than sys.executable
-        is a mismatch, reported unresolved; one in the same directory is
-        not; none at all is."""
+        """A `python3` on PATH in another DIRECTORY than the process
+        interpreter is a mismatch, reported unresolved; one in the same
+        directory is not; none at all is. The second element is the
+        interpreter captured AT IMPORT, not this process's spelling."""
         elsewhere = tmp_path / "bin" / "python3"
         monkeypatch.setattr(verify.shutil, "which", lambda name: str(elsewhere))
         verdict = verify.check_environment({}, path=[], baseline={})
         assert verdict.interpreter_mismatch == (
-            os.path.abspath(str(elsewhere)), os.path.abspath(sys.executable))
+            os.path.abspath(str(elsewhere)), verify._ABSOLUTE_INTERPRETER)
         assert "INTERPRETER MISMATCH" in verdict.render()
         # A venv's python symlinks to the base interpreter: a python3 in
         # ANOTHER directory resolving to the SAME file is still a different
@@ -2092,13 +2093,115 @@ class TestVerifyCiEnvironmentScript:
                             lambda name: str(other_dir / "python3"))
         assert verify.check_environment(
             {}, path=[], baseline={}).interpreter_mismatch is not None
-        beside = os.path.join(os.path.dirname(sys.executable), "python3")
+        beside = os.path.join(os.path.dirname(sys.executable), "python3")  # guard-allow-raw-binding
         monkeypatch.setattr(verify.shutil, "which", lambda name: beside)
         assert verify.check_environment({}, path=[], baseline={}).interpreter_mismatch is None
         monkeypatch.setattr(verify.shutil, "which", lambda name: None)
         missing = verify.check_environment({}, path=[], baseline={})
         assert missing.interpreter_mismatch is not None
-        assert missing.interpreter_mismatch[1] == os.path.abspath(sys.executable)
+        assert missing.interpreter_mismatch[1] == verify._ABSOLUTE_INTERPRETER
+
+    def test_a_chdir_does_not_collapse_two_interpreters_into_one(
+            self, verify, tmp_path, monkeypatch):
+        """The process interpreter is fixed at start; PATH is searched now.
+
+        A process started through a relative PATH entry spells
+        ``sys.executable`` relative to its START directory. Resolving that
+        fixed spelling at check time made a chdir resolve BOTH sides against
+        the new cwd, so a `python3` found there under the same relative
+        spelling compared equal to an interpreter that is not running.
+        Red before the import-time capture (no mismatch), green after.
+
+        The spelling is MADE UP, not a relpath of the real interpreter: a
+        relpath can climb to ``/`` and name the real interpreter from a
+        shallow target. The discriminator is not path resolution -- the
+        made-up spelling names nothing from either directory. The old code
+        compares ``_bin_dir(relative)`` on BOTH sides (equal, no mismatch);
+        the new code compares the made-up ``found`` directory against the
+        captured real bin directory (unequal, mismatch).
+        """
+        relative = os.path.join(os.curdir, "no-such-interpreter-dir", "python3")
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        misplaced = os.path.join(str(elsewhere), relative)
+        assert not os.path.exists(misplaced), (
+            "the made-up spelling resolves from the chdir target, so this "
+            f"arm would not measure the collapse: {misplaced}")
+        monkeypatch.setattr(sys, "executable", relative)
+        monkeypatch.chdir(elsewhere)
+        # `which` returns the same relative spelling: it just searched the
+        # NEW cwd, so the two sides are one string and one fixed process
+        # spelling -- exactly the pair the old call-time resolution read as
+        # the same directory.
+        monkeypatch.setattr(verify.shutil, "which", lambda name: relative)
+        verdict = verify.check_environment({}, path=[], baseline={})
+        assert verdict.interpreter_mismatch is not None, (
+            "a python3 found under the chdir target compared equal to the "
+            "process interpreter, so the fixed spelling was resolved at "
+            "call time")
+        # Production reports `os.path.abspath(found)`, normalized against the
+        # CURRENT cwd; the expectation compares the same normalized form.
+        assert verdict.interpreter_mismatch[0] == os.path.abspath(misplaced)
+
+    def test_a_chdir_does_not_invent_a_mismatch_for_one_interpreter(
+            self, verify, tmp_path, monkeypatch):
+        """The converse direction of the same collapse.
+
+        `which` reports the SAME interpreter by absolute path while the
+        process's ``sys.executable`` is a relative spelling. Resolving that
+        fixed spelling at check time, after a chdir, named the wrong
+        directory and reported a mismatch that does not exist. Red before
+        the import-time capture (mismatch), green after (none).
+
+        The spelling is MADE UP, not a relpath of the real interpreter: a
+        relpath can climb to ``/`` and name the real interpreter from a
+        shallow target. The old code compares the absolute ``which`` result
+        against that made-up spelling resolved under the new cwd (unequal,
+        false mismatch); the new code compares the same absolute result
+        against the captured real bin directory (equal, no mismatch).
+        """
+        real = CHILD_PYTHON
+        assert os.path.isabs(real)
+        relative = os.path.join(os.curdir, "no-such-interpreter-dir", "python3")
+        elsewhere = tmp_path / "elsewhere2"
+        elsewhere.mkdir()
+        misplaced = os.path.join(str(elsewhere), relative)
+        assert not os.path.exists(misplaced)
+        monkeypatch.setattr(sys, "executable", relative)
+        monkeypatch.chdir(elsewhere)
+        monkeypatch.setattr(verify.shutil, "which", lambda name: real)
+        verdict = verify.check_environment({}, path=[], baseline={})
+        assert verdict.interpreter_mismatch is None, (
+            "the same interpreter was refused because the process's fixed "
+            f"spelling was resolved against {elsewhere}: "
+            f"{verdict.interpreter_mismatch}")
+
+    @pytest.mark.parametrize("broken", ["", "python3", "no-such-dir/bad\x00name"])
+    def test_a_broken_process_interpreter_is_a_mismatch_not_an_equality(
+            self, tmp_path, monkeypatch, broken):
+        """An empty, bare-name or NUL value has no real bin directory.
+
+        `_bin_dir('')` names the cwd's PARENT and `_bin_dir('python3')` names
+        the cwd, so a capture that returned those values raw made a `python3`
+        found in that fabricated directory compare EQUAL to the process
+        interpreter -- the documented fail-closed refusal could not fire.
+        The malformed classes must be a broken capture (None), and the
+        mismatch report must name the raw value the process carried.
+        """
+        monkeypatch.setattr(sys, "executable", broken)
+        verify = TestDependencyDriftIsDetectable._verify_script()
+        fabricated = verify._bin_dir(broken)
+        # Non-vacuity: the fabricated directory is the one the broken
+        # spelling names, and the old capture compared THIS which result
+        # against it successfully. A None capture must refuse it instead.
+        monkeypatch.setattr(
+            verify.shutil, "which",
+            lambda name: os.path.join(fabricated, "python3"))
+        verdict = verify.check_environment({}, path=[], baseline={})
+        assert verdict.interpreter_mismatch is not None, (
+            f"a broken sys.executable {broken!r} accepted a python3 in the "
+            f"fabricated directory it names ({fabricated})")
+        assert verdict.interpreter_mismatch[1] == repr(broken)
 
     def test_main_exit_codes(self, verify, tmp_path, monkeypatch, capsys):
         good = tmp_path / "good.txt"
@@ -2239,13 +2342,13 @@ class TestCIEnvironmentBinding:
             "def test_probe():\n    pass\n", encoding="utf-8")
         # No PYTEST_* name from the shell that runs the suite reaches the child.
         env = dict(env_without_pytest_vars(), GITHUB_ACTIONS="true", PYTHONDONTWRITEBYTECODE="1")
-        env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
+        env["PATH"] = os.path.dirname(CHILD_PYTHON) + os.pathsep + env.get("PATH", "")
 
         def run(pytest_pin):
             (rig / "constraints-ci.txt").write_text(
                 f"pytest=={pytest_pin}\n", encoding="utf-8")
             return subprocess.run(
-                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                  "-p", "no:randomly",
                  "suite"], cwd=rig, env=env, capture_output=True, text=True,
                 timeout=120)
@@ -2358,12 +2461,12 @@ class TestCIEnvironmentBinding:
         (rig / "constraints-ci.txt").write_text("\n".join(pins) + "\n", encoding="utf-8")
         # No PYTEST_* name from the shell that runs the suite reaches the child.
         env = dict(env_without_pytest_vars(), GITHUB_ACTIONS="true", PYTHONDONTWRITEBYTECODE="1")
-        env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
+        env["PATH"] = os.path.dirname(CHILD_PYTHON) + os.pathsep + env.get("PATH", "")
         env.pop("PYTHONPATH", None)
 
         def run():
             return subprocess.run(
-                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                  "-p", "no:randomly",
                  "suite"], cwd=rig, env=env, capture_output=True, text=True,
                 timeout=180)
@@ -3552,7 +3655,7 @@ class TestProcessMarkerDoesNotOutliveItsProcess:
             f"{extra_body}"
         )
         proc = subprocess.run(
-            [sys.executable, "-c", child], capture_output=True, text=True, timeout=60
+            [CHILD_PYTHON, "-c", child], capture_output=True, text=True, timeout=60
         )
         assert proc.returncode == 0, f"child failed: {proc.stderr}"
         return Path(proc.stdout.strip().splitlines()[-1])
@@ -3618,7 +3721,7 @@ class TestProcessMarkerDoesNotOutliveItsProcess:
             "print(str(p))\n"
         )
         proc = subprocess.run(
-            [sys.executable, "-c", child], capture_output=True, text=True,
+            [CHILD_PYTHON, "-c", child], capture_output=True, text=True,
             timeout=60, env=env,
         )
         assert proc.returncode == 0, f"child failed: {proc.stderr}"
@@ -3685,14 +3788,13 @@ def test_the_marker_directory_is_tmp_unless_the_test_variable_names_one(tmp_path
     read."""
     import os
     import subprocess
-    import sys
 
     scripts = Path(__file__).resolve().parents[1] / "skills" / "pact-memory" / "scripts"
     probe = "import memory_init; print(memory_init._MARKER_DIR)"
     base = {k: v for k, v in os.environ.items() if k != "PACT_TEST_MARKER_DIR"}
-    unset = subprocess.run([sys.executable, "-c", probe], cwd=scripts, env=base,
+    unset = subprocess.run([CHILD_PYTHON, "-c", probe], cwd=scripts, env=base,
                            capture_output=True, text=True, timeout=60)
-    named = subprocess.run([sys.executable, "-c", probe], cwd=scripts,
+    named = subprocess.run([CHILD_PYTHON, "-c", probe], cwd=scripts,
                            env={**base, "PACT_TEST_MARKER_DIR": str(tmp_path)},
                            capture_output=True, text=True, timeout=60)
     assert unset.stdout.strip() == "/tmp", unset.stderr
@@ -3914,3 +4016,416 @@ def test_an_empty_str_scope_is_empty_as_the_store_reads_it():
 
     with catchup_projects(""):
         assert catchup_projects_bound() == normalise_project_scopes("") == ()
+
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+MEMORY_PACKAGE_ROOT = PLUGIN_ROOT / "skills" / "pact-memory"
+
+
+def _printed(stdout: str, label: str) -> str:
+    prefix = label + " "
+    for line in stdout.splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix):]
+    raise AssertionError(f"child never printed {label!r}: {stdout!r}")
+
+
+def test_an_embedded_host_can_import_with_an_empty_executable():
+    """The refusal is lazy: a process with an empty sys.executable imports
+    memory_init and memory_api instead of raising at import (base behaviour)."""
+    env = env_without_pytest_vars()
+    env["PYTHONPATH"] = (
+        str(MEMORY_PACKAGE_ROOT) + os.pathsep + env.get("PYTHONPATH", ""))
+    code = (
+        "import sys\n"
+        "sys.executable = ''\n"
+        "import scripts.memory_init\n"
+        "import scripts.memory_api\n"
+        "print('IMPORTED')\n")
+    proc = subprocess.run(
+        [str(CHILD_PYTHON), "-c", code], cwd=str(PLUGIN_ROOT),
+        capture_output=True, text=True, timeout=120, env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert "IMPORTED" in proc.stdout
+
+
+def test_install_refuses_without_launching_when_executable_is_broken(
+        monkeypatch):
+    """The lazy refusal returns the structured error and never launches pip."""
+    import builtins
+    from scripts import memory_init
+
+    monkeypatch.delenv("CI", raising=False)
+    original_import = builtins.__import__
+
+    def mock_import(name, *args, **kwargs):
+        if name in ("pysqlite3", "sqlite_vec", "model2vec"):
+            raise ImportError(name)
+        return original_import(name, *args, **kwargs)
+
+    launched = []
+    monkeypatch.setattr(memory_init, "_ABSOLUTE_PYTHON", None)
+    monkeypatch.setattr(builtins, "__import__", mock_import)
+    monkeypatch.setattr(
+        memory_init.subprocess, "run",
+        lambda *args, **kwargs: launched.append(args))
+    result = memory_init.check_and_install_dependencies()
+    assert result["installed"] == [], result
+    assert result["status"] == "error", result
+    assert result["failed"] == [], result
+    assert "no absolute form" in result["error"], result
+    assert launched == []
+
+
+def test_ensure_memory_ready_does_not_warn_for_the_refusal(
+        monkeypatch, caplog):
+    """The refusal is programmatic only: ensure_memory_ready logs no
+    'Failed to install' record, while the deps dict carries the error."""
+    import builtins
+    from scripts import memory_init
+
+    monkeypatch.delenv("CI", raising=False)
+    original_import = builtins.__import__
+
+    def mock_import(name, *args, **kwargs):
+        if name in ("pysqlite3", "sqlite_vec", "model2vec"):
+            raise ImportError(name)
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(memory_init, "_ABSOLUTE_PYTHON", None)
+    monkeypatch.setattr(builtins, "__import__", mock_import)
+    monkeypatch.setattr(
+        memory_init, "maybe_migrate_embeddings", lambda: {"status": "ok"})
+    monkeypatch.setattr(
+        memory_init, "maybe_embed_pending", lambda: {"status": "ok"})
+    memory_init.reset_initialization()
+    try:
+        with caplog.at_level("WARNING"):
+            result = memory_init.ensure_memory_ready()
+        deps_result = result["deps"]
+        assert deps_result["status"] == "error", deps_result
+        assert deps_result["failed"] == [], deps_result
+        assert "no absolute form" in deps_result["error"], deps_result
+        assert [
+            record for record in caplog.records
+            if "Failed to install" in record.getMessage()
+        ] == [], caplog.records
+    finally:
+        memory_init.reset_initialization()
+
+
+def test_the_status_reader_sees_the_dependency_refusal(monkeypatch):
+    """The refusal is readable from production, not only its discarded return.
+
+    `ensure_memory_ready()`'s only production caller discards the result, so
+    before `get_memory_init_status()` a host with no absolute interpreter
+    installed nothing, logged nothing, and exposed nothing. The reader must
+    carry the SAME dict, and a later fast-path call must not erase it: the
+    fast path returns only `already_initialized`, so recording there would
+    hide a refusal that happened.
+    """
+    import builtins
+    from scripts import memory_init
+
+    monkeypatch.delenv("CI", raising=False)
+    original_import = builtins.__import__
+
+    def mock_import(name, *args, **kwargs):
+        if name in ("pysqlite3", "sqlite_vec", "model2vec"):
+            raise ImportError(name)
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(memory_init, "_ABSOLUTE_PYTHON", None)
+    monkeypatch.setattr(builtins, "__import__", mock_import)
+    monkeypatch.setattr(
+        memory_init, "maybe_migrate_embeddings", lambda: {"status": "ok"})
+    monkeypatch.setattr(
+        memory_init, "maybe_embed_pending", lambda: {"status": "ok"})
+    memory_init.reset_initialization()
+    try:
+        result = memory_init.ensure_memory_ready()
+        status = memory_init.get_memory_init_status()
+        assert status is result, (status, result)
+        assert status["deps"]["status"] == "error", status
+        assert status["deps"]["failed"] == [], status
+        assert "no absolute form" in status["deps"]["error"], status
+        assert memory_init.ensure_memory_ready() == {
+            "already_initialized": True}
+        assert memory_init.get_memory_init_status() is result, (
+            "the fast path overwrote the recorded refusal")
+    finally:
+        memory_init.reset_initialization()
+
+
+def test_reset_initialization_clears_the_recorded_statuses(monkeypatch):
+    """A forced reset must not leave the previous cycle's outcome readable.
+
+    `reset_initialization()` forces a re-run; a status reader that still saw
+    the previous run's refusal (or catch-up outcome) after the reset would
+    report a cycle that no longer exists. Both recorded results are cleared
+    with the flag, so the readers return None until the next initialization.
+    """
+    import builtins
+    from scripts import memory_init
+
+    monkeypatch.delenv("CI", raising=False)
+    original_import = builtins.__import__
+
+    def mock_import(name, *args, **kwargs):
+        if name in ("pysqlite3", "sqlite_vec", "model2vec"):
+            raise ImportError(name)
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(memory_init, "_ABSOLUTE_PYTHON", None)
+    monkeypatch.setattr(builtins, "__import__", mock_import)
+    monkeypatch.setattr(
+        memory_init, "maybe_migrate_embeddings", lambda: {"status": "ok"})
+    monkeypatch.setattr(
+        memory_init, "maybe_embed_pending", lambda: {"status": "ok"})
+    memory_init.reset_initialization()
+    try:
+        memory_init.ensure_memory_ready()
+        assert memory_init.get_memory_init_status() is not None
+        memory_init.reset_initialization()
+        assert memory_init.get_memory_init_status() is None, (
+            "the previous cycle's initialization outcome survived the reset")
+        assert memory_init.get_embedding_catchup_status() is None, (
+            "the previous cycle's catch-up outcome survived the reset")
+    finally:
+        memory_init.reset_initialization()
+
+
+def test_get_status_carries_the_memory_init_result(tmp_path):
+    """`get_status` exposes the initialization outcome, the channel the
+    embedding catch-up already uses, so a host that could not install is
+    visible without reading a discarded return value."""
+    from scripts import memory_api
+
+    sentinel = {
+        "already_initialized": False,
+        "deps": {"status": "error", "installed": [], "failed": [],
+                 "error": "cannot install memory dependencies: no absolute form"},
+        "migration": {"status": "ok"},
+        "embedding": {"status": "ok"},
+    }
+    with patch.object(memory_api, "_ensure_ready"), patch.object(
+            memory_api, "get_memory_init_status", return_value=sentinel):
+        status = memory_api.PACTMemory(
+            db_path=tmp_path / "probe.db").get_status()
+    assert status["memory_init"] == sentinel
+
+
+def test_a_relative_process_spelling_launches_by_the_absolute_constant():
+    """A child found through a relative PATH entry still launches pip by the
+    captured absolute constant."""
+    relative_bin = os.path.relpath(
+        os.path.dirname(CHILD_PYTHON), start=str(PLUGIN_ROOT))
+    env = env_without_pytest_vars()
+    env.pop("CI", None)
+    env["PATH"] = relative_bin + os.pathsep + env.get("PATH", "")
+    env["PYTHONPATH"] = (
+        str(MEMORY_PACKAGE_ROOT) + os.pathsep + env.get("PYTHONPATH", ""))
+    code = (
+        "import builtins, sys\n"
+        "import scripts.memory_init as m\n"
+        "original = builtins.__import__\n"
+        "def mock_import(name, *args, **kwargs):\n"
+        "    if name in ('pysqlite3', 'sqlite_vec', 'model2vec'):\n"
+        "        raise ImportError(name)\n"
+        "    return original(name, *args, **kwargs)\n"
+        "builtins.__import__ = mock_import\n"
+        "captured = []\n"
+        "class _Launched(Exception):\n"
+        "    pass\n"
+        "def _capture(argv, **kwargs):\n"
+        "    captured.append(list(argv))\n"
+        "    raise _Launched()\n"
+        "m.subprocess.run = _capture\n"
+        "try:\n"
+        "    m.check_and_install_dependencies()\n"
+        "except _Launched:\n"
+        "    pass\n"
+        "print('EXECUTABLE', sys.executable)\n"
+        "print('ARGV0', captured[0][0])\n")
+    proc = subprocess.run(
+        [os.path.basename(CHILD_PYTHON), "-c", code],  # guard-allow-relative-program
+        cwd=str(PLUGIN_ROOT), capture_output=True, text=True, timeout=120,
+        env=env)
+    assert proc.returncode == 0, proc.stderr
+    executable = _printed(proc.stdout, "EXECUTABLE")
+    assert not os.path.isabs(executable), proc.stdout
+    argv0 = _printed(proc.stdout, "ARGV0")
+    assert os.path.isabs(argv0), argv0
+    assert os.path.samefile(argv0, CHILD_PYTHON), argv0
+
+
+def _memory_child(code: str, env_updates: dict | None = None, cwd=None):
+    env = env_without_pytest_vars()
+    env["PYTHONPATH"] = (
+        str(MEMORY_PACKAGE_ROOT) + os.pathsep + env.get("PYTHONPATH", ""))
+    if env_updates:
+        env.update(env_updates)
+    return subprocess.run(
+        [str(CHILD_PYTHON), "-c", code], cwd=str(cwd or PLUGIN_ROOT),
+        capture_output=True, text=True, timeout=120, env=env)
+
+
+def test_the_constant_is_none_for_an_empty_executable_in_a_child():
+    """The DERIVATION itself yields None for '' -- a bare abspath or a
+    deleted empty/non-string branch reds here."""
+    proc = _memory_child(
+        "import sys\n"
+        "sys.executable = ''\n"
+        "import scripts.memory_init as m\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_constant_is_none_for_a_non_string_executable_in_a_child():
+    proc = _memory_child(
+        "import sys\n"
+        "sys.executable = None\n"
+        "import scripts.memory_init as m\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_constant_is_none_for_a_bare_name_executable_in_a_child():
+    """A bare name has no directory component; the realpath join would name
+    the working directory, so the lazy constant is None."""
+    proc = _memory_child(
+        "import sys\n"
+        "sys.executable = 'python3'\n"
+        "import scripts.memory_init as m\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_constant_is_none_for_a_nul_executable_without_raising_in_a_child():
+    """A relative NUL is refused by the component check before realpath; the
+    lazy capture must still import and yield None."""
+    proc = _memory_child(
+        "import sys\n"
+        "sys.executable = 'a\\x00b/bin/python3'\n"
+        "import scripts.memory_init as m\n"
+        "print('IMPORTED')\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert "IMPORTED" in proc.stdout, proc.stdout
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_constant_is_none_for_a_missing_resolved_directory(tmp_path):
+    """realpath(strict=False) returns a dead path on POSIX; the explicit
+    existence check must leave the lazy capture None, refused at the install
+    site, rather than storing a path no child can launch."""
+    proc = _memory_child(
+        "import sys\n"
+        "sys.executable = 'missing-r66/python3'\n"
+        "import scripts.memory_init as m\n"
+        "print('IMPORTED')\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n", cwd=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert "IMPORTED" in proc.stdout, proc.stdout
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_constant_is_none_when_resolution_raises_oserror_in_a_child():
+    """The wrapped resolution yields None for a genuine OSError: a relative
+    spelling whose directory was removed must not escape as a bare
+    exception. A NUL never reaches this branch because the component check
+    refuses it first."""
+    proc = _memory_child(
+        "import os, sys\n"
+        "original = os.path.realpath\n"
+        "def _missing(path, *args, **kwargs):\n"
+        "    if str(path).endswith('gone'):\n"
+        "        raise OSError('the directory was removed')\n"
+        "    return original(path, *args, **kwargs)\n"
+        "os.path.realpath = _missing\n"
+        "sys.executable = 'gone/python3'\n"
+        "import scripts.memory_init as m\n"
+        "print('IMPORTED')\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert "IMPORTED" in proc.stdout, proc.stdout
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_constant_is_none_for_an_absolute_nul_executable_in_a_child():
+    """An ABSOLUTE NUL passes os.path.isabs and the passthrough would store
+    it; the component check must yield None instead."""
+    proc = _memory_child(
+        "import sys\n"
+        "sys.executable = '/a\\x00b/bin/python3'\n"
+        "import scripts.memory_init as m\n"
+        "print('IMPORTED')\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert "IMPORTED" in proc.stdout, proc.stdout
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_install_refuses_in_a_child_with_an_empty_executable():
+    """The child's own derivation drives the refusal (no monkeypatched
+    constant), and no subprocess is launched."""
+    proc = _memory_child(
+        "import builtins, sys\n"
+        "sys.executable = ''\n"
+        "original = builtins.__import__\n"
+        "def mock_import(name, *args, **kwargs):\n"
+        "    if name in ('pysqlite3', 'sqlite_vec', 'model2vec'):\n"
+        "        raise ImportError(name)\n"
+        "    return original(name, *args, **kwargs)\n"
+        "builtins.__import__ = mock_import\n"
+        "import scripts.memory_init as m\n"
+        "launched = []\n"
+        "m.subprocess.run = lambda *a, **k: launched.append(a)\n"
+        "result = m.check_and_install_dependencies()\n"
+        "print('STATUS', result['status'])\n"
+        "print('INSTALLED', len(result['installed']))\n"
+        "print('FAILED', '|'.join(result['failed']))\n"
+        "print('ERROR', result['error'])\n"
+        "print('LAUNCHED', len(launched))\n",
+        env_updates={"CI": ""},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert _printed(proc.stdout, "STATUS") == "error"
+    assert _printed(proc.stdout, "INSTALLED") == "0"
+    failed = _printed(proc.stdout, "FAILED")
+    assert failed == "", failed
+    assert "no absolute form" in _printed(proc.stdout, "ERROR")
+    assert _printed(proc.stdout, "LAUNCHED") == "0"
+
+
+def test_all_present_short_circuits_before_the_refusal(monkeypatch):
+    """All three dependencies importable and nothing to install: the 'ok'
+    result returns before the refusal, so moving the refusal above the
+    nothing-missing early return would red. The all-present premise is
+    established here so a venv missing any package does not red this test
+    while production is correct."""
+    import builtins
+    import types
+
+    from scripts import memory_init
+
+    real_import = builtins.__import__
+    present = {"pysqlite3", "sqlite_vec", "model2vec"}
+
+    def all_present(name, *args, **kwargs):
+        if name in present:
+            return types.ModuleType(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", all_present)
+    monkeypatch.setattr(memory_init, "_ABSOLUTE_PYTHON", None)
+    launched = []
+    monkeypatch.setattr(
+        memory_init.subprocess, "run",
+        lambda *args, **kwargs: launched.append(args))
+    result = memory_init.check_and_install_dependencies()
+    assert result == {"status": "ok", "installed": [], "failed": []}, result
+    assert launched == []

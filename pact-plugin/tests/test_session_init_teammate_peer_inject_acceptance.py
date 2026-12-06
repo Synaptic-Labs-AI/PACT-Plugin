@@ -72,10 +72,10 @@ registry self-lookup really resolves the DISTINCT lead team.
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from helpers import CHILD_PYTHON
 
 _PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 _SESSION_INIT = _PLUGIN_ROOT / "hooks" / "session_init.py"
@@ -146,7 +146,7 @@ def _run_real_session_init(
     env["CLAUDE_PLUGIN_ROOT"] = str(_PLUGIN_ROOT)
 
     proc = subprocess.run(
-        [sys.executable, str(_SESSION_INIT)],
+        [CHILD_PYTHON, str(_SESSION_INIT)],
         input=json.dumps(frame),
         capture_output=True,
         text=True,

@@ -453,6 +453,7 @@ from shared import backlog
 from shared import backlog_store
 
 from _backlog_tracker_guard import _gh_tripwire_dir, _no_real_tracker  # noqa: F401  # fixture re-export: the autouse tracker guard applies to this module only by being imported here
+from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).resolve().parent.parent / "hooks"
 SHARED_DIR = HOOKS_DIR / "shared"
@@ -868,7 +869,7 @@ def _closure_of(target):
     counter-test in this file demonstrates exactly that.
     """
     result = subprocess.run(
-        [sys.executable, "-c", _PROBE, str(SHARED_DIR), str(target)],
+        [CHILD_PYTHON, "-c", _PROBE, str(SHARED_DIR), str(target)],
         capture_output=True,
         text=True,
         timeout=60,
@@ -916,7 +917,7 @@ def test_the_import_closure_probe_detects_a_forbidden_import(tmp_path):
     )
 
     result = subprocess.run(
-        [sys.executable, "-c", _PROBE, str(tmp_path), str(mutant)],
+        [CHILD_PYTHON, "-c", _PROBE, str(tmp_path), str(mutant)],
         capture_output=True,
         text=True,
         timeout=60,
@@ -3172,7 +3173,7 @@ def test_a_refusal_names_where_the_git_marker_is(tmp_path, layout, where):
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_")}
     env.update(extra, CLAUDE_PROJECT_DIR=str(start))
     run = subprocess.run(
-        [sys.executable, str(Path(backlog.__file__)), "--backlog-dir", str(store), "add", "x"],
+        [CHILD_PYTHON, str(Path(backlog.__file__)), "--backlog-dir", str(store), "add", "x"],
         env=env, cwd=str(start), capture_output=True, text=True, timeout=60,
     )
     lines = [" ".join(line.split()) for line in run.stderr.splitlines() if line.strip()]
@@ -3599,7 +3600,7 @@ def _cli_run(start: Path, store: Path, *argv: str) -> "subprocess.CompletedProce
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_")}
     env["CLAUDE_PROJECT_DIR"] = str(start)
     return subprocess.run(
-        [sys.executable, str(Path(backlog.__file__)), "--backlog-dir", str(store), *argv],
+        [CHILD_PYTHON, str(Path(backlog.__file__)), "--backlog-dir", str(store), *argv],
         env=env, cwd=str(start), capture_output=True, text=True, timeout=60,
     )
 
@@ -4384,7 +4385,7 @@ def test_only_an_unparseable_file_reports_as_unreadable(tmp_path):
         store.mkdir()
         (store / f"{name}.json").write_text(body, encoding="utf-8")
         r = subprocess.run(
-            [sys.executable, BACKLOG_CLI, "--backlog-dir", str(store), *args],
+            [CHILD_PYTHON, BACKLOG_CLI, "--backlog-dir", str(store), *args],
             capture_output=True, text=True)
         # stderr included, matching `_run_cli` below: a failure occurring BEFORE
         # the CLI prints anything leaves its only explanation there, and
@@ -4603,7 +4604,7 @@ def test_show_reports_a_non_iterable_items_rather_than_raising(tmp_path):
     good = _backlog(tmp_path, items=[control])
     (store / f"{name}.json").write_text(json.dumps(good), encoding="utf-8")
 
-    argv = [sys.executable, BACKLOG_CLI, "--backlog-dir", str(store),
+    argv = [CHILD_PYTHON, BACKLOG_CLI, "--backlog-dir", str(store),
             "show"]
     # COUPLED TO THE ARGV ABOVE, and asserted rather than left to a comment:
     # adding `--no-reconcile` here would make every assertion below pass with
@@ -5953,7 +5954,7 @@ def _cli_store(tmp_path, items, **top):
 
 def _run_cli(store, *args):
     r = subprocess.run(
-        [sys.executable, BACKLOG_CLI, "--backlog-dir", str(store), *args],
+        [CHILD_PYTHON, BACKLOG_CLI, "--backlog-dir", str(store), *args],
         capture_output=True, text=True)
     return r.returncode, r.stdout + r.stderr
 
@@ -6576,7 +6577,7 @@ def test_a_usage_error_and_a_refusal_exit_DIFFERENTLY(tmp_path):
 
     def code(store, *args, cwd):
         return subprocess.run(
-            [sys.executable, script, "--backlog-dir", str(store), *args],
+            [CHILD_PYTHON, script, "--backlog-dir", str(store), *args],
             capture_output=True, text=True, cwd=str(cwd)).returncode
 
     outside = tmp_path / "not_a_repo"
@@ -6609,7 +6610,7 @@ def test_a_usage_error_and_a_refusal_exit_DIFFERENTLY(tmp_path):
     # sentences, so a reworded message survives.
     def stderr(store, *args, cwd):
         return subprocess.run(
-            [sys.executable, script, "--backlog-dir", str(store), *args],
+            [CHILD_PYTHON, script, "--backlog-dir", str(store), *args],
             capture_output=True, text=True, cwd=str(cwd)).stderr
     assert "no item with id" in stderr(healthy, "set", "ffff", "--status", "done", cwd=project)
     assert "did not resolve" in stderr(healthy, "show", cwd=outside)
@@ -6652,7 +6653,7 @@ def test_a_refusal_is_distinguishable_from_a_process_that_never_ran(tmp_path):
     The band is the argument for the current value and lives at the constant.
     """
     never_ran = subprocess.run(
-        [sys.executable, str(tmp_path / "no_such_script.py")],
+        [CHILD_PYTHON, str(tmp_path / "no_such_script.py")],
         capture_output=True, text=True,
     ).returncode
     assert never_ran != 0, "the control did not fail; it cannot separate anything"
@@ -8014,7 +8015,7 @@ class TestBacklogTeachExamples:
 
     def test_top_level_help_lists_every_example_line(self):
         r = subprocess.run(
-            [sys.executable, BACKLOG_CLI, "--help"],
+            [CHILD_PYTHON, BACKLOG_CLI, "--help"],
             capture_output=True, text=True,
         )
         assert r.returncode == 0
@@ -8024,7 +8025,7 @@ class TestBacklogTeachExamples:
     def test_every_subcommand_help_carries_its_own_example(self):
         for verb, line in self._EXAMPLES.items():
             r = subprocess.run(
-                [sys.executable, BACKLOG_CLI, verb, "--help"],
+                [CHILD_PYTHON, BACKLOG_CLI, verb, "--help"],
                 capture_output=True, text=True,
             )
             assert r.returncode == 0, verb
@@ -8032,7 +8033,7 @@ class TestBacklogTeachExamples:
 
     def test_archive_without_ids_exits_usage_with_its_example(self):
         r = subprocess.run(
-            [sys.executable, BACKLOG_CLI, "archive"],
+            [CHILD_PYTHON, BACKLOG_CLI, "archive"],
             capture_output=True, text=True,
         )
         assert r.returncode == backlog._EXIT_USAGE
@@ -8043,7 +8044,7 @@ class TestBacklogTeachExamples:
 
     def test_bare_invocation_is_usage_error_with_one_example(self):
         r = subprocess.run(
-            [sys.executable, BACKLOG_CLI],
+            [CHILD_PYTHON, BACKLOG_CLI],
             capture_output=True, text=True,
         )
         assert r.returncode == backlog._EXIT_USAGE
@@ -8053,7 +8054,7 @@ class TestBacklogTeachExamples:
 
     def test_unknown_top_level_flag_is_usage_error_with_one_example(self):
         r = subprocess.run(
-            [sys.executable, BACKLOG_CLI, "--nope"],
+            [CHILD_PYTHON, BACKLOG_CLI, "--nope"],
             capture_output=True, text=True,
         )
         assert r.returncode == backlog._EXIT_USAGE

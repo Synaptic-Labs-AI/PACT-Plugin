@@ -7,7 +7,7 @@ Used by: the test suite; no production code imports it.
 """
 
 import pytest
-from helpers import cli_envelope as _cli
+from memory_cli_envelope import cli_envelope as _cli
 from scripts.database import db_connection, ensure_initialized
 
 

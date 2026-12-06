@@ -8,7 +8,6 @@ Used by: the suite; the settings under test live in tests/conftest.py.
 import os
 import re
 import subprocess
-import sys
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from fixtures.session_marker import embedding_marker, fresh_session_id
-from helpers import GIT_REDIRECTING_VARIABLES, is_git_redirecting_variable, env_without_pytest_vars
+from helpers import GIT_REDIRECTING_VARIABLES, is_git_redirecting_variable, env_without_pytest_vars, CHILD_PYTHON
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CONFTEST = Path(__file__).resolve().with_name("conftest.py")
@@ -191,7 +190,7 @@ def test_a_rig_ignores_a_repository_the_shell_points_git_at(tmp_path, row):
     env = env_without_pytest_vars(clean)
     env.update(_shell_exports(decoy)[row])
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider",
          "-p", "no:randomly", "test_git_rig.py"],
         cwd=rig, env=env, capture_output=True, text=True, timeout=300)
     output = proc.stdout + proc.stderr
@@ -238,7 +237,7 @@ def test_a_test_cannot_read_the_git_config_the_shell_points_xdg_config_home_at(t
     env = env_without_pytest_vars(clean)
     env["XDG_CONFIG_HOME"] = str(xdg)
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider",
          "-p", "no:randomly", "test_xdg_rig.py"],
         cwd=rig, env=env, capture_output=True, text=True, timeout=300)
     output = proc.stdout + proc.stderr
@@ -345,7 +344,7 @@ def marker_rig(tmp_path_factory):
     try:
         # No PYTEST_* name from the shell that runs the suite reaches the child.
         yield subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider",
+            [CHILD_PYTHON, "-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider",
              "-p", "no:randomly", "test_marker_rig.py"],
             cwd=folder, env=env_without_pytest_vars(), capture_output=True, text=True, timeout=300), folder
     finally:

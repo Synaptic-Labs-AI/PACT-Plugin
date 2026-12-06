@@ -23,9 +23,9 @@ twice in one child.
 from __future__ import annotations
 
 import json
+from helpers import CHILD_PYTHON
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -78,7 +78,7 @@ def run(tmp_path):
 
     def cli(repo: Path, *argv: str):
         result = subprocess.run(
-            [sys.executable, str(CLI), *argv],
+            [CHILD_PYTHON, str(CLI), *argv],
             cwd=str(repo), env=_child_env(home), capture_output=True, text=True, timeout=180,
         )
         assert_no_model_download(home)
@@ -169,7 +169,7 @@ def test_a_bucket_another_notice_names_is_not_named_again(tmp_path, run):
 def test_two_reads_in_one_process_print_the_notice_once(two_spellings, tmp_path):
     """RED WHEN each read of one process repeats the notice."""
     result = subprocess.run(
-        [sys.executable, "-c", TWO_READS],
+        [CHILD_PYTHON, "-c", TWO_READS],
         cwd=str(two_spellings),
         env={**_child_env(tmp_path / "home"), "PYTHONPATH": str(CLI.parent.parent)},
         capture_output=True, text=True, timeout=180,

@@ -13,7 +13,6 @@ moves the fixtures with it.
 
 import os
 import subprocess
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,7 +27,7 @@ from shared.claude_md_manager import (
     PINNED_START_MARKER,
 )
 from shared.claude_md_markers import Kind, State, parse
-from helpers import session_doc  # noqa: E402
+from helpers import session_doc, CHILD_PYTHON  # noqa: E402
 
 HOOKS_DIR = Path(__file__).resolve().parent.parent / "hooks"
 FENCE = "```"
@@ -447,7 +446,7 @@ def test_importing_a_hot_module_does_not_load_the_finder(module):
         "print('shared.claude_md_markers' in sys.modules)"
     )
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
-    result = subprocess.run([sys.executable, "-c", probe], capture_output=True,
+    result = subprocess.run([CHILD_PYTHON, "-c", probe], capture_output=True,
                             text=True, env=env, timeout=600)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "False"

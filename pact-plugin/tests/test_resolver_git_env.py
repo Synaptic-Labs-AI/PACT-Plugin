@@ -304,11 +304,32 @@ _NOT_RESOLVER_GIT_MODULES = {
         "reads the branch and remotes of the checkout the wrap-up runs in, as "
         "the user's own git commands there would"
     ),
+    "scripts/archive_pin.py": (
+        "runs no git: it launches the memory CLI by the interpreter's "
+        "import-time absolute capture, a name the scan cannot resolve"
+    ),
     "telegram/config.py": (
         "asks whether the credentials file's folder is in a work tree; the "
         "telegram package does not import the hooks package, so it drops the "
         "location variables with its own filter, which the telegram arms "
         "above check by behaviour"
+    ),
+    "telegram/deps.py": (
+        "runs no git: it launches pip by the interpreter's import-time "
+        "absolute capture, a name the scan cannot resolve"
+    ),
+}
+# Calls in a scanned module whose argv the scan cannot resolve but that run no
+# git, keyed by "<module>::<function>", with the one name the argv's first
+# element must be and why. The arm below exempts such a call only when its
+# argv is a list whose first element is that name, and fails on an entry that
+# exempts no call.
+_NOT_GIT_CALLS = {
+    "skills/pact-memory/scripts/memory_init.py::check_and_install_dependencies": (
+        "_ABSOLUTE_PYTHON",
+        "launches pip by the interpreter's import-time absolute capture, which "
+        "only the interpreter-resolution block binds (test_interpreter_block_parity "
+        "pins that block); it runs no git",
     ),
 }
 # The public subprocess callables that do NOT run a command. Every other
@@ -845,22 +866,32 @@ def test_every_resolver_git_call_passes_the_location_free_env():
     and a call of a partial's RESULT that overrides the environment the
     partial bound (the partial itself is checked), which only adversarial
     code would write."""
-    missing, counts, unread = [], {}, []
+    missing, counts, unread, exempted = [], {}, [], set()
     for path in _resolver_modules():
         source = path.read_text(encoding="utf-8")
         calls = _module_git_calls(source)
         counts[path.name] = len(calls)
         where = path.relative_to(_PLUGIN).as_posix()
-        missing += [
-            f"{where}::{name}:{call.lineno}"
-            for name, call, passes in calls if not passes
-        ]
+        for name, call, passes in calls:
+            if passes:
+                continue
+            exempt = _NOT_GIT_CALLS.get(f"{where}::{name}")
+            argv = call.args[0] if call.args else None
+            if (
+                exempt is not None and isinstance(argv, ast.List) and argv.elts
+                and isinstance(argv.elts[0], ast.Name) and argv.elts[0].id == exempt[0]
+            ):
+                exempted.add(f"{where}::{name}")
+                continue
+            missing.append(f"{where}::{name}:{call.lineno}")
         unread += [f"{where}:{line}" for line in _unread_runner_references(source)]
     for name, floor in _GIT_CALL_FLOORS.items():
         assert counts.get(name, 0) >= floor, (
             f"{name}: found {counts.get(name, 0)} git calls, expected at least {floor}"
         )
     assert missing == [], f"git calls without env=git_env_without_location(): {missing}"
+    stale = sorted(set(_NOT_GIT_CALLS) - exempted)
+    assert stale == [], f"listed calls that no longer need the exemption: {stale}"
     assert unread == [], f"command runners used as values, where the scan cannot read them: {unread}"
 
 

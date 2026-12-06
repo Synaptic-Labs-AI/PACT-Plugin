@@ -38,6 +38,7 @@ quoted here:
 from __future__ import annotations
 
 import fcntl
+from helpers import CHILD_PYTHON
 import json
 import logging
 import os
@@ -2514,7 +2515,6 @@ def test_a_refused_project_id_or_to_value_is_never_echoed_or_stored(tmp_path):
     is refused before it is stored. RED WHEN the canary appears in any
     output or in the store."""
     import subprocess
-    import sys
 
     assert_outside_repository(tmp_path)
     home = tmp_path / "home"
@@ -2537,7 +2537,7 @@ def test_a_refused_project_id_or_to_value_is_never_echoed_or_stored(tmp_path):
         conn.commit()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "GIT_"))}
     env.update(HOME=str(home), HF_HUB_OFFLINE="1", GIT_CEILING_DIRECTORIES=str(tmp_path))
-    cli = [sys.executable, str(Path(__file__).resolve().parents[1] / "skills/pact-memory/scripts/cli.py")]
+    cli = [CHILD_PYTHON, str(Path(__file__).resolve().parents[1] / "skills/pact-memory/scripts/cli.py")]
     # Each case with the refusal it must reach, so a crash before the code
     # under test (which also exits non-zero and prints no canary) is red.
     semicolon, refused = ("INVALID_INPUT", "holds a ';'"), ("LEGACY_BUCKET_WRITE_REFUSED", "folder-name bucket")
@@ -2616,7 +2616,6 @@ def test_a_remote_helper_origin_shows_the_helper_detail_and_no_command(tmp_path,
     remote-helper source and detail, and the command text in no output and
     not in the store. RED WHEN the address is read as scp."""
     import subprocess
-    import sys
 
     from scripts.project_identity import REMOTE_HELPER_DETAIL
 
@@ -2629,7 +2628,7 @@ def test_a_remote_helper_origin_shows_the_helper_detail_and_no_command(tmp_path,
         ensure_initialized(conn)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "GIT_"))}
     env.update(HOME=str(home), HF_HUB_OFFLINE="1", GIT_CEILING_DIRECTORIES=str(tmp_path))
-    cli = [sys.executable, str(Path(__file__).resolve().parents[1] / "skills/pact-memory/scripts/cli.py")]
+    cli = [CHILD_PYTHON, str(Path(__file__).resolve().parents[1] / "skills/pact-memory/scripts/cli.py")]
     result = subprocess.run(
         cli + ["project-id", "show", "--db-path", str(store)],
         cwd=repo, env=env, capture_output=True, text=True, timeout=120,

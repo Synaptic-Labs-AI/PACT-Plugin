@@ -2266,6 +2266,9 @@ class TestEveryRouteEntryConditionIsARoute:
         ("call", "get_memory_count"): (
             "counts the store's rows in the read scope for the status command" + _AFTER_DETECTION
         ),
+        ("call", "get_memory_init_status"): (
+            "reports the memory initialization outcome for the status command" + _AFTER_DETECTION
+        ),
         ("call", "get_search_capabilities"): (
             'reports which search modes the installed extensions allow' + _AFTER_DETECTION
         ),

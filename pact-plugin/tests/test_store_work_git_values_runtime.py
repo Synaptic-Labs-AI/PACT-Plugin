@@ -61,11 +61,11 @@ asks of that directory, once each.
 from __future__ import annotations
 
 import contextlib
+from helpers import CHILD_PYTHON
 import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -277,7 +277,7 @@ def rig(tmp_path_factory):
         flags.setdefault(command, set()).update(word for word in argv if word.startswith("--"))
         git_log.unlink(missing_ok=True)
         done = subprocess.run(
-            [sys.executable, str(CLI), *argv],
+            [CHILD_PYTHON, str(CLI), *argv],
             cwd=str(repo), env=(given := {**env, "CLAUDE_CODE_SESSION_ID": session}),
             input=stdin, capture_output=True, text=True, timeout=120, check=False,
         )

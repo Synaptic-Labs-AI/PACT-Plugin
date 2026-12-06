@@ -90,7 +90,7 @@ def _store_helpers(directory=None):
     beside the tests (`helpers.py` and its like, not a test module and not
     conftest, which no test imports). A top-level function reaches the store
     when its own body imports the memory scripts or a store fixture
-    (`helpers.cli_envelope` imports `scripts.cli` where it runs); an import
+    (`memory_cli_envelope.cli_envelope` imports `scripts.cli` where it runs); an import
     outside every function makes the whole module reach it (`"*"`)."""
     directory = TESTS if directory is None else directory
     fixtures = _store_fixtures(directory / "fixtures") if (directory / "fixtures").is_dir() else frozenset()
@@ -368,9 +368,9 @@ def test_a_file_name_is_a_uri_only_when_the_open_says_so(tmp_path, monkeypatch):
 
 
 def test_the_real_cli_helper_is_a_store_helper():
-    """Control on the real support modules: `helpers.cli_envelope` runs the
-    memory CLI in process. RED WHEN the scan does not find it."""
-    assert "cli_envelope" in _store_helpers().get("helpers", ())
+    """Control on the real support modules: `memory_cli_envelope.cli_envelope`
+    runs the memory CLI in process. RED WHEN the scan does not find it."""
+    assert "cli_envelope" in _store_helpers().get("memory_cli_envelope", ())
 
 
 def test_a_store_fixture_is_found_through_a_chain_of_fixtures(tmp_path):

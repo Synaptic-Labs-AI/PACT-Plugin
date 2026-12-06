@@ -30,7 +30,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from helpers import create_test_schema, make_cli_memory_dict
+from helpers import create_test_schema, make_cli_memory_dict, CHILD_PYTHON
 
 from scripts.cli import build_parser, cmd_save, cmd_search, cmd_list, cmd_get, cmd_status, cmd_setup, cmd_update, cmd_delete, main, _COMMANDS, _refuse_live_db_under_pytest
 from scripts.memory_api import PACTMemory, _DetectedIdentity
@@ -134,7 +134,7 @@ class TestSubprocessClaudeMdIsolation:
             "print(wm._resolve_display_claude_md_path())".format(str(scripts_dir))
         )
         result = subprocess.run(
-            [sys.executable, "-c", code],
+            [CHILD_PYTHON, "-c", code],
             capture_output=True, text=True, timeout=60,
         )
         assert result.returncode == 0, f"stderr: {result.stderr}"
@@ -394,7 +394,7 @@ class TestProjectFileCommand:
             HOME=str(tmp_path / "home"),
         )
         return subprocess.run(
-            [sys.executable, str(_CLI), "project-file"],
+            [CHILD_PYTHON, str(_CLI), "project-file"],
             cwd=str(cwd), env=env, capture_output=True, text=True, timeout=120,
         )
 
@@ -867,7 +867,7 @@ class TestAShortSuppliedIdUnderAPayloadProject:
             "project_id": "proj-B",
         })
         result = subprocess.run(
-            [sys.executable, cli_script_path, "save", payload,
+            [CHILD_PYTHON, cli_script_path, "save", payload,
              "--db-path", str(cli_db), "--no-sync"],
             capture_output=True, text=True, timeout=60, env=env,
         )
@@ -2024,7 +2024,7 @@ class TestCliSubprocess:
 
     def test_no_command_is_a_usage_error_exit_2(self, cli_script_path):
         result = subprocess.run(
-            [sys.executable, cli_script_path],
+            [CHILD_PYTHON, cli_script_path],
             capture_output=True, text=True, timeout=60,
         )
         assert result.returncode == 2
@@ -2063,7 +2063,7 @@ class TestCliSubprocess:
 
         # Save
         save_result = subprocess.run(
-            [sys.executable, cli_script_path, "save", json_str,
+            [CHILD_PYTHON, cli_script_path, "save", json_str,
              "--claude-md-root", str(declared_root), "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60, env=env,
         )
@@ -2084,7 +2084,7 @@ class TestCliSubprocess:
 
         # Get
         get_result = subprocess.run(
-            [sys.executable, cli_script_path, "get", memory_id,
+            [CHILD_PYTHON, cli_script_path, "get", memory_id,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2110,7 +2110,7 @@ class TestCliSubprocess:
         conn.close()
 
         result = subprocess.run(
-            [sys.executable, cli_script_path, "get", "fa11ce5",
+            [CHILD_PYTHON, cli_script_path, "get", "fa11ce5",
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2142,7 +2142,7 @@ class TestCliSubprocess:
         conn.close()
 
         result = subprocess.run(
-            [sys.executable, cli_script_path, "get", "ambig00",
+            [CHILD_PYTHON, cli_script_path, "get", "ambig00",
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2165,7 +2165,7 @@ class TestCliSubprocess:
         assert len(too_short) == MIN_PREFIX_LENGTH - 1
 
         result = subprocess.run(
-            [sys.executable, cli_script_path, "get", too_short,
+            [CHILD_PYTHON, cli_script_path, "get", too_short,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2198,7 +2198,7 @@ class TestCliSubprocess:
 
         update_payload = json.dumps({"context": "after-update"})
         update_result = subprocess.run(
-            [sys.executable, cli_script_path, "update", "upd1nfo", update_payload,
+            [CHILD_PYTHON, cli_script_path, "update", "upd1nfo", update_payload,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2207,7 +2207,7 @@ class TestCliSubprocess:
 
         # Verify the mutation landed by reading the FULL ID
         get_result = subprocess.run(
-            [sys.executable, cli_script_path, "get", full_id,
+            [CHILD_PYTHON, cli_script_path, "get", full_id,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2222,7 +2222,7 @@ class TestCliSubprocess:
         self._seed_memory(cli_db, id_b, "original-b")
 
         update_result = subprocess.run(
-            [sys.executable, cli_script_path, "update", "updambi",
+            [CHILD_PYTHON, cli_script_path, "update", "updambi",
              json.dumps({"context": "should-not-land"}),
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
@@ -2239,7 +2239,7 @@ class TestCliSubprocess:
         # Verify NEITHER row was mutated
         for fid, original in [(id_a, "original-a"), (id_b, "original-b")]:
             get_result = subprocess.run(
-                [sys.executable, cli_script_path, "get", fid,
+                [CHILD_PYTHON, cli_script_path, "get", fid,
                  "--db-path", str(cli_db)],
                 capture_output=True, text=True, timeout=60,
             )
@@ -2251,7 +2251,7 @@ class TestCliSubprocess:
         self._seed_memory(cli_db, full_id, "pre")
 
         update_result = subprocess.run(
-            [sys.executable, cli_script_path, "update", full_id,
+            [CHILD_PYTHON, cli_script_path, "update", full_id,
              json.dumps({"context": "post"}),
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
@@ -2259,7 +2259,7 @@ class TestCliSubprocess:
         assert update_result.returncode == 0, f"stderr: {update_result.stderr}"
 
         get_result = subprocess.run(
-            [sys.executable, cli_script_path, "get", full_id,
+            [CHILD_PYTHON, cli_script_path, "get", full_id,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2271,7 +2271,7 @@ class TestCliSubprocess:
         self._seed_memory(cli_db, full_id, "to-be-deleted")
 
         delete_result = subprocess.run(
-            [sys.executable, cli_script_path, "delete", "del1nfo",
+            [CHILD_PYTHON, cli_script_path, "delete", "del1nfo",
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2282,7 +2282,7 @@ class TestCliSubprocess:
 
         # Verify it's actually gone via full ID
         get_result = subprocess.run(
-            [sys.executable, cli_script_path, "get", full_id,
+            [CHILD_PYTHON, cli_script_path, "get", full_id,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2297,7 +2297,7 @@ class TestCliSubprocess:
         self._seed_memory(cli_db, id_b, "stays-b")
 
         delete_result = subprocess.run(
-            [sys.executable, cli_script_path, "delete", "delambi",
+            [CHILD_PYTHON, cli_script_path, "delete", "delambi",
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2311,7 +2311,7 @@ class TestCliSubprocess:
         # Verify BOTH rows survive
         for fid in (id_a, id_b):
             get_result = subprocess.run(
-                [sys.executable, cli_script_path, "get", fid,
+                [CHILD_PYTHON, cli_script_path, "get", fid,
                  "--db-path", str(cli_db)],
                 capture_output=True, text=True, timeout=60,
             )
@@ -2323,14 +2323,14 @@ class TestCliSubprocess:
         self._seed_memory(cli_db, full_id, "doomed")
 
         delete_result = subprocess.run(
-            [sys.executable, cli_script_path, "delete", full_id,
+            [CHILD_PYTHON, cli_script_path, "delete", full_id,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
         assert delete_result.returncode == 0, f"stderr: {delete_result.stderr}"
 
         get_result = subprocess.run(
-            [sys.executable, cli_script_path, "get", full_id,
+            [CHILD_PYTHON, cli_script_path, "get", full_id,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2352,7 +2352,7 @@ class TestCliSubprocess:
         prefix = "ech0upd"
         assert prefix != full_id  # The whole point: caller passed a prefix
         update_result = subprocess.run(
-            [sys.executable, cli_script_path, "update", prefix,
+            [CHILD_PYTHON, cli_script_path, "update", prefix,
              json.dumps({"context": "after"}),
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
@@ -2373,7 +2373,7 @@ class TestCliSubprocess:
         prefix = "ech0del"
         assert prefix != full_id
         delete_result = subprocess.run(
-            [sys.executable, cli_script_path, "delete", prefix,
+            [CHILD_PYTHON, cli_script_path, "delete", prefix,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2400,7 +2400,7 @@ class TestCliSubprocess:
         assert full_id_upper != full_id_lower  # confirm the input differs
 
         result = subprocess.run(
-            [sys.executable, cli_script_path, "get", full_id_upper,
+            [CHILD_PYTHON, cli_script_path, "get", full_id_upper,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2416,7 +2416,7 @@ class TestCliSubprocess:
         self._seed_memory(cli_db, full_id_lower, "before-case")
 
         update_result = subprocess.run(
-            [sys.executable, cli_script_path, "update", full_id_lower.upper(),
+            [CHILD_PYTHON, cli_script_path, "update", full_id_lower.upper(),
              json.dumps({"context": "after-case"}),
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
@@ -2429,7 +2429,7 @@ class TestCliSubprocess:
 
         # Verify mutation actually landed via lowercase GET
         get_result = subprocess.run(
-            [sys.executable, cli_script_path, "get", full_id_lower,
+            [CHILD_PYTHON, cli_script_path, "get", full_id_lower,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2441,7 +2441,7 @@ class TestCliSubprocess:
         self._seed_memory(cli_db, full_id_lower, "case-doomed")
 
         delete_result = subprocess.run(
-            [sys.executable, cli_script_path, "delete", full_id_lower.upper(),
+            [CHILD_PYTHON, cli_script_path, "delete", full_id_lower.upper(),
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2452,7 +2452,7 @@ class TestCliSubprocess:
 
         # Verify removal via lowercase GET → NOT_FOUND
         get_result = subprocess.run(
-            [sys.executable, cli_script_path, "get", full_id_lower,
+            [CHILD_PYTHON, cli_script_path, "get", full_id_lower,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2504,7 +2504,7 @@ class TestCliSubprocess:
         self._seed_memory(cli_db, id_b, f"Other note also at {sensitive_path}")
 
         result = subprocess.run(
-            [sys.executable, cli_script_path, "get", "scrub00",
+            [CHILD_PYTHON, cli_script_path, "get", "scrub00",
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2530,7 +2530,7 @@ class TestCliSubprocess:
         json_str = json.dumps(memory_dict)
 
         result = subprocess.run(
-            [sys.executable, cli_script_path, "save", "--stdin",
+            [CHILD_PYTHON, cli_script_path, "save", "--stdin",
              "--no-sync", "--db-path", str(cli_db)],
             input=json_str,
             capture_output=True, text=True, timeout=60,
@@ -2545,7 +2545,7 @@ class TestCliSubprocess:
         json_str = json.dumps(memory_dict)
 
         result = subprocess.run(
-            [sys.executable, cli_script_path, "save", "-",
+            [CHILD_PYTHON, cli_script_path, "save", "-",
              "--no-sync", "--db-path", str(cli_db)],
             input=json_str,
             capture_output=True, text=True, timeout=60,
@@ -2557,7 +2557,7 @@ class TestCliSubprocess:
 
     def test_save_invalid_json_exits_2(self, cli_script_path, cli_db):
         result = subprocess.run(
-            [sys.executable, cli_script_path, "save", "not{valid",
+            [CHILD_PYTHON, cli_script_path, "save", "not{valid",
              "--no-sync", "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2572,14 +2572,14 @@ class TestCliSubprocess:
 
         # Save first
         subprocess.run(
-            [sys.executable, cli_script_path, "save", json_str,
+            [CHILD_PYTHON, cli_script_path, "save", json_str,
              "--no-sync", "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
 
         # List
         result = subprocess.run(
-            [sys.executable, cli_script_path, "list",
+            [CHILD_PYTHON, cli_script_path, "list",
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2596,14 +2596,14 @@ class TestCliSubprocess:
 
         # Save first
         subprocess.run(
-            [sys.executable, cli_script_path, "save", json_str,
+            [CHILD_PYTHON, cli_script_path, "save", json_str,
              "--no-sync", "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
 
         # Search
         result = subprocess.run(
-            [sys.executable, cli_script_path, "search", "authentication",
+            [CHILD_PYTHON, cli_script_path, "search", "authentication",
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2628,7 +2628,7 @@ class TestCliSubprocess:
 
     def test_get_not_found_exits_1(self, cli_script_path, cli_db):
         result = subprocess.run(
-            [sys.executable, cli_script_path, "get", "nonexistent_id",
+            [CHILD_PYTHON, cli_script_path, "get", "nonexistent_id",
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2641,14 +2641,14 @@ class TestCliSubprocess:
         for i in range(3):
             memory_dict = make_cli_memory_dict(context=f"limit test {i}")
             subprocess.run(
-                [sys.executable, cli_script_path, "save", json.dumps(memory_dict),
+                [CHILD_PYTHON, cli_script_path, "save", json.dumps(memory_dict),
                  "--no-sync", "--db-path", str(cli_db)],
                 capture_output=True, text=True, timeout=60,
             )
 
         # List with limit=2
         result = subprocess.run(
-            [sys.executable, cli_script_path, "list", "--limit", "2",
+            [CHILD_PYTHON, cli_script_path, "list", "--limit", "2",
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2658,7 +2658,7 @@ class TestCliSubprocess:
 
     def test_save_non_dict_exits_2(self, cli_script_path, cli_db):
         result = subprocess.run(
-            [sys.executable, cli_script_path, "save", '"just a string"',
+            [CHILD_PYTHON, cli_script_path, "save", '"just a string"',
              "--no-sync", "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2668,7 +2668,7 @@ class TestCliSubprocess:
 
     def test_output_is_valid_json(self, cli_script_path, cli_db):
         result = subprocess.run(
-            [sys.executable, cli_script_path, "list",
+            [CHILD_PYTHON, cli_script_path, "list",
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2682,7 +2682,7 @@ class TestCliSubprocess:
 
         # Save
         save_result = subprocess.run(
-            [sys.executable, cli_script_path, "save", json_str,
+            [CHILD_PYTHON, cli_script_path, "save", json_str,
              "--no-sync", "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2691,7 +2691,7 @@ class TestCliSubprocess:
 
         # Update
         update_result = subprocess.run(
-            [sys.executable, cli_script_path, "update", memory_id,
+            [CHILD_PYTHON, cli_script_path, "update", memory_id,
              '{"context": "updated context"}',
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
@@ -2703,7 +2703,7 @@ class TestCliSubprocess:
 
         # Verify via get
         get_result = subprocess.run(
-            [sys.executable, cli_script_path, "get", memory_id,
+            [CHILD_PYTHON, cli_script_path, "get", memory_id,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2718,7 +2718,7 @@ class TestCliSubprocess:
         # update can still emit a plausible success envelope.
         memory_dict = make_cli_memory_dict(context="dash update original")
         save_result = subprocess.run(
-            [sys.executable, cli_script_path, "save", json.dumps(memory_dict),
+            [CHILD_PYTHON, cli_script_path, "save", json.dumps(memory_dict),
              "--no-sync", "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2726,7 +2726,7 @@ class TestCliSubprocess:
         memory_id = json.loads(save_result.stdout)["result"]["memory_id"]
 
         update_result = subprocess.run(
-            [sys.executable, cli_script_path, "update", memory_id, "-",
+            [CHILD_PYTHON, cli_script_path, "update", memory_id, "-",
              "--db-path", str(cli_db)],
             input='{"context": "updated via dash sentinel"}',
             capture_output=True, text=True, timeout=60,
@@ -2737,7 +2737,7 @@ class TestCliSubprocess:
         assert update_output["result"]["memory_id"] == memory_id
 
         get_result = subprocess.run(
-            [sys.executable, cli_script_path, "get", memory_id,
+            [CHILD_PYTHON, cli_script_path, "get", memory_id,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2747,7 +2747,7 @@ class TestCliSubprocess:
 
     def test_update_not_found_exits_1(self, cli_script_path, cli_db):
         result = subprocess.run(
-            [sys.executable, cli_script_path, "update", "nonexistent_id",
+            [CHILD_PYTHON, cli_script_path, "update", "nonexistent_id",
              '{"context": "x"}', "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2761,7 +2761,7 @@ class TestCliSubprocess:
 
         # Save
         save_result = subprocess.run(
-            [sys.executable, cli_script_path, "save", json_str,
+            [CHILD_PYTHON, cli_script_path, "save", json_str,
              "--no-sync", "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2770,7 +2770,7 @@ class TestCliSubprocess:
 
         # Delete
         delete_result = subprocess.run(
-            [sys.executable, cli_script_path, "delete", memory_id,
+            [CHILD_PYTHON, cli_script_path, "delete", memory_id,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2781,7 +2781,7 @@ class TestCliSubprocess:
 
         # Verify deleted via get
         get_result = subprocess.run(
-            [sys.executable, cli_script_path, "get", memory_id,
+            [CHILD_PYTHON, cli_script_path, "get", memory_id,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2791,7 +2791,7 @@ class TestCliSubprocess:
 
     def test_delete_not_found_exits_1(self, cli_script_path, cli_db):
         result = subprocess.run(
-            [sys.executable, cli_script_path, "delete", "nonexistent_id",
+            [CHILD_PYTHON, cli_script_path, "delete", "nonexistent_id",
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2801,7 +2801,7 @@ class TestCliSubprocess:
 
     def test_status_returns_system_info(self, cli_script_path, cli_db):
         result = subprocess.run(
-            [sys.executable, cli_script_path, "status",
+            [CHILD_PYTHON, cli_script_path, "status",
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -2959,7 +2959,7 @@ class TestSearchWindowContainment:
 
     def _search(self, cli_script_path, db_path, *extra):
         result = subprocess.run(
-            [sys.executable, "-c", self._CHILD_WRAPPER, cli_script_path,
+            [CHILD_PYTHON, "-c", self._CHILD_WRAPPER, cli_script_path,
              "search", self.FILLER_QUERY, "--db-path", str(db_path), *extra],
             capture_output=True, text=True, timeout=300,
         )
@@ -3056,7 +3056,7 @@ class TestCliSaveVerificationE2E:
 
         # Save — exit 0 means internal verification passed
         save_result = subprocess.run(
-            [sys.executable, cli_script_path, "save", json_str,
+            [CHILD_PYTHON, cli_script_path, "save", json_str,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -3068,7 +3068,7 @@ class TestCliSaveVerificationE2E:
 
         # Confirm the memory is actually retrievable
         get_result = subprocess.run(
-            [sys.executable, cli_script_path, "get", memory_id,
+            [CHILD_PYTHON, cli_script_path, "get", memory_id,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -3083,7 +3083,7 @@ class TestCliSaveVerificationE2E:
         json_str = json.dumps(memory_dict)
 
         save_result = subprocess.run(
-            [sys.executable, cli_script_path, "save", "--stdin",
+            [CHILD_PYTHON, cli_script_path, "save", "--stdin",
              "--db-path", str(cli_db)],
             input=json_str,
             capture_output=True, text=True, timeout=60,
@@ -3094,7 +3094,7 @@ class TestCliSaveVerificationE2E:
 
         # Verify the saved memory is retrievable
         get_result = subprocess.run(
-            [sys.executable, cli_script_path, "get", memory_id,
+            [CHILD_PYTHON, cli_script_path, "get", memory_id,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -3113,7 +3113,7 @@ class TestCliSaveVerificationE2E:
         json_str = json.dumps(memory_dict)
 
         result = subprocess.run(
-            [sys.executable, cli_script_path, "save", json_str,
+            [CHILD_PYTHON, cli_script_path, "save", json_str,
              "--db-path", str(bad_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -3138,7 +3138,7 @@ class TestCliSaveVerificationE2E:
             json_str = json.dumps(memory_dict)
 
             result = subprocess.run(
-                [sys.executable, cli_script_path, "save", json_str,
+                [CHILD_PYTHON, cli_script_path, "save", json_str,
                  "--db-path", str(cli_db)],
                 capture_output=True, text=True, timeout=60,
             )
@@ -3159,7 +3159,7 @@ class TestCliSaveVerificationE2E:
         json_str = json.dumps(memory_dict)
 
         result = subprocess.run(
-            [sys.executable, cli_script_path, "save", json_str,
+            [CHILD_PYTHON, cli_script_path, "save", json_str,
              "--db-path", str(bad_db)],
             capture_output=True, text=True, timeout=60,
         )
@@ -3658,7 +3658,7 @@ class TestErrorEnvelopeSurvivesASharedStderr:
         assert pending == 2
 
         result = subprocess.run(
-            [sys.executable, cli_script_path, "get", "ambig00",
+            [CHILD_PYTHON, cli_script_path, "get", "ambig00",
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=120,
         )
@@ -3684,7 +3684,7 @@ class TestErrorEnvelopeSurvivesASharedStderr:
         assert pending == 2
 
         result = subprocess.run(
-            [sys.executable, cli_script_path, "list", "--db-path", str(cli_db)],
+            [CHILD_PYTHON, cli_script_path, "list", "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=120,
         )
 
@@ -3811,7 +3811,7 @@ class TestACallerSuppliedPathIsNotCreated:
         assert not absent.exists()
 
         result = subprocess.run(
-            [sys.executable, cli_script_path, "get", "abc1234", "--db-path", str(db)],
+            [CHILD_PYTHON, cli_script_path, "get", "abc1234", "--db-path", str(db)],
             capture_output=True, text=True, timeout=120,
         )
 
@@ -3843,7 +3843,7 @@ class TestACallerSuppliedPathIsNotCreated:
         env.pop("PYTEST_CURRENT_TEST", None)
 
         result = subprocess.run(
-            [sys.executable, cli_script_path, "list"],
+            [CHILD_PYTHON, cli_script_path, "list"],
             capture_output=True, text=True, timeout=120, env=env,
         )
 
@@ -4080,7 +4080,7 @@ def _spawn_with_readerless_pipes(argv, env, break_stdout, break_stderr):
     err_target = target(break_stderr, "err")
 
     proc = subprocess.Popen(
-        [sys.executable] + argv,
+        [CHILD_PYTHON] + argv,
         stdout=out_target,
         stderr=err_target,
         stdin=subprocess.DEVNULL,
@@ -4468,7 +4468,7 @@ class TestCliSyncSubprocess:
 
     def _run(self, cli_script_path, project, *args):
         proc = subprocess.run(
-            [sys.executable, cli_script_path, *args],
+            [CHILD_PYTHON, cli_script_path, *args],
             capture_output=True, text=True, timeout=120, env=self._env(project),
         )
         assert proc.returncode == 0, f"rc={proc.returncode}\n{proc.stderr[:600]}"
@@ -4915,7 +4915,7 @@ class TestEnvelopeEscapesCallerInput:
     @staticmethod
     def _run(cli_script_path, cli_db, argv, stdin_data=None):
         return subprocess.run(
-            [sys.executable, cli_script_path, *argv, "--db-path", str(cli_db)],
+            [CHILD_PYTHON, cli_script_path, *argv, "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60, input=stdin_data,
         )
 
@@ -4957,7 +4957,7 @@ class TestTheUpdateBoundaryRefusesANullIdentity:
     ):
         """The CLI is the ingress this guard exists for; it was unpinned."""
         result = subprocess.run(
-            [sys.executable, cli_script_path, "update", _FULL_ID_WITH_RLO,
+            [CHILD_PYTHON, cli_script_path, "update", _FULL_ID_WITH_RLO,
              "--stdin", "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60,
             input='{"project_id": null}',
@@ -5043,7 +5043,7 @@ class TestTheAmbiguousPrefixEnvelopeEscapesItsPrefix:
 
     @staticmethod
     def _run(cli_script_path, cli_db, verb, prefix):
-        argv = [sys.executable, cli_script_path, verb, prefix]
+        argv = [CHILD_PYTHON, cli_script_path, verb, prefix]
         stdin_data = None
         if verb == "update":
             argv.append("--stdin")
@@ -5412,7 +5412,7 @@ class TestTheCliPrefixResolvesOnlyWithinItsProject:
         env["CLAUDE_PROJECT_DIR"] = str(cli_db.parent)
 
         prefix_run = subprocess.run(
-            [sys.executable, cli_script_path, "get", _PREFIX,
+            [CHILD_PYTHON, cli_script_path, "get", _PREFIX,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60, env=env,
         )
@@ -5424,7 +5424,7 @@ class TestTheCliPrefixResolvesOnlyWithinItsProject:
         # CONTROL: the same row is reachable by its full id, so NOT_FOUND
         # above is the prefix scope, not an absent row.
         full_run = subprocess.run(
-            [sys.executable, cli_script_path, "get", _ROW_B1,
+            [CHILD_PYTHON, cli_script_path, "get", _ROW_B1,
              "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60, env=env,
         )
@@ -5622,7 +5622,7 @@ class TestTheRecordPayloadCarriesStoredIdentitiesRaw:
     @staticmethod
     def _run(cli_script_path, cli_db, argv, stdin_data=None):
         return subprocess.run(
-            [sys.executable, cli_script_path, *argv, "--db-path", str(cli_db)],
+            [CHILD_PYTHON, cli_script_path, *argv, "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60, input=stdin_data,
         )
 
@@ -5785,7 +5785,7 @@ class TestAnUnknownFieldMessageEscapesTheIdOnce:
     @staticmethod
     def _run(cli_script_path, cli_db, argv, stdin_data=None):
         return subprocess.run(
-            [sys.executable, cli_script_path, *argv, "--db-path", str(cli_db)],
+            [CHILD_PYTHON, cli_script_path, *argv, "--db-path", str(cli_db)],
             capture_output=True, text=True, timeout=60, input=stdin_data,
         )
 

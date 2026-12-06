@@ -24,7 +24,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -41,6 +40,7 @@ from shared.project_scope import (
     stays_in_declared_project,
     unknown_root_reason,
 )
+from helpers import CHILD_PYTHON
 
 LEAD = "PACT:pact-orchestrator"
 SESSION_ID = "abababab-1111-4222-8333-444444444444"
@@ -142,7 +142,7 @@ def test_a_session_start_after_the_recovery_leaves_the_global_file_alone(home_wo
         {"session_id": SESSION_ID, "source": "startup", "agent_type": LEAD}
     )
     result = subprocess.run(
-        [sys.executable, str(_HOOK)], input=stdin, cwd=str(home_worktree.main),
+        [CHILD_PYTHON, str(_HOOK)], input=stdin, cwd=str(home_worktree.main),
         env=env, capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stderr[-500:]

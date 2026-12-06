@@ -10,9 +10,9 @@ Used by: pytest. Exercises tests/fixtures/embedding_model_cache.py and its
 from __future__ import annotations
 
 import os
+from helpers import CHILD_PYTHON
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -27,7 +27,7 @@ MARKED_MODULE = "tests/test_memory_layer_composition.py"
 
 def _marked_run(env_changes: dict) -> tuple[int, str]:
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider", "-p", "no:randomly",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider", "-p", "no:randomly",
          "-m", cache_check.MARKER, MARKED_MODULE],
         cwd=PLUGIN_ROOT, env={**os.environ, **env_changes},
         capture_output=True, text=True, timeout=300,

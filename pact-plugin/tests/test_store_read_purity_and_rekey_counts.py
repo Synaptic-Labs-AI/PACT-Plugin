@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 from fixtures.identity_git import assert_outside_repository, make_repo
-from helpers import create_test_schema
+from helpers import create_test_schema, CHILD_PYTHON
 
 CANONICAL = "github.com/o/proj"
 REMOTE = "https://github.com/o/proj.git"
@@ -1004,7 +1004,6 @@ class TestAReadDoesNotCreateAStore:
         read failing, or leaving a file with no tables behind."""
         import os
         import subprocess
-        import sys
 
         import scripts.cli
 
@@ -1018,7 +1017,7 @@ class TestAReadDoesNotCreateAStore:
         if os.environ.get("PACT_TEST_MARKER_DIR"):
             env["PACT_TEST_MARKER_DIR"] = os.environ["PACT_TEST_MARKER_DIR"]
         done = subprocess.run(
-            [sys.executable, scripts.cli.__file__, "list"],
+            [CHILD_PYTHON, scripts.cli.__file__, "list"],
             cwd=tmp_path,
             env=env,
             capture_output=True,

@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import pytest
 from fixtures.identity_git import assert_outside_repository, make_repo
-from helpers import cli_envelope, create_test_schema
+from helpers import create_test_schema
+from memory_cli_envelope import cli_envelope
 from scripts.database import sqlite3
 
 NOW = "2026-01-01T00:00:00+00:00"

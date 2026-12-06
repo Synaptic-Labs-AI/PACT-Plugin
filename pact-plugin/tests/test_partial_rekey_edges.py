@@ -115,7 +115,7 @@ def test_a_one_project_graph_read_does_not_cross_the_kept_edge(tmp_path, monkeyp
     files, stats); the union of both is the positive control that does. RED
     WHEN a scoped read stops checking the far end's project."""
     from fixtures.identity_git import assert_outside_repository, make_repo
-    from helpers import cli_envelope
+    from memory_cli_envelope import cli_envelope
     from scripts import graph
 
     assert_outside_repository(tmp_path)

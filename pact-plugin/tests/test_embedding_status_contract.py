@@ -33,6 +33,7 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 
 from scripts.memory_api import PACTMemory
+from helpers import CHILD_PYTHON
 
 
 @pytest.fixture
@@ -348,7 +349,7 @@ class TestCliStderrStaysCleanOnTheFaultPath:
         # equality instead of a carve-out that would also hide our output.
         env["HF_HUB_VERBOSITY"] = "error"
         return subprocess.run(
-            [sys.executable, "-c", child], capture_output=True, text=True,
+            [CHILD_PYTHON, "-c", child], capture_output=True, text=True,
             timeout=120, env=env,
         )
 
@@ -454,7 +455,7 @@ class TestAmbientWorkingMemorySyncIsRefusedUnderPytest:
         env["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
         env["PYTEST_CURRENT_TEST"] = "test_save_succeeds_while_the_ambient_sync_is_refused (call)"
         proc = subprocess.run(
-            [sys.executable, "-c", child], capture_output=True, text=True,
+            [CHILD_PYTHON, "-c", child], capture_output=True, text=True,
             timeout=120, env=env,
         )
 

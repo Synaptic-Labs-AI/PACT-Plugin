@@ -13,8 +13,8 @@ journalled as `handoff_emit_suppressed` by the process itself.
 
 import json
 import subprocess
-import sys
 from pathlib import Path
+from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).resolve().parents[1] / "hooks"
 EMITTER = HOOKS_DIR / "agent_handoff_emitter.py"
@@ -57,7 +57,7 @@ def _run(home: Path, *, payload_team: str, payload_subject: str):
         "PYTHONDONTWRITEBYTECODE": "1",
     }
     return subprocess.run(
-        [sys.executable, str(EMITTER)],
+        [CHILD_PYTHON, str(EMITTER)],
         input=json.dumps({
             "hook_event_name": "TaskCompleted", "session_id": SID,
             "task_id": "7", "task_subject": payload_subject,

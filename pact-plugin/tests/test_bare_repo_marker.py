@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 from fixtures.identity_git import assert_outside_repository
-from helpers import cli_envelope as _cli
+from memory_cli_envelope import cli_envelope as _cli
 from helpers import create_test_schema
 from scripts.database import sqlite3
 

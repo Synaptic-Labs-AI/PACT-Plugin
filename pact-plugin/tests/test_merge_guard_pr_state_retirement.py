@@ -23,7 +23,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -31,6 +30,7 @@ import pytest
 from merge_guard_post import write_token
 from merge_guard_pre import check_merge_authorization
 from shared.merge_guard_common import extract_command_context
+from helpers import CHILD_PYTHON
 
 _HOOK = Path(__file__).resolve().parent.parent / "hooks" / "merge_guard_post.py"
 _MERGE = "gh pr " + "merge"
@@ -87,7 +87,7 @@ def _post(rig, command, stdout, frame_cwd=None, **env_kw):
         payload["cwd"] = frame_cwd
     started = time.monotonic()
     proc = subprocess.run(
-        [sys.executable, str(_HOOK)],
+        [CHILD_PYTHON, str(_HOOK)],
         input=json.dumps(payload),
         capture_output=True,
         text=True,

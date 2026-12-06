@@ -9,8 +9,8 @@ Used by: the test suite; no production code imports it.
 from __future__ import annotations
 
 import os
+from helpers import CHILD_PYTHON
 import subprocess
-import sys
 from pathlib import Path
 
 CLI = Path(__file__).resolve().parent.parent / "hooks" / "shared" / "backlog.py"
@@ -36,7 +36,7 @@ def _show(tmp_path: Path, **extra: str) -> subprocess.CompletedProcess:
     if os.environ.get("PACT_TEST_MARKER_DIR"):
         env["PACT_TEST_MARKER_DIR"] = os.environ["PACT_TEST_MARKER_DIR"]
     return subprocess.run(
-        [os.path.abspath(sys.executable), str(CLI), "show"],
+        [CHILD_PYTHON, str(CLI), "show"],
         capture_output=True, text=True, timeout=60, env=env, cwd=str(cwd),
     )
 

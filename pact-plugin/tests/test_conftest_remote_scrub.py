@@ -14,13 +14,12 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 import shared.pact_context as pact_context
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
 # Set only in the child run the parent starts; the child test is skipped in
 # every ordinary run.
@@ -47,7 +46,7 @@ def test_scrub_removes_an_exported_cloud_signal():
     env["CLAUDE_CODE_REMOTE"] = "true"
     env[_CHILD_FLAG] = "1"
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider",
          "-p", "no:randomly", "-p", "no:xdist",
          f"{Path(__file__).name}::test_child_sees_the_variable_scrubbed"],
         cwd=str(_PLUGIN_ROOT / "tests"),

@@ -51,10 +51,10 @@ pass both the deny case and the stamped-silent case.
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from helpers import CHILD_PYTHON
 
 _HOOK = Path(__file__).parent.parent / "hooks" / "handoff_ordering_gate.py"
 
@@ -186,7 +186,7 @@ def _run_hook(env, frame, *, mode):
     run_env = dict(env)
     run_env["PACT_DISPATCH_VARIETY_MODE"] = mode
     result = subprocess.run(
-        [sys.executable, str(_HOOK)],
+        [CHILD_PYTHON, str(_HOOK)],
         input=frame,
         capture_output=True,
         text=True,

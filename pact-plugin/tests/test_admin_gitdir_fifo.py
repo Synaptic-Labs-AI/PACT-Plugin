@@ -12,10 +12,10 @@ time limit (`_within`), which releases a blocked open before it fails.
 """
 
 import json
+from helpers import CHILD_PYTHON
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -60,7 +60,7 @@ def test_project_id_show_from_an_admin_dir_does_not_block(tmp_path, kind):
     hanging. The regular file is the control that the route reads it: it
     resolves the main checkout, which the FIFO cannot give."""
     admin = _admin_dir(tmp_path, kind)
-    result = subprocess.run([sys.executable, str(CLI), "project-id", "show"], cwd=str(admin),
+    result = subprocess.run([CHILD_PYTHON, str(CLI), "project-id", "show"], cwd=str(admin),
                             env=_env(tmp_path), capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     shown = json.loads(result.stdout)["result"]
@@ -81,7 +81,7 @@ def test_the_project_memory_root_from_an_admin_dir_does_not_block(tmp_path, kind
         "print(memory_root_of(sys.argv[1])[0])"
     )
     env = {**_env(tmp_path), "PYTHONPATH": str(HOOKS)}
-    result = subprocess.run([sys.executable, "-c", code, str(admin)],
+    result = subprocess.run([CHILD_PYTHON, "-c", code, str(admin)],
                             env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     expected = str((tmp_path / "main").resolve()) if kind == "regular" else "None"
@@ -128,7 +128,7 @@ def test_the_old_git_listing_skips_a_fifo_admin_gitdir(tmp_path, kind):
         os.mkfifo(other)
     env = {**_env(tmp_path), "PYTHONPATH": str(HOOKS)}
     result = subprocess.run(
-        [sys.executable, "-c", _WITHOUT_THE_Z_LISTING, str(tmp_path / "wt")],
+        [CHILD_PYTHON, "-c", _WITHOUT_THE_Z_LISTING, str(tmp_path / "wt")],
         env=env, capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stderr

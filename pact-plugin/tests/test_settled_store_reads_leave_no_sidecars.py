@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 from fixtures.identity_git import assert_outside_repository, make_repo
-from helpers import cli_envelope, create_test_schema
+from helpers import create_test_schema
+from memory_cli_envelope import cli_envelope
 from scripts.database import sqlite3
 
 REMOTE = "https://github.com/o/proj.git"

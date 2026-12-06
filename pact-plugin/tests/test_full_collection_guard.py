@@ -22,13 +22,12 @@ import json
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 import ci_contract
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
 GUARD = Path("scripts") / "verify_full_collection.py"
 ANCHOR = Path("pact-plugin") / "tests" / "test_ci_collection_scope.py"
@@ -118,7 +117,7 @@ def _run_guard(rig, args=(), env_overrides=None):
     env = env_without_pytest_vars()
     env.update(env_overrides or {})
     proc = subprocess.run(
-        [sys.executable, str(rig / GUARD), *args], cwd=str(rig),
+        [CHILD_PYTHON, str(rig / GUARD), *args], cwd=str(rig),
         capture_output=True, text=True, timeout=300, env=env)
     return proc, proc.stdout + proc.stderr
 

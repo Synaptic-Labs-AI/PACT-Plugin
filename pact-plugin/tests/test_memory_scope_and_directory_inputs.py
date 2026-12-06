@@ -14,11 +14,11 @@ Location: pact-plugin/tests/test_memory_scope_and_directory_inputs.py
 from __future__ import annotations
 
 import ast
+from helpers import CHILD_PYTHON
 import json
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -112,7 +112,7 @@ def test_a_hook_stays_alive_with_an_unusable_memory_directory(tmp_path, hook):
         if value is not None:
             env[config.MEMORY_DIR_ENV] = value
         proc = subprocess.run(
-            [sys.executable, str(_HOOKS / hook)], input=payload, env=env,
+            [CHILD_PYTHON, str(_HOOKS / hook)], input=payload, env=env,
             cwd=str(tmp_path), capture_output=True, text=True, timeout=120,
         )
         assert "Traceback" not in proc.stderr, proc.stderr
@@ -416,7 +416,7 @@ def test_a_relative_marker_directory_does_not_follow_the_working_directory(tmp_p
     """Read at import in a fresh interpreter, as the CLI's child processes do."""
     env = {**os.environ, memory_init.MARKER_DIR_ENV: "markers", "PYTHONPATH": str(_SKILL_ROOT)}
     proc = subprocess.run(
-        [sys.executable, "-c",
+        [CHILD_PYTHON, "-c",
          "from scripts import memory_init; print(memory_init._MARKER_DIR)"],
         cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60,
     )

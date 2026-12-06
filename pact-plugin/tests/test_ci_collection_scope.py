@@ -81,7 +81,7 @@ from pathlib import Path
 import pytest
 
 import ci_contract
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
 # The two collection roots pytest resolves from `pact-plugin/`, and the pytest
 # config filenames that can carry a `testpaths` entry. Both directories are
@@ -345,7 +345,7 @@ def _collect_node_ids(args, cwd):
     what pytest DOES, not about what an argument list should imply.
     """
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q",
+        [CHILD_PYTHON, "-m", "pytest", "--collect-only", "-q",
          "-p", "no:cacheprovider", "-p", "no:randomly", *args],
         cwd=str(cwd), capture_output=True, text=True, timeout=300,
         # No PYTEST_* name from the shell that runs the suite reaches the child.
@@ -709,7 +709,7 @@ class TestTheFastManifestNamesRealCorpusFiles:
         )
 
         proc = subprocess.run(
-            [sys.executable, str(cli), "--check"], cwd=str(repo_root),
+            [CHILD_PYTHON, str(cli), "--check"], cwd=str(repo_root),
             capture_output=True, text=True, timeout=120)
         assert proc.returncode == 0, (
             f"scripts/fast_suite_args.py --check exited {proc.returncode}.\n"
@@ -724,7 +724,7 @@ class TestTheFastManifestNamesRealCorpusFiles:
         outside.write_bytes(source.read_bytes())
         cli = repo_root / "scripts" / "fast_suite_args.py"
         proc = subprocess.run(
-            [sys.executable, str(cli), "--repo-root", str(repo_root),
+            [CHILD_PYTHON, str(cli), "--repo-root", str(repo_root),
              "--manifest", str(outside), "--check"],
             cwd=str(tmp_path), capture_output=True, text=True, timeout=120)
         assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -1134,7 +1134,19 @@ EXPECTED_EXCLUSIONS = (
       'skills/pact-memory/scripts/working_memory.py'),
      'archive-pin corpus census over CLAUDE.md fixtures'),
     ('tests/test_clock_shift_instrument.py',
-     (),
+     ('hooks/pin_caps.py',
+      'hooks/shared/background_work.py',
+      'hooks/shared/claude_md_manager.py',
+      'hooks/shared/claude_md_markers.py',
+      'hooks/shared/constants.py',
+      'hooks/shared/gh_helpers.py',
+      'hooks/shared/merge_guard_common.py',
+      'hooks/shared/pact_context.py',
+      'hooks/shared/project_scope.py',
+      'hooks/shared/session_journal.py',
+      'hooks/shared/session_resume.py',
+      'hooks/shared/stale_session.py',
+      'hooks/staleness.py'),
      'clock-shift instrument subprocess probes'),
     ('tests/test_pin_caps_gate_credit.py',
      ('hooks/missed_wake_scan.py',

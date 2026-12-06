@@ -20,6 +20,7 @@ other rewording of the same claim passes it.
 """
 
 import re
+from helpers import CHILD_PYTHON
 from pathlib import Path
 
 import pytest
@@ -210,7 +211,6 @@ class TestExitCodeTableMatchesTheCli:
     def _run(self, tmp_path, *args, test_process=False):
         import os
         import subprocess
-        import sys
 
         env = dict(os.environ)
         env.pop("PYTEST_CURRENT_TEST", None)
@@ -221,7 +221,7 @@ class TestExitCodeTableMatchesTheCli:
         (project / ".claude").mkdir(parents=True, exist_ok=True)
         env["CLAUDE_PROJECT_DIR"] = str(project)
         return subprocess.run(
-            [sys.executable, str(self.CLI), *args],
+            [CHILD_PYTHON, str(self.CLI), *args],
             capture_output=True, text=True, timeout=120, env=env, cwd=project,
         )
 
@@ -700,7 +700,6 @@ class TestLegacyScopeStatesAreDocumented:
         import json
         import os
         import subprocess
-        import sys
 
         from fixtures.identity_git import make_repo
 
@@ -711,7 +710,7 @@ class TestLegacyScopeStatesAreDocumented:
         env = dict(os.environ, PACT_TEST_MEMORY_DIR=str(home), CLAUDE_PROJECT_DIR=str(repo))
         env.pop("PYTEST_CURRENT_TEST", None)
         result = subprocess.run(
-            [sys.executable, str(SCRIPTS / "cli.py"), "project-id", "show"],
+            [CHILD_PYTHON, str(SCRIPTS / "cli.py"), "project-id", "show"],
             capture_output=True, text=True, timeout=120, env=env, cwd=repo,
         )
         assert result.returncode == 0, result.stderr
@@ -1464,7 +1463,6 @@ def null_rig(tmp_path_factory):
     import types
     import shutil
     import subprocess
-    import sys
 
     base = tmp_path_factory.mktemp("null_override_matrix")
     home, mem = base / "home", base / "mem"
@@ -1486,7 +1484,7 @@ def null_rig(tmp_path_factory):
         if declared is not None:
             env["CLAUDE_PROJECT_DIR"] = str(declared)
         return subprocess.run(
-            [sys.executable, str(cli_path), *argv, "--db-path", str(store)],
+            [CHILD_PYTHON, str(cli_path), *argv, "--db-path", str(store)],
             cwd=cwd, env=env, capture_output=True, text=True, timeout=60,
         )
 
@@ -2267,7 +2265,6 @@ def override_cli_anchors(tmp_path_factory):
     import json
     import os
     import subprocess
-    import sys
 
     from fixtures import identity_routes as routes
 
@@ -2277,7 +2274,7 @@ def override_cli_anchors(tmp_path_factory):
     store = mem / "memory.db"
     env0 = {"PATH": os.environ["PATH"], "HOME": str(base_root), "PACT_TEST_MEMORY_DIR": str(mem),
             "GIT_CONFIG_NOSYSTEM": "1"}
-    setup = subprocess.run([sys.executable, str(SCRIPTS / "cli.py"), "setup", "--db-path", str(store)],
+    setup = subprocess.run([CHILD_PYTHON, str(SCRIPTS / "cli.py"), "setup", "--db-path", str(store)],
                            cwd=base_root, env=env0, capture_output=True, text=True, timeout=60)
     assert setup.returncode == 0, setup.stderr
     # route -> (cwd, CLAUDE_PROJECT_DIR, GIT_CEILING_DIRECTORIES), given target/elsewhere
@@ -2308,7 +2305,7 @@ def override_cli_anchors(tmp_path_factory):
             if ceiling is not None:
                 env["GIT_CEILING_DIRECTORIES"] = str(ceiling)
             out = subprocess.run(
-                [sys.executable, str(SCRIPTS / "cli.py"), "project-id", "show", "--db-path", str(store)],
+                [CHILD_PYTHON, str(SCRIPTS / "cli.py"), "project-id", "show", "--db-path", str(store)],
                 cwd=cwd, env=env, capture_output=True, text=True, timeout=60,
             )
             ignored = json.loads(out.stdout)["result"].get("override_ignored")

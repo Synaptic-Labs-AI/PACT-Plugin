@@ -23,13 +23,13 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from clock_shift.clock_shift_env import carry_clock_shift
 from shared.pact_context import LEAD_AGENT_TYPES
 from track_files import _POST_MERGE_REMINDER
+from helpers import CHILD_PYTHON
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 HOOK = HOOKS / "track_files.py"
@@ -72,11 +72,11 @@ def _run(root: Path, frame: dict, *, prelude: str | None = None) -> subprocess.C
     """Run the real hook. With a prelude, run it in a wrapper that executes the
     prelude first and then the hook file as __main__."""
     if prelude is None:
-        argv = [sys.executable, str(HOOK)]
+        argv = [CHILD_PYTHON, str(HOOK)]
         env = _env(root)
     else:
         code = f"{prelude}\nimport runpy\nrunpy.run_path({str(HOOK)!r}, run_name='__main__')\n"
-        argv = [sys.executable, "-c", code]
+        argv = [CHILD_PYTHON, "-c", code]
         env = _env(root, PYTHONPATH=str(HOOKS))
     return subprocess.run(
         argv, input=json.dumps(frame), capture_output=True, text=True, env=env,

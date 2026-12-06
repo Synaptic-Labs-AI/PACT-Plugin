@@ -20,7 +20,7 @@ from fixtures.identity_git import (
     make_separate_git_dir_repo,
     write_common_dir_override,
 )
-from helpers import create_test_schema
+from helpers import create_test_schema, CHILD_PYTHON
 from scripts.database import sqlite3
 
 UNREPRESENTABLE = "https://host.example/own%ZZr/repo"
@@ -575,7 +575,6 @@ class TestAPrintedCommandRuns:
     ):
         import shlex
         import subprocess
-        import sys
 
         from scripts import memory_api
 
@@ -589,7 +588,7 @@ class TestAPrintedCommandRuns:
         command = show["result"]["legacy_scope"]["rekey"]
         assert command and "--to=" in command
         argv = shlex.split(command)
-        argv[0] = sys.executable
+        argv[0] = CHILD_PYTHON
         proc = subprocess.run(
             argv, capture_output=True, text=True, cwd=str(repo), timeout=120,
             env=dict(os.environ),
@@ -1812,7 +1811,6 @@ class TestAPrintedRekeyCommandRunsAsPrinted:
         RED WHEN the command is quoted in a way a shell still expands (double
         quotes), which a split by `shlex` in this process would not show."""
         import subprocess
-        import sys
 
         folder = "pro$HOME`echo x`j"
         _clear_disclosure_memos()
@@ -1826,7 +1824,7 @@ class TestAPrintedRekeyCommandRunsAsPrinted:
         # THE COMMAND IS RUN AS PRINTED, "python3" included; the interpreter
         # running this test is put first on the child's PATH so that name is
         # it, whatever else the caller's PATH holds.
-        here = os.path.dirname(sys.executable)
+        here = os.path.dirname(CHILD_PYTHON)
         assert os.path.exists(os.path.join(here, "python3")), here  # control: the name resolves there
         done = subprocess.run(
             ["sh", "-c", text], cwd=repo, capture_output=True, text=True, timeout=120,
@@ -2733,7 +2731,6 @@ class TestEachCliCommandAsksGitEachQuestionOnce:
     def test_no_command_repeats_a_git_question(self, identity_env, layout):
         import shutil
         import subprocess
-        import sys
 
         from fixtures.identity_git import make_worktree, run_git
 
@@ -2788,7 +2785,7 @@ class TestEachCliCommandAsksGitEachQuestionOnce:
             if argv[0] != "project-file":
                 argv = [*argv, "--db-path", str(db)]
             done = subprocess.run(
-                [sys.executable, str(cli), *argv], env=env, cwd=str(where or start), capture_output=True,
+                [CHILD_PYTHON, str(cli), *argv], env=env, cwd=str(where or start), capture_output=True,
                 text=True, timeout=120, input=None if document is None else json.dumps(document),
             )
             questions = []

@@ -10,9 +10,9 @@ Used by: the test suite; no production code imports it.
 from __future__ import annotations
 
 import json
+from helpers import CHILD_PYTHON
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -65,7 +65,7 @@ def ended(tmp_path):
             HOME=str(tmp_path),
         )
         done = subprocess.run(
-            [os.path.abspath(sys.executable), str(HOOK)],
+            [CHILD_PYTHON, str(HOOK)],
             input=json.dumps({"session_id": CURRENT}),
             capture_output=True, text=True, timeout=60, env=env, cwd=str(project),
         )

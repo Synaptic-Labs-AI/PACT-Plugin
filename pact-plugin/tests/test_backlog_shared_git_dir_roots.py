@@ -9,9 +9,9 @@ Used by: pytest. Real repos, real git, `backlog.py` run as its own process.
 """
 
 import json
+from helpers import CHILD_PYTHON
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 BACKLOG = Path(__file__).resolve().parent.parent / "hooks" / "shared" / "backlog.py"
@@ -32,7 +32,7 @@ def _write(tmp_path, start, store):
     env.update(HOME=str(tmp_path / "home"), CLAUDE_CONFIG_DIR=str(tmp_path / "home" / ".claude"),
                CLAUDE_PROJECT_DIR=str(start))
     result = subprocess.run(
-        [sys.executable, str(BACKLOG), "--backlog-dir", str(store), "add", "x"],
+        [CHILD_PYTHON, str(BACKLOG), "--backlog-dir", str(store), "add", "x"],
         env=env, cwd=str(start), capture_output=True, text=True, timeout=60,
     )
     assert (result.returncode, result.stderr) == (0, ""), result.stderr
