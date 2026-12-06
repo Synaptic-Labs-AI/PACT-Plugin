@@ -20,12 +20,12 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from helpers import CHILD_PYTHON
 
 
 HOOK_PATH = str(Path(__file__).parent.parent / "hooks" / "precompact_state_reminder.py")
@@ -44,7 +44,7 @@ def run_hook(
     None, the subprocess inherits the current environment (prior behavior).
     """
     return subprocess.run(
-        [sys.executable, HOOK_PATH],
+        [CHILD_PYTHON, HOOK_PATH],
         input=stdin_data or "",
         capture_output=True,
         text=True,

@@ -72,14 +72,14 @@ _EXCLUSION_KEYS = frozenset({
     "path", "displayed_seconds", "tests", "mechanism", "production_seams",
 })
 
-# The ten discovery/isolation guards are ALWAYS retained, and the loader pins
-# their IDENTITIES, not merely their number. A count-only check is a hole with
-# exactly the shape it looks like it closes: a manifest could name ten other
-# files as guards and move a real guard into `exclusions`, and the
+# The eleven pinned guards are ALWAYS retained, and the loader pins their
+# IDENTITIES, not merely their number. A count-only check is a hole with
+# exactly the shape it looks like it closes: a manifest could name eleven
+# other files as guards and move a real guard into `exclusions`, and the
 # guard-in-exclusions rule -- which only tests membership against the
 # substituted list -- would accept it. The fast lane would then silently skip
-# the module that protects instruction-file content. Ten entries is not the
-# property; the RIGHT ten is. Changing this set is a reviewed change to the
+# the module that protects instruction-file content. Eleven entries is not the
+# property; the RIGHT eleven is. Changing this set is a reviewed change to the
 # manifest AND this constant, in the same commit.
 EXPECTED_GUARD_FILES = frozenset({
     "tests/test_ci_collection_scope.py",
@@ -92,6 +92,7 @@ EXPECTED_GUARD_FILES = frozenset({
     "tests/test_memory_store_isolation.py",
     "skills/pact-handoff-harvest/test_skill_loading_harvest.py",
     "skills/pact-agent-teams/test_skill_loading_agent_teams.py",
+    "tests/test_absolute_interpreter_launches.py",
 })
 
 EXPECTED_EXCLUSION_COUNT = 24
@@ -432,8 +433,8 @@ def _validate_guard_files(entries: object, plugin_root: Path,
         unexpected = sorted(seen - EXPECTED_GUARD_FILES)
         errors.append(
             "guard_files: the guard set changed. Missing: "
-            f"{missing}. Unexpected: {unexpected}. The ten discovery/"
-            "isolation guards are always retained; substituting another file "
+            f"{missing}. Unexpected: {unexpected}. The eleven pinned "
+            "guards are always retained; substituting another file "
             "lets a real guard be moved into exclusions without tripping the "
             "membership rule. Update EXPECTED_GUARD_FILES only in a reviewed "
             "manifest change."
@@ -600,7 +601,7 @@ def load_manifest(path: Path, plugin_root: Path | None = None,
         if exclusion.path in guard_set:
             errors.append(
                 f"exclusions: {exclusion.path!r} is also a guard file. The "
-                f"ten guards are always retained."
+                f"eleven guards are always retained."
             )
 
     if errors:
@@ -2326,6 +2327,14 @@ _IO_BUILTINS = frozenset({
 _TMP_FIXTURES = frozenset({
     "tmp_path", "tmp_path_factory", "tmpdir", "tmpdir_factory",
 })
+# Program spellings that name the running interpreter: sys.executable and the
+# helpers constant. canonical() resolves an imported bare CHILD_PYTHON to the
+# module-qualified spelling; a bare spelling that resolves to itself is the
+# constant only while every file-wide binding of it is the helpers attribute
+# (see file_wide_child_python_alias).
+_INTERPRETER_PROGRAMS = frozenset({
+    "sys.executable", "helpers.CHILD_PYTHON",
+})
 # Attribute reads and calls on I/O modules that pass no location.
 _ZERO_ARG_CONFINED = frozenset({
     "os.sep", "os.pathsep", "os.linesep", "os.name", "os.environ.copy",
@@ -2562,7 +2571,9 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         repository path outside the plugin.
     Confined values: tmp fixtures and tempfile results, __file__ anchors
     inside the plugin (not at an injection site), confined strings,
-    sys.executable, and values built only from those.
+    sys.executable, an imported ``helpers.CHILD_PYTHON`` constant (or a bare
+    name every binding of which is that attribute), and values built only
+    from those.
     """
     repo_root = plugin_root.parent
     reasons: list[str] = []
@@ -2673,6 +2684,41 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 return True
         return False
 
+    def _module_root_shadowed(node: ast.AST) -> bool:
+        """True when the root name of a module-rooted spelling is not provably
+        the imported module: a parameter or local assignment in an enclosing
+        scope, a parameter of an enclosing lambda (its BODY only; a default is
+        evaluated outside the lambda scope), or a file-wide global/nonlocal
+        declaration of the name. Imports are not shadows. A scope with no
+        recorded ancestor is a top-level scope (function or class), so the
+        walk falls back to the module scope and consults its bindings too.
+
+        Residual: a rebinding performed through ``globals()['sys'] = ...`` is
+        not consulted here, and a lambda ``*args``/``**kwargs`` parameter is
+        not a name that can spell the module.
+        """
+        root = root_name(node)
+        if not isinstance(root, ast.Name):
+            return False
+        current = scope_of.get(id(node), tree)
+        while current is not None:
+            if root.id in params(current) or root.id in bindings_of(current):
+                return True
+            if current is module_scope:
+                break
+            current = enclosing.get(id(current), module_scope)
+        walk = node
+        while id(walk) in parents:
+            parent = parents[id(walk)]
+            if (isinstance(parent, ast.Lambda) and walk is parent.body
+                    and root.id in params(parent)):
+                return True
+            walk = parent
+        return any(
+            isinstance(declaration, (ast.Global, ast.Nonlocal))
+            and root.id in declaration.names
+            for declaration in ast.walk(tree))
+
     def confined(expr: ast.AST, local: set[str], anchors: bool = True) -> bool:
         """Built only from confined names and strings. With anchors=False a
         __file__ anchor is not confined: an injected checkout path lets the
@@ -2681,7 +2727,36 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             return False
         inner_parents = {id(child): node for node in ast.walk(expr)
                          for child in ast.iter_child_nodes(node)}
+        # A PROVEN constant is confined in ANY position, not only when it is
+        # the whole expression: os.path.dirname(CHILD_PYTHON) and a Popen
+        # result built from it must keep their analysis. Accepting an
+        # attribute spelling also covers its root Name, which the walk would
+        # otherwise reject as a bare module object.
+        proven_spellings = set()
         for sub in ast.walk(expr):
+            if isinstance(sub, (ast.Name, ast.Attribute)):
+                spelling = canonical(sub)
+                if spelling in ("CHILD_PYTHON", "helpers.CHILD_PYTHON"):
+                    if (helpers_binding_proven(sub)
+                            or (isinstance(sub, ast.Name)
+                                and file_wide_child_python_alias(sub.id))):
+                        proven_spellings.add(id(sub))
+                        if (isinstance(sub, ast.Attribute)
+                                and isinstance(sub.value, ast.Name)):
+                            proven_spellings.add(id(sub.value))
+        for sub in ast.walk(expr):
+            if id(sub) in proven_spellings:
+                continue
+            if (isinstance(sub, (ast.Name, ast.Attribute)) and io_rooted(sub)
+                    and _module_root_shadowed(sub)):
+                # A parameter or local named sys/os/... is not the module, so
+                # its spellings pass no location.
+                return False
+            if isinstance(sub, (ast.Name, ast.Attribute)):
+                spelling = canonical(sub)
+                if spelling in ("CHILD_PYTHON", "helpers.CHILD_PYTHON"):
+                    # A shadowing binding is not the constant anywhere.
+                    return False
             if isinstance(sub, (ast.Name, ast.Attribute)) and io_rooted(sub):
                 parent = inner_parents.get(id(sub))
                 if not ((isinstance(parent, ast.Attribute)
@@ -2803,6 +2878,12 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
     scope_of: dict[int, ast.AST] = {}
     nodes_by_scope: dict[int, list[ast.AST]] = {id(tree): []}
     enclosing: dict[int, ast.AST] = {}
+    # Lambdas are not scopes in this pass, so provenance needs the ancestor
+    # chain to see a lambda parameter that shadows an imported name.
+    parents: dict[int, ast.AST] = {
+        id(child): node for node in ast.walk(tree)
+        for child in ast.iter_child_nodes(node)
+    }
     scopes: list[ast.AST] = [tree]
     stack: list[tuple[ast.AST, ast.AST]] = [(tree, tree)]
     while stack:
@@ -2819,6 +2900,9 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             else:
                 stack.append((child, scope))
     bindings_cache: dict[int, dict[str, list[ast.AST | None]]] = {}
+    rebinding_cache: dict[str, bool] = {}
+    alias_cache: dict[str, bool] = {}
+    helpers_proven_cache: dict[int, bool] = {}
 
     def bindings_of(scope: ast.AST) -> dict[str, list[ast.AST | None]]:
         if id(scope) not in bindings_cache:
@@ -2919,6 +3003,18 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                             if isinstance(element, ast.Name):
                                 found.setdefault(element.id, []).append(
                                     item.context_expr)
+            elif isinstance(node, ast.ExceptHandler):
+                # `except X as name` binds a value no rule can judge.
+                if node.name is not None:
+                    found.setdefault(node.name, []).append(None)
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+                # `case name`, `case X as name`, and `case [*name]`.
+                if node.name is not None:
+                    found.setdefault(node.name, []).append(None)
+            elif isinstance(node, ast.MatchMapping):
+                # `case {**name}`.
+                if node.rest is not None:
+                    found.setdefault(node.rest, []).append(None)
             elif (isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
                     and isinstance(node.func.value, ast.Name)
@@ -2967,6 +3063,394 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         names += [arg.arg for arg in (arguments.vararg, arguments.kwarg)
                   if arg is not None]
         return names
+
+    def bound_names(target: ast.AST) -> set[str]:
+        """Every name an assignment-compatible target binds."""
+        if isinstance(target, ast.Name):
+            return {target.id}
+        if isinstance(target, (ast.Tuple, ast.List)):
+            names: set[str] = set()
+            for element in target.elts:
+                names |= bound_names(element)
+            return names
+        if isinstance(target, ast.Starred):
+            return bound_names(target.value)
+        return set()
+
+    def module_aliases(name: str) -> set[str]:
+        """Same-file names bound to ``name`` by ``import <name> as <alias>``."""
+        aliases: set[str] = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Import):
+                continue
+            for alias in node.names:
+                if alias.name == name and alias.asname:
+                    aliases.add(alias.asname)
+        return aliases
+
+    def _attribute_write(target: ast.AST, names: set[str]) -> bool:
+        """True when ``target`` writes an attribute of any of ``names``.
+
+        ``names`` holds the module root and every same-file alias bound by
+        ``import <module> as <alias>``. Covers a plain attribute target, a
+        ``name.__dict__[...]`` target and a ``vars(name)[...]`` target; every
+        spelling reaches the same module attribute, and a dynamic subscript
+        key can name any attribute.
+        """
+        if (isinstance(target, ast.Subscript)
+                and isinstance(target.value, ast.Attribute)
+                and target.value.attr == "__dict__"
+                and isinstance(target.value.value, ast.Name)
+                and target.value.value.id in names):
+            return True
+        if (isinstance(target, ast.Subscript)
+                and isinstance(target.value, ast.Call)
+                and isinstance(target.value.func, ast.Name)
+                and target.value.func.id == "vars"
+                and len(target.value.args) == 1
+                and isinstance(target.value.args[0], ast.Name)
+                and target.value.args[0].id in names):
+            return True
+        return (isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id in names)
+
+    def _indirect_attribute_write(node: ast.AST, names: set[str]) -> bool:
+        """A call spelling of an attribute write on any of ``names``.
+
+        ``X.setattr(name, '<constant>', ...)`` and
+        ``name.__dict__.update(...)`` both reach the same module attribute;
+        the update form refuses every key (fail-closed).
+        """
+        func = node.func
+        is_setattr = (
+            (isinstance(func, ast.Name) and func.id == "setattr")
+            or (isinstance(func, ast.Attribute) and func.attr == "setattr")
+        )
+        if (is_setattr
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in names
+                and isinstance(node.args[1], ast.Constant)
+                and isinstance(node.args[1].value, str)):
+            return True
+        return (
+            isinstance(func, ast.Attribute)
+            and func.attr == "update"
+            and isinstance(func.value, ast.Attribute)
+            and func.value.attr == "__dict__"
+            and isinstance(func.value.value, ast.Name)
+            and func.value.value.id in names
+        )
+
+    def _enclosing_scope_is_module(node: ast.AST) -> bool:
+        """True when no function or class body encloses ``node``. A missing
+        ancestor counts as module, so a module-namespace write cannot
+        escape."""
+        current = parents.get(id(node))
+        while current is not None:
+            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                    ast.ClassDef)):
+                return False
+            current = parents.get(id(current))
+        return True
+
+    def _dynamic_namespace_write(target: ast.AST) -> bool:
+        """A write through ``globals()``, ``locals()`` or no-argument
+        ``vars()`` subscripting. ``globals()`` names the module namespace at
+        any scope; ``locals()`` and no-argument ``vars()`` name it only at
+        module scope, because a function or class body's ``locals()`` is
+        that scope's own namespace. ``vars(obj)`` names another object's
+        namespace and is not modelled."""
+        if not (
+            isinstance(target, ast.Subscript)
+            and isinstance(target.value, ast.Call)
+            and isinstance(target.value.func, ast.Name)
+            and target.value.func.id in {"globals", "locals", "vars"}
+            and not target.value.args
+            and not target.value.keywords
+        ):
+            return False
+        if target.value.func.id == "globals":
+            return True
+        return _enclosing_scope_is_module(target)
+
+    def _module_namespace_expression(node: ast.AST) -> bool:
+        """An expression naming the module's own namespace: ``globals()`` at
+        any scope, ``locals()``/no-argument ``vars()`` at module scope, and
+        ``sys.modules[__name__]``."""
+        if (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in {"globals", "locals", "vars"}
+                and not node.args and not node.keywords):
+            if node.func.id == "globals":
+                return True
+            return _enclosing_scope_is_module(node)
+        return (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.slice, ast.Name)
+            and node.slice.id == "__name__"
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr == "modules"
+            and isinstance(node.value.value, ast.Name)
+            and node.value.value.id in io_names)
+
+    def _dynamic_namespace_call_write(node: ast.AST) -> bool:
+        """A module-namespace write through ``.update(...)``,
+        ``.setdefault(...)``, ``.__setitem__(...)`` or ``setattr(...)``.
+        Fail-closed like the subscript spelling: every key or name the call
+        may bind counts."""
+        if not isinstance(node, ast.Call):
+            return False
+        func = node.func
+        if (isinstance(func, ast.Attribute)
+                and func.attr in ("update", "setdefault", "__setitem__")):
+            return _module_namespace_expression(func.value)
+        return (
+            isinstance(func, ast.Name)
+            and func.id == "setattr"
+            and bool(node.args)
+            and _module_namespace_expression(node.args[0]))
+
+    def _file_wide_rebinding_uncached(name: str) -> bool:
+        """True when ``name`` is rebound anywhere in the file.
+
+        The scope-chain walk cannot see a sibling function's global/nonlocal
+        rebinding, so the proof must be file-wide and fail-closed, mirroring
+        the AST guard's model. The establishing imports are not rebindings.
+        An attribute write on the name's object counts too, including the
+        ``X.setattr(name, '<constant>', ...)`` and
+        ``name.__dict__.update(...)`` call spellings, and a write through any
+        same-file alias bound by ``import <name> as <alias>`` reaches the
+        same object. A module-scope ``globals()``, ``locals()`` or no-argument
+        ``vars()`` subscript write counts as well: the proofs read attribute
+        spellings, and these writes change what they supply; the same write
+        inside a function or class body names that scope and does not count.
+        """
+        write_names = {name} | module_aliases(name)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Global, ast.Nonlocal)):
+                if name in node.names:
+                    return True
+            elif isinstance(node, ast.Assign):
+                if any(name in bound_names(target)
+                       or _attribute_write(target, write_names)
+                       or _dynamic_namespace_write(target)
+                       for target in node.targets):
+                    return True
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                if (name in bound_names(node.target)
+                        or _attribute_write(node.target, write_names)
+                        or _dynamic_namespace_write(node.target)):
+                    return True
+            elif isinstance(node, ast.NamedExpr):
+                if name in bound_names(node.target):
+                    return True
+            elif isinstance(node, ast.Call):
+                if (_indirect_attribute_write(node, write_names)
+                        or _dynamic_namespace_call_write(node)):
+                    return True
+            elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+                if name in bound_names(node.target):
+                    return True
+            elif isinstance(node, ast.withitem):
+                if (node.optional_vars is not None
+                        and name in bound_names(node.optional_vars)):
+                    return True
+            elif isinstance(node, ast.ExceptHandler):
+                if node.name == name:
+                    return True
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+                if node.name == name:
+                    return True
+            elif isinstance(node, ast.MatchMapping):
+                if node.rest == name:
+                    return True
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                   ast.ClassDef)):
+                if node.name == name:
+                    return True
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    bound = (alias.asname or alias.name).split(".")[0]
+                    if bound != name:
+                        continue
+                    if (alias.name == "helpers"
+                            and alias.asname in (None, name)):
+                        continue
+                    return True
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if alias.name == "*":
+                        # A star import may bind any name in this file.
+                        return True
+                    if (alias.asname or alias.name) != name:
+                        continue
+                    if (node.module == "helpers"
+                            and alias.name == "CHILD_PYTHON"):
+                        continue
+                    return True
+        return False
+
+    def file_wide_rebinding(name: str) -> bool:
+        if name not in rebinding_cache:
+            rebinding_cache[name] = _file_wide_rebinding_uncached(name)
+        return rebinding_cache[name]
+
+    def _parameter_shadow(name: str) -> bool:
+        """True when any function or lambda parameter is named ``name``."""
+        for node in ast.walk(tree):
+            if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                  ast.Lambda))
+                    and name in params(node)):
+                return True
+        return False
+
+    def _file_wide_child_python_alias_uncached(name: str) -> bool:
+        """True when every file-wide assignment of ``name`` supplies exactly
+        ``helpers.CHILD_PYTHON`` and ``helpers`` is not rebound.
+
+        This proves the same-file ASSIGNMENT form (``CHILD_PYTHON =
+        helpers.CHILD_PYTHON``). A pure ``from helpers import CHILD_PYTHON``
+        is not this helper's form: ``helpers_binding_proven`` proves that
+        spelling, and callers consult it. Mirrors the AST guard's allow-list:
+        the establishing imports are not rebindings; any other binding form,
+        or any assignment whose value is not the attribute, disproves the
+        alias. Fail-closed: one binding the proof cannot see refuses the
+        name.
+        """
+        if file_wide_rebinding("helpers") or _parameter_shadow("helpers"):
+            return False
+        bound = False
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.Lambda)):
+                if name in params(node):
+                    return False
+                if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and node.name == name):
+                    return False
+            elif isinstance(node, ast.ClassDef):
+                if node.name == name:
+                    return False
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                if name in node.names:
+                    return False
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if _dynamic_namespace_write(target):
+                        return False
+                    if name not in bound_names(target):
+                        continue
+                    if not (isinstance(target, ast.Name)
+                            and target.id == name):
+                        return False
+                    if canonical(node.value) != "helpers.CHILD_PYTHON":
+                        return False
+                    bound = True
+            elif isinstance(node, ast.AnnAssign):
+                if _dynamic_namespace_write(node.target):
+                    return False
+                if name in bound_names(node.target):
+                    if (not isinstance(node.target, ast.Name)
+                            or node.value is None
+                            or canonical(node.value)
+                            != "helpers.CHILD_PYTHON"):
+                        return False
+                    bound = True
+            elif isinstance(node, ast.AugAssign):
+                if _dynamic_namespace_write(node.target):
+                    return False
+                if name in bound_names(node.target):
+                    return False
+            elif isinstance(node, ast.NamedExpr):
+                if name in bound_names(node.target):
+                    return False
+            elif isinstance(node, ast.Call):
+                if (_indirect_attribute_write(node, {name})
+                        or _dynamic_namespace_call_write(node)):
+                    return False
+            elif isinstance(node, (ast.For, ast.AsyncFor,
+                                   ast.comprehension)):
+                if name in bound_names(node.target):
+                    return False
+            elif isinstance(node, ast.withitem):
+                if (node.optional_vars is not None
+                        and name in bound_names(node.optional_vars)):
+                    return False
+            elif isinstance(node, ast.ExceptHandler):
+                if node.name == name:
+                    return False
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+                if node.name == name:
+                    return False
+            elif isinstance(node, ast.MatchMapping):
+                if node.rest == name:
+                    return False
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if (alias.asname or alias.name).split(".")[0] == name:
+                        return False
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if alias.name == "*":
+                        return False
+                    if (alias.asname or alias.name) != name:
+                        continue
+                    if (node.module == "helpers"
+                            and alias.name == "CHILD_PYTHON"):
+                        continue
+                    return False
+        return bound
+
+    def file_wide_child_python_alias(name: str) -> bool:
+        if name not in alias_cache:
+            alias_cache[name] = _file_wide_child_python_alias_uncached(name)
+        return alias_cache[name]
+
+    def _helpers_binding_proven_uncached(expr: ast.AST) -> bool:
+        """True when a CHILD_PYTHON spelling is the helpers import, not a
+        shadow: the local name was imported from helpers (or its root is the
+        helpers module) and no scope from here to module rebinds it."""
+        scope = scope_of.get(id(expr), tree)
+        if isinstance(expr, ast.Name):
+            if canonical_of.get(expr.id) != "helpers.CHILD_PYTHON":
+                return False
+            name = expr.id
+        elif (isinstance(expr, ast.Attribute)
+              and isinstance(expr.value, ast.Name)):
+            if canonical_of.get(expr.value.id) != "helpers":
+                return False
+            name = expr.value.id
+        else:
+            return False
+        # A sibling function can rebind a module-scope name; the scope-chain
+        # walk cannot see it, so the proof is file-wide and fail-closed.
+        if file_wide_rebinding(name):
+            return False
+        # A lambda body is attributed to the enclosing scope, so a parameter
+        # of a lambda containing this expression is not in params(scope).
+        node = expr
+        while id(node) in parents:
+            parent = parents[id(node)]
+            if isinstance(parent, ast.Lambda) and node is parent.body:
+                if name in params(parent):
+                    return False
+            node = parent
+        current = scope
+        while True:
+            if (name in params(current) or name in bindings_of(current)
+                    or name in defs):
+                return False
+            if current is module_scope:
+                return True
+            current = enclosing.get(id(current), module_scope)
+
+    def helpers_binding_proven(expr: ast.AST) -> bool:
+        key = id(expr)
+        if key not in helpers_proven_cache:
+            helpers_proven_cache[key] = _helpers_binding_proven_uncached(expr)
+        return helpers_proven_cache[key]
 
     tmp_fixture_cache: dict[str, bool] = {}
 
@@ -3045,6 +3529,11 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             if _builtin_exception(expr.id) or expr.id in _PASSTHROUGH_NAMES:
                 return True
             canon = canonical(expr)
+            if canon in ("CHILD_PYTHON", "helpers.CHILD_PYTHON"):
+                # This Name branch returns before the generic confined walk,
+                # so consult it here: the imported constant is proven and the
+                # provenance check still rejects a shadowing binding.
+                return confined(expr, local, anchors=False)
             return (expr.id in io_names and canon is not None
                     and (_is_pure(canon) or _inert_reference(canon)))
         if isinstance(expr, ast.Call):
@@ -3204,10 +3693,10 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 subtrees.append(node.args[0])
         for subtree in subtrees:
             exempt.update(id(inner) for inner in ast.walk(subtree))
-    parents: dict[int, ast.AST] = {}
+    node_parents: dict[int, ast.AST] = {}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
-            parents[id(child)] = node
+            node_parents[id(child)] = node
     bound_anywhere = {node.id for node in ast.walk(tree)
                       if isinstance(node, ast.Name)
                       and isinstance(node.ctx, (ast.Store, ast.Del))}
@@ -3231,7 +3720,7 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         if not isinstance(node, (ast.Name, ast.Attribute)) or not isinstance(
                 node.ctx, ast.Load) or id(node) in exempt:
             continue
-        parent = parents.get(id(node))
+        parent = node_parents.get(id(node))
         if isinstance(parent, ast.Attribute) and parent.value is node:
             continue  # part of a longer name
         if isinstance(parent, ast.Call) and parent.func is node:
@@ -3356,7 +3845,16 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                 reasons.append(f"{node.lineno}:unproven keyword {key}= "
                                f"{dotted}()")
                 return
-        python = bool(elements) and canonical(elements[0]) == "sys.executable"
+        program = canonical(elements[0]) if elements else None
+        alias_program = (
+            bool(elements)
+            and isinstance(elements[0], ast.Name)
+            and file_wide_child_python_alias(elements[0].id)
+        )
+        python = alias_program or (
+            program in _INTERPRETER_PROGRAMS
+            and (program != "helpers.CHILD_PYTHON"
+                 or helpers_binding_proven(elements[0])))
         # A python run with no script or module operand (only options such as
         # --version) reads nothing relative to the cwd.
         python_without_operand = python and all(
@@ -4519,7 +5017,12 @@ def to_pytest_args(selection: Selection, cwd: Path) -> list[str]:
 
 def build_argv(selection: Selection, cwd: Path, mode: str,
                workers: int | None = None) -> list[str]:
-    """The exact pytest argv for a mode. Pure and subprocess-free."""
+    """The exact pytest argv for a mode. Pure and subprocess-free.
+
+    ``argv[0]`` is the process's raw ``sys.executable``; every launcher MUST
+    replace it with the captured absolute interpreter before spawning, or a
+    relative spelling reintroduces the #1739 cwd-dependent launch.
+    """
     if mode == "collect-only":
         if workers is not None:
             raise ValueError("workers is not supported in collect-only mode")

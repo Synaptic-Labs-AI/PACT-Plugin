@@ -58,6 +58,7 @@ import pytest
 
 from fixtures.gate_reload import restored_env_and_reloaded
 from fixtures.role_frames import captured_pretooluse_teammate_tmux
+from helpers import CHILD_PYTHON
 
 
 _SUPPRESS_EXPECTED = {"suppressOutput": True}
@@ -716,7 +717,6 @@ def _run_gate_in_fresh_process(tmp_path, frame):
     the completed process."""
     import os
     import subprocess
-    import sys
 
     plugin = Path(__file__).resolve().parents[1]
     hook = plugin / "hooks" / "dispatch_gate.py"
@@ -734,7 +734,7 @@ def _run_gate_in_fresh_process(tmp_path, frame):
     env.update(HOME=str(tmp_path), CLAUDE_CONFIG_DIR=str(tmp_path / ".claude"),
                CLAUDE_PLUGIN_ROOT=str(plugin), PYTHONPATH=str(plugin / "hooks"))
 
-    return subprocess.run([sys.executable, "-c", harness], input=json.dumps(frame),
+    return subprocess.run([CHILD_PYTHON, "-c", harness], input=json.dumps(frame),
                           capture_output=True, text=True, timeout=600, env=env,
                           cwd=str(tmp_path))
 

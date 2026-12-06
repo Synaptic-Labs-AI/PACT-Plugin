@@ -11,10 +11,10 @@ Used by: pytest suite. The suite-level import-hygiene gate over the shipped
 
 import importlib.util
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from helpers import CHILD_PYTHON
 
 _SCRIPT = (
     Path(__file__).parent.parent
@@ -412,7 +412,7 @@ class TestCheckPathsContract:
 class TestCli:
     def _run(self, *argv):
         return subprocess.run(
-            [sys.executable, str(_SCRIPT), *argv],
+            [CHILD_PYTHON, str(_SCRIPT), *argv],
             capture_output=True,
             text=True,
         )

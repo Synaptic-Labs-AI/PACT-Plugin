@@ -28,7 +28,6 @@ import re
 import functools
 import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -55,7 +54,7 @@ from shared.pin_markers import (
     plan_insertion,
 )
 from clock_shift.clock_shift_env import carry_clock_shift
-from helpers import doc_at  # noqa: E402
+from helpers import doc_at, CHILD_PYTHON  # noqa: E402
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 HOOK_SCRIPT = HOOKS_DIR / "pin_marker_writer.py"
@@ -1117,7 +1116,7 @@ def run_hook(frame, tmp_path, timeout=600):
         "CLAUDE_CONFIG_DIR": str(tmp_path / "config"),
     }
     proc = subprocess.run(
-        [sys.executable, str(HOOK_SCRIPT)],
+        [CHILD_PYTHON, str(HOOK_SCRIPT)],
         input=json.dumps(frame) if not isinstance(frame, str) else frame,
         capture_output=True,
         text=True,
@@ -1217,7 +1216,7 @@ class TestCannotDeny:
             "sys.exit(2)\n"
         )
         proc = subprocess.run(
-            [sys.executable, str(denier)], input="{}", capture_output=True,
+            [CHILD_PYTHON, str(denier)], input="{}", capture_output=True,
             text=True, timeout=600,
         )
         assert proc.returncode == 2

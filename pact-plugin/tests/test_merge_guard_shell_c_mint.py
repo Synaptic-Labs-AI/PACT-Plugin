@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -26,6 +25,7 @@ from shared.merge_guard_common import (
     is_dangerous_command,
     normalize_command_text,
 )
+from helpers import CHILD_PYTHON
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 FORCE = "git push --" + "force origin feat"
@@ -134,7 +134,7 @@ class TestNothingElseRuns:
 class TestTheCorpusRow:
     def _hook(self, name: str, payload: dict, root: Path) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, str(HOOKS / name)], input=json.dumps(payload), capture_output=True,
+            [CHILD_PYTHON, str(HOOKS / name)], input=json.dumps(payload), capture_output=True,
             text=True, cwd=str(root), timeout=60, check=False,
             env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(root),
                  "CLAUDE_CONFIG_DIR": str(root / ".claude")})

@@ -29,7 +29,6 @@ import json
 import os
 import shlex
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
@@ -39,6 +38,7 @@ import pytest
 import pact_wait
 from fixtures.watcher_clock import DrivenWatcherClock
 from shared import state_file, wait_target
+from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 
@@ -575,7 +575,7 @@ def test_subprocess_standalone_smoke(tmp_path):
     # read and no clock is involved.
     _write_task(tmp_path, "team-a", "7", _handoff_task("delivered"))
     cmd = [
-        sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+        CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"),
         "--team", "team-a", "--task", "7",
         "--predicate", "handoff", "--deadline", str(_NO_EXPIRY),
         "--tasks-base-dir", str(tmp_path),
@@ -916,7 +916,7 @@ def _run_default_base(env_overrides: dict, drop: tuple = ()) -> subprocess.Compl
     env = {k: v for k, v in os.environ.items() if k not in drop}
     env.update(env_overrides)
     cmd = [
-        sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+        CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"),
         "--team", "team-a", "--task", "7",
         "--predicate", "handoff", "--deadline", "5",
     ]
@@ -1095,7 +1095,7 @@ def test_non_regular_task_file_ends_the_watch_within_its_deadline(tmp_path, kind
     exit 4 one poll interval later) instead of blocking on the read."""
     _special_target(tmp_path, kind)
     proc = subprocess.run(
-        [sys.executable, str(HOOKS_DIR / "pact_wait.py"), "--team", "team-a",
+        [CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"), "--team", "team-a",
          "--task", "7", "--predicate", "handoff",
          "--deadline", str(_NO_EXPIRY), "--tasks-base-dir", str(tmp_path)],
         capture_output=True, text=True, timeout=120,
@@ -1203,7 +1203,7 @@ def test_symlink_looped_team_dir_ends_the_watch_terminal(tmp_path):
     returns, the second missing read is (target_missing)."""
     resolve_raises = _looped_team(tmp_path)
     proc = subprocess.run(
-        [sys.executable, str(HOOKS_DIR / "pact_wait.py"), "--team", "team-a",
+        [CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"), "--team", "team-a",
          "--task", "7", "--predicate", "handoff",
          "--deadline", str(_NO_EXPIRY), "--tasks-base-dir", str(tmp_path)],
         capture_output=True, text=True, timeout=120,
@@ -1353,7 +1353,7 @@ def test_same_identity_contender_rejects_before_polling_and_revision_two_fires(
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
     _write_task(tasks_base, "team-a", "7", {"metadata": {}})
     command = [
-        sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+        CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"),
         "--team", "team-a", "--task", "7", "--predicate", "handoff",
         "--tasks-base-dir", str(tasks_base),
     ]
@@ -1448,7 +1448,7 @@ def test_replacement_directory_contender_rejects_before_polling(tmp_path, monkey
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
     _write_task(tasks_base, "team-a", "7", {"metadata": {}})
     command = [
-        sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+        CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"),
         "--team", "team-a", "--task", "7", "--predicate", "handoff",
         "--tasks-base-dir", str(tasks_base),
     ]
@@ -1769,7 +1769,7 @@ def test_direct_cli_blocked_target_names_the_open_blocker(tmp_path):
     _write_task(tmp_path, "team-a", "1", {"status": "in_progress"})
     _write_task(tmp_path, "team-a", "7", {"blockedBy": ["1"], "metadata": {}})
     proc = subprocess.run(
-        [sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+        [CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"),
          "--team", "team-a", "--task", "7", "--predicate", "handoff",
          "--deadline", str(_NO_EXPIRY), "--tasks-base-dir", str(tmp_path)],
         capture_output=True, text=True, timeout=120, check=False,
@@ -1905,7 +1905,7 @@ def test_unusable_lock_directory_still_watches_and_says_so(tmp_path):
     tasks_base = tmp_path / "tasks"
     _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
     proc = subprocess.run(
-        [sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+        [CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"),
          "--team", "team-a", "--task", "7", "--predicate", "handoff",
          "--deadline", "5", "--tasks-base-dir", str(tasks_base)],
         capture_output=True, text=True, timeout=30, check=False,
@@ -2545,7 +2545,7 @@ def _launcher_env(config, session, pid):
 
 def _watch(tasks_base, env, deadline, *, wait=True):
     command = [
-        sys.executable, str(HOOKS_DIR / "pact_wait.py"),
+        CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"),
         "--team", "team-a", "--task", "7", "--predicate", "handoff",
         "--tasks-base-dir", str(tasks_base), "--deadline", str(deadline),
     ]
@@ -2675,7 +2675,7 @@ def test_duplicate_line_ends_with_a_wait_that_returns_when_the_holder_exits(
         command = second.stderr.rstrip("\n").rsplit("\n", 1)[-1]
         assert wait_target.is_holder_wait_command(command), second.stderr
         waiter = subprocess.Popen(
-            command.replace("python3", shlex.quote(sys.executable), 1),
+            command.replace("python3", shlex.quote(CHILD_PYTHON), 1),
             shell=True, stderr=subprocess.PIPE, text=True,
         )
         with pytest.raises(subprocess.TimeoutExpired):
@@ -2710,7 +2710,7 @@ def _run_clock_probe(name: str) -> subprocess.CompletedProcess:
     """One probe test in a child pytest, under the real conftest fixtures."""
     return subprocess.run(
         [
-            sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+            CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider",
             "-p", "no:xdist", "-p", "no:randomly", f"{_CLOCK_PROBE}::{name}",
         ],
         capture_output=True, text=True, timeout=120, cwd=str(_CLOCK_PROBE.parents[2]),

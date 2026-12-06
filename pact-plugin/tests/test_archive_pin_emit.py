@@ -36,12 +36,11 @@ control that stops reaching stops controlling — so it is scoped, not stubbed.
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-from helpers import make_claude_md_with_pins, make_pin_entry  # noqa: E402
+from helpers import make_claude_md_with_pins, make_pin_entry, CHILD_PYTHON  # noqa: E402
 
 import archive_pin  # noqa: E402
 import pin_caps  # noqa: E402
@@ -685,7 +684,7 @@ def _cli_get(memory_id, db_path):
     # whenever the store holds an unembedded row. So "only saves download" is
     # false, and binding the cache env here is not belt-and-braces.
     proc = subprocess.run(
-        [sys.executable, str(cli), "get", memory_id, "--db-path", db_path],
+        [CHILD_PYTHON, str(cli), "get", memory_id, "--db-path", db_path],
         capture_output=True, text=True, timeout=600,
         env={**os.environ, **hf_cache_env()},
     )

@@ -40,6 +40,7 @@ from pathlib import Path
 import pytest
 
 from shared.pact_context import project_slug
+from helpers import CHILD_PYTHON
 
 HOOK = Path(__file__).resolve().parents[1] / "hooks" / "acceptance_stall_gate.py"
 TEAM = "session-acceptance-stall"
@@ -310,7 +311,7 @@ class Seam:
         if not self.export_config:
             del env["CLAUDE_CONFIG_DIR"]
         return subprocess.run(
-            [sys.executable, str(HOOK)],
+            [CHILD_PYTHON, str(HOOK)],
             input=json.dumps(self.frame(
                 tool_name, tool_input, role=role, session_id=session_id,
                 extra=extra,
@@ -944,7 +945,7 @@ def test_malformed_stdin_is_allowed_without_a_word(tmp_path):
     env = os.environ.copy()
     env["CLAUDE_CONFIG_DIR"] = str(tmp_path / "config")
     proc = subprocess.run(
-        [sys.executable, str(HOOK)],
+        [CHILD_PYTHON, str(HOOK)],
         input="{bad",
         capture_output=True,
         text=True,
@@ -1029,7 +1030,7 @@ def test_exact_filler_denial_composes_with_the_terminal_decision(seam):
     for expected in (1, 2):
         _allow(seam.invoke("Bash", {"command": "true"}))
         filler = subprocess.run(
-            [sys.executable, str(filler_hook)],
+            [CHILD_PYTHON, str(filler_hook)],
             input=json.dumps(frame), capture_output=True, text=True,
             env=env, timeout=30, check=False,
         )
@@ -1038,7 +1039,7 @@ def test_exact_filler_denial_composes_with_the_terminal_decision(seam):
         assert seam.stall()["count"] == expected
     _terminal(seam.invoke("Bash", {"command": "true"}))
     filler = subprocess.run(
-        [sys.executable, str(filler_hook)],
+        [CHILD_PYTHON, str(filler_hook)],
         input=json.dumps(frame), capture_output=True, text=True,
         env=env, timeout=30, check=False,
     )
@@ -1805,7 +1806,7 @@ def test_non_lead_agent_types_and_uncounted_tools_exit_before_the_shared_import(
         "PYTHONPATH": str(HOOK.parent),
     })
     proc = subprocess.run(
-        [sys.executable, "-c", _IMPORT_PROBE, str(HOOK), json.dumps(frame)],
+        [CHILD_PYTHON, "-c", _IMPORT_PROBE, str(HOOK), json.dumps(frame)],
         capture_output=True, text=True, env=env, timeout=30, check=False,
     )
     assert proc.returncode == 0, proc.stderr
@@ -2773,7 +2774,7 @@ def test_stdin_that_is_not_an_object_is_allowed_quietly(tmp_path, stdin):
     env = os.environ.copy()
     env["CLAUDE_CONFIG_DIR"] = str(tmp_path / "config")
     proc = subprocess.run(
-        [sys.executable, str(HOOK)], input=stdin, capture_output=True, text=True,
+        [CHILD_PYTHON, str(HOOK)], input=stdin, capture_output=True, text=True,
         env=env, timeout=30, check=False,
     )
     _allow(proc)

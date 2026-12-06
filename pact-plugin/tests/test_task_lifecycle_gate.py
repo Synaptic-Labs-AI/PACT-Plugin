@@ -60,6 +60,7 @@ from fixtures.actor_frames import (  # noqa: E402
     write_team_config,
 )
 from fixtures.actor_frames import lead_frame as actor_lead_frame  # noqa: E402
+from helpers import CHILD_PYTHON
 
 
 # =============================================================================
@@ -6265,11 +6266,10 @@ def _hook_world(tmp_path, *, ctx_team=None, session_id=None, tasks=(), configs=N
 
 def _run_lifecycle_hook(env, frame):
     import subprocess
-    import sys
 
     hook = Path(__file__).resolve().parents[1] / "hooks" / "task_lifecycle_gate.py"
     proc = subprocess.run(
-        [sys.executable, str(hook)], input=json.dumps(frame), capture_output=True,
+        [CHILD_PYTHON, str(hook)], input=json.dumps(frame), capture_output=True,
         text=True, env=env, cwd="/", timeout=60, check=False,
     )
     assert proc.returncode == 0, proc.stderr

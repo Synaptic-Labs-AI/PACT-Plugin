@@ -513,7 +513,7 @@ class TestExtractPrNumberFlagFormAsymmetry:
 import json as _json  # noqa: E402
 import os as _os  # noqa: E402
 import subprocess as _subprocess  # noqa: E402
-import sys as _sys  # noqa: E402
+from helpers import CHILD_PYTHON  # noqa: E402
 from pathlib import Path as _Path  # noqa: E402
 
 _HOOK = _Path(__file__).parent.parent / "hooks" / "merge_guard_pre.py"
@@ -528,7 +528,7 @@ def test_unparseable_stdin_is_allowed_quietly(frame, tmp_path):
     env = {k: v for k, v in _os.environ.items() if not k.startswith(("CLAUDE_", "PACT_"))}
     env.update(HOME=str(tmp_path), CLAUDE_CONFIG_DIR=str(tmp_path / "config"))
     done = _subprocess.run(
-        [_sys.executable, str(_HOOK)], input=frame, capture_output=True,
+        [CHILD_PYTHON, str(_HOOK)], input=frame, capture_output=True,
         text=True, timeout=60, env=env, cwd=str(tmp_path),
     )
     assert done.returncode == 0, (done.returncode, done.stdout, done.stderr)

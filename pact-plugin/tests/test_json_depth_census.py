@@ -15,13 +15,13 @@ import json
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 import stop_background_gate
 from shared import pact_context
+from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 
@@ -564,7 +564,7 @@ def _answer(command: str, frame: str, root: Path) -> tuple:
         if not key.startswith(("CLAUDE_", "PACT_"))
     }
     env.update(
-        PATH=str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", ""),
+        PATH=str(Path(CHILD_PYTHON).parent) + os.pathsep + env.get("PATH", ""),
         HOME=str(root / "home"),
         CLAUDE_CONFIG_DIR=str(root / "config"),
         CLAUDE_PROJECT_DIR=str(root / "project"),

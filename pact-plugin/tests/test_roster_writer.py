@@ -29,6 +29,7 @@ from fixtures.roster_frames import (
     tool_use_id,
     write_roster,
 )
+from helpers import CHILD_PYTHON
 
 TEAM = "cloud-team"
 TU1, TU2 = tool_use_id(1), tool_use_id(2)
@@ -204,7 +205,7 @@ def test_confirm_local_writes_nothing(config):
                                    '{"hook_event_name": "PostToolUse", "tool_name": "Agent"}'])
 def test_main_always_suppresses_and_exits_zero(stdin, tmp_path):
     result = subprocess.run(
-        [sys.executable, str(HOOK)], input=stdin, capture_output=True, text=True,
+        [CHILD_PYTHON, str(HOOK)], input=stdin, capture_output=True, text=True,
         cwd=str(tmp_path), timeout=30,
         env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
     )

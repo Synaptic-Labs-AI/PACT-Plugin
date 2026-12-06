@@ -48,12 +48,12 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from clock_shift.clock_shift_env import carry_clock_shift
 from shared.pact_context import LEAD_AGENT_TYPES
+from helpers import CHILD_PYTHON
 
 HOOK = Path(__file__).resolve().parents[1] / "hooks" / "track_files.py"
 TEAM = "session-seamtest"
@@ -130,7 +130,7 @@ def _run(seam_root: Path, frame: dict) -> subprocess.CompletedProcess:
         "CLAUDE_PROJECT_DIR": PROJECT_DIR,
     }
     return subprocess.run(
-        [sys.executable, str(HOOK)],
+        [CHILD_PYTHON, str(HOOK)],
         input=json.dumps(frame),
         capture_output=True,
         text=True,

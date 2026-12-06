@@ -39,12 +39,12 @@ import json
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 import tests.test_acceptance_stall_gate as base
+from helpers import CHILD_PYTHON
 
 HOOK = base.HOOK
 TEAM = base.TEAM
@@ -1871,7 +1871,7 @@ def test_frame_the_hook_cannot_use_is_allowed_without_a_word(seam, name, stopped
     if isinstance(stdin, dict):
         stdin = json.dumps(stdin).encode()
     proc = subprocess.run(
-        [sys.executable, str(HOOK)], input=stdin, capture_output=True,
+        [CHILD_PYTHON, str(HOOK)], input=stdin, capture_output=True,
         env=_env(seam), timeout=30, check=False,
     )
     assert proc.returncode == 0
@@ -1886,7 +1886,7 @@ def test_frame_the_hook_cannot_use_is_allowed_without_a_word(seam, name, stopped
 def test_closed_stdin_is_allowed_without_a_word(seam):
     before = seam.seed_stopped()
     proc = subprocess.run(
-        ["/bin/sh", "-c", 'exec "$0" "$1" <&-', sys.executable, str(HOOK)],
+        ["/bin/sh", "-c", 'exec "$0" "$1" <&-', CHILD_PYTHON, str(HOOK)],
         capture_output=True, env=_env(seam), timeout=30, check=False,
     )
     assert proc.returncode == 0
@@ -1919,7 +1919,7 @@ def test_state_file_nested_too_deep_is_replaced_on_the_next_write(seam):
 def test_hook_run_as_a_script_loads_only_the_shared_modules_it_uses(seam):
     env = dict(_env(seam), PYTHONPROFILEIMPORTTIME="1")
     proc = subprocess.run(
-        [sys.executable, str(HOOK)],
+        [CHILD_PYTHON, str(HOOK)],
         input=json.dumps(seam.frame("TaskCreate", {"subject": "x"})),
         capture_output=True, text=True, env=env, timeout=60, check=False,
     )
@@ -1947,7 +1947,7 @@ def test_importing_the_hook_and_calling_main_keeps_the_real_shared_package(seam)
     )
     frame = json.dumps(seam.frame("TaskCreate", {"subject": "x"}))
     proc = subprocess.run(
-        [sys.executable, "-c", probe, frame], cwd=str(HOOK.parent),
+        [CHILD_PYTHON, "-c", probe, frame], cwd=str(HOOK.parent),
         capture_output=True, text=True, env=_env(seam), timeout=60, check=False,
     )
     assert json.loads(proc.stdout) == {"suppressOutput": True}

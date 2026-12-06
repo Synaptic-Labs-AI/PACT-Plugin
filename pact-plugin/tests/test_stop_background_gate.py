@@ -47,11 +47,11 @@ the table in the same commit. A parametrized arm counts once per case.
 import json
 import os
 import subprocess
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).resolve().parent.parent / "hooks"
 HOOK = HOOKS_DIR / "stop_background_gate.py"
@@ -183,7 +183,7 @@ class World:
 
     def run(self, frame: dict, script: Path = HOOK) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, str(script)],
+            [CHILD_PYTHON, str(script)],
             input=json.dumps(frame), capture_output=True, text=True,
             env=self.env(), timeout=60, check=False,
         )
@@ -800,7 +800,7 @@ def probe_env(world: World) -> dict:
 
 def _loaded_plugin_modules(world: World, frame: dict) -> "tuple[str, list]":
     proc = subprocess.run(
-        [sys.executable, "-c", _MODULE_PROBE, str(HOOK)],
+        [CHILD_PYTHON, "-c", _MODULE_PROBE, str(HOOK)],
         input=json.dumps(frame), capture_output=True, text=True,
         env=probe_env(world), timeout=60, check=False,
     )

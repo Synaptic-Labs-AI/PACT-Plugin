@@ -10,10 +10,10 @@ Used by: pytest.
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from helpers import CHILD_PYTHON
 
 _PLUGIN = Path(__file__).resolve().parent.parent
 _PREFIXES = ("pact-home-suite-", "pact-memory-suite-")
@@ -72,7 +72,7 @@ def test_a_session_removes_the_temp_dirs_its_processes_created(tmp_path, shape):
     if shape == "collection-error":
         env["PACT_TEMP_DIR_BREAK"] = "1"
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly",
          "-p", "pact_temp_dir_record", *args],
         cwd=_PLUGIN, env=env, capture_output=True, text=True, timeout=300)
     output = proc.stdout + proc.stderr

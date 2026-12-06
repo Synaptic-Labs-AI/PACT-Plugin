@@ -18,7 +18,6 @@ Tests cover:
 import io
 import json
 import os
-import sys
 from pathlib import Path
 from typing import Optional
 from unittest.mock import patch
@@ -742,7 +741,7 @@ class TestStalenessDetection:
 # file's recorded id in the parity test above. Imported rather than mirrored,
 # so it reads both Resume-line forms the production parser reads.
 from shared.stale_session import _RESUME_LINE_RE as _RE_RESUME_TEST  # noqa: E402
-from helpers import doc_at  # noqa: E402
+from helpers import doc_at, CHILD_PYTHON  # noqa: E402
 
 
 class TestStalenessComposition:
@@ -1073,7 +1072,7 @@ class TestSubprocessStalenessE2E:
         env["CLAUDE_PLUGIN_ROOT"] = str(plugin_root)
 
         result = subprocess.run(
-            [sys.executable, str(hook_path)],
+            [CHILD_PYTHON, str(hook_path)],
             input=stdin_payload,
             capture_output=True,
             text=True,

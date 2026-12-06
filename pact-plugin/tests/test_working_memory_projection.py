@@ -14,7 +14,6 @@ Used by: pytest.
 import json
 import os
 import subprocess
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -36,6 +35,7 @@ from scripts.working_memory import (  # noqa: E402
 )
 from clock_shift.clock_shift_env import carry_clock_shift
 from fixtures.hf_cache import hf_cache_env
+from helpers import CHILD_PYTHON
 
 _SCAFFOLD = (
     "# Probe\n\n"
@@ -285,7 +285,7 @@ def _run_cli(env: dict, cwd: Path, *args: str) -> dict:
     assert "HOME" in env, "the child env has no HOME: the caller must pass its redirected HOME"
     env = {**env, **hf_cache_env()}
     proc = subprocess.run(
-        [sys.executable, str(_CLI), *args],
+        [CHILD_PYTHON, str(_CLI), *args],
         # 30s rather than 180s: the long budget absorbed a first-run model
         # download, and `hf_cache_env()` removes the download. Measured basis in
         # the sibling refusal suite — slowest child 0.44s, cold-cache offline

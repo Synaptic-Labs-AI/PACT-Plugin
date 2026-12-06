@@ -21,11 +21,11 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 import pytest
+from helpers import CHILD_PYTHON
 
 _REPO_ROOT = Path(__file__).parent.parent.parent
 # One unconditional subject: an env override here would let an ambient value
@@ -72,7 +72,7 @@ def _child_env() -> dict[str, str]:
     """
     env = os.environ.copy()
     env["PATH"] = os.pathsep.join(
-        [os.path.dirname(sys.executable), env.get("PATH", "")])
+        [os.path.dirname(CHILD_PYTHON), env.get("PATH", "")])
     return env
 
 

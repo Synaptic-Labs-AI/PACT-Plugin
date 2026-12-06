@@ -33,6 +33,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from helpers import CHILD_PYTHON
 
 
 # =============================================================================
@@ -10410,7 +10411,7 @@ class TestConcurrentConsumptionThreaded:
 
         procs = [
             subprocess.Popen(
-                [sys.executable, str(script_file)],
+                [CHILD_PYTHON, str(script_file)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -15064,7 +15065,7 @@ class TestD2QuoteAwareSpanRemediation:
         )
         try:
             done = subprocess.run(
-                [sys.executable, "-c", probe],
+                [CHILD_PYTHON, "-c", probe],
                 capture_output=True, text=True, timeout=bound_seconds,
             )
         except subprocess.TimeoutExpired:
