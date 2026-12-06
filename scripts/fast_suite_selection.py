@@ -2690,13 +2690,6 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         code under test read whatever it likes below it."""
         if climbs_out(expr):
             return False
-        # A whole expression that is a zero-argument confined value (for
-        # example sys.executable or os.environ) passes no location and is
-        # confined by definition; the CHILD_PYTHON spellings are accepted
-        # by the provenance walk below.
-        canonical_expr = canonical(expr)
-        if canonical_expr is not None and canonical_expr in _ZERO_ARG_CONFINED:
-            return True
         inner_parents = {id(child): node for node in ast.walk(expr)
                          for child in ast.iter_child_nodes(node)}
         # A PROVEN constant is confined in ANY position, not only when it is

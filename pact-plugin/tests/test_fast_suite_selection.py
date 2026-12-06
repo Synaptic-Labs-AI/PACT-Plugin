@@ -2417,6 +2417,18 @@ class TestChildPythonIsAnInterpreter:
             "cwd=tmp_path)\n")
         assert _classify(core, tmp_path, source) == ()
 
+    def test_a_parameter_named_sys_is_not_the_module(self, core, tmp_path):
+        """A parameter named sys is not the imported module, so the same
+        spelling is unproven; a whole-expression fast path must not accept
+        it on the spelling alone."""
+        source = (
+            "import subprocess\n"
+            "def test_x(tmp_path, sys):\n"
+            "    subprocess.run([sys.executable, '-m', 'pytest', '-q'], "
+            "cwd=tmp_path)\n")
+        sites = _classify(core, tmp_path, source)
+        assert any("unproven argv" in site for site in sites), sites
+
     def test_an_unconfined_program_is_still_unproven(self, core, tmp_path):
         source = (
             "import subprocess\n"

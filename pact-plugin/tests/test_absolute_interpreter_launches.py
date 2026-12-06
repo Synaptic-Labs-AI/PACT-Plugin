@@ -145,8 +145,9 @@ accepted as absolute is not a licence to DERIVE a relative spelling from it
 A launch is a call to ``run``/``Popen``/``call``/``check_call``/
 ``check_output`` bound by ``import subprocess [as X]`` or ``from subprocess
 import <name> [as local]``, or an ``os`` ``exec*``/``spawn*``/``posix_spawn*``
-call, whose program argument is ``exec*`` first, ``spawn*`` second and
-``posix_spawn*`` first. For a subprocess launch the program is ``executable=``
+call (through ``import os [as X]``, ``import os.path`` or ``from os import
+<name> [as local]``), whose program argument is ``exec*`` first, ``spawn*``
+second and ``posix_spawn*`` first. For a subprocess launch the program is ``executable=``
 when present, else the first positional argument or ``args=``; a list/tuple's
 first element is argv[0]. A literal ``**{...}`` keyword spread with constant string keys
 is read as the same launch keywords; a non-literal spread is not. Raw-reference
@@ -2997,50 +2998,107 @@ def _dotted_name(node: ast.AST) -> str | None:
     return ".".join(reversed(parts))
 
 
-def _is_launchish(node: ast.AST, modules: set[str], functions: set[str]) -> bool:
+_OS_LAUNCH_FUNCTIONS = frozenset({
+    "execv", "execve", "execl", "execle", "execlp", "execlpe",
+    "execvp", "execvpe",
+    "spawnv", "spawnve", "spawnl", "spawnle", "spawnlp", "spawnlpe",
+    "spawnvp", "spawnvpe",
+    "posix_spawn", "posix_spawnp",
+})
+
+
+def _os_bindings(tree: ast.AST) -> tuple[set[str], dict[str, str]]:
+    """(module aliases, imported launch names) that name the os launch family.
+
+    ``import os`` and the unaliased ``import os.path`` bind the top-level
+    ``os`` name; ``import os as o`` binds ``o``. The function map is local
+    name -> original os function, so an aliased from-import keeps its
+    program position (``from os import spawnv as sp`` is still a spawn). A
+    star import may bind any family member, so it adds them all, matching
+    ``_subprocess_bindings``.
+    """
+    modules: set[str] = set()
+    functions: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "os":
+                    modules.add(alias.asname or "os")
+                elif alias.name.startswith("os.") and alias.asname is None:
+                    # `import os.path` binds the top-level package name.
+                    modules.add("os")
+        elif isinstance(node, ast.ImportFrom) and node.module == "os":
+            for alias in node.names:
+                if alias.name == "*":
+                    functions.update(
+                        {name: name for name in _OS_LAUNCH_FUNCTIONS})
+                elif alias.name in _OS_LAUNCH_FUNCTIONS:
+                    functions[alias.asname or alias.name] = alias.name
+    return modules, functions
+
+
+def _os_launch_name(
+    func: ast.AST, os_modules: set[str], os_functions: dict[str, str]
+) -> str | None:
+    """The original os launch function a call names, or None."""
+    if isinstance(func, ast.Attribute):
+        if (
+            func.attr in _OS_LAUNCH_FUNCTIONS
+            and isinstance(func.value, ast.Name)
+            and func.value.id in os_modules
+        ):
+            return func.attr
+        return None
+    if isinstance(func, ast.Name):
+        return os_functions.get(func.id)
+    return None
+
+
+def _is_os_launch_function(
+    func: ast.AST, os_modules: set[str], os_functions: dict[str, str]
+) -> bool:
+    """A call to the os exec/spawn family, in any file-bound spelling."""
+    return _os_launch_name(func, os_modules, os_functions) is not None
+
+
+def _is_launchish(
+    node: ast.AST,
+    modules: set[str],
+    functions: set[str],
+    os_modules: set[str],
+    os_functions: dict[str, str],
+) -> bool:
     """A recognized process launch, including the os exec/spawn family."""
     if not isinstance(node, ast.Call):
         return False
     if _is_launch_call(node, modules, functions):
         return True
-    func = node.func
-    return (
-        isinstance(func, ast.Attribute)
-        and isinstance(func.value, ast.Name)
-        and func.value.id == "os"
-        and (
-            func.attr.startswith("exec")
-            or func.attr.startswith("spawn")
-            or func.attr.startswith("posix_spawn")
-        )
-    )
+    return _is_os_launch_function(node.func, os_modules, os_functions)
 
 
-def _os_launch_program(call: ast.AST) -> tuple[ast.AST | None, str]:
-    """The program argument of an ``os`` exec*/spawn*/posix_spawn* call.
+def _os_launch_program(
+    call: ast.AST, os_modules: set[str], os_functions: dict[str, str]
+) -> tuple[ast.AST | None, str]:
+    """The program argument of an os exec*/spawn*/posix_spawn* call.
 
     ``exec*`` takes the program first, ``spawn*`` takes the mode first and
-    ``posix_spawn*`` takes the path first. Only this position is modelled;
-    the env argument of ``execve``/``spawnve`` and the argv tail are
-    documented residuals.
+    ``posix_spawn*`` takes the path first. The call may be spelled through a
+    module alias or an aliased from-import, so the position is derived from
+    the ORIGINAL function name, not the local one. Only this position is
+    modelled; the env argument of ``execve``/``spawnve`` and the argv tail
+    are documented residuals.
     """
     if not isinstance(call, ast.Call):
         return None, ""
-    func = call.func
-    if not (
-        isinstance(func, ast.Attribute)
-        and isinstance(func.value, ast.Name)
-        and func.value.id == "os"
-    ):
+    name = _os_launch_name(call.func, os_modules, os_functions)
+    if name is None:
         return None, ""
-    if func.attr.startswith("posix_spawn"):
+    if name.startswith("posix_spawn"):
         index = 0
-    elif func.attr.startswith("spawn"):
+    elif name.startswith("spawn"):
         index = 1
-    elif func.attr.startswith("exec"):
-        index = 0
     else:
-        return None, ""
+        index = 0
     if len(call.args) <= index:
         return None, ""
     return call.args[index], "positional"
@@ -3103,6 +3161,7 @@ def _violations_in_file(
             parents[child] = parent
     modules, functions = _subprocess_bindings(tree)
     sys_modules, sys_executables = _sys_bindings(tree)
+    os_modules, os_functions = _os_bindings(tree)
     # A bare ``CHILD_PYTHON`` is the imported constant only while every
     # same-file assignment of the name is a provably accepted absolute form.
     # The real definition site, ``<scan_root>/helpers.py``, is exempt; a
@@ -3139,11 +3198,12 @@ def _violations_in_file(
         # scanned like a subprocess program, and the delegation scan already
         # skips it.
         os_launch = not is_launch and _is_launchish(
-            node, modules, functions)
+            node, modules, functions, os_modules, os_functions)
         if is_launch or os_launch:
             if os_launch:
                 keywords = {}
-                program, origin = _os_launch_program(node)
+                program, origin = _os_launch_program(
+                    node, os_modules, os_functions)
             else:
                 keywords = _launch_keywords(node)
                 program, origin = _program_expression(node)
@@ -3353,7 +3413,8 @@ def _violations_in_file(
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        if _is_launchish(node, modules, functions):
+        if _is_launchish(
+                node, modules, functions, os_modules, os_functions):
             continue
         if _delegation_consumer(node.func):
             continue
@@ -5876,9 +5937,12 @@ def test_os_path_import_aliases_are_resolved(tmp_path: Path) -> None:
 
 
 def test_os_exec_and_spawn_are_launches(tmp_path: Path) -> None:
-    """The delegation scan treats the os exec/spawn family as launches, and
-    their program argument is scanned: a raw program is direct, while the
-    accepted constant is accepted rather than a delegation refusal."""
+    """The delegation scan treats the os exec/spawn family as launches in
+    every file-bound spelling, and their program argument is scanned: a raw
+    program is direct (a relative derivation is relative), while the accepted
+    constant is accepted rather than a delegation refusal. A local function
+    of the same spelling is not a launch, so its container argument is still
+    a delegation refusal."""
     corpus = tmp_path / "os_exec_family"
     _write_corpus(corpus, {
         "exec_accepted": (
@@ -5903,14 +5967,96 @@ def test_os_exec_and_spawn_are_launches(tmp_path: Path) -> None:
             "import os, sys\n"
             "os.posix_spawn(sys.executable, ['x'], {'PATH': '/usr/bin'})\n"
         ),
+        "module_alias_raw": (
+            "import os as o\n"
+            "import sys\n"
+            "o.execv(sys.executable, ['x'])\n"
+        ),
+        "module_alias_relative": (
+            "import os as o\n"
+            "import os.path as osp\n"
+            "from helpers import CHILD_PYTHON\n"
+            "o.execv(osp.basename(CHILD_PYTHON), ['x'])\n"
+        ),
+        "from_import_raw": (
+            "from os import execv\n"
+            "import sys\n"
+            "execv(sys.executable, ['x'])\n"
+        ),
+        "from_import_alias_raw": (
+            "from os import execv as launch\n"
+            "import sys\n"
+            "launch(sys.executable, ['x'])\n"
+        ),
+        "from_import_posix_alias_raw": (
+            "from os import posix_spawn as ps\n"
+            "import sys\n"
+            "ps(sys.executable, ['x'], {'PATH': '/usr/bin'})\n"
+        ),
+        "from_import_spawn_alias_raw": (
+            "from os import spawnv as sp\n"
+            "import os, sys\n"
+            "sp(os.P_WAIT, sys.executable, ['x'])\n"
+        ),
+        "from_import_spawn_alias_accepted": (
+            "from os import spawnv as sp\n"
+            "import os\n"
+            "from helpers import CHILD_PYTHON\n"
+            "sp(os.P_WAIT, CHILD_PYTHON, ['x'])\n"
+        ),
+        "from_import_relative": (
+            "from os import execv\n"
+            "import os.path as osp\n"
+            "from helpers import CHILD_PYTHON\n"
+            "execv(osp.basename(CHILD_PYTHON), ['x'])\n"
+        ),
+        "import_os_path_raw": (
+            "import os.path\n"
+            "import sys\n"
+            "os.execv(sys.executable, ['x'])\n"
+        ),
+        "star_import_raw": (
+            "from os import *\n"
+            "import sys\n"
+            "execv(sys.executable, ['x'])\n"
+        ),
+        "aliases_accepted": (
+            "import os as o\n"
+            "from os import execv\n"
+            "from helpers import CHILD_PYTHON\n"
+            "o.execv(CHILD_PYTHON, ['x'])\n"
+            "execv(CHILD_PYTHON, ['x'])\n"
+        ),
+        "local_execv_clean": (
+            "from helpers import CHILD_PYTHON\n"
+            "def execv(program, argv):\n"
+            "    return program\n"
+            "execv(CHILD_PYTHON, ['x'])\n"
+        ),
+        "local_execv_delegation": (
+            "import sys\n"
+            "def execv(argv):\n"
+            "    return argv\n"
+            "execv([sys.executable, '--version'])\n"
+        ),
     })
     assert sorted(
         (violation.path.name, violation.category, violation.line)
         for violation in find_violations(corpus)
     ) == [
         ("exec_raw.py", "direct", 2),
+        ("from_import_alias_raw.py", "direct", 3),
+        ("from_import_posix_alias_raw.py", "direct", 3),
+        ("from_import_raw.py", "direct", 3),
+        ("from_import_relative.py", "relative", 4),
+        ("from_import_spawn_alias_raw.py", "direct", 3),
+        ("import_os_path_raw.py", "direct", 3),
+        ("local_execv_delegation.py", "delegation", 4),
+        ("module_alias_raw.py", "direct", 3),
+        ("module_alias_relative.py", "relative", 4),
         ("posix_spawn_raw.py", "direct", 2),
         ("spawn_raw.py", "direct", 2),
+        ("star_import_raw.py", "direct", 3),
     ], scan(corpus)
 
 

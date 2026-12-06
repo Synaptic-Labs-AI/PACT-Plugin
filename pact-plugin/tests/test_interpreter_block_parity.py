@@ -1,4 +1,5 @@
-"""Behavioral parity pin across the six interpreter-resolution blocks.
+"""Behavioral parity pin across the eight interpreter-resolution entries:
+the six blocks and the two test-census captures.
 
 ``pact-plugin/tests/helpers.py`` defines ``CHILD_PYTHON``; the shipped scripts
 (``archive_pin.py``, ``run_fast_suite.py``, ``verify_full_collection.py``) and
@@ -12,9 +13,9 @@ while its spelling never diverges from the others.
 This module launches one child per spelling -- clean absolute, relative PATH
 entry, a relative argv[0] with a slash (which makes CPython report an
 absolute-but-unnormalized ``sys.executable``), and the symlink-crossing
-``../link/venvbin`` form -- imports all six blocks by explicit path in that
-child, and asserts that the six constants are the SAME absolute path and name
-the real interpreter. Byte equality matters: under the symlink-crossing
+``../link/venvbin`` form -- imports all eight entries by explicit path in that
+child, and asserts that they are the SAME absolute path and name the real
+interpreter. Byte equality matters: under the symlink-crossing
 spelling a lexical (``abspath``) result would still be the same file, so
 ``samefile`` alone would not see one mirror drift; under the unnormalized
 spelling only the byte-identical passthrough reproduces the child's path.
