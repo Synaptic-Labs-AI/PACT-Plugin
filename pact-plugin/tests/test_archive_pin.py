@@ -675,9 +675,13 @@ class TestEnvPropagation_ExplicitCwdBeatsAmbient:
                 self.stderr = ""
 
         def _fake_run(argv, **kwargs):
-            # Path identity against the import-time absolute interpreter:
-            # argv[0] may be the absolutized form of a relative
-            # sys.executable, and a call-time abspath resolves after a chdir.
+            # String identity after abspath, against the import-time absolute
+            # interpreter: argv[0] may be the absolutized form of a relative
+            # sys.executable, and a call-time abspath resolves after a chdir,
+            # so both spellings are compared as normalized strings. That
+            # suffices because archive_pin launches the captured value itself;
+            # a symlink or hardlink alias of it would compare unequal and fall
+            # through to the real CLI.
             if not (
                 argv
                 and os.path.abspath(argv[0]) == os.path.abspath(CHILD_PYTHON)
@@ -1512,9 +1516,13 @@ class TestExplicitTargetBoundary:
                 self.stdout = stdout
 
         def _fake(argv, **kwargs):
-            # Path identity against the import-time absolute interpreter:
-            # argv[0] may be the absolutized form of a relative
-            # sys.executable, and a call-time abspath resolves after a chdir.
+            # String identity after abspath, against the import-time absolute
+            # interpreter: argv[0] may be the absolutized form of a relative
+            # sys.executable, and a call-time abspath resolves after a chdir,
+            # so both spellings are compared as normalized strings. That
+            # suffices because archive_pin launches the captured value itself;
+            # a symlink or hardlink alias of it would compare unequal and fall
+            # through to the real CLI.
             if not (
                 argv
                 and os.path.abspath(argv[0]) == os.path.abspath(CHILD_PYTHON)

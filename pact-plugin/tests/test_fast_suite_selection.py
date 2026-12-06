@@ -2386,6 +2386,93 @@ def _classify(core, tmp_path, source, rel="tests/test_probe.py", extra=None):
     return core.ScanIndex(plugin).scan(rel).unproven
 
 
+GUARD_MODULE = Path("pact-plugin") / "tests" / "test_absolute_interpreter_launches.py"
+
+# One CHILD_PYTHON provenance shape per entry: each launches the constant, a
+# spelling of it, or an alias of it from a test function. The guard and the
+# selector decide provenance with independent models; the parity test feeds
+# this corpus to both. The corpus spans proven and unproven spellings, and the
+# test asserts that it does, so an all-one-verdict table cannot pass vacuously.
+_CP_PROVENANCE_SHAPES = {
+    "from_import": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def test_x(tmp_path):\n"
+        "    subprocess.run([CHILD_PYTHON, '-m', 'pytest'], cwd=tmp_path)\n"),
+    "module_attribute": (
+        "import subprocess, helpers\n"
+        "def test_x(tmp_path):\n"
+        "    subprocess.run([helpers.CHILD_PYTHON, '-m', 'pytest'], "
+        "cwd=tmp_path)\n"),
+    "parameter_shadow": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def test_x(tmp_path, CHILD_PYTHON):\n"
+        "    subprocess.run([CHILD_PYTHON, '-m', 'pytest'], cwd=tmp_path)\n"),
+    "unrelated_function_rebind": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def helper():\n"
+        "    CHILD_PYTHON = 'sometool'\n"
+        "    return CHILD_PYTHON\n"
+        "def test_x(tmp_path):\n"
+        "    subprocess.run([CHILD_PYTHON, '-m', 'pytest'], cwd=tmp_path)\n"),
+    "module_level_rebind": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "CHILD_PYTHON = 'sometool'\n"
+        "def test_x(tmp_path):\n"
+        "    subprocess.run([CHILD_PYTHON, '-m', 'pytest'], cwd=tmp_path)\n"),
+    "aliased_from_import": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON as CP\n"
+        "def test_x(tmp_path):\n"
+        "    subprocess.run([CP, '-m', 'pytest'], cwd=tmp_path)\n"),
+    "module_alias": (
+        "import subprocess, helpers as h\n"
+        "def test_x(tmp_path):\n"
+        "    subprocess.run([h.CHILD_PYTHON, '-m', 'pytest'], cwd=tmp_path)\n"),
+    "star_import": (
+        "import subprocess\n"
+        "from helpers import *\n"
+        "def test_x(tmp_path):\n"
+        "    subprocess.run([CHILD_PYTHON, '-m', 'pytest'], cwd=tmp_path)\n"),
+    "local_alias": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "PY = CHILD_PYTHON\n"
+        "def test_x(tmp_path):\n"
+        "    subprocess.run([PY, '-m', 'pytest'], cwd=tmp_path)\n"),
+    "helpers_parameter_shadow": (
+        "import subprocess, helpers\n"
+        "def test_x(tmp_path, helpers):\n"
+        "    subprocess.run([helpers.CHILD_PYTHON, '-m', 'pytest'], "
+        "cwd=tmp_path)\n"),
+}
+
+
+def _guard_module():
+    """Load the interpreter-launch guard's module for the parity comparison."""
+    root = ci_contract.require_root("the interpreter-launch guard")
+    path = root / GUARD_MODULE
+    assert path.is_file(), (
+        f"source checkout detected at {root} but {path} is missing. The "
+        "guard is part of the fast lane; its absence is a FAILURE, not a skip."
+    )
+    spec = importlib.util.spec_from_file_location(
+        "_pact_interpreter_guard_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    # Register before exec: the guard's dataclasses resolve string annotations
+    # through sys.modules[cls.__module__].
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(spec.name, None)
+        raise
+    return module
+
+
 class TestChildPythonIsAnInterpreter:
     """CHILD_PYTHON holds the absolute interpreter path and passes no
     location, exactly like sys.executable, so a launch by it is proven.
@@ -2467,6 +2554,33 @@ class TestChildPythonIsAnInterpreter:
             "cwd=tmp_path)\n")
         sites = _classify(core, tmp_path, source)
         assert any("unproven argv" in site for site in sites), sites
+
+    def test_the_two_child_python_provenance_models_agree(
+            self, core, tmp_path):
+        """The selector and the guard decide CHILD_PYTHON provenance with
+        independent models: the guard's AST allow-list plus file-wide binding
+        forms, and the selector's canonical-name scope chain plus file-wide
+        rebinding. This pin feeds one corpus to both and compares the verdict
+        shape by shape, so a drift in either direction reddens the shape that
+        moved instead of silently skipping a test's read analysis."""
+        guard = _guard_module()
+        extra = {"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"}
+        verdicts = {}
+        disagreements = {}
+        for name, source in _CP_PROVENANCE_SHAPES.items():
+            selector_sites = _classify(core, tmp_path, source, extra=extra)
+            plugin = tmp_path / "repo" / "pact-plugin"
+            violations = guard._violations_in_file(
+                plugin / "tests" / "test_probe.py", source, plugin)
+            verdicts[name] = not selector_sites
+            if bool(selector_sites) != bool(violations):
+                disagreements[name] = (
+                    selector_sites,
+                    [(violation.category, violation.line)
+                     for violation in violations],
+                )
+        assert set(verdicts.values()) == {True, False}, verdicts
+        assert not disagreements, disagreements
 
     def test_the_monkeypatched_sys_executable_value_stays_proven(
             self, core, tmp_path):

@@ -335,7 +335,12 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     population are not scanned. The population is ``pact-plugin/tests/`` plus
     every test module the selector discovers elsewhere; the two skills test
     modules are included, and neither contains ``subprocess`` or
-    ``sys.executable`` at the sweep
+    ``sys.executable`` at the sweep. The repo's ``bench/`` tree is outside the
+    population BY SCOPE: it is the evaluation harness, with its own workflow
+    (``.github/workflows/bench-harness.yml``) and its own environment
+    (``bench/.venv``, built by ``bench/bootstrap.sh``), so its raw
+    ``sys.executable`` launches -- for example the cwd-carrying launch in
+    ``bench/tests/test_bench_tasks.py`` -- are not reported here
   - runtime-generated code
 
 The population is the working tree: every ``*.py`` under
