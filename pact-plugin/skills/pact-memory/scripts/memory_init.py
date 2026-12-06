@@ -54,12 +54,13 @@ from pathlib import Path
 # A bare name (`os.path.dirname` empty) is refused too: it would name
 # `<cwd>/<name>`, and a value containing NUL is refused whatever its
 # spelling: an ABSOLUTE NUL passes os.path.isabs and would be stored, then
-# raise at launch. A value that passes the component check but cannot be
-# resolved (for example a relative spelling whose directory was removed)
-# leaves the capture None, refused at the install site; a NUL never reaches
-# it because the component check refuses it first.
+# raise at launch. A relative spelling that passes the component check but
+# resolves to a path that does not exist (for example whose directory was
+# removed) leaves the capture None, refused at the install site, and a
+# genuine OSError from the resolution itself is caught the same way; a NUL
+# never reaches either because the component check refuses it first.
 try:
-    _ABSOLUTE_PYTHON: str | None = (
+    _resolved_python: str | None = (
         None
         if (not isinstance(sys.executable, str) or not sys.executable
             or not os.path.dirname(sys.executable)
@@ -73,6 +74,11 @@ try:
             )
         )
     )
+    if (_resolved_python is not None
+            and not os.path.isabs(sys.executable)
+            and not os.path.exists(_resolved_python)):
+        _resolved_python = None
+    _ABSOLUTE_PYTHON = _resolved_python
 except (OSError, ValueError, TypeError):
     _ABSOLUTE_PYTHON = None
 

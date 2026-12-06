@@ -110,6 +110,23 @@ def test_a_broken_or_unresolvable_executable_is_refused_at_import(
             importlib.reload(helpers)
 
 
+def test_a_missing_resolved_directory_is_the_documented_refusal(
+        monkeypatch, tmp_path: Path) -> None:
+    """realpath(strict=False) returns a dead path on POSIX, so the explicit
+    existence check must refuse it instead of storing a path no child can
+    launch. The wrapped OSError arm covers the resolution itself raising."""
+    original_executable = sys.executable  # guard-allow-raw-binding
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys, "executable", os.path.join("missing-r66", "python3"))
+    try:
+        with pytest.raises(RuntimeError, match="needs a sys.executable"):
+            importlib.reload(helpers)
+    finally:
+        monkeypatch.setattr(sys, "executable", original_executable)
+        importlib.reload(helpers)
+
+
 def test_a_resolution_oserror_is_the_documented_refusal(monkeypatch) -> None:
     """The wrapped resolution covers a genuine OSError: a relative spelling
     whose directory was removed must surface the documented refusal, not a

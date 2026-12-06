@@ -160,6 +160,21 @@ def test_non_string_executable_is_refused_with_the_clear_message() -> None:
         "the refusal did not fire before os.path.isabs: " + proc.stderr)
 
 
+def test_a_relative_spelling_under_a_missing_directory_is_refused(
+        tmp_path: Path) -> None:
+    """realpath(strict=False) returns a dead path on POSIX; the explicit
+    existence check must raise the documented refusal, not store it."""
+    code = (
+        "import sys\n"
+        "sys.executable = 'missing-r66/python3'\n"
+        "import archive_pin\n")
+    proc = _run_child(CHILD_PYTHON, code, cwd=tmp_path)
+
+    assert proc.returncode != 0
+    assert "cannot launch the memory CLI" in proc.stderr
+    assert "which has no absolute form" in proc.stderr
+
+
 def test_a_resolution_oserror_is_the_documented_refusal() -> None:
     """The wrapped resolution covers a genuine OSError: a relative spelling
     whose directory was removed must surface the documented RuntimeError,

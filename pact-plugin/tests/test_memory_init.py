@@ -3921,14 +3921,14 @@ def test_a_relative_process_spelling_launches_by_the_absolute_constant():
     assert os.path.samefile(argv0, CHILD_PYTHON), argv0
 
 
-def _memory_child(code: str, env_updates: dict | None = None):
+def _memory_child(code: str, env_updates: dict | None = None, cwd=None):
     env = env_without_pytest_vars()
     env["PYTHONPATH"] = (
         str(MEMORY_PACKAGE_ROOT) + os.pathsep + env.get("PYTHONPATH", ""))
     if env_updates:
         env.update(env_updates)
     return subprocess.run(
-        [str(CHILD_PYTHON), "-c", code], cwd=str(PLUGIN_ROOT),
+        [str(CHILD_PYTHON), "-c", code], cwd=str(cwd or PLUGIN_ROOT),
         capture_output=True, text=True, timeout=120, env=env)
 
 
@@ -3975,6 +3975,21 @@ def test_the_constant_is_none_for_a_nul_executable_without_raising_in_a_child():
         "import scripts.memory_init as m\n"
         "print('IMPORTED')\n"
         "print('VALUE', m._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert "IMPORTED" in proc.stdout, proc.stdout
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_constant_is_none_for_a_missing_resolved_directory(tmp_path):
+    """realpath(strict=False) returns a dead path on POSIX; the explicit
+    existence check must leave the lazy capture None, refused at the install
+    site, rather than storing a path no child can launch."""
+    proc = _memory_child(
+        "import sys\n"
+        "sys.executable = 'missing-r66/python3'\n"
+        "import scripts.memory_init as m\n"
+        "print('IMPORTED')\n"
+        "print('VALUE', m._ABSOLUTE_PYTHON)\n", cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
     assert "IMPORTED" in proc.stdout, proc.stdout
     assert _printed(proc.stdout, "VALUE") == "None"

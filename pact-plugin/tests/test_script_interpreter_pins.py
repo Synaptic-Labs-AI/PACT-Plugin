@@ -294,6 +294,34 @@ def test_a_broken_executable_is_refused_at_import(
     (RUNNER, "cannot launch the fast suite"),
     (VERIFIER, "cannot run the full-collection guard"),
 ], ids=["fast-suite", "full-collection"])
+def test_a_relative_spelling_under_a_missing_directory_is_refused(
+        script: Path, label: str, tmp_path: Path) -> None:
+    """realpath(strict=False) returns a dead path on POSIX; the explicit
+    existence check must raise the documented refusal before a child launch
+    names a missing interpreter."""
+    code = (
+        "import importlib.util\n"
+        "import sys\n"
+        "sys.executable = 'missing-r66/python3'\n"
+        "spec = importlib.util.spec_from_file_location(\n"
+        f"    'missing_probe', {str(script)!r})\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "print('IMPORTED')\n"
+    )
+    proc = _run_child(code, cwd=tmp_path,
+                      path_entry=os.path.dirname(CHILD_PYTHON))
+
+    assert proc.returncode != 0, proc.stdout
+    assert label in proc.stderr, proc.stderr
+    assert "which has no absolute form" in proc.stderr, proc.stderr
+    assert "IMPORTED" not in proc.stdout, proc.stdout
+
+
+@pytest.mark.parametrize("script,label", [
+    (RUNNER, "cannot launch the fast suite"),
+    (VERIFIER, "cannot run the full-collection guard"),
+], ids=["fast-suite", "full-collection"])
 def test_a_resolution_oserror_is_the_documented_refusal(
         script: Path, label: str) -> None:
     """The wrapped resolution covers a genuine OSError: a relative spelling

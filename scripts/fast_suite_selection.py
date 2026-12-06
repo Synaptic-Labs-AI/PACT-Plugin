@@ -2685,10 +2685,17 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         return False
 
     def _module_root_shadowed(node: ast.AST) -> bool:
-        """True when the root name of a module-rooted spelling is a parameter
-        or a local assignment in an enclosing scope, so the spelling does not
-        name the imported module. Imports are not shadows; a missing ancestor
-        is not one either (the module reading stays as it was)."""
+        """True when the root name of a module-rooted spelling is not provably
+        the imported module: a parameter or local assignment in an enclosing
+        scope, a parameter of an enclosing lambda (its BODY only; a default is
+        evaluated outside the lambda scope), or a file-wide global/nonlocal
+        declaration of the name. Imports are not shadows, and a missing
+        ancestor is not one either (the module reading stays as it was).
+
+        Residual: a rebinding performed through ``globals()['sys'] = ...`` is
+        not consulted here, and a lambda ``*args``/``**kwargs`` parameter is
+        not a name that can spell the module.
+        """
         root = root_name(node)
         if not isinstance(root, ast.Name):
             return False
@@ -2697,7 +2704,17 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             if root.id in params(current) or root.id in bindings_of(current):
                 return True
             current = enclosing.get(id(current))
-        return False
+        walk = node
+        while id(walk) in parents:
+            parent = parents[id(walk)]
+            if (isinstance(parent, ast.Lambda) and walk is parent.body
+                    and root.id in params(parent)):
+                return True
+            walk = parent
+        return any(
+            isinstance(declaration, (ast.Global, ast.Nonlocal))
+            and root.id in declaration.names
+            for declaration in ast.walk(tree))
 
     def confined(expr: ast.AST, local: set[str], anchors: bool = True) -> bool:
         """Built only from confined names and strings. With anchors=False a
@@ -3183,7 +3200,7 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             return False
         func = node.func
         if (isinstance(func, ast.Attribute)
-                and func.attr in ("update", "setdefault")):
+                and func.attr in ("update", "setdefault", "__setitem__")):
             return _module_namespace_expression(func.value)
         return (
             isinstance(func, ast.Name)

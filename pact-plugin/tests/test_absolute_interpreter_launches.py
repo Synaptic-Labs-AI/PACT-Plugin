@@ -198,8 +198,9 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     fixture, and a fixture whose return is an attribute or an unresolvable
     global are not resolved
   - launch keywords are read from explicit keywords and from a ``**`` dict
-    literal with constant string keys; a non-literal spread (``**kwargs``, a
-    name, a computed dict) is not read
+    literal with constant string keys; the ``os.path`` basename/relpath path
+    argument is read the same way; a non-literal spread (``**kwargs``, a
+    name, a computed dict) is not read on either surface
   - ``from sys import *`` binds only the name ``executable``; another sys
     attribute imported by star (or an aliased import of one) is not modelled
   - the ``helpers.CHILD_PYTHON`` attribute form is accepted only while the
@@ -477,6 +478,28 @@ def _is_raw_binding_value(
                 argument, raw_names, sys_modules, sys_executables)
             for argument in value.args)
     return False
+
+
+def _container_carries_raw(
+    value: ast.AST,
+    raw_names: set[str],
+    sys_modules: set[str],
+    sys_executables: set[str],
+) -> bool:
+    """A literal list/tuple whose argv[0] position is a raw interpreter
+    reference.
+
+    This is the same container treatment the launch scan applies: the first
+    element of a literal container, after any leading empty literal containers
+    are skipped (``_program_values``). A call result is not a container, so
+    the exclusion that keeps ``argv = _launched(executable, argv)`` out of the
+    definition-site rule still holds.
+    """
+    if not isinstance(value, (ast.List, ast.Tuple)):
+        return False
+    element = _program_element(value)
+    return element is not None and _is_raw_binding_value(
+        element, raw_names, sys_modules, sys_executables)
 
 
 def _simple_binding_names(statement: ast.AST) -> set[str]:
@@ -782,12 +805,15 @@ def _literal_int(node: ast.AST) -> int | None:
 def _os_path_call_value(
         node: ast.Call, keyword_names: tuple[str, ...]) -> ast.AST | None:
     """The path argument of an ``os.path`` call: the first positional
-    argument, else the documented keyword spelling."""
+    argument, else the documented keyword spelling, read through the same
+    literal constant-key ``**{...}`` spread reader the launch keywords use.
+    A non-literal spread is not read (a documented blind spot)."""
     if node.args:
         return node.args[0]
-    for keyword in node.keywords:
-        if keyword.arg in keyword_names:
-            return keyword.value
+    keywords = _launch_keywords(node)
+    for name in keyword_names:
+        if name in keywords:
+            return keywords[name]
     return None
 
 
@@ -801,7 +827,8 @@ def _is_relative_program(
 
     ``os.path.basename(<accepted>)`` (positional, ``p=`` or ``path=``) and
     ``os.path.relpath(<accepted>)`` (positional or ``path=``; ``start=`` is
-    not the path) return a relative spelling by construction. An f-string, ``%``
+    not the path) return a relative spelling by construction; a literal
+    constant-key ``**{...}`` spread of those names is read as the keyword. An f-string, ``%``
     substitution or string concatenation is refused whenever it carries an
     accepted form: absoluteness here is proved structurally, and string
     composition is not evaluated, so even a literal absolute prefix is not
@@ -1611,7 +1638,7 @@ def _dynamic_namespace_call_write(
         return False
     func = node.func
     if isinstance(func, ast.Attribute) and func.attr in (
-            "update", "setdefault"):
+            "update", "setdefault", "__setitem__"):
         return _module_namespace_expression(
             func.value, parents, sys_modules)
     return (
@@ -3624,7 +3651,8 @@ def _violations_in_file(
         if isinstance(func, ast.Attribute) and func.attr == "update":
             values = [*node.args,
                       *(keyword.value for keyword in node.keywords)]
-        elif isinstance(func, ast.Attribute) and func.attr == "setdefault":
+        elif isinstance(func, ast.Attribute) and func.attr in (
+                "setdefault", "__setitem__"):
             values = list(node.args[1:])
         else:
             values = list(node.args[2:])
@@ -3702,8 +3730,12 @@ def _violations_in_file(
         while changed:
             changed = False
             for _statement, targets, value in binding_statements:
-                if not _is_raw_binding_value(
-                        value, raw_names, sys_modules, sys_executables):
+                if not (
+                    _is_raw_binding_value(
+                        value, raw_names, sys_modules, sys_executables)
+                    or _container_carries_raw(
+                        value, raw_names, sys_modules, sys_executables)
+                ):
                     continue
                 new = targets - raw_names
                 if new:
@@ -3711,8 +3743,12 @@ def _violations_in_file(
                     changed = True
         seen_binding_lines: set[int] = set()
         for statement, targets, value in binding_statements:
-            if not _is_raw_binding_value(
-                    value, raw_names, sys_modules, sys_executables):
+            if not (
+                _is_raw_binding_value(
+                    value, raw_names, sys_modules, sys_executables)
+                or _container_carries_raw(
+                    value, raw_names, sys_modules, sys_executables)
+            ):
                 continue
             if id(statement) in program_binding_statements:
                 continue
@@ -4229,6 +4265,51 @@ _SEEDED = {
         "    globals().update(CHILD_PYTHON='python3')\n"
         "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
         "alias",
+    ),
+    "container_binding": (
+        "import sys\n"
+        "PYTEST = [sys.executable, '-m', 'pytest']\n",
+        "alias",
+    ),
+    "container_binding_alias": (
+        "import sys\n"
+        "PY = [sys.executable, '-x']\n"
+        "Q = PY\n",
+        "alias",
+        2,
+    ),
+    "container_binding_launched": (
+        "import subprocess, sys\n"
+        "PYTEST = [sys.executable, '-m', 'pytest']\n"
+        "subprocess.run(PYTEST)\n",
+        "alias",
+    ),
+    "dynamic_setitem_method": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "globals().__setitem__('CHILD_PYTHON', 'python3')\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "dynamic_setitem_raw_value": (
+        "import subprocess, sys\n"
+        "globals().__setitem__('PY', sys.executable)\n"
+        "subprocess.run([PY, 'x.py'])\n",
+        "alias",
+    ),
+    "relative_basename_spread_p": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([os.path.basename(**{'p': CHILD_PYTHON}), "
+        "'x.py'])\n",
+        "relative",
+    ),
+    "relative_relpath_spread_path": (
+        "import os, subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "subprocess.run([os.path.relpath(**{'path': CHILD_PYTHON}), "
+        "'x.py'])\n",
+        "relative",
     ),
     "relative_basename_p_keyword": (
         "import os, subprocess\n"
@@ -5349,6 +5430,31 @@ _LEGITIMATE = {
         "setattr(box, 'CHILD_PYTHON', 'git')\n"
         "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
     ),
+    "dynamic_setitem_plain_dict_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "box = {}\n"
+        "box.__setitem__('CHILD_PYTHON', 'git')\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
+    ),
+    "container_call_result_clean": (
+        "import sys\n"
+        "PYTEST = _launched(sys.executable, ['-m', 'pytest'])\n"
+    ),
+    "container_literal_clean": (
+        "MARKER = 'executable'\n"
+        "PYTEST = ['python3', '-m', 'pytest']\n"
+    ),
+    "basename_spread_clean": (
+        "import os, subprocess\n"
+        "subprocess.run([os.path.basename(**{'p': 'relative/tool'}), "
+        "'x.py'])\n"
+    ),
+    "basename_spread_nonliteral_clean": (
+        "import os, subprocess\n"
+        "kw = {'p': 'relative/tool'}\n"
+        "subprocess.run([os.path.basename(**kw), 'x.py'])\n"
+    ),
     "basename_keyword_clean": (
         "import os, subprocess\n"
         "subprocess.run([os.path.basename(p='relative/tool'), 'x.py'])\n"
@@ -5777,6 +5883,7 @@ _SANCTIONED_RAW_BINDINGS = [
     "tests/test_child_python_constant.py: bindir = os.path.basename(real_dir)",
     "tests/test_child_python_constant.py: original = sys.executable",
     "tests/test_child_python_constant.py: original = sys.executable",
+    "tests/test_child_python_constant.py: original_executable = sys.executable",
     "tests/test_child_python_constant.py: original_executable = sys.executable",
     "tests/test_child_python_constant.py: physical = os.path.join(os.path.realpath(real_dir), os.path.basename(real))",
     "tests/test_child_python_constant.py: real = os.path.abspath(original)",
@@ -6400,6 +6507,27 @@ def test_the_legitimate_forms_are_clean(tmp_path: Path) -> None:
     corpus = tmp_path / "good"
     _write_corpus(corpus, _LEGITIMATE)
     assert scan(corpus) == []
+
+
+def test_a_container_binding_is_refused_at_its_definition(
+        tmp_path: Path) -> None:
+    """A literal container whose argv[0] is the raw interpreter is a shared
+    binding even when the defining file never launches it: a second file can
+    import it, and that file carries no scan token of its own."""
+    corpus = tmp_path / "cross_file"
+    _write_corpus(corpus, {
+        "helper": (
+            "import sys\n"
+            "PYTEST = [sys.executable, '-m', 'pytest']\n"),
+        "user": (
+            "import subprocess\n"
+            "from helper import PYTEST\n"
+            "subprocess.run(PYTEST)\n"),
+    })
+    assert [
+        (violation.path.name, violation.line, violation.category)
+        for violation in find_violations(corpus)
+    ] == [("helper.py", 2, "alias")], scan(corpus)
 
 
 def test_cold_round_bypass_twins_are_clean(tmp_path: Path) -> None:

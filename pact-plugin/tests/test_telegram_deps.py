@@ -273,11 +273,11 @@ def test_all_installed_short_circuits_before_the_refusal(monkeypatch, tmp_path):
     assert launched == []
 
 
-def _deps_child(code: str):
+def _deps_child(code: str, cwd=None):
     env = env_without_pytest_vars()
     env["PYTHONPATH"] = str(PLUGIN_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
     return subprocess.run(
-        [str(CHILD_PYTHON), "-c", code], cwd=str(PLUGIN_ROOT),
+        [str(CHILD_PYTHON), "-c", code], cwd=str(cwd or PLUGIN_ROOT),
         capture_output=True, text=True, timeout=120, env=env)
 
 
@@ -324,6 +324,21 @@ def test_the_constant_is_none_for_a_nul_executable_without_raising_in_a_child():
         "import telegram.deps as d\n"
         "print('IMPORTED')\n"
         "print('VALUE', d._ABSOLUTE_PYTHON)\n")
+    assert proc.returncode == 0, proc.stderr
+    assert "IMPORTED" in proc.stdout, proc.stdout
+    assert _printed(proc.stdout, "VALUE") == "None"
+
+
+def test_the_constant_is_none_for_a_missing_resolved_directory(tmp_path):
+    """realpath(strict=False) returns a dead path on POSIX; the explicit
+    existence check must leave the lazy capture None rather than storing a
+    path no child can launch."""
+    proc = _deps_child(
+        "import sys\n"
+        "sys.executable = 'missing-r66/python3'\n"
+        "import telegram.deps as d\n"
+        "print('IMPORTED')\n"
+        "print('VALUE', d._ABSOLUTE_PYTHON)\n", cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
     assert "IMPORTED" in proc.stdout, proc.stdout
     assert _printed(proc.stdout, "VALUE") == "None"

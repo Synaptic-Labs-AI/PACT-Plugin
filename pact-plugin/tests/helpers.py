@@ -68,7 +68,7 @@ if (not isinstance(sys.executable, str) or not sys.executable
         "cannot be used as a path."
     )
 try:
-    CHILD_PYTHON = (
+    _resolved_python = (
         sys.executable
         if os.path.isabs(sys.executable)
         else os.path.join(
@@ -76,13 +76,20 @@ try:
             os.path.basename(sys.executable),
         )
     )
+    if (not os.path.isabs(sys.executable)
+            and not os.path.exists(_resolved_python)):
+        raise OSError(
+            f"the resolved path does not exist: {_resolved_python!r}")
+    CHILD_PYTHON = _resolved_python
 except (OSError, ValueError, TypeError) as exc:
-    # A value that passes the component check but cannot be resolved (for
-    # example a relative spelling whose directory was removed) is still a
-    # refusal, never a bare exception from the resolution call. A NUL never
-    # reaches here: the component check refuses it first. The cause is
-    # embedded in the message and the chain is suppressed, so the documented
-    # refusal is the only exception rendered.
+    # A relative spelling that passes the component check but resolves to a
+    # path that does not exist (for example whose directory was removed) is
+    # refused by the explicit existence check above, and a genuine OSError
+    # from the resolution itself is refused here; neither is a bare
+    # exception from the resolution call. A NUL never reaches either: the
+    # component check refuses it first. The cause is embedded in the message
+    # and the chain is suppressed, so the documented refusal is the only
+    # exception rendered.
     raise RuntimeError(
         "helpers.CHILD_PYTHON needs a sys.executable that resolves to a "
         f"filesystem path; got {sys.executable!r} ({exc})."

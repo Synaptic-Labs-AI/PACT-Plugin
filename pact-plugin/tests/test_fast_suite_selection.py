@@ -3036,6 +3036,60 @@ class TestChildPythonIsAnInterpreter:
             extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
         assert sites == (), sites
 
+    def test_a_lambda_parameter_named_sys_is_not_the_module(
+            self, core, tmp_path):
+        """A lambda parameter is not a registered scope, but it shadows the
+        module for the lambda body."""
+        source = (
+            "import subprocess, sys\n"
+            "f = lambda sys: subprocess.run([sys.executable, '--version'])\n"
+            "f(None)\n")
+        sites = _classify(core, tmp_path, source)
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_sibling_global_rebinding_is_not_the_module(
+            self, core, tmp_path):
+        """A sibling function's `global sys` write rebinds the module name
+        file-wide, which the enclosing-scope walk cannot see."""
+        source = (
+            "import subprocess, sys\n"
+            "def other():\n"
+            "    global sys\n"
+            "    sys = object()\n"
+            "def test_x():\n"
+            "    subprocess.run([sys.executable, '--version'])\n")
+        sites = _classify(core, tmp_path, source)
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_module_namespace_setitem_write_stays_unproven(
+            self, core, tmp_path):
+        """`globals().__setitem__(...)` is the receiver-method spelling of
+        the same dynamic namespace write."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "globals().__setitem__('CHILD_PYTHON', 'git')\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_plain_dict_setitem_stays_proven(self, core, tmp_path):
+        """The clean twin: a plain dict's __setitem__ is not the module."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "box = {}\n"
+            "box.__setitem__('CHILD_PYTHON', 'git')\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
     def test_a_bare_name_assignment_is_not_an_attribute_write(
             self, core, tmp_path):
         """The clean twin: binding the attribute to a bare name writes no

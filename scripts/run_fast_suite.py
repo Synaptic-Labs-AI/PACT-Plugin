@@ -86,10 +86,11 @@ from fast_suite_selection import (  # noqa: E402  (path must precede import)
 # A bare name (`os.path.dirname` empty) is refused too: it would name
 # `<cwd>/<name>`, and a value containing NUL is refused whatever its
 # spelling: an ABSOLUTE NUL passes os.path.isabs and would be stored, then
-# raise at launch. A value that passes the component check but cannot be
-# resolved (for example a relative spelling whose directory was removed)
-# is refused by the wrapped resolution below; a NUL never reaches it
-# because the component check refuses it first.
+# raise at launch. A relative spelling that passes the component check but
+# resolves to a path that does not exist (for example whose directory was
+# removed) is refused by the explicit existence check after resolution, and
+# a genuine OSError from the resolution itself is refused by the wrapper; a
+# NUL never reaches either because the component check refuses it first.
 if (not isinstance(sys.executable, str) or not sys.executable
         or not os.path.dirname(sys.executable)
         or "\x00" in sys.executable):
@@ -101,7 +102,7 @@ if (not isinstance(sys.executable, str) or not sys.executable
         "as a path. Refusing at import rather than launching the wrong path."
     )
 try:
-    _ABSOLUTE_PYTHON = (
+    _resolved_python = (
         sys.executable
         if os.path.isabs(sys.executable)
         else os.path.join(
@@ -109,6 +110,11 @@ try:
             os.path.basename(sys.executable),
         )
     )
+    if (not os.path.isabs(sys.executable)
+            and not os.path.exists(_resolved_python)):
+        raise OSError(
+            f"the resolved path does not exist: {_resolved_python!r}")
+    _ABSOLUTE_PYTHON = _resolved_python
 except (OSError, ValueError, TypeError) as exc:
     # The cause is embedded in the message and the chain is suppressed, so
     # the documented refusal is the only exception rendered.
