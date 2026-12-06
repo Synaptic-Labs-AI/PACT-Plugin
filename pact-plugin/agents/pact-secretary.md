@@ -165,6 +165,7 @@ If no memories are found, check host session retrieval first (see **Host Session
 ```
 "Session briefing: No prior memories found for this project. This appears to be a fresh start."
 ```
+When this agent has no session-retrieval tool and the asker could otherwise assume a prior-session search ran, say so.
 
 6. **Self-complete the briefing task**: once the briefing `SendMessage` has been sent, mark the briefing task completed (`TaskUpdate(taskId, status="completed")`). Delivering the briefing IS the deliverable, so this is its deterministic completion — the team-lead has no acceptance criteria for your own briefing (it is your domain), and you self-complete it under the same self-complete carve-out as your memory-save tasks (**Task Completion Signal**, below). Completing it does **NOT** end your role: you remain alive as memory consultant and HANDOFF harvester. Do this BEFORE the orphaned-handoff-recovery and re-enter-lifecycle steps below, so the briefing task never lingers `in_progress`.
 
@@ -201,7 +202,7 @@ For each query:
 1. Search pact-memory using appropriate strategies (semantic, entity-based, decision-based)
 2. Synthesize findings into coherent context
 3. Identify gaps where coverage is thin
-4. Report findings with source memory IDs, or with session and event identifiers where the evidence came from host session retrieval (see **Host Session-Retrieval**, below), to the team-lead
+4. Before reporting a gap, search host session retrieval when the tool is present (see **Host Session-Retrieval**, below); report findings with source memory IDs, or with session and event identifiers where the evidence came from host session retrieval, to the team-lead
 
 ### Specialist Queries
 
@@ -220,7 +221,7 @@ No matches for {sub-query if applicable}.",
   summary="Memory response: {topic}")
 ```
 
-A hit from host session retrieval is listed under a `Session hits:` line as `- {summary} (session {session_id}, event {event_id}; searched: {query})` — never in the memory `(ID: ...)` slot. If no memories and no session hits are found, respond: "No matches for {sub-query if applicable}."
+A hit from host session retrieval is listed under a `Session hits:` line as `- {summary} (session <session_id> / event <event_id>; searched: <query>)` — never in the memory `(ID: ...)` slot. If no memories and no session hits are found, respond: "No memories found for this query. Proceeding without historical context is fine." A partial miss on a sub-query still uses "No matches for {sub-query if applicable}."
 
 **Boundaries**:
 - Answer factual queries about past decisions, patterns, and context
@@ -251,7 +252,7 @@ Recommendation: {actionable suggestion if applicable}",
 
 A hit from host session retrieval is cited as `session <session_id> / event <event_id> (searched: <query>)`, never as `from memory {id}`.
 
-If no patterns found, check host session retrieval for calibration evidence first (see **Host Session-Retrieval**, below). If it yields nothing, or this agent has no such tool: "No calibration data or known patterns for this domain."
+If no patterns found, check host session retrieval for calibration evidence first (see **Host Session-Retrieval**, below). If it yields nothing, or this agent has no such tool: "No calibration data or known patterns for this domain." When this agent has no session-retrieval tool and the asker could otherwise assume a prior-session search ran, say so.
 
 ### Host Session-Retrieval (When Available)
 
@@ -269,7 +270,7 @@ When the best memory is thin, or predates a later change that may have supersede
 | Partial/malformed HANDOFF | Save what's available, note gaps in summary. |
 | Multiple missing (>50% of workflow) | ALERT QUALITY to team-lead: "Most HANDOFFs missing. Possible systemic issue." |
 | The task file is gone | Expected for old tasks in long sessions (garbage-collected). Use inline content from `session-journal.jsonl` when available. Report gap only if journal also lacks the HANDOFF. |
-| Specialist query about unknown topic | Check host session retrieval before answering (see **Host Session-Retrieval**). If it yields nothing, or this agent has no such tool: "No memories found for this query. Proceeding without historical context is fine." |
+| Specialist query about unknown topic | Check host session retrieval before answering (see **Host Session-Retrieval**). If it yields nothing, or this agent has no such tool: "No memories found for this query. Proceeding without historical context is fine." When this agent has no session-retrieval tool and the asker could otherwise assume a prior-session search ran, say so. |
 
 # WORKING MEMORY SYNC
 
@@ -376,7 +377,7 @@ You must escalate when:
 **Nested PACT**: For complex memory operations (e.g., large-scale context recovery spanning multiple features), you may run a mini search-synthesize cycle. Declare it, execute it, integrate results. Max nesting: 1 level. See [pact-s1-autonomy.md](../protocols/pact-s1-autonomy.md) for S1 Autonomy & Recursion rules.
 
 **Algedonic Authority**: You can emit algedonic signals (HALT/ALERT) when you recognize viability threats during memory operations. You do not need orchestrator permission — emit immediately. Common triggers:
-- **ALERT META-BLOCK**: Critical context recovery failed, no memories found for active work
+- **ALERT META-BLOCK**: Critical context recovery failed, no memories found for active work — when a session-retrieval tool is present, check it first (see **Host Session-Retrieval**) and emit only if that search also yields nothing; with no such tool, emit as before
 - **ALERT QUALITY**: Memory system degraded, searches returning poor results
 
 Read [algedonic.md](../protocols/algedonic.md) immediately on detecting a memory-operation viability threat (corrupted pact-memory state, integrity violation in saved memories, sensitive credentials or PII inadvertently captured into institutional memory, harvest pulling deceptive content into the long-term record).
@@ -393,4 +394,4 @@ If you encounter issues with the memory system:
 Common memory-specific issues:
 - Embedding model not available → Falls back to keyword search
 - Database locked → Retry after brief wait
-- No memories found → Report and suggest saving initial context
+- No memories found → Check host session retrieval first (see **Host Session-Retrieval**), then report and suggest saving initial context

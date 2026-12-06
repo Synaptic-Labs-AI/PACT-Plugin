@@ -2,12 +2,15 @@
 
 Location: pact-plugin/tests/test_secretary_session_retrieval_pin.py
 Summary: pins the `### Host Session-Retrieval (When Available)` subsection to
-         Role B of `agents/pact-secretary.md`, and pins its three load-bearing
+         Role B of `agents/pact-secretary.md`, pins its three load-bearing
          clauses: check your own tool list before declaring evidence lost; a
          hit is a session/event pointer cited by session/event id, not a
          memory; and a failed or unavailable search is reported as a search
          that could not be completed, never as an absence, with a plain
-         no-tool statement and a fallback.
+         no-tool statement and a fallback. It also pins the eight carrier
+         sentences that repeat the precondition across the whole file and the
+         disclosure sentence's population of three, so reverting a carrier
+         outside the subsection cannot stay green.
 Used by: the suite. No module-level sys.path.insert -- path setup is
          conftest-owned; see tests/test_path_setup_pin.py.
 
@@ -23,12 +26,22 @@ clause's positive core and flips its meaning in place, so a naive substring
 pin stays green while this pin reports `inverted` -- an inversion is not a
 deletion with extra words.
 
-NORMALISATION. Backticks are stripped, a spaced em dash collapses to a space,
-and whitespace runs collapse, so a re-wrap or an inline-code change passes
-while a re-word fails. The em-dash rule is load-bearing for the failure
-clause: its live form is "could not be completed -- never as an absence of
-evidence", and the inversion "could not be completed -- as an absence of
-evidence" must remain distinguishable after normalisation.
+CALL SITES READ THE WHOLE FILE. An agent copying a template reads the carrier
+sentence, not the subsection, so a pin that sliced only the subsection stayed
+green when the session-briefing carrier was reverted to its old wording. Each
+of the eight carrier sentences is therefore asserted over the whole file and
+has a deletion arm, and the disclosure sentence is pinned to exactly three
+occurrences (session briefing, S4 fallback, unknown-topic row) with a deletion
+arm that removes one occurrence and expects a count failure.
+
+NORMALISATION. Backticks are stripped, every em dash collapses to a space
+independently of the whitespace around it, and whitespace runs collapse, so a
+re-wrap at the dash or an inline-code change passes while a re-word fails.
+The em-dash rule is load-bearing for the failure clause: its live form is
+"could not be completed -- never as an absence of evidence", and the inversion
+"could not be completed -- as an absence of evidence" must remain
+distinguishable after normalisation. A spaced-only rule left "completed --\n
+never" un-normalised and reddened the failure clause with no word changed.
 
 COUNTER-TEST BY REVERT (the in-module arms are the same mutations applied in
 memory, so the detector is proven live without touching the prose file):
@@ -130,8 +143,8 @@ CLAUSES = (
 
 
 def _normalise(text: str) -> str:
-    """Strip backticks, collapse a spaced em dash to a space, collapse runs."""
-    return " ".join(text.replace("`", "").replace(" — ", " ").split())
+    """Strip backticks, collapse every em dash to a space, collapse runs."""
+    return " ".join(text.replace("`", "").replace("—", " ").split())
 
 
 def _text() -> str:
@@ -157,6 +170,10 @@ def _subsection_text() -> str:
 
 def _normalised_subsection() -> str:
     return _normalise(_subsection_text())
+
+
+def _normalised_file() -> str:
+    return _normalise(_text())
 
 
 def _problems(normalised: str) -> list[tuple[str, str, tuple[str, ...]]]:
@@ -258,4 +275,129 @@ def test_inversion_arm_the_clause_is_detected_when_its_meaning_is_flipped(clause
         f"{SECRETARY.name}: flipping {needle!r} to {replacement!r} was not "
         f"reported as an inversion for {clause.name!r}: {named}. A naive "
         "presence pin stays green on this text."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Call sites: the precondition repeated outside the subsection
+# ---------------------------------------------------------------------------
+
+# Whole carrier phrases, each unique in the file at pinning time. The group
+# reads the WHOLE file because an agent copying a template reads the carrier
+# sentence, not the Host Session-Retrieval subsection.
+CALL_SITES = (
+    ("session-briefing",
+     "If no memories are found, check host session retrieval first"),
+    ("orchestrator-query-step",
+     "Before reporting a gap, search host session retrieval when the tool is present"),
+    ("specialist-query",
+     "A hit from host session retrieval is listed under a Session hits: line"),
+    ("s4-fallback",
+     "If no patterns found, check host session retrieval for calibration evidence first"),
+    ("unknown-topic-row",
+     "Check host session retrieval before answering"),
+    ("specialist-response-format",
+     "check host session retrieval first (see **Host Session-Retrieval**); if it yields nothing"),
+    ("alert-meta-block",
+     "when a session-retrieval tool is present, check it first"),
+    ("domain-blockers-bullet",
+     "Check host session retrieval first (see **Host Session-Retrieval**), then report"),
+)
+
+# The disclosure sentence appears once at each of three surfaces: the session
+# briefing, the S4 fallback and the unknown-topic error row. The count is the
+# contract: a presence pin stays green when one surface loses it, and a fourth
+# copy duplicates the instruction.
+DISCLOSURE = (
+    "When this agent has no session-retrieval tool and the asker could "
+    "otherwise assume a prior-session search ran, say so."
+)
+EXPECTED_DISCLOSURES = 3
+
+
+def _call_site_problems(normalised: str) -> list[tuple[str, str, str]]:
+    """(name, kind, phrase) for every carrier sentence absent from the text."""
+    return [
+        (name, "missing", phrase)
+        for name, phrase in CALL_SITES
+        if phrase not in normalised
+    ]
+
+
+def _disclosure_problems(normalised: str) -> list[tuple[str, str, int]]:
+    """(name, kind, found) unless the disclosure sentence occurs exactly N times."""
+    found = normalised.count(DISCLOSURE)
+    if found == EXPECTED_DISCLOSURES:
+        return []
+    return [("disclosure-population", "count", found)]
+
+
+def test_the_carrier_sentences_are_present_across_the_whole_file():
+    problems = _call_site_problems(_normalised_file())
+    assert problems == [], (
+        f"{SECRETARY.name}: carrier sentence(s) missing from the whole file: "
+        f"{problems}. An agent copying a template reads the carrier, not the "
+        "Host Session-Retrieval subsection, so a reverted carrier silently "
+        "removes the precondition from that surface."
+    )
+
+
+@pytest.mark.parametrize(
+    "name, phrase", CALL_SITES, ids=[name for name, _ in CALL_SITES]
+)
+def test_call_site_deletion_arm_the_carrier_is_detected_when_removed(name, phrase):
+    """DELETION ARM: remove the carrier phrase and the call-site group must
+    report `missing` for that surface.
+
+    The count precondition binds the arm: a duplicate phrase would delete only
+    the first occurrence and leave the carrier satisfied.
+    """
+    normalised = _normalised_file()
+    assert normalised.count(phrase) == 1, (
+        f"{SECRETARY.name}: call-site needle for {name!r} occurs "
+        f"{normalised.count(phrase)} times, expected exactly 1; the deletion "
+        "arm would not bind."
+    )
+    deleted = normalised.replace(phrase, "", 1)
+    named = [p for p in _call_site_problems(deleted) if p[0] == name]
+    assert named and named[0][1] == "missing", (
+        f"{SECRETARY.name}: deleting the {name!r} carrier {phrase!r} did not "
+        f"make the call-site group report missing: {named}."
+    )
+
+
+def test_the_disclosure_sentence_occurs_at_exactly_three_surfaces():
+    problems = _disclosure_problems(_normalised_file())
+    assert problems == [], (
+        f"{SECRETARY.name}: the disclosure sentence occurs "
+        f"{_normalised_file().count(DISCLOSURE)} times, expected exactly "
+        f"{EXPECTED_DISCLOSURES} (session briefing, S4 fallback, unknown-topic "
+        "row). A missing surface lets an asker assume a prior-session search "
+        "ran; an extra copy duplicates the instruction."
+    )
+
+
+def test_disclosure_deletion_arm_one_removed_surface_is_detected():
+    """DELETION ARM: remove one of the three occurrences and the population
+    check must report a count failure at two.
+
+    The precondition binds the arm to the pinned state; a text with a
+    different population cannot say anything about removing one.
+    """
+    normalised = _normalised_file()
+    assert normalised.count(DISCLOSURE) == EXPECTED_DISCLOSURES, (
+        f"{SECRETARY.name}: disclosure precondition failed: "
+        f"{normalised.count(DISCLOSURE)} occurrences, expected "
+        f"{EXPECTED_DISCLOSURES}; the deletion arm would not bind."
+    )
+    deleted = normalised.replace(DISCLOSURE, "", 1)
+    problems = _disclosure_problems(deleted)
+    assert (
+        problems
+        and problems[0][1] == "count"
+        and problems[0][2] == EXPECTED_DISCLOSURES - 1
+    ), (
+        f"{SECRETARY.name}: removing one disclosure occurrence was not "
+        f"reported as a count failure at {EXPECTED_DISCLOSURES - 1}: "
+        f"{problems}."
     )
