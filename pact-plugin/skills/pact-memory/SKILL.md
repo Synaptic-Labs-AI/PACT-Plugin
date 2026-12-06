@@ -391,7 +391,7 @@ Addressing mode, not the verb name, decides scope: `list`, `search` and `search_
 `project-id rekey` rules:
 
 - An omitted `--to` is accepted only when `--from` is this checkout's own legacy candidate and the bucket is verified (a file row places it here); any other bucket needs an explicit `--to`, or the move is refused with `REKEY_REFUSED`.
-- A move into this checkout's own id from a bucket excluded here, or from a canonical id that is neither this checkout's nor an earlier id of it, is refused with `REKEY_REFUSED`, the dry run included, unless `--from-another-repository` is passed. So is a move from a folder-name bucket `project-id show` lists as `other` with no move, such as a renamed folder's old bucket. Other moves the CLI cannot place in this repository are refused the same way, with the cause and the remedy in the message.
+- A move into this checkout's own id from a bucket excluded here, from a canonical id that is neither this checkout's nor an earlier id of it, or from an earlier id whose `rekey` is `null`, is refused with `REKEY_REFUSED`, the dry run included, unless `--from-another-repository` is passed. So is a move from a folder-name bucket `project-id show` lists as `other` with no move, such as a renamed folder's old bucket. Other moves the CLI cannot place in this repository are refused the same way, with the cause and the remedy in the message.
 - `--only-placed-here`, with `--to` naming this checkout's own id, moves only the memories of `--from` placed in this checkout: every file row in it, or written by a session recorded here with no file row elsewhere; the others stay. `project-id show` and the shared-bucket warning print this command when it would move a memory.
 - `vectors_pending` counts the moved memories whose search vector stayed under the old id. When `vectors_unread` is true the vector table could not be opened and the count is an upper bound: some of those memories may never have had a vector. The CLI prints a warning, also in the result's `warnings` list, when the count is above 0. The result has no `warnings` key when there is no warning. When the rekey says that memories in `--from` came from no recorded session, that sentence is in `warnings` too; review those memories with the user. Semantic search does not find those memories until the next memory command that can open the vector table, which moves the stored vectors. Do not run the rekey again for it.
 - `--candidates` lists the buckets as `show` does and takes no other option.
@@ -489,9 +489,13 @@ into this checkout's id, when it can place the bucket here; any other is an
 `other` row with no command. When one repository shows under two ids,
 suggest the pin to the user, which joins them for later reads, and move the
 rows already under the earlier id with the row's printed rekey command, run
-with `--apply` only with the user's explicit approval. An `other` row, and
-an `earlier_id` row with a file row in one of this checkout's submodules,
-has `rekey` `null` and no safe move: do not build a rekey command for it.
+with `--apply` only with the user's explicit approval. An `other` row, an
+`earlier_id` row with a file row in one of this checkout's submodules, and an
+`earlier_id` row that only sessions recorded at this checkout place (no file
+row here) have `rekey` `null` and no safe move: do not build a rekey command
+for them. Tell the user; such a bucket moves only with
+`--from-another-repository`, passed only with the user's explicit approval
+that its rows are this repository's.
 
 A pin that gives this checkout an id other than the one its own origin names
 leaves the bucket under the origin's id out of the read scope. When a file

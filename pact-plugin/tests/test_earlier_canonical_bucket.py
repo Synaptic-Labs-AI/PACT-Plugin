@@ -693,17 +693,27 @@ def test_an_earlier_name_written_by_sessions_here_is_named(tmp_path, monkeypatch
         memory = PACTMemory(session_id="s", db_path=store)
         assert memory._read_project_scopes() == (new,)
     notes = [r.getMessage() for r in caplog.records if "may be an earlier name of this repository" in r.getMessage()]
-    assert len(notes) == 1 and repr(old) in notes[0] and "project-id rekey" in notes[0], notes
-    assert old in memory._earlier_canonical, memory._earlier_canonical
+    assert len(notes) == 1 and repr(old) in notes[0], notes
+    # Sessions alone cannot tell a rename from a save into another live
+    # repository, so no flagless command is printed.
+    assert "--from=" not in notes[0] and "--from-another-repository" in notes[0], notes
+    assert old in memory._earlier_canonical and memory._earlier_canonical[old] is None, memory._earlier_canonical
     _fresh(monkeypatch, repo)
     with pytest.raises(SystemExit) as listed:
         main(["list", "--db-path", str(store)])
     assert listed.value.code == 0
     envelope = json.loads(capfd.readouterr().out)
-    assert [entry["id"] for entry in envelope["earlier_ids"]] == [old], envelope
+    assert envelope["earlier_ids"] == [{"id": old, "rekey": None}], envelope
     _fresh(monkeypatch, repo)
     with pytest.raises(SystemExit) as exit_info:
         main(["project-id", "rekey", f"--from={old}", f"--to={new}", "--db-path", str(store)])
+    captured = capfd.readouterr()
+    refused = json.loads(captured.out or captured.err)
+    assert exit_info.value.code == 1 and refused["error"] == "REKEY_REFUSED", refused
+    _fresh(monkeypatch, repo)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["project-id", "rekey", f"--from={old}", f"--to={new}", "--from-another-repository",
+              "--db-path", str(store)])
     plan = json.loads(capfd.readouterr().out)
     assert exit_info.value.code == 0 and plan["result"]["memories"] == 2, plan
 
@@ -845,6 +855,61 @@ def test_the_earlier_name_notice_counts_memories_no_session_wrote(tmp_path, monk
         "20 of its memories came from no recorded session, so nothing shows "
         "they are this repository's"
     ) in notes[0], notes
+
+
+@pytest.mark.parametrize("unattributed", [0, 5], ids=["cross-saved only", "with unattributed rows"])
+def test_a_live_sibling_written_from_here_needs_the_flag_to_move(tmp_path, monkeypatch, caplog, capfd, unattributed):
+    """A live sibling repository github.com/acme/other, checked out beside this
+    one, whose bucket a session recorded here wrote into (and never into this
+    checkout's own id), with no file row; in one arm 5 more of its memories
+    came from no recorded session. Sessions alone cannot tell that from a
+    rename, so the read names it with no command, and the rekey refuses a
+    flagless move, the dry run and --apply alike, while
+    --from-another-repository moves every row. RED WHEN the sibling is
+    offered a flagless rekey, or a flagless --apply moves its rows."""
+    from fixtures.identity_git import seed_session_evidence
+    from scripts.cli import main
+
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote="https://github.com/acme/widget.git")
+    make_repo(tmp_path / "other", remote="https://github.com/acme/other.git")
+    sibling = "github.com/acme/other"
+    record = seed_session_evidence(tmp_path / "home" / ".claude", repo, "s-here")
+    started = datetime.fromisoformat(json.loads(record.read_text(encoding="utf-8"))["started_at"])
+    written = (started + timedelta(seconds=1)).isoformat()
+    rows = [("x1", sibling, "s-here")] + [(f"u{index}", sibling, None) for index in range(unattributed)]
+    store = _session_store(tmp_path, rows, stamp=written)
+    _fresh(monkeypatch, repo)
+    with caplog.at_level(logging.WARNING):
+        memory = PACTMemory(session_id="s", db_path=store)
+        memory._read_project_scopes()
+    assert memory._earlier_canonical == {sibling: None}, memory._earlier_canonical
+    notes = [r.getMessage() for r in caplog.records if "may be an earlier name" in r.getMessage()]
+    assert len(notes) == 1, notes
+    assert "--from=" not in notes[0] and "--from-another-repository" in notes[0], notes
+
+    def moved():
+        with db_connection(store) as conn:
+            return conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE project_id = 'github.com/acme/widget'"
+            ).fetchone()[0]
+
+    argv = ["project-id", "rekey", f"--from={sibling}", "--to=github.com/acme/widget", "--db-path", str(store)]
+    for extra in ([], ["--apply"]):
+        _fresh(monkeypatch, repo)
+        with pytest.raises(SystemExit) as exit_info:
+            main(argv + extra)
+        captured = capfd.readouterr()
+        refused = json.loads(captured.out or captured.err)
+        assert exit_info.value.code == 1 and refused["error"] == "REKEY_REFUSED", refused
+        assert "--from-another-repository" in refused["message"], refused
+        assert moved() == 0
+    _fresh(monkeypatch, repo)
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv + ["--from-another-repository", "--apply"])
+    applied = json.loads(capfd.readouterr().out)
+    assert exit_info.value.code == 0, applied
+    assert moved() == 1 + unattributed
 
 
 # ---------------------------------------------------------------------------

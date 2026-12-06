@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextvars
 import copy
+import errno
 import functools
 import json
 import logging
@@ -1494,6 +1495,11 @@ def _note_earlier_canonical(
             _preview_clause(
                 "If its rows are this repository's, preview the move with:",
                 bucket, scope, command,
+            ) if command is not None else (
+                " No rekey command is offered: sessions alone cannot tell a "
+                "rename from a save into another repository, so moving it "
+                "takes `--from-another-repository`, only with the user's "
+                "approval that the rows are this repository's."
             ),
         )
         return
@@ -2635,10 +2641,21 @@ def _store_schema_present(store: str) -> bool:
 def _store_present(store: Any) -> bool:
     """Whether the store's path exists. A path this process cannot look at (a
     parent directory it may not search) is a fault with its remedy
-    (`StoreFaultError`), never an absent store."""
+    (`StoreFaultError`), never an absent store.
+
+    JUDGED BY THE OS ERROR, NOT BY `Path.exists`: Python 3.14 made that
+    answer False where 3.12 and 3.13 raise, which would read an unsearchable
+    folder's store as absent. The errors 3.12's `Path.exists` reads as
+    absent stay absent."""
     try:
-        return Path(store).exists()
+        os.stat(store)
+        return True
+    except ValueError:
+        # An embedded NUL names no file, as `Path.exists` answered.
+        return False
     except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP):
+            return False
         raise StoreFaultError(
             f"the store at {str(store)!r} cannot be reached ({exc}). Check that "
             "this process can traverse its parent directory; no memory was read "
@@ -5321,7 +5338,16 @@ class PACTMemory:
                         here = census["here"] + census["subfolder"]
                         memories = count_project_memories(connection, bucket)
                         if here and not census["elsewhere"] and memories:
-                            found[bucket] = runnable_rekey_command(bucket, scope, db_path=store)
+                            # NO COMMAND FOR A BUCKET SESSIONS ALONE PLACE: a
+                            # rename and a save into a live sibling leave the
+                            # same session records, so moving it takes
+                            # --from-another-repository. The id this checkout's
+                            # own origin names is no sibling and keeps its command.
+                            found[bucket] = (
+                                runnable_rekey_command(bucket, scope, db_path=store)
+                                if bucket == overridden
+                                else None
+                            )
                             counts[bucket] = (memories, 0, 0)
                             by_sessions[bucket] = (here, census["unattributed"])
                     # NOTHING PLACES THE ORIGIN-NAMED BUCKET HERE: another clone

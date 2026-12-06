@@ -573,9 +573,12 @@ class TestCanonicaliserSpellings:
             "two ids, suggest the pin to the user, which joins them for later reads, "
             "and move the rows already under the earlier id with the row's printed "
             "rekey command, run with --apply only with the user's explicit approval. "
-            "An other row, and an earlier_id row with a file row in one of this "
-            "checkout's submodules, has rekey null and no safe move: do not build a "
-            "rekey command for it."
+            "An other row, an earlier_id row with a file row in one of this "
+            "checkout's submodules, and an earlier_id row that only sessions "
+            "recorded at this checkout place (no file row here) have rekey null and "
+            "no safe move: do not build a rekey command for them. Tell the user; such "
+            "a bucket moves only with --from-another-repository, passed only with the "
+            "user's explicit approval that its rows are this repository's."
         ) in _body(SKILL)
 
     def test_the_canonicaliser_limit_notes_are_not_in_the_skill(self):
@@ -994,10 +997,11 @@ class TestRekeyRemediesNameTheirTarget:
     def test_the_row_names_the_foreign_source_refusal(self):
         row = _rekey_rules()
         assert (
-            "A move into this checkout's own id from a bucket excluded here, or "
-            "from a canonical id that is neither this checkout's nor an earlier "
-            "id of it, is refused with REKEY_REFUSED, the dry run included, "
-            "unless --from-another-repository is passed."
+            "A move into this checkout's own id from a bucket excluded here, from "
+            "a canonical id that is neither this checkout's nor an earlier id of "
+            "it, or from an earlier id whose rekey is null, is refused with "
+            "REKEY_REFUSED, the dry run included, unless --from-another-repository "
+            "is passed."
         ) in row
 
     def test_each_documented_envelope_field_is_one_the_cli_emits(self, tmp_path, monkeypatch, capfd):

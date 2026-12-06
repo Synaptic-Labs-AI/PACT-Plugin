@@ -2157,6 +2157,19 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 " It is also how to move this repository's own bucket under a "
                 "folder name it no longer has, such as a renamed folder's."
             )
+        elif is_canonical(from_id) and from_id in (
+            getattr(memory, "_earlier_canonical", None) or {}
+        ) and memory._earlier_canonical[from_id] is None:
+            # A POSSIBLE EARLIER ID OFFERED WITH NO COMMAND: only sessions place
+            # it, or some of its file rows lie in a submodule. Nothing shows
+            # every row is this repository's, so it moves only with the flag.
+            canonical_foreign = True
+            foreign_source = (
+                "may be an earlier id of this repository, but nothing shows "
+                "all its rows are this repository's (only sessions recorded "
+                "here place it, or some of its file rows lie in a submodule "
+                "of this checkout), and `project-id show` offers it no move"
+            )
         elif is_canonical(from_id) and from_id not in (
             getattr(memory, "_earlier_canonical", None) or {}
         ):

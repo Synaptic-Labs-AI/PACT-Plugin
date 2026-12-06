@@ -76,6 +76,33 @@ def test_a_directory_that_cannot_be_searched_is_a_fault(tmp_path):
     assert "traverse its parent directory" in str(raised.value)
 
 
+@pytest.mark.requires_non_root
+def test_an_unsearchable_directory_is_a_fault_where_path_exists_answers_false(tmp_path, monkeypatch):
+    """Python 3.14 made Path.exists answer False for a path whose parent
+    cannot be searched, where 3.12 and 3.13 raise PermissionError. The
+    store's presence is judged by the OS error, so the remedy is the same on
+    every version. RED WHEN the check trusts Path.exists and the store reads
+    as absent."""
+    from pathlib import Path
+
+    from scripts.database import db_connection, ensure_initialized
+
+    store = tmp_path / "locked" / "memory.db"
+    store.parent.mkdir()
+    with db_connection(store) as conn:
+        ensure_initialized(conn)
+    monkeypatch.setattr(Path, "exists", lambda self, *args, **kwargs: False)
+    store.parent.chmod(0)
+    try:
+        with pytest.raises(StoreFaultError) as raised:
+            memory_api._store_present(store)
+    finally:
+        store.parent.chmod(0o700)
+    assert "traverse its parent directory" in str(raised.value)
+    assert memory_api._store_present(store) is True  # control: searchable again
+    assert memory_api._store_present(tmp_path / "absent" / "memory.db") is False
+
+
 def test_delete_removes_the_memory_when_the_vector_module_is_absent(tmp_path):
     store = tmp_path / "store" / "memory.db"
     store.parent.mkdir()
