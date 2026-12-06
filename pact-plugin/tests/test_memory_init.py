@@ -2110,17 +2110,21 @@ class TestVerifyCiEnvironmentScript:
         the new cwd, so a `python3` found there under the same relative
         spelling compared equal to an interpreter that is not running.
         Red before the import-time capture (no mismatch), green after.
+
+        The spelling is MADE UP, not a relpath of the real interpreter: a
+        relpath can climb to ``/`` and name the real interpreter from a
+        shallow target. The discriminator is not path resolution -- the
+        made-up spelling names nothing from either directory. The old code
+        compares ``_bin_dir(relative)`` on BOTH sides (equal, no mismatch);
+        the new code compares the made-up ``found`` directory against the
+        captured real bin directory (unequal, mismatch).
         """
-        real = CHILD_PYTHON
-        assert os.path.isabs(real), (
-            "this arm needs an absolute process interpreter to derive a "
-            f"relative spelling from; got {real!r}")
-        relative = os.path.relpath(real, start=os.getcwd())
+        relative = os.path.join(os.curdir, "no-such-interpreter-dir", "python3")
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir()
         misplaced = os.path.join(str(elsewhere), relative)
         assert not os.path.exists(misplaced), (
-            "the relative spelling resolves from the chdir target, so this "
+            "the made-up spelling resolves from the chdir target, so this "
             f"arm would not measure the collapse: {misplaced}")
         monkeypatch.setattr(sys, "executable", relative)
         monkeypatch.chdir(elsewhere)
@@ -2134,7 +2138,9 @@ class TestVerifyCiEnvironmentScript:
             "a python3 found under the chdir target compared equal to the "
             "process interpreter, so the fixed spelling was resolved at "
             "call time")
-        assert misplaced in verdict.interpreter_mismatch[0]
+        # Production reports `os.path.abspath(found)`, normalized against the
+        # CURRENT cwd; the expectation compares the same normalized form.
+        assert verdict.interpreter_mismatch[0] == os.path.abspath(misplaced)
 
     def test_a_chdir_does_not_invent_a_mismatch_for_one_interpreter(
             self, verify, tmp_path, monkeypatch):
@@ -2145,10 +2151,17 @@ class TestVerifyCiEnvironmentScript:
         fixed spelling at check time, after a chdir, named the wrong
         directory and reported a mismatch that does not exist. Red before
         the import-time capture (mismatch), green after (none).
+
+        The spelling is MADE UP, not a relpath of the real interpreter: a
+        relpath can climb to ``/`` and name the real interpreter from a
+        shallow target. The old code compares the absolute ``which`` result
+        against that made-up spelling resolved under the new cwd (unequal,
+        false mismatch); the new code compares the same absolute result
+        against the captured real bin directory (equal, no mismatch).
         """
         real = CHILD_PYTHON
         assert os.path.isabs(real)
-        relative = os.path.relpath(real, start=os.getcwd())
+        relative = os.path.join(os.curdir, "no-such-interpreter-dir", "python3")
         elsewhere = tmp_path / "elsewhere2"
         elsewhere.mkdir()
         misplaced = os.path.join(str(elsewhere), relative)
@@ -2161,6 +2174,33 @@ class TestVerifyCiEnvironmentScript:
             "the same interpreter was refused because the process's fixed "
             f"spelling was resolved against {elsewhere}: "
             f"{verdict.interpreter_mismatch}")
+
+    @pytest.mark.parametrize("broken", ["", "python3", "no-such-dir/bad\x00name"])
+    def test_a_broken_process_interpreter_is_a_mismatch_not_an_equality(
+            self, tmp_path, monkeypatch, broken):
+        """An empty, bare-name or NUL value has no real bin directory.
+
+        `_bin_dir('')` names the cwd's PARENT and `_bin_dir('python3')` names
+        the cwd, so a capture that returned those values raw made a `python3`
+        found in that fabricated directory compare EQUAL to the process
+        interpreter -- the documented fail-closed refusal could not fire.
+        The malformed classes must be a broken capture (None), and the
+        mismatch report must name the raw value the process carried.
+        """
+        monkeypatch.setattr(sys, "executable", broken)
+        verify = TestDependencyDriftIsDetectable._verify_script()
+        fabricated = verify._bin_dir(broken)
+        # Non-vacuity: the fabricated directory is the one the broken
+        # spelling names, and the old capture compared THIS which result
+        # against it successfully. A None capture must refuse it instead.
+        monkeypatch.setattr(
+            verify.shutil, "which",
+            lambda name: os.path.join(fabricated, "python3"))
+        verdict = verify.check_environment({}, path=[], baseline={})
+        assert verdict.interpreter_mismatch is not None, (
+            f"a broken sys.executable {broken!r} accepted a python3 in the "
+            f"fabricated directory it names ({fabricated})")
+        assert verdict.interpreter_mismatch[1] == repr(broken)
 
     def test_main_exit_codes(self, verify, tmp_path, monkeypatch, capsys):
         good = tmp_path / "good.txt"

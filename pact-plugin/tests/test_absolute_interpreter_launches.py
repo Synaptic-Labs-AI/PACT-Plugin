@@ -375,6 +375,25 @@ from pathlib import Path
 
 import pytest
 
+import ci_contract
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _source_checkout():
+    """The population scan loads the repo-level selector.
+
+    ``_discovered_out_of_root_files`` executes
+    ``<repo>/scripts/fast_suite_selection.py``, which does not exist in an
+    installed plugin cache. Both the shared ``project_scan`` fixture and the
+    tmp-rig population arms reach it, so the whole module skips loudly there
+    (``require_root``'s contract) instead of erroring. MODULE scope is
+    load-bearing: ``project_scan`` is module-scoped, and a function-scoped
+    autouse fixture is instantiated after a higher-scoped fixture, so the
+    scan would error before the skip could fire.
+    """
+    ci_contract.require_root("the absolute-interpreter launch guard")
+
+
 LAUNCH_FUNCTIONS = frozenset({"run", "Popen", "call", "check_call", "check_output"})
 # asyncio's process family: exec takes the program at positional 0, shell takes
 # one command string, which is scanned as an expression (see the launch model).

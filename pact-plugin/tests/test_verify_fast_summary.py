@@ -934,18 +934,17 @@ def test_a_chdir_after_import_cannot_change_the_expected_identity(
     and the verifier used to resolve it inside ``_require_commands``: an
     in-process ``main()`` call after a chdir therefore named the wrong
     directory and refused a valid pair. This arm replaces ``sys.executable``
-    with a spelling valid only against the directory the test starts in,
-    chdirs to a directory where that spelling names nothing, and asserts the
-    valid pair still verifies. Red before the import-time capture
+    with a MADE-UP relative spelling that names nothing from any directory
+    (a relpath of the real interpreter can climb to ``/`` and name it from a
+    shallow target), chdirs elsewhere, and asserts the valid pair still
+    verifies. The discriminator is not path resolution: the old code
+    resolved that call-time spelling, so its expected identity was absent,
+    while the new code never reads it. Red before the import-time capture
     (CANARY-COMMAND-MISMATCH), green after.
     """
     root, plugin, manifest = rig
     summary, canary, base_sha = _artifacts(root, plugin, manifest)
-    real = CHILD_PYTHON
-    assert os.path.isabs(real), (
-        "this arm needs an absolute process interpreter to derive a relative "
-        f"spelling from; got {real!r}")
-    relative = os.path.relpath(real, start=os.getcwd())
+    relative = os.path.join(os.curdir, "no-such-interpreter-dir", "python3")
     target = tmp_path / "elsewhere"
     target.mkdir()
     # Non-vacuity: from the chdir target the spelling must name no existing
@@ -953,7 +952,7 @@ def test_a_chdir_after_import_cannot_change_the_expected_identity(
     # same interpreter by accident and the arm would measure nothing.
     misplaced = os.path.join(str(target), relative)
     assert not os.path.exists(misplaced), (
-        "the relative spelling resolves from the chdir target, so this arm "
+        "the made-up spelling resolves from the chdir target, so this arm "
         f"would not measure call-time resolution: {misplaced}")
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.delenv("BASE_SHA", raising=False)

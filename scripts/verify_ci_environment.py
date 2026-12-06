@@ -244,14 +244,19 @@ def _captured_interpreter(executable):
 
     An already-absolute spelling is kept byte-identical; a relative spelling
     resolves its DIRECTORY physically (the kernel follows a symlink before
-    ``..``) and keeps the basename. A broken value is returned raw: this
-    module is dev tooling and the comparison below refuses it as a malformed
-    bin directory rather than failing at import.
+    ``..``) and keeps the basename. The mirrors' malformed classes (a
+    non-string, empty, bare-name or NUL-containing value) yield ``None``: a
+    raw empty value has ``os.path.dirname('') == ''``, so ``_bin_dir('')``
+    names the cwd's PARENT and ``_bin_dir('python3')`` names the cwd -- a
+    directory the process does not occupy. Keeping such a value raw would
+    make a `python3` found in that fabricated directory compare EQUAL, so the
+    comparison must fail closed. The raw value is retained separately for the
+    mismatch report. An OSError during physical resolution also yields None.
     """
     if (not isinstance(executable, str) or not executable
             or not os.path.dirname(executable)
             or "\x00" in executable):
-        return executable
+        return None
     if os.path.isabs(executable):
         return executable
     try:
@@ -260,7 +265,7 @@ def _captured_interpreter(executable):
             os.path.basename(executable),
         )
     except (OSError, ValueError, TypeError):
-        return executable
+        return None
 
 
 # The process interpreter's physical bin directory, captured AT IMPORT.
@@ -270,10 +275,15 @@ def _captured_interpreter(executable):
 # directory and the comparison report a mismatch for one interpreter or
 # equality across two. `found` stays call-time: `shutil.which` has just
 # searched THIS cwd, so its relative result must be resolved against the
-# same cwd. A broken capture yields None, and the comparison refuses it.
-_ABSOLUTE_INTERPRETER = _captured_interpreter(sys.executable)
+# same cwd. A broken capture yields None, and the comparison refuses it,
+# reporting the raw value the process carried.
+_RAW_INTERPRETER = sys.executable
+_ABSOLUTE_INTERPRETER = _captured_interpreter(_RAW_INTERPRETER)
 try:
-    _INTERPRETER_BIN_DIR = _bin_dir(_ABSOLUTE_INTERPRETER)
+    _INTERPRETER_BIN_DIR = (
+        _bin_dir(_ABSOLUTE_INTERPRETER)
+        if _ABSOLUTE_INTERPRETER is not None
+        else None)
 except (OSError, ValueError, TypeError):
     _INTERPRETER_BIN_DIR = None
 
@@ -356,7 +366,7 @@ def check_environment(
             reported_interpreter = (
                 _ABSOLUTE_INTERPRETER
                 if isinstance(_ABSOLUTE_INTERPRETER, str)
-                else repr(_ABSOLUTE_INTERPRETER))
+                else repr(_RAW_INTERPRETER))
             mismatch = (os.path.abspath(found) if found else _NO_PYTHON3,
                         reported_interpreter)
     return Verdict(
