@@ -4021,7 +4021,44 @@ def test_the_status_reader_sees_the_dependency_refusal(monkeypatch):
             "the fast path overwrote the recorded refusal")
     finally:
         memory_init.reset_initialization()
-        memory_init._last_ready_result = None
+
+
+def test_reset_initialization_clears_the_recorded_statuses(monkeypatch):
+    """A forced reset must not leave the previous cycle's outcome readable.
+
+    `reset_initialization()` forces a re-run; a status reader that still saw
+    the previous run's refusal (or catch-up outcome) after the reset would
+    report a cycle that no longer exists. Both recorded results are cleared
+    with the flag, so the readers return None until the next initialization.
+    """
+    import builtins
+    from scripts import memory_init
+
+    monkeypatch.delenv("CI", raising=False)
+    original_import = builtins.__import__
+
+    def mock_import(name, *args, **kwargs):
+        if name in ("pysqlite3", "sqlite_vec", "model2vec"):
+            raise ImportError(name)
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(memory_init, "_ABSOLUTE_PYTHON", None)
+    monkeypatch.setattr(builtins, "__import__", mock_import)
+    monkeypatch.setattr(
+        memory_init, "maybe_migrate_embeddings", lambda: {"status": "ok"})
+    monkeypatch.setattr(
+        memory_init, "maybe_embed_pending", lambda: {"status": "ok"})
+    memory_init.reset_initialization()
+    try:
+        memory_init.ensure_memory_ready()
+        assert memory_init.get_memory_init_status() is not None
+        memory_init.reset_initialization()
+        assert memory_init.get_memory_init_status() is None, (
+            "the previous cycle's initialization outcome survived the reset")
+        assert memory_init.get_embedding_catchup_status() is None, (
+            "the previous cycle's catch-up outcome survived the reset")
+    finally:
+        memory_init.reset_initialization()
 
 
 def test_get_status_carries_the_memory_init_result(tmp_path):

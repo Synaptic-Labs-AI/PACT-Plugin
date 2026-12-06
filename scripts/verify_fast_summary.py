@@ -359,11 +359,14 @@ def _content_identity(executable: str) -> str | None:
     exhaust memory. A missing, unstattable or malformed path yields ``None``;
     no input raises. A ``None`` identity is never comparison evidence: the
     interpreter comparison refuses every pair in which either side carries
-    it. The RECORDED side's identity is computed at verification time from
-    the current file, and the record holds only a path, so a file replaced
-    between the run and this check is not detected; the EXPECTED side's
-    identity is computed once at import (``_EXPECTED_INTERPRETER_IDENTITY``),
-    so the interpreter file read there is the one the verifier started as.
+    it. Identities are MEMOIZED BY RESOLVED PATH (``_CONTENT_IDENTITIES``):
+    the EXPECTED side populates that cache at import
+    (``_EXPECTED_INTERPRETER_IDENTITY``), so the interpreter file read there
+    is the one the verifier started as; a RECORDED path that resolves to the
+    same file reuses that cached import-time identity, and the first
+    computation for a path not cached at import happens at verification
+    time. The record holds only a path, so a file replaced between the run
+    and this check is not detected.
     """
     if not isinstance(executable, str) or not executable:
         # A non-string or empty value is malformed: realpath("") is the cwd,

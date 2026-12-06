@@ -671,14 +671,20 @@ def reset_initialization() -> None:
 
     Useful for testing or when forcing re-initialization.
 
-    This resets the in-memory flag ONLY. It deliberately does not delete the
-    embedding marker: the marker path is shared with any real session running
-    on the same machine, so deleting it here would reach outside the caller.
-    Call clear_embedding_marker() when the marker itself needs removing.
+    This resets the in-memory flag AND clears the outcomes the status readers
+    expose (`get_memory_init_status()` and `get_embedding_catchup_status()`),
+    so a status read after the reset returns None until the next
+    initialization -- a forced re-run must not leave the previous cycle's
+    result readable. It deliberately does not delete the embedding marker:
+    the marker path is shared with any real session running on the same
+    machine, so deleting it here would reach outside the caller. Call
+    clear_embedding_marker() when the marker itself needs removing.
     """
-    global _initialized
+    global _initialized, _last_ready_result, _last_catchup_result
     with _init_lock:
         _initialized = False
+        _last_ready_result = None
+        _last_catchup_result = None
 
 
 def clear_embedding_marker() -> None:
