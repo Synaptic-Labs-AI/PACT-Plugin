@@ -32,7 +32,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 # The real detector, for the arms that need a real filesystem: a symlink cannot
-# be expressed through the replica-plus-mock style below. conftest.py puts
+# be expressed through the mocked-git style most arms below use. conftest.py puts
 # skills/pact-memory on sys.path.
 from scripts.memory_api import PACTMemory
 
@@ -245,15 +245,36 @@ def _code_text(source_path, function_name):
             right = end_col if index == end_row - first else len(line.rstrip("\n"))
             lines[index] = line[:left] + " " * (right - left) + line[right:]
 
+    def chars(row, byte_col):
+        # `ast` counts a column in UTF-8 bytes; `blank` and `tokenize` count characters.
+        return len(lines[row - first].encode("utf-8")[:byte_col].decode("utf-8"))
+
     body = node.body
     if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
             and isinstance(body[0].value.value, str):
         doc = body[0]
-        blank((doc.lineno, doc.col_offset), (doc.end_lineno, doc.end_col_offset))
+        blank(
+            (doc.lineno, chars(doc.lineno, doc.col_offset)),
+            (doc.end_lineno, chars(doc.end_lineno, doc.end_col_offset)),
+        )
     for token in tokenize.generate_tokens(io.StringIO("".join(lines)).readline):
         if token.type == tokenize.COMMENT:
             blank((token.start[0] + first - 1, token.start[1]), (token.end[0] + first - 1, token.end[1]))
     return "".join(lines)
+
+
+def test_code_text_blanks_a_docstring_that_ends_on_a_line_with_wide_characters(tmp_path):
+    """RED WHEN `_code_text` cuts a docstring's last line by byte columns: the
+    closing quotes survive the blanking, or the code after it is eaten."""
+    module = tmp_path / "wide.py"
+    module.write_text(
+        'def f():\n    """Docstring.\n    naïve café ✓"""\n    marker = "ж"\n    return marker\n',
+        encoding="utf-8",
+    )
+    text = _code_text(module, "f")
+    assert "Docstring" not in text and "café" not in text and '"""' not in text
+    assert text.endswith('\n    marker = "ж"\n    return marker\n')
+    compile(text, "wide.py", "exec")
 
 
 def _function_code(source_path, function_name):
@@ -416,9 +437,10 @@ class TestSourceEquivalence:
         assert 'record_dir, "session record"' in real_source
         # The repository override is NOT a rung of its own any more: it
         # follows the identity root, so `detect_id_for_root` reads it at the
-        # root each rung resolved. The resolver must not pre-read the cwd
-        # repo's override, because that is what let a cwd pin retarget a
-        # declared session.
+        # root each rung resolved. A pre-read of the cwd repo's override is
+        # what let a cwd pin retarget a declared session. CHECKED HERE: only
+        # that the resolver's own body holds no direct `read_override` call;
+        # a read made through a helper it calls is not seen by this assert.
         assert not _calls_named(
             _MEMORY_API_PATH, "PACTMemory._detect_project_identity_with_legacy", "read_override"
         )
@@ -547,9 +569,8 @@ class TestSourceEquivalence:
 
         Rebinding the module-level helper's own name in the method would make
         it local for the whole method and raise UnboundLocalError on the call
-        that produces the value. The strategy body moved to
-        _detect_project_id_with_source when the tuple-returning detector was
-        split out, so the check follows it there.
+        that produces the value. The strategy body lives in
+        _detect_project_identity_with_legacy, so the check reads that method.
         """
         import symtable
         import textwrap
@@ -637,16 +658,16 @@ class TestDetectProjectId:
         assert result == "cool-repo"
 
     def test_env_var_answered_for_another_root_keys_to_that_root(self):
-        """When git's answers for CLAUDE_PROJECT_DIR name a repository rooted
-        elsewhere, that root's basename wins over the env path's own.
+        """When git's answers for CLAUDE_PROJECT_DIR name a root above it,
+        that root's basename wins over the env path's own.
 
         The mocked answers have a MAIN checkout's shape (the git dir is the
-        common dir), so no worktree listing is asked. A linked worktree's own
-        branch, which confirms the worktree in `git worktree list`, runs on
-        real repositories in test_backlog.py
-        (`test_one_roots_lookup_lists_the_worktrees_once`).
+        common dir) seen from a folder inside it, so no worktree listing is
+        asked. A declared directory in a real linked worktree is resolved on
+        real repositories in test_identity_rung_parity.py (the
+        `CLAUDE_PROJECT_DIR` route over the linked-worktree shapes).
         """
-        with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": "/env/var/project"}), \
+        with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": "/some/git/repo/env/var/project"}), \
              patch("subprocess.run", side_effect=_rev_parse_mock(
                  common="/some/git/repo/.git\n",
                  toplevel="/some/git/repo\n",
@@ -664,22 +685,6 @@ class TestDetectProjectId:
         Strategies 2 and 3 and preventing per-subdirectory key fragmentation.
         """
         with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": "/home/user/myrepo/src/mod"}), \
-             patch("subprocess.run", side_effect=_rev_parse_mock(
-                 common="/home/user/myrepo/.git\n",
-                 toplevel="/home/user/myrepo\n",
-                 git_dir="/home/user/myrepo/.git\n",
-             )):
-            result = PACTMemory._detect_project_id()
-        assert result == "myrepo"
-
-    def test_env_var_in_another_folder_answered_for_a_repo_keys_to_its_root(self):
-        """An env path whose git answers name another folder's repository (a
-        main checkout's shape: the git dir is the common dir) keys to that
-        repository's basename, as an in-repo subdirectory does. A real linked
-        worktree is measured on real repositories in test_backlog.py.
-        """
-        with patch.dict(os.environ,
-                        {"CLAUDE_PROJECT_DIR": "/home/user/wt-feature/src/mod"}), \
              patch("subprocess.run", side_effect=_rev_parse_mock(
                  common="/home/user/myrepo/.git\n",
                  toplevel="/home/user/myrepo\n",
@@ -724,8 +729,9 @@ class TestDetectProjectId:
     def test_uses_git_when_env_var_not_set(self, clean_env_no_claude_project_dir):
         """Should fall back to git rev-parse when no env var.
 
-        --git-common-dir returns the .git directory path; the code resolves
-        its parent to get the repo root, then takes .name for project_id.
+        The three rev-parse answers describe a main checkout: the work tree
+        git names with --show-toplevel is the identity root, and its .name is
+        the project_id.
         """
         with patch("subprocess.run", side_effect=_rev_parse_mock(
             common="/users/dev/awesome-repo/.git\n",
@@ -824,9 +830,6 @@ class TestDetectProjectId:
         # then `config --local --includes --show-origin -z --get-all` reads
         # the origin, and the file it came from, from the common dir itself
         # (`--git-dir`), never from the work tree.
-        # `common.parent` alone cannot
-        # name the identity root for a submodule or a
-        # `--separate-git-dir` repository.
         # Four for a main checkout's answers, as mocked here; a linked
         # worktree's answers add the worktree listing.
         assert mock_run.call_count == 4
@@ -854,6 +857,7 @@ class TestDetectProjectId:
         ]
         assert origin_kwargs["text"] is False
         assert origin_kwargs["timeout"] == 5
+        assert "CLAUDE_PROJECT_DIR" not in origin_kwargs["env"]
 
 
 class TestFindProjectRoot:
@@ -1020,7 +1024,7 @@ class TestCwdSubdirectoryDetection:
         assert result == "deep-project"
 
     def test_cwd_from_project_root_with_git_absent_declines(
-        self, clean_env_no_claude_project_dir, tmp_path, monkeypatch
+        self, clean_env_no_claude_project_dir, tmp_path, monkeypatch, caplog
     ):
         """From the root, with git absent (every git launch raises
         FileNotFoundError), a `.git` marker DECLINES.
@@ -1043,11 +1047,16 @@ class TestCwdSubdirectoryDetection:
         monkeypatch.delenv("GIT_CEILING_DIRECTORIES", raising=False)
         monkeypatch.delenv("GIT_DISCOVERY_ACROSS_FILESYSTEM", raising=False)
 
-        with patch("subprocess.run", side_effect=FileNotFoundError()), \
+        with caplog.at_level(logging.WARNING), \
+             patch("subprocess.run", side_effect=FileNotFoundError()), \
              patch("pathlib.Path.cwd", return_value=project):
             result = PACTMemory._detect_project_id()
 
         assert result is None, "a .git marker was basenamed with git absent"
+        messages = " ".join(record.message for record in caplog.records)
+        assert "could not answer" in messages, (
+            f"the decline did not report the unanswerable repository: {messages!r}"
+        )
 
     @pytest.mark.claude_md_ambient  # §11.3.1 (a): marker-absence detection — the fixture's CLAUDE.md IS a project marker
     def test_cwd_no_markers_falls_back_to_cwd_basename(

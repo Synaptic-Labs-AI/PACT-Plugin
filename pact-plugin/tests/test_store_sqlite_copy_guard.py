@@ -551,6 +551,30 @@ def test_the_probe_sees_a_hard_link_as_the_same_file(tmp_path, monkeypatch):
     assert len(probe.overlaps) == 2, probe.overlaps
 
 
+def test_the_listed_plugin_modules_are_all_that_open_the_standard_sqlite3():
+    """`STDLIB_SQLITE3_USERS` is whole: every plugin module outside the tests
+    and the memory scripts whose own source imports the standard `sqlite3`
+    is listed. RED WHEN a new one is not (a store test that imports it would
+    run with no probe), or a listed one is gone.
+
+    NOT READ: an import by a computed name, and the memory scripts
+    themselves, which a store test reaches as the store."""
+    plugin = TESTS.parent
+    found = set()
+    for path in plugin.rglob("*.py"):
+        relative = path.relative_to(plugin)
+        if (
+            "__pycache__" in relative.parts or relative.parts[0] == "tests"
+            or path.name.startswith("test_") or SCRIPTS in path.parents
+        ):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        if any(module.split(".")[0] == "sqlite3" for module, _name in _imports(tree)):
+            found.add(relative.as_posix())
+    listed = {"scripts/" + dotted.replace(".", "/") + ".py" for dotted in STDLIB_SQLITE3_USERS}
+    assert found == listed, (sorted(found - listed), sorted(listed - found))
+
+
 def test_a_plugin_module_that_opens_the_standard_sqlite3_counts():
     """Control: importing a plugin module that opens the standard sqlite3
     itself counts as importing it, and each such module listed still does.

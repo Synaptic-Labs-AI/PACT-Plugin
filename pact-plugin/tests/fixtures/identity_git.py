@@ -127,7 +127,11 @@ def start_after_description(project_dir: Path) -> str:
     run). It must stay below the time a re-clone takes to write a new
     description, or a seed followed by a re-clone would date after the new
     one too, and the re-clone arms in test_identity_resolver.py
-    would read evidence that is not there. The description is found through
+    would read evidence that is not there. The margin assumes the filesystem
+    keeps ctime finer than a second: on one that keeps whole seconds, a
+    re-clone in the same second as the seed dates before it and those arms
+    fail. A margin of a whole second would not help, since a re-clone takes
+    less than that. The description is found through
     the git common dir, so a linked worktree dates against the shared one.
     """
     from datetime import datetime, timezone

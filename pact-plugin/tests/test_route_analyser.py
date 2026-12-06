@@ -4,9 +4,14 @@ git question takes a store-work value, and the analyser's own rows.
 
 RUN TIME: most of this module's time is one build of the store-work trace
 over the production code (`_store_work_taint_for`, one to four minutes by
-machine load). It is built once for the session, keyed on the source it
+machine load). It is built once for each process, keyed on the source it
 reads, and every arm that needs it shares that build; the arm that runs
-first pays for it, so a per-test timing names that arm, not a slow test."""
+first pays for it, so a per-test timing names that arm, not a slow test.
+Both arms that need it sit in this module, so a parallel run that splits
+by file, as the suite's runs do, builds it in one worker. A run that splits
+by test builds it in each worker one of the two arms lands on (an
+`xdist_group` mark does not keep them together here: measured, the two
+went to two workers under `--dist loadgroup`)."""
 import functools
 
 import pytest
@@ -47,6 +52,7 @@ from fixtures.route_analyser import (
     _renamed_local_rows,
     _script_module,
     _source_fingerprint,
+    _store_reading_conditions,
     _store_work_git_taint,
     _table_callees,
     _traced_rows,
@@ -80,7 +86,12 @@ def test_the_census_root_holds_every_pass_opening():
         graph.load(module)
     openings = _pass_openings(graph)
     assert {("cli", "main <pass opening>"), ("memory_api", "PACTMemory.__init__ <pass opening>"),
+            ("memory_api", "PACTMemory.sync <pass opening>"),
             ("shared.backlog", "main <pass opening>")} <= set(openings)
+    # Every opening a store method makes is one the census docstring names.
+    named = " ".join(route_inputs.__doc__.split())
+    assert [name for module, name in openings if module == "memory_api"
+            and f"`{name.removesuffix(' <pass opening>')}`" not in named] == []
     assert [key for key in [*PASS_SETUPS, *openings] if key not in graph.defs] == []
     holder = graph.opening_classes.get(("shared.backlog", "_HeldWarnings"), [])
     assert {name for _module, name in holder} >= {"_HeldWarnings.__init__", "_HeldWarnings.__enter__",
@@ -168,17 +179,27 @@ def test_a_scripts_package_import_names_the_script():
     ("import functools\n\n@functools.total_ordering\nclass Store:\n    def __init__(self):\n        pass\n", None),
     ("class Store:\n    def __new__(cls):\n        return object.__new__(cls)\n"
      "    def __init__(self):\n        pass\n", None),
+    ("import os\n\nclass Store:\n    def __init__(self):\n        self.root = 1\n\n"
+     "    def __setattr__(self, name, value):\n        object.__setattr__(self, name, os.environ.get('X'))\n", None),
+    ("import os\n\nclass Store:\n    def __init__(self):\n        self.root = 1\n\n"
+     "    @property\n    def root(self):\n        return self._root\n\n"
+     "    @root.setter\n    def root(self, value):\n        self._root = os.environ.get('X')\n", None),
+    ("class Base:\n    def __setattr__(self, name, value):\n        object.__setattr__(self, name, value)\n\n"
+     "class Store(Base):\n    def __init__(self):\n        self.root = 1\n", None),
 ], ids=[
     "a plain class", "a plain class on an outside base", "no __init__ to follow", "a plain project base",
     "an __init__ on a plain project base", "a project base with a metaclass",
-    "a metaclass", "a decorator", "a __new__",
+    "a metaclass", "a decorator", "a __new__", "a __setattr__", "a property setter",
+    "a project base with a __setattr__",
 ])
 def test_a_plain_class_build_is_followed_into_its_init(tmp_path, monkeypatch, source, init):
     """Rows for `_DetectionGraph.callee`: a build of a `plain_class` is
     followed into the `__init__` its chain defines (`init_of`), its own or
-    a plain project base's; a class with a class keyword, a decorator or a
-    `__new__`, or a project base that has one, or one whose chain defines
-    no `__init__`, is not followed. The build is reported either way
+    a plain project base's; a class with a class keyword, a decorator, a
+    `__new__`, a `__setattr__` or a property setter (code that building it
+    runs and the census does not follow), or a project base that has one, or
+    one whose chain defines no `__init__`, is not followed, so its build
+    gets no automatic reason. The build is reported either way
     (`_DetectionGraph.unread_call`), since a method called on an instance
     the census cannot type is not followed into the class."""
     import ast
@@ -821,6 +842,79 @@ def test_a_pass_opened_in_a_package_init_is_a_census_root(tmp_path, monkeypatch)
     ]
 
 
+def _opening_project(tmp_path, monkeypatch, files):
+    """A project whose memory scripts and hooks are `files` ({"scripts/m.py":
+    source}), as `_pass_openings` reads one."""
+    import sys
+
+    scripts, hooks = tmp_path / "scripts", tmp_path / "hooks"
+    scripts.mkdir()
+    hooks.mkdir()
+    for name, source in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(source)
+    analyser = sys.modules[route_analyser.__name__]
+    monkeypatch.setattr(analyser, "PLUGIN_ROOT", tmp_path)
+    monkeypatch.setattr(analyser, "SCRIPTS", scripts)
+    monkeypatch.setattr(analyser, "_PROJECT_ROOTS", (scripts, hooks))
+
+
+def test_a_pass_opened_in_a_root_s_own_init_is_refused_not_misread(tmp_path, monkeypatch):
+    """A root's own `__init__.py` is named `__init__`, the name every other
+    root's has, so the census would read an opening in the hooks' one
+    against the memory scripts' file. RED WHEN such an opening is read under
+    a name that finds another file. Control: with no opening there, the
+    same two files are read without complaint."""
+    opening = "def run():\n    with git_results_pass():\n        pass\n"
+    _opening_project(tmp_path, monkeypatch, {"scripts/__init__.py": "", "hooks/__init__.py": ""})
+    assert _pass_openings(_DetectionGraph()) == {}
+    (tmp_path / "hooks" / "__init__.py").write_text(opening)
+    with pytest.raises(AssertionError, match="opens a pass, and its module name '__init__' names"):
+        _pass_openings(_DetectionGraph())
+
+
+@pytest.mark.parametrize("before, read", [
+    ("    env = os.environ\n", ["PACT_X"]),
+    ("    env = {}\n", []),
+], ids=["an alias of the environment", "control: a plain dict"])
+def test_an_environment_alias_bound_before_a_pass_block_is_read_inside_it(tmp_path, monkeypatch, before, read):
+    """A pass opening is the `with` items and block of its function, so a
+    name the function binds to the environment before the `with` is that
+    alias inside the block, and a read through it there is a condition. RED
+    WHEN the opening is read without the function's earlier bindings."""
+    _opening_project(tmp_path, monkeypatch, {"scripts/m.py": (
+        "import os\n\n\ndef run():\n" + before + "    with git_results_pass():\n        return env['PACT_X']\n"
+    )})
+    graph = _DetectionGraph()
+    _pass_openings(graph)
+    key = ("m", "run <pass opening>")
+    assert [getattr(found, "value", None) for found, _shown in _env_reads(graph.defs[key], *key, graph)] == read
+
+
+@pytest.mark.parametrize("holder, reported", [
+    ("class Outer:\n    class Inner:\n        def go(self):\n            return self.reader.read()\n", True),
+    ("class Outer:\n    def go(self):\n        return self.reader.read()\n", True),
+    ("def go(self):\n    return self.reader.read()\n", False),
+], ids=["a nested class's method", "a top-level class's method", "control: a function taking self"])
+def test_a_method_on_a_self_attribute_is_reported_in_a_class_at_any_depth(tmp_path, monkeypatch, holder, reported):
+    """A method called on an attribute of `self` is reported wherever the
+    calling method's class sits, a nested class included, since methods are
+    read at any depth. RED WHEN only a top-level class's methods are."""
+    import ast
+    import sys
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "m.py").write_text(holder)
+    monkeypatch.setattr(sys.modules[route_analyser.__name__], "_PROJECT_ROOTS", (tmp_path,))
+    graph = _DetectionGraph()
+    assert graph.load("pkg.m")
+    go = next(node for (_module, name), node in graph.defs.items() if name.rpartition(".")[2] == "go")
+    assert [ast.unparse(call.func) for call in ast.walk(go) if isinstance(call, ast.Call)
+            and graph.unread_call(call, "pkg.m", go)] == (["self.reader.read"] if reported else [])
+
+
 def test_the_passes_are_entered_only_as_with_items_the_census_reads():
     """Pin for the pass-entry ban over production code: every module in the
     memory scripts (`SCRIPTS`) and in `hooks/`, the population
@@ -885,20 +979,29 @@ def test_a_pass_is_entered_only_as_a_with_item(source, honest):
     assert (problems == []) is honest, problems
 
 
-@pytest.fixture(scope="module")
-def route_driven_conditions(tmp_path_factory):
-    """{condition: routes that set it}, measured by running every route."""
-    from fixtures import identity_routes as routes
+# The variables the per-test isolation fixtures remove from the environment.
+# A module-scoped fixture is set up before any of them runs, so the one
+# below removes the same variables itself around each route.
+_SCRUBBED_PER_TEST = (
+    "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_REMOTE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_ENV_FILE", "CLAUDE_CONFIG_DIR",
+)
 
+
+def _conditions_driven_by(routes, make_base) -> dict:
+    """{condition: routes that set it}: each route of `routes` run in a
+    directory `make_base` gives, from an environment without the session's
+    own variables (`_SCRUBBED_PER_TEST`), which is put back afterwards."""
     driven = {}
     for route, (run, _sources) in routes.ROUTES.items():
-        base = tmp_path_factory.mktemp("route_inputs")
+        base = make_base()
         target = routes.SHAPES["control_own_checkout"](base)
         elsewhere = base / "elsewhere"
         elsewhere.mkdir()
         mp = _RecordingMonkeyPatch()
         try:
             routes._clear(mp)
+            for name in _SCRUBBED_PER_TEST:
+                mp.delenv(name, raising=False)
             mp.driven.clear()
             run(mp, target, elsewhere)
         finally:
@@ -906,6 +1009,39 @@ def route_driven_conditions(tmp_path_factory):
         for condition in mp.driven:
             driven.setdefault(condition, set()).add(route)
     return driven
+
+
+@pytest.fixture(scope="module")
+def route_driven_conditions(tmp_path_factory):
+    """{condition: routes that set it}, measured by running every route."""
+    from fixtures import identity_routes as routes
+
+    return _conditions_driven_by(routes, lambda: tmp_path_factory.mktemp("route_inputs"))
+
+
+def test_a_route_is_measured_without_the_session_s_own_variables(tmp_path, monkeypatch):
+    """The routes are run by a module-scoped fixture, which is set up before
+    the per-test fixtures that remove the session's variables, so the run
+    removes them itself. RED WHEN a route sees one of them. Control: each is
+    back once the routes have run, and a variable the route sets is the one
+    condition it drives."""
+    import os
+    import types
+
+    for name in _SCRUBBED_PER_TEST:
+        monkeypatch.setenv(name, "of-the-session")
+    seen = {}
+
+    def run(mp, target, elsewhere):
+        seen.update({name: os.environ.get(name) for name in _SCRUBBED_PER_TEST})
+        mp.setenv("CLAUDE_PROJECT_DIR", str(target))
+
+    routes = types.SimpleNamespace(
+        ROUTES={"a route": (run, ())}, SHAPES={"control_own_checkout": lambda base: base}, _clear=lambda mp: None,
+    )
+    assert _conditions_driven_by(routes, lambda: tmp_path) == {("env", "CLAUDE_PROJECT_DIR"): {"a route"}}
+    assert seen == dict.fromkeys(_SCRUBBED_PER_TEST)
+    assert {name: os.environ.get(name) for name in _SCRUBBED_PER_TEST} == dict.fromkeys(_SCRUBBED_PER_TEST, "of-the-session")
 
 
 def test_a_result_passing_function_returns_its_run_result():
@@ -1201,6 +1337,87 @@ def test_a_context_read_through_copy_context_is_listed_not_reported(tmp_path, mo
     assert (reported("honest"), reported("by_get"), reported("by_subscript")) == (["VAR.get()"], [], [])
 
 
+def _methods_holding(graph, sites) -> set:
+    """The method holding each `module.py:line` of `sites`: the innermost
+    one, whatever order the defs table lists its enclosing defs in. The
+    block of a pass a method opens is a def of its own in the table, on the
+    method's line and named after it: it is that method."""
+    import ast
+
+    found = set()
+    for site in sites:
+        module, _, line = site.rpartition(".py:")
+        holding = [(node.lineno, name) for (owned, name), node in graph.defs.items() if owned == module and any(
+            getattr(sub, "lineno", None) == int(line) for sub in ast.walk(node)) and "." in name]
+        found.add(max(holding)[1].removesuffix(" <pass opening>"))
+    return found
+
+
+def test_a_line_in_a_pass_block_is_held_by_the_method_that_opens_it(tmp_path, monkeypatch):
+    """A value handed over inside the `with` block `__init__` opens is
+    handed over by `__init__`, not by a method of another name, so the pin
+    that no hand-over sits in `__init__` sees it. RED WHEN the opening's
+    own def name is taken for the method. Control: a line of another method
+    is held by that method."""
+    _opening_project(tmp_path, monkeypatch, {"scripts/memory_api.py": (
+        "class PACTMemory:\n"
+        "    def __init__(self):\n"
+        "        with detection_pass():\n"
+        "            hand_over(self)\n\n"
+        "    def save(self):\n"
+        "        hand_over(self)\n"
+    )})
+    graph = _DetectionGraph()
+    assert ("memory_api", "PACTMemory.__init__ <pass opening>") in _pass_openings(graph)
+    assert _methods_holding(graph, ["memory_api.py:4"]) == {"PACTMemory.__init__"}
+    assert _methods_holding(graph, ["memory_api.py:7"]) == {"PACTMemory.save"}
+
+
+def test_a_name_spelled_for_two_definitions_is_two_conditions():
+    """A call condition is the name as spelled while it reaches one
+    definition; a name that reaches two is one condition per definition,
+    each named with its module, so one row cannot excuse both. RED WHEN two
+    definitions of one name share a condition. Control: two calls of one
+    definition stay one bare-named condition holding both sites."""
+    load_a, load_b, save = ("database", "load"), ("graph", "load"), ("database", "save")
+    assert route_analyser._call_conditions([
+        ("load", load_a, "d.py:1"), ("load", load_b, "d.py:2"),
+        ("save", save, "d.py:3"), ("save", save, "d.py:4"),
+    ]) == {
+        ("call", "database.load"): ({load_a}, {"d.py:1"}),
+        ("call", "graph.load"): ({load_b}, {"d.py:2"}),
+        ("call", "save"): ({save}, {"d.py:3", "d.py:4"}),
+    }
+
+
+@pytest.mark.parametrize("store, reached", [
+    ("def counts(conn):\n    return conn.execute('SELECT 1').fetchone()\n", True),
+    ("def counts(conn):\n    return rows(conn)\n\ndef rows(conn):\n    return conn.execute('SELECT 1')\n", True),
+    ("def counts(conn):\n    return 'here'\n", False),
+], ids=["a function that runs a statement", "through a function it calls", "control: no statement run"])
+def test_a_store_read_is_a_source_whatever_its_reason_says(tmp_path, monkeypatch, store, reached):
+    """A function that runs a statement on the store is a store-work source
+    by its code, so its value reaching a git argument is a problem even
+    when its NOT_A_ROUTE reason carries no store-work suffix (here it has no
+    row at all). RED WHEN the sources are the suffixed rows only. Control: a
+    function that runs no statement is no source."""
+    _opening_project(tmp_path, monkeypatch, {
+        "scripts/store.py": store,
+        "scripts/memory_api.py": (
+            "import subprocess\n\nfrom store import counts\n\n\n"
+            "class PACTMemory:\n"
+            "    def __init__(self):\n        self.conn = None\n\n"
+            "    def ask(self):\n        found = counts(self.conn)\n"
+            "        return subprocess.run(['git', '-C', found])\n"
+        ),
+    })
+    site = "memory_api.py:11"
+    questions, problems, _allowed, graph = _store_work_git_taint({}, {("call", "counts"): [site]})
+    assert len(questions) == 1  # control: the git command is found
+    assert (_store_reading_conditions(graph, [("call", "counts")]) == {("call", "counts")}) is reached
+    assert ([source for _asked, source, _conditions, _path in problems] == [site]) is reached, problems
+
+
 @functools.lru_cache(maxsize=2)
 def _store_work_taint_for(fingerprint: tuple) -> tuple:
     """`_store_work_git_taint` over the census's own NOT_A_ROUTE and
@@ -1232,6 +1449,14 @@ _KEPT_TEXT_PINS = {
         "question taking a store-work value)"
     ),
     "_AFTER_DETECTION_ASKS": "the same selector, for the one store-work flow allowed through a sink",
+    "test_the_census_root_holds_every_pass_opening": (
+        "`route_inputs`' docstring is read for the name of each method that opens a pass only, tied to the "
+        "openings the census finds, so a method that starts opening one must be named there"
+    ),
+    "test_the_subprocess_runners_are_every_way_the_module_starts_a_command": (
+        "`_store_work_git_questions`' NOT COVERED paragraph is read for the names of the launchers the scan "
+        "does not read only, beside the pinned names of the ones it does"
+    ),
     "test_the_trace_lists_its_adversarial_only_forms_and_does_not_follow_them": (
         "`_traced_sources`' ADVERSARIAL-ONLY paragraphs are read for each listed form's anchor only, "
         "tying each named form to the row that shows the trace does not follow it"
@@ -1478,10 +1703,6 @@ class TestEveryRouteEntryConditionIsARoute:
             "a method on a local the census cannot type; every project object built on "
             "the path is a named build"
         ),
-        ("call", "<call to no function project_identity: a method of what _escape_sent_path returns>"): (
-            "a method on the escaped scp path string; every project object built on "
-            "the path is a named build"
-        ),
         ("call", "store_scope"): (
             "the _with_store_scope decorator runs each PACTMemory method inside "
             "store_scope(self._db_path), which binds the store file; get_user_memory_dir, "
@@ -1560,7 +1781,7 @@ class TestEveryRouteEntryConditionIsARoute:
             "test on that text, it asks git nothing"
         ),
         ("call", "<call to no function database: candidate.partition>"): (
-            "pin_file_value, _pin_path_escapes and _github_folded_pin each split the pin's text "
+            "pin_file_value and _github_folded_pin each split the pin's text "
             "at its host; a string split, it asks git nothing"
         ),
         ("call", "<call to no function database: hostport.lower>"): (
@@ -2527,10 +2748,16 @@ class TestEveryRouteEntryConditionIsARoute:
         """The pin under `_AFTER_DETECTION`: of the attributes
         `PACTMemory.__init__` sets, only the cwd repository's memo, the
         last-operation statuses and the read-scope disclosure are set again
-        by another method, and no memory script sets an attribute by
-        `setattr` or its kin or touches an object's `__dict__`. So the detected identity a command's store work reads is
-        the one `__init__` detected. An identity attribute set anywhere else
-        in the memory scripts or the hooks, on any object, fails here too."""
+        by another method, and no memory script names `setattr`, `delattr`
+        or their kin, called or held under another name, or touches an
+        object's `__dict__`. So the detected identity a command's store work
+        reads is the one `__init__` detected. An identity attribute set or
+        deleted anywhere else in the memory scripts or the hooks, on any
+        object, fails here too.
+
+        NOT COVERED: a setter reached through `getattr`, `exec` or a name
+        built at run time (`getattr(builtins, "set" + "attr")`), and an
+        attribute set by code outside the memory scripts and the hooks."""
         import ast
 
         tree = ast.parse((SCRIPTS / "memory_api.py").read_text(encoding="utf-8"))
@@ -2538,17 +2765,30 @@ class TestEveryRouteEntryConditionIsARoute:
 
         def assigned(node):
             for sub in ast.walk(node):
+                # `:=` takes a plain name only, so it sets no attribute.
                 targets = (
-                    sub.targets if isinstance(sub, ast.Assign)
-                    else [sub.target] if isinstance(sub, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr))
+                    sub.targets if isinstance(sub, (ast.Assign, ast.Delete))
+                    else [sub.target] if isinstance(sub, (ast.AugAssign, ast.AnnAssign))
                     else [item.optional_vars for item in sub.items] if isinstance(sub, (ast.With, ast.AsyncWith))
-                    else [sub.target] if isinstance(sub, (ast.For, ast.AsyncFor))
+                    else [sub.target] if isinstance(sub, (ast.For, ast.AsyncFor, ast.comprehension))
                     else []
                 )
                 for target in targets:
                     for part in ast.walk(target) if target is not None else ():
                         if isinstance(part, ast.Attribute):
                             yield part
+
+        # Control: each statement that sets or deletes an attribute is read,
+        # one per arm of `assigned`, and a read of one is not.
+        for form in (
+            "m.a = 1", "m.a = other = 1", "m.a, other = 1, 2", "m.a += 1", "m.a: int = 1", "del m.a",
+            "with opened() as m.a:\n    pass", "for m.a in rows:\n    pass", "[0 for m.a in rows]",
+            "async def f():\n    async with opened() as m.a:\n        pass",
+            "async def f():\n    async for m.a in rows:\n        pass",
+        ):
+            assert [ast.unparse(part) for part in assigned(ast.parse(form))] == ["m.a"], form
+        for form in ("other = m.a", "m.a", "use(m.a)", "if (other := m.a):\n    pass"):
+            assert list(assigned(ast.parse(form))) == [], form
 
         methods = [item for item in memory.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))]
         init = next(item for item in methods if item.name == "__init__")
@@ -2566,20 +2806,23 @@ class TestEveryRouteEntryConditionIsARoute:
                 "_detection_common_dirs", "_detection_listings"} <= identity, identity  # control
 
         def setters(module):
-            # A call of setattr or its kin, and any use of an object's
-            # `__dict__` (`self.__dict__["_project_id"] = ...`, `.update`),
-            # which no memory script needs to read either.
-            calls = [ast.unparse(node) for node in ast.walk(module) if isinstance(node, ast.Call)
-                     and ast.unparse(node.func).rsplit(".", 1)[-1] in ("setattr", "__setattr__", "vars")]
-            return calls + [ast.unparse(node) for node in ast.walk(module)
-                            if isinstance(node, ast.Attribute) and node.attr == "__dict__"]
+            # Any naming of setattr, delattr or their kin, called or not (a
+            # name bound to one is named where it is bound), and any use of
+            # an object's `__dict__` (`self.__dict__["_project_id"] = ...`,
+            # `.update`), which no memory script needs to read either.
+            kin = ("setattr", "delattr", "__setattr__", "__delattr__", "vars", "__dict__")
+            return [ast.unparse(node) for node in ast.walk(module)
+                    if (isinstance(node, ast.Name) and node.id in kin)
+                    or (isinstance(node, ast.Attribute) and node.attr in kin)]
 
         assert sorted(setters(ast.parse("setattr(memory, '_project_id', x)\nobject.__setattr__(m, 'a', 1)\n"
                                         "m.__dict__.update(a=1)\nself.__dict__['_project_id'] = None\n"
                                         "vars(memory)['_project_id'] = None\n"
+                                        "delattr(memory, '_project_id')\nobject.__delattr__(m, 'a')\n"
+                                        "put = builtins.setattr\n"
                                         "d.update(a=1)\n"))) == sorted([
-            "setattr(memory, '_project_id', x)", "object.__setattr__(m, 'a', 1)", "m.__dict__", "self.__dict__",
-            "vars(memory)",
+            "setattr", "object.__setattr__", "m.__dict__", "self.__dict__", "vars",
+            "delattr", "object.__delattr__", "builtins.setattr",
         ])  # control: each form is found, a plain dict update is not
         # The memory scripts and every hook, which import memory_api too (the
         # backlog writer builds a PACTMemory).
@@ -2602,8 +2845,10 @@ class TestEveryRouteEntryConditionIsARoute:
         """The pin under the second half of `_AFTER_DETECTION`: no argument
         of a git command the memory CLI's command work runs (argv, cwd or
         env) is reached by a value a store-work condition reads, that is, by
-        a call at a site of a condition whose NOT_A_ROUTE reason carries
-        `_AFTER_DETECTION` or `_AFTER_DETECTION_ASKS`, and the trace back
+        a call at a site of a condition the code shows running a statement
+        on the store (`_store_reading_conditions`, whatever its reason
+        says) or whose NOT_A_ROUTE reason carries `_AFTER_DETECTION` or
+        `_AFTER_DETECTION_ASKS`, and the trace back
         from each argument (`_traced_sources`: locals, writes into
         containers, attributes, parameters, project functions' returns,
         module-level names) meets none of the places it lists as unfollowable;
@@ -2627,18 +2872,16 @@ class TestEveryRouteEntryConditionIsARoute:
         # refusal, and each hands the value over from a PACTMemory method
         # other than __init__.
         assert {condition for condition, _site in allowed} == {("call", "env_record_project_dir_disagreement")}, allowed
-        handing = set()
-        for _condition, site in allowed:
-            module, _, line = site.rpartition(".py:")
-            # The innermost method holding the line, whatever order the defs
-            # table lists its enclosing defs in. The block of a pass a method
-            # opens is a def of its own in the table, on the method's line and
-            # named after it: it is that method.
-            holding = [(node.lineno, name) for (owned, name), node in graph.defs.items() if owned == module and any(
-                getattr(sub, "lineno", None) == int(line) for sub in ast.walk(node)) and "." in name]
-            handing.add(max(holding)[1].removesuffix(" <pass opening>"))
+        handing = _methods_holding(graph, [site for _condition, site in allowed])
         assert handing and all(name.startswith("PACTMemory.") and name != "PACTMemory.__init__"
                                for name in handing), handing
+        # Control: the sources are read from the code. A function that runs
+        # a statement on the store is one whatever its reason says, the two
+        # the detection itself calls included, and every such condition's
+        # sites were traced above.
+        reading = _store_reading_conditions(graph, route_entry_conditions())
+        assert {("call", "project_bucket_counts"), ("call", "placed_memory_split")} <= reading, sorted(reading)
+        assert len(reading) >= 20, sorted(reading)
         # Control: the git commands are found, and the read scope's question
         # traces back to its call in `PACTMemory._legacy_gate_roots`, which
         # `_read_project_scopes` calls.
@@ -3221,6 +3464,41 @@ def test_a_key_passed_by_keyword_is_the_one_read(tmp_path, monkeypatch):
     assert envs == ["PACT_B", "PACT_REAL"], envs
 
 
+@pytest.mark.parametrize("call, envs", [
+    ("reader(*extra, 'PACT_AFTER')", ["<pkg.m.reader: argument at pkg.m.py:9>"]),
+    ("reader('x', *extra)", ["<pkg.m.reader: argument at pkg.m.py:9>"]),
+    ("reader('x', 'PACT_REAL', *extra)", ["PACT_REAL"]),
+], ids=["a starred argument before the key", "a starred argument at the key", "control: a starred argument after it"])
+def test_a_key_behind_a_starred_argument_is_reported_not_read(tmp_path, monkeypatch, call, envs):
+    """A starred argument fills an unknown number of parameters, so the
+    argument at a later index is not the key parameter's: the call is
+    reported, not read. RED WHEN the argument at the index is taken as the
+    key whatever precedes it."""
+    assert _env_conditions(tmp_path, monkeypatch, (
+        "import os\n\n\n"
+        "def reader(first, key, *rest):\n    return os.environ.get(key)\n\n\n"
+        f"def caller(extra):\n    return {call}\n"
+    )) == envs
+
+
+@pytest.mark.parametrize("inner, envs", [
+    ("    def inner(key):\n        return os.environ.get(key)\n    return inner('PACT_INNER')\n", False),
+    ("    inner = lambda key: os.environ.get(key)\n    return inner('PACT_INNER')\n", False),
+    ("    def inner():\n        return os.environ.get(key)\n    return inner()\n", True),
+], ids=["a nested def takes the name", "a nested lambda takes the name", "control: a nested def reads the outer one"])
+def test_a_nested_function_s_own_parameter_is_not_the_outer_one(tmp_path, monkeypatch, inner, envs):
+    """A read of a name a nested def or lambda takes as its own parameter
+    holds what that nested function is called with, not the outer
+    function's argument, so the outer caller's key is not read for it and
+    the read is reported. RED WHEN the nested parameter is read as the
+    outer one."""
+    found = _env_conditions(tmp_path, monkeypatch, (
+        "import os\n\n\ndef r(key):\n" + inner + "\n\ndef caller():\n    return r('PACT_A')\n"
+    ))
+    assert (found == ["PACT_A"]) is envs, found
+    assert envs or ("PACT_A" not in found and any(env.startswith("<pkg.m.r") for env in found)), found
+
+
 def test_route_inputs_reads_home_through_a_path_s_expanduser(tmp_path, monkeypatch):
     """`Path(x).expanduser()` reads HOME as `os.path.expanduser` does, so an
     entry that calls only it has the home condition."""
@@ -3253,10 +3531,12 @@ def test_the_recording_monkeypatch_records_each_input_it_changes(monkeypatch):
         patch.delattr(memory_api, "resolve_db_path")
         patch.setattr(memory_api.PACTMemory, "list", lambda self: [])
         patch.setattr("scripts.memory_api.is_canonical", lambda value: True)
+        patch.setattr(memory_api.PACTMemory, name="search", value=lambda self: [])  # both by keyword
+        patch.setattr(memory_api.PACTMemory, "save", value=lambda self: None)
         assert patch.driven == {
             ("env", "PACT_TEST_RECORDED_ABSENT"), ("env", "PACT_TEST_RECORDED_ITEM"),
             ("env", "PACT_TEST_RECORDED_DELETED"), ("call", "resolve_db_path"), ("call", "list"),
-            ("call", "is_canonical"),
+            ("call", "is_canonical"), ("call", "search"), ("call", "save"),
         }, patch.driven
         # Control: all six changes were live.
         assert "PACT_TEST_RECORDED_ABSENT" not in os.environ and "PACT_TEST_RECORDED_DELETED" not in os.environ
@@ -3708,15 +3988,28 @@ _PLACED_DEFS = {
         "import os\nimport sys\n\nclass Box:\n    if sys.platform:\n        @staticmethod\n"
         "        def read():\n            return os.environ.get('HIDDEN')\n\n"
         "def caller():\n    return Box.read()\n"),
+    "in a with block": (
+        "import os\nimport threading\n\nwith threading.Lock():\n"
+        "    def _fallback():\n        return os.environ.get('HIDDEN')\n\n"
+        "def caller():\n    return _fallback()\n"),
+    "in a loop": (
+        "import os\n\nfor _turn in (1,):\n"
+        "    def _fallback():\n        return os.environ.get('HIDDEN')\n\n"
+        "def caller():\n    return _fallback()\n"),
+    "in a match case": (
+        "import os\nimport sys\n\nmatch sys.platform:\n    case _:\n"
+        "        def _fallback():\n            return os.environ.get('HIDDEN')\n\n"
+        "def caller():\n    return _fallback()\n"),
 }
 
 
 @pytest.mark.parametrize("placed", sorted(_PLACED_DEFS))
 def test_a_function_defined_under_a_compound_statement_is_read(tmp_path, monkeypatch, placed):
-    """A function a module defines in the block of an `if` or a `try`, or
-    as a method of a class in a class, is read when the detection path calls
-    it. RED WHEN only plain module-level functions and methods of
-    module-level classes are registered."""
+    """A function a module defines in the block of an `if`, a `try`, a
+    `with`, a loop or a `match` case, or as a method of a class in a class,
+    is read when the detection path calls it. RED WHEN only plain
+    module-level functions and methods of module-level classes are
+    registered, or one kind of block is left out."""
     envs = _env_conditions(tmp_path, monkeypatch, _PLACED_DEFS[placed])
     assert envs == ["HIDDEN"], (placed, envs)
 
@@ -3802,14 +4095,29 @@ def test_a_run_git_callers_timeout_of_none_is_a_problem():
     assert any("not a number of seconds" in problem for problem in problems) and not timeouts, (problems, timeouts)
 
 
-@pytest.mark.parametrize("runner", sorted(route_analyser._SUBPROCESS_RUNNERS))
-def test_every_subprocess_runner_in_command_work_is_a_git_question(tmp_path, monkeypatch, runner):
-    """Each way the `subprocess` module starts a command is read as a
-    question the command work asks. RED WHEN one is missing from
-    `_SUBPROCESS_RUNNERS` (the names are pinned below)."""
+_LAUNCHES = {
+    **{runner: f"    return {runner}(['git', '-C', where])\n" for runner in sorted(route_analyser._SUBPROCESS_RUNNERS)},
+    **{runner: f"    return {runner}('git status')\n" for runner in sorted(route_analyser._os_launchers())},
+    "a local bound to a runner": "    runner = subprocess.run\n    return runner(['git', '-C', where])\n",
+    "a local bound to an os launcher": "    start = os.system\n    return start('git status')\n",
+    "a module name bound to a runner": "    return RUN(['git', '-C', where])\n",
+}
+
+
+@pytest.mark.parametrize("launch", sorted(_LAUNCHES))
+def test_every_subprocess_runner_in_command_work_is_a_git_question(tmp_path, monkeypatch, launch):
+    """Each way the `subprocess` and `os` modules start a command is read
+    as a question the command work asks, called by name or through a local
+    or module-level name bound to it. RED WHEN one is missing from
+    `_SUBPROCESS_RUNNERS` (the names are pinned below) or `_os_launchers`,
+    or a launcher under another name is not followed to it. Control: a
+    local bound to a function that starts nothing is no question."""
     import sys
 
-    (tmp_path / "cli.py").write_text(f"import subprocess\n\ndef cmd_x(where):\n    return {runner}(['git', '-C', where])\n")
+    (tmp_path / "cli.py").write_text(
+        "import os\nimport subprocess\n\nRUN = subprocess.run\n\n\ndef cmd_x(where):\n" + _LAUNCHES[launch]
+        + "\n\ndef cmd_y(where):\n    show = print\n    return show(['git', '-C', where])\n"
+    )
     module = sys.modules[route_analyser.__name__]
     monkeypatch.setattr(module, "_PROJECT_ROOTS", (tmp_path,))
     graph = module._DetectionGraph()
@@ -3819,11 +4127,18 @@ def test_every_subprocess_runner_in_command_work_is_a_git_question(tmp_path, mon
 
 
 def test_the_subprocess_runners_are_every_way_the_module_starts_a_command():
+    import os
     import subprocess
 
     names = {"run", "call", "check_call", "check_output", "getoutput", "getstatusoutput", "Popen"}
     assert route_analyser._SUBPROCESS_RUNNERS == {f"subprocess.{name}" for name in names}
     assert all(callable(getattr(subprocess, name)) for name in names)
+    launchers = route_analyser._os_launchers()
+    assert {"os.system", "os.popen", "os.execv", "os.execvpe", "os.spawnv", "os.posix_spawn"} <= launchers, launchers
+    assert all(callable(getattr(os, name.removeprefix("os."))) for name in launchers)
+    # The launchers the scan does not read are named as its limit.
+    listed = _paragraph(" ".join(route_analyser._store_work_git_questions.__doc__.split()), "NOT COVERED")
+    assert all(name in listed for name in ("asyncio.create_subprocess_exec", "pty.spawn", "multiprocessing")), listed
 
 
 # --- a key reader used beside its resolved calls; unpacked and aliased callees --

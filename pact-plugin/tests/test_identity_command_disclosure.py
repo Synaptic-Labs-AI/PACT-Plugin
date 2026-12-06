@@ -275,12 +275,13 @@ class TestOverrideReadIsBounded:
         assert read.value == "host/Owner/Repo"
         assert read.reason is None
 
-class TestExclusionDisclosureIsQuoted:
-    """The exclusion warning is a render surface like the others.
+class TestTheExclusionWarningRendersNoCommand:
+    """The exclusion warning hands the reader no command to paste.
 
-    A bucket id is store-influenced, and this warning hands the reader a
-    command to paste. An unquoted `--from <id>` there is a command-injection
-    surface even though every sibling renderer quotes.
+    A bucket id is store-influenced. Where the bucket's rows lie in another
+    checkout no move is offered from here, so the warning holds no
+    `project-id rekey` text and no `--from` at all, whatever the id holds
+    (here one with a `;` in it): there is nothing to quote.
     """
 
     def test_the_exclusion_warning_renders_no_command(

@@ -107,10 +107,17 @@ class _WriteSpy:
     ALTER is deliberately NOT recorded: `_migrate_ct_fields` issues three
     swallowed ADD COLUMN attempts per connection, pre-existing behaviour
     outside this change.
+
+    LIMIT: the spy reads a statement's first verb. Besides ALTER it does not
+    record ANALYZE or REINDEX, a PRAGMA that writes without an `=`
+    (`wal_checkpoint`, `optimize`, `incremental_vacuum`), a write a trigger
+    makes, or one made outside the statement channels (`backup`, blob I/O,
+    a second connection). An arm that must rule those out compares the
+    store file's bytes, not the statements.
     """
 
     _WRITE_HEADS = frozenset(
-        {"INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "REPLACE"}
+        {"INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "REPLACE", "VACUUM", "ATTACH"}
     )
     # PRAGMA settings SQLite keeps on the connection and never in the file.
     _CONNECTION_SETTINGS = frozenset({"busy_timeout", "foreign_keys"})
@@ -225,6 +232,10 @@ def _spying_connect(writes, seen):
     ("PRAGMA journal_mode", False),
     ("PRAGMA busy_timeout=5000", False),
     ("PRAGMA foreign_keys=ON", False),
+    # VACUUM rewrites the file and ATTACH can create one.
+    ("VACUUM", True),
+    ("vacuum into 'copy.db'", True),
+    ("ATTACH DATABASE 'other.db' AS other", True),
 ])
 def test_the_write_spy_reads_a_statement_by_its_verb(sql, write):
     """Control rows for `_WriteSpy`: a statement opening with a common table
@@ -551,7 +562,7 @@ class TestTheCountsReadAsWords:
         store = str(tmp_path / "store.db")
         with caplog.at_level(logging.WARNING):
             memory_api._warn_legacy_excluded(
-                store, LEGACY, memories, file_paths, "1 of its file rows lie in another checkout"
+                store, LEGACY, memories, file_paths, "1 of its file rows lies in another checkout"
             )
         assert f"holds {words}" in caplog.text, caplog.text
 
@@ -1133,6 +1144,7 @@ class TestExactCaseBucketWinsOverAFold:
 class TestUnionSeamsRejectAForeignBucket:
     def _vec_store(self, env):
         from helpers import create_test_schema
+        from test_store_rekey_contract import TEST_VEC_DDL  # compared with production's table there
 
         conn = db_sqlite3.connect(str(env.store))
         conn.row_factory = db_sqlite3.Row
@@ -1142,11 +1154,7 @@ class TestUnionSeamsRejectAForeignBucket:
 
         sqlite_vec.load(conn)
         conn.enable_load_extension(False)
-        conn.execute(
-            "CREATE VIRTUAL TABLE vec_memories USING vec0("
-            "memory_id TEXT PRIMARY KEY, project_id TEXT PARTITION KEY, "
-            "embedding float[3])"
-        )
+        conn.execute(TEST_VEC_DDL)
         for memory_id, project in (
             ("m-legacy", LEGACY),
             ("m-canon", CANONICAL),
@@ -1312,6 +1320,7 @@ class TestReviewDbConfirmationCap:
 
     def _store(self, env, stale, valid):
         from helpers import create_test_schema
+        from test_store_rekey_contract import TEST_VEC_DDL  # compared with production's table there
 
         conn = db_sqlite3.connect(str(env.store))
         conn.row_factory = db_sqlite3.Row
@@ -1321,11 +1330,7 @@ class TestReviewDbConfirmationCap:
 
         sqlite_vec.load(conn)
         conn.enable_load_extension(False)
-        conn.execute(
-            "CREATE VIRTUAL TABLE vec_memories USING vec0("
-            "memory_id TEXT PRIMARY KEY, project_id TEXT PARTITION KEY, "
-            "embedding float[3])"
-        )
+        conn.execute(TEST_VEC_DDL)
 
         def add(memory_id, stored_project, partition, embedding):
             conn.execute(

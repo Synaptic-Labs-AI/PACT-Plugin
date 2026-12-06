@@ -51,8 +51,11 @@ def db_conn(tmp_path):
 
 def _insert_memory(conn, memory_id, context="test", project_id=None):
     """Insert a memory row directly for test setup."""
+    # `created_at` and `updated_at` are given: the store's own schema has no
+    # default for them.
     conn.execute(
-        "INSERT INTO memories (id, context, project_id) VALUES (?, ?, ?)",
+        "INSERT INTO memories (id, context, project_id, created_at, updated_at) "
+        "VALUES (?, ?, ?, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
         (memory_id, context, project_id),
     )
     conn.commit()

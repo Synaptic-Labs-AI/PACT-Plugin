@@ -9,13 +9,18 @@ the arm measures the code beside it.
 
 Markdown heading lines are dropped, backticks are removed and whitespace is
 collapsed before any search, so a heading cannot satisfy its own clause and a
-re-wrap does not red an arm.
+re-wrap does not red an arm. A `#` line inside a code fence is a shell
+comment and is kept.
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
+
+import pytest
+
+from tests.test_memory_skill_prose_agreement import _body_lines
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SKILL_DIR = PLUGIN_ROOT / "skills" / "pact-memory"
@@ -29,11 +34,7 @@ def _flatten(text: str) -> str:
 
 
 def _body(path: Path) -> str:
-    lines = [
-        line for line in path.read_text(encoding="utf-8").splitlines()
-        if not line.lstrip().startswith("#")
-    ]
-    return _flatten("\n".join(lines))
+    return _flatten("\n".join(_body_lines(path)))
 
 
 def _between(path: Path, start: str, end: str) -> str:
@@ -215,10 +216,27 @@ class TestVectorsLeftBehindByARekeyAreDocumented:
 
 class TestTheExitCodeTableMatchesTheCli:
     def _codes(self, error: str) -> set:
-        source = (SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8")
-        found = re.findall(rf'"{error}",.{{0,200}}?exit_code=(\d)', source, flags=re.S)
-        assert found, error
-        return set(found)
+        """The exit codes the CLI passes where it names `error`. Every call
+        in cli.py that takes the name as a positional argument must pass a
+        literal `exit_code=`: a call that leaves it out, or passes a
+        variable, fails here rather than dropping out of the set. A name
+        that reaches its call through a variable is not read."""
+        import ast
+
+        tree = ast.parse((SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8"))
+        calls = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and any(isinstance(arg, ast.Constant) and arg.value == error for arg in node.args)
+        ]
+        assert calls, error
+        codes = [
+            next((kw.value for kw in call.keywords if kw.arg == "exit_code"), None)
+            for call in calls
+        ]
+        unread = [call.lineno for call, code in zip(calls, codes) if not isinstance(code, ast.Constant)]
+        assert not unread, (error, unread)
+        return {str(code.value) for code in codes}
 
     def test_text_that_is_not_json_is_bad_input(self):
         """RED WHEN the table files unparseable JSON under refusals while the
@@ -553,6 +571,23 @@ class TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo:
         assert sentence + ", so it differs from the id the remote gives." in _body(SKILL)
         assert sentence in _release_section()
 
+    def test_the_backlog_slug_shapes(self):
+        """RED WHEN the backlog's slug for one of the remote shapes the notes
+        name differs from what they say."""
+        from shared.backlog import _slug_from_remote_url as slug
+
+        assert slug("github.com:Own/Repo.git") == ("own", "repo")
+        assert slug("https://www.github.com/Own/Repo") == ("own", "repo")
+        for owner in ("a.b", "-own", "a" * 40):
+            assert slug(f"https://github.com/{owner}/repo") is None, owner
+        assert slug("https://github.com/" + "a" * 39 + "/repo") == ("a" * 39, "repo")
+        assert (
+            "A userless scp remote (github.com:owner/repo) and a www.github.com "
+            "remote now give a slug; an owner that holds a ., starts with - or "
+            "is longer than 39 characters gives none; and the owner and "
+            "repository names come back lower-cased."
+        ) in _release_section()
+
     def test_a_git_link_that_names_no_repository_is_passed_over(self):
         assert (
             "A .git link in a subfolder that points nowhere, or at a folder that "
@@ -627,6 +662,90 @@ class TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo:
             "A session whose id was supplied, or comes from the user-scope "
             "project_id setting, counts no other clone as its own by origin url."
         ) in _release_section()
+
+
+class TestTheNotesStateTheRemoteWriteAndStoreEdges:
+    """Each sentence is pinned whole, subject first; the behaviour it states
+    is measured by the test module of the code that makes it true."""
+
+    SENTENCES = (
+        "A bracketed scp host that is not closed, or has text after the closing "
+        "bracket (git@[github.comX:owner/repo), gives no id: it is refused as a "
+        "host that is not a valid host name.",
+        "An scp remote whose path has ~ as its second character is read as git "
+        "sends it, without its first character: git@host:x~/repo and "
+        "git@host:~/repo give one id, and git@host:a~b/repo is the home of b "
+        "(host/~b/repo), not the id of ssh://git@host/a~b/repo.",
+        "A user config.json saved with a UTF-8 byte-order mark is read, where "
+        "its project_id setting used to be ignored with no notice.",
+        "A session whose root is / and that has no portable origin gets no id, "
+        "where it used to get an empty one.",
+        "A hand-written .git file that points at another checkout's submodule "
+        "git directory (<super>/.git/modules/<name>) gives no id either while "
+        "that directory's core.worktree names its own checkout, as git writes "
+        "it: the pin there is not read, so the file cannot take that "
+        "submodule's pinned id.",
+        "Where that setting was removed by hand, the file still binds the pin.",
+        "A real submodule checkout keeps its pin, at the cost of one more git "
+        "call when its identity is detected.",
+        "So is a host in square brackets that is no IPv6 address (a bracketed "
+        "name, an unclosed bracket, text after the closing bracket), which used "
+        "to be named as an IPv6 literal.",
+        "The shared-bucket warning uses a singular verb for one row (1 of its "
+        "file rows lies in another checkout).",
+        "An update that carries a row's own stored folder-name project_id, or "
+        "its own stored session_id, is accepted as no change, so a row read "
+        "and written back whole is accepted.",
+        "An update that changes a row's session_id in a folder-name bucket is "
+        "accepted when the same update moves the row to a canonical id.",
+        "A prefix shorter than the minimum is refused (PREFIX_TOO_SHORT) on an "
+        "empty store too.",
+        "An abbreviated flag, such as --app for --apply, is a usage error (exit "
+        "2) on every command: flags must be written out.",
+        "Its three other store reads report REKEY_FAILED too, where they used "
+        "to report SYSTEM_ERROR.",
+        "When a store cannot be opened and a -wal file sits beside it, the "
+        "remedy also names write access to the store's directory, where SQLite "
+        "must create the -shm file.",
+        "An applied rekey that leaves vectors behind clears the session's "
+        "catch-up marker, so the next memory command in the same session moves "
+        "them.",
+        "The move runs no model, so it runs on a low-RAM machine too; it is "
+        "skipped for a store that fails its integrity check.",
+        "An scp-style remote given as a project id "
+        "(git@github.com:owner/repo.git) is refused the same way (a project id "
+        "is not a remote), and the value is not echoed.",
+        "A folder-name id keeps its leading and trailing spaces in save and "
+        "project-id rekey, so a rekey into ' proj' writes the bucket that "
+        "folder's sessions read; an id holding a / is still trimmed.",
+        "The warning from project-id show and project-id rekey names the cause "
+        "only; the sentence about the Working Memory section being left as it "
+        "is comes from sync alone.",
+        "A session folder created within one tick of a coarse filesystem clock "
+        "is seen by the next read of the session folders.",
+        "When the ledger is created by that line, its folder entry is flushed "
+        "too, so a crash at that moment cannot lose both the session folder and "
+        "the record that it was removed.",
+    )
+
+    @pytest.mark.parametrize("sentence", SENTENCES)
+    def test_the_notes_state_it(self, sentence):
+        assert sentence in _release_section()
+
+    def test_the_remote_shapes_answer_as_the_notes_say(self):
+        """RED WHEN the resolver answers one of the remote shapes the notes
+        name in another way."""
+        from scripts import project_identity as identity
+
+        assert identity.normalize_remote_url("git@[github.comX:owner/repo") is None
+        assert identity.unrepresentable_detail("git@[github.comX:owner/repo") == "its host is not a valid host name"
+        assert identity.normalize_remote_url("git@[host:2222]:owner/repo") == "host:2222/owner/repo"
+        assert (
+            identity.normalize_remote_url("git@host:x~/repo")
+            == identity.normalize_remote_url("git@host:~/repo")
+        )
+        assert identity.normalize_remote_url("git@host:a~b/repo") == "host/~b/repo"
+        assert identity.normalize_remote_url("ssh://git@host/a~b/repo") == "host/a~b/repo"
 
 
 class TestTheNotesStateTheLaterRefusalsAndReports:
@@ -786,7 +905,6 @@ _KEPT_TEXT_PINS = dict.fromkeys((
     "TestAPinThatHidesTheOriginNamedBucket.test_the_skill_says_the_bucket_is_named_and_how_it_moves",
     "TestIdShapeIsDocumented.test_each_value_the_code_emits_is_named",
     "TestStatusListsEveryPopulatedBucket.test_the_status_row_and_the_notes_name_the_bucket_list",
-    "TestTheExitCodeTableMatchesTheCli._codes",
     "TestTheHarvestSyncStepsReportWhatTheBriefingReports.test_every_sync_step_reports_each_record_a_sync_can_carry",
     "TestTheHarvestSyncStepsReportWhatTheBriefingReports.test_the_skill_and_the_notes_name_every_verb_that_carries_a_decline",
     "TestTheNotesStateTheLaterRefusalsAndReports.test_the_reports_the_code_makes",

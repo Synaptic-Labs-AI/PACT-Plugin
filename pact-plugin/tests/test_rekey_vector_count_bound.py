@@ -19,6 +19,9 @@ from scripts.embeddings import EMBEDDING_DIM
 pytestmark = pytest.mark.skipif(
     not database.SQLITE_EXTENSIONS_ENABLED, reason="needs the vector extension"
 )
+# An extension-capable SQLite without the sqlite-vec package cannot build the
+# fixture's vector table either.
+pytest.importorskip("sqlite_vec")
 
 
 @pytest.fixture

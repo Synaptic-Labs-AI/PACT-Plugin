@@ -532,14 +532,14 @@ def _assert_texts(seen: Observed, reason, kind: str = "checkout", bucket: str = 
     """Sections 3 and 10.5: a text states only what the evidence shows, with
     its count, and names the rival's kind exactly."""
     texts = " ".join((seen.warnings + json.dumps(seen.save_envelope) + json.dumps(seen.rekey_envelope)).split())
-    checkout = "1 of its file rows lie in another checkout"
-    folder = f"1 of its file rows lie in another project folder named '{bucket}'"
+    checkout = "1 of its file rows lies in another checkout"
+    folder = f"1 of its file rows lies in another project folder named '{bucket}'"
     if reason == "foreign_rows" and kind == "checkout":
         assert checkout in texts and "another project folder" not in texts, texts
     elif reason == "foreign_rows" and kind == "folder":
         assert folder in texts and "another checkout" not in texts, texts
     elif reason == "foreign_rows":
-        assert f"1 of its file rows lie in another checkout and 1 lie in another project folder named '{bucket}'" in texts, texts
+        assert f"1 of its file rows lies in another checkout and 1 lies in another project folder named '{bucket}'" in texts, texts
     else:
         assert "lie in another checkout" not in texts and "another project folder" not in texts, texts
     if reason == "recorded_elsewhere":
@@ -1138,13 +1138,13 @@ def test_every_consumer_follows_the_amended_row(builder, canonical, expect, tmp_
         _within(30, tmp_path / "wt" / "feat" / ".git", run)
     else:
         run()
-    if builder is row_a30:
-        # The carve-out's positive control: the dotfiles row is neutral.
+    if builder is row_a30 and canonical:
+        # The carve-out's positive control: the dotfiles row is neutral. (The
+        # folder-name case has no old bucket to judge, so it has no control.)
         _fresh()
         memory = memory_api.PACTMemory(session_id="s", db_path=tmp_path / "store.db")
         memory._read_project_scopes()
-        if canonical:
-            assert memory._legacy_scope_state["detail"]["neutral_outside"] == 1, memory._legacy_scope_state
+        assert memory._legacy_scope_state["detail"]["neutral_outside"] == 1, memory._legacy_scope_state
 
 
 def test_a21_a_home_landing_id_is_ungated(tmp_path, monkeypatch, capfd):

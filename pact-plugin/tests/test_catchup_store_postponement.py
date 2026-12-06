@@ -149,6 +149,7 @@ def test_the_integrity_checks_sidecars_are_private(tmp_path, monkeypatch):
     creates them, with the store file's mode (measured); they get 0600, as
     every other WAL open makes them. RED WHEN the check leaves them as SQLite
     made them."""
+    import contextlib
     import os
     import stat
 
@@ -160,7 +161,9 @@ def test_the_integrity_checks_sidecars_are_private(tmp_path, monkeypatch):
         ensure_initialized(conn)
     for suffix in ("-wal", "-shm"):
         (tmp_path / f"store.db{suffix}").unlink(missing_ok=True)
-    assert sqlite3.connect(str(store)).execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    # Closed before the sidecars are unlinked, not left to the collector.
+    with contextlib.closing(sqlite3.connect(str(store))) as plain:
+        assert plain.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     for suffix in ("-wal", "-shm"):
         (tmp_path / f"store.db{suffix}").unlink(missing_ok=True)
     os.chmod(store, 0o640)

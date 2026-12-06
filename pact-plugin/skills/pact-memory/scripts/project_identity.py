@@ -1131,12 +1131,26 @@ def _scp_host_port(match: "re.Match[str]") -> tuple:
     git@example.com`, and `[example.com]` with no `-p`), so the name is
     returned without the brackets and the port as written, valid or not
     (`_git_cannot_use` judges it). Any other host, an IPv6 literal included
-    (two colons or more), is returned as written with no port."""
+    (two colons or more), is returned as written with no port. SO IS A HOST
+    WITH AN OPENING BRACKET AND NO CLOSING ONE (`[host.example:o/r`, which
+    the scp pattern reads as the host `[host.example`): it is no bracketed
+    host, keeps its bracket and declines as an invalid host name."""
     host = match.group("host")
-    if host.startswith("[") and host.count(":") <= 1:
+    if host.startswith("[") and host.endswith("]") and host.count(":") <= 1:
         name, colon, port = host[1:-1].partition(":")
         return name, (port if colon else None)
     return host, None
+
+
+def _scp_path_git_reads(match: "re.Match[str]"):
+    """An scp match's path as git reads it. When the path's SECOND character
+    is `~`, git drops the first, whatever it is, and sends the rest
+    (measured on git 2.56.1 only: `host:x~/repo`, `host:/~/repo` and
+    `host:~~/repo` each send `~/repo`, the login's home, and
+    `host:a~b/repo` sends `~b/repo`, user b's home). An ssh:// url drops
+    only its leading `/` (`ssh://host/a~b/repo` sends `/a~b/repo`)."""
+    path = match.group("path")
+    return path[1:] if path[1:2] == "~" else path
 
 
 def _git_reads_as_scp(value: str) -> bool:
@@ -1398,8 +1412,9 @@ def normalize_remote_url(url: object) -> Optional[str]:
         # their id is `host/~alice/srv/repo`, the id `~alice/srv/repo` gives
         # from any login (`_name_the_home`). Only the `~` spelling says the
         # path is home-relative; a forge never uses it (GitHub declines it).
-        # The `~` is tested on the RAW scp path, because git sends an scp
-        # path literally: `%7E/srv/repo` is a directory named `%7E`, not the
+        # The `~` is tested on the RAW scp path (less the one character
+        # `_scp_path_git_reads` drops), because git sends an scp path
+        # literally: `%7E/srv/repo` is a directory named `%7E`, not the
         # home.
         #
         # Exactly ONE leading slash is removed, mirroring the URL branch's
@@ -1407,7 +1422,7 @@ def normalize_remote_url(url: object) -> Optional[str]:
         # path: `https://host//a/b` declines, and `git@host://a/b`, which git
         # cannot use (`_git_cannot_use`), is no portable origin and takes the
         # folder-name id.
-        scp_path = scp_match.group("path")
+        scp_path = _scp_path_git_reads(scp_match)
         if scp_path.startswith("/"):
             scp_path = scp_path[1:]
         if host not in _AZURE_SSH_HOSTS:
@@ -1814,7 +1829,7 @@ def _home_login_unnamed(value: str) -> bool:
         if match is None or match.group("user") is None:
             return False
         login = match.group("user")[:-1]
-        path = match.group("path")
+        path = _scp_path_git_reads(match)
         sent = path[1:] if path[:1] == "/" else path
     if not login or sent is None:
         return False
@@ -1864,7 +1879,7 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
         if scheme_match.group("scheme").lower() in _DECODED_PATH_SCHEMES:
             sent = _decoded_sent_path(sent)
     else:
-        sent = scp_match.group("path")
+        sent = _scp_path_git_reads(scp_match)
     if ";" in sent:
         return "its path holds a ';' path parameter, which can carry a credential"
     if "?" in sent:
@@ -1873,18 +1888,34 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
         return "its path holds a '#', which can carry a credential"
     authority = authority.rpartition("@")[2]
     if authority.startswith("["):
+        if "]" not in authority:
+            # An opening bracket with no closing one is no IPv6 literal.
+            return "its host is not a valid host name"
         host, _, rest = authority.partition("]")
         host, port = host + "]", rest[1:] if rest.startswith(":") else ""
     elif scheme_match is not None and ":" in authority:
         # At the LAST colon, as the grammar splits it: `host:80:90` is the
         # host `host:80`, which is no host name.
         host, _, port = authority.rpartition(":")
+        rest = ""
     else:
-        host, port = authority, ""
+        host, port, rest = authority, "", ""
     if not host.isascii():
         return "its host is not a valid host name"
     host = host.lower()
     if host.startswith("["):
+        import ipaddress
+
+        try:
+            # Brackets round something that is no address at all (a name, a
+            # host and port git does not unwrap) are no IPv6 literal, and
+            # neither is one with text after its bracket.
+            ipaddress.IPv6Address(host[1:-1].partition("%")[0])
+            is_address = rest[:1] in ("", ":")
+        except ValueError:
+            is_address = False
+        if not is_address:
+            return "its host is not a valid host name"
         if _ipv6_host(host) is None:
             return (
                 "its host is an IPv6 literal that names no portable server (an "
@@ -2307,7 +2338,9 @@ def read_user_setting(config_path: Path, ignored: Optional[list] = None) -> Opti
             data = handle.read(_MAX_USER_SETTING_BYTES + 1)
         if len(data) > _MAX_USER_SETTING_BYTES:
             return None
-        payload = json.loads(data.decode("utf-8"))
+        # `utf-8-sig`: one leading BOM, which editors on Windows write, is
+        # dropped, as the pin file's reader drops it.
+        payload = json.loads(data.decode("utf-8-sig"))
     except (OSError, ValueError, RecursionError):  # RecursionError: deeply nested JSON
         return None
     if not isinstance(payload, dict):
@@ -3110,7 +3143,7 @@ def _admin_dir_refusal(admin_dir: Path, asked_root: Path) -> Optional[str]:
         # the checkout it is run from as the work tree. So the checkout is
         # this admin dir's when git, asked there, names it as its top level.
         # A hand-written `.git` naming such an admin dir reads the same and
-        # binds only the submodule's own origin (adversarial-only).
+        # binds only the submodule's own origin or pin (adversarial-only).
         if _git_names_toplevel(asked_root):
             return None
         return FOREIGN_GIT_DIR_DETAIL
@@ -3189,7 +3222,11 @@ def _redirect_target_refusal(target: Path, marker_root: Path) -> Optional[str]:
       checked against git's worktree listing by the resolver, and an
       arbitrary external git dir (a bare clone, a `--separate-git-dir`
       store, an Android `.repo/projects/<name>.git`) binds its own identity,
-      the accepted residual.
+      the accepted residual. THE NAME `.git` IS COMPARED AS WRITTEN: on a
+      disk that folds case, a hand-written pointer at `<other>/.GIT` reaches
+      another checkout's git dir and is read here as an external git dir, the
+      same residual. Folding the comparison would refuse a real store named
+      `.GIT` on a disk that keeps case.
     """
     if target.name == ".git":
         return FOREIGN_GIT_DIR_DETAIL
@@ -3223,6 +3260,9 @@ def _gitfile_redirect_detail(root: Path) -> Optional[str]:
     runs the check AFTER the override read and BEFORE the origin read: the
     origin would otherwise be taken from the foreign repository, and a usable
     override is answered first on purpose (see the measured exception below).
+    A pointer at a SUBMODULE'S git dir is the exception to that order: it is
+    judged before the override read, because that git dir records its own
+    checkout and no honest layout needs the pin to pass.
 
     A SYMLINKED PARENT DIRECTORY IS NOT A REDIRECT: the marker is then the
     real checkout's own `.git` directory (the walk resolves the start), so
@@ -3312,6 +3352,19 @@ def _marker_target(root: Path) -> Optional[Tuple[Path, Path]]:
         return None
 
 
+def _marker_names_submodule_git_dir(root: Path) -> bool:
+    """Whether the checkout's `.git` points at a submodule's git dir (the
+    shape `_redirect_target_refusal` asks `_admin_dir_refusal` about): not a
+    directory named `.git`, and not a linked worktree's admin dir."""
+    target = _marker_target(root)
+    if target is None:
+        return False
+    git_dir = target[0]
+    if git_dir.name == ".git" or os.path.exists(git_dir / "commondir"):
+        return False
+    return _submodule_admin_dir(git_dir)
+
+
 def _without_path(override_ignored: Optional[dict]) -> Optional[dict]:
     """`override_ignored` with its path withheld and its reason kept."""
     if not override_ignored:
@@ -3357,7 +3410,9 @@ def repository_folder_name(root: Path, common_dir: Path) -> Optional[str]:
     `.git` (its parent's name when the git dir is named `.git`), the same
     for the main checkout and every linked worktree. None when git cannot
     say whether the repository is bare (`_git_dir_is_bare`): the caller
-    declines rather than guess between two names. Never raises.
+    declines rather than guess between two names. EMPTY for the root `/`,
+    which has no folder name: the caller declines, an empty id being no id.
+    Never raises.
     """
     name = Path(root).name
     try:
@@ -3421,7 +3476,11 @@ def _bare_unread_decline(
     override_ignored: Optional[dict], override_path: Optional[str]
 ) -> RootIdentity:
     """The `origin_unreadable` decline of a repository whose folder-name id
-    cannot be chosen (`repository_folder_name` gave None)."""
+    cannot be chosen (`repository_folder_name` gave None). THE DETAIL IS
+    `BARE_UNREAD_DETAIL` ALONE, an external git dir included: the warning
+    and its remedy (the `core.bare` read, which needs no override path) are
+    chosen by that exact text (`memory_api._decline_cause`), so a joined
+    detail would blame the origin instead."""
     return RootIdentity(
         None, None, "declined", override_ignored,
         decline_record("origin_unreadable", override_path), BARE_UNREAD_DETAIL,
@@ -3435,11 +3494,14 @@ def _folder_name_identity(
     override_path: Optional[str],
 ) -> RootIdentity:
     """The folder-name identity of a repository with no portable origin
-    (`repository_folder_name`), or `_bare_unread_decline` when that name
-    cannot be chosen."""
+    (`repository_folder_name`); `_bare_unread_decline` when that name
+    cannot be chosen; and a plain decline when the name is empty (the root
+    `/` has no folder name, and an empty id is no id)."""
     folder = repository_folder_name(root, common_dir)
     if folder is None:
         return _bare_unread_decline(override_ignored, override_path)
+    if not folder:
+        return RootIdentity(None, None, "declined", override_ignored)
     return RootIdentity(folder, "basename", "basename", override_ignored)
 
 
@@ -3456,6 +3518,9 @@ def detect_id_for_root(
     and the designed behaviour is the folder basename.
 
     For an established repository the order is:
+    - the asked directory's `.git` points at a SUBMODULE'S git dir that does
+      not record it -> DECLINE (`gitfile_redirect`), before any override
+      is read;
     - a USABLE override at `<common_dir>/pact-project-id` -> that value. The
       override FOLLOWS THE IDENTITY ROOT: reading it at the process's
       repository instead would let a cwd pin retarget a declared session and
@@ -3487,8 +3552,26 @@ def detect_id_for_root(
         return RootIdentity(None, None, "declined", None)
     name = Path(root).name
     if common_dir is None:
+        if not name:
+            # The root `/` has no folder name, and an empty id is no id.
+            return RootIdentity(None, None, "declined", None)
         return RootIdentity(name, "basename", "basename", None)
     common_dir = Path(common_dir)
+
+    # A POINTER AT A SUBMODULE'S GIT DIR THAT DOES NOT RECORD THIS FOLDER
+    # DECLINES BEFORE THE PIN IS READ. That git dir belongs to the checkout
+    # its `core.worktree` names, and so does the pin in it: a hand-written
+    # `.git` in another folder must not bind it. A real submodule checkout
+    # is the folder its git dir records, so its own pin still answers. (A
+    # pointer at a directory named `.git` is judged AFTER the pin, below.)
+    asked = Path(asked_root) if asked_root is not None else Path(root)
+    admin_pointer = _marker_names_submodule_git_dir(asked)
+    redirect_detail = _gitfile_redirect_detail(asked) if admin_pointer else None
+    if redirect_detail is not None:
+        return RootIdentity(
+            None, None, "declined", None,
+            decline_record("gitfile_redirect", None), redirect_detail,
+        )
 
     override = read_override(common_dir)
     override_ignored = None
@@ -3516,9 +3599,9 @@ def detect_id_for_root(
     # point of view, the predicate answers False, and the origin read returns
     # the victim's id. `asked_root` is the directory the caller actually
     # asked about (the cwd, or the declared directory).
-    asked = Path(asked_root) if asked_root is not None else Path(root)
     override_path = str(common_dir / _OVERRIDE_FILENAME)
-    redirect_detail = _gitfile_redirect_detail(asked)
+    if not admin_pointer:
+        redirect_detail = _gitfile_redirect_detail(asked)
     if redirect_detail is not None:
         # THE REASON NAMES THE REAL CAUSE. Without it the rung's generic
         # "origin could not be read or represented" warning sends the
@@ -3617,6 +3700,8 @@ def detect_id_for_root(
         folder = repository_folder_name(root, common_dir)
         if folder is None:
             return _bare_unread_decline(override_ignored, override_path)
+        if not folder:
+            return RootIdentity(None, None, "declined", override_ignored)
         return RootIdentity(
             folder, "basename", "basename", override_ignored, None, folder_name_detail
         )

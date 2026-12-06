@@ -54,7 +54,10 @@ def test_unreadable_session_evidence_is_not_no_sessions(tmp_path, monkeypatch, c
     monkeypatch.setattr(memory, "_legacy_gate_roots", unreadable)
     with caplog.at_level(logging.WARNING):
         assert memory._sessions_recorded_here("proj") is None
-    assert any("the Working Memory section was left as it is" in r.getMessage() for r in caplog.records)
+    # The shared read names the cause only; what was left undone is said by
+    # the command that left it, which here is the sync below.
+    assert any("Could not read which sessions were recorded at this checkout" in r.getMessage() for r in caplog.records)
+    assert not any("Working Memory" in r.getMessage() for r in caplog.records)
 
     real_scopes = memory._read_project_scopes
     projected: list = []
@@ -71,6 +74,8 @@ def test_unreadable_session_evidence_is_not_no_sessions(tmp_path, monkeypatch, c
         memory_api, "project_memories_to_claude_md",
         lambda *args, **kwargs: projected.append(args) or SyncResult(SyncResult.WROTE),
     )
-    assert memory.sync(claude_md_root=tmp_path) == []
+    with caplog.at_level(logging.WARNING):
+        assert memory.sync(claude_md_root=tmp_path) == []
+    assert any("the Working Memory section was left as it is" in r.getMessage() for r in caplog.records)
     assert projected == []
     assert memory.last_sync_status == SyncResult.FAILED

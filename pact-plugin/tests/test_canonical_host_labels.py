@@ -24,8 +24,10 @@ from scripts.project_identity import OUTCOME_CANONICAL, classify_remote_origin
     ("-a.b", False),
     (".a.b", False),
 ], ids=lambda value: repr(value))
-def test_a_host_label_may_end_in_a_hyphen_and_may_not_start_with_one(host, canonical):
-    """RED WHEN the grammar and the remote parser disagree about a host, so
+def test_the_grammar_and_the_remote_parser_agree_on_host_label_edges(host, canonical):
+    """The edges: a label ending in a hyphen or an underscore, one starting
+    with either, an empty label, a trailing dot and a leading dot.
+    RED WHEN the grammar and the remote parser disagree about a host, so
     a remote gives an id the grammar refuses, or the reverse."""
     assert is_canonical_id(host + "/o/r") is canonical
     outcome, value = classify_remote_origin("https://" + host + "/o/r")

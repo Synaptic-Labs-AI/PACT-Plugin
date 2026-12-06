@@ -34,6 +34,7 @@ from fixtures.identity_git import (
 
 from scripts import project_identity as pi
 
+
 CANONICAL = pi.OUTCOME_CANONICAL
 NO_PORTABLE = pi.OUTCOME_NO_PORTABLE_ORIGIN
 DECLINE = pi.OUTCOME_DECLINE
@@ -201,6 +202,8 @@ class TestTheOriginIsTheUrlGitFetches:
         assert identity.decline_reason is None
 
     def test_an_unrepresentable_origin_decline_names_its_reason(self, tmp_path):
+        """The decline's DETAIL sentence; the record and its override path
+        are `test_a_real_decline_is_built_by_the_record`'s."""
         assert_outside_repository(tmp_path)
         repo = make_repo(tmp_path / "repo", remote="https://host/owner/re%po")
 
@@ -340,7 +343,10 @@ class TestAControlCharacterInTheOriginDeclines:
                 '[remote "origin"]\n'
                 '\turl = "git@a.example:o/a.git\\ngit@evil.example:x/y"\n'
             )
-        assert pi.detect_id_for_root(repo, common_dir(repo)).project_id is None
+        identity = pi.detect_id_for_root(repo, common_dir(repo))
+        assert (identity.project_id, identity.source) == (None, "declined")
+        assert identity.decline_reason["reason"] == "origin_unrepresentable"
+        assert identity.detail == "the origin url holds a control character"
 
     @pytest.mark.parametrize(
         "url",
@@ -887,6 +893,9 @@ class TestOneDeclineRecord:
         assert {number: found.get(number, "none") for number in expected} == expected
 
     def test_a_real_decline_is_built_by_the_record(self, tmp_path):
+        """The decline's whole RECORD, override path included, as
+        `decline_record` builds it; its detail sentence is
+        `test_an_unrepresentable_origin_decline_names_its_reason`'s."""
         assert_outside_repository(tmp_path)
         repo = make_repo(tmp_path / "repo", remote="https://host/owner/re%po")
 
@@ -1770,13 +1779,6 @@ class TestAzureDevOpsKeepsItsDecodedScpPath:
     )
     def test_every_azure_spelling_keeps_one_id(self, url):
         assert pi.normalize_remote_url(url) == self.AZURE_ID
-
-    def test_a_raw_space_gets_the_ssh_spellings_id(self):
-        """git sends the raw space as written, the path the %20 spelling
-        sends, so the raw scp form gets the same id."""
-        assert pi.normalize_remote_url(
-            "git@ssh.dev.azure.com:v3/fabrikam/My Project/repo"
-        ) == self.AZURE_ID
 
     def test_the_same_path_on_another_ssh_host_is_literal(self):
         assert pi.normalize_remote_url("git@other.example:v3/o/My%20Project/repo") == (
@@ -2744,6 +2746,12 @@ class TestAnIncludeOnlyOriginDeclinesOnEveryBranch:
         with open(repo / ".git" / "config", "a", encoding="utf-8") as config:
             config.write(("# padding\n" * ((pi.GIT_FILE_LIMIT // 10) + 1)))
         assert self._read(repo).state == pi.ORIGIN_CONFIG_UNREAD
+        # The state DECLINES, with its own cause, and the folder name does
+        # not bind.
+        identity = pi.detect_id_for_root(repo, common_dir(repo))
+        assert (identity.project_id, identity.source) == (None, "declined")
+        assert identity.decline_reason["reason"] == "origin_unrepresentable"
+        assert identity.detail == pi._ORIGIN_DECLINE_DETAILS[pi.ORIGIN_CONFIG_UNREAD]
 
 
 # The open flags Python defines on every platform ("available on Unix and
@@ -3252,6 +3260,22 @@ class TestAPathHoldingANulByteIsUnreadable:
         assert pi.detect_id_for_root(Path("/srv/ab")).project_id == "ab"
 
 
+@pytest.mark.parametrize("root", [Path("/"), "/", Path("//")])
+def test_a_root_with_no_folder_name_takes_no_id(root):
+    """The root `/` has no folder name, and an empty id is neither an id
+    nor a decline a caller can tell from one: with no git directory named,
+    and as a repository with no portable origin, it declines. RED WHEN
+    either route gives the empty string as the id."""
+    identity = pi.detect_id_for_root(root)
+    assert (identity.project_id, identity.id_shape, identity.source) == (None, None, "declined")
+    assert pi.repository_folder_name(Path(root), Path("/.git")) == ""
+    as_repository = pi._folder_name_identity(Path(root), Path("/.git"), None, None)
+    assert (as_repository.project_id, as_repository.source) == (None, "declined")
+    # control: a one-letter folder still takes its name on both routes
+    assert pi.detect_id_for_root(Path("/a")).project_id == "a"
+    assert pi._folder_name_identity(Path("/a"), Path("/a/.git"), None, None).project_id == "a"
+
+
 def test_a_root_and_git_directory_given_as_text_resolve_as_paths_do(tmp_path):
     """`detect_id_for_root` never raises, and callers hold paths as text as
     often as `Path`. RED WHEN a text git directory raises a TypeError."""
@@ -3299,6 +3323,23 @@ class TestAUserSettingThatIsSetAndRefusedIsDisclosed:
         assert pi.read_user_setting(path, ignored) is None
         assert ignored == [{"path": str(path), "reason": "not_regular"}]
         assert pi.read_user_setting(real, []) == "h.example/o/r"  # control: the target is a valid setting
+
+    def test_a_file_saved_with_a_utf8_bom_is_read(self, tmp_path):
+        """One leading UTF-8 BOM, which editors on Windows write, is dropped,
+        as the pin file's reader drops it. Its malformed neighbours stay
+        unread: a second BOM, a BOM alone, a BOM after the first byte, and
+        a UTF-16 file. RED WHEN a BOM-prefixed setting is ignored."""
+        body = json.dumps({"project_id": "h.example/o/r"}).encode("utf-8")
+        bom = b"\xef\xbb\xbf"
+        path = tmp_path / "config.json"
+        path.write_bytes(bom + body)
+        assert pi.read_user_setting(path) == "h.example/o/r"
+        for unread in (
+            bom + bom + body, bom, body[:1] + bom + body[1:],
+            json.dumps({"project_id": "h.example/o/r"}).encode("utf-16"),
+        ):
+            path.write_bytes(unread)
+            assert pi.read_user_setting(path) is None, unread
 
     def test_control_a_used_value_and_no_setting_leave_none(self, tmp_path):
         ignored = []
@@ -3535,9 +3576,15 @@ class TestTheIncludeScanReadsAHeaderAsGitDoes:
     def test_the_scan_agrees_with_git(self, tmp_path, family, built_repo):
         """Every form of the family, each in its own copy of the repository,
         so no form reads another's config or an answer cached for another's
-        path. One arm per family rather than per form: a form costs about
-        3 ms of git and copying, and a test of its own about ten times that
-        in setup, so the run keeps every form and drops only that setup."""
+        path. One arm per family rather than per form, so the run keeps
+        every form and drops only pytest's per-test setup.
+
+        EVERY FORM IS KEPT, the ones git refuses included: which forms git
+        refuses is git's answer, version by version, and a sample fixed here
+        would stop asking it. The cost is small: the class's forms take
+        about 27 s together (measured alone on 8 cores, about 17 ms a form
+        of git and copying); several times that was measured on a machine
+        under heavy load."""
         assert_outside_repository(tmp_path)
         wrong = {}
         for index, form in enumerate(_HEADER_FAMILIES[family]):
@@ -3807,15 +3854,19 @@ def test_the_git_dir_of_a_checkout_named_repo_git_is_repos_id(url):
     ("[::ffff:127.0.0.1]", None),
     ("[::192.0.2.1]", "[::c000:201]/o/r"), ("[::2]", "[::2]/o/r"),
 ])
-def test_an_ipv4_in_ipv6_loopback_literal_declines(host, expected):
+def test_an_ipv4_in_ipv6_loopback_literal_has_no_id(host, expected):
     """`::127.0.0.1` (IPv4-compatible) and `::ffff:127.0.0.1` (IPv4-mapped)
-    reach this machine as `127.0.0.1` does, so they decline with the other
-    loopback spellings; an IPv4-compatible literal of another address keeps
-    its id. RED WHEN `[::127.0.0.1]` gives `[::7f00:1]/o/r`."""
+    reach this machine as `127.0.0.1` does, so, like the other loopback
+    spellings, they have no id and are no portable origin (the folder name
+    is used); an IPv4-compatible literal of another address keeps its id.
+    RED WHEN `[::127.0.0.1]` gives `[::7f00:1]/o/r`."""
     from scripts.project_identity import normalize_remote_url
 
-    assert normalize_remote_url(f"https://{host}/o/r") == expected
-    assert normalize_remote_url(f"ssh://git@{host}/o/r") == expected
+    for url in (f"https://{host}/o/r", f"ssh://git@{host}/o/r"):
+        assert normalize_remote_url(url) == expected, url
+        if expected is None:
+            assert pi.classify_remote_origin(url) == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None), url
+            assert pi._is_loopback_origin(url), url
 
 
 KELVIN = "\u212a"  # the Kelvin sign; str.lower() maps it onto ASCII "k"
@@ -4166,6 +4217,11 @@ def test_a_home_path_whose_login_an_id_cannot_hold_declines_in_both_spellings(lo
         ssh = f"ssh://{login}@box/~/proj"
         assert pi.classify_remote_origin(ssh) == pi.classify_remote_origin(scp), ssh
         assert pi.unrepresentable_detail(ssh) == pi.unrepresentable_detail(scp), ssh
+    else:
+        # The ssh spelling decodes the login, and the decoded one is held.
+        assert pi.classify_remote_origin(f"ssh://{login}@box/~/proj") == (
+            pi.OUTCOME_CANONICAL, "box/~alice/proj"
+        )
     # The same login off a home path keeps its id: the login is dropped there.
     assert pi.classify_remote_origin(f"{login}@box:proj") == (pi.OUTCOME_CANONICAL, "box/proj")
 

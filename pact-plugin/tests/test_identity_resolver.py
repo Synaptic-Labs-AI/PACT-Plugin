@@ -2,7 +2,11 @@
 
 Each class names the behaviour it pins and the defect it would catch. The
 fixtures are REAL repositories built from a fresh `git init` with a fake
-origin URL: the seam under test is what git answers, not what a mock says.
+origin URL, and most arms read what git answers about them. The arms that
+need an answer no real git on this machine gives replace one seam and say
+so where they do: a `git` wrapper first on PATH (`_git_on_path`), a
+patched `subprocess.run`, `project_identity.read_origin` or
+`memory_api._git_rev_parse`.
 """
 
 from __future__ import annotations
@@ -32,10 +36,18 @@ from fixtures.identity_git import (
     write_common_dir_override,
 )
 from fixtures.python_resolve import resolve_as_python_3_12, resolve_as_python_3_13
+from scripts.memory_api import PACTMemory
+from shared import backlog
+
+from scripts import memory_api
+from scripts import project_identity
 
 # Path.resolve as each Python runs it on a symlink loop, so both arms run on
 # any interpreter: {arm: the patch that gives that Python's answer}.
 _RESOLVE_AS = {"3.12": resolve_as_python_3_12, "3.13": resolve_as_python_3_13}
+
+MEMORY_API = Path(memory_api.__file__)
+CREATED_AT = "2026-01-01T00:00:00+00:00"
 
 
 def _assert_resolve_answers_as(python: str, loop: Path) -> None:
@@ -46,14 +58,6 @@ def _assert_resolve_answers_as(python: str, loop: Path) -> None:
             loop.resolve()
     else:
         assert loop.resolve() == Path(os.path.realpath(loop))
-from scripts.memory_api import PACTMemory
-from shared import backlog
-
-from scripts import memory_api
-from scripts import project_identity
-
-MEMORY_API = Path(memory_api.__file__)
-CREATED_AT = "2026-01-01T00:00:00+00:00"
 
 
 @pytest.fixture
@@ -523,6 +527,10 @@ class TestALiveDeclinedDeclarationEndsResolution:
 @pytest.fixture(scope="module")
 def name_rig(tmp_path_factory):
     """One repository per rung, built once. Fresh `git init`, fake origins."""
+    # THE FOLDER NAME IS FIXED: the bare-repository row expects "prechange",
+    # the name of this folder. `numbered=False` raises if the folder exists,
+    # which cannot happen here: the fixture is module-scoped, so it is set
+    # up once per run, in a base temp folder that run made.
     root = tmp_path_factory.mktemp("prechange", numbered=False)
     assert_outside_repository(root)
     rig = {"root": root}
@@ -2585,7 +2593,7 @@ class TestOneConstructionAsksGitEachQuestionOnce:
     identical subprocess work in one process. These arms run a plain
     repository on the declared and cwd routes; the same property over every
     own layout and every real route is pinned by test_identity_rung_parity.py's
-    TestTheDocumentedGitCallFloor.
+    TestTheMeasuredGitCallCounts.
     """
 
     @pytest.mark.parametrize("route", ["declared", "cwd"])
@@ -3042,6 +3050,9 @@ class TestAWithheldPinPathStillReportsItsReason:
     """
 
     PINS = {"folder-name": "sep\n", "empty": "", "symlink": None}
+    # The reason each unusable pin must be reported with, written out here:
+    # read from the override reader, a wrong reason there would be expected.
+    REASONS = {"folder-name": "not_canonical", "empty": "empty", "symlink": "not_regular"}
 
     @staticmethod
     def _origin_cases():
@@ -3095,11 +3106,8 @@ class TestAWithheldPinPathStillReportsItsReason:
         )
         return repo, identity_env / "stores" / "sep.git"
 
-    def _assert_reported(self, identity, git_dir, caplog):
-        from scripts import project_identity as pi
-
-        expected = pi.read_override(git_dir).reason
-        assert expected is not None, "the rig's pin must be unusable"
+    def _assert_reported(self, identity, git_dir, caplog, pin):
+        expected = self.REASONS[pin]
         assert identity.override_ignored == {"path": None, "reason": expected}
         caplog.clear()
         with caplog.at_level(logging.WARNING):
@@ -3123,7 +3131,7 @@ class TestAWithheldPinPathStillReportsItsReason:
         read = self._origin_cases()[case]
         monkeypatch.setattr(pi, "read_origin", lambda root: read)
         identity = pi.detect_id_for_root(repo, git_dir, asked_root=repo)
-        self._assert_reported(identity, git_dir, caplog)
+        self._assert_reported(identity, git_dir, caplog, pin)
 
     @pytest.mark.parametrize("pin", sorted(PINS))
     def test_the_redirect_route_reports_the_reason(
@@ -3138,7 +3146,7 @@ class TestAWithheldPinPathStillReportsItsReason:
         (asked / ".git").write_text(f"gitdir: {victim / '.git'}\n", encoding="utf-8")
         identity = pi.detect_id_for_root(asked, victim / ".git", asked_root=asked)
         assert identity.decline_reason["reason"] == "gitfile_redirect"
-        self._assert_reported(identity, victim / ".git", caplog)
+        self._assert_reported(identity, victim / ".git", caplog, pin)
 
     def test_show_status_and_the_save_refusal_carry_the_reason(
         self, identity_env, monkeypatch, caplog, capfd
@@ -3388,10 +3396,12 @@ exec "{git}" "$@"
 
 
 # Every mode the wrapper acts on, and PASS, which changes nothing. A name
-# outside the list would run as the real git, so it is refused.
+# outside the list would run as the real git, so it is refused. An ECHO mode
+# names the one rev-parse option the wrapper echoes back; a mistyped option
+# would match no argument and run as the real git too, so each is listed.
 _GIT_MODES = frozenset({
     "PASS", "REJECT_Z", "FAIL_LISTING", "EMPTY_LISTING", "FAIL_ABSOLUTE_GIT_DIR", "FAIL_GIT_DIR",
-    "FAIL_CORE_WORKTREE",
+    "FAIL_CORE_WORKTREE", "ECHO--absolute-git-dir", "ECHO--git-common-dir", "ECHO--show-toplevel",
 })
 
 
@@ -3400,11 +3410,11 @@ def _git_on_path(monkeypatch, folder: Path, mode: str) -> None:
     import shutil
     import stat
 
-    assert mode in _GIT_MODES or mode.startswith("ECHO--"), f"no such wrapper mode: {mode}"
+    assert mode in _GIT_MODES, f"no such wrapper mode: {mode}"
 
     real = shutil.which("git")
     assert real is not None
-    folder.mkdir()
+    folder.mkdir(exist_ok=True)
     wrapper = folder / "git"
     wrapper.write_text(_GIT_WRAPPER.format(mode=mode, git=real), encoding="utf-8")
     wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
@@ -3416,20 +3426,27 @@ def _git_on_path(monkeypatch, folder: Path, mode: str) -> None:
 def _route_answers(tmp_path, shape: str, mode: str) -> dict:
     """{route: (project id, decline reason, decline detail)} for `shape` on
     every route that is not forced, with the `git` wrapper of `mode`; at
-    least two routes, so no caller's check runs over nothing."""
+    least two routes, so no caller's check runs over nothing.
+
+    ONE LAYOUT SERVES EVERY ROUTE of a call: a route only resolves, which
+    reads the layout and writes nothing git reads (a route adds a symlink
+    under `elsewhere` or an empty `sub/deeper` folder, and no more).
+    Building the layout once per call, not once per route, is what keeps the
+    module's run short. A route that writes into the layout it resolves must
+    be given its own copy."""
     from fixtures.identity_routes import ROUTES, SHAPES, _clear
 
     tmp_path.mkdir(parents=True, exist_ok=True)
+    base = tmp_path / "layout"
+    base.mkdir()
+    target = SHAPES[shape](base)
+    elsewhere = base / "elsewhere"
+    elsewhere.mkdir()
 
     answers = {}
-    for index, (route, (run, _sources)) in enumerate(ROUTES.items()):
+    for route, (run, _sources) in ROUTES.items():
         if "forced" in route:
             continue
-        base = tmp_path / f"cell{index}"
-        base.mkdir()
-        target = SHAPES[shape](base)
-        elsewhere = base / "elsewhere"
-        elsewhere.mkdir()
         with pytest.MonkeyPatch.context() as cell:
             _clear(cell)
             _git_on_path(cell, base / "bin", mode)
@@ -3673,7 +3690,7 @@ _KEPT_TEXT_PINS = {
     ),
     "TestTheGateProseMatchesTheCode.test_the_memory_api_docstrings": (
         "the docstrings are the subject: the detection order and the not-read rule they state are measured by "
-        "the route matrices and the scope arms, the git-call table by `TestTheDocumentedGitCallFloor`, and the "
+        "the route matrices and the scope arms, the git-call table by `TestTheMeasuredGitCallCounts`, and the "
         "retired wording must stay gone"
     ),
     "TestARedirectRefusalNamesWhatWasObserved.test_the_cause_docstring_names_every_redirect_cause": (
@@ -3746,17 +3763,25 @@ def test_the_listing_census_reads_code_not_quoting(source, asks):
     assert _asks_for_the_listing(source) is asks
 
 
-def test_a_mistyped_wrapper_mode_is_refused(tmp_path, monkeypatch):
-    """RED WHEN a mode name the wrapper does not know runs as the real git,
-    so an arm that mistypes one passes on a git that fails nothing."""
+@pytest.mark.parametrize("mode", ["REJECT-Z", "ECHO--absolute-gitdir", "ECHO--"])
+def test_a_mistyped_wrapper_mode_is_refused(tmp_path, monkeypatch, mode):
+    """RED WHEN a mode name the wrapper does not know, a mistyped echoed
+    option included, runs as the real git, so an arm that mistypes one
+    passes on a git that fails nothing."""
     with pytest.raises(AssertionError, match="no such wrapper mode"):
-        _git_on_path(monkeypatch, tmp_path / "bin", "REJECT-Z")
+        _git_on_path(monkeypatch, tmp_path / "bin", mode)
 
 
 def test_every_module_asking_for_the_listing_is_a_listed_reader():
     """A module whose code asks git for `worktree list` parses its answer,
     so each must be a listed reader the unknown-field arms run. RED WHEN a
-    new parser of the listing appears without being listed."""
+    new parser of the listing appears without being listed.
+
+    WHAT IS READ: every `.py` under `hooks/` and the memory skill's
+    `scripts/` folder; a module anywhere else is not scanned. NOT SEEN
+    (`_asks_for_the_listing`): the two words produced at run time, as by
+    `"worktree list".split()`, a join, or two constants that are not
+    neighbours in one list or tuple."""
     plugin = Path(project_identity.__file__).resolve().parents[3]
     asking = set()
     for path in sorted((plugin / "hooks").rglob("*.py")) + sorted(
@@ -4246,6 +4271,19 @@ _RENDERED_DETAIL_BUILDERS = {
 }
 
 
+# A `**mapping` in a call can hand a detail to a carrier under its name, and
+# the census cannot read a mapping's keys. {the name unpacked: why it carries
+# no detail the census misses}; any other `**` lands in `unresolved`.
+_UNPACKED_WITHOUT_A_DETAIL = {
+    "disclosure": "the cwd rung's `override_ignored` record, or nothing",
+    "values": "the fields a cause sentence is formatted with (`str.format`)",
+    "kwargs": (
+        "a caller's own keywords passed on as given: a carrier among them is "
+        "read at that caller's call"
+    ),
+}
+
+
 def _printer_details() -> tuple:
     """(texts, unresolved) for every detail the decline printers can append,
     read from the code. In memory_api, every value bound to a carrier (a
@@ -4257,7 +4295,13 @@ def _printer_details() -> tuple:
     a carrier passed on from a carrier is skipped, and a value read from a
     resolved identity's `detail` is every `detail` a `RootIdentity` is built
     with in project_identity, followed the same way. Every form left over
-    is in `unresolved` as (module, source)."""
+    is in `unresolved` as (module, source), a call that unpacks a mapping
+    (`**name`) among them unless the name is in
+    `_UNPACKED_WITHOUT_A_DETAIL`.
+
+    LIMIT: an excused name is trusted wherever memory_api unpacks it, so a
+    second mapping given one of those names is not read; and a `**` in
+    project_identity's `RootIdentity(...)` calls is not looked for."""
     from scripts import project_identity as pi
 
     trees = {
@@ -4265,6 +4309,7 @@ def _printer_details() -> tuple:
         for name, module in (("memory_api", memory_api), ("project_identity", pi))
     }
     texts, unresolved, rendered = set(), [], set()
+    detail_at = pi.RootIdentity._fields.index("detail")
 
     def take(module, expression, function):
         found, more = _detail_values(expression, trees[module])
@@ -4276,7 +4321,7 @@ def _printer_details() -> tuple:
             continue
         for call in ast.walk(function):
             if isinstance(call, ast.Call) and getattr(call.func, "id", None) == "RootIdentity":
-                bound = [k.value for k in call.keywords if k.arg == "detail"] + call.args[5:6]
+                bound = [k.value for k in call.keywords if k.arg == "detail"] + call.args[detail_at:detail_at + 1]
                 for expression in bound:
                     take("project_identity", expression, function)
 
@@ -4294,6 +4339,10 @@ def _printer_details() -> tuple:
             if isinstance(node, ast.Call):
                 callee = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", None)
                 bound += [k.value for k in node.keywords if k.arg in _DETAIL_CARRIERS]
+                unresolved += [
+                    ("memory_api", ast.unparse(node)) for k in node.keywords
+                    if k.arg is None and getattr(k.value, "id", None) not in _UNPACKED_WITHOUT_A_DETAIL
+                ]
                 names = signatures.get(callee, [])
                 offset = 1 if names[:1] in (["self"], ["cls"]) and isinstance(node.func, ast.Attribute) else 0
                 bound += [
@@ -4328,19 +4377,61 @@ def _printer_details() -> tuple:
     return texts, unresolved
 
 
+# The one `OverrideRead(...)` whose reason is a variable: {the variable: the
+# `database` function whose returned (value, reason) pair it was unpacked
+# from}. Its reasons are that function's, read from its return statements.
+_PASSED_ON_REASONS = {"reason": "pin_file_value"}
+
+
 def _override_reasons() -> set:
-    """Every reason an override read can give, read from project_identity's
-    source: the third argument of each `OverrideRead(...)` that is a
-    string."""
+    """Every reason an override read can give, read from source: the reason
+    of each `OverrideRead(...)` in project_identity (third argument or
+    `reason=`) that is a string, and, where it is a `_PASSED_ON_REASONS`
+    variable, the second item of every pair the named `database` function
+    returns. A reason in any other form, or a return of that function that
+    is no pair with a constant second item, fails here.
+
+    LIMIT: a `_PASSED_ON_REASONS` name is trusted to hold that function's
+    reason at every `OverrideRead(...)` that passes it; the assignment that
+    binds it is not read."""
+    from scripts import database
     from scripts import project_identity as pi
 
-    tree = ast.parse(Path(pi.__file__).read_text(encoding="utf-8"))
-    return {
-        call.args[2].value for call in ast.walk(tree)
-        if isinstance(call, ast.Call) and getattr(call.func, "id", None) == "OverrideRead"
-        and len(call.args) == 3 and isinstance(call.args[2], ast.Constant)
-        and isinstance(call.args[2].value, str)
-    }
+    reasons, unread = set(), []
+
+    def take(node, source):
+        if isinstance(node, ast.Constant) and (node.value is None or isinstance(node.value, str)):
+            reasons.add(node.value)
+        else:
+            unread.append(source)
+
+    def nodes(module):
+        return ast.walk(ast.parse(Path(module.__file__).read_text(encoding="utf-8")))
+
+    for call in nodes(pi):
+        if not (isinstance(call, ast.Call) and getattr(call.func, "id", None) == "OverrideRead"):
+            continue
+        given = [*call.args[2:3], *[k.value for k in call.keywords if k.arg == "reason"]]
+        if len(given) != 1:
+            unread.append(ast.unparse(call))
+            continue
+        if not (isinstance(given[0], ast.Name) and given[0].id in _PASSED_ON_REASONS):
+            take(given[0], ast.unparse(call))
+            continue
+        function = next(
+            node for node in nodes(database)
+            if isinstance(node, ast.FunctionDef) and node.name == _PASSED_ON_REASONS[given[0].id]
+        )
+        returns = [node for node in ast.walk(function) if isinstance(node, ast.Return)]
+        assert returns, function.name
+        for node in returns:
+            pair = node.value.elts if isinstance(node.value, ast.Tuple) else []
+            if len(pair) == 2:
+                take(pair[1], ast.unparse(node))
+            else:
+                unread.append(ast.unparse(node))
+    assert unread == [], f"an override reason the census cannot read: {unread}"
+    return reasons - {None}
 
 
 def _refusal_openings() -> list:

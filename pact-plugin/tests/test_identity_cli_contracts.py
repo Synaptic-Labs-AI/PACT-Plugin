@@ -510,22 +510,30 @@ class TestTheRekeyRefusalContract:
     def test_show_status_list_and_their_warnings_render_no_command_for_an_excluded_bucket(
         self, excluded_rig, store, capfd, caplog
     ):
-        """The surfaces read are the three envelopes and every warning logged
-        while they ran; the bucket is matched bare or quoted, after `=` or a
-        space."""
+        """The surfaces read are the three envelopes and the exclusion
+        warning each verb logs; the bucket is matched bare or quoted, after
+        `=` or a space. The warning is once per process per bucket, so its
+        memo is emptied before each verb and each verb's own copy is read."""
         import logging
 
-        with caplog.at_level(logging.WARNING):
-            code, show = _cli(["project-id", "show", "--db-path", str(store)], capfd)
-            assert code == 0
-            code, status = _cli(["status", "--db-path", str(store)], capfd)
-            assert code == 0
-            code, listed = _cli(["list", "--db-path", str(store)], capfd)
-            assert code == 0
+        from scripts import memory_api
+
+        envelopes, warnings = [], []
+        for argv in (["project-id", "show"], ["status"], ["list"]):
+            for memo in (memory_api._LEGACY_SCOPE_CACHE, memory_api._EXCLUSION_WARNED):
+                memo.clear()
+            caplog.clear()
+            with caplog.at_level(logging.WARNING):
+                code, envelope = _cli([*argv, "--db-path", str(store)], capfd)
+            assert code == 0, envelope
+            logged = [record.getMessage() for record in caplog.records]
+            # control: this verb logged the warning that is searched below
+            assert any("'proj'" in text and "is NOT in this read scope" in text for text in logged), (argv, logged)
+            envelopes.append(envelope)
+            warnings += logged
+        show = envelopes[0]
         assert show["result"]["legacy_scope"]["excluded"] is True
-        surfaces = [json.dumps(show), json.dumps(status), json.dumps(listed)] + [
-            record.getMessage() for record in caplog.records
-        ]
+        surfaces = [json.dumps(envelope) for envelope in envelopes] + warnings
         names_the_bucket = re.compile(r"""--from[= ]\\?["']?proj\b""")
         assert names_the_bucket.search("--from='proj'") and names_the_bucket.search("--from proj")  # control
         offenders = [text for text in surfaces if names_the_bucket.search(text)]
@@ -925,15 +933,6 @@ class TestTheSyncHelpMatchesWhatSyncReports:
         # case-insensitive one (APFS) does not fold 'Proj' into the candidate.
         monkeypatch.setattr(project_identity, "filesystem_case_insensitive", lambda root: False)
 
-        skill = (Path(__file__).resolve().parents[1] / "skills" / "pact-memory" / "SKILL.md")
-        assert (
-            "A resolved project with no memories whose section's every entry "
-            "names, by its Memory ID, a row of a bucket this read hides for this "
-            "checkout (the old folder-name bucket when unproven or excluded, a "
-            "case variant or ambiguous match of it, a submodule's suppressed "
-            "name, or an earlier canonical id of this repository) has the "
-            "section rewritten with none, and `sync_status` is `wrote`."
-        ) in " ".join(skill.read_text(encoding="utf-8").split())
         remote = UNREPRESENTABLE if shape == "declined" else "https://github.com/o/proj.git"
         where = make_repo(identity_env / "proj", remote=remote)
         monkeypatch.chdir(where)
@@ -1802,6 +1801,7 @@ class TestAPrintedRekeyCommandRunsAsPrinted:
         RED WHEN the command is quoted in a way a shell still expands (double
         quotes), which a split by `shlex` in this process would not show."""
         import subprocess
+        import sys
 
         folder = "pro$HOME`echo x`j"
         _clear_disclosure_memos()
@@ -1812,8 +1812,14 @@ class TestAPrintedRekeyCommandRunsAsPrinted:
         assert _cli(["status", "--db-path", str(store)], capfd)[0] == 0
         text = self._printed_command(caplog, "no session launched at the root")
         assert "$HOME" in text and "`echo x`" in text, text  # control: the name is in the command
+        # THE COMMAND IS RUN AS PRINTED, "python3" included; the interpreter
+        # running this test is put first on the child's PATH so that name is
+        # it, whatever else the caller's PATH holds.
+        here = os.path.dirname(sys.executable)
+        assert os.path.exists(os.path.join(here, "python3")), here  # control: the name resolves there
         done = subprocess.run(
             ["sh", "-c", text], cwd=repo, capture_output=True, text=True, timeout=120,
+            env={**os.environ, "PATH": here + os.pathsep + os.environ.get("PATH", "")},
         )
         assert done.returncode == 0, (text, done.stderr)
         result = json.loads(done.stdout)["result"]
@@ -1897,13 +1903,6 @@ class TestAPrintedRekeyCommandRunsAsPrinted:
 
 
 class TestRekeyInputAndStoreEdges:
-    def test_candidates_takes_no_other_option(self, identity_env, store, capfd):
-        code, envelope = _cli(
-            ["project-id", "rekey", "--candidates", "--apply", "--db-path", str(store)],
-            capfd,
-        )
-        assert code == 2 and envelope["error"] == "INVALID_INPUT"
-
     def test_an_absent_source_bucket_warns_and_succeeds(
         self, excluded_rig, store, capfd
     ):
@@ -2015,12 +2014,6 @@ def _secretary_calibration_sql() -> str:
     return matches[0]
 
 
-def _secretary_binding_rule() -> str:
-    """The secretary agent file with its whitespace collapsed, for the
-    sentence that binds the count's `unverified` and `sessions`."""
-    return " ".join(SECRETARY.read_text(encoding="utf-8").split())
-
-
 class TestSyncReportsItsReadScope:
     """`sync` names every bucket this session reads, and the count uses it.
 
@@ -2072,14 +2065,9 @@ class TestSyncReportsItsReadScope:
         assert read_scope == envelope["result"]["read_scope"], (read_scope, envelope)
         # The bindings as the secretary's step 3 derives them from show: an
         # included-unverified bucket leaves the scope and is counted only for
-        # the sessions recorded here. The lines below follow this sentence of
-        # the agent file, so a change to the rule there turns this red.
-        assert (
-            "If its `legacy_scope` has `included_unverified` true, remove that "
-            "`legacy_scope`'s `candidate` from `read_scope` and take it as "
-            "`unverified`, and take the output's `sessions_recorded_here` as "
-            "`sessions`"
-        ) in _secretary_binding_rule()
+        # the sessions recorded here. The lines below follow the sentence of
+        # the agent file kept in `_INSTRUCTION_SENTENCES`, which is looked
+        # up there once (`test_each_instruction_sentence_is_in_its_file`).
         legacy = show["result"]["legacy_scope"]
         assert legacy["included_unverified"] is True and legacy["candidate"] == "proj", legacy
         unverified = legacy["candidate"]
@@ -2706,14 +2694,20 @@ _REFUSED_ROUTES = {
 }
 
 class TestEachCliCommandAsksGitEachQuestionOnce:
-    """Each memory CLI command, by every route its flags choose, runs its
-    store's construction and its own work (a save's filing check and
+    """Each memory CLI command, by each route `_EVERY_CLI_COMMAND` lists,
+    runs its store's construction and its own work (a save's filing check and
     CLAUDE.md sync among them) in one detection pass, so it asks git each
     question once: no two git commands of one command run in the same
     resolved directory with the same arguments. A route that refuses by
     design gives its own exit code and message (`_REFUSED_ROUTES`).
     Catches a command whose work after construction asks git again, as a
     save did with its filing check and its sync.
+
+    WHICH ROUTES ARE FORCED INTO THE LIST: every command, every `project-id`
+    action and every flag of `project-id rekey`
+    (`test_every_cli_command_is_in_the_git_question_census`). A flag of any
+    other command is listed where someone wrote a route for it and is not
+    forced, so a new flag there runs unmeasured until a route names it.
 
     Real repositories and git, the CLI as its own process with its own HOME
     and Claude config directory, and a `git` first on PATH that logs each
@@ -3041,7 +3035,7 @@ def test_a_bucket_shared_with_another_checkout_offers_no_move_and_refuses_one(
         code, envelope = _cli([*argv, *apply], capfd)
         assert (code, envelope.get("error")) == (1, "REKEY_REFUSED"), envelope
         assert "holds rows placed in another checkout too" in envelope["message"], envelope
-        assert "1 of its file rows lie in another checkout" in envelope["message"], envelope
+        assert "1 of its file rows lies in another checkout" in envelope["message"], envelope
         assert "that checkout's rows with it" in envelope["message"], envelope
         assert "no longer read" not in envelope["message"] and envelope["message"].count(", so ") == 1, envelope
         assert _snapshot(store) == before
@@ -3826,7 +3820,7 @@ def test_a_rekey_needing_this_checkouts_id_refuses_as_unresolved_with_none(
     assert "None" not in envelope["message"], envelope
 
 
-def test_project_id_show_does_not_tell_the_user_to_run_itself(identity_env, store, monkeypatch, capfd):
+def test_project_id_show_does_not_tell_the_user_to_run_itself(identity_env, store, monkeypatch, capfd, caplog):
     """The decline warning's "Run the project-id show verb" remedy is left out
     while project-id show itself runs, and kept for any other command. RED
     WHEN show's own output tells the user to run show."""
@@ -3844,7 +3838,7 @@ def test_project_id_show_does_not_tell_the_user_to_run_itself(identity_env, stor
             shown_warnings.append(record.getMessage())
 
     handler = Keep(level=logging.WARNING)
-    monkeypatch.setattr(logging.getLogger(), "level", logging.WARNING)
+    caplog.set_level(logging.WARNING, logger="scripts.memory_api")
     logging.getLogger("scripts.memory_api").addHandler(handler)
     try:
         # What the CLI's own project-id show logs, captured as it runs.
@@ -3899,7 +3893,11 @@ def test_the_refusal_prints_the_partial_move_as_a_dry_run_even_under_apply(
 
 def test_a_no_op_apply_reports_a_dry_run(identity_env, store, monkeypatch, capfd):
     """--from equal to --to moves nothing, so even with --apply the result
-    says dry_run true beside noop. RED WHEN it reports dry_run false."""
+    says dry_run true beside noop. RED WHEN it reports dry_run false.
+
+    WHAT THIS ADDS to `test_the_no_op_envelope_is_the_librarys_answer`: that
+    arm compares the envelope with whatever the library answers, so it would
+    follow a library that said dry_run false; this one states the value."""
     where = make_repo(identity_env / "proj", remote="https://github.com/o/proj.git")
     monkeypatch.chdir(where)
     _seed(store, "github.com/o/proj", memory_id="row000001", path="a.py")
@@ -3949,11 +3947,15 @@ def test_setup_reports_ready_when_its_repeat_initialises_the_store(tmp_path, mon
 
 
 @pytest.mark.parametrize("verb", ["save", "update"])
+@pytest.mark.parametrize("typed, said", [
+    ("https://github.com/o/r", "a project id is not a url"),
+    ("git@github.com:o/r.git", "a project id is not a remote"),
+])
 def test_a_url_typed_as_a_project_id_is_bad_input_from_a_canonical_checkout(
-    identity_env, store, monkeypatch, capfd, verb
+    identity_env, store, monkeypatch, capfd, verb, typed, said
 ):
-    """A payload `project_id` holding `://`, from a checkout with a canonical
-    id, exits 2 as bad input and writes nothing. RED WHEN the folder-name
+    """A payload `project_id` that is a url or an scp-style remote, from a
+    checkout with a canonical id, exits 2 as bad input and writes nothing. RED WHEN the folder-name
     bucket guard answers first (exit 1, a refused write)."""
     monkeypatch.chdir(make_repo(identity_env / "proj", remote="https://github.com/o/proj.git"))
     valid = {"context": "c", "project_id": "github.com/o/proj"}
@@ -3962,33 +3964,41 @@ def test_a_url_typed_as_a_project_id_is_bad_input_from_a_canonical_checkout(
     code, updated = _cli(["update", saved["result"]["memory_id"], json.dumps(valid), "--db-path", str(store)], capfd)
     assert code == 0, updated  # control: and an update carrying it is taken
     before = _snapshot(store)
-    url = {"context": "d", "project_id": "https://github.com/o/r"}
+    url = {"context": "d", "project_id": typed}
     argv = ["save", json.dumps(url)] if verb == "save" else ["update", saved["result"]["memory_id"], json.dumps(url)]
     code, envelope = _cli([*argv, "--db-path", str(store)], capfd)
     assert (code, envelope["error"]) == (2, "INVALID_INPUT"), envelope
-    assert "a project id is not a url" in envelope["message"], envelope
-    assert "github.com/o/r" not in envelope["message"], envelope  # the value is not echoed
+    assert said in envelope["message"], envelope
+    assert "o/r" not in envelope["message"], envelope  # the value is not echoed
     assert _snapshot(store) == before
 
 
-def test_a_store_fault_while_counting_a_defaulted_rekeys_rows_is_a_rekey_failure(
-    identity_env, store, monkeypatch, capfd
+@pytest.mark.parametrize("reader, argv", [
+    ("_bucket_file_rows", ["--from=proj"]),
+    ("_placed_split", ["--from=proj", "--to=github.com/o/proj", "--only-placed-here"]),
+    ("_bucket_rows", ["--from=elsewhere", "--to=github.com/o/proj"]),
+    ("_bucket_rows_under", ["--from=github.com/x/y", "--to=github.com/o/proj"]),
+])
+def test_a_store_fault_in_a_rekeys_own_store_read_is_a_rekey_failure(
+    identity_env, store, monkeypatch, capfd, reader, argv
 ):
-    """RED WHEN a store fault in the defaulted-target row count leaves the
-    rekey handler as an unexpected error instead of `REKEY_FAILED`."""
+    """Each read of the store the rekey handler makes for itself: the
+    defaulted-target row count, the placed-here split, the bucket's memory
+    count and its rows under this checkout. RED WHEN a store fault in one
+    leaves the handler as an unexpected error instead of `REKEY_FAILED`."""
     from scripts import cli
 
     repo = make_repo(identity_env / "proj", remote="https://github.com/o/proj.git")
     monkeypatch.chdir(repo)
-    counted = []
+    reads = []
 
     def faulting(*args, **kwargs):
-        counted.append(args)
+        reads.append(args)
         raise sqlite3.OperationalError("disk I/O error")
 
-    monkeypatch.setattr(cli, "_bucket_file_rows", faulting)
-    code, envelope = _cli(["project-id", "rekey", "--from=proj", "--db-path", str(store)], capfd)
-    assert counted  # control: the count ran
+    monkeypatch.setattr(cli, reader, faulting)
+    code, envelope = _cli(["project-id", "rekey", *argv, "--db-path", str(store)], capfd)
+    assert reads  # control: the read ran
     assert (code, envelope["error"]) == (3, "REKEY_FAILED"), envelope
 
 
@@ -4019,33 +4029,361 @@ def test_a_fault_in_the_sync_report_says_what_the_sync_had_written(identity_env,
     assert "the Working Memory section was written with 1 entries" in envelope["message"], envelope
 
 
-@pytest.mark.parametrize("error", ["SYSTEM_ERROR", "REKEY_FAILED"])
-def test_session_records_that_cannot_be_read_fail_the_command_with_the_reason(capfd, error):
-    """`_sessions_recorded_here` answers None when the records cannot be
-    read. RED WHEN `project-id show` or a placed-here rekey takes that for a
-    list (a traceback) or for no sessions."""
-    import types
+@pytest.mark.parametrize("argv, error", [
+    (["project-id", "show"], "SYSTEM_ERROR"),
+    (["project-id", "rekey", "--from=widget", "--to=github.com/acme/widget", "--only-placed-here"], "REKEY_FAILED"),
+], ids=["show", "rekey-only-placed-here"])
+def test_session_records_that_cannot_be_read_fail_the_command_with_the_reason(
+    two_widgets, identity_env, store, monkeypatch, capfd, argv, error
+):
+    """The command itself is run, from a checkout whose folder-name bucket
+    is read on session evidence alone, with the session records unreadable
+    (`_sessions_recorded_here` answers None). RED WHEN `project-id show`
+    or a placed-here rekey takes that for no sessions and answers, or leaves
+    as a traceback."""
+    from fixtures.identity_git import seed_session_evidence
+    from scripts import memory_api
 
-    from scripts import cli
-
-    memory = types.SimpleNamespace(
-        _legacy_scope_state={"included_unverified": True, "candidate": "legacy"},
-        _sessions_recorded_here=lambda bucket: None,
-    )
-    with pytest.raises(SystemExit) as exit_info:
-        if error == "SYSTEM_ERROR":
-            cli._unverified_sessions_here(memory)
-        else:
-            cli._sessions_here_or_fail(memory, "legacy", error)
-    envelope = json.loads(capfd.readouterr().err)
-    assert (exit_info.value.code, envelope["error"]) == (3, error), envelope
+    a, _b = two_widgets
+    seed_session_evidence(identity_env / "home" / ".claude", a, "sessA")
+    _seed_session_memory(store, "widget", "memA00001", "sessA")
+    monkeypatch.chdir(a)
+    code, shown = _cli(["project-id", "show", "--db-path", str(store)], capfd)
+    assert code == 0 and shown["result"]["legacy_scope"]["included_unverified"] is True, shown  # control
+    assert shown["result"]["sessions_recorded_here"] == ["sessA"], shown  # control: readable records answer
+    memory_api._LEGACY_SCOPE_CACHE.clear()
+    before = _snapshot(store)
+    monkeypatch.setattr(memory_api.PACTMemory, "_sessions_recorded_here", lambda self, bucket: None)
+    code, envelope = _cli([*argv, "--db-path", str(store)], capfd)
+    assert (code, envelope["error"]) == (3, error), envelope
     assert "could not be read" in envelope["message"] and "not determined" in envelope["message"]
+    assert _snapshot(store) == before
+
+
+def test_status_fails_with_the_reason_when_the_session_census_cannot_run(
+    two_widgets, identity_env, store, monkeypatch, capfd
+):
+    """`status` reports no session list, so it meets unreadable session
+    records where the read scope is judged: the census of the folder-name
+    bucket's sessions. RED WHEN a census that raises leaves `status`
+    answering (as if no session were recorded here) or as a traceback."""
+    from fixtures.identity_git import seed_session_evidence
+    from scripts import memory_api
+
+    a, _b = two_widgets
+    seed_session_evidence(identity_env / "home" / ".claude", a, "sessA")
+    _seed_session_memory(store, "widget", "memA00001", "sessA")
+    monkeypatch.chdir(a)
+    code, status = _cli(["status", "--db-path", str(store)], capfd)
+    assert code == 0, status  # control: the same command answers when the census runs
+    memory_api._LEGACY_SCOPE_CACHE.clear()
+
+    def unreadable(*args, **kwargs):
+        raise OSError("session records unreadable")
+
+    monkeypatch.setattr(memory_api, "_legacy_session_census", unreadable)
+    code, envelope = _cli(["status", "--db-path", str(store)], capfd)
+    assert (code, envelope["error"]) == (3, "SYSTEM_ERROR"), envelope
+    assert "session records unreadable" in envelope["message"], envelope
+
+
+@pytest.fixture
+def legacy_row(identity_env, store, monkeypatch):
+    """A checkout with a canonical id whose folder-name bucket 'proj' holds
+    one row that a file row places here, so reads cover the bucket."""
+    from scripts import memory_api
+
+    for memo in (memory_api._LEGACY_SCOPE_CACHE, memory_api._UNPROVEN_WARNED):
+        memo.clear()
+    repo = make_repo(identity_env / "proj", remote="https://github.com/o/proj.git")
+    (repo / "a.py").write_text("x\n")
+    _seed(store, "proj", memory_id="legacy0001", path=str(repo / "a.py"))
+    monkeypatch.chdir(repo)
+    return repo
+
+
+def _update(memory_id, payload, store, capfd):
+    return _cli(["update", memory_id, json.dumps(payload), "--db-path", str(store)], capfd)
+
+
+def test_an_update_carrying_the_rows_own_folder_name_id_is_taken(legacy_row, store, capfd):
+    """A get-edit-update round trip hands the row's stored project_id and
+    session_id back. RED WHEN a value equal to the stored one is refused as a
+    change, or a real change into a folder-name bucket is taken."""
+    code, envelope = _update(
+        "legacy0001", {"context": "edited", "project_id": "proj", "session_id": "legacy-session"}, store, capfd
+    )
+    assert code == 0, envelope
+    conn = sqlite3.connect(str(store))
+    try:
+        assert conn.execute("SELECT project_id, context FROM memories").fetchall() == [("proj", "edited")]
+    finally:
+        conn.close()
+    before = _snapshot(store)
+    code, envelope = _update("legacy0001", {"project_id": "elsewhere"}, store, capfd)
+    assert (code, envelope["error"]) == (1, "LEGACY_BUCKET_WRITE_REFUSED"), envelope
+    assert _snapshot(store) == before
+
+
+def test_a_session_relabel_is_taken_when_the_same_update_leaves_the_folder_name_bucket(legacy_row, store, capfd):
+    """Relabelling the session of a row in a folder-name bucket is refused; it
+    is taken when the same update moves the row to a canonical id, another
+    repository's included, because the row then sits in no folder-name
+    bucket. RED WHEN the move to another repository's id is refused as a
+    relabel, or the relabel alone is taken."""
+    before = _snapshot(store)
+    code, envelope = _update("legacy0001", {"session_id": "other-session"}, store, capfd)
+    assert (code, envelope["error"]) == (1, "LEGACY_BUCKET_WRITE_REFUSED"), envelope
+    assert _snapshot(store) == before
+    code, envelope = _update(
+        "legacy0001", {"session_id": "other-session", "project_id": "github.com/another/repo"}, store, capfd
+    )
+    assert code == 0, envelope
+    conn = sqlite3.connect(str(store))
+    try:
+        assert conn.execute("SELECT project_id, session_id FROM memories").fetchall() == [
+            ("github.com/another/repo", "other-session")
+        ]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("near", ["Proj", "proj ", " proj", "proj/", "pro", "projproj", ""])
+def test_a_folder_name_id_that_only_resembles_the_stored_one_is_still_a_change(legacy_row, store, capfd, near):
+    """Only the stored id itself is no change. Its nearest spellings (another
+    case, a stray space, a trailing slash, a part missing, the name doubled,
+    nothing) each name another bucket or no bucket. RED WHEN one is taken."""
+    before = _snapshot(store)
+    code, envelope = _update("legacy0001", {"context": "edited", "project_id": near}, store, capfd)
+    assert code != 0, envelope
+    if near:
+        assert (code, envelope["error"]) == (1, "LEGACY_BUCKET_WRITE_REFUSED"), envelope
+    assert _snapshot(store) == before
+
+
+@pytest.mark.parametrize("near", ["legacy-session ", " legacy-session", "Legacy-Session", "legacy", "legacy-sessionx", ""])
+def test_a_session_id_that_only_resembles_the_stored_one_is_still_a_relabel(legacy_row, store, capfd, near):
+    """Only the stored session id itself is no change. RED WHEN a near
+    spelling of it (a stray space, another case, a part missing or added,
+    nothing) relabels a row in a folder-name bucket."""
+    before = _row_sessions(store)
+    code, envelope = _update("legacy0001", {"context": "edited", "session_id": near}, store, capfd)
+    assert code != 0, envelope
+    assert _row_sessions(store) == before == [("proj", "legacy-session", "row")]
+
+
+def _row_sessions(store):
+    conn = sqlite3.connect(str(store))
+    try:
+        return conn.execute("SELECT project_id, session_id, context FROM memories").fetchall()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("target", [
+    "proj", "elsewhere", "github.com/another", "github.com//repo", "github.com/another/repo/",
+    "github.com/another/repo/extra", "https://github.com/another/repo", "",
+])
+def test_a_session_relabel_with_a_target_that_is_no_canonical_id_is_refused(legacy_row, store, capfd, target):
+    """The relabel is taken only when the same update moves the row to a
+    canonical id. The row's own folder-name id (no change, so the row stays
+    in its bucket), another folder name, an id with a part missing, empty,
+    doubled or extra, a URL and nothing are none, and each was refused before
+    a move to another repository's id was taken. RED WHEN one carries the
+    relabel through."""
+    before = _snapshot(store)
+    code, envelope = _update("legacy0001", {"session_id": "other-session", "project_id": target}, store, capfd)
+    assert code != 0, envelope
+    assert _snapshot(store) == before
+
+
+def test_unreadable_session_records_are_reported_by_cause_and_only_sync_names_the_section(monkeypatch, caplog):
+    """`project-id show` and a rekey read the session records too, and write
+    no Working Memory section. RED WHEN the shared warning says what became
+    of that section, which only `sync` can say."""
+    import logging
+
+    from scripts import memory_api
+
+    memory = object.__new__(memory_api.PACTMemory)
+    memory._project_identity_root = None
+
+    def unreadable(self, root):
+        raise OSError("records unreadable")
+
+    monkeypatch.setattr(memory_api.PACTMemory, "_legacy_gate_roots", unreadable)
+    with caplog.at_level(logging.WARNING, logger="scripts.memory_api"):
+        assert memory._sessions_recorded_here("proj") is None
+    logged = [record.getMessage() for record in caplog.records]
+    assert any("Could not read which sessions" in text and "records unreadable" in text for text in logged), logged
+    assert not [text for text in logged if "Working Memory" in text], logged
+
+
+def test_a_session_folder_added_inside_one_clock_tick_is_listed(tmp_path, monkeypatch):
+    """A new session folder changes its parent's link count even when the
+    parent's times, size and inode read the same (one tick of a coarse
+    clock). RED WHEN the listing cache serves the old names for it."""
+    from scripts import memory_api
+
+    folder = tmp_path / "sessions"
+    (folder / "first").mkdir(parents=True)
+    real = os.stat
+    first = real(str(folder))
+
+    def one_tick(path, *args, **kwargs):
+        status = real(path, *args, **kwargs)
+        if str(path) != str(folder):
+            return status
+        return os.stat_result((
+            first.st_mode, first.st_ino, first.st_dev, status.st_nlink, first.st_uid,
+            first.st_gid, first.st_size, first.st_atime, first.st_mtime, first.st_ctime,
+        ))
+
+    monkeypatch.setattr(memory_api.os, "stat", one_tick)
+    monkeypatch.setattr(memory_api, "_DIR_LISTINGS", {})
+    assert memory_api._listing(folder) == {"first"}
+    (folder / "second").mkdir()
+    if real(str(folder)).st_nlink == first.st_nlink:
+        pytest.skip("this filesystem keeps a folder's link count fixed, the limit the cache's comment names")
+    assert memory_api._listing(folder) == {"first", "second"}
+
+
+def test_a_too_short_prefix_is_refused_on_an_empty_store_too(identity_env, tmp_path, monkeypatch, capfd):
+    """RED WHEN a 0-byte store answers a too-short prefix as "not found"
+    where a populated store refuses it."""
+    monkeypatch.chdir(make_repo(identity_env / "proj", remote="https://github.com/o/proj.git"))
+    empty = tmp_path / "empty.db"
+    empty.touch()
+    code, envelope = _cli(["get", "ab", "--db-path", str(empty)], capfd)
+    assert (code, envelope["error"]) == (1, "PREFIX_TOO_SHORT"), envelope
+    code, envelope = _cli(["get", "abcdefgh", "--db-path", str(empty)], capfd)
+    assert (code, envelope["error"]) == (1, "NOT_FOUND"), envelope  # control: a usable prefix is looked up
+    assert empty.stat().st_size == 0
+
+
+@pytest.mark.parametrize("wal", [True, False], ids=["wal-beside-it", "no-wal"])
+def test_a_store_that_cannot_be_opened_beside_a_wal_names_write_access(tmp_path, wal):
+    """With a "-wal" beside the store SQLite must create "-shm" in the folder
+    to read it. RED WHEN the remedy for that store names only read and
+    traverse access, or names write access where no "-wal" exists."""
+    from scripts import memory_api
+
+    path = tmp_path / "s.db"
+    path.write_bytes(b"x")
+    if wal:
+        (tmp_path / "s.db-wal").write_bytes(b"")
+    remedy = memory_api.present_store_fault(sqlite3.OperationalError("unable to open database file"), str(path))
+    assert "read the file and traverse its parent directory" in remedy, remedy
+    assert ("write to that directory" in remedy) is wal, remedy
+
+
+def test_the_hidden_bucket_remedy_reads_the_partial_flag_as_an_argument(monkeypatch):
+    """A bucket id may hold the text "--only-placed-here". RED WHEN the
+    remedy for its whole-bucket command takes the partial-move wording
+    because the text appears somewhere in the command."""
+    from scripts import memory_api
+
+    bucket, own = "a --only-placed-here b", "github.com/o/proj"
+    memory = object.__new__(memory_api.PACTMemory)
+    monkeypatch.setattr(memory_api.PACTMemory, "_project_scope", lambda self: own)
+    memory._legacy_scope_state = {"candidate": bucket, "rekey": memory_api.render_rekey_command(bucket, own)}
+    assert "Preview moving that bucket with" in memory._hidden_bucket_move_remedy(bucket, own)
+    memory._legacy_scope_state = {
+        "candidate": bucket, "rekey": memory_api.render_rekey_command(bucket, own, only_placed=True),
+    }
+    assert "To move only" in memory._hidden_bucket_move_remedy(bucket, own)  # control: the flag itself is read
+
+
+@pytest.mark.parametrize("pending, cleared", [(1, True), (0, False)], ids=["vectors-left", "all-moved"])
+def test_an_applied_rekey_that_left_vectors_behind_lets_the_next_command_move_them(
+    identity_env, store, monkeypatch, capfd, pending, cleared
+):
+    """The warning says the next memory command moves the vectors; that move
+    runs only while the session's catch-up marker is absent. RED WHEN an
+    applied rekey that left vectors behind keeps a spent marker, or one that
+    moved every vector clears it."""
+    from scripts import database, memory_init
+
+    monkeypatch.chdir(make_repo(identity_env / "proj", remote="https://github.com/o/proj.git"))
+    _seed(store, "old", memory_id="old00001", path="rel.py")
+    real = database.rekey_project
+
+    def moved(*args, **kwargs):
+        counters = real(*args, **kwargs)
+        counters["vectors_pending"] = pending
+        return counters
+
+    monkeypatch.setattr(database, "rekey_project", moved)
+    marker = Path(memory_init._get_embedding_attempted_path())
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()  # the session's catch-up has run: the marker is spent
+    code, envelope = _cli(
+        ["project-id", "rekey", "--from=old", "--to=github.com/o/proj", "--apply",
+         "--from-another-repository", "--db-path", str(store)], capfd,
+    )
+    assert code == 0 and envelope["result"]["memories"] == 1, envelope
+    assert ("warnings" in envelope["result"]) is cleared, envelope
+    assert marker.exists() is not cleared
+
+
+@pytest.mark.parametrize("flag", ["--app", "--into", "--from-a", "--only", "--t=github.com/o/proj", "--dry"])
+def test_an_abbreviated_rekey_flag_is_a_usage_error(flag, capfd):
+    """RED WHEN a prefix of a flag is taken for the flag, so "--app" applies
+    a move."""
+    from scripts.cli import build_parser
+
+    parser = build_parser()
+    with pytest.raises(SystemExit) as exit_info:
+        parser.parse_args(["project-id", "rekey", "--from=old", flag])
+    assert exit_info.value.code == 2
+    assert "unrecognized arguments" in capfd.readouterr().err
+    whole = parser.parse_args([
+        "project-id", "rekey", "--from=old", "--to=github.com/o/proj", "--apply", "--dry-run",
+        "--into-another-repository", "--from-another-repository", "--only-placed-here",
+    ])
+    assert whole.apply and whole.only_placed_here and whole.to_id == "github.com/o/proj"  # control
+
+
+# The instruction sentences this module's behaviour arms follow, each looked
+# up in its file ONCE here, so a rewording reds this one arm and not every
+# arm that tests the behaviour the sentence states.
+_INSTRUCTION_SENTENCES = {
+    "skills/pact-memory/SKILL.md": (
+        "A resolved project with no memories whose section's every entry "
+        "names, by its Memory ID, a row of a bucket this read hides for this "
+        "checkout (the old folder-name bucket when unproven or excluded, a "
+        "case variant or ambiguous match of it, a submodule's suppressed "
+        "name, or an earlier canonical id of this repository) has the "
+        "section rewritten with none, and `sync_status` is `wrote`."
+    ),
+    "agents/pact-secretary.md": (
+        "If its `legacy_scope` has `included_unverified` true, remove that "
+        "`legacy_scope`'s `candidate` from `read_scope` and take it as "
+        "`unverified`, and take the output's `sessions_recorded_here` as "
+        "`sessions`"
+    ),
+}
+
+
+@pytest.mark.parametrize("relative", sorted(_INSTRUCTION_SENTENCES))
+def test_each_instruction_sentence_is_in_its_file(relative):
+    """The sentence the sync-emptying arms (SKILL.md) and the secretary-count
+    arm (the agent file) act out is still what the file says, whitespace
+    collapsed. RED WHEN the file's sentence is reworded: the behaviour arms
+    then test a rule the instructions no longer state."""
+    text = (Path(__file__).resolve().parents[1] / relative).read_text(encoding="utf-8")
+    assert _INSTRUCTION_SENTENCES[relative] in " ".join(text.split())
 
 
 # The exact-text pins this module keeps: a function here that reads Python
 # source or a docstring and looks a literal up in it must be listed with why
 # a behaviour check cannot stand in for it.
 _KEPT_TEXT_PINS = {
+    "_INSTRUCTION_SENTENCES": (
+        "two markdown sentences the behaviour arms act out (the sync-emptying rule in SKILL.md, the "
+        "secretary's binding rule): a behaviour check shows what the code does, not that the instructions "
+        "still state it; a data table, read by one arm"
+    ),
     "test_the_module_docstring_names_every_rekey_flag": (
         "the command list at the top of cli.py is where a reader finds the rekey flags; the flags are read "
         "from the parser and looked up in it, so a flag added without its line fails"

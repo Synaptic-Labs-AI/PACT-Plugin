@@ -22,14 +22,20 @@ import sys
 from pathlib import Path
 
 import pytest
+from fixtures.hf_cache import assert_no_model_download, hf_cache_env
 from fixtures.identity_git import assert_outside_repository, make_repo
 
 CLI = Path(__file__).resolve().parent.parent / "skills" / "pact-memory" / "scripts" / "cli.py"
 
-pytestmark = pytest.mark.skipif(
-    hasattr(os, "geteuid") and os.geteuid() == 0,
-    reason="the superuser searches a folder whatever its permission bits",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        hasattr(os, "geteuid") and os.geteuid() == 0,
+        reason="the superuser searches a folder whatever its permission bits",
+    ),
+    # The rig saves one memory through the real CLI, which loads the
+    # embedding model.
+    pytest.mark.requires_embedding_backend,
+]
 
 READS = {
     "list": (["list"], []),
@@ -45,11 +51,16 @@ def _cli(repo: Path, home: Path, argv: list) -> subprocess.CompletedProcess:
         "HOME": str(home),
         "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
         "PYTHONDONTWRITEBYTECODE": "1",
+        # The home is new, so its model cache is empty: read the model from
+        # the cache this run uses, and never from the network.
+        **hf_cache_env(),
     }
-    return subprocess.run(
+    result = subprocess.run(
         [sys.executable, str(CLI), *argv],
         cwd=str(repo), env=env, capture_output=True, text=True, timeout=120,
     )
+    assert_no_model_download(home)
+    return result
 
 
 @pytest.fixture

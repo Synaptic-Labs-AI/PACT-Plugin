@@ -876,7 +876,8 @@ def _legacy_line_spans(doc: Document) -> list[tuple[int, int]]:
                    if not doc.lines[row].in_html]
     # FOUND, DUPLICATE and a stray's MALFORMED all carry the clean comment
     # rows as spans; an UNKNOWN reading carries none, and drops nothing. ONLY
-    # a comment inside a memory section is the section's own: a copy in a
+    # a comment inside a memory section is the section's own, at any row of
+    # the section, the middle of an entry included: a copy in a
     # user's section is the user's text and stays, and so is one in
     # `## Pinned Context`, which the plugin never writes the comment into: a
     # whole-line pin that starts like the comment is the user's pin.

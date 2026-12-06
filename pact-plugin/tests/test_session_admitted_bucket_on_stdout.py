@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from fixtures.hf_cache import assert_no_model_download, hf_cache_env
 from fixtures.identity_git import assert_outside_repository, make_repo, seed_session_evidence
 from scripts.database import db_connection, ensure_initialized
 
@@ -154,11 +155,16 @@ def _child(repo: Path, home: Path, argv: list) -> subprocess.CompletedProcess:
         # The child runs a memory verb: its embedding marker goes to this
         # test's marker folder, not the real /tmp.
         "PACT_TEST_MARKER_DIR": os.environ["PACT_TEST_MARKER_DIR"],
+        # The home is new, so its model cache is empty: read the model from
+        # the cache this run uses, and never from the network.
+        **hf_cache_env(),
     }
-    return subprocess.run(
+    result = subprocess.run(
         [sys.executable, str(CLI), *[str(arg) for arg in argv]],
         cwd=str(repo), env=env, capture_output=True, text=True, timeout=120,
     )
+    assert_no_model_download(home)
+    return result
 
 
 def _file_rows_place_it(repo, store, config):

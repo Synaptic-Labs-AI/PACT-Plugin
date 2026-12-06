@@ -58,6 +58,9 @@ class TestTheCanonicalIdPort:
     def test_such_a_port_is_not_canonical(self, port):
         assert is_canonical_id(f"example.com:{port}/o/r") is False
 
+    def test_control_an_ascii_port_is_canonical(self):
+        assert is_canonical_id("example.com:2/o/r") is True
+
 
 class TestTheGitBoolean:
     @pytest.mark.parametrize("value", [*NON_ASCII_DIGITS, OVER_LONG, "-" + OVER_LONG])

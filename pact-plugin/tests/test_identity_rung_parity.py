@@ -423,13 +423,20 @@ def matrix(tmp_path_factory):
 
     cells = {}
     for shape, build in SHAPES.items():
+        # ONE BUILD PER SHAPE, read by every route. Detection writes nothing
+        # into a repository, and each cell clears the process state it could
+        # share with the last (`_clear`, its own MonkeyPatch), so a route
+        # reads the folder as the first did; building it again for each
+        # route was most of this pass's time. A cached answer carried from
+        # one cell to the next would show in the git-call arms, which count
+        # every call of every route over a build shared the same way.
+        base = tmp_path_factory.mktemp("parity")
+        assert_outside_repository(base)
+        target = build(base)
+        plant_unusable_pin(target)
+        elsewhere = base / "elsewhere"
+        elsewhere.mkdir()
         for route, (run, _sources) in ROUTES.items():
-            base = tmp_path_factory.mktemp("parity")
-            assert_outside_repository(base)
-            target = build(base)
-            plant_unusable_pin(target)
-            elsewhere = base / "elsewhere"
-            elsewhere.mkdir()
             with pytest.MonkeyPatch.context() as cell_patch:
                 _clear(cell_patch)
                 # After the clear, so the walk it records runs in the cell's
@@ -798,6 +805,7 @@ class TestTheMatrixCoversTheCode:
         cells, _sites, _fired, _executed = matrix
         reasons, unresolved = _guard_reason_forms()
         assert unresolved == [], f"a guard decline the census cannot read: {unresolved}"
+        assert reasons, "control: the census read no guard decline, so the subset check below is empty"
         produced = {answer for answer, _rung, _override_ in cells.values()}
         assert reasons - produced == set()
 
@@ -1374,8 +1382,9 @@ def _fault_no_git_dir(monkeypatch, target):
 def _fault_common_dir_loops(monkeypatch, target):
     """The common dir handed to the check is a submodule admin path that is
     a symlink loop, so it will not resolve. No route hands the check such a
-    common dir (the resolver declines `origin_unreadable` first), so the
-    check is called with it directly."""
+    common dir (the resolver, given it, declines `origin_unrepresentable`
+    first: the config there cannot be read), so the check is called with
+    it directly."""
     modules = target.parent / "loop" / ".git" / "modules" / "vendor"
     modules.mkdir(parents=True)
     (modules / "lib").symlink_to(modules / "lib2")
@@ -1529,7 +1538,12 @@ def _bindings(tree, name: str) -> int:
     class, an `except ... as`, a match capture, a parameter). An identifier
     that binds nothing (an attribute or keyword named the same) is counted
     too, and a `from m import *` counts once for every name, since it may
-    bind any, so the count can only be too high, never too low."""
+    bind any, so over the bindings SYNTAX makes the count can only be too
+    high, never too low. A binding made at run time through a namespace
+    (`globals()["X"] = ...`, `setattr(module, "X", ...)`, `vars()`) is not
+    counted here; the unread-form ban on the identity scope
+    (`test_no_identity_function_is_reached_through_an_unread_form`) is what
+    refuses those forms."""
     counts = _binding_counts(tree)
     return counts[name] + counts["*"]
 
@@ -1560,15 +1574,32 @@ def _binding_counts(tree) -> "collections.Counter":
     return _LAST_BINDING_COUNTS[1]
 
 
+def _optional_text(annotation) -> bool:
+    """Whether a return annotation is `Optional[str]`, in either spelling."""
+    return annotation is not None and ast.unparse(annotation) in (
+        "Optional[str]", "str | None", "None | str"
+    )
+
+
+def _text_in_place(value) -> bool:
+    """Whether a returned value is a text written where it is returned: a
+    string literal or an f-string, alone or as an arm of a ternary."""
+    if isinstance(value, ast.IfExp):
+        return _text_in_place(value.body) or _text_in_place(value.orelse)
+    return isinstance(value, ast.JoinedStr) or (
+        isinstance(value, ast.Constant) and isinstance(value.value, str)
+    )
+
+
 def _is_refusal(function, defined: dict, seen: frozenset, tree=None) -> bool:
-    """Whether `function` is annotated exactly `Optional[str]` and every
+    """Whether `function` is annotated `Optional[str]` (`_optional_text`) and every
     value it returns is None, a module-level name of project_identity whose
     only binding anywhere in the module is one plain assignment of a string
     constant (`_bindings`), a ternary of two such values, or a direct
     call to a project_identity function that is itself a refusal: a check
     whose answer is None (it does not refuse) or the detail it refuses
     with. `tree` is the module read, project_identity's when not given."""
-    if not (function.returns is not None and ast.unparse(function.returns) == "Optional[str]"):
+    if not _optional_text(function.returns):
         return False
     if tree is None:
         tree = ast.parse(Path(pi.__file__).read_text(encoding="utf-8"))
@@ -1611,9 +1642,17 @@ def _return_kind(function, defined: "dict | None" = None, seen: frozenset = froz
     - NOT A PREDICATE, any other annotation: `_not_a_bool_type` admits it,
       no return in the body is bool-shaped, and none returns the result of
       a project_identity function that is not itself not a predicate.
-    Anything else, a missing annotation included, is unreadable. LIMIT: a
-    function annotated with a non-bool class that returns a bool from a
-    call outside project_identity is read as its annotation says."""
+    Anything else, a missing annotation included, is unreadable, AND SO IS
+    an `Optional[str]` function that returns a text written in place (a
+    literal or an f-string, `_text_in_place`): it has the shape of a refusal
+    whose detail `_is_refusal` cannot name, so it is reported, not read as
+    "not a predicate". LIMIT: a function annotated with a non-bool class
+    that returns a bool from a call outside project_identity is read as its
+    annotation says; and an `Optional[str]` function whose detail reaches
+    its `return` through a local name, an attribute, or a call (a
+    `str.format`, a join) is read as not a predicate, since nothing tells
+    such a text from the ids and paths other `Optional[str]` functions
+    return."""
     import builtins
 
     if defined is None:
@@ -1633,6 +1672,14 @@ def _return_kind(function, defined: "dict | None" = None, seen: frozenset = froz
         return "refusal", None
     if returns is None:
         return None, "has no return annotation"
+    if _optional_text(returns):
+        for value in returned:
+            if _text_in_place(value):
+                return None, (
+                    f"is annotated {ast.unparse(returns)!r} and returns a text written in "
+                    f"place, {ast.unparse(value)!r} at line {value.lineno}: a refusal's "
+                    "detail is read only as a module-level constant bound once"
+                )
     if isinstance(returns, ast.Constant) and returns.value is None:
         for value in returned:
             if not (isinstance(value, ast.Constant) and value.value is None):
@@ -1748,6 +1795,7 @@ NAMED_LAYOUT_FORMS = {
     ('_marker_target', 'binds', 'a call to gitfile_target'): (1, 'assigns a call to `gitfile_target` (not a predicate) to a local in `_marker_target` (not a predicate)'),
     ('git_dir_answer', 'binds', 'a call to one_git_answer'): (1, 'assigns a call to `one_git_answer` (not a predicate) to a local in `git_dir_answer` (not a predicate)'),
     ('_gitfile_redirect_detail', 'binds', 'a call to _marker_target'): (1, 'assigns a call to `_marker_target` (not a predicate) to a local in `_gitfile_redirect_detail` (refusal)'),
+    ('_marker_names_submodule_git_dir', 'binds', 'a call to _marker_target'): (1, 'assigns a call to `_marker_target` (not a predicate) to a local in `_marker_names_submodule_git_dir` (predicate)'),
     ('_marker_names_external_git_dir', 'binds', 'a call to loopfree_resolve'): (1, 'assigns a call to `loopfree_resolve` (not a predicate) to a local in `_marker_names_external_git_dir` (predicate)'),
     ('_marker_names_external_git_dir', 'binds', 'a call to _marker_target'): (1, 'assigns a call to `_marker_target` (not a predicate) to a local in `_marker_names_external_git_dir` (predicate)'),
     ('_marker_names_external_git_dir', 'returns', 'not a call to _submodule_admin_dir'): (1, 'returns `not` applied to a call to `_submodule_admin_dir` (predicate) in `_marker_names_external_git_dir` (predicate)'),
@@ -1884,7 +1932,9 @@ def _layout_predicate_forms() -> tuple:
     call to a module-level def of project_identity (followed), a direct
     `return` of one (classified by `_return_kind`), and a callee that is an
     import or a builtin, or a method on one of them or on a local or
-    parameter. FAIL CLOSED, with no exception, it reports: a callee bound in
+    parameter. FAIL CLOSED, for every form but the one `_return_kind`'s
+    LIMIT names (a refusal whose detail reaches its `return` through a
+    local name, an attribute or a call), it reports: a callee bound in
     project_identity other than as a def (an alias, a lambda, a module-level
     assignment), or a method on one; a called local or parameter, and a
     called value that is not a name or a method (a subscript, a call's
@@ -2109,14 +2159,18 @@ before the
 origin is read, the counts are:
   checkout: git root 3, CLAUDE_PROJECT_DIR 3, cwd marker 4;
   linked worktree: git root 4, CLAUDE_PROJECT_DIR 4, cwd marker 5;
-  submodule: git root 3, CLAUDE_PROJECT_DIR 3, cwd marker 4;
+  submodule: git root 4, CLAUDE_PROJECT_DIR 4, cwd marker 5;
   separate-git-dir checkout: git root 3, CLAUDE_PROJECT_DIR 3, cwd marker 4;
   linked worktree of a submodule: git root 4, CLAUDE_PROJECT_DIR 4, cwd marker 5;
-  submodule of a superproject worktree: git root 3, CLAUDE_PROJECT_DIR 3, cwd marker 4;
+  submodule of a superproject worktree: git root 4, CLAUDE_PROJECT_DIR 4, cwd marker 5;
   dot-git store checkout: git root 3, CLAUDE_PROJECT_DIR 3, cwd marker 4.
 A dot-git store checkout, made with `git init
 --separate-git-dir=<dir>/.git`, declines without a
-pin and binds only through one.
+pin and binds only through one. A pinned submodule
+runs one more than a pinned checkout: its git dir's
+`core.worktree` is read before the pin, so a
+hand-written pointer at that git dir cannot bind
+the pin.
 """
 
 
@@ -2240,7 +2294,8 @@ def test_a_seeded_store_has_the_schema_an_in_place_store_has(tmp_path, monkeypat
         # there is none, and the arm skips rather than fail on the fixture.
         # Only an ABSENT extension skips: one that is installed and cannot be
         # imported fails the arm here, and a broken install failing loudly is
-        # the wanted outcome.
+        # the wanted outcome. CI installs it (constraints-ci.txt pins
+        # sqlite-vec), so there the three arms run.
         pytest.importorskip("sqlite_vec")
     _seed_bucket(tmp_path / "warm.db", "b")
     if importlib.util.find_spec("sqlite_vec") is not None:
@@ -2302,7 +2357,11 @@ def _old_git_retries(calls) -> int:
 
 
 def _refused_like_an_old_git(argv, kwargs):
-    """`worktree list -z` answered as a git older than 2.36 answers it."""
+    """`worktree list -z` answered as a git older than 2.36 answers it. THE
+    SHAPE IS ASSUMED, NOT MEASURED: exit 129 and "unknown switch `z'" is
+    git's usage error for an option it does not know, and no such git ran
+    here. `test_only_a_git_without_worktree_list_z_retries` is the arm that
+    measures a real old git, and only when the installed git is one."""
     text = kwargs.get("text") or kwargs.get("universal_newlines")
     stderr = "error: unknown switch `z'\n"
     return subprocess.CompletedProcess(
@@ -2417,15 +2476,17 @@ def _measure_git_calls(tmp_path_factory, shapes: dict, refuse_z: bool) -> tuple:
         # only the own layouts are counted against the table.
         layout = own.get(shape, shape)
         current[:] = [layout if shape in own else None]
-        for route, (run, _sources) in ROUTES.items():
+        # One build per shape, read by every route (see `matrix`); each
+        # route keeps a store of its own.
+        base = tmp_path_factory.mktemp("floor")
+        assert_outside_repository(base)
+        target = SHAPES[shape](base)
+        elsewhere = base / "elsewhere"
+        elsewhere.mkdir()
+        for index, (route, (run, _sources)) in enumerate(ROUTES.items()):
             if route in FORCED_ROUTES:
                 continue
-            base = tmp_path_factory.mktemp("floor")
-            assert_outside_repository(base)
-            target = SHAPES[shape](base)
-            elsewhere = base / "elsewhere"
-            elsewhere.mkdir()
-            store = elsewhere / "m.db"
+            store = elsewhere / f"m{index}.db"
             _seed_bucket(store, target.name)
             calls = []
 
@@ -2473,8 +2534,12 @@ def _detection_mismatches(measured_calls: dict, table: dict) -> dict:
     }
 
 
-class TestTheDocumentedGitCallFloor:
-    """The git-call counts `_GIT_CALL_TABLE` states, measured on every
+class TestTheMeasuredGitCallCounts:
+    """`_GIT_CALL_TABLE` is a record kept in this file, not text a user
+    reads: these arms measure the counts and fail when a change moves one,
+    so the change is seen and the record is rewritten with it.
+
+    The git-call counts `_GIT_CALL_TABLE` states, measured on every
     own layout the shared fixture builds (FLOOR_LAYOUTS, read from SHAPES)
     and every real route, with no override pin (TestTheGitCallFloorWithAPin
     measures the pinned table). The forced routes are left out because their stubs
@@ -2569,7 +2634,10 @@ class TestTheDocumentedGitCallFloor:
         """Each NOT_A_FLOOR_OUTCOME entry is computed, not stated: its fault,
         applied to a submodule checkout with no origin, makes the predicate return True from
         that outcome and from no other, and where the fault acts through the
-        resolver, detect_id_for_root declines `submodule_checkout`."""
+        resolver, detect_id_for_root declines `submodule_checkout`; where it
+        is handed to the check directly, the resolver given the same common
+        dir declines `origin_unrepresentable` (its config cannot be read) and
+        never reaches the check."""
 
         predicates, _unresolved = _layout_predicate_forms()
         lines = {key: outcome[1] for outcome, key in _outcome_keys(predicates).items()}
@@ -2598,11 +2666,14 @@ class TestTheDocumentedGitCallFloor:
                     result = predicate(target, common if given is None else given, target)
                 finally:
                     sys.settrace(previous)
+                # Where no route carries the fault, the resolver is asked
+                # with the same common dir the check was given, and declines
+                # before it reaches the check.
                 declined = (
-                    (pi.detect_id_for_root(target, common).decline_reason or {}).get("reason")
-                    if given is None else "submodule_checkout"
-                )
-            if not (result is True and returned == [lines.get(key)] and declined == "submodule_checkout"):
+                    pi.detect_id_for_root(target, common if given is None else given).decline_reason or {}
+                ).get("reason")
+                expected = "submodule_checkout" if given is None else "origin_unrepresentable"
+            if not (result is True and returned == [lines.get(key)] and declined == expected):
                 wrong[key] = (result, returned, lines.get(key), declined)
         assert wrong == {}, f"(result, true returns, expected line, decline) per excluded outcome: {wrong}"
 
@@ -2788,17 +2859,19 @@ def _detection_calls(tmp_path_factory, build, pin: bool) -> dict:
 
     real = subprocess.run
     measured = {}
-    for route, (run, _sources) in ROUTES.items():
+    # One build per layout, read by every route (see `matrix`); each route
+    # keeps a store of its own.
+    base = tmp_path_factory.mktemp("pinned_floor")
+    assert_outside_repository(base)
+    target = build(base)
+    if pin:
+        assert plant_unusable_pin(target, FLOOR_PIN + "\n") is not None, build
+    elsewhere = base / "elsewhere"
+    elsewhere.mkdir()
+    for index, (route, (run, _sources)) in enumerate(ROUTES.items()):
         if route in FORCED_ROUTES:
             continue
-        base = tmp_path_factory.mktemp("pinned_floor")
-        assert_outside_repository(base)
-        target = build(base)
-        if pin:
-            assert plant_unusable_pin(target, FLOOR_PIN + "\n") is not None, route
-        elsewhere = base / "elsewhere"
-        elsewhere.mkdir()
-        store = elsewhere / "m.db"
+        store = elsewhere / f"m{index}.db"
         _seed_bucket(store, target.name)
         calls = []
 

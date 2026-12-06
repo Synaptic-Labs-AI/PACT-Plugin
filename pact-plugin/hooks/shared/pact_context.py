@@ -1616,6 +1616,7 @@ def read_prune_ledger_fault(sessions_root: Path, slug: str) -> str | None:
     cause = data.decode("utf-8", "replace").split("\n", 1)[0].strip()
     return cause if cause and cause.isprintable() else None
 
+
 def prune_ledger_writable(sessions_root: Path, slug: str) -> bool:
     """Whether `slug`'s prune ledger can be written now, so a recorded fault
     (`read_prune_ledger_fault`) no longer holds: the ledger is absent or a
@@ -1663,7 +1664,9 @@ _JOURNAL_FIRST_LINE_MAX_BYTES = 64 * 1024
 # `startup`, and `clear` and `fork`, which each continue under a new id and
 # so a new folder. None is a start written before the field existed.
 # `resume` and `compact` continue an id, so a journal that begins with one
-# began after the session did.
+# began after the session did. `unknown`, which SessionStart writes for a
+# source outside its five names, is left out on purpose: a start nobody has
+# named cannot be told from a continued session, so it dates nothing.
 _FIRST_START_SOURCES = (None, "startup", "clear", "fork")
 
 
@@ -1710,7 +1713,7 @@ def _journal_first_start(folder) -> str | None:
             or first.get("source") not in _FIRST_START_SOURCES
         ):
             return None
-        ts = first.get("ts") if isinstance(first, dict) else None
+        ts = first.get("ts")
         if isinstance(ts, str) and datetime.fromisoformat(ts).tzinfo is not None:
             return ts
         return None

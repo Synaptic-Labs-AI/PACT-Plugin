@@ -78,9 +78,9 @@ def _resolve_calls(tree) -> list[int]:
             for node in ast.walk(tree)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
+            # With any arguments: `p.resolve()`, `p.resolve(True)`,
+            # `p.resolve(strict=False)` and the unbound `Path.resolve(p)`.
             and node.func.attr == "resolve"
-            # `p.resolve()`, and the unbound `Path.resolve(p)`, which takes it.
-            and (not node.args or ast.unparse(node.func.value) in ("Path", "pathlib.Path"))
         ] + [
             node.lineno for node in ast.walk(tree)
             if isinstance(node, ast.Attribute) and node.attr == "resolve" and id(node) not in called

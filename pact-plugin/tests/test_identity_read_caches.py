@@ -10,20 +10,47 @@ from scripts import memory_api
 from scripts.memory_api import PACTMemory
 
 
-def test_each_module_level_function_is_defined_once():
+def _defined_twice(body) -> list:
+    """The function names a module or class body binds more than once. A
+    property's setter and deleter rebind its name on purpose and are not
+    counted."""
+    names = [
+        node.name for node in body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and not any(
+            isinstance(decorator, ast.Attribute) and decorator.attr in ("setter", "deleter")
+            for decorator in node.decorator_list
+        )
+    ]
+    return sorted({name for name in names if names.count(name) > 1})
+
+
+def test_each_function_and_method_is_defined_once():
+    """A later definition of a name hides the earlier one with no error.
+    Read: the module's own functions and the methods of each class at module
+    level. NOT READ: a definition under an `if`, `try` or `with`, and one
+    nested in a function or in a class inside a class."""
     tree = ast.parse(inspect.getsource(memory_api))
-    names = [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
-    assert "_store_stamp" in names  # control: the scan sees the module's functions
-    assert sorted({name for name in names if names.count(name) > 1}) == []
+    scopes = {"the module": tree.body}
+    scopes.update({node.name: node.body for node in tree.body if isinstance(node, ast.ClassDef)})
+    # control: the scan sees the module's functions and the class's methods
+    assert any(getattr(node, "name", None) == "_store_stamp" for node in tree.body)
+    assert any(getattr(node, "name", None) == "save" for node in scopes["PACTMemory"])
+    assert {scope: twice for scope, body in scopes.items() if (twice := _defined_twice(body))} == {}
 
 
-def test_a_write_drops_the_bucket_census_with_the_scope_cache():
-    memory_api._BUCKET_CENSUS_CACHE[("store", None)] = {"bucket": 1}
-    try:
-        memory_api._invalidate_legacy_scope_cache()
-        assert memory_api._BUCKET_CENSUS_CACHE == {}
-    finally:
-        memory_api._BUCKET_CENSUS_CACHE.clear()
+def test_the_scan_reads_a_method_and_passes_a_property_setter():
+    """Control for `_defined_twice`."""
+    body = ast.parse(
+        "class A:\n"
+        "    def a(self): pass\n"
+        "    async def a(self): pass\n"
+        "    @property\n"
+        "    def b(self): pass\n"
+        "    @b.setter\n"
+        "    def b(self, value): pass\n"
+    ).body[0].body
+    assert _defined_twice(body) == ["a"]
 
 
 def _repo_with_a_folder_bucket(tmp_path, monkeypatch):
@@ -38,11 +65,29 @@ def _repo_with_a_folder_bucket(tmp_path, monkeypatch):
     return repo, store
 
 
+def test_a_write_drops_the_bucket_census_with_the_scope_cache(tmp_path, monkeypatch):
+    """RED WHEN a save leaves a held bucket census in place."""
+    _repo, store = _repo_with_a_folder_bucket(tmp_path, monkeypatch)
+    memory = PACTMemory(session_id="new", db_path=store)
+    held = ("another store", None)
+    memory_api._BUCKET_CENSUS_CACHE[held] = {"bucket": 1}
+    try:
+        memory.save({"context": "a write"})
+        assert held not in memory_api._BUCKET_CENSUS_CACHE
+    finally:
+        memory_api._BUCKET_CENSUS_CACHE.pop(held, None)
+
+
 def test_another_process_write_leaves_one_verdict_per_bucket(tmp_path, monkeypatch):
     _repo, store = _repo_with_a_folder_bucket(tmp_path, monkeypatch)
 
     def verdict_keys():
-        return [key for key in memory_api._LEGACY_SCOPE_CACHE if key[:1] == ("verdict",)]
+        # This store's verdicts only: the cache is process-wide, and a key
+        # another test left for its own store is not this test's to count.
+        return [
+            key for key in memory_api._LEGACY_SCOPE_CACHE
+            if key[:2] == ("verdict", str(store))
+        ]
 
     with memory_api.detection_pass():
         memory = PACTMemory(session_id="new", db_path=store)

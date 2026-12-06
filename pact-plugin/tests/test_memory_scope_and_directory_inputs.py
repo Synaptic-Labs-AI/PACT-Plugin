@@ -121,21 +121,51 @@ def test_a_hook_stays_alive_with_an_unusable_memory_directory(tmp_path, hook):
     assert not (tmp_path / "relative").exists()
 
 
-def _hook_imports(path: Path) -> set[Path]:
-    """The hook-tree files one hook file imports, function-level imports included."""
+def _hook_imports(path: Path, source: str | None = None) -> set[Path]:
+    """The hook-tree files one hook file imports, function-level imports
+    included. An absolute name is looked up from the hook tree's root; a
+    relative one (`from . import backlog`, `from .backlog import x`,
+    `from ..shared import y`) from the importing file's folder, one folder up
+    for each dot after the first. A package named on the way brings its
+    `__init__.py`. `source` stands in for the file's text."""
     found = set()
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8") if source is None else source)):
         if isinstance(node, ast.Import):
-            names = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            names = [node.module] + [f"{node.module}.{alias.name}" for alias in node.names]
+            base, names = _HOOKS, [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = path.parents[node.level - 1] if node.level else _HOOKS
+            module = node.module or ""
+            names = ([module] if module else []) + [
+                f"{module}.{alias.name}".lstrip(".") for alias in node.names
+            ]
         else:
             continue
         for name in names:
-            candidate = _HOOKS.joinpath(*name.split(".")).with_suffix(".py")
-            if candidate.is_file():
-                found.add(candidate)
+            target = base.joinpath(*name.split("."))
+            for candidate in (target.with_suffix(".py"), target / "__init__.py"):
+                if candidate.is_file():
+                    found.add(candidate)
     return found
+
+
+@pytest.mark.parametrize(("line", "imported"), [
+    ("from . import backlog", "shared/backlog.py"),
+    ("from .backlog import main", "shared/backlog.py"),
+    ("from .. import session_init", "session_init.py"),
+    ("from ..shared import backlog", "shared/backlog.py"),
+    ("from shared import backlog", "shared/backlog.py"),
+    ("import shared.backlog", "shared/backlog.py"),
+    ("def f():\n    from . import backlog", "shared/backlog.py"),
+])
+def test_the_hook_import_walk_follows_each_import_form(line, imported):
+    """Control for `_hook_imports`: a file in `hooks/shared` that imports the
+    backlog command (or a hook above it) in each form is seen to. RED WHEN a
+    relative import is not followed, so a hook could reach the memory
+    scripts through one unseen."""
+    # Names are resolved against the real tree, as if a file holding the
+    # line stood in hooks/shared; nothing is written there.
+    found = _hook_imports(_HOOKS / "shared" / "importer.py", source=line + "\n")
+    assert _HOOKS / imported in found, sorted(found)
 
 
 def test_no_registered_hook_can_reach_the_memory_scripts():

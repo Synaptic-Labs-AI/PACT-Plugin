@@ -420,10 +420,10 @@ def test_no_store_work_value_reaches_a_git_command(rig):
     """Every store-work command runs, every marked value is read, and no
     marked value reaches a git command except the one allowed question."""
     runs = rig["runs"]
-    assert tuple(label for label, _done, _calls in runs) == ROUTES
-    refusals = [label for label, _done, _calls in runs if label.endswith("disagreeing record")]
+    assert tuple(label for label, _done, _asked in runs) == ROUTES
+    refusals = [label for label, _done, _asked in runs if label.endswith("disagreeing record")]
     assert len(refusals) == 4, refusals
-    for label, done, _calls in runs:
+    for label, done, _asked in runs:
         if label in refusals:
             assert done.returncode != 0 and RECORDED_DIR_NAME in done.stdout + done.stderr, (
                 f"{label}: the write did not refuse on the disagreement: {done.stdout} {done.stderr}"
@@ -436,10 +436,10 @@ def test_no_store_work_value_reaches_a_git_command(rig):
 
     # Controls: each marked value was read in this run, and each route that
     # prints rows printed a marked one.
-    silent = [label for label, done, _calls in runs
+    silent = [label for label, done, _asked in runs
               if label in ROUTES_THAT_PRINT_ROWS and ROW["context"] not in done.stdout]
     assert silent == [], f"these routes printed no marked row: {silent}"
-    printed = "".join(done.stdout for label, done, _calls in runs)
+    printed = "".join(done.stdout for label, done, _asked in runs)
     # The values `update` writes are inputs to that write, not reads, so
     # they are checked for leaks but need no read evidence. The other
     # bucket's mark is its id, which the rekey commands read and print.

@@ -38,6 +38,16 @@ from scripts.graph import count_project_file_paths
 from scripts import database as db
 from scripts import graph
 
+# The vector table the vector arms build by hand, here and in the union and
+# rekey modules: the store's own columns with a dimension of 3, so no
+# embedding model is needed. `test_the_vector_table_these_arms_build_is_the_stores`
+# compares it with the table production creates.
+TEST_VEC_DDL = (
+    "CREATE VIRTUAL TABLE vec_memories USING vec0("
+    "memory_id TEXT PRIMARY KEY, project_id TEXT PARTITION KEY, "
+    "embedding float[3])"
+)
+
 CANONICAL = "github.com/syn-labs/pact-plugin"
 LEGACY = "PACT-prompt"
 
@@ -249,11 +259,7 @@ class TestAFailureKeepsItsOwnError:
         conn.enable_load_extension(True)
         sqlite_vec.load(conn)
         conn.enable_load_extension(False)
-        conn.execute(
-            "CREATE VIRTUAL TABLE vec_memories USING vec0("
-            "memory_id TEXT PRIMARY KEY, project_id TEXT PARTITION KEY, "
-            "embedding float[3])"
-        )
+        conn.execute(TEST_VEC_DDL)
         _memory(conn, "m0", LEGACY)
         db_sqlite3.Connection.execute(
             conn,
@@ -498,13 +504,12 @@ class TestBucketSessionCounts:
 
 
 def _schema_shape(conn):
-    """Column names, types and keys, indexes and foreign keys of the four
-    store tables. Defaults and NOT NULL are left out: the copy gives ids and
-    timestamps defaults so an arm can insert a row without them."""
+    """Column names, types, NOT NULL, defaults and keys, indexes and foreign
+    keys of the four store tables."""
     shape = {}
     for table in ("memories", "files", "memory_files", "file_relations"):
         columns = sorted(
-            (row[1], row[2].upper(), row[5])
+            (row[1], row[2].upper(), row[3], row[4], row[5])
             for row in conn.execute(f"PRAGMA table_info({table})")
         )
         indexes = sorted(
@@ -523,9 +528,9 @@ def _schema_shape(conn):
 def test_the_schema_these_arms_run_on_is_the_stores(tmp_path):
     """Every arm here builds its store with `helpers.create_test_schema`, a
     hand copy of the production DDL. RED WHEN the copy and
-    `database.init_schema` differ in a column's name, type or key, an index
-    or a foreign key, so the
-    arms would pin the rekey on a schema no store has."""
+    `database.init_schema` differ in a column's name, type, NOT NULL,
+    default or key, an index or a foreign key, so the arms would pin the
+    rekey on a schema no store has."""
     copy = db_sqlite3.connect(str(tmp_path / "copy.db"))
     create_test_schema(copy)
     real = db.get_connection(tmp_path / "real.db")
@@ -535,3 +540,31 @@ def test_the_schema_these_arms_run_on_is_the_stores(tmp_path):
     finally:
         copy.close()
         real.close()
+
+
+def test_the_vector_table_these_arms_build_is_the_stores(tmp_path, monkeypatch):
+    """The vector arms create `vec_memories` from `TEST_VEC_DDL`. RED WHEN
+    production's table differs from it in a column's name, type or key role;
+    the dimension is given to production as 3, so the two statements must
+    then be the same text."""
+    pytest.importorskip("sqlite_vec")
+    if not db.SQLITE_EXTENSIONS_ENABLED:
+        pytest.skip("this sqlite3 build cannot load extensions")
+    import re
+    from types import SimpleNamespace
+
+    from scripts import embeddings
+
+    monkeypatch.setattr(embeddings, "get_embedding_service", lambda: SimpleNamespace(embedding_dimension=3))
+    real = db.get_connection(tmp_path / "real.db")
+    try:
+        assert db._init_vector_table(real) is True
+        made = real.execute("SELECT sql FROM sqlite_master WHERE name = 'vec_memories'").fetchone()[0]
+    finally:
+        real.close()
+
+    def spelled(statement):
+        text = " ".join(statement.replace("IF NOT EXISTS ", "").split())
+        return re.sub(r"\s*([(),])\s*", r"\1", text)
+
+    assert spelled(made) == spelled(TEST_VEC_DDL)

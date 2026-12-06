@@ -23,11 +23,13 @@ class TestTheForeignRowWarning:
         )
         key = ("/s.db", "widget")
         memory_api._UNPROVEN_WARNED.discard(key)
-        with caplog.at_level(logging.WARNING, logger=memory_api.logger.name):
-            memory_api._warn_legacy_unproven("/s.db", "widget", "github.com/o/widget", 1, 3, cause)
-        memory_api._UNPROVEN_WARNED.discard(key)
+        try:
+            with caplog.at_level(logging.WARNING, logger=memory_api.logger.name):
+                memory_api._warn_legacy_unproven("/s.db", "widget", "github.com/o/widget", 1, 3, cause)
+        finally:
+            memory_api._UNPROVEN_WARNED.discard(key)
         text = " ".join(r.getMessage() for r in caplog.records if r.name == memory_api.logger.name)
-        assert "1 of its file rows lie in another checkout" in text, text
+        assert "1 of its file rows lies in another checkout" in text, text
         assert text.count(", so ") == 1, text
 
 
@@ -100,8 +102,9 @@ def test_a_github_owner_follows_githubs_owner_rule(owner, ok):
     underscores, starting with a letter or digit, at most 39 characters
     (GitHub docs, "Username considerations for external authentication"); a
     trailing or doubled hyphen (older accounts) and an underscore (an
-    Enterprise Managed User's _shortcode suffix) are accepted. A remote naming another owner declines, a pin holding
-    it is refused and the backlog reads no slug, so the three agree. RED
+    Enterprise Managed User's _shortcode suffix) are accepted. A remote
+    naming another owner declines, a pin holding it is refused and the
+    backlog reads no slug, so the three agree. RED
     WHEN `github.com/-o/r` or a 40-character owner gets an id."""
     from shared import backlog
     from scripts.database import pin_file_value

@@ -121,6 +121,9 @@ class TestSchemeLessColonUserinfo:
         # A backslash is refused in every spelling, and a network-shaped
         # value that cannot be represented declines.
         assert pi.classify_remote_origin("C:\\repo") == (DECLINE, None)
+        # `pi.os` IS the `os` module, so this flips `os.name` for the whole
+        # process until monkeypatch restores it at teardown. Nothing below
+        # but the classifier runs before then, and it reads no path.
         monkeypatch.setattr(pi.os, "name", "nt")
         assert pi.classify_remote_origin("C:/repo") == (NO_PORTABLE_ORIGIN, None)
         assert pi.classify_remote_origin("C:\\repo") == (NO_PORTABLE_ORIGIN, None)
@@ -139,12 +142,22 @@ class TestSchemeLessColonUserinfo:
 # The length cap is ONE constant
 # ---------------------------------------------------------------------------
 
-def test_the_identifier_cap_comes_from_database():
-    """Catches a second 255 that can drift from the grammar's own cap."""
+def test_the_identifier_cap_comes_from_database(monkeypatch):
+    """The normalizer's length cap IS the grammar's (`database.
+    CANONICAL_ID_MAX_LENGTH`), read when asked: with the grammar's cap
+    RAISED to 300, a 300-character id normalizes and a 301-character one
+    does not. (Raised, not lowered: under a lower cap the grammar's own
+    check refuses the id and a second cap here would go unseen.) RED WHEN
+    the normalizer holds a cap of its own (a literal 255)."""
+    import scripts.database as database
+
     identifier = "h/" + "a" * (CANONICAL_ID_MAX_LENGTH - 2)
     assert pi.normalize_remote_url(f"https://{identifier}") == identifier
     over = "h/" + "a" * (CANONICAL_ID_MAX_LENGTH - 1)
     assert pi.normalize_remote_url(f"https://{over}") is None
+    monkeypatch.setattr(database, "CANONICAL_ID_MAX_LENGTH", 300)
+    assert pi.normalize_remote_url("https://h/" + "a" * 298) == "h/" + "a" * 298
+    assert pi.normalize_remote_url("https://h/" + "a" * 299) is None
 
 
 # ---------------------------------------------------------------------------
@@ -286,18 +299,6 @@ class TestRedirectedCheckouts:
         identity = pi.detect_id_for_root(forged, _common(victim))
         assert identity.project_id == "github.com/victim/pinned"
         assert identity.source == "override file"
-
-    def test_a_submodule_gitfile_is_not_a_redirect(self, tmp_path):
-        """Catches a rule that refuses the legitimate `.../modules/<name>`
-        shape."""
-        src = _repo(tmp_path / "src", "https://github.com/owner/src")
-        superrepo = _repo(tmp_path / "super", "https://github.com/owner/super")
-        subprocess.run(
-            ["git", "-C", str(superrepo), "-c", "protocol.file.allow=always",
-             "submodule", "add", str(src), "submod"],
-            check=True, capture_output=True,
-        )
-        assert pi._gitfile_redirect_detail(superrepo / "submod") is None
 
     def test_the_measured_separate_git_dir_exception_is_refused(self, tmp_path):
         """The one legitimate layout the predicate refuses, PINNED as a known
@@ -780,6 +781,44 @@ class TestSubmoduleAdminRedirect:
         assert identity.project_id is None
         assert identity.source == "declined"
 
+    def test_a_forged_pointer_at_a_submodule_git_dir_does_not_bind_its_pin(
+        self, tmp_path, monkeypatch
+    ):
+        """A hand-written `.git` naming another checkout's submodule git dir
+        declines BEFORE the pin in that git dir is read, from the folder and
+        from a subfolder, by the direct call and by construction. Unlike a
+        pointer at a directory named `.git`
+        (`test_a_forged_direct_pointer_still_binds_the_victims_pin`), this
+        shape can be told from the real checkout: the git dir records the
+        folder it belongs to (`core.worktree`). CONTROL: the real submodule
+        checkout, whose git dir records it, still answers with that pin. RED
+        WHEN the pin is read before the pointer is judged."""
+        import scripts.memory_api as memory_api
+
+        _super, checkout, admin = self._submodule(tmp_path)
+        (admin / "pact-project-id").write_text("github.com/victim/pinned\n", encoding="utf-8")
+        forged = tmp_path / "forged-sub"
+        (forged / "sub").mkdir(parents=True)
+        (forged / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+
+        for asked in (forged, forged / "sub"):
+            identity = pi.detect_id_for_root(forged, admin.resolve(), asked_root=asked)
+            assert (identity.project_id, identity.source) == (None, "declined"), asked
+            assert identity.decline_reason["reason"] == "gitfile_redirect", asked
+            assert identity.decline_reason.get("override_path") is None, asked
+
+        own = pi.detect_id_for_root(checkout, admin.resolve())
+        assert (own.project_id, own.source) == ("github.com/victim/pinned", "override file")
+
+        monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+        monkeypatch.setenv("PACT_TEST_MEMORY_DIR", str(tmp_path / "mem"))
+        (tmp_path / "mem").mkdir()
+        monkeypatch.setattr(memory_api, "get_project_dir_from_session_record", lambda: None)
+        for cwd, expected in ((forged, None), (forged / "sub", None), (checkout, "github.com/victim/pinned")):
+            monkeypatch.chdir(cwd)
+            memory = memory_api.PACTMemory(db_path=tmp_path / "store" / f"{cwd.name}.db")
+            assert memory.project_id == expected, cwd
+
 
 # THE FORBIDDEN VALUE AND THE FIXTURE URL ARE NOT THE SAME STRING.
 # A remote must be a SCHEME-BEARING URL to classify as canonical; using the
@@ -836,15 +875,22 @@ ROUTES = ("cwd", "declared-root", "declared-sub", "record-root", "record-sub")
 
 
 class TestForgedPointerMatrix:
-    """ROUTES x SHAPES: no cell may bind the victim's id.
+    """ROUTES x SHAPES: every cell gives NO identity at all.
 
     The per-shape arms each pinned one cell; this matrix runs them end to
     end on these five routes and three shapes. The class over every route
     and every shape is pinned by test_identity_rung_parity.py's
     test_no_hostile_shape_binds_the_victim, which reads both from
-    fixtures/identity_routes.py. Every assertion is `!= VICTIM_ID` rather than
-    `is None`, because a declined declaration legitimately falls through to
-    later rungs — what must never happen is binding the victim.
+    fixtures/identity_routes.py. A forged pointer ends resolution on every
+    route, so each cell is `(None, "unresolved")`: not the victim's id, and
+    not the forged folder's name either.
+
+    THE VICTIMS HERE HOLD NO PIN. With a pin in the victim's git dir the
+    shapes part: a pointer at a directory named `.git` still binds that pin
+    (`test_a_forged_direct_pointer_still_binds_the_victims_pin`, kept for
+    the honest `--separate-git-dir=<dir>/.git` layout), and a pointer at a
+    submodule's git dir declines before the pin is read
+    (`test_a_forged_pointer_at_a_submodule_git_dir_does_not_bind_its_pin`).
     """
 
     @pytest.mark.parametrize("shape", ("worktree-admin", "modules-admin", "direct"))
@@ -880,14 +926,15 @@ class TestForgedPointerMatrix:
             monkeypatch.chdir(tmp_path)
 
         memory = memory_api.PACTMemory(db_path=store)
-        assert memory.project_id != VICTIM_ID, (
-            f"route={route} shape={shape} bound the victim: {memory.project_id!r}"
+        assert (memory.project_id, memory._project_id_source) == (None, "unresolved"), (
+            f"route={route} shape={shape}"
         )
 
 
 class TestGenuineLayoutsStillResolve:
     """POSITIVE CONTROLS, so a matrix full of declines cannot be green for
-    the wrong reason."""
+    the wrong reason. The external `--separate-git-dir` control is
+    `test_a_separate_git_dir_checkout_is_not_a_redirect`."""
 
     def test_a_genuine_linked_worktree_resolves(self, tmp_path):
         victim = _repo(tmp_path / "repo", "https://github.com/owner/repo")
@@ -916,20 +963,6 @@ class TestGenuineLayoutsStillResolve:
         admin = superrepo / ".git" / "modules" / "submod"
         identity = pi.detect_id_for_root(checkout, admin.resolve())
         assert identity.project_id == "github.com/owner/subsrc"
-
-    def test_an_external_separate_git_dir_resolves(self, tmp_path):
-        store = tmp_path / "ext.git"
-        checkout = tmp_path / "sep"
-        subprocess.run(
-            ["git", "init", "-q", f"--separate-git-dir={store}", str(checkout)],
-            check=True,
-        )
-        subprocess.run(
-            ["git", "-C", str(checkout), "remote", "add", "origin",
-             "https://github.com/owner/sep"], check=True,
-        )
-        identity = pi.detect_id_for_root(checkout, store.resolve())
-        assert identity.project_id == "github.com/owner/sep"
 
 
 class TestWalkBoundariesMatchGit:
@@ -970,42 +1003,6 @@ class TestWalkBoundariesMatchGit:
         assert pi._gitfile_redirect_detail(outer / "sub") is None
         monkeypatch.setenv("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1")
         assert pi._gitfile_redirect_detail(outer / "sub") is not None
-
-
-class TestForgedWorktreeAdminViaDeclaration:
-    def _fixture(self, tmp_path):
-        victim = _repo(tmp_path / "victim", "https://github.com/victim/secret-lib")
-        subprocess.run(["git", "-C", str(victim), "worktree", "add", "-q",
-                        str(tmp_path / "victim-wt"), "-b", "wt"], check=True)
-        admin = next((victim / ".git" / "worktrees").iterdir())
-        forged = tmp_path / "forged-admin"
-        (forged / "sub").mkdir(parents=True)
-        (forged / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
-        return victim, forged
-
-    def test_a_declared_forged_worktree_admin_dir_binds_no_victim(
-        self, tmp_path, monkeypatch
-    ):
-        """Catches the DECLARED route: `main_repo_root` refuses the redirect
-        and returns None, and the fall-through then paired the declared dir
-        with the victim's common dir. Measured: both the root and a
-        subdirectory bound the victim."""
-        import scripts.memory_api as memory_api
-
-        victim, forged = self._fixture(tmp_path)
-        store = tmp_path / "store" / "memory.db"
-        store.parent.mkdir()
-        monkeypatch.setenv("PACT_TEST_MEMORY_DIR", str(tmp_path / "mem"))
-        (tmp_path / "mem").mkdir()
-        monkeypatch.setattr(
-            memory_api, "get_project_dir_from_session_record", lambda: None
-        )
-        monkeypatch.chdir(tmp_path)
-
-        for declared in (forged, forged / "sub"):
-            monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(declared))
-            memory = memory_api.PACTMemory(db_path=store)
-            assert memory.project_id != "github.com/victim/secret-lib", declared
 
 
 class TestSaveIngressRejectsNulFilePaths:

@@ -327,8 +327,10 @@ def get_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
 
     # Harden WAL sidecar files on first creation (avoids a redundant syscall
     # on every connection). For a NEW store the WAL pragma above is what will
-    # create them on the first write; `init_schema` also hardens after its own
-    # WAL switch, because an existing 0-byte store is switched there instead.
+    # create them on the first write, so this call finds a file only when
+    # sidecars were already there (left beside a store file that is gone);
+    # `init_schema` hardens after its own WAL switch, which is the call that
+    # covers a new store and an existing 0-byte one.
     if is_new:
         _harden_sidecars(path)
 
@@ -513,8 +515,11 @@ def init_schema(conn: sqlite3.Connection) -> None:
     # writes the header), so every path that creates the schema must switch
     # here — otherwise `initialize_database` (and the production `setup` path)
     # would build a NON-WAL store, losing crash safety and making a later
-    # concurrent conversion contend. A read-only connection has already raised
-    # on the CREATEs, so this line is only reached on a create path.
+    # concurrent conversion contend. A read-only connection raises on the
+    # CREATEs only when a table or index is missing; on a complete schema
+    # they are no-ops and it reaches this line, where the pragma then fails
+    # or does nothing. No production path calls this on a read-only
+    # connection: a read scope returns before it (`ensure_initialized`).
     # SQLite cannot change the journal mode inside an open transaction (the
     # pragma is then a no-op): a library caller that called this mid-
     # transaction gets WAL from the next `get_connection`, which switches a
@@ -711,7 +716,10 @@ def ensure_initialized(conn: sqlite3.Connection) -> None:
             # store without `memories` before opening it, so this is only the
             # backstop for a store truncated between that guard and this
             # call; creating it here would be the write the guard exists to
-            # prevent.
+            # prevent. The text search then answers `[]` on such a store
+            # while `list_memories`, `get_memory_count` and `get_memory`
+            # raise `OperationalError` on the missing table: by design,
+            # since no caller reaches any of them past its own guard.
             return
         # `init_schema` performs the WAL switch itself: it is the shared CREATE
         # point, so every initializer (this one, `initialize_database`, the
@@ -1302,23 +1310,34 @@ def validate_identifier_for_write(value: object) -> None:
 
 def validate_project_id_for_write(value: object) -> None:
     """The write-ingress rule for a project id a save or an update stores:
-    `validate_identifier_for_write`, and no `://`. A url typed as an id
-    would file the row under that text, where no read looks: a repository's
-    id is `host/owner/repo`, and a folder name cannot hold a `/`. Only the
-    stored id is held to this; a rekey's `from_id` names a bucket that
-    already exists, whatever its spelling, so such rows can still be moved.
+    `validate_identifier_for_write`, no `://`, and no scp-style remote
+    (`user@host:owner/repo`: an `@` and then a `:` before the first `/`).
+    A remote typed as an id would file the row under that text, where no
+    read looks: a repository's id is `host/owner/repo`, whose host holds no
+    `@`, and a folder name cannot hold a `/`. Only the stored id is held to
+    this; a rekey's `from_id` names a bucket that already exists, whatever
+    its spelling, so such rows can still be moved.
+
+    NOT REFUSED: text that only resembles a url (`https:/host/o/r`,
+    `//host/o/r`, a percent-encoded url) and an scp form with no `/`
+    (`git@host:repo.git`). No rule separates these from an odd folder name
+    or an id with an odd path, so refusing them would refuse real buckets.
 
     Raises:
-        ValueError: naming the rule, never the value (a url can carry a
+        ValueError: naming the rule, never the value (a remote can carry a
             credential).
     """
     validate_identifier_for_write(value)
+    remedy = (
+        "give the id as host/owner/repo (for example github.com/owner/repo) "
+        "or a folder name; nothing was written."
+    )
     if "://" in value:
-        raise ValueError(
-            "a project id is not a url: give the id as host/owner/repo (for "
-            "example github.com/owner/repo) or a folder name; nothing was "
-            "written."
-        )
+        raise ValueError(f"a project id is not a url: {remedy}")
+    head, slash, _path = value.partition("/")
+    _user, at, host = head.partition("@")
+    if slash and at and ":" in host:
+        raise ValueError(f"a project id is not a remote: {remedy}")
 
 
 # =============================================================================
@@ -1653,7 +1672,13 @@ def submodule_admin_path(path: Any) -> bool:
     by `modules`, directly or after `worktrees/<name>`, in its resolved
     form. THE ONE COPY of the rule: `project_identity._submodule_admin_dir`
     delegates here, because this module must not import `project_identity`.
-    False for None. Never raises."""
+    False for None. Never raises.
+
+    LIMIT: the `.git` name is compared as spelled. On a case-insensitive
+    disk a path written `.GIT/modules/...` reaches a submodule admin dir and
+    is not read as one here; it takes a hand-written pointer to spell it so
+    (git writes `.git`), and a case fold would misread a real folder named
+    `.GIT` on a case-sensitive disk."""
     if path is None:
         return False
     try:
@@ -2122,8 +2147,9 @@ _ANY_ESCAPE_RE = re.compile(r"%([0-9A-Fa-f]{2})")
 def canonical_escape(hex_pair: str) -> str:
     """A `%XX` escape as an id holds it: the character itself when it is
     unreserved (`%41` is `A`), else `%XX` upper-cased (`%2F` stays).
-    THE ONE COPY, for a remote's path (`project_identity._normalize_segment`)
-    and a pin's (`pin_file_value`), so both spell one repository alike."""
+    THE ONE COPY, for a remote's path (`project_identity._normalize_segment`);
+    a pin must already hold this spelling (`is_canonical_id`), so both
+    spell one repository alike."""
     decoded = chr(int(hex_pair, 16))
     return decoded if decoded in UNRESERVED_CHARS else "%" + hex_pair.upper()
 
@@ -2137,13 +2163,6 @@ def _unreserved_escapes_decoded(path: str) -> str:
         return char if char in UNRESERVED_CHARS else match.group(0)
 
     return _ANY_ESCAPE_RE.sub(decoded, path)
-
-
-def _pin_path_escapes(candidate: str) -> str:
-    """A canonical pin with every path escape in its id spelling
-    (`canonical_escape`), as a remote naming the same path gets."""
-    hostport, _, path = candidate.partition("/")
-    return hostport + "/" + _ANY_ESCAPE_RE.sub(lambda m: canonical_escape(m.group(1)), path)
 
 
 # A GitHub owner or repository name: only the characters GitHub allows, `\Z`
@@ -2276,10 +2295,12 @@ def folded_github_id(value: Any, what: str) -> Any:
     the pin's one port rule (`_github_folded_pin`); any other port is kept.
     Any
     other host's value is returned unchanged except that, as for every
-    value, leading and trailing spaces are stripped first, as a pin's are; a non-string is
-    returned unchanged, and so is a value with no `/` (a folder name, even
-    one that spells a GitHub host). THE ONE FOLD for a save or
-    update payload and a rekey target.
+    value holding a `/`, leading and trailing spaces are stripped first, as a
+    pin's are; a non-string is returned unchanged, and so is a value with no
+    `/` (a folder name, even one that spells a GitHub host), SPACES
+    INCLUDED: a folder's sessions read the bucket named by the folder's
+    name as it is spelled, so a stripped name would be another bucket. THE
+    ONE FOLD for a save or update payload and a rekey target.
 
     Raises ValueError naming `what` and `PATH_PARAMETER_RULE` for a value
     holding a `/` and a `;` anywhere (host, port or path), on any host. Raises
@@ -2292,13 +2313,14 @@ def folded_github_id(value: Any, what: str) -> Any:
     filed under it are rows no session reads."""
     if not isinstance(value, str):
         return value
-    value = value.strip(" ")
-    if not value:
+    if not value.strip(" "):
         raise ValueError(f"{what} is only spaces, so it names no bucket.")
-    hostport, slash, path = value.partition("/")
-    if not slash:
-        # No path: a folder name, even one that spells a GitHub host.
+    if "/" not in value:
+        # No path: a folder name, even one that spells a GitHub host. Kept
+        # as spelled, spaces and all.
         return value
+    value = value.strip(" ")
+    hostport, slash, path = value.partition("/")
     if ";" in value:
         raise ValueError(f"{what} {PATH_PARAMETER_RULE}")
     host, colon, port = hostport.partition(":")
@@ -2396,7 +2418,9 @@ def pin_file_value(raw: bytes) -> Tuple[Optional[str], Optional[str]]:
         candidate = hostport.lower() + slash + _unreserved_escapes_decoded(path)
         if not is_canonical_id(candidate):
             return None, "not_canonical"
-        folded = _github_folded_pin(_pin_path_escapes(candidate))
+        # A canonical id's escapes are already in their id spelling (upper-case
+        # hex, no unreserved character escaped), so the path is used as it is.
+        folded = _github_folded_pin(candidate)
         if folded is None or not is_canonical_id(folded):
             return None, "not_canonical"
         # A `.git` SUFFIX WRITTEN WITH AN ESCAPE (`r%2Egit`) names nothing on

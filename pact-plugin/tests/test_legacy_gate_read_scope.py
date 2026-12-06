@@ -1,6 +1,13 @@
 """The legacy gate: the memory store's read scope, its session evidence and
 the prune ledger.
 
+The file also holds the rules those arms lean on: the pre-change folder name
+of each checkout shape, how `core.bare` is read from a config file and by
+git, how a session start and a file row are dated against the clone, how a
+bucket filed under another spelling of this checkout's id folds onto it in a
+rekey, and the CLI's refusal envelopes for a legacy-bucket write and for an
+id a rule rejects.
+
 Each arm states, in its name or its docstring, the behaviour whose loss it
 catches.
 """
@@ -547,7 +554,7 @@ def test_a_bucket_with_a_foreign_row_is_not_read_whole(shared_bucket, monkeypatc
     assert state["unproven_reason"] == "foreign_rows"
     assert state["detail"]["foreign_rows"] == 1
     assert state["detail"]["contained_rows"] == 1
-    assert "1 of its file rows lie in another checkout" in caplog.text
+    assert "1 of its file rows lies in another checkout" in caplog.text
 
 
 def test_a_defaulted_rekey_refuses_the_shared_bucket(shared_bucket, monkeypatch, capfd):
@@ -560,7 +567,7 @@ def test_a_defaulted_rekey_refuses_the_shared_bucket(shared_bucket, monkeypatch,
     envelope = json.loads(capfd.readouterr().err)
     assert exit_info.value.code == 1, envelope
     assert envelope["error"] == "REKEY_REFUSED"
-    assert "1 of its file rows lie in another checkout" in envelope["message"]
+    assert "1 of its file rows lies in another checkout" in envelope["message"]
     # An explicit --to into this checkout's id is refused too, dry run
     # included: the move would take the other checkout's rows with it.
     memory_api._LEGACY_SCOPE_CACHE.clear()
@@ -738,7 +745,16 @@ def test_the_pre_change_name_follows_the_old_resolver(tmp_path):
     assert pre_change_name(str(worktree.resolve())) == "proj"
     assert pre_change_name(str(plain)) == "folder"
     assert pre_change_name(str(sep)) == "gitdirs"
-    assert pre_change_name(str(broken)) is UNKNOWN_NAME
+    # Read on a daemon thread with a bounded wait, so a read that blocks on
+    # the FIFO fails here instead of hanging the run.
+    answers = []
+    worker = threading.Thread(
+        target=lambda: answers.append(pre_change_name(str(broken))), daemon=True
+    )
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive(), "the `.git` FIFO was opened and blocked"
+    assert len(answers) == 1 and answers[0] is UNKNOWN_NAME, answers
     source = make_repo(tmp_path / "subsrc")
     run_git(
         "-c", "protocol.file.allow=always", "submodule", "add", "-q", "-f",
@@ -880,8 +896,7 @@ def test_a_separate_git_dir_repository_is_one_bucket_from_every_checkout(
     assert_outside_repository(tmp_path)
     (tmp_path / "e2e").mkdir()
     work, wt = tmp_path / "work", tmp_path / "wt"
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    env = _git_env()
     git = ["git", "-c", "user.email=t@e.invalid", "-c", "user.name=t", "-c", "init.defaultBranch=main"]
     subprocess.run([*git, "init", "-q", "--separate-git-dir", str(tmp_path / "e2e" / "store"), str(work)], check=True, env=env)
     (work / "a").write_text("a\n")
@@ -1002,8 +1017,7 @@ def test_a_core_bare_decline_names_the_core_bare_read_from_every_checkout(
     assert_outside_repository(tmp_path)
     (tmp_path / "e2e").mkdir()
     work, wt = tmp_path / "work", tmp_path / "wt"
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    env = _git_env()
     git = ["git", "-c", "user.email=t@e.invalid", "-c", "user.name=t", "-c", "init.defaultBranch=main"]
     subprocess.run([*git, "init", "-q", "--separate-git-dir", str(tmp_path / "e2e" / "store"), str(work)], check=True, env=env)
     subprocess.run([*git, "-C", str(work), "commit", "-q", "--allow-empty", "-m", "a"], check=True, env=env)
@@ -1079,7 +1093,9 @@ def test_the_config_file_reader_agrees_with_the_identity(tmp_path, text, expecte
     continued line is joined, a BOM is skipped, a section name matches in any
     case, and a file or value git refuses is None in both. Every row states
     the answer, so two readers wrong the same way fail; the expected answers
-    pin git's own reading too. RED WHEN a reader gives another answer."""
+    pin git's own reading too. They were taken from git version 2.56.1; a git
+    that reads a row another way fails that row, and the row then names the
+    versions it differs between. RED WHEN a reader gives another answer."""
     from scripts import project_identity as pi
     from scripts.database import core_bare_answer
 
@@ -1103,8 +1119,7 @@ def test_a_bare_hub_worktree_is_its_own_folder_names_rival_not_the_hubs(
 
     assert_outside_repository(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    env = _git_env()
     git = ["git", "-c", "user.email=t@e.invalid", "-c", "user.name=t", "-c", "init.defaultBranch=main"]
     seed = tmp_path / "seed"
     subprocess.run([*git, "init", "-q", str(seed)], check=True, env=env)
@@ -1186,12 +1201,26 @@ def canonical_session(tmp_path, monkeypatch, scopes_clean):
     return repo, tmp_path / "store.db"
 
 
-def _cli_err(argv, capfd):
+def _cli_exit(argv, capfd):
+    """Run the CLI in-process to its exit: (exit code, captured streams)."""
     from scripts.cli import main
 
     with pytest.raises(SystemExit) as exit_info:
         main(argv)
-    return exit_info.value.code, json.loads(capfd.readouterr().err)
+    return exit_info.value.code, capfd.readouterr()
+
+
+def _cli_err(argv, capfd):
+    """(exit code, the envelope on stderr)."""
+    code, streams = _cli_exit(argv, capfd)
+    return code, json.loads(streams.err)
+
+
+def _rekey_cli(argv, capfd):
+    """(exit code, the envelope on stdout, or the one on stderr when stdout
+    is empty)."""
+    code, streams = _cli_exit(argv, capfd)
+    return code, json.loads(streams.out or streams.err)
 
 
 def test_a_legacy_bucket_save_is_refused_with_its_own_envelope(canonical_session, capfd):
@@ -1249,10 +1278,14 @@ def test_a_declined_session_save_into_a_folder_name_bucket_is_refused(declined_s
     assert "None" not in envelope["message"]
 
 
-@pytest.mark.parametrize("change", [{"project_id": "folder"}, {"session_id": "other"}])
+@pytest.mark.parametrize("change", [{"project_id": "elsewhere"}, {"session_id": "other"}])
 def test_a_declined_session_update_into_a_folder_name_bucket_is_refused(
     declined_session, capfd, change
 ):
+    """The row sits in the folder-name bucket `folder`. A move to another
+    folder name, and a new session id, are refused; the row's own values
+    handed back change nothing and are not (pinned in
+    tests/test_identity_cli_contracts.py)."""
     _repo, store = declined_session
     _seed(store, "folder")
     row_id = "a" * 32
@@ -1819,15 +1852,6 @@ def test_other_payload_refusals_keep_their_envelope(canonical_session, capfd):
     assert "allowed_fields" in envelope and "Note:" not in envelope["message"], envelope
 
 
-def _rekey_cli(argv, capfd):
-    from scripts.cli import main
-
-    with pytest.raises(SystemExit) as exit_info:
-        main(argv)
-    captured = capfd.readouterr()
-    return exit_info.value.code, json.loads(captured.out or captured.err)
-
-
 @pytest.mark.parametrize("spelling", [
     "github.com/Acme/Widget",
     "www.github.com/acme/widget",
@@ -1959,6 +1983,17 @@ def test_the_submodule_and_case_variant_notices_follow_the_quiet_and_preview_rul
             registry.clear()
 
 
+def _fraction_before(ctime):
+    """An instant just before `ctime` whose microsecond is not zero. A zero
+    one is read as a stamp cut to whole seconds and counts from the end of
+    its second, so the strict comparison these arms pin would not be the one
+    made."""
+    from datetime import datetime, timedelta, timezone
+
+    moment = datetime.fromtimestamp(ctime - 0.001, timezone.utc)
+    return moment if moment.microsecond else moment - timedelta(microseconds=1)
+
+
 def test_a_session_started_in_the_clones_second_counts_as_after_it(tmp_path):
     """A start the journal cut to whole seconds, in the same second as the
     clone, still counts as after it; the second before does not, and a
@@ -1970,6 +2005,7 @@ def test_a_session_started_in_the_clones_second_counts_as_after_it(tmp_path):
     (tmp_path / "description").write_text("x\n")
     ctime = os.lstat(tmp_path / "description").st_ctime
     second = math.floor(ctime)
+    just_before = _fraction_before(ctime).timestamp()
 
     def stamp(seconds, fraction=False):
         moment = datetime.fromtimestamp(seconds, timezone.utc)
@@ -1980,7 +2016,7 @@ def test_a_session_started_in_the_clones_second_counts_as_after_it(tmp_path):
 
     assert memory_api._description_predates(tmp_path, stamp(second)) is True
     assert memory_api._description_predates(tmp_path, stamp(second - 1)) is False
-    assert memory_api._description_predates(tmp_path, stamp(ctime - 0.001, fraction=True)) is False
+    assert memory_api._description_predates(tmp_path, stamp(just_before, fraction=True)) is False
     assert memory_api._description_predates(tmp_path, stamp(ctime + 0.001, fraction=True)) is True
 
 
@@ -1995,7 +2031,7 @@ def test_a_memory_saved_in_the_clones_second_dates_its_file_row(tmp_path):
     ctime = os.lstat(tmp_path / "description").st_ctime
     whole = datetime.fromtimestamp(math.floor(ctime), timezone.utc)
     assert recorded_after(ctime, whole) is True
-    assert recorded_after(ctime, datetime.fromtimestamp(ctime - 0.001, timezone.utc)) is False
+    assert recorded_after(ctime, _fraction_before(ctime)) is False
 
 
 _FD_DIR = Path("/proc/self/fd")
@@ -2593,8 +2629,11 @@ def test_a_torn_reads_notice_is_not_printed_beside_the_repeats_verdict(
     assert scopes == (CANONICAL, NAME), scopes
     notices = [r.getMessage() for r in caplog.records if "NOT in this read scope" in r.getMessage()]
     assert notices == [], notices
-    # The torn read's unproven mark, (store, bucket), is rolled back.
-    assert not any(len(key) == 2 and key[1] == NAME for key in memory_api._UNPROVEN_WARNED), (
+    # The torn read's unproven marks are rolled back: (store, bucket) and the
+    # longer (store, bucket, "unproven_unattributed") key of its count note.
+    # The kept read's own (store, bucket, "verified_unattributed") stays.
+    torn = ((NAME,), (NAME, "unproven_unattributed"))
+    assert not any(key[1:] in torn for key in memory_api._UNPROVEN_WARNED), (
         memory_api._UNPROVEN_WARNED
     )
 

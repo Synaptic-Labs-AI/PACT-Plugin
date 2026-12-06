@@ -225,6 +225,9 @@ class TestACorruptStoreExitsThreeOnEveryVerb:
         assert "exists but cannot be opened" in envelope["message"]
         assert document.read_text(encoding="utf-8") == _SEEDED_DOCUMENT
 
+    # The save reaches the real embedding step, in this process, where the
+    # model is read from the user's own cache.
+    @pytest.mark.requires_embedding_backend
     @pytest.mark.parametrize("argv", [
         ["sync", "--claude-md-root", "{repo}"],
         ["save", json.dumps({"context": "healthy store"})],
@@ -793,7 +796,7 @@ class TestTheCatchUpOnASessionThatStartsWithARead:
             embedding_catchup, "embed_single_memory", lambda mid: (tried.append(mid), False)[1]
         )
         for _process in range(2):
-            # A new process: the in-process state is fresh, the /tmp markers persist.
+            # A new process: the in-process state is fresh, the on-disk session markers persist.
             for name, value in (("_initialized", False), ("_migration_deferred", set()),
                                 ("_catchup_deferred", set()), ("_last_catchup_result", None),
                                 ("_read_caught_up", set())):
@@ -1198,7 +1201,10 @@ class TestThePruneLedgerIsBounded:
     def test_a_reader_never_sees_an_empty_or_partial_ledger(self, tmp_path, monkeypatch):
         """Catches a cut-back done in place (truncate, then rewrite): a reader
         between the two calls finds no lines. Reads the ledger before and after
-        every write, truncate, sync and rename the compaction makes."""
+        every write, truncate, sync and rename the compaction makes through
+        `os`. A cut-back through a file object calls none of those names, so
+        the file itself is compared too: the compacted ledger is a NEW file
+        (another inode) holding a tail of the old bytes plus the new line."""
         import os
         import threading
 
@@ -1210,6 +1216,7 @@ class TestThePruneLedgerIsBounded:
         main = threading.get_ident()
         seen = []
         busy = []
+        inode_before, bytes_before = ledger.stat().st_ino, ledger.read_bytes()
 
         def observed(real):
             def call(*args, **kwargs):
@@ -1233,6 +1240,10 @@ class TestThePruneLedgerIsBounded:
         final = memory_api._pruned_session_records(ledger)
         assert ledger.stat().st_size <= session_end._PRUNE_LEDGER_KEEP_BYTES
         assert final[-1]["session_id"] == "trigger"
+        # Renamed into place, never rewritten where it stood, whatever calls
+        # the rewrite is spelled with.
+        assert ledger.stat().st_ino != inode_before
+        assert (bytes_before + line("trigger").encode()).endswith(ledger.read_bytes())
         assert len(seen) >= 4
         assert min(len(records) for records in seen) >= len(final) - 1
         # The cut-back keeps every whole line the reader saw in its window

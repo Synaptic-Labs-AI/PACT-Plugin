@@ -362,7 +362,7 @@ def test_an_applied_rekey_that_left_vectors_behind_says_so(
     assert ("could not be opened" in warning) is unread, warning
 
 
-def test_a_plan_against_an_absent_store_carries_every_vector_key(checkout, capfd, monkeypatch):
+def test_a_plan_against_an_absent_store_carries_every_vector_key(checkout, capfd):
     """Reached in-process past the boundary refusal, as a library caller of
     the handler reaches it."""
     _repo, store = checkout

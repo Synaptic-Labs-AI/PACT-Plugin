@@ -235,6 +235,9 @@ class _DetectedIdentity(NamedTuple):
 # the repository's `description`, row paths). Keying on the store's stat is
 # what makes a rekey performed by ANOTHER process during the pass observable;
 # an in-process write clears it (`_invalidate_legacy_scope_cache`).
+# EVERY WRITER IS INSIDE A PASS: the three sites that store an entry (the
+# recorded-dirs set, a bucket verdict, a read scope) each test that a pass is
+# open first, so no entry outlives the command that made it.
 # SINGLE-THREAD CONTRACT: this is one module-level dict, so detection passes
 # running at once in two threads would share it. Run at most one pass at a
 # time per process (the memory CLI and the backlog command each run one); a
@@ -645,11 +648,17 @@ _SESSION_CENSUS_KEYS = (
 
 # Directory listings the session census and the recorded-dir loader reuse
 # across commands in one process: {path: ((st_mtime_ns, st_ctime_ns, st_size,
-# st_ino), names)}. A folder is listed again only when its stat moves (an
-# entry added, removed or renamed); the change time and size join the mtime so
-# a filesystem with a coarse mtime still sees a change inside one tick, so an unchanged sessions root costs one stat per folder, not one
-# listing per verdict. Writes to the store do not clear it: they change no
-# session folder.
+# st_ino, st_nlink), names)}. A folder is listed again only when its stat
+# moves, so an unchanged sessions root costs one stat per folder, not one
+# listing per verdict. What each field sees: the mtime and ctime, an entry
+# added, removed or renamed, once the clock has ticked; the inode, a folder
+# replaced by another; the link count, a subfolder added or removed inside
+# one tick (a session folder is one), on a filesystem that counts subfolders
+# in it; the size, an entry change on a filesystem whose folder size follows
+# its entries. STILL MISSED: a plain file added or removed inside one tick of
+# a coarse clock where the size stays put, and a subfolder there on a
+# filesystem that keeps a folder's link count at 1 (btrfs). Writes to the
+# store do not clear it: they change no session folder.
 _DIR_LISTINGS: Dict[str, tuple] = {}
 
 
@@ -658,7 +667,10 @@ def _listing(directory: Path) -> set:
     unchanged. Raises what `os.stat` and `os.listdir` raise."""
     key = str(directory)
     status = os.stat(key)
-    stamp = (status.st_mtime_ns, status.st_ctime_ns, status.st_size, status.st_ino)
+    stamp = (
+        status.st_mtime_ns, status.st_ctime_ns, status.st_size, status.st_ino,
+        status.st_nlink,
+    )
     cached = _DIR_LISTINGS.get(key)
     if cached is not None and cached[0] == stamp:
         return cached[1]
@@ -1010,14 +1022,18 @@ def _foreign_rows_clause(values: Dict[str, Any], bucket: Optional[str]) -> str:
     if not checkout and not folder:
         checkout = values["foreign_rows"]
     named = f"another project folder named {bucket!r}"
+
+    def lie(count: Any) -> str:
+        return "lies" if count == 1 else "lie"
+
     if checkout and folder:
         return (
-            f"{checkout} of its file rows lie in another checkout and {folder} "
-            f"lie in {named}"
+            f"{checkout} of its file rows {lie(checkout)} in another checkout and "
+            f"{folder} {lie(folder)} in {named}"
         )
     if folder:
-        return f"{folder} of its file rows lie in {named}"
-    return f"{checkout} of its file rows lie in another checkout"
+        return f"{folder} of its file rows {lie(folder)} in {named}"
+    return f"{checkout} of its file rows {lie(checkout)} in another checkout"
 
 
 def _unproven_cause(
@@ -2297,7 +2313,9 @@ def _store_stat_key(store: str):
 def _held_answers() -> tuple:
     """Every module table that holds an answer a read took from the store.
     An in-process write and the end of a detection pass both drop exactly
-    these (`_drop_held_answers`), so a table added here is dropped by both."""
+    these (`_drop_held_answers`), and a retried read drops one store's part
+    of each (`_drop_held_answers_of`), so a table added here is dropped by
+    all three."""
     return (
         _LEGACY_SCOPE_CACHE, _EARLIER_CANONICAL, _UNPLACED_ORIGIN,
         _BUCKET_CENSUS_CACHE, _CASE_VARIANT_IDS,
@@ -2307,6 +2325,17 @@ def _held_answers() -> tuple:
 def _drop_held_answers() -> None:
     for table in _held_answers():
         table.clear()
+
+
+def _drop_held_answers_of(store: str) -> None:
+    """Drop the held answers of ONE store from every table of
+    `_held_answers`. Each table keys an answer by the store as its first
+    part, or as its second after a kind word (`("verdict", store, ...)`,
+    `("earlier", store, ...)`); a key naming no store (the recorded-dirs
+    set) is kept. A table added to `_held_answers` must key the same way."""
+    for table in _held_answers():
+        for key in [key for key in table if store in key[:2]]:
+            del table[key]
 
 
 def _invalidate_legacy_scope_cache() -> None:
@@ -2486,21 +2515,11 @@ def _stable_read_only(store: str, read: Callable[[], Any]) -> Any:
             return answer
         for registry, kept in zip(_notice_registries(), registries):
             registry.intersection_update(kept)
-        # THE REPEAT RE-DECIDES: a verdict or earlier-id answer cached from
-        # the moved read is dropped, so the locked repeat counts again.
-        for key in [
-            key for key in _LEGACY_SCOPE_CACHE
-            if key[:2] == ("verdict", store) or key[:1] == (store,)
-        ]:
-            _LEGACY_SCOPE_CACHE.pop(key, None)
-        for key in [key for key in _EARLIER_CANONICAL if key[:2] == ("earlier", store)]:
-            del _EARLIER_CANONICAL[key]
-            _UNPLACED_ORIGIN.pop(key, None)
-        # So are the counts the moved read took: a stamp that coincides must
-        # not serve the torn read's census or case-variant answer.
-        for counted in (_BUCKET_CENSUS_CACHE, _CASE_VARIANT_IDS):
-            for key in [key for key in counted if key[0] == store]:
-                del counted[key]
+        # THE REPEAT RE-DECIDES: every answer the moved read took from this
+        # store is dropped, so the locked repeat counts again and a stamp that
+        # coincides cannot serve the torn read's verdict, scope, earlier-id,
+        # census or case-variant answer.
+        _drop_held_answers_of(store)
         locked = _LOCKED_READS_ONLY.set(True)
         try:
             return read()
@@ -2610,6 +2629,12 @@ def present_store_fault(exc: Exception, store: str) -> Optional[str]:
         not errorname and "unable to open database file" in text
     ):
         check = "that this process can read the file and traverse its parent directory"
+        if os.path.lexists(str(store) + "-wal"):
+            # A `-wal` beside the store makes even a read create `-shm`.
+            check += (
+                ", and write to that directory: a `-wal` file sits beside the "
+                "store, and SQLite must create its `-shm` file there to read it"
+            )
     elif errorname in ("SQLITE_NOTADB", "SQLITE_CORRUPT") or (
         not errorname
         and ("file is not a database" in text or "disk image is malformed" in text)
@@ -4364,14 +4389,13 @@ class PACTMemory:
                 decline_label="unresolved",
                 toplevel=cwd_toplevel,
             )._replace(pre_change_name=git_pre_change)
-            if detected.project_id is not None:
-                # THE DISCLOSURE DECISION LIVES IN ONE PLACE: a canonical id
-                # discloses its remote, a pin discloses the override file,
-                # and anything else is the git root's folder name.
-                if detected.source == "git root" and is_canonical(detected.project_id):
-                    return detected._replace(source="origin remote")
-                return detected
-            # A REAL remote that cannot be represented. Falling through to a
+            # THE DISCLOSURE DECISION LIVES IN ONE PLACE: a canonical id
+            # discloses its remote, a pin discloses the override file,
+            # and anything else is the git root's folder name.
+            if detected.source == "git root" and is_canonical(detected.project_id):
+                return detected._replace(source="origin remote")
+            # AN ID OR A DECLINE, RETURNED AS IT IS. A decline here is a REAL
+            # remote that cannot be represented: falling through to a
             # basename would file this project under a different bucket from
             # the one its remote names, which is the defect this change
             # exists to remove.
@@ -5711,6 +5735,12 @@ class PACTMemory:
         reads, so a delivered checkout sharing a folder name could read
         another project's memories. A refusal of caller input
         (`LegacyBucketWriteRefusedError`, exit 1).
+
+        THE GUARD COVERS A DETECTED IDENTITY ONLY
+        (`_guards_folder_name_buckets`). A library caller that passes its own
+        `project_id` to the constructor names its own destination and is
+        trusted: it is outside this guard and can write a folder-name bucket
+        from a canonical checkout. The CLI and the hooks pass no id.
         """
         if isinstance(target, str) and "/" in target:
             # The case hint only where the host holds an upper-case letter.
@@ -5899,9 +5929,9 @@ class PACTMemory:
         afterwards only in whatever output the caller kept. Do not build an
         after-the-fact audit on it.
 
-        RAW HERE; the CLI's save envelope display-renders `project_id` and
-        `cwd_repo` (`cli._project_scope_envelope`), so a programmatic caller
-        gets the values it can bind while a rendered consumer gets markers.
+        RAW HERE, AND RAW IN THE CLI's SAVE ENVELOPE: `cmd_save` puts this
+        record in `result["project_scope"]` as it is, so both consumers get
+        values they can compare. Display escaping belongs to messages only.
         """
         return self._last_project_scope
 
@@ -7045,13 +7075,14 @@ class PACTMemory:
         """
         # A READ MUST NOT INITIALISE AN EXISTING OR NAMED STORE. A by-id lookup on an empty
         # store has no row to return, so it answers None without creating one.
-        if not self._schema_present():
-            return None
-        # A PREFIX TOO SHORT TO RESOLVE IS REFUSED BEFORE THE READ SCOPE IS
-        # JUDGED, so the refusal prints no bucket notice of a read it never
-        # makes.
+        # A PREFIX TOO SHORT TO RESOLVE IS REFUSED FIRST: before the schema
+        # check, so an empty store refuses it as a populated one does, and
+        # before the read scope is judged, so the refusal prints no bucket
+        # notice of a read it never makes.
         if len(memory_id) < MIN_PREFIX_LENGTH:
             raise PrefixTooShortError(memory_id)
+        if not self._schema_present():
+            return None
         # Ensure memory system is ready (lazy initialization). A full id is
         # looked up without the read scope, so the scope is not judged.
         self._ensure_ready_for_read(judge_scope=len(memory_id) < MEMORY_ID_LENGTH)
@@ -7102,7 +7133,9 @@ class PACTMemory:
                 {bucket: 1}, current_id=own_id,
                 legacy_state=self._legacy_scope_state,
             )[0]["rekey"]
-            if command and "--only-placed-here" in command:
+            # The flag is read as one ARGUMENT of the rendered command, never as
+            # text: a bucket id may hold the same characters.
+            if command and "--only-placed-here" in shlex.split(command):
                 return (
                     f"To move only {PLACED_MEMORIES}, preview it with {command} "
                     "and add --apply only with the user's approval."
@@ -7305,23 +7338,29 @@ class PACTMemory:
             # because either can create the session evidence that admits that
             # bucket to its own reads. A row with NO project (NULL) is not a
             # folder-name bucket, so its session_id may change, and so may one
-            # this same call moves to this repository's own id.
+            # this same call moves to a canonical id (this repository's or
+            # another's): the row leaves the folder-name bucket, so the new
+            # session id is evidence for no folder-name bucket.
             if self._guards_folder_name_buckets():
-                if "project_id" in updates and not is_canonical(
-                    updates["project_id"]
+                stored_project = stored.get("project_id")
+                # A project_id OR session_id EQUAL TO THE STORED ONE CHANGES
+                # NOTHING and is not refused: a get-edit-update round trip of
+                # a row in a folder-name bucket carries the row's own values
+                # back.
+                if (
+                    "project_id" in updates
+                    and updates["project_id"] != stored_project
+                    and not is_canonical(updates["project_id"])
                 ):
                     self._refuse_legacy_write(
                         "the update's project_id change was refused", updates["project_id"]
                     )
-                stored_project = stored.get("project_id")
                 if (
                     "session_id" in updates
+                    and updates["session_id"] != stored.get("session_id")
                     and stored_project is not None
                     and not is_canonical(stored_project)
-                    and (
-                        self._project_id is None
-                        or updates.get("project_id") != self._project_id
-                    )
+                    and not is_canonical(updates.get("project_id"))
                 ):
                     self._refuse_legacy_write(
                         "update of session_id on a row in the folder-name "
@@ -7776,7 +7815,8 @@ class PACTMemory:
         """The ids of `bucket`'s writing sessions the session census counts
         as recorded at this checkout (live record or prune ledger). None,
         with one warning, when the store or the records cannot be read: that
-        is not "no sessions". Never raises."""
+        is not "no sessions". The warning names the cause only; what the
+        caller then left undone is the caller's to say. Never raises."""
         here: set = set()
         try:
             roots, common = self._legacy_gate_roots(self._project_identity_root)
@@ -7796,8 +7836,7 @@ class PACTMemory:
             return _stable_read_only(store, read)
         except Exception as exc:  # noqa: BLE001 — sync reports, never raises
             logger.warning(
-                "Could not read which sessions were recorded at this checkout "
-                "(%s); the Working Memory section was left as it is.",
+                "Could not read which sessions were recorded at this checkout (%s).",
                 exc,
             )
             return None
@@ -7888,6 +7927,7 @@ class PACTMemory:
         else:
             here = self._sessions_recorded_here(unverified)
             if here is None:
+                logger.warning("Sync stopped: the Working Memory section was left as it is.")
                 self._ready_read_scope = None
                 self._last_sync_status = SyncResult.FAILED
                 return []

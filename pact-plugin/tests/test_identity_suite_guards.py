@@ -17,9 +17,15 @@ remove while every other test stayed green:
 - the test-data copies of the working-memory comment equal the shipped
   constants, so a copy cannot drift from the string it stands for.
 - the shipped memory scripts and this change's own test modules carry no
-  planning labels.
+  planning labels;
+- a created test module that looks a literal up in source text keeps a
+  checked `_KEPT_TEXT_PINS` table, with control rows for the reader that
+  finds such lookups and for the check itself;
+- prose in the created modules that names a test names one that exists.
 
-Every fixture is a real repository and a real on-disk store under tmp_path.
+The warning and read-scope arms run on a real repository and a real on-disk
+store under tmp_path. The comment-copy, label, pin-table and prose-name arms
+read the plugin's own files and build nothing.
 """
 
 from __future__ import annotations
@@ -356,7 +362,11 @@ class TestTheReadScopeCacheServesTheSecondRead:
         it does when the stamp moves. Reported as an expected failure while
         the limit stands, and ONLY for the stale answer itself: a failed
         precondition fails the test, and so does the read once it sees the
-        commit, which is the day to remove the expected failure."""
+        commit, which is the day to remove the expected failure. One
+        precondition depends on the machine: the commit must leave the main
+        file's size alone, which follows from SQLite's page layout. A runner
+        where it does not fails here by that name, and that arm then becomes
+        a skip with that reason."""
         repo, store = repo_env
         _seed_canonical(store)
         memory = PACTMemory(session_id="s", db_path=store)
@@ -716,7 +726,10 @@ class TestIdentityFilesCarryNoPlanningLabels:
     # shape no row names (a new lane name, a reader's name, a number spelled
     # out) passes, and the row for it is added when one is found.
     LABELS = (
-        (re.compile(r"#\d{3,4}\b"), "issue or PR number"),
+        # Three to five digits. A one- or two-digit number after `#` is not
+        # read (a list position, or a task number in an example), and six
+        # digits is a colour.
+        (re.compile(r"#\d{3,5}\b"), "issue or PR number"),
         # A design surface tag in any case, with or without a separator.
         (re.compile(r"(?i)(?<![a-z])surface[ _-]?\d"), "design surface tag"),
         (re.compile(r"\bSEC-\d"), "security finding id"),
@@ -741,8 +754,9 @@ class TestIdentityFilesCarryNoPlanningLabels:
          "finding, corpus-row or design id"),
         # A review-finding id: two or three capitals, a hyphen and a number,
         # or one capital, a hyphen, a capital and a number; not a standard's
-        # name (`UTF-8`, `SHA-1`) and not a regex class range after `[`.
-        (re.compile(r"(?<![%+\w\[-])(?!UTF-8\b|SHA-1\b)(?:[A-Z]{2,3}-[A-Z]?|[A-Z]-[A-Z])\d{1,2}(?![\w+])"),
+        # name (`UTF-8`, `UTF-16`, `UTF-32`, `SHA-1`) and not a regex class
+        # range after `[`.
+        (re.compile(r"(?<![%+\w\[-])(?!UTF-(?:8|16|32)\b|SHA-1\b)(?:[A-Z]{2,3}-[A-Z]?|[A-Z]-[A-Z])\d{1,2}(?![\w+])"),
          "review finding id"),
         # The review bot's name, which marks a row as a review finding.
         (re.compile(r"\bBugbot\b"), "review tool name"),
@@ -796,6 +810,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
     # label itself and the scan of this module stays meaningful.
     PLANTED = (
         ("# see " + "#" + "1699", "issue or PR number"),
+        ("# see " + "#" + "12345", "issue or PR number"),
         ("# " + "SURFACE" + " 4: the candidate", "design surface tag"),
         ('"""' + "Sur" + "face 4 carries the size", "design surface tag"),
         ("store = tmp_path / " + "sur" + "face4.db", "design surface tag"),
@@ -855,6 +870,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "DEL plus the full C1 block, and the non-line-breaking C1 characters",
         're.compile(r"O_[A-Z0-9_]+").fullmatch',
         "a SHA-1 digest of the UTF-8 text",
+        "a UTF-16 file and a UTF-32 one",
         'the id "abcd1234", the prefix deadbeef and the row 0123456789ab',
         "at 12345678 rows the scan stops; the decade 1990s",
         "the Python audit hook, an audit of the store, a reviewer can read it",
@@ -862,6 +878,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "the arc of a circle, an archive, a search",
         "every agent judging this arc reads the same baseline",
         "an amendment to the row, the 2 amended rows",
+        'review tasks #3, #5, #7 and the colour "#708090"',
     )
 
     # ADVERSARIAL-ONLY, and so not flagged: an id whose letter is V inside a
@@ -929,12 +946,16 @@ class TestIdentityFilesCarryNoPlanningLabels:
     @pytest.mark.parametrize("relpath", sorted(LLM_EXEMPT))
     def test_each_exemption_removes_text_the_scan_flags(self, relpath):
         """Each exemption is needed: the file's text it removes is flagged
-        without it, and only text that pattern matches is removed."""
+        without it, and the flagged matches are the whole of what is
+        removed (a pattern with a capture group would hand `findall` a part
+        of each match, and the part alone would be what is checked)."""
         text = (PLUGIN_ROOT / relpath).read_text(encoding="utf-8")
         for exempt in self.LLM_EXEMPT[relpath]:
             matched = exempt.findall(text)
             assert matched, (relpath, exempt.pattern)
             assert all(self._hits(found) for found in set(matched)), (relpath, matched)
+            removed = len(text) - len(exempt.sub("", text))
+            assert removed == sum(len(found) for found in matched), (relpath, exempt.pattern)
 
 
 def test_every_created_test_module_lists_its_text_pins():
@@ -1136,19 +1157,31 @@ def test_source_text_pins_reads_the_own_file_and_an_re_alias(body, pinned):
     assert bool(source_text_pins(body)) is pinned, source_text_pins(body)
 
 
-class TestTheCensusProseNamesTestsThatExist:
-    """A comment or docstring in the census modules that names a test or a
-    test class names one that exists, so a rename cannot leave a pointer to
-    nothing behind it."""
+# Created modules whose string literals are sample test modules, built for a
+# scanner's own controls: a test named in one is no pointer to a test of the
+# suite. One is left out whole; the other gives up the one name it uses.
+_SAMPLE_MODULES = ("tests/test_no_test_nested_in_a_function.py",)
+# (The name is assembled so this file does not name it in turn.)
+_SAMPLE_NAMES = {"tests/test_store_sqlite_copy_guard.py": frozenset({"test_" + "x"})}
 
-    MODULES = (
-        "tests/test_identity_rung_parity.py",
-        "tests/test_identity_scanners.py",
-        "tests/test_memory_skill_prose_agreement.py",
-        "tests/test_route_analyser.py",
-        "tests/test_identity_suite_guards.py",
-        "tests/fixtures/code_readers.py",
-        "tests/fixtures/route_analyser.py",
+
+class TestTheCensusProseNamesTestsThatExist:
+    """A comment or docstring in a Python file this change created that
+    names a test or a test class names one that exists, so a rename cannot
+    leave a pointer to nothing behind it.
+
+    NOT COVERED: a name is looked up suite-wide, by its bare name. A pointer
+    is satisfied by a function or class of that name in any file under
+    tests/, not only in the module the prose means, so a rename is missed
+    while another module defines the old name. A string literal is read as
+    prose, so the modules whose strings are sample source are listed in
+    `_SAMPLE_MODULES` and `_SAMPLE_NAMES` and their sample names are not
+    read."""
+
+    # Every created Python file: the same list the label scan reads.
+    MODULES = tuple(
+        relpath for relpath in TestIdentityFilesCarryNoPlanningLabels.CREATED
+        if relpath.endswith(".py") and relpath not in _SAMPLE_MODULES
     )
     # A name that starts like a test function or a test class, and is not a
     # module file name (ending `.py`) or a prefix (ending `_`).
@@ -1189,8 +1222,22 @@ class TestTheCensusProseNamesTestsThatExist:
             for relpath in self.MODULES
         }
         assert sum(len(names) for names in named.values()) > 10, named  # control: the prose names tests
-        dangling = {relpath: sorted(names - defined) for relpath, names in named.items() if names - defined}
+        dangling = {
+            relpath: sorted(missing) for relpath, names in named.items()
+            if (missing := names - defined - _SAMPLE_NAMES.get(relpath, frozenset()))
+        }
         assert dangling == {}, f"prose names a test that does not exist: {dangling}"
+
+    def test_each_sample_exemption_is_needed(self):
+        """A module left out, and a name given up, would otherwise be reported:
+        an exemption that no longer hides anything is removed."""
+        defined = self._defined()
+        for relpath in _SAMPLE_MODULES:
+            assert self._names((PLUGIN_ROOT / relpath).read_text(encoding="utf-8")) - defined, relpath
+        for relpath, sample in _SAMPLE_NAMES.items():
+            assert relpath in self.MODULES, relpath
+            named = self._names((PLUGIN_ROOT / relpath).read_text(encoding="utf-8"))
+            assert sample <= named - defined, (relpath, sorted(sample - (named - defined)))
 
     def test_a_renamed_test_is_found(self):
         """Control: a comment naming a test that is not defined anywhere is

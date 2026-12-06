@@ -125,23 +125,30 @@ def create_test_schema(conn):
 
     Creates memories, files, memory_files, and file_relations tables with
     all indexes. Bypasses pysqlite3 compatibility issues by using raw SQL.
+
+    The four tables are the store's own, defaults and NOT NULL included, so
+    an insert must give `created_at` and `updated_at` as a real store
+    requires; tests/test_store_rekey_contract.py compares them with
+    `database.init_schema`. The store's `init_schema` is not called here
+    because it also builds the vector table and switches the store to WAL,
+    and the arms that build on this helper make or withhold those themselves.
     """
     conn.execute("""
         CREATE TABLE IF NOT EXISTS memories (
-            id TEXT PRIMARY KEY,
+            id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
             context TEXT, goal TEXT,
             active_tasks TEXT, lessons_learned TEXT,
             decisions TEXT, entities TEXT,
             reasoning_chains TEXT, agreements_reached TEXT,
             disagreements_resolved TEXT,
             project_id TEXT, session_id TEXT,
-            created_at TEXT DEFAULT (datetime('now')),
-            updated_at TEXT DEFAULT (datetime('now'))
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
         )
     """)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS files (
-            id TEXT PRIMARY KEY,
+            id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
             path TEXT NOT NULL, project_id TEXT,
             last_modified TEXT,
             UNIQUE(path, project_id)

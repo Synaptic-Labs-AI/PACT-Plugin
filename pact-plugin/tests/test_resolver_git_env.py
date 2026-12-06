@@ -653,7 +653,9 @@ def _unread_runner_references(source: str) -> list:
     cannot read its argv or its environment, so the guard FAILS CLOSED on
     it. So does a runner MODULE (`_RUNNER_MODULES`) bound to another name
     by an assignment or a parameter default (`sp = subprocess`), since
-    `sp.run` is then a runner the imports do not show."""
+    `sp.run` is then a runner the imports do not show, and a star import
+    from a runner module (`from subprocess import *`), whose names the
+    imports do not list."""
     tree = ast.parse(source)
     aliases = import_aliases(tree)
     parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
@@ -663,7 +665,11 @@ def _unread_runner_references(source: str) -> list:
             value = getattr(node, field, None)
             if isinstance(value, ast.AST):
                 annotations.update(id(inner) for inner in ast.walk(value))
-    lines = []
+    lines = [
+        node.lineno for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in _RUNNER_MODULES
+        and any(alias.name == "*" for alias in node.names)
+    ]
     for node in ast.walk(tree):
         if not (isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)):
             continue
@@ -702,17 +708,23 @@ def _module_git_calls(source: str):
     once (`fixtures.identity_git.scopes`). A call inside a nested function is
     reached from both functions' walks, so calls are keyed by position. A
     name bound opaquely (`_opaque_names`) in a scope is unresolvable in it
-    and in every scope it encloses."""
+    and in every scope it encloses, and a name any function declares
+    `global` or `nonlocal` is unresolvable in every scope: the function
+    rebinds it where the scope that reads it does not show."""
     tree = ast.parse(source)
     aliases = import_aliases(tree)
     seen = {}
     every = list(scopes(tree))
     parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     opaque = {id(nodes[0]): _opaque_names(nodes) for nodes, _bindings in every}
+    rebound = {
+        name for node in ast.walk(tree) if isinstance(node, (ast.Global, ast.Nonlocal))
+        for name in node.names
+    }
     for nodes, scope_bindings in every:
         owner = nodes[0]
         name = owner.name if hasattr(owner, "name") else "<module>"
-        hidden, enclosing = set(), owner
+        hidden, enclosing = set(rebound), owner
         while enclosing is not None:
             hidden |= opaque.get(id(enclosing), set())
             enclosing = parents.get(id(enclosing))
@@ -815,13 +827,18 @@ def test_every_resolver_git_call_passes_the_location_free_env():
     above fails a module outside the scan that starts running git.
 
     A name bound in any other form than a plain assignment (a loop
-    target, an unpacking, `with ... as`, a parameter shadowing a constant)
-    cannot be resolved, and a runner module bound to another name fails
-    closed with the runners used as values.
+    target, an unpacking, `with ... as`, a parameter shadowing a constant),
+    or that a function rebinds through `global` or `nonlocal`, cannot be
+    resolved, and a runner module bound to another name, or star-imported
+    (`from subprocess import *`), fails closed with the runners used as
+    values.
 
     NOT COVERED: a runner reached through `getattr`, `exec` or a re-export
     from another module, a runner module passed as an argument or held in a
-    container, a list changed by a method call (`argv.insert(0, "git")`),
+    container, a runner outside the three modules' own names
+    (`asyncio.subprocess.create_subprocess_exec`, an event loop's
+    `loop.subprocess_exec`, `pty.spawn`), a list changed by a method call
+    (`argv.insert(0, "git")`),
     git reached through a program outside `_WRAPPERS` that runs its
     arguments, with git held where the scan cannot resolve it
     (`["chronic", tool]`),
@@ -994,6 +1011,15 @@ def test_the_scan_resolves_every_argv_form_and_fails_closed():
         def control_no_shadow():
             subprocess.run(LISTER)  # skip
 
+        REBOUND = ["ls"]
+
+        def rebinder():
+            global REBOUND
+            REBOUND = ["git"]
+
+        def reads_the_rebound_name():
+            subprocess.run(REBOUND)  # bad
+
         lone = lambda: subprocess.run(["git", "status"])  # bad
         listed = [subprocess.run(["git", "status"]) for _ in ()]  # bad
 
@@ -1014,7 +1040,7 @@ def test_the_scan_resolves_every_argv_form_and_fails_closed():
         call.lineno: ("ok" if passes else "bad")
         for _name, call, passes in _module_git_calls(source)
     }
-    assert len(expected) == 91, expected  # every marked fixture line was read
+    assert len(expected) == 92, expected  # every marked fixture line was read
     got = {number: seen.get(number, "skip") for number in expected}
     assert got == expected
     assert sorted(seen) == sorted(n for n, v in expected.items() if v != "skip")
@@ -1030,6 +1056,9 @@ def test_a_runner_used_as_a_value_fails_closed():
         import functools
         from subprocess import run as launch
         from shared.git_helpers import run_git
+        from subprocess import *  # unread
+        from asyncio.subprocess import *  # unread
+        from textwrap import *  # read
 
         def resolver(argv, proc: subprocess.Popen) -> subprocess.Popen:
             asker = run_git  # unread
@@ -1060,7 +1089,7 @@ def test_a_runner_used_as_a_value_fails_closed():
         for number, line in enumerate(source.splitlines(), start=1)
         if line.rstrip().endswith(("# unread", "# read"))
     }
-    assert len(expected) == 20, expected
+    assert len(expected) == 23, expected
     found = set(_unread_runner_references(source))
     assert {number: ("unread" if number in found else "read") for number in expected} == expected
     assert found <= set(expected), sorted(found - set(expected))

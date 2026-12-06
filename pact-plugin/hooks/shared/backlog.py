@@ -1723,8 +1723,8 @@ def _run_capture(
     remote URL) cannot raise UnicodeDecodeError out of `show`. `GH_HOST` is
     removed from the child's environment: the tracker is github.com, and
     `gh repo view` would otherwise resolve against another host. Every
-    command also runs without GIT_DIR, GIT_WORK_TREE and GIT_COMMON_DIR, as
-    the roots' git calls do, so `git` and `gh repo view` (which reads the
+    command also runs without GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR and
+    GIT_OBJECT_DIRECTORY, as the roots' git calls do, so `git` and `gh repo view` (which reads the
     git remotes) answer for the repository they are anchored on, not one
     the session's environment names.
 

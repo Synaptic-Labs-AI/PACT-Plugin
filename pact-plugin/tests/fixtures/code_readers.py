@@ -33,8 +33,14 @@ call of its getter under those two names only: a descriptor class the file
 defines is read as an instance, and its `__get__` is not followed. An
 unbound attribute method (`object.__getattribute__(x, name)`) is told from
 the bound one by its argument count, so a call that passes its arguments
-starred is read as the bound form. `source_text_pins` states its own
-limits in its docstring.
+starred is read as the bound form. A parameter is read from the calls of
+its function in its own file and in each file of the same scan that imports
+the function (`from a import look`, `a.look(...)`; `dynamic_reaches`,
+`call_result_callees`), and as unknown when such a file does more with the
+name than call it. NOT SEEN: a caller in a file the scan was not handed; a
+method another file calls through an object (`thing.look(name)`), which no
+import names; and `name_values` called on one tree alone knows of no other
+file. `source_text_pins` states its own limits in its docstring.
 """
 
 from __future__ import annotations
@@ -209,6 +215,54 @@ _READERS: dict = {}
 _READERS_KEPT = 64
 
 
+def _names_imported_elsewhere(paths, trees) -> list:
+    """For each module of `paths`, in order, the names of it the OTHER
+    modules import: `from a import look` (a star import counts every name
+    the module defines) and `a.look` on a name bound to the module by an
+    import. A function among them can be called from one of those files with
+    arguments this file does not show. Modules are matched by file stem, so
+    a same-named module counts too: that over-reports, which is the
+    fail-closed direction."""
+    stems = [Path(path).stem for path in paths]
+    found = [set() for _ in paths]
+    for j, tree in enumerate(trees):
+        modules = {}  # a name this file binds to a scanned module -> its stem
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                stem = (node.module or "").rpartition(".")[2]
+                for alias in node.names:
+                    modules[alias.asname or alias.name] = alias.name
+                    for i, other in enumerate(stems):
+                        if other != stem or i == j:
+                            continue
+                        if alias.name == "*":
+                            found[i] |= {n.id for n in ast.walk(trees[i]) if isinstance(n, ast.Name)}
+                            found[i] |= {n.name for n in ast.walk(trees[i]) if hasattr(n, "name")}
+                        else:
+                            found[i].add(alias.name)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    stem = alias.name.rpartition(".")[2]
+                    modules[alias.asname or stem] = stem
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Attribute):
+                continue
+            holder = getattr(node.value, "id", getattr(node.value, "attr", None))
+            for i, other in enumerate(stems):
+                if i != j and modules.get(holder) == other:
+                    found[i].add(node.attr)
+    return [frozenset(names) for names in found]
+
+
+def _join_readers(paths, trees, readers) -> None:
+    """Tell each reader of one scan which of its file's names the other files
+    import, and hand it their readers, so a parameter of an imported function
+    is read from those files' calls too (`_CalleeReader._foreign_calls`)."""
+    for path, reader, names in zip(paths, readers, _names_imported_elsewhere(paths, trees)):
+        reader.named_elsewhere, reader.stem = names, Path(path).stem
+        reader.peers = [other for other in readers if other is not reader]
+
+
 def _reader_for(tree):
     """The binding reader of the module `tree`, built once per tree while
     the tree is among the last `_READERS_KEPT` asked for."""
@@ -249,7 +303,8 @@ def name_values(node, tree, seen=frozenset()):
     values: an assignment of one, an element of a literal container of
     them that nothing changes after its literal (a `for` target, an
     unpacking; `_changed_containers`), a parameter whose default and
-    every value a call in the module passes are such values. FAIL CLOSED:
+    every value a call passes are such values, in the module and in each
+    file `dynamic_reaches` scans with it that imports the function. FAIL CLOSED:
     any other binding (a call result, a `with` target, an augmented
     assignment, an import, an unread binding) makes the name unreadable.
     The reader finds the scope the name is read in."""
@@ -275,10 +330,10 @@ def name_values(node, tree, seen=frozenset()):
         elif kind == "param":
             passed = reader._param_values(*value)
             found = None if passed is None else set()
-            for given, _scope, whole in passed or ():
+            for given, _scope, whole, held_by in passed or ():
                 part = (
-                    name_values(given, tree, seen | {id(node)}) if whole
-                    else _element_values(given, tree, seen | {id(node)})
+                    name_values(given, held_by.tree, seen | {id(node)}) if whole
+                    else _element_values(given, held_by.tree, seen | {id(node)})
                 )
                 if part is None:
                     found = None
@@ -336,8 +391,11 @@ def dynamic_reaches(paths, forms, reaches_by_name, read_outright=lambda path, ca
     census's, not this ban's. A dynamic callable referenced other than as
     the target of a call (stored, passed on) always can."""
     found = []
-    for path in paths:
-        tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    trees = [ast.parse(Path(path).read_text(encoding="utf-8")) for path in paths]
+    # Every tree's reader must still be the held one when its file is read.
+    assert len(trees) <= _READERS_KEPT, f"{len(trees)} files, more than the {_READERS_KEPT} readers kept"
+    _join_readers(paths, trees, [_reader_for(tree) for tree in trees])
+    for path, tree in zip(paths, trees):
         aliases = import_aliases(tree)
         def qualified(func):
             if isinstance(func, ast.Name):
@@ -646,6 +704,12 @@ class _CalleeReader:
 
     def __init__(self, tree, code, imported=None):
         self.imported = imported or {}
+        # Names of this file the other scanned files import
+        # (`_names_imported_elsewhere`): a function among them may be called
+        # from there. `peers` are those files' readers and `stem` the name
+        # they import this file by (`_join_readers`).
+        self.named_elsewhere = frozenset()
+        self.peers, self.stem = (), None
         self.parent, self.scope = {}, {}
         self._index(tree, None)
         self.tree = tree
@@ -977,8 +1041,10 @@ class _CalleeReader:
 
     def _passed_elsewhere(self, function):
         """Whether `function` is used other than by a call or a decorator
-        in this file (handed to `map`, stored in a table), so a caller this
-        file does not show may pass its parameters."""
+        in this file (handed to `map`, stored in a table), or another
+        scanned file imports its name and does more with it than call it
+        (`_foreign_calls`), so a caller no scanned file shows may pass its
+        parameters."""
         parent = self.parent.get(id(function))
         if isinstance(function, ast.Lambda):
             if self._decorates(function) or isinstance(parent, ast.Call) and parent.func is function:
@@ -988,6 +1054,10 @@ class _CalleeReader:
             names = {target.id for target in parent.targets}
         else:
             names = {function.name}
+        if names & self.named_elsewhere and (
+            isinstance(function, ast.Lambda) or self._foreign_calls(function) is None
+        ):
+            return True
         called = {id(call.func) for call in ast.walk(self.tree) if isinstance(call, ast.Call)}
         called |= {id(d) for node in ast.walk(self.tree) for d in getattr(node, "decorator_list", ())}
         return any(
@@ -1005,12 +1075,65 @@ class _CalleeReader:
             for node in ast.walk(self.tree) for d in getattr(node, "decorator_list", ())
         )
 
+    def _calls_of_import(self, stem, name):
+        """The calls in this file of `name` imported from the module `stem`
+        (`from stem import name`, `stem.name(...)`), or None when the file
+        uses that name other than by calling it, or star-imports the module."""
+        local, modules = set(), set()
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.ImportFrom):
+                from_stem = (node.module or "").rpartition(".")[2] == stem
+                for alias in node.names:
+                    if from_stem and alias.name == "*":
+                        return None
+                    if from_stem and alias.name == name:
+                        local.add(alias.asname or name)
+                    elif alias.name == stem:
+                        modules.add(alias.asname or stem)
+            elif isinstance(node, ast.Import):
+                modules.update(a.asname or stem for a in node.names if a.name.rpartition(".")[2] == stem)
+
+        def names_it(node):
+            if isinstance(node, ast.Name):
+                return node.id in local
+            holder = getattr(node.value, "id", getattr(node.value, "attr", None))
+            return node.attr == name and holder in modules
+
+        calls = [c for c in ast.walk(self.tree) if isinstance(c, ast.Call)
+                 and isinstance(c.func, (ast.Name, ast.Attribute)) and names_it(c.func)]
+        called = {id(call.func) for call in calls}
+        for node in ast.walk(self.tree):
+            if isinstance(node, (ast.Name, ast.Attribute)) and id(node) not in called and names_it(node):
+                return None
+        return calls
+
+    def _foreign_calls(self, function):
+        """(reader, call) for each call of `function` in the other scanned
+        files; empty when none imports its name, and for a lambda, which
+        `_passed_elsewhere` reads as unknown when its name is imported. None
+        when they cannot be listed: the name is imported and `function` is
+        not a module-level def (a same-named method or nested def), or a file
+        that imports it uses it other than by a call."""
+        if isinstance(function, ast.Lambda) or function.name not in self.named_elsewhere:
+            return []
+        if self.scope.get(id(function)) is not None or self.stem is None:
+            return None
+        found = []
+        for peer in self.peers:
+            calls = peer._calls_of_import(self.stem, function.name)
+            if calls is None:
+                return None
+            found.extend((peer, call) for call in calls)
+        return found
+
     def _param_values(self, function, name):
-        """(expression, scope, whole) for each value the parameter `name` of
-        `function` can receive in this file: its default, and what each call
-        passes (a starred or `**` argument by its elements, `whole` False).
-        None when it cannot be paired: `*args` or `**kwargs`, no call or
-        decorator in the file passes it, or the function is used elsewhere."""
+        """(expression, scope, whole, reader) for each value the parameter
+        `name` of `function` can receive: its default, and what each call
+        passes (a starred or `**` argument by its elements, `whole` False),
+        in this file and in each scanned file that imports the function;
+        `reader` is the reader of the file the expression is in. None when it
+        cannot be paired: `*args` or `**kwargs`, no call or decorator passes
+        it, or the function is used elsewhere."""
         positional = [a.arg for a in [*function.args.posonlyargs, *function.args.args]]
         keyword_only = [a.arg for a in function.args.kwonlyargs]
         if name not in positional + keyword_only or self._passed_elsewhere(function):
@@ -1018,14 +1141,16 @@ class _CalleeReader:
         outer = self.scope.get(id(function))
         defaults = dict(zip(positional[len(positional) - len(function.args.defaults):], function.args.defaults))
         defaults.update((arg, d) for arg, d in zip(keyword_only, function.args.kw_defaults) if d is not None)
-        values = [(defaults[name], outer, True)] if name in defaults else []
+        values = [(defaults[name], outer, True, self)] if name in defaults else []
         passed = self._decorates(function) and positional[:1] == [name]
-        for call, shift in self._callers(function):
+        callers = [(self, call, shift) for call, shift in self._callers(function)]
+        callers += [(reader, call, 0) for reader, call in self._foreign_calls(function)]
+        for reader, call, shift in callers:
             passed = True
-            scope = self.scope.get(id(call))
+            scope = reader.scope.get(id(call))
             for keyword in call.keywords:
                 if keyword.arg == name or keyword.arg is None:
-                    values.append((keyword.value, scope, keyword.arg is not None))
+                    values.append((keyword.value, scope, keyword.arg is not None, reader))
             if name not in positional:
                 continue
             # a method called on its class (`Cls.m(obj, a)`) shifts by one less
@@ -1033,9 +1158,9 @@ class _CalleeReader:
             starred = next((i for i, a in enumerate(call.args) if isinstance(a, ast.Starred)), len(call.args))
             for position, arg in enumerate(call.args):
                 if isinstance(arg, ast.Starred):
-                    values.append((arg.value, scope, False))
+                    values.append((arg.value, scope, False, reader))
                 elif position in indexes or position >= starred:
-                    values.append((arg, scope, True))
+                    values.append((arg, scope, True, reader))
         return values if passed else None
 
     def _param_may_be(self, function, name):
@@ -1045,7 +1170,7 @@ class _CalleeReader:
         values = self._param_values(function, name)
         if values is None:
             return True
-        return any(self.may_be(v, s) if whole else self.element_may_be(v, s) for v, s, whole in values)
+        return any(r.may_be(v, s) if whole else r.element_may_be(v, s) for v, s, whole, r in values)
 
     def _returns(self, function):
         return [
@@ -1235,7 +1360,7 @@ class _CalleeReader:
             return False
         if kind == "param":
             values = self._param_values(*value)
-            return values is None or any(self.element_may_be(v, s) for v, s, _whole in values)
+            return values is None or any(r.element_may_be(v, s) for v, s, _whole, r in values)
         return True
 
     def may_be(self, node, scope):
@@ -1317,11 +1442,15 @@ def _callee_readers(paths) -> list:
         parsed.append((path, ast.parse(text), compile(text, str(path), "exec")))
     # To a fixed point, so a name re-exported through any number of modules
     # (`from origin import X` in a module another imports X from) is read.
+    def read():
+        readers = [_CalleeReader(tree, code, imported) for _path, tree, code in parsed]
+        _join_readers([path for path, _tree, _code in parsed], [tree for _path, tree, _code in parsed], readers)
+        return readers
+
     imported: dict = {}
     while True:
         found = {}
-        for path, tree, code in parsed:
-            reader = _CalleeReader(tree, code, imported)
+        for (path, _tree, _code), reader in zip(parsed, read()):
             found[Path(path).stem] = {
                 name for (key, name), sources in reader.sources.items()
                 if key is None and any(reader.source_may_be(s) for s in sources)
@@ -1329,7 +1458,7 @@ def _callee_readers(paths) -> list:
         if found == imported:
             break
         imported = found
-    return [(path, tree, _CalleeReader(tree, code, imported)) for path, tree, code in parsed]
+    return [(path, tree, reader) for (path, tree, _code), reader in zip(parsed, read())]
 
 
 def unread_bindings(paths) -> list:
@@ -1358,7 +1487,8 @@ def call_result_callees(paths) -> list:
     file returns, read from its returns. FAIL CLOSED: an element of another
     container or of one filled after its literal (`rows.append(...)`, a
     subscript store, `.update`), a parameter no call in the file passes or of a function the
-    file hands elsewhere, a `with` target, and a binding no form reads are
+    file hands elsewhere or another scanned file imports and does not only call, a `with` target,
+    and a binding no form reads are
     taken to be one.
 
     ADVERSARIAL-ONLY, not read (no good-faith edit writes them to call a

@@ -238,9 +238,10 @@ _OPENS_NO_STORE = {
 
 def test_each_exemption_opens_no_store(tmp_path, monkeypatch):
     """Every exemption is run, in a repository with a store beside it, with
-    `sqlite3.connect` and `sqlite3.Connection` refused. RED WHEN an exempt
-    member opens a store through sqlite by any route, or an exemption is
-    added without a call here.
+    `sqlite3.connect` and `sqlite3.Connection` refused. Each refusal is
+    recorded as well as raised, so an open inside a handler that swallows
+    the raise is still seen. RED WHEN an exempt member opens a store through
+    either name, or an exemption is added without a call here.
 
     NOT COVERED: a store read as a plain file (`open`, `read_bytes`), and a
     connection class reached under another name than the two refused."""
@@ -258,7 +259,10 @@ def test_each_exemption_opens_no_store(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     memory = PACTMemory(session_id="s", db_path=store)
 
+    opened = []
+
     def refused(*args, **kwargs):
+        opened.append(args)
         raise AssertionError(f"a store was opened: {args!r}")
 
     monkeypatch.setattr(db_sqlite3, "Connection", refused)
@@ -267,8 +271,11 @@ def test_each_exemption_opens_no_store(tmp_path, monkeypatch):
     monkeypatch.setattr(db_sqlite3, "connect", refused)
     with pytest.raises(AssertionError, match="a store was opened"):
         memory.get_status()  # control: the refusal reaches a method that opens one
+    assert len(opened) >= 2, opened  # control: both refusals above were recorded
+    del opened[:]
     for name, call in _OPENS_NO_STORE.items():
         call(memory)
+        assert opened == [], (name, opened)
 
 
 class TestNoDecoratedMethodIsAGenerator:

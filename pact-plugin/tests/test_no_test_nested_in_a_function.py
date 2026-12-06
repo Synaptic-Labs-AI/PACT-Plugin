@@ -17,7 +17,9 @@ bare name. A mixin whose only collected subclass is in another module is
 reported, a `TestCase` subclass reached through an imported base of another
 name is not recognised, and an `__init__` or `__test__` inherited from an
 imported base is not seen. A `python_classes` or `python_functions` setting
-other than pytest's default is not read.
+other than pytest's default is not read. Only files named `test_*.py` are
+read: a test written in a `conftest.py` or a fixtures module is not seen
+(by convention neither holds tests).
 Used by: the test suite; no production code imports it.
 """
 

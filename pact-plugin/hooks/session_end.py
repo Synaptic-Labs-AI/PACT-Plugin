@@ -835,7 +835,10 @@ _LEDGER_LOCK_PAUSE_SECONDS = 0.05
 
 def _lock_ledger_bounded(fd: int, wait: bool = True) -> bool:
     """Take the exclusive lock on `fd` within the bounded retry, or in one
-    attempt when `wait` is False; False when another holder kept it."""
+    attempt when `wait` is False; False when another holder kept it. A busy
+    lock is not a fault: the append answers False with nothing recorded, and
+    the folder is kept for the next reap, which under many session ends at
+    once is the expected answer for a few of them."""
     attempts = _LEDGER_LOCK_ATTEMPTS if wait else 1
     for attempt in range(attempts):
         try:
@@ -949,12 +952,13 @@ def _append_ledger_line(
     FIFO from hanging the hook on open. The append and any compaction run
     under an exclusive lock, so concurrent session ends do not interleave.
     The written line is flushed to disk before the answer, since the caller
-    removes the session's folder on True. A write that fails partway, or a
+    removes the session's folder on True; when this call created the
+    ledger, its folder's entry is flushed too. A write that fails partway, or a
     line that cannot be flushed, is cut back, so no partial line remains, and
     answers False, as any failure before the line was written does; a
     failure after it (the compaction) answers True.
     """
-    written = False
+    written = created = False
     try:
         ledger = slug_dir / PRUNE_LEDGER_NAME
         try:
@@ -962,7 +966,7 @@ def _append_ledger_line(
                 _note_fault(faults, _NOT_A_REGULAR_FILE)
                 return False
         except FileNotFoundError:
-            pass
+            created = True
         try:
             fd = _open_locked_ledger(ledger, wait)
         except _LedgerNotRegular:
@@ -981,6 +985,10 @@ def _append_ledger_line(
         try:
             before = os.fstat(fd).st_size
             data = line.encode("utf-8")
+            # Each append reads the reader's window again (up to
+            # `_PRUNE_LEDGER_KEEP_BYTES`) and flushes, once per reaped
+            # folder. That is a cost only for a slug with thousands of aged
+            # folders, and the hook runs async, so no session waits on it.
             tail = _read_ledger_tail(fd, before)
             if b"\n" + data in b"\n" + tail:
                 return True
@@ -997,6 +1005,10 @@ def _append_ledger_line(
                 # not known to be kept; cut back to the last whole line.
                 os.ftruncate(fd, before)
                 raise
+            if created:
+                # The first line of a new ledger: its directory entry must be
+                # on disk too, or a crash loses the file with the folder.
+                _fsync_directory(ledger.parent)
             written = True
             if landed is not None:
                 landed.append(True)

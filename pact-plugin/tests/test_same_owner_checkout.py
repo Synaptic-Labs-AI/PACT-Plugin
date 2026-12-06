@@ -198,14 +198,11 @@ def test_a_symlinked_pin_is_not_read(tmp_path):
     assert checkout_is_same_owner(str(same_url), ID, URL) is True, "judged by its url"
 
 
+@pytest.mark.requires_non_root
 def test_a_pin_that_cannot_be_read_keeps_the_checkout_a_rival(tmp_path):
     """Unlike a pin the resolver ignores, a pin file this process may not
     read answers nothing about the checkout, so it stays a rival even when
     its url matches (fail closed)."""
-    import os
-
-    if os.geteuid() == 0:
-        pytest.skip("root reads a file with no read permission")
     assert_outside_repository(tmp_path)
     clone = make_repo(tmp_path / "b" / "proj", remote=URL)
     pin = clone / ".git" / "pact-project-id"
@@ -325,43 +322,42 @@ def test_the_file_reader_never_answers_where_read_origin_declines(tmp_path, arra
         assert found is None, (arrange, origin)
 
 
-@pytest.mark.parametrize("pin, expected", [
-    ("github.com/Acme/Widget", "github.com/acme/widget"),
-    ("www.github.com/Acme/Widget", "github.com/acme/widget"),
-    ("github.com:8443/Acme/Caf%C3%A9", "github.com:8443/acme/caf%C3%A9"),
+# pin, the id it is read as, and the id GitHub's https remote for the same
+# host and port gets (None where GitHub serves no https there). Written out
+# per row, not asked of the resolver's own "is this endpoint served" rule.
+@pytest.mark.parametrize("pin, expected, https_remote", [
+    ("github.com/Acme/Widget", "github.com/acme/widget", "github.com/acme/widget"),
+    ("www.github.com/Acme/Widget", "github.com/acme/widget", "github.com/acme/widget"),
+    ("github.com:8443/Acme/Caf%C3%A9", "github.com:8443/acme/caf%C3%A9", "github.com:8443/acme/caf%C3%A9"),
     # A port some scheme takes as its default is dropped (an id holds no
     # scheme), and a port-less ssh.github.com is github.com.
-    ("github.com:443/Acme/Widget", "github.com/acme/widget"),
-    ("github.com:22/Acme/Widget", "github.com/acme/widget"),
-    ("ssh.github.com:443/Acme/Widget", "github.com/acme/widget"),
-    ("ssh.github.com/Acme/Widget", "github.com/acme/widget"),
-    ("ssh.github.com:2222/Acme/Widget", "ssh.github.com:2222/Acme/Widget"),
-    ("www.github.com:8443/Acme/Widget", "www.github.com:8443/Acme/Widget"),
-    ("gitlab.com/Acme/Widget", "gitlab.com/Acme/Widget"),
+    ("github.com:443/Acme/Widget", "github.com/acme/widget", "github.com/acme/widget"),
+    ("github.com:22/Acme/Widget", "github.com/acme/widget", None),
+    ("ssh.github.com:443/Acme/Widget", "github.com/acme/widget", None),
+    ("ssh.github.com/Acme/Widget", "github.com/acme/widget", None),
+    ("ssh.github.com:2222/Acme/Widget", "ssh.github.com:2222/Acme/Widget", "ssh.github.com:2222/Acme/Widget"),
+    ("www.github.com:8443/Acme/Widget", "www.github.com:8443/Acme/Widget", "www.github.com:8443/Acme/Widget"),
+    ("gitlab.com/Acme/Widget", "gitlab.com/Acme/Widget", "gitlab.com/Acme/Widget"),
     # A host is case-insensitive in a pin as in a remote.
-    ("GitHub.com/Acme/Widget", "github.com/acme/widget"),
-    ("WWW.GitHub.com/Acme/Widget", "github.com/acme/widget"),
-    ("GITHUB.COM:8443/Acme/Widget", "github.com:8443/acme/widget"),
-    ("GitLab.com/Acme/Widget", "gitlab.com/Acme/Widget"),
+    ("GitHub.com/Acme/Widget", "github.com/acme/widget", "github.com/acme/widget"),
+    ("WWW.GitHub.com/Acme/Widget", "github.com/acme/widget", "github.com/acme/widget"),
+    ("GITHUB.COM:8443/Acme/Widget", "github.com:8443/acme/widget", "github.com:8443/acme/widget"),
+    ("GitLab.com/Acme/Widget", "gitlab.com/Acme/Widget", "gitlab.com/Acme/Widget"),
 ])
-def test_a_pin_takes_githubs_spelling_rules(pin, expected):
+def test_a_pin_takes_githubs_spelling_rules(pin, expected, https_remote):
     """A github.com or port-less www.github.com pin is folded as its remote
     would be (a ported github.com path is lower-cased too); a ported www or
     another host is kept as written. The resolver and the sibling check share
-    this rule. The https remote is checked against the pin only on the rows
-    whose host and port GitHub serves; the other rows pin the pin's rule
-    alone."""
+    this rule. Where GitHub serves https on the pin's host and port, the
+    https remote gets the pin's id; where it serves none (port 22, and
+    ssh.github.com on 443) the remote gets no id and the pin's rule stands
+    alone. RED WHEN a pin and its https remote name two buckets."""
     from scripts import project_identity as pi
     from scripts.database import pin_file_value
 
     assert pin_file_value((pin + "\n").encode()) == (expected, None)
-    hostport = pin.split("/", 1)[0].lower()
-    host, _, port = hostport.partition(":")
-    port = "" if port == "443" else port
-    if expected.startswith("github.com/") and not pi._github_endpoint_unserved("https", host, port):
-        # The https remote naming the same host and port, where GitHub serves
-        # one, gets the pin's id.
-        assert pi.normalize_remote_url("https://" + pin) == expected
+    assert pi.normalize_remote_url("https://" + pin) == https_remote
+    assert https_remote in (expected, None)
 
 
 @pytest.mark.parametrize("pin", [
@@ -629,4 +625,18 @@ def test_a_pin_path_that_is_no_readable_file_keeps_the_checkout_a_rival(tmp_path
         os.mkfifo(pin)
     else:
         pin.write_bytes(b"#" * (GIT_FILE_LIMIT + 1))
-    assert checkout_is_same_owner(str(clone), ID, URL) is False
+    # A reader that opens the FIFO blocking waits for a writer: the bounded
+    # join fails this test instead of hanging the run.
+    import threading
+
+    answers = []
+    reader = threading.Thread(
+        target=lambda: answers.append(checkout_is_same_owner(str(clone), ID, URL)), daemon=True)
+    reader.start()
+    reader.join(timeout=10)
+    if reader.is_alive():
+        release = os.open(pin, os.O_RDWR | os.O_NONBLOCK)  # end the blocked open
+        reader.join(timeout=1)
+        os.close(release)
+        pytest.fail(f"the pin reader blocked on a {kind} for 10 s")
+    assert answers == [False]

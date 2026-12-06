@@ -5,8 +5,10 @@ resolved through `git rev-parse --git-common-dir` — never a literal `.git`
 join. An in-tree `.pact/project-id` is IGNORED because it is plantable by a
 clone, a tarball or a vendor copy.
 
-Each arm names the defect it would catch. Every fixture is a REAL repository:
-the seam under test is what git answers, not what a mock says.
+Each arm names the defect it would catch. Every repository is a REAL one:
+the seam under test is what git answers, not what a mock says. What some
+arms patch is not git: the user memory directory, and the override reader's
+`open`, wrapped so one arm can observe the handle.
 """
 
 from __future__ import annotations

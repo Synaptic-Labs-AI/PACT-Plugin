@@ -184,23 +184,69 @@ def test_the_model_runs_at_most_limit_times_past_text_less_memories(tmp_path, mo
     assert set(_vectors(store)) == {f"m{index:02d}" for index in range(5)}
 
 
+def test_stranded_vectors_move_when_ram_is_low(tmp_path, monkeypatch):
+    """The move runs no model, so the low-RAM gate (which exists for the
+    model) does not postpone it. RED WHEN the pass returns at the gate with
+    the vector still under the old id."""
+    store = _store(tmp_path, [("a", "text a", "new")], [("a", "old", _blob(1.0))])
+
+    def model(text):
+        raise AssertionError("the model ran below the RAM floor")
+
+    monkeypatch.setattr(embedding_catchup, "get_available_ram_mb", lambda: 1.0)
+    monkeypatch.setattr(embedding_catchup, "generate_embedding", model)
+    with store_scope(store):
+        result = embedding_catchup.embed_pending_memories()
+    assert result["skipped_ram"] is True and result["processed"] == 0, result
+    assert _vectors(store) == {"a": ("new", _blob(1.0))}
+
+
+def test_a_store_with_no_vector_table_is_not_asked_for_its_vectors(tmp_path, monkeypatch, caplog):
+    """The model-free housekeeping runs on every pass. With no vector table
+    there is nothing to move or remove. RED WHEN either step queries the
+    absent table (the error is swallowed, so it shows only as a debug line)."""
+    import logging
+
+    store = _store(tmp_path, [("a", "text a", "new")], [])
+    with db_connection(store) as conn:
+        load_sqlite_vec(conn)  # dropping a vec0 table needs its module
+        conn.execute("DROP TABLE vec_memories")
+        conn.commit()
+    monkeypatch.setattr(embedding_catchup, "get_available_ram_mb", lambda: 1.0)
+    with caplog.at_level(logging.DEBUG, logger=embedding_catchup.logger.name), store_scope(store):
+        result = embedding_catchup.embed_pending_memories()
+    assert result["skipped_ram"] is True, result  # control: the pass ran to the gate
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("Skipping embedding catch-up" in message for message in messages), messages  # control: debug lines are captured
+    assert not [message for message in messages if "vec_memories" in message], messages
+
+
+def test_a_stranded_vector_in_a_store_that_fails_its_check_is_not_moved(tmp_path, monkeypatch, no_ram_gate):
+    """The move is a write, so it is held to the integrity check as every
+    other catch-up write is."""
+    store = _store(tmp_path, [("a", "text a", "new")], [("a", "old", _blob(1.0))])
+    monkeypatch.setattr(embedding_catchup, "_store_integrity_fault", lambda: "the store failed its check")
+    with store_scope(store):
+        result = embedding_catchup.embed_pending_memories()
+    assert result["failed"] is True and "failed its check" in result["error"], result
+    assert _vectors(store) == {"a": ("old", _blob(1.0))}
+
+
 def test_a_pending_query_that_fails_after_a_move_is_not_reported_as_no_work(
     tmp_path, monkeypatch, no_ram_gate
 ):
-    """A stranded vector is moved, then the pending question is asked again
-    and cannot be answered. RED WHEN that empty answer is read as "nothing to
+    """A stranded vector is moved, then the pending question is asked and
+    cannot be answered. RED WHEN that empty answer is read as "nothing to
     do" and the result carries no reason."""
     store = _store(
         tmp_path,
         [("moved", "text a", "new"), ("pending", "text b", "new")],
         [("moved", "old", _blob(1.0))],
     )
-    real, asked = embedding_catchup.get_unembedded_memories, []
+    asked = []
 
     def pending(**kwargs):
         asked.append(kwargs)
-        if len(asked) == 1:
-            return real(**kwargs)
         return embedding_catchup.UnembeddedResult(
             reason=embedding_catchup.UnembeddedResult.QUERY_FAILED
         )
@@ -209,7 +255,7 @@ def test_a_pending_query_that_fails_after_a_move_is_not_reported_as_no_work(
     monkeypatch.setattr(embedding_catchup, "generate_embedding", lambda text: [0.5] * EMBEDDING_DIM)
     with store_scope(store):
         result = embedding_catchup.embed_pending_memories()
-    assert len(asked) == 2, asked
+    assert len(asked) == 1, asked  # the move comes first, so the question is asked once
     assert result["unembedded_unknown"] == embedding_catchup.UnembeddedResult.QUERY_FAILED, result
     assert _vectors(store)["moved"][0] == "new"
 

@@ -313,15 +313,27 @@ def _has_text_clause(schema_sql: Optional[str]) -> str:
     return f" AND ({' OR '.join(tests)})"
 
 
+def _has_vector_table(conn: Any) -> bool:
+    """Whether the store has its vector table. Asked before the housekeeping
+    that reads it, which runs on every pass: a store with no vector table has
+    nothing to move or remove, and asking it anyway raised on each pass."""
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='vec_memories'"
+    ).fetchone() is not None
+
+
 def _move_stranded_vectors(project_id: Optional[str] = None) -> int:
     """Move each vector stored under a project id other than its memory's to
     the memory's id, with the SAME stored blob: no model runs and no batch
     size applies. Covers `project_id` when given and the projects a read
-    covers, as the pending query does. Returns how many moved; a failure
-    moves none (nothing is committed) and never raises."""
+    covers, as the pending query does. A store that fails its integrity
+    check is not written. Returns how many moved; a failure moves none
+    (nothing is committed) and never raises."""
     moved = 0
     try:
         with db_connection() as conn:
+            if not _has_vector_table(conn):
+                return 0
             load_sqlite_vec(conn)
             query = (
                 "SELECT m.id, m.project_id FROM memories m "
@@ -338,7 +350,10 @@ def _move_stranded_vectors(project_id: Optional[str] = None) -> int:
                     return 0
                 query += f" AND m.project_id IN ({', '.join('?' for _ in scope)})"
                 params.extend(scope)
-            for memory_id, project in conn.execute(query, params).fetchall():
+            stranded = conn.execute(query, params).fetchall()
+            if not stranded or _store_integrity_fault() is not None:
+                return 0
+            for memory_id, project in stranded:
                 vector = conn.execute(
                     "SELECT embedding FROM vec_memories WHERE memory_id = ?", (memory_id,)
                 ).fetchone()
@@ -390,6 +405,8 @@ def _remove_vectors_without_memory(project_id: Optional[str], limit: int) -> int
     removed = 0
     try:
         with db_connection() as conn:
+            if not _has_vector_table(conn):
+                return 0
             load_sqlite_vec(conn)
             found = _vectors_without_memory(conn, project_id, limit)
             if not found or _store_integrity_fault() is not None:
@@ -557,12 +574,11 @@ _INTEGRITY_PASSED: set = set()
 def _vector_table_ready() -> bool:
     """Whether the store has its vector table, creating it first when it can
     (`ensure_initialized`, outside a read)."""
-    query = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='vec_memories'"
     with db_connection() as conn:
-        if conn.execute(query).fetchone() is not None:
+        if _has_vector_table(conn):
             return True
         ensure_initialized(conn)
-        return conn.execute(query).fetchone() is not None
+        return _has_vector_table(conn)
 
 
 def embed_pending_memories(
@@ -598,8 +614,12 @@ def embed_pending_memories(
         "unembedded_unknown": None,
     }
 
-    # Housekeeping that needs no model, so it runs whatever the RAM is.
+    # Housekeeping that needs no model, so it runs whatever the RAM is. A
+    # VECTOR STRANDED UNDER ANOTHER PROJECT ID (a rekey that could not open
+    # the vector table) is moved, not re-embedded; what is still pending after
+    # the move is what the model runs for.
     _remove_vectors_without_memory(project_id, limit)
+    _move_stranded_vectors(project_id)
 
     # Check RAM before starting
     available_ram = get_available_ram_mb()
@@ -647,19 +667,6 @@ def embed_pending_memories(
     if not read_only_scope_active() and not _vector_table_ready():
         result["unembedded_unknown"] = UnembeddedResult.NO_VECTOR_TABLE
         return result
-
-    # A VECTOR STRANDED UNDER ANOTHER PROJECT ID (a rekey that could not open
-    # the vector table) is moved, not re-embedded; what is still pending after
-    # the move is what the model runs for.
-    if _move_stranded_vectors(project_id):
-        unembedded = get_unembedded_memories(project_id=project_id, limit=limit)
-        # The second asking is read as the first is: an answer that could
-        # not be given is not "nothing pending".
-        if not getattr(unembedded, "answerable", True):
-            result["unembedded_unknown"] = unembedded.reason
-            return result
-        if not unembedded:
-            return result
 
     logger.debug(f"Found {len(unembedded)} unembedded memories to process")
 

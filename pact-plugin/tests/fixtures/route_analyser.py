@@ -285,7 +285,9 @@ class _DetectionGraph:
         """(owning module, class name) when `func`, as `module` sees it, names
         a top-level project class whose building runs only code the census
         reads: no class keyword (`metaclass=`), no decorator, no
-        `__new__`, `__init_subclass__` or `__class_getitem__`, and every base
+        `__new__`, `__init_subclass__` or `__class_getitem__`, no
+        `__setattr__` and no property setter (either runs when `__init__`
+        stores an attribute, and the census does not follow it), and every base
         either from outside the project (`Exception`,
         `sqlite3.OperationalError`; `NamedTuple` is left to the record-class
         reason) or itself a plain class. Building one runs the `__init__`
@@ -313,8 +315,10 @@ class _DetectionGraph:
                 return None
             if self.project_name(root, owned[0]) is not None and self.plain_class(base, owned[0], depth + 1) is None:
                 return None
-        if any(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-               and item.name in ("__new__", "__init_subclass__", "__class_getitem__") for item in node.body):
+        if any(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
+                   item.name in ("__new__", "__init_subclass__", "__class_getitem__", "__setattr__")
+                   or any(isinstance(d, ast.Attribute) and d.attr == "setter" for d in item.decorator_list)
+               ) for item in node.body):
             return None
         return owned
 
@@ -541,10 +545,12 @@ class _DetectionGraph:
         return bool(values) and all(value is not None and literal(value) for value in values)
 
     def _owner_class(self, module: str, function):
-        """The name of the class of `module` whose body defines `function`."""
-        for name, node in self.classes.get(module, {}).items():
-            if any(item is function for item in node.body):
-                return name
+        """The qualified name of the class of `module`, at any depth
+        (`Outer.Inner`), whose body defines `function`."""
+        for classes in self.class_names.get(module, {}).values():
+            for name, node in classes.items():
+                if any(item is function for item in node.body):
+                    return name
         return None
 
     @staticmethod
@@ -1369,8 +1375,9 @@ def _env_reads(node, module: str, function: str, graph: "_DetectionGraph"):
     THE ANCHOR is every reference to an environment mapping or function
     (`_ENV_MAPPINGS`, `_ENV_FUNCTIONS`, in any import form) and every name
     bound to one, in the module (`_ENV = os.environ`) or the function (an
-    assignment, or a parameter default such as `env=os.environ`), followed
-    to a fixed point. Each occurrence is READ, ACCEPTED or REPORTED:
+    assignment, or a parameter default such as `env=os.environ`; for a pass
+    opening, an assignment anywhere in the function that holds the `with`),
+    followed to a fixed point. Each occurrence is READ, ACCEPTED or REPORTED:
     - READ: a mapping's subscript, the first argument of a lookup method
       (`_ENV_KEY_METHODS`), the left side of an `in` test, the first
       argument of a function anchor, or each `$NAME`/`${NAME}` of a constant
@@ -1395,7 +1402,10 @@ def _env_reads(node, module: str, function: str, graph: "_DetectionGraph"):
             parents[id(child)] = parent
     bound = set(graph.env_aliases.get(module, ()))
     bindings = []
-    for sub in ast.walk(node):
+    # A pass opening is a part of its function (`_pass_openings`): a name the
+    # function binds outside the `with` is the same name inside its block.
+    opened_in = getattr(node, "opened_in", None)
+    for sub in [*ast.walk(node), *(ast.walk(opened_in) if opened_in is not None else ())]:
         if isinstance(sub, (ast.Assign, ast.AnnAssign)) and sub.value is not None:
             targets = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
             bindings.append(([t.id for t in targets if isinstance(t, ast.Name)], sub.value))
@@ -1662,12 +1672,22 @@ def _pass_openings(graph) -> dict:
             body = [statement for node in statements for statement in node.body]
             if not graph.load(module):
                 continue
+            # A module is read by its name (`_DetectionGraph._path`), and a
+            # root's own `__init__.py` shares the name `__init__` with every
+            # other root's: an opening there would be read against whichever
+            # file the name finds first.
+            assert graph._files[module] == path, (
+                f"{path} opens a pass, and its module name {module!r} names {graph._files[module]}"
+            )
 
             def opening_def(statements):
                 made = ast.FunctionDef(
                     name=f"{name} <pass opening>", args=function.args, decorator_list=[], returns=None,
                     type_params=[], body=statements,
                 )
+                # `_env_reads` takes the environment aliases the function binds
+                # outside the `with` from here.
+                made.opened_in = function
                 return ast.copy_location(made, function)
 
             key = (module, f"{name} <pass opening>")
@@ -1947,7 +1967,7 @@ def route_inputs() -> dict:
     (`PASS_SETUPS`: `detection_pass`, its join branch included, and
     `git_results_pass`) and every place a memory script or a hook opens that
     pass (`_pass_openings`: the `with` statements of `cli.main`,
-    `PACTMemory.__init__` and `backlog.main`, with the blocks they run, the
+    `PACTMemory.__init__`, `PACTMemory.sync` and `backlog.main`, with the blocks they run, the
     memory CLI's command handler read as every command `_COMMANDS` holds,
     and every method of a class one of them builds), through every function
     they call in the project's own modules (the memory scripts and
@@ -1967,7 +1987,8 @@ def route_inputs() -> dict:
     arguments at its call sites; `("cwd",)` and `("home",)` for the process
     and home directories; and `("call", NAME)` for every call from the two
     detection modules into another project module, NAME as spelled at the
-    call. `("cwd",)` is raised by an explicit `Path.cwd()` or `os.getcwd()`
+    call, or the definition's `module.name` when one spelled name reaches
+    two definitions (`_call_conditions`). `("cwd",)` is raised by an explicit `Path.cwd()` or `os.getcwd()`
     only: an implicit read of the working directory (a relative path
     resolved, git run with no `-C`) is not seen, a limit the explicit
     readers on the detection path keep moot today. Every occurrence of the environment is read or reported
@@ -2090,7 +2111,7 @@ def route_inputs() -> dict:
     for module in (*DETECTION_MODULES, *(module for module, _name in PASS_SETUPS)):
         graph.load(module)
     openings = _pass_openings(graph)
-    reached, pending, outward = set(), [DETECTION_ENTRY, *PASS_SETUPS, *openings], {}
+    reached, pending, outward = set(), [DETECTION_ENTRY, *PASS_SETUPS, *openings], []
     # A class a pass opening builds runs its code with no call node the walk sees
     # (`__init__`, `__enter__`, `__exit__`, a logging callback): read every method.
     pending += [method for methods in graph.opening_classes.values() for method in methods]
@@ -2132,7 +2153,7 @@ def route_inputs() -> dict:
         for expression, target in graph.references(scope, module):
             if module in DETECTION_MODULES and target[0] not in DETECTION_MODULES:
                 spelled = (qualified_name(expression, graph.aliases[module]) or "").rpartition(".")[2]
-                outward.setdefault(("call", spelled), set()).add(f"{module}.py:{expression.lineno}")
+                outward.append((spelled, target, f"{module}.py:{expression.lineno}"))
             pending.append(target)
         for name in imports_in(module, scope):
             read_module(name)
@@ -2203,7 +2224,7 @@ def route_inputs() -> dict:
                 add(("env", graph.constants[module][read.id]), f"{site}:{read.lineno}")
             elif isinstance(read, ast.Name) and read.id in params(node) and all(
                 kind == "param" for kind, _value in graph._bindings(node, name=read.id)
-            ):
+            ) and not _taken_by_a_nested_def(node, read):
                 # A parameter the function never rebinds holds what its
                 # callers pass; a rebound one is reported below instead.
                 parameter_keys.setdefault(key, set()).add(params(node).index(read.id))
@@ -2231,9 +2252,55 @@ def route_inputs() -> dict:
                 f"{module}.py")
     for condition, site in _unresolved_opening_locals(graph):
         add(condition, site)
-    for condition, sites in outward.items():
+    for condition, (_targets, sites) in _call_conditions(outward).items():
         found.setdefault(condition, set()).update(sites)
     return {condition: sorted(sites) for condition, sites in found.items()}
+
+
+def _call_conditions(calls) -> dict:
+    """{("call", NAME): ({definition}, {site, ...})} for calls given as
+    (name as spelled, definition, site). NAME is the name as spelled while
+    every call spelled so reaches one definition. When one spelled name
+    reaches two (`database.load` and `graph.load`, both called `load`),
+    each is named `module.name`, so a NOT_A_ROUTE row judges one definition
+    and a first call to a second definition of a listed name leaves the old
+    row naming nothing and two conditions unjudged.
+
+    LIMIT: a test drives a condition by the bare name it patches
+    (`_RecordingMonkeyPatch`), so a `module.name` condition is never read
+    as driven and always needs its own row."""
+    by_name = {}
+    for spelled, target, site in calls:
+        by_name.setdefault(spelled, {}).setdefault(target, set()).add(site)
+    return {
+        ("call", spelled if len(targets) == 1 else ".".join(target)): ({target}, sites)
+        for spelled, targets in by_name.items() for target, sites in targets.items()
+    }
+
+
+def _taken_by_a_nested_def(function, read) -> bool:
+    """Whether the name `read` sits in a def or lambda nested in `function`
+    that takes a parameter of that name: there it holds what the nested
+    function's callers pass, not `function`'s own parameter."""
+    import ast
+
+    def inside(scope, taken):
+        for child in ast.iter_child_nodes(scope):
+            if child is read:
+                return taken
+            here = taken
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                declared = child.args
+                here = taken or read.id in {
+                    arg.arg for arg in [*declared.posonlyargs, *declared.args, *declared.kwonlyargs,
+                                        *filter(None, (declared.vararg, declared.kwarg))]
+                }
+            found = inside(child, here)
+            if found is not None:
+                return found
+        return None
+
+    return bool(inside(function, False))
 
 
 def _env_from_call_sites(graph, scanned, parameter_keys: dict) -> list:
@@ -2262,7 +2329,10 @@ def _env_from_call_sites(graph, scanned, parameter_keys: dict) -> list:
                 continue
             target = graph.target(node, key[0])
             if target is None and isinstance(node.func, ast.Attribute) and node.func.attr in methods:
-                # `other.read(key)`: a method of that name on a receiver no rule types.
+                # `other.read(key)`: a method of that name on a receiver no rule
+                # types. Keyed on the method name alone, so a call of another
+                # class's method of that name is reported too: over-reporting
+                # is the fail-closed direction, and the row is then named.
                 loose.append((methods[node.func.attr], "perhaps called through an untyped receiver",
                               f"{key[0]}.py:{node.lineno}"))
             if target not in parameter_keys:
@@ -2281,7 +2351,10 @@ def _env_from_call_sites(graph, scanned, parameter_keys: dict) -> list:
                 if names[position] in keywords:
                     argument = keywords[names[position]]
                 elif position < len(positional):
-                    argument = node.args[index] if 0 <= index < len(node.args) else None
+                    # A starred argument at or before the index fills an
+                    # unknown number of parameters, so no argument is paired.
+                    argument = node.args[index] if 0 <= index < len(node.args) and not any(
+                        isinstance(given, ast.Starred) for given in node.args[:index + 1]) else None
                 else:
                     argument = None
                 if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
@@ -2367,8 +2440,10 @@ class _RecordingMonkeyPatch(pytest.MonkeyPatch):
             self.driven.add(("call", name))
 
     def setattr(self, target, *args, **kwargs):
-        # `setattr("module.name", value)` or `setattr(obj, "name", value)`.
-        self._record_attribute(target, None if isinstance(target, str) and len(args) == 1 else args[0])
+        # `setattr("module.name", value)` or `setattr(obj, "name", value)`,
+        # with `name` and `value` by position or by keyword.
+        dotted = isinstance(target, str) and len(args) <= 1 and "value" not in kwargs
+        self._record_attribute(target, None if dotted else args[0] if args else kwargs["name"])
         super().setattr(target, *args, **kwargs)
 
     def chdir(self, path):
@@ -2614,6 +2689,8 @@ def _one_runner_problems(trees: dict) -> tuple:
     for group in [*([entry for entry in asked if entry[1] is not None and _same_question(entry[1], signature)]
                     + unknown for signature in known), unknown]:
         ways = {(extras, timeout) for _site, _signature, extras, timeout in group}
+        # Sorted only so the message reads the same on every run (a set has
+        # no order); the order of the ways says nothing about them.
         if len(ways) > 1:
             problems.append(
                 f"{', '.join(site for site, *_rest in group)}: sites of one question run it different ways: "
@@ -2649,15 +2726,35 @@ _SUBPROCESS_RUNNERS = frozenset({
 })
 
 
+def _os_launchers() -> frozenset:
+    """Each way the `os` module starts a command: `system`, `popen` and
+    every `exec*`, `spawn*` and `posix_spawn*` this Python defines."""
+    import os
+
+    return frozenset(
+        f"os.{name}" for name in dir(os)
+        if name in ("system", "popen") or name.startswith(("exec", "spawn", "posix_spawn"))
+    )
+
+
 def _store_work_git_questions(graph) -> tuple:
     """(questions, reached) for the memory CLI's command work: `reached` is
     every def the census graph reaches from each PACTMemory method other than
     `__init__` and each `cli` command handler (`cmd_*`), loading modules as it
     goes; `questions` is each call there that runs git, as (module, def key,
-    call): a call of `answered_once`, `run_git` or a subprocess runner."""
+    call): a call of `answered_once`, `run_git`, a subprocess runner or an
+    `os` launcher (`_os_launchers`), by its name or through a local or
+    module-level name bound to one (`runner = subprocess.run`).
+
+    NOT COVERED: `asyncio.create_subprocess_exec` and
+    `asyncio.create_subprocess_shell`, `pty.spawn`, `multiprocessing`, and
+    a launcher held in an attribute or a container (`self.run =
+    subprocess.run`, `RUNNERS["git"]`); no memory script or hook uses one."""
     import ast
 
     from fixtures.identity_git import qualified_name
+
+    os_launchers = _os_launchers()
 
     def calls(key):
         node = graph.defs[key]
@@ -2666,9 +2763,18 @@ def _store_work_git_questions(graph) -> tuple:
             if id(func) in by_func:
                 yield by_func[id(func)], target
 
-    def runs_git(call, module):
-        name = qualified_name(call.func, graph.aliases.get(module, {})) or ast.unparse(call.func)
-        return name.rpartition(".")[2] in _GIT_RUNNERS or name in _SUBPROCESS_RUNNERS
+    def launcher(expression, module):
+        name = qualified_name(expression, graph.aliases.get(module, {})) or ast.unparse(expression)
+        return name.rpartition(".")[2] in _GIT_RUNNERS or name in _SUBPROCESS_RUNNERS or name in os_launchers
+
+    def runs_git(call, module, scope):
+        if launcher(call.func, module):
+            return True
+        if not isinstance(call.func, ast.Name):
+            return False
+        held = [value for _kind, value in graph._bindings(scope, name=call.func.id)]
+        held += graph.bindings.get(module, {}).get(call.func.id, [])
+        return any(isinstance(value, (ast.Name, ast.Attribute)) and launcher(value, module) for value in held)
 
     roots = [key for key in list(graph.defs) if key[0] == "memory_api"
              and key[1].startswith("PACTMemory.") and key[1] != "PACTMemory.__init__"]
@@ -2683,7 +2789,7 @@ def _store_work_git_questions(graph) -> tuple:
     questions = []
     for key in sorted(reached):
         for call in ast.walk(graph.defs[key]):
-            if isinstance(call, ast.Call) and runs_git(call, key[0]):
+            if isinstance(call, ast.Call) and runs_git(call, key[0], graph.defs[key]):
                 questions.append((key[0], key, call))
     return questions, reached
 
@@ -4305,14 +4411,66 @@ def _flow_allowed(not_a_route: dict, condition, sink) -> bool:
             and not_a_route.get(condition, "").endswith(_AFTER_DETECTION_ASKS))
 
 
+# The connection and cursor methods that run a statement on the store.
+_STORE_STATEMENTS = frozenset({"execute", "executemany", "executescript"})
+
+
+def _store_reading_conditions(graph, conditions) -> set:
+    """Each `("call", NAME)` of `conditions` that reads or writes the store,
+    read from the code and not from its NOT_A_ROUTE reason: a call from a
+    detection module to a function of another project module that runs a
+    statement on the store (`_STORE_STATEMENTS`), itself or through any
+    function it reaches (`_DetectionGraph.references`).
+
+    NOT COVERED: a condition that names no function (`<call to no function
+    ...>`, a method on an object the census cannot type), whose store work
+    is known by its reason alone; and a statement run through another
+    method name, or by a function reached only as a value the graph does
+    not follow."""
+    import ast
+
+    from fixtures.identity_git import qualified_name
+
+    calls = []
+    for (module, _name), node in list(graph.defs.items()):
+        if module not in DETECTION_MODULES:
+            continue
+        for expression, target in graph.references(node, module):
+            if target[0] not in DETECTION_MODULES:
+                spelled = (qualified_name(expression, graph.aliases[module]) or "").rpartition(".")[2]
+                calls.append((spelled, target, None))
+    targets = {condition: found for condition, (found, _sites) in _call_conditions(calls).items()}
+    runs, reads = {}, set()
+
+    def runs_statement(key):
+        if key not in runs:
+            runs[key] = any(isinstance(node, ast.Attribute) and node.attr in _STORE_STATEMENTS
+                            for node in ast.walk(graph.defs[key]))
+        return runs[key]
+
+    for condition in conditions:
+        seen, pending = set(), list(targets.get(condition, ()))
+        while pending:
+            key = pending.pop()
+            if key in seen or not graph.load(key[0]) or key not in graph.defs:
+                continue
+            seen.add(key)
+            if runs_statement(key):
+                reads.add(condition)
+                break
+            pending += [target for _expression, target in graph.references(graph.defs[key], key[0])]
+    return reads
+
+
 def _store_work_git_taint(not_a_route: dict, inputs: dict) -> tuple:
     """(questions, problems, allowed, graph): each git question the memory
     CLI's command work asks (`_store_work_git_questions`); each problem, as
     (question site, source site, conditions, trace path); and each allowed
     flow, as (condition, sink call site). A problem is a call at a site
-    (`route_inputs`' `module.py:line`) of a store-work condition (its
-    NOT_A_ROUTE reason ends with `_AFTER_DETECTION` or
-    `_AFTER_DETECTION_ASKS`) that one trace back from every question's
+    (`route_inputs`' `module.py:line`) of a store-work condition (one the
+    code shows reading the store, `_store_reading_conditions`, whatever its
+    reason says, or one whose NOT_A_ROUTE reason ends with `_AFTER_DETECTION`
+    or `_AFTER_DETECTION_ASKS`) that one trace back from every question's
     arguments reaches (`_traced_sources`), or a place that trace cannot
     follow, whose conditions are `(("unresolved", why),)`. One trace serves
     every question, so a source is reported once, under the first question
@@ -4328,6 +4486,7 @@ def _store_work_git_taint(not_a_route: dict, inputs: dict) -> tuple:
     questions, _reached = _store_work_git_questions(graph)
     store_work = {condition for condition, reason in not_a_route.items()
                   if reason.endswith(_AFTER_DETECTION) or reason.endswith(_AFTER_DETECTION_ASKS)}
+    store_work |= _store_reading_conditions(graph, inputs)
     tainted_sites = {}
     for condition, sites in inputs.items():
         if condition in store_work:

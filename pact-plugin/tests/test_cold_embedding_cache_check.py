@@ -43,6 +43,8 @@ def _summary(output: str) -> str:
 
 # Skips and one error; pytest prints "N deselected" only when N is not zero.
 _COLD_SUMMARY = re.compile(r"[1-9][0-9]* skipped(?:, [0-9]+ deselected)?, 1 error in ")
+# The same selection on a warm cache: passes and nothing else.
+_WARM_SUMMARY = re.compile(r"[1-9][0-9]* passed(?:, [0-9]+ deselected)? in ")
 
 
 @pytest.mark.parametrize(("summary", "matches"), [
@@ -57,11 +59,28 @@ def test_the_cold_summary_pattern_reads_both_selections(summary, matches):
     assert bool(_COLD_SUMMARY.match(summary)) is matches
 
 
+@pytest.mark.parametrize(("summary", "matches"), [
+    ("4 passed, 40 deselected in 2.10s", True),
+    ("4 passed in 2.10s", True),
+    ("3 passed, 1 skipped, 40 deselected in 2.10s", False),
+    ("3 passed, 1 error in 2.10s", False),
+])
+def test_the_warm_summary_pattern_reads_both_selections(summary, matches):
+    """Control for `_WARM_SUMMARY`, as for the cold one."""
+    assert bool(_WARM_SUMMARY.match(summary)) is matches
+
+
 def test_a_cold_cache_refuses_one_test_with_the_warm_command(tmp_path):
     """RED WHEN the marked tests of a cold-cache run each fail on their own
     assertion or fixture (or reach the network): the run must show one
     setup error that carries the command, and skips for the rest."""
-    rc, output = _marked_run({"HF_HOME": str(tmp_path / "hf"), "HF_HUB_OFFLINE": "1"})
+    # Both names of the cache: `HF_HUB_CACHE`, where a developer exports it,
+    # is read before `HF_HOME`, and would hand the nested run a warm cache.
+    rc, output = _marked_run({
+        "HF_HOME": str(tmp_path / "hf"),
+        "HF_HUB_CACHE": str(tmp_path / "hf" / "hub"),
+        "HF_HUB_OFFLINE": "1",
+    })
 
     summary = _summary(output)
     assert _COLD_SUMMARY.match(summary), output
@@ -79,7 +98,7 @@ def test_a_warm_cache_runs_every_marked_test():
     selection."""
     rc, output = _marked_run({})
 
-    assert re.match(r"[1-9][0-9]* passed, [0-9]+ deselected", _summary(output)), output
+    assert _WARM_SUMMARY.match(_summary(output)), output
     assert rc == 0, output
     assert cache_check.warm_command() not in output, output
 

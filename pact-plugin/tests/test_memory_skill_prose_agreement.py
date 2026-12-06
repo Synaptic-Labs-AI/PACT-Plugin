@@ -14,7 +14,9 @@ whitespace is collapsed on both sides, so a re-wrap or a backtick change does
 not red an arm. Each pin is a substring: an arm reds when its pinned text
 is deleted or changed. A change to the same sentence outside the pinned text
 (a negation placed before it, a qualifier after it) is not seen, so a pin
-starts at its sentence's subject wherever the sentence is the claim.
+starts at its sentence's subject wherever the sentence is the claim. A
+negative pin (`not in`) catches only the retired wording it spells out; any
+other rewording of the same claim passes it.
 """
 
 import re
@@ -41,39 +43,61 @@ def _flatten(text: str) -> str:
 
 
 def _body_lines(path: Path) -> list:
-    """The file's lines with every markdown heading line removed. A line
-    inside a code fence (``` or ~~~) is kept whatever it starts with: a `#`
-    there is a shell comment, not a heading. A fence closes only on its own
-    marker: the other marker inside it is fence content."""
+    """The file's lines with every markdown heading line removed. A heading
+    is a `#` run indented by at most three spaces: deeper is an indented code
+    line. A line inside a code fence (``` or ~~~) is kept whatever it starts
+    with: a `#` there is a shell comment, not a heading. A fence closes only
+    on a line of its own marker with nothing after it: the other marker, or
+    its own marker followed by a word, is fence content."""
     lines, fence = [], None
     for line in path.read_text(encoding="utf-8").splitlines():
         stripped = line.lstrip()
         marker = next((m for m in ("```", "~~~") if stripped.startswith(m)), None)
-        if marker is not None and fence in (None, marker):
-            fence = None if fence else marker
-        elif fence is None and re.match(r"#{1,6}(\s|$)", stripped):
+        if fence is None and marker is not None:
+            fence = marker
+        elif fence is not None and marker == fence and not stripped.strip(marker[0] + " \t"):
+            fence = None
+        elif fence is None and len(line) - len(stripped) <= 3 and re.match(r"#{1,6}(\s|$)", stripped):
             continue
         lines.append(line)
     return lines
 
 
-
-def test_body_lines_keeps_a_hash_line_inside_either_fence(tmp_path):
-    """Control for `_body_lines`: a `#` line inside a ``` or ~~~ fence is
-    kept, and a heading outside one is dropped. RED WHEN a ~~~ fence is not
-    seen and its shell comment is read as a heading."""
+def test_body_lines_reads_headings_and_fences_as_markdown_does(tmp_path):
+    """The one control for `_body_lines`. RED WHEN a heading outside a fence
+    is kept, a `#` line inside either fence is dropped, a fence is closed by
+    the other marker or by its own marker followed by a word, a `#word` or a
+    four-space `#` line is read as a heading, or a heading indented by three
+    spaces is kept."""
     page = tmp_path / "page.md"
-    page.write_text("# Title\n```\n# a\n```\n~~~\n# b\n~~~\ntext\n", encoding="utf-8")
-    assert _body_lines(page) == ["```", "# a", "```", "~~~", "# b", "~~~", "text"]
+    page.write_text(
+        "# Title\nProse.\n```bash\n# a shell comment\n~~~\n```python\n# still inside\n```\n"
+        "~~~\n# b\n```\n~~~\n## Section\n#hashtag\n    # indented code\n   # Indented heading\ntext\n",
+        encoding="utf-8",
+    )
+    assert _body_lines(page) == [
+        "Prose.", "```bash", "# a shell comment", "~~~", "```python", "# still inside", "```",
+        "~~~", "# b", "```", "~~~", "#hashtag", "    # indented code", "text",
+    ]
 
 
-def test_body_lines_closes_a_fence_only_on_its_own_marker(tmp_path):
-    """RED WHEN a ~~~ line inside a ``` fence closes it: the `#` line after
-    it would be dropped as a heading, and the heading after the real close
-    would be kept as fence content."""
-    page = tmp_path / "page.md"
-    page.write_text("```\n~~~\n# kept\n```\n# Dropped\ntext\n", encoding="utf-8")
-    assert _body_lines(page) == ["```", "~~~", "# kept", "```", "text"]
+def _git_failing_the_origin_read(folder: Path, real_git: str) -> Path:
+    """`folder`, holding a `git` that fails only `config --get-all
+    remote.origin.url` and hands every other call to the real git. No layout
+    makes that read fail while `rev-parse` succeeds, so this is the one way
+    to reach that cause."""
+    import os
+
+    folder.mkdir()
+    (folder / "git").write_text(
+        "#!/bin/sh\n"
+        'case "$*" in *"--get-all remote.origin.url"*) exit 2;; esac\n'
+        f'exec "{real_git}" "$@"\n',
+        encoding="utf-8",
+    )
+    os.chmod(folder / "git", 0o755)
+    return folder
+
 
 def _table_row(path: Path, first_cell: str) -> str:
     """The one table row whose first cell is `first_cell`, flattened."""
@@ -127,7 +151,7 @@ class TestDeclineReasonIsDocumentedAsEmitted:
         assert "{reason, override}" not in _body(SKILL).lower()
 
     @pytest.mark.parametrize("token", DECLINE_TOKENS)
-    def test_each_cause_is_named_in_the_row(self, token):
+    def test_each_cause_is_named_in_the_field_list(self, token):
         assert token in _show_fields()
 
     REASON_LIST_START = "reason is one of "
@@ -675,6 +699,7 @@ class TestLegacyScopeStatesAreDocumented:
         from fixtures.identity_git import make_repo
 
         assert "when the store does not exist yet" in _body(SKILL)
+        assert "it creates and changes no store" in _body(SKILL)
         repo = make_repo(tmp_path / "proj", remote="https://github.com/o/proj.git")
         home = tmp_path / "memory-home"
         env = dict(os.environ, PACT_TEST_MEMORY_DIR=str(home), CLAUDE_PROJECT_DIR=str(repo))
@@ -737,7 +762,8 @@ class TestLegacyScopeStatesAreDocumented:
                 clause = _unproven_cause(reason, {**base, **variant}, "proj")
                 clauses.add(clause)
                 assert not re.search(r"\bso\b", clause), (reason, clause)
-        foreign = {clause for clause in clauses if "file rows lie in" in clause}
+        # Every count here is 1, so the verb is singular.
+        foreign = {clause for clause in clauses if "file rows lies in" in clause}
         assert len(foreign) == 3, foreign  # control: every branch of the foreign-rows clause ran
 
     def test_unproven_is_not_read_and_names_its_command(self):
@@ -1438,18 +1464,7 @@ def null_rig(tmp_path_factory):
     mem.mkdir()
     store = mem / "memory.db"
     real_git = shutil.which("git")
-    shim = base / "shim"
-    shim.mkdir()
-    # Only the origin read fails; every other git call is the real one.
-    # No layout makes `git config --get-all remote.origin.url` fail while
-    # `rev-parse` succeeds, so this is the one way to reach that cause.
-    (shim / "git").write_text(
-        "#!/bin/sh\n"
-        'case "$*" in *"--get-all remote.origin.url"*) exit 2;; esac\n'
-        f'exec "{real_git}" "$@"\n',
-        encoding="utf-8",
-    )
-    os.chmod(shim / "git", 0o755)
+    shim = _git_failing_the_origin_read(base / "shim", real_git)
     cli_path = SCRIPTS / "cli.py"
     plain_path = os.pathsep.join((os.path.dirname(real_git), "/usr/bin", "/bin"))
 
@@ -1528,7 +1543,7 @@ def routed_matrix(null_rig):
     Every route in `identity_routes.ROUTES` is pointed at every cell. A route
     reaches a cell when its own rung answered. A declaration cell names a
     missing directory, so a route that must enter it cannot address it and is
-    skipped. Any other raise is recorded in `errors`, a route whose rung did
+    recorded in `skipped`. Any other raise is recorded in `errors`, a route whose rung did
     not answer in `unreached`, and a reached route that bound instead of
     declining in `bound`, with whether git, run as the route ran it, finds no
     repository (the route then cannot see the cause it was pointed at).
@@ -1538,7 +1553,7 @@ def routed_matrix(null_rig):
 
     from fixtures import identity_routes as routes
 
-    cells, errors, unreached, bound = {}, {}, {}, {}
+    cells, errors, unreached, bound, skipped = {}, {}, {}, {}, set()
     runs = 0
     for (cause, layout), (cwd, declared, shimmed) in null_rig.layouts.items():
         target = cwd if declared is None else declared
@@ -1557,7 +1572,9 @@ def routed_matrix(null_rig):
                     detected = fn(mp, target, elsewhere)
                 except Exception as exc:  # recorded and asserted on, not hidden
                     unaddressable = isinstance(exc, FileNotFoundError) and not os.path.exists(target)
-                    if not (declared is not None and unaddressable):
+                    if declared is not None and unaddressable:
+                        skipped.add((cause, layout, route))
+                    else:
                         errors[(cause, layout, route)] = repr(exc)
                     continue
                 # Ask git where the route was pointed: its cwd, unless the
@@ -1583,7 +1600,7 @@ def routed_matrix(null_rig):
                 record.get("reason"), record.get("override_path"),
                 null_rig.outside[(cause, layout)],
             )
-    return {"cells": cells, "errors": errors, "unreached": unreached, "bound": bound}
+    return {"cells": cells, "errors": errors, "unreached": unreached, "bound": bound, "skipped": skipped}
 
 
 @pytest.fixture(scope="module")
@@ -1784,15 +1801,30 @@ class TestNullOverridePathIsMeasured:
     # The reached cells that bind instead of declining, each with why: a
     # bind anywhere else is a dropped decline, whether or not git can see a
     # repository there.
+    # A declared directory that is gone cannot be entered, so a route that
+    # must start inside it has no cell. The record route never enters it.
+    EXPECTED_SKIPS = {
+        ("declaration_unresolved", "own", route) for route in (
+            "cwd marker",
+            "cwd marker (ceiling one level down)",
+            "git root",
+            "git root (subdirectory)",
+            "git root (via symlinked cwd)",
+            "user setting over a cwd marker (forced)",
+        )
+    }
+
     EXPECTED_BINDS = {
-        ("no_working_tree", "own", "cwd marker"):
-            "a bare repository holds no .git marker, so the walk under the ceiling finds none",
-        ("no_working_tree", "own", "cwd marker (ceiling one level down)"):
-            "a bare repository holds no .git marker, so the walk under the ceiling finds none",
-        ("no_working_tree", "own", "user setting over a cwd marker (forced)"):
-            "the walk finds no marker in the bare repository, so the user setting answers",
-        ("declaration_unresolved", "own", "worktree identity record (forced)"):
-            "the forced record check names the plain folder the declaration missed",
+        # A bare repository holds no .git marker, so the walk under the
+        # ceiling finds none.
+        ("no_working_tree", "own", "cwd marker"),
+        ("no_working_tree", "own", "cwd marker (ceiling one level down)"),
+        # The walk finds no marker in the bare repository, so the user
+        # setting answers.
+        ("no_working_tree", "own", "user setting over a cwd marker (forced)"),
+        # The forced record check names the plain folder the declaration
+        # missed.
+        ("declaration_unresolved", "own", "worktree identity record (forced)"),
     }
 
     def test_a_route_binds_only_where_git_finds_no_repository(self, routed_matrix):
@@ -1803,7 +1835,14 @@ class TestNullOverridePathIsMeasured:
         excuse any bind there."""
         seen = {cell for cell, hidden in routed_matrix["bound"].items() if not hidden}
         assert seen == set(), f"bound although git finds the repository: {seen}"
-        assert set(routed_matrix["bound"]) == set(self.EXPECTED_BINDS), sorted(routed_matrix["bound"])
+        assert set(routed_matrix["bound"]) == self.EXPECTED_BINDS, sorted(routed_matrix["bound"])
+
+    def test_only_the_named_routes_cannot_address_a_missing_declaration(self, routed_matrix):
+        """RED WHEN a route that used to answer for a declared directory that
+        is gone starts raising `FileNotFoundError` there, or one of the
+        routes that must enter the directory stops raising: either way the
+        set of cells nothing measured has changed."""
+        assert routed_matrix["skipped"] == self.EXPECTED_SKIPS, sorted(routed_matrix["skipped"])
 
     def test_every_route_and_every_cell_is_measured(self, null_rig, null_cells):
         from fixtures import identity_routes as routes
@@ -1826,7 +1865,9 @@ class TestNullOverridePathIsMeasured:
 
     def test_the_causes_built_in_one_layout_are_the_named_ones(self, null_rig):
         """RED WHEN a cause is measured on a single layout and the class text
-        does not say so."""
+        does not say so. It compares this module's layout table with
+        `ONE_LAYOUT_CAUSES`, both test-side: no change to production code
+        can red it."""
         layouts = {}
         for cause, layout in null_rig.layouts:
             layouts.setdefault(cause, set()).add(layout)
@@ -1848,7 +1889,10 @@ class TestNullOverridePathIsMeasured:
         """The clause claims EVERY outside-store cell is null for a pathed
         cause; such a cell that prints a path falsifies it."""
         if self.OUTSIDE_PHRASE not in self._clause():
-            pytest.skip("the clause makes no outside-store claim to check")
+            # No claim to check is right only when no cell is nulled by
+            # location; a clause dropped while such cells exist fails here.
+            assert not self._location_nulls(null_cells), "the outside-store clause is gone"
+            return
         always = self._always_null(null_cells)
         printed = {
             cell: path for cell, (_, path, outside) in null_cells.items()
@@ -2021,15 +2065,7 @@ def override_read_matrix(tmp_path_factory):
     T = TestNullOverridePathIsMeasured
     base_root = tmp_path_factory.mktemp("override_read_matrix")
     real_git = shutil.which("git")
-    shim = base_root / "shim"
-    shim.mkdir()
-    (shim / "git").write_text(
-        "#!/bin/sh\n"
-        'case "$*" in *"--get-all remote.origin.url"*) exit 2;; esac\n'
-        f'exec "{real_git}" "$@"\n',
-        encoding="utf-8",
-    )
-    os.chmod(shim / "git", 0o755)
+    shim = _git_failing_the_origin_read(base_root / "shim", real_git)
     good = "https://github.com/acme/{}.git"
 
     def with_sub(target):
@@ -2127,7 +2163,13 @@ def override_read_matrix(tmp_path_factory):
         if not toplevel or not git_dir:
             return False
         there = raw_git(toplevel, "rev-parse", "--absolute-git-dir")
-        return os.path.realpath(there or os.sep) != os.path.realpath(git_dir)
+        if os.path.realpath(there or os.sep) != os.path.realpath(git_dir):
+            return True
+        # Or the git dir records a work tree (`core.worktree`) and it is
+        # not the folder holding this `.git`: a pointer at a submodule's
+        # git dir written in another folder.
+        recorded = raw_git(str(target), "config", "--get", "core.worktree")
+        return recorded is not None and os.path.realpath(toplevel) != os.path.realpath(target)
 
     def properties(target, home):
         common = git_out(target, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -2135,7 +2177,7 @@ def override_read_matrix(tmp_path_factory):
         unlinked_admin = False
         if common and git_dir and os.path.realpath(git_dir) != os.path.realpath(common):
             back = os.path.join(git_dir, "gitdir")
-            linked = open(back, encoding="utf-8").read().strip() if os.path.isfile(back) else ""
+            linked = Path(back).read_text(encoding="utf-8").strip() if os.path.isfile(back) else ""
             unlinked_admin = os.path.realpath(linked) != os.path.realpath(os.path.join(target, ".git"))
         toplevel = git_out(target, "rev-parse", "--show-toplevel")
         # The session's checkout is HOME when the target is, or when git's
@@ -2146,7 +2188,8 @@ def override_read_matrix(tmp_path_factory):
             "home_root": os.path.realpath(target) == os.path.realpath(home) or (
                 toplevel is not None and os.path.realpath(toplevel) == os.path.realpath(home)
             ),
-            # git, asked at the top level it names, answers another git dir or none.
+            # git, asked at the top level it names, answers another git dir or
+            # none; or the git dir records a work tree that is not the target.
             "work_tree_elsewhere": work_tree_elsewhere(target),
         }
 
@@ -2404,7 +2447,8 @@ class TestOverrideIsReadOnEveryRouteItIsSaidToBe:
     def test_the_cli_envelope_reports_what_the_detection_set(self, override_cli_anchors):
         """The in-process value is the one `project-id show` emits, on the five
         routes the fixture runs through the CLI, for a read and a never-read
-        shape."""
+        shape. RED WHEN the CLI envelope stops copying `override_ignored`
+        from the detection."""
         assert {route for _shape, route in override_cli_anchors} == {
             "git root", "git root (subdirectory)", "CLAUDE_PROJECT_DIR",
             "CLAUDE_PROJECT_DIR (subdirectory)", "cwd marker",
@@ -2419,16 +2463,6 @@ class TestOverrideIsReadOnEveryRouteItIsSaidToBe:
             "an unusable file is reported as override_ignored and resolution "
             "continues without it."
         ) in _body(SKILL)
-
-
-def test_the_body_drops_headings_and_keeps_fenced_comments(tmp_path):
-    """`_body_lines` removes markdown headings, so a heading cannot satisfy
-    its own clause, and keeps a `#` line inside a code fence, which is a
-    shell comment the prose may document."""
-    doc = tmp_path / "doc.md"
-    doc.write_text("# Title\nProse.\n```bash\n# a shell comment\nrun it\n```\n## Section\n#hashtag\n",
-                   encoding="utf-8")
-    assert _body_lines(doc) == ["Prose.", "```bash", "# a shell comment", "run it", "```", "#hashtag"]
 
 
 _KEPT_TEXT_PINS = {

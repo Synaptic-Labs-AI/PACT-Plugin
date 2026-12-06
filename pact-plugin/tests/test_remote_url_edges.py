@@ -753,6 +753,7 @@ def test_a_loopback_remote_has_no_id_and_takes_the_folder_name(url):
     assert backlog._slug_from_remote_url(url) is None
 
 
+@pytest.mark.requires_embedding_backend
 def test_a_loopback_origin_saves_under_the_folder_name(tmp_path, monkeypatch, capfd):
     """The repro: origin ssh://git@127.0.0.1:2222/me/lh.git saved nothing
     (PROJECT_IDENTITY_UNRESOLVED). It now saves under the folder name, and
@@ -934,6 +935,100 @@ def test_a_bracketed_scp_github_port_github_serves_nothing_on_declines():
 ])
 def test_control_an_ipv6_literal_and_a_bare_scp_host_are_read_as_before(url, expected):
     assert pi.classify_remote_origin(url) == (pi.OUTCOME_CANONICAL, expected)
+
+
+@pytest.mark.parametrize("url", [
+    # No closing bracket: git takes `[github.comX` whole as the host.
+    "git@[github.comX:victim/repo.git",
+    "[host.example.comX:own/repo.git",
+    "git@[github.com:victim/repo.git",
+    "git@[example.com:22:o/r",
+    # A closing bracket that does not end the host.
+    "git@[host: 22]:o/r", "git@[host:2222]x:o/r", "git@[host:2222 ]:o/r",
+    "[host: 22]", "[host:2222]x", "[host:2222 ]",
+    # A stray, doubled or empty bracket.
+    "git@example.com]:o/r", "git@[example.com]]:o/r", "git@[[example.com]:o/r", "git@[]:o/r",
+])
+def test_a_bracketed_scp_host_that_is_not_one_closed_bracket_declines(url):
+    """Only a host that opens AND closes with a bracket is a bracketed host.
+    Any other keeps its brackets and declines as an invalid host name
+    (measured, git 2.56.1: `git@[github.comX:victim/repo.git` runs ssh with
+    the host `git@[github.comX`). RED WHEN the first and last character of
+    an unclosed host are dropped, so `[github.comX` takes the id of
+    `github.com`, another server's repository."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None)
+    assert pi.normalize_remote_url(url) is None
+    assert pi.unrepresentable_detail(url) == "its host is not a valid host name"
+
+
+@pytest.mark.parametrize("url", [
+    "ssh://git@[example.com/o/r", "ssh://git@[example.com:22/o/r", "https://[example.com/o/r",
+])
+def test_an_unclosed_bracket_in_a_url_host_is_named_an_invalid_host(url):
+    """RED WHEN the detail calls an unclosed bracket an IPv6 literal."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None)
+    assert pi.unrepresentable_detail(url) == "its host is not a valid host name"
+
+
+@pytest.mark.parametrize("url", [
+    "ssh://git@[example.com]/o/r", "ssh://git@[host:2222]/o/r", "https://[[example.com]]/o/r",
+    "ssh://git@[]/o/r", "ssh://git@[:22]/o/r", "git@[example.com]x:o/r", "git@[host:22:33]:o/r",
+    "git@[[example.com]]:o/r", "ssh://git@[2001:db8::1]x/o/r",
+])
+def test_brackets_round_no_address_are_named_an_invalid_host(url):
+    """RED WHEN the detail calls a bracketed name, a bracketed host and port
+    in a url, or a bracket with text after it an IPv6 literal."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None)
+    assert pi.unrepresentable_detail(url) == "its host is not a valid host name"
+
+
+@pytest.mark.parametrize("url", [
+    "ssh://git@[::ffff:192.0.2.1]/o/r", "ssh://git@[fe80::1%eth0]/o/r", "git@[::ffff:192.0.2.1]:o/r",
+])
+def test_control_an_unportable_ipv6_literal_keeps_its_own_detail(url):
+    """The neighbour: a real IPv6 literal that names no portable server is
+    still told so, and a portable one still resolves."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None)
+    assert pi.unrepresentable_detail(url).startswith("its host is an IPv6 literal")
+    assert pi.normalize_remote_url("ssh://git@[2001:db8::1]/o/r") == "[2001:db8::1]/o/r"
+
+
+@pytest.mark.parametrize("urls, expected", [
+    # The login's home, by every first character, a `?` included: git never
+    # sends that character.
+    (("git@host:x~/repo", "git@host:~~/repo", "git@host:?~/repo", "git@host: ~/repo",
+      "git@host:/~/repo", "git@host:~/repo", "ssh://git@host/~/repo"), "host/~git/repo"),
+    # Another user's home.
+    (("git@host:a~b/repo", "git@host:~b/repo", "ssh://git@host/~b/repo"), "host/~b/repo"),
+    (("host:x~/repo", "host:~/repo"), "host/~/repo"),
+    # CONTROL: an ssh:// url and an absolute scp path drop only the slash.
+    (("ssh://git@host/a~b/repo", "git@host:/a~b/repo"), "host/a~b/repo"),
+])
+def test_an_scp_path_whose_second_character_is_a_tilde_loses_its_first(urls, expected):
+    """git drops the first character of an scp path whose second is `~`,
+    whatever it is, and sends the rest (measured with a logging GIT_SSH, git
+    2.56.1 only: `host:x~/repo`, `host:?~/repo` and `host:~~/repo` send
+    `~/repo`; `host:a~b/repo` sends `~b/repo`; `ssh://host/a~b/repo`
+    sends `/a~b/repo`). RED WHEN `git@host:x~/repo` and `git@host:~/repo`,
+    one repository, get two ids, or `git@host:a~b/repo` shares the id of
+    the unrelated `ssh://git@host/a~b/repo`."""
+    assert {url: pi.normalize_remote_url(url) for url in urls} == dict.fromkeys(urls, expected)
+
+
+@pytest.mark.parametrize("url", [
+    # The character is not the first, so git sends it.
+    "git@host:x?~/repo", "git@host:?x~/repo", "git@host:~?/repo",
+    # Dropped once, and a second one is still sent.
+    "git@host:?~/re?po", "git@host:?~?/repo", "git@host:#~/repo#x", "git@host:;~/a;b",
+    # No tilde follows it.
+    "git@host:?", "git@host:?/repo",
+    # GitHub serves no home path, whatever is dropped.
+    "git@github.com:x~/repo", "git@github.com:?~/repo",
+])
+def test_a_dropped_first_character_excuses_no_other(url):
+    """Only the one character git drops is forgiven. RED WHEN a `?`, `#` or
+    `;` git does send, or a home path on GitHub, gets an id."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None)
 
 
 def test_the_detail_splits_a_url_authority_where_the_grammar_does():

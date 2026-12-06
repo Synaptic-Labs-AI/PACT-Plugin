@@ -29,7 +29,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from fixtures.hf_cache import assert_no_model_download, hf_cache_env
 from fixtures.identity_git import assert_outside_repository, make_repo
+
+# Every arm saves through the real CLI, which loads the embedding model.
+pytestmark = pytest.mark.requires_embedding_backend
 
 CLI = Path(__file__).resolve().parent.parent / "skills" / "pact-memory" / "scripts" / "cli.py"
 UPPER, LOWER = "gitlab.com/Group/Proj", "gitlab.com/group/proj"
@@ -59,6 +63,9 @@ def _child_env(home: Path) -> dict:
         "PYTHONDONTWRITEBYTECODE": "1",
         # The child's embedding marker goes where this test's does, not /tmp.
         "PACT_TEST_MARKER_DIR": os.environ["PACT_TEST_MARKER_DIR"],
+        # The home is new, so its model cache is empty: read the model from
+        # the cache this run uses, and never from the network.
+        **hf_cache_env(),
     }
 
 
@@ -74,6 +81,7 @@ def run(tmp_path):
             [sys.executable, str(CLI), *argv],
             cwd=str(repo), env=_child_env(home), capture_output=True, text=True, timeout=180,
         )
+        assert_no_model_download(home)
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout), result.stderr
 
@@ -167,6 +175,7 @@ def test_two_reads_in_one_process_print_the_notice_once(two_spellings, tmp_path)
         capture_output=True, text=True, timeout=180,
     )
     assert result.returncode == 0, result.stderr
+    assert_no_model_download(tmp_path / "home")
     expected = [{"id": UPPER, "memory_count": 1}]
     assert json.loads(result.stdout) == [expected, expected], result.stdout  # both reads found it
     assert result.stderr.count(CASE_NOTICE) == 1, result.stderr

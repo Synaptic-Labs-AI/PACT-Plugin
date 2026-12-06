@@ -729,7 +729,9 @@ def get_related_files(
     scope, so a scoped walk neither returns nor traverses into another
     project's file row. The START resolves to EVERY scoped row for the path,
     because a path can carry one file row per bucket. `project_id=None`
-    applies NO FILTER; an empty scope returns no rows.
+    applies NO FILTER to the neighbours, but the start file still resolves
+    through `get_file_ids`, where None means the NULL-project row for the
+    path and no other; an empty scope returns no rows.
 
     Args:
         conn: Active database connection.

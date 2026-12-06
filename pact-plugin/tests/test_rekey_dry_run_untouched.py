@@ -139,7 +139,9 @@ def _store_of(path, rows):
     conn.close()
 
 
-@pytest.mark.parametrize("shape", ["missing", "read_only", "full"])
+@pytest.mark.parametrize("shape", [
+    "missing", pytest.param("read_only", marks=pytest.mark.requires_non_root), "full",
+])
 def test_a_dry_run_whose_temporary_folder_fails_is_a_named_fault(tmp_path, monkeypatch, capfd, shape):
     """An unusable temporary folder (absent, not writable, or out of room)
     fails the dry run as REKEY_FAILED, exit 3, naming the folder; the store's
@@ -152,8 +154,6 @@ def test_a_dry_run_whose_temporary_folder_fails_is_a_named_fault(tmp_path, monke
     import sys
     import tempfile
 
-    if shape == "read_only" and os.geteuid() == 0:
-        pytest.skip("root writes into a read-only folder")
     assert_outside_repository(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     repo = make_repo(tmp_path / "proj", remote="https://github.com/me/proj.git")
@@ -205,17 +205,15 @@ def test_a_dry_run_whose_temporary_folder_fails_is_a_named_fault(tmp_path, monke
     assert not folder.exists() or list(folder.iterdir()) == []
 
 
+@pytest.mark.requires_non_root
 def test_a_dry_run_with_no_usable_temporary_folder_is_a_named_fault(tmp_path, monkeypatch, capfd):
     """Python's only candidate folder is read-only, so it finds no usable
     temporary folder at all. The dry run still fails as REKEY_FAILED, exit
     3, saying so, and leaves the store as it was. RED WHEN the failure
     handler asks Python for the folder again (that raises inside the
     handler and the command ends as SYSTEM_ERROR)."""
-    import os
     import tempfile
 
-    if os.geteuid() == 0:
-        pytest.skip("root writes into a read-only folder")
     assert_outside_repository(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     repo = make_repo(tmp_path / "proj", remote="https://github.com/me/proj.git")
@@ -230,6 +228,9 @@ def test_a_dry_run_with_no_usable_temporary_folder_is_a_named_fault(tmp_path, mo
     candidates = tempfile._candidate_tempdir_list
     only.chmod(0o500)
     tempfile.tempdir = None
+    # THE PRIVATE LIST IS REPLACED ON PURPOSE. Every candidate must be
+    # unusable, and the list holds /tmp, /var/tmp, /usr/tmp and the working
+    # directory whatever TMPDIR names, so no public setting reaches them all.
     tempfile._candidate_tempdir_list = lambda: [str(only)]
     try:
         code, envelope = _cli(argv, capfd)

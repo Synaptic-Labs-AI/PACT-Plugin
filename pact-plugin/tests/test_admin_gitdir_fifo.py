@@ -13,6 +13,7 @@ time limit (`_within`), which releases a blocked open before it fails.
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -93,12 +94,20 @@ _WITHOUT_THE_Z_LISTING = """
 import subprocess, sys
 from shared import project_scope
 real = project_scope.run_git
+ran = {"refused": 0, "fallback": 0}
 def run_git(args, **kwargs):
     if "worktree" in args and "-z" in args:
+        ran["refused"] += 1
         return subprocess.CompletedProcess(args, 129, b"", b"unknown switch")
     return real(args, **kwargs)
 project_scope.run_git = run_git
+read_admin_files = project_scope._worktree_paths_from_admin_gitdirs
+def fallback(checkout):
+    ran["fallback"] += 1
+    return read_admin_files(checkout)
+project_scope._worktree_paths_from_admin_gitdirs = fallback
 print(project_scope.memory_root_of(sys.argv[1])[0])
+print("refused", ran["refused"], "fallback", ran["fallback"], file=sys.stderr)
 """
 
 
@@ -106,9 +115,10 @@ print(project_scope.memory_root_of(sys.argv[1])[0])
 def test_the_old_git_listing_skips_a_fifo_admin_gitdir(tmp_path, kind):
     """Without `worktree list -z`, the listing reads each admin dir's `gitdir`
     file. A second worktree's file that is a FIFO is skipped, not waited on,
-    and the first worktree is still listed and verified. Control: the same
+    and the first worktree is still listed and verified. Controls: the same
     layout with a regular file gives the same answer, so the answer does not
-    depend on the FIFO."""
+    depend on the FIFO; and the `-z` listing was refused and the admin-file
+    listing ran, so the answer came through the path under test."""
     _admin_dir(tmp_path, "regular")
     main = tmp_path / "main"
     _git("worktree", "add", "-q", str(tmp_path / "wt2"), "-b", "w2", cwd=main)
@@ -123,6 +133,8 @@ def test_the_old_git_listing_skips_a_fifo_admin_gitdir(tmp_path, kind):
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == str(main.resolve()), result.stdout
+    refused, fallback = re.fullmatch(r"refused (\d+) fallback (\d+)", result.stderr.strip().splitlines()[-1]).groups()
+    assert int(refused) >= 1 and int(fallback) >= 1, result.stderr
 
 
 def _within(seconds, fifo, call):

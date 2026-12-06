@@ -177,6 +177,8 @@ def test_the_filesystem_root_contains_its_rows(tmp_path):
     (nothing is contained) or the nested-checkout walk is skipped."""
     assert_outside_repository(tmp_path)
     plain = tmp_path / "plain" / "a.py"
+    plain.parent.mkdir()
+    plain.write_text("", encoding="utf-8")
     nested = make_repo(tmp_path / "nested") / "a.py"
     assert _contained_by_root(str(plain), "/", {}, None) is True
     assert _contained_by_root("/a.py", "/", {}, None) is True

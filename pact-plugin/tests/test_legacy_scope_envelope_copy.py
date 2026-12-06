@@ -42,6 +42,7 @@ def test_status_and_save_hand_out_copies(tmp_path, monkeypatch):
     _poke(scope)
     assert repr(memory._legacy_scope_state) == before
     status = memory.get_status()["legacy_scope"]
+    assert status is not None  # or the second copy check pokes nothing
     before = repr(memory._legacy_scope_state)
     _poke(status)
     assert repr(memory._legacy_scope_state) == before

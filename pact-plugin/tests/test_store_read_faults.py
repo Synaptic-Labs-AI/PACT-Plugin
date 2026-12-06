@@ -60,7 +60,7 @@ def test_an_interrupted_write_is_a_fault_that_a_save_recovers(tmp_path):
     assert sorted(m.context for m in _memory(store).list()) == ["after", "kept"]
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root searches any directory")
+@pytest.mark.requires_non_root
 def test_a_directory_that_cannot_be_searched_is_a_fault(tmp_path):
     store = tmp_path / "locked" / "memory.db"
     store.parent.mkdir()

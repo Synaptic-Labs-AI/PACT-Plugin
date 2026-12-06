@@ -1,8 +1,10 @@
 """
 Location: pact-plugin/tests/test_sync_one_detection_pass.py
-Summary: `PACTMemory.sync` runs its reads in one detection pass, so a
-library caller's sync asks each git question and judges each read scope
-once, as a CLI command's does.
+Summary: `PACTMemory.sync` runs its reads in one detection pass: every
+listing and every store connection of a library caller's sync runs inside
+the same pass. The arm asks git nothing (the instance answered its git
+questions when it was built) and counts no scope judgment, so "asked once"
+and "judged once" are not pinned here.
 Used by: the test suite; no production code imports it.
 """
 

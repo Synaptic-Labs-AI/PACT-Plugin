@@ -513,9 +513,24 @@ class TestTheLineIsOnDiskBeforeTheFolderGoes:
         project, slug_dir = world
         entry = _session(slug_dir, project)
         events = self._watch(monkeypatch)
+        (slug_dir / LEDGER).write_text("")
         _reap(slug_dir)
         assert not entry.exists()
         assert events == [("fsync", (slug_dir / LEDGER).stat().st_ino), "rmtree"], events
+
+    def test_a_new_ledgers_folder_entry_is_flushed_before_the_folder_is_removed(self, world, monkeypatch):
+        """RED WHEN the first reap in a slug removes the folder while the new
+        ledger's directory entry is still only in the page cache, so a crash
+        loses the ledger file together with the folder it records."""
+        project, slug_dir = world
+        entry = _session(slug_dir, project)
+        assert not (slug_dir / LEDGER).exists()  # control: this reap creates it
+        events = self._watch(monkeypatch)
+        _reap(slug_dir)
+        assert not entry.exists()
+        assert events == [
+            ("fsync", (slug_dir / LEDGER).stat().st_ino), ("fsync", slug_dir.stat().st_ino), "rmtree",
+        ], events
 
     def test_a_line_that_cannot_be_flushed_keeps_the_folder(self, world, monkeypatch):
         """RED WHEN a failed flush still removes the folder, or leaves the

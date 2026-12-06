@@ -37,11 +37,17 @@ from fixtures.code_readers import (
     _stored_names,
     call_result_callees,
     chooser_elements,
+    dynamic_access_forms,
+    dynamic_reaches,
     module_string_constants,
     name_values,
     named_anchor_strings,
     unread_bindings,
 )
+# The parity module is imported here under its bare name, as other test
+# modules of this suite import one another, so pytest holds a second copy
+# of it. Only its pure readers are taken (source text in, a value out): no
+# fixture, and no state the two copies could disagree about.
 from test_identity_rung_parity import (
     IDENTITY_FUNCTIONS,
     _bindings,
@@ -50,6 +56,7 @@ from test_identity_rung_parity import (
     _identity_caller_files,
     _is_refusal,
     _own_code,
+    _return_kind,
 )
 
 # These read CPython's compiler error text. KNOWN LIMIT: a Python release
@@ -104,6 +111,30 @@ def test_a_parameter_a_caller_in_another_file_fills_is_read(tmp_path):
         "caller": "from callee import call\n\ndef make():\n    return print\n\ncall(make())\n",
     })
     assert [site[:2] for site in call_result_callees(paths)] == [("callee.py", 2)]
+
+
+@pytest.mark.parametrize("caller, reached", [
+    ('from helper import look\n\nprefix, suffix = "se", "p"\nlook(prefix + suffix)\n', True),
+    ('import helper\n\nhelper.look("se" + "p")\n', True),
+    ('from helper import look\n\nkept = look\n', True),
+    ('from helper import look\n\nlook("linesep")\n', False),
+], ids=["a computed name", "a computed name through the module", "the function is passed on",
+        "control: a constant name"])
+def test_a_parameter_is_read_from_the_calls_of_every_scanned_file(tmp_path, caller, reached):
+    """A helper's parameter is read from the calls in each scanned file that
+    imports the helper, not only its own file's. The helper's own file calls
+    it with a constant, so read alone its dynamic access reaches nothing; a
+    second file that passes a computed name, or does more with the helper
+    than call it, makes the access one that can reach the anchor. RED WHEN
+    one constant call in the helper's own file makes the parameter fully
+    known. Control: a second file passing another constant adds no reach."""
+    paths = _modules(tmp_path, {
+        "helper": 'import os\n\n\ndef look(name):\n    return getattr(os, name)\n\n\nSEP = look("pathsep")\n',
+        "caller": caller,
+    })
+    reaches = lambda files: dynamic_reaches(files, dynamic_access_forms(files), lambda kind, value: value == "sep")
+    assert reaches([tmp_path / "helper.py"]) == []
+    assert [site[:2] for site in reaches(paths)] == ([("helper.py", 5)] if reached else [])
 
 
 class TestEveryIdentityCallerIsCovered:
@@ -713,6 +744,35 @@ class TestEveryBindingFormOfADetailIsCounted:
             assert _is_refusal(defined["refusal"], defined, frozenset(), tree) is expected, module
 
 
+@pytest.mark.parametrize("annotation, returned, kind", [
+    ("Optional[str]", "return FOREIGN_GIT_DIR_DETAIL", "refusal"),  # control: a named detail
+    ("str | None", "return FOREIGN_GIT_DIR_DETAIL", "refusal"),
+    ("None | str", "return FOREIGN_GIT_DIR_DETAIL", "refusal"),
+    ("Optional[str]", 'return "a detail"', None),
+    ("Optional[str]", 'return f"a detail about {root}"', None),
+    ("str | None", 'return "a detail"', None),
+    ("Optional[str]", 'return FOREIGN_GIT_DIR_DETAIL if root else "a detail"', None),
+    # THE STATED LIMIT of `_return_kind`: a detail that reaches its return
+    # through a local name or a call is not told from an id or a path.
+    ("Optional[str]", 'detail = "a detail"\n    return detail', "not a predicate"),
+    ("Optional[str]", 'return "a detail about {}".format(root)', "not a predicate"),
+])
+def test_a_refusal_whose_detail_is_written_in_place_is_not_read_as_no_predicate(
+    annotation, returned, kind
+):
+    """A check that answers None or a detail is a refusal in either spelling
+    of its annotation; when its detail is a literal or an f-string written
+    in place, the layout walk cannot name the detail and reports the
+    function (kind None, with why). RED WHEN such a check is read as "not a
+    predicate", so a new layout check of that shape needs no layout."""
+    source = f"def check(root) -> {annotation}:\n    if root is None:\n        return None\n    {returned}\n"
+    function = ast.parse(source).body[0]
+    found, why = _return_kind(function, {"check": function})
+    assert found == kind, (source, why)
+    if kind is None:
+        assert "written in place" in why, why
+
+
 @pytest.mark.parametrize("form, body", [
     ("an alias of an alias", "def f():\n    a = main_repo_root\n    b = a\n    return b()\n"),
     ("a class attribute", "class C:\n    root = main_repo_root\n\n\ndef f():\n    return C.root()\n"),
@@ -800,8 +860,6 @@ def test_the_reader_cache_keeps_a_bounded_number_of_trees():
     """`code_readers._reader_for` builds one reader per tree and holds the
     last `_READERS_KEPT` trees. RED WHEN every tree ever read is held, or
     the same tree is read twice."""
-    import ast
-
     from fixtures import code_readers
 
     first = ast.parse("def f():\n    return 1\n")
@@ -834,8 +892,6 @@ def test_each_kept_text_pin_names_a_pin_here():
     """Every function here that pins Python source or docstring text is in
     `_KEPT_TEXT_PINS` with a reason, and every function listed there still
     pins it."""
-    import sys
-
     from fixtures.code_readers import kept_pin_mismatch
 
     assert kept_pin_mismatch(sys.modules[__name__], _KEPT_TEXT_PINS) == {"unlisted": [], "stale": []}

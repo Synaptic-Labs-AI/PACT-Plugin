@@ -238,7 +238,10 @@ class TestTheDetectorFindsNothingAfterAGuardedSave:
         """
         shredded = json.dumps(sorted({c.strip() for c in PROSE}))
         db_conn.execute(
-            "INSERT INTO memories (id, context, reasoning_chains) VALUES (?, ?, ?)",
+            # `created_at` and `updated_at` are given: the store's schema
+            # has no default for them.
+            "INSERT INTO memories (id, context, reasoning_chains, created_at, updated_at) "
+            "VALUES (?, ?, ?, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
             ("damaged", "control", shredded),
         )
         db_conn.commit()

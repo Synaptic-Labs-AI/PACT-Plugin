@@ -4,7 +4,9 @@ Summary: Pins the pact-memory module import boundaries with an AST scan: the
 store layer (database.py) never imports the identity canonicaliser
 (project_identity.py), and the canonicaliser never imports the API layer
 (memory_api.py). Function-level (lazy) imports count, because a lazy import
-crosses the boundary exactly as a top-level one does.
+crosses the boundary exactly as a top-level one does, and so does a call of
+`importlib.import_module` or `__import__` with the name written out. A name
+computed at run time (`import_module(prefix + name)`) is not read.
 Used by: the test suite; no production code imports it.
 
 database.py's pre-existing lazy import of memory_api (the CLAUDE.md sync
@@ -30,7 +32,9 @@ def imported_modules(source: str) -> set:
     import x`, `import project_identity`, `from . import project_identity`
     and `from scripts import project_identity` all give `project_identity`.
     A from-import's imported names are kept too, since any of them may be a
-    submodule; that can only add names."""
+    submodule; that can only add names. A call of `import_module` or
+    `__import__`, under any qualifier, gives the name its first argument
+    writes out as a string; any other argument gives nothing."""
     names = set()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
@@ -39,6 +43,14 @@ def imported_modules(source: str) -> set:
             if node.module:
                 names.add(node.module.rsplit(".", 1)[-1])
             names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.Call) and node.args:
+            called = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+            first = node.args[0]
+            if (
+                called in ("import_module", "__import__")
+                and isinstance(first, ast.Constant) and isinstance(first.value, str)
+            ):
+                names.add(first.value.rsplit(".", 1)[-1])
     return names
 
 
@@ -72,12 +84,21 @@ def test_module_does_not_import_across_its_boundary(importer, forbidden):
         "def f():\n    import scripts.project_identity as p\n",
         "from scripts import project_identity\n",
         "def f():\n    from scripts import config, project_identity as p\n",
+        "import importlib\nm = importlib.import_module('scripts.project_identity')\n",
+        "from importlib import import_module\nm = import_module('.project_identity', 'scripts')\n",
+        "def f():\n    return __import__('project_identity')\n",
     ],
 )
 def test_scanner_finds_every_import_form(source):
     """Positive control: each spelling of the import, top-level or lazy, is
     found, so a clean answer above is a scan that could have fired."""
     assert "project_identity" in imported_modules(source)
+
+
+def test_scanner_does_not_read_a_computed_name():
+    """The stated limit: a module named by an expression is not found."""
+    source = "import importlib\nm = importlib.import_module('scripts.' + 'project_identity')\n"
+    assert "project_identity" not in imported_modules(source)
 
 
 def test_scanner_reads_the_real_files():

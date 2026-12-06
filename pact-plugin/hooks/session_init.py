@@ -902,9 +902,10 @@ def _prune_ledger_fault_notice(project_dir: str) -> str | None:
     that it cannot be written (`pact_context.read_prune_ledger_fault`): every
     session folder past its age is kept until it can be. A record whose
     ledger can be written again, or whose slug folder is gone
-    (`pact_context.prune_ledger_writable`), is removed and gives no notice. Checks the resolved slug and the unresolved
-    basename, each with its unsafe characters replaced, as the reaper sweeps
-    both. Never raises."""
+    (`pact_context.prune_ledger_writable`), is removed and gives no notice.
+
+    Checks the resolved slug and the unresolved basename, each with its
+    unsafe characters replaced, as the reaper sweeps both. Never raises."""
     if not project_dir:
         return None
     with contextlib.suppress(Exception):

@@ -1870,13 +1870,32 @@ def _project_id_rekey(args, db_path) -> NoReturn:
     # docstring promises, not a defaulted move of a canonical bucket, so the
     # refusals below, which guard what a defaulted move would claim, do not
     # apply. The unresolved-identity refusal above still runs first.
-    def file_rows(table: str = "files") -> int:
-        # A store fault while counting is this command's failure, named as
-        # every other store fault of a rekey is.
+    @contextmanager
+    def reading_the_store():
+        # A store fault in one of this command's own reads of the store is
+        # this command's failure, named as every other store fault of a rekey
+        # is. Each reader below calls its read by name inside this, so the
+        # call stays one a reader of the code can follow.
         try:
-            return _bucket_file_rows(store, from_id, table)
+            yield
         except db_sqlite3.DatabaseError as exc:
             _exit_store_fault(exc, store, "REKEY_FAILED")
+
+    def file_rows(table: str = "files") -> int:
+        with reading_the_store():
+            return _bucket_file_rows(store, from_id, table)
+
+    def placed_split_of_the_bucket() -> dict:
+        with reading_the_store():
+            return _placed_split(memory, store, from_id)
+
+    def rows_of_the_bucket() -> int:
+        with reading_the_store():
+            return _bucket_rows(store, from_id)
+
+    def rows_of_the_bucket_under(roots: list, common) -> int:
+        with reading_the_store():
+            return _bucket_rows_under(store, from_id, roots, common)
 
     if target_defaulted and not noop:
         if is_canonical(from_id):
@@ -2015,7 +2034,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 ),
                 exit_code=1,
             )
-        placed_split = _placed_split(memory, store, from_id)
+        placed_split = placed_split_of_the_bucket()
     foreign_source = None
     canonical_foreign = False
     undetected_earlier = ""
@@ -2069,7 +2088,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 "is this submodule's pre-upgrade bucket, whose name its "
                 "superproject chooses, so it is not read here"
             )
-        elif not is_canonical(from_id) and _bucket_rows(store, from_id) and project_candidate_rows(
+        elif not is_canonical(from_id) and rows_of_the_bucket() and project_candidate_rows(
             {from_id: 1},
             current_id=memory._project_scope(),
             legacy_state=state,
@@ -2097,7 +2116,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 if memory._project_identity_root is not None and _store_present(store)
                 else ([], None)
             )
-            rows_here = _bucket_rows_under(store, from_id, roots, common) if roots else 0
+            rows_here = rows_of_the_bucket_under(roots, common) if roots else 0
             foreign_source = (
                 "is a canonical id that is neither this checkout's nor a "
                 "detected earlier id of it "
@@ -2133,7 +2152,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         # OFFERED ONLY WHEN IT MOVES SOMETHING, as the shared-bucket warning
         # offers it: a bucket with no memory placed here has the whole move
         # above as its only route.
-        if not args.only_placed_here and not _placed_split(memory, store, from_id)["placed"]:
+        if not args.only_placed_here and not placed_split_of_the_bucket()["placed"]:
             partial = (
                 " --only-placed-here would move nothing: no memory of the "
                 "bucket is placed in this checkout (every file row in it, or "
@@ -2341,6 +2360,13 @@ def _project_id_rekey(args, db_path) -> NoReturn:
     if counters.get("from_bucket_empty"):
         warnings.append(_empty_from_bucket(from_id))
     if args.apply and counters.get("vectors_pending", 0) > 0:
+        # THE WARNING BELOW PROMISES THE NEXT MEMORY COMMAND MOVES THE
+        # VECTORS. That move runs in the once-per-session catch-up, so the
+        # session's spent marker is cleared here for the next command to run
+        # it again.
+        from scripts.memory_init import clear_embedding_marker
+
+        clear_embedding_marker()
         warnings.append(
             _vectors_left_behind(
                 counters["vectors_pending"], bool(counters.get("vectors_unread"))
@@ -2449,9 +2475,17 @@ def _cli_examples(*lines: str) -> str:
 
 
 class _TeachParser(argparse.ArgumentParser):
-    """Usage errors stay argparse exit 2 and append one pasteable example."""
+    """Usage errors stay argparse exit 2 and append one pasteable example.
+
+    NO ABBREVIATED FLAG: a prefix of a flag (`--app` for `--apply`) is a
+    usage error on this parser and on every subparser made from it, so an
+    approval flag is given only when it is written out."""
 
     _teach_example = ""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
 
     def error(self, message):
         self.print_usage(sys.stderr)

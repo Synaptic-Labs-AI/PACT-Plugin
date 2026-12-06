@@ -447,6 +447,7 @@ def _vec_store(env):
     # As the store's own connections run: a move that breaks a reference fails.
     conn.execute("PRAGMA foreign_keys = ON")
     from helpers import create_test_schema
+    from test_store_rekey_contract import TEST_VEC_DDL  # compared with production's table there
 
     create_test_schema(conn)
     conn.enable_load_extension(True)
@@ -454,11 +455,7 @@ def _vec_store(env):
 
     sqlite_vec.load(conn)
     conn.enable_load_extension(False)
-    conn.execute(
-        "CREATE VIRTUAL TABLE vec_memories USING vec0("
-        "memory_id TEXT PRIMARY KEY, project_id TEXT PARTITION KEY, "
-        "embedding float[3])"
-    )
+    conn.execute(TEST_VEC_DDL)
     conn.execute(
         "INSERT INTO memories "
         "(id, context, project_id, session_id, created_at, updated_at) "
@@ -994,7 +991,8 @@ class TestRekeyCounterMeaning:
 
     A counter nobody asserts is free to drift, and a drifted counter is worse
     than an absent one: it reports a move that did not happen, or hides one
-    that did.
+    that did. The arms of this class are the specification of both counters:
+    a kept edge, a dropped orphan and an incident edge each have one.
     """
 
     def test_links_repointed_counts_every_examined_memory_link(self, rekey_env):
