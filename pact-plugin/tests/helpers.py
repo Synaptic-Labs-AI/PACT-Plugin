@@ -65,7 +65,8 @@ if (not isinstance(sys.executable, str) or not sys.executable
         "helpers.CHILD_PYTHON needs a non-empty absolute sys.executable; "
         f"got {sys.executable!r}. A bare name has no directory component "
         "and would name the working directory. A value containing NUL "
-        "cannot be used as a path."
+        "cannot be used as a path. Launch this process by an absolute "
+        "interpreter path instead."
     )
 try:
     _resolved_python = (  # guard-allow-raw-binding

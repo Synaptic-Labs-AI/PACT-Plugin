@@ -2398,9 +2398,11 @@ def _verify_in_process(root, manifest, summary, canary, base_sha,
     # artifacts: locally it is absent, in CI it is present and true.
     for name in ("GITHUB_ACTIONS", "BASE_SHA"):
         monkeypatch.delenv(name, raising=False)
-    # The verifier recomputes the commands with sys.executable. The artifacts
-    # record the absolute path, which is what a child started by it spells.
-    monkeypatch.setattr(sys, "executable", CHILD_PYTHON)
+    # The expected interpreter is the verifier's IMPORT-TIME capture
+    # (`_VERIFIER_PYTHON`), not this process's spelling at call time, so
+    # there is nothing to monkeypatch here. The artifacts record the absolute
+    # CHILD_PYTHON path, which is the value that capture names when the
+    # verifier is loaded in this process.
     monkeypatch.setattr(
         verifier, "select_for_change",
         lambda repo_root, manifest_path, base: (selection, None, None))

@@ -73,9 +73,9 @@ refused whether or not it does:
   that resolves to the same physical file as the process interpreter (the
   absolute path captured at import is accepted even under a relative
   `sys.executable` spelling, and a symlink or hardlink name for that file is
-  accepted). The NAME clause runs before this same-file check, so a
+  accepted). This same-file check runs before the NAME clause, so a
   byte-identical copy whose basename matches an interpreter name is still
-  accepted by name. Program identity, not environment identity, is the
+  accepted by the NAME clause -- the same-file check did not recognise it. Program identity, not environment identity, is the
   census's classification criterion: a same-file symlink in another directory
   computes a different `sys.prefix` from its location (a symlink to the venv
   python placed in /tmp runs with sys.prefix=/usr), and environment

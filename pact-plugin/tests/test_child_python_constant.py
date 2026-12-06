@@ -103,8 +103,9 @@ def test_a_broken_or_unresolvable_executable_is_refused_at_import(
     for bad in ("", None, "python3", "a\x00b/bin/python3", "/a\x00b/bin/python3"):
         monkeypatch.setattr(sys, "executable", bad)
         try:
-            with pytest.raises(RuntimeError):
+            with pytest.raises(RuntimeError) as caught:
                 importlib.reload(helpers)
+            assert "absolute interpreter path" in str(caught.value), caught.value
         finally:
             monkeypatch.setattr(sys, "executable", original)
             importlib.reload(helpers)

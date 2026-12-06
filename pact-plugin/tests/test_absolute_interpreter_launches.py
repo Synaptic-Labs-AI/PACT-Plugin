@@ -2543,7 +2543,8 @@ def _program_binding_statements(
     makes; an outer same-spelling binding is shadowed and stays its own
     definition-site finding. A parameter default or loop target in the
     nearest binding scope is not an assignment statement and supplies no
-    statement to suppress.
+    statement to suppress. Callers collect this only for a target whose
+    scan produced a finding: an ACCEPTED read leaves nothing to duplicate.
     """
     keywords = _launch_keywords(call)
     program, origin = _program_expression(call)
@@ -3424,6 +3425,12 @@ def _violations_in_file(
     # Raw spans the launch scan reports for PROGRAM-position targets. Only
     # these cover a definition-site binding; an env or shebang span does not.
     program_raw_lines: set[int] = set()
+    # Definition-site statements covered by a launch finding: the launch
+    # REFUSED this NAME, so reporting its binding too would be a duplicate.
+    # An ACCEPTED bare ``CHILD_PYTHON`` read in the definition root is not
+    # covered -- nothing else reports it, and suppressing it was the
+    # definition-root false negative.
+    program_binding_statements: set[int] = set()
 
     for node in ast.walk(tree):
         is_launch = _is_launch_call(node, modules, functions)
@@ -3523,6 +3530,15 @@ def _violations_in_file(
                     continue
                 program_raw_lines.update(
                     raw_node.lineno for raw_node in raw_nodes)
+                # This target produced a launch finding, so the binding its
+                # program names read is already reported at the launch;
+                # suppress the definition site. A target with NO finding (an
+                # accepted bare CHILD_PYTHON in the definition root) must
+                # suppress nothing -- that was the false negative.
+                program_binding_statements.update(
+                    id(statement)
+                    for statement in _program_binding_statements(
+                        node, parents))
                 reported.update(
                     (raw_node.lineno, raw_node.col_offset)
                     for raw_node in raw_nodes)
@@ -3807,23 +3823,16 @@ def _violations_in_file(
 
     # A raw interpreter binding is refused at its own definition. A binding
     # shared through an import reaches a file that carries no scan token, so
-    # no launch in the defining file is needed for the hazard. A binding the
-    # same file reads in a launch's program position (or whose raw span the
-    # program walk reports) is already that finding; a non-program use such
-    # as env= does not cover it. Class-body bindings are the `class
-    # attribute` category.
+    # no launch in the defining file is needed for the hazard. A binding
+    # whose raw NAME the launch scan actually REFUSED is already that
+    # finding (recorded during the program scan above); a non-program use
+    # such as env= does not cover it, and neither does an ACCEPTED read --
+    # the definition-root false negative: helpers.py accepts the bare
+    # constant in a launch, so a raw definition there must still be reported.
+    # Class-body bindings are the `class attribute` category.
     # The launch scan resolves a program Name through the nearest
     # enclosing binding; that binding is the read the launch makes and
-    # its definition is the only one the launch finding covers. A name
-    # in `cwd=`, `env=` or another non-program position is not a program
-    # read and does not suppress the binding.
-    program_binding_statements: set[int] = set()
-    for node in ast.walk(tree):
-        if _is_launch_call(node, modules, functions):
-            program_binding_statements.update(
-                id(statement)
-                for statement in _program_binding_statements(
-                    node, parents))
+    # its definition is the only one the launch finding covers.
     binding_statements: list[
         tuple[ast.AST, set[str], ast.AST]] = []
     for statement in ast.walk(tree):
@@ -6974,15 +6983,54 @@ def test_a_rebinding_to_the_imported_constant_is_clean(tmp_path: Path) -> None:
     assert scan(corpus) == []
 
 
-def test_the_helpers_definition_is_not_treated_as_a_rebinding(
-        tmp_path: Path) -> None:
-    # helpers.py defines the constant from the raw spelling; that definition
-    # is the accepted absolute form, not the hole this rule closes.
-    corpus = tmp_path / "helpers_def"
+@pytest.mark.parametrize("definition", [
+    "CHILD_PYTHON = sys.executable",
+    "CHILD_PYTHON = os.path.abspath(sys.executable)",
+], ids=["raw", "abspath"])
+@pytest.mark.parametrize("argv", [
+    "[CHILD_PYTHON, 'x.py']",
+    "['true', CHILD_PYTHON]",
+], ids=["program-position", "later-element"])
+def test_a_raw_child_python_definition_in_helpers_is_still_refused(
+        tmp_path: Path, definition: str, argv: str) -> None:
+    """The definition root must not launder the binding it defines.
+
+    The launch scan accepts a bare ``CHILD_PYTHON`` in ``helpers.py`` because
+    that file is the definition root, while the definition-site scan used to
+    suppress the binding whenever ANY same-file launch mentioned the name in
+    an argv. A raw definition plus a launch therefore scanned clean. Only a
+    NAME the launch scan actually REFUSED may suppress its binding, so the
+    definition is refused here in both argv positions.
+    """
+    corpus = tmp_path / "helpers_raw"
     _write_corpus(corpus, {
         "helpers": (
             "import os, subprocess, sys\n"
-            "CHILD_PYTHON = os.path.abspath(sys.executable)\n"
+            f"{definition}\n"
+            f"subprocess.run({argv})\n"
+        ),
+    })
+    report = find_violations(corpus)
+    assert [(violation.category, violation.line) for violation in report] == [
+        ("alias", 2)
+    ], report
+
+
+def test_the_helpers_definition_file_accepts_the_constant_in_a_launch(
+        tmp_path: Path) -> None:
+    """``helpers.py`` is the DEFINITION ROOT for the bare constant.
+
+    A launch inside that file is accepted without the import/establishment
+    proof required elsewhere, because the constant it names is defined here.
+    The fixture's value is a literal absolute path -- not a spelling the
+    module docstring refuses -- so this arm pins the root exemption, not a
+    capture derivation.
+    """
+    corpus = tmp_path / "helpers_def"
+    _write_corpus(corpus, {
+        "helpers": (
+            "import subprocess\n"
+            "CHILD_PYTHON = '/usr/bin/python3'\n"
             "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
         ),
     })

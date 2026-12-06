@@ -143,6 +143,7 @@ def test_empty_executable_is_refused_at_import_instead_of_launching_the_cwd() ->
     assert proc.returncode != 0
     assert "cannot launch the memory CLI" in proc.stderr
     assert "which has no absolute form" in proc.stderr
+    assert "absolute interpreter path" in proc.stderr
     assert "''" in proc.stderr
 
 

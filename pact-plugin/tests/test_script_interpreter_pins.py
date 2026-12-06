@@ -294,6 +294,7 @@ def test_a_broken_executable_is_refused_at_import(
     assert proc.returncode != 0, proc.stdout
     assert label in proc.stderr, proc.stderr
     assert "which has no absolute form" in proc.stderr, proc.stderr
+    assert "absolute interpreter path" in proc.stderr, proc.stderr
     assert repr(broken) in proc.stderr, proc.stderr
     assert str(script) in proc.stderr, proc.stderr
     assert "IMPORTED" not in proc.stdout, proc.stdout

@@ -77,7 +77,9 @@ if (not isinstance(sys.executable, str) or not sys.executable
         f"{sys.executable!r}, which has no absolute form. An empty value or "
         "a bare name would name the working directory; a non-string value "
         "fails inside os.path.isabs; a value containing NUL cannot be used "
-        "as a path. Refusing at import rather than launching the wrong path."
+        "as a path. Refusing at import rather than launching the wrong path. "
+        "Launch the full-collection guard by an absolute interpreter path "
+        "instead."
     )
 try:
     _resolved_python = (
