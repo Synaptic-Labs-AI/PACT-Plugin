@@ -5017,7 +5017,12 @@ def to_pytest_args(selection: Selection, cwd: Path) -> list[str]:
 
 def build_argv(selection: Selection, cwd: Path, mode: str,
                workers: int | None = None) -> list[str]:
-    """The exact pytest argv for a mode. Pure and subprocess-free."""
+    """The exact pytest argv for a mode. Pure and subprocess-free.
+
+    ``argv[0]`` is the process's raw ``sys.executable``; every launcher MUST
+    replace it with the captured absolute interpreter before spawning, or a
+    relative spelling reintroduces the #1739 cwd-dependent launch.
+    """
     if mode == "collect-only":
         if workers is not None:
             raise ValueError("workers is not supported in collect-only mode")

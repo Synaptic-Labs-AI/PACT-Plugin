@@ -1372,10 +1372,11 @@ def test_content_identity_of_a_malformed_path_is_none(value):
 @pytest.mark.parametrize("value", [123, "", "python3"],
                          ids=["non-string", "empty", "bare-name"])
 def test_interpreter_identity_of_a_malformed_path_is_the_malformed_pair(value):
-    """``_interpreter_identity`` documents a no-raise sentinel: a non-string
-    makes ``os.path.dirname`` raise TypeError, an empty value would name the
-    cwd, and a bare name has no directory part to resolve; all map to the
-    documented ``("<malformed>", None)`` pair."""
+    """``_interpreter_identity`` documents a no-raise sentinel: the
+    ``isinstance`` guard refuses a non-string before any ``os.path.dirname``
+    call, an empty value would name the cwd, and a bare name has no directory
+    part to resolve; all map to the documented ``("<malformed>", None)``
+    pair."""
     identity_module = _identity_module()
     assert identity_module._interpreter_identity(value) == ("<malformed>", None)
 

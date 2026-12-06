@@ -116,23 +116,15 @@ def install_dependencies(quiet: bool = False) -> tuple[bool, str]:
     # (run by the telegram-setup command on the user's machine). CI never
     # executes it, and its tests mock subprocess.run, so the CI pins neither
     # apply here nor certify what it installs.
-    pip_args = [
-        _ABSOLUTE_PYTHON, "-m", "pip", "install",
-        "--user",
-    ]
-
-    if quiet:
-        pip_args.append("--quiet")
-
     # Prefer requirements.txt for pinned versions
     if REQUIREMENTS_FILE.exists():
-        pip_args.extend(["-r", str(REQUIREMENTS_FILE)])
+        install_source = ["-r", str(REQUIREMENTS_FILE)]
     else:
         # Fallback: install packages directly (no version pins)
         missing = check_dependencies()
         if not missing:
             return True, "All dependencies already installed."
-        pip_args.extend(missing)
+        install_source = missing
 
     # Lazy refusal: importing this module (and checking dependencies) stays
     # possible in an embedded host with no absolute interpreter. When there is
@@ -143,6 +135,17 @@ def install_dependencies(quiet: bool = False) -> tuple[bool, str]:
         return False, (
             "cannot install telegram dependencies: sys.executable is "
             f"{sys.executable!r}, which has no absolute form")
+
+    # Built after the refusal so every element is structurally non-None.
+    pip_args = [
+        _ABSOLUTE_PYTHON, "-m", "pip", "install",
+        "--user",
+    ]
+
+    if quiet:
+        pip_args.append("--quiet")
+
+    pip_args.extend(install_source)
 
     try:
         result = subprocess.run(

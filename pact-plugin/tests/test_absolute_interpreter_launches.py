@@ -332,9 +332,10 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     ``*args``/``**kwargs`` spreads, defaults, deeper forwarding and recursion
     are not followed, and multiple same-name definitions resolve to the last
   - non-test scripts under ``pact-plugin/`` outside the fast lane's test
-    population are not scanned. The population is ``pact-plugin/tests/`` plus
-    every test module the selector discovers elsewhere; the two skills test
-    modules are included, and neither contains ``subprocess`` or
+    population are not scanned. The population is ``pact-plugin/tests/``, the
+    root ``conftest.py`` pytest loads for every run rooted at or below the
+    plugin, plus every test module the selector discovers elsewhere; the two
+    skills test modules are included, and neither contains ``subprocess`` or
     ``sys.executable`` at the sweep. The repo's ``bench/`` tree is outside the
     population BY SCOPE: it is the evaluation harness, with its own workflow
     (``.github/workflows/bench-harness.yml``) and its own environment
@@ -344,9 +345,11 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
   - runtime-generated code
 
 The population is the working tree: every ``*.py`` under
-``pact-plugin/tests/`` plus every test module the fast lane's ``discover()``
-finds elsewhere under ``pact-plugin/``. An untracked test file under the scan
-root is scanned too, unlike index-based census tests; CI checkouts are clean.
+``pact-plugin/tests/``, the root ``pact-plugin/conftest.py`` that pytest loads
+for every run rooted at or below the plugin, plus every test module the fast
+lane's ``discover()`` finds elsewhere under ``pact-plugin/``. An untracked
+test file under the scan root is scanned too, unlike index-based census
+tests; CI checkouts are clean.
 
 An unparsable or undecodable file is reported as an ``error`` entry, never
 skipped. ``scan()`` raises ``ScanError`` on a root with zero Python files, so a
@@ -4040,6 +4043,9 @@ def _project_scan(
         list[Violation], list[str], list[str], list[Path], list[Path]]:
     """One pass over the fast lane's test population.
 
+    The population is every ``*.py`` under ``tests/``, the root
+    ``conftest.py`` that pytest loads for every run rooted at or below the
+    plugin, and the selector-discovered test modules outside ``tests/``.
     Every file is parsed once; the same pass yields the refused sites, the
     sanctioned derived-relative inventory, the sanctioned raw-binding
     inventory, the scanned population and the token-bearing analyzed set.
@@ -4050,6 +4056,12 @@ def _project_scan(
     files = sorted(tests_root.rglob("*.py"))
     if not files:
         raise ScanError(f"zero Python files under {tests_root}")
+    # pytest loads this file for every run rooted at or below the plugin, so
+    # it is part of the population like a test module, not an out-of-root
+    # discovery.
+    conftest = plugin_root / "conftest.py"
+    if conftest.is_file():
+        files.append(conftest)
     files.extend(_discovered_out_of_root_files(plugin_root))
     violations: list[Violation] = []
     sanctioned: list[tuple[Path, str]] = []
@@ -6124,9 +6136,10 @@ def test_the_real_tree_is_clean(project_scan: _PROJECT_SCAN) -> None:
     # scanned population, and the token prefilter must hand at least the
     # enforced floor of 190 files to the analyzer; 208 token-bearing files
     # were measured at this head, and the 18-file headroom is deliberate so
-    # legitimate churn does not redden. The skills modules are token-free, so
-    # they are population members, not analyzed ones; a prefilter regression
-    # that analyzes none still falls below the floor.
+    # legitimate churn does not redden. The skills modules and the root
+    # conftest are token-free, so they are population members, not analyzed
+    # ones; a prefilter regression that analyzes none still falls below the
+    # floor.
     names = {str(path.relative_to(TESTS_DIR.parent)) for path in population}
     assert "skills/pact-handoff-harvest/test_skill_loading_harvest.py" in names
     assert "skills/pact-agent-teams/test_skill_loading_agent_teams.py" in names
@@ -6270,6 +6283,27 @@ def test_an_out_of_root_discovered_test_module_is_scanned(tmp_path: Path) -> Non
     report = find_project_violations(plugin)
     assert any(
         violation.path.name == "test_raw.py" and violation.category == "direct"
+        for violation in report
+    ), report
+
+
+def test_a_raw_launch_in_the_root_conftest_is_scanned(tmp_path: Path) -> None:
+    """pytest loads ``pact-plugin/conftest.py`` for every run rooted at or
+    below the plugin, so it is part of the fast lane's population even though
+    it is not under ``tests/``; a session-scoped fixture launching the raw
+    spelling there must be reported like any other launch."""
+    plugin = tmp_path / "repo" / "pact-plugin"
+    (plugin / "tests").mkdir(parents=True)
+    (plugin / "tests" / "helpers.py").write_text(
+        "CHILD_PYTHON = '/usr/bin/python3'\n", encoding="utf-8")
+    (plugin / "tests" / "test_ok.py").write_text(
+        "def test_ok():\n    assert True\n", encoding="utf-8")
+    (plugin / "conftest.py").write_text(
+        "import subprocess, sys\n"
+        "subprocess.run([sys.executable, 'x.py'])\n", encoding="utf-8")
+    report = find_project_violations(plugin)
+    assert any(
+        violation.path.name == "conftest.py" and violation.category == "direct"
         for violation in report
     ), report
 

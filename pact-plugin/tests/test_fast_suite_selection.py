@@ -2584,7 +2584,7 @@ class TestChildPythonIsAnInterpreter:
         binding-form walk is file-wide, so an unrelated function's parameter
         named CHILD_PYTHON refuses the whole file, while the selector proves
         the use site. That measured asymmetry is pinned by
-        `_CP_PROVENANCE_DIVERGENT_SHAPES` below, not asserted away here."""
+        `_CP_PROVENANCE_DIVERGENT_SHAPES` above, not asserted away here."""
         guard = _guard_module()
         extra = {"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"}
         verdicts = {}
