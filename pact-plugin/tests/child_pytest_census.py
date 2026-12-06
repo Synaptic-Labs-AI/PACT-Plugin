@@ -322,6 +322,7 @@ Blind spots, examples of launches outside the census:
     their full names, so `coverage run --mod pytest.__main__` and `coverage run
     --sour src -m pytest` are accepted.
 """
+import contextvars
 import os
 import re
 import shlex
@@ -482,8 +483,14 @@ def _audit(event, args):
         line = _miss(argv, cwd, env)
     except Exception as exc:  # a census fault must not break the launch it watches
         # Fail closed only where the launch could be a pytest child; a malformed
-        # launch of anything else is the launcher's own error to raise.
-        if _names_pytest(argv):
+        # launch of anything else is the launcher's own error to raise. The
+        # fallback judgment sees the launch cwd too.
+        token = _LAUNCH_CWD.set(cwd)
+        try:
+            names_pytest = _names_pytest(argv)
+        finally:
+            _LAUNCH_CWD.reset(token)
+        if names_pytest:
             _record("%s: child pytest census could not inspect a pytest launch [%s]: %r" % (
                 _current_test(), _shown(argv), exc))
         return
@@ -565,7 +572,21 @@ def _names_pytest(argv):
 
 
 def _miss(argv, cwd, env):
-    """Return the refusal line for a non-deterministic pytest child, else None."""
+    """Return the refusal line for a non-deterministic pytest child, else None.
+
+    The launch cwd is carried in ``_LAUNCH_CWD`` for the nested judgment, so a
+    relative program word resolves against the child's cwd rather than this
+    process's working directory.
+    """
+    token = _LAUNCH_CWD.set(cwd)
+    try:
+        return _miss_for_launch(argv, cwd, env)
+    finally:
+        _LAUNCH_CWD.reset(token)
+
+
+def _miss_for_launch(argv, cwd, env):
+    """The judgment body of ``_miss``; runs with ``_LAUNCH_CWD`` set."""
     environment = (dict(os.environ) if env is None
                    else {os.fsdecode(k): os.fsdecode(v) for k, v in env.items()})
     if isinstance(argv, (str, bytes)):
@@ -1121,6 +1142,11 @@ def _capture_process_interpreter():
 
 _PROCESS_INTERPRETER = _capture_process_interpreter()
 
+# The launch's working directory, carried for the nested judgment (`_miss`
+# sets it for the duration of one audit event). Its default is None, so a
+# direct call resolves a relative word exactly as before.
+_LAUNCH_CWD = contextvars.ContextVar("pact_census_launch_cwd", default=None)
+
 
 def _same_file_as_process_interpreter(word):
     """True when `word` names the process interpreter's physical file.
@@ -1128,12 +1154,13 @@ def _same_file_as_process_interpreter(word):
     Physical identity, not spelling: a process started through a relative
     PATH entry spells sys.executable relatively while the captured absolute
     constant names the same file, and a symlink or hardlink name matches no
-    name regex. Only a same-file name is provably the interpreter: a
-    byte-identical copy is refused because it is a different file, and a copy
-    placed outside the interpreter's directory computes a different prefix
-    from its own location. The comparison against the import-time capture
-    does not depend on a later chdir. A non-string, missing or unstattable
-    word is not an interpreter; no exception escapes.
+    name regex. A NON-absolute word is resolved against the launch's working
+    directory carried in ``_LAUNCH_CWD`` (the audit event's cwd), because this
+    process may be running somewhere else; an absolute word is compared as
+    written. The spelling-equality clauses are separate and unchanged. The
+    comparison against the import-time capture does not depend on a later
+    chdir. A non-string, missing or unstattable word is not an interpreter;
+    no exception escapes.
     """
     if not isinstance(word, str) or not word:
         return False
@@ -1142,10 +1169,14 @@ def _same_file_as_process_interpreter(word):
         return True
     if _PROCESS_INTERPRETER is None:
         return False
-    if word == _PROCESS_INTERPRETER:
+    candidate = word
+    launch_cwd = _LAUNCH_CWD.get()
+    if not os.path.isabs(candidate) and launch_cwd:
+        candidate = os.path.join(os.fsdecode(launch_cwd), candidate)
+    if candidate == _PROCESS_INTERPRETER:
         return True
     try:
-        return os.path.samefile(word, _PROCESS_INTERPRETER)
+        return os.path.samefile(candidate, _PROCESS_INTERPRETER)
     except (OSError, ValueError, TypeError):
         return False
 

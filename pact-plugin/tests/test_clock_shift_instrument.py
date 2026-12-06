@@ -1053,6 +1053,27 @@ def test_a_missing_resolved_directory_captures_none(monkeypatch, tmp_path):
     assert clock_shift_census._capture_process_interpreter() is None
 
 
+def test_a_relative_symlink_name_resolves_against_the_launch_cwd(tmp_path):
+    """The audit event's cwd is the launch cwd: a relative symlink name for
+    the process interpreter is a python child there even when the census
+    process runs in another directory."""
+    childdir = tmp_path / "child"
+    childdir.mkdir()
+    (childdir / "weird-python").symlink_to(
+        clock_shift_census._PROCESS_INTERPRETER)
+    misses = len(clock_shift_census._state["misses"])
+    children = clock_shift_census._state["python_children"]
+    try:
+        clock_shift_census._check(
+            "./weird-python", ["./weird-python", "-c", "x"], childdir,
+            _missing_shift_environment())
+        assert len(clock_shift_census._state["misses"]) == misses + 1
+        assert clock_shift_census._state["python_children"] == children + 1
+    finally:
+        del clock_shift_census._state["misses"][misses:]
+        clock_shift_census._state["python_children"] = children
+
+
 def test_a_resolution_oserror_captures_none(monkeypatch):
     """The wrapped resolution yields None for a genuine OSError: a relative
     spelling whose directory was removed must not escape as a bare

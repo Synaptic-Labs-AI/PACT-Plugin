@@ -37,6 +37,18 @@ def test_the_capture_returns_none_for_a_missing_resolved_directory(
     assert census._capture_process_interpreter() is None
 
 
+def test_a_relative_symlink_name_resolves_against_the_launch_cwd(tmp_path):
+    """The audit event's cwd is the launch cwd: a relative symlink name for
+    the process interpreter is recognized there even when the census process
+    runs in another directory, and `-m pytest -p no:randomly` is accepted."""
+    childdir = tmp_path / "child"
+    childdir.mkdir()
+    (childdir / "weird-python").symlink_to(census._PROCESS_INTERPRETER)
+    assert census._miss(
+        ["./weird-python", "-m", "pytest", "-p", "no:randomly"],
+        childdir, {}) is None
+
+
 def test_the_capture_returns_none_when_resolution_raises_oserror(monkeypatch):
     """The wrapped resolution yields None for a genuine OSError: a relative
     spelling whose directory was removed must not escape as a bare

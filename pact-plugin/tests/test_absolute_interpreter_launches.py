@@ -144,12 +144,18 @@ accepted as absolute is not a licence to DERIVE a relative spelling from it
 
 A launch is a call to ``run``/``Popen``/``call``/``check_call``/
 ``check_output`` bound by ``import subprocess [as X]`` or ``from subprocess
-import <name> [as local]``, or an ``os`` ``exec*``/``spawn*``/``posix_spawn*``
+import <name> [as local]``, an ``asyncio.create_subprocess_exec``/
+``create_subprocess_shell`` call bound the same way by ``import asyncio [as
+X]`` or a from-import, or an ``os`` ``exec*``/``spawn*``/``posix_spawn*``
 call (through ``import os [as X]``, ``import os.path`` or ``from os import
 <name> [as local]``), whose program argument is ``exec*`` first, ``spawn*``
 second and ``posix_spawn*`` first. For a subprocess launch the program is ``executable=``
 when present, else the first positional argument or ``args=``; a list/tuple's
-first element is argv[0]. A literal ``**{...}`` keyword spread with constant string keys
+first element is argv[0]. ``create_subprocess_exec`` takes its program at
+positional 0 or ``program=``; ``create_subprocess_shell`` takes one command
+string, judged as an expression in the program position: a literal command is
+clean, a raw reference is refused, and a bare accepted absolute form is
+accepted (a composed command obeys the ``relative`` rule below). A literal ``**{...}`` keyword spread with constant string keys
 is read as the same launch keywords; a non-literal spread is not. Raw-reference
 detection follows same-file bindings for up to two hops, in the program,
 ``executable=``, env and shebang positions alike. ``from sys import *`` binds
@@ -271,11 +277,14 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     working directory's spelling, which no import-time capture can prevent
   - multi-level aliasing of the interpreter import (for example a second
     binding of the module or of the imported name) is not resolved
-  - launches that are neither the five subprocess functions above nor the os
+  - launches that are neither the five subprocess functions above,
+    ``asyncio.create_subprocess_exec``/``create_subprocess_shell``, nor the os
     exec/spawn/posix_spawn family (``os.system``, ``os.popen``, a ``fork``
     followed by an exec) are not scanned. For the exec/spawn family only the
     program position is scanned; the env argument of ``execve``/``spawnve``
-    and the argv tail beyond the program are not
+    and the argv tail beyond the program are not. A shell command string
+    whose raw reference is assembled behind a non-literal expression (a
+    runtime ``format``, a name holding the text) is not evaluated
   - a launch reached through ``getattr`` or a re-export, and a PROGRAM-position
     dynamic read with a non-literal key or a non-literal ``__import__``
     argument (``getattr(sys, key)``, ``sys.__dict__[key]``, ``vars(sys)[key]``,
@@ -338,6 +347,11 @@ from pathlib import Path
 import pytest
 
 LAUNCH_FUNCTIONS = frozenset({"run", "Popen", "call", "check_call", "check_output"})
+# asyncio's process family: exec takes the program at positional 0, shell takes
+# one command string, which is scanned as an expression (see the launch model).
+ASYNCIO_LAUNCH_FUNCTIONS = frozenset({
+    "create_subprocess_exec", "create_subprocess_shell",
+})
 
 
 class ScanError(Exception):
@@ -1390,22 +1404,30 @@ def _disallowed_raw(
     return found
 
 
-def _subprocess_bindings(tree: ast.AST) -> tuple[set[str], set[str]]:
-    """(module names, imported function names) that name a launch function."""
-    modules: set[str] = set()
+def _launch_bindings(tree: ast.AST) -> tuple[dict[str, str], set[str]]:
+    """(module aliases by module, imported function names) naming a launch.
+
+    ``modules`` maps each local module alias to the module it names
+    (``subprocess`` or ``asyncio``); ``functions`` holds local names bound by
+    a from-import of a launch function from either module.
+    """
+    modules: dict[str, str] = {}
     functions: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "subprocess":
-                    modules.add(alias.asname or "subprocess")
-        elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+                if alias.name in ("subprocess", "asyncio"):
+                    modules[alias.asname or alias.name] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module in (
+                "subprocess", "asyncio"):
+            names = (LAUNCH_FUNCTIONS if node.module == "subprocess"
+                     else ASYNCIO_LAUNCH_FUNCTIONS)
             for alias in node.names:
                 if alias.name == "*":
                     # A star import exposes every public launch name as a
                     # bare call; fail closed and treat them all as launches.
-                    functions.update(LAUNCH_FUNCTIONS)
-                elif alias.name in LAUNCH_FUNCTIONS:
+                    functions.update(names)
+                elif alias.name in names:
                     functions.add(alias.asname or alias.name)
     return modules, functions
 
@@ -1436,15 +1458,16 @@ def _sys_bindings(tree: ast.AST) -> tuple[set[str], set[str]]:
     return modules, executables
 
 
-def _is_launch_call(node: ast.AST, modules: set[str], functions: set[str]) -> bool:
+def _is_launch_call(
+        node: ast.AST, modules: dict[str, str], functions: set[str]) -> bool:
     if not isinstance(node, ast.Call):
         return False
     func = node.func
-    if isinstance(func, ast.Attribute):
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        module = modules.get(func.value.id)
         return (
-            func.attr in LAUNCH_FUNCTIONS
-            and isinstance(func.value, ast.Name)
-            and func.value.id in modules
+            (module == "subprocess" and func.attr in LAUNCH_FUNCTIONS)
+            or (module == "asyncio" and func.attr in ASYNCIO_LAUNCH_FUNCTIONS)
         )
     return isinstance(func, ast.Name) and func.id in functions
 
@@ -2417,7 +2440,10 @@ def _program_expression(call: ast.Call) -> tuple[ast.AST | None, str]:
             isinstance(executable, ast.Constant) and executable.value is None
         ):
             return executable, "executable"
-    program = call.args[0] if call.args else keywords.get("args")
+    # asyncio.create_subprocess_exec names its first parameter ``program``;
+    # every other modelled launch takes it positionally or through args=.
+    program = keywords.get("program") or (
+        call.args[0] if call.args else keywords.get("args"))
     return program, "positional"
 
 
@@ -3041,7 +3067,7 @@ def _assignment_target_names(node: ast.AST) -> list[str]:
 
 
 def _launch_helper_arguments(
-    tree: ast.AST, modules: set[str], functions: set[str]
+    tree: ast.AST, modules: dict[str, str], functions: set[str]
 ) -> list[ast.AST]:
     """Call-site arguments for same-file helpers that launch a parameter.
 
@@ -3143,7 +3169,7 @@ def _os_bindings(tree: ast.AST) -> tuple[set[str], dict[str, str]]:
     name -> original os function, so an aliased from-import keeps its
     program position (``from os import spawnv as sp`` is still a spawn). A
     star import may bind any family member, so it adds them all, matching
-    ``_subprocess_bindings``.
+    ``_launch_bindings``.
     """
     modules: set[str] = set()
     functions: dict[str, str] = {}
@@ -3191,7 +3217,7 @@ def _is_os_launch_function(
 
 def _is_launchish(
     node: ast.AST,
-    modules: set[str],
+    modules: dict[str, str],
     functions: set[str],
     os_modules: set[str],
     os_functions: dict[str, str],
@@ -3287,7 +3313,7 @@ def _violations_in_file(
     for parent in ast.walk(tree):
         for child in ast.iter_child_nodes(parent):
             parents[child] = parent
-    modules, functions = _subprocess_bindings(tree)
+    modules, functions = _launch_bindings(tree)
     sys_modules, sys_executables = _sys_bindings(tree)
     os_modules, os_functions = _os_bindings(tree)
     # A bare ``CHILD_PYTHON`` is the imported constant only while every
@@ -4321,6 +4347,41 @@ _SEEDED = {
         "PYTEST = [sys.executable, '-m', 'pytest'] if flag else ['x']\n"
         "subprocess.run(PYTEST)\n",
         "alias",
+    ),
+    "asyncio_exec_raw": (
+        "import asyncio, sys\n"
+        "async def f():\n"
+        "    await asyncio.create_subprocess_exec(sys.executable, "
+        "'-m', 'pytest')\n",
+        "direct",
+    ),
+    "asyncio_shell_raw": (
+        "import asyncio, sys\n"
+        "async def f():\n"
+        "    await asyncio.create_subprocess_shell("
+        "f'{sys.executable} -m pytest')\n",
+        "direct",
+    ),
+    "asyncio_exec_module_alias": (
+        "import asyncio as a, sys\n"
+        "async def f():\n"
+        "    await a.create_subprocess_exec(sys.executable, '-m', 'x')\n",
+        "direct",
+    ),
+    "asyncio_exec_from_import_alias": (
+        "import sys\n"
+        "from asyncio import create_subprocess_exec as cse\n"
+        "async def f():\n"
+        "    await cse(sys.executable, '-m', 'x')\n",
+        "direct",
+    ),
+    "asyncio_shell_child_python_composed": (
+        "import asyncio\n"
+        "from helpers import CHILD_PYTHON\n"
+        "async def f():\n"
+        "    await asyncio.create_subprocess_shell("
+        "f'{CHILD_PYTHON} -m pytest')\n",
+        "relative",
     ),
     "dynamic_setitem_method": (
         "import subprocess\n"
@@ -5487,6 +5548,37 @@ _LEGITIMATE = {
         "MARKER = 'executable'\n"
         "flag = True\n"
         "PYTEST = ['python3'] if flag else ['x']\n"
+    ),
+    "asyncio_exec_child_python_clean": (
+        "import asyncio\n"
+        "from helpers import CHILD_PYTHON\n"
+        "async def f():\n"
+        "    await asyncio.create_subprocess_exec(CHILD_PYTHON, "
+        "'-m', 'pytest')\n"
+    ),
+    "asyncio_shell_literal_clean": (
+        "import asyncio\n"
+        "async def f():\n"
+        "    await asyncio.create_subprocess_shell('python3 -m pytest')\n"
+    ),
+    "asyncio_shell_child_python_bare_clean": (
+        "import asyncio\n"
+        "from helpers import CHILD_PYTHON\n"
+        "async def f():\n"
+        "    await asyncio.create_subprocess_shell(CHILD_PYTHON)\n"
+    ),
+    "asyncio_run_clean": (
+        "import asyncio\n"
+        "async def go():\n"
+        "    pass\n"
+        "asyncio.run(go())\n"
+    ),
+    # asyncio.run is not a process launch; a raw argument is still not a
+    # child launch. This arm pins the module/function pairing (a name-only
+    # match would treat asyncio.run as subprocess.run and report it).
+    "asyncio_run_raw_argument_clean": (
+        "import asyncio, sys\n"
+        "asyncio.run(sys.executable)\n"
     ),
     "basename_spread_clean": (
         "import os, subprocess\n"
