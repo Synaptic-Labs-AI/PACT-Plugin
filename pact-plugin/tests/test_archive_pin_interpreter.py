@@ -174,6 +174,7 @@ def test_a_relative_spelling_under_a_missing_directory_is_refused(
     assert proc.returncode != 0
     assert "cannot launch the memory CLI" in proc.stderr
     assert "which has no absolute form" in proc.stderr
+    assert "absolute interpreter path" in proc.stderr
 
 
 def test_a_resolution_oserror_is_the_documented_refusal() -> None:
@@ -196,6 +197,7 @@ def test_a_resolution_oserror_is_the_documented_refusal() -> None:
     assert proc.returncode != 0
     assert "cannot launch the memory CLI" in proc.stderr
     assert "which has no absolute form" in proc.stderr
+    assert "absolute interpreter path" in proc.stderr
     assert "OSError" not in proc.stderr, proc.stderr
 
 

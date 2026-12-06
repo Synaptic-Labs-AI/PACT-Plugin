@@ -39,8 +39,11 @@ THE GUARD REFUSES NINE SHAPES:
               position is reported at the launch instead, so the two do not
               double-count; a name used only in a non-program argument
               (``cwd=``, ``env=``, another keyword) does not suppress the
-              definition-site finding, and a launch-side finding for that
-              use is reported beside it. The program read resolves in the
+              definition-site finding. Among the keyword arguments only
+              ``env=`` has a launch-side category (an interpreter in the
+              mapping, or a child ``PATH`` entry); written shebang text has
+              its own. ``cwd=`` and unmodeled keywords get only the
+              definition-site finding. The program read resolves in the
               innermost enclosing scope that binds the name, so a shadowed
               same-spelling binding stays its own definition-site finding
   executable  the program is the ``executable=`` keyword and carries a raw
@@ -6219,7 +6222,6 @@ _SANCTIONED_RAW_BINDINGS = [
     "tests/test_child_python_constant.py: bindir = os.path.basename(real_dir)",
     "tests/test_child_python_constant.py: original = sys.executable",
     "tests/test_child_python_constant.py: original = sys.executable",
-    "tests/test_child_python_constant.py: original_executable = sys.executable",
     "tests/test_child_python_constant.py: original_executable = sys.executable",
     "tests/test_child_python_constant.py: physical = os.path.join(os.path.realpath(real_dir), os.path.basename(real))",
     "tests/test_child_python_constant.py: real = os.path.abspath(original)",

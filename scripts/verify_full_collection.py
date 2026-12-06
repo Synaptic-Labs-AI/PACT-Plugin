@@ -101,7 +101,8 @@ except (OSError, ValueError, TypeError) as exc:
     raise RuntimeError(
         "cannot run the full-collection guard: sys.executable is "
         f"{sys.executable!r}, which has no absolute form: {exc}. Refusing "
-        "at import rather than launching the wrong path."
+        "at import rather than launching the wrong path. Launch the "
+        "full-collection guard by an absolute interpreter path instead."
     ) from None
 
 PLUGIN_DIRNAME = "pact-plugin"

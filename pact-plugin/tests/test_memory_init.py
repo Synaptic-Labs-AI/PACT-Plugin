@@ -2073,14 +2073,15 @@ class TestVerifyCiEnvironmentScript:
             verify.read_lock(constraints)
 
     def test_interpreter_mismatch_reports_the_unresolved_pair(self, verify, tmp_path, monkeypatch):
-        """A `python3` on PATH in another DIRECTORY than sys.executable
-        is a mismatch, reported unresolved; one in the same directory is
-        not; none at all is."""
+        """A `python3` on PATH in another DIRECTORY than the process
+        interpreter is a mismatch, reported unresolved; one in the same
+        directory is not; none at all is. The second element is the
+        interpreter captured AT IMPORT, not this process's spelling."""
         elsewhere = tmp_path / "bin" / "python3"
         monkeypatch.setattr(verify.shutil, "which", lambda name: str(elsewhere))
         verdict = verify.check_environment({}, path=[], baseline={})
         assert verdict.interpreter_mismatch == (
-            os.path.abspath(str(elsewhere)), os.path.abspath(sys.executable))
+            os.path.abspath(str(elsewhere)), verify._ABSOLUTE_INTERPRETER)
         assert "INTERPRETER MISMATCH" in verdict.render()
         # A venv's python symlinks to the base interpreter: a python3 in
         # ANOTHER directory resolving to the SAME file is still a different
@@ -2098,7 +2099,7 @@ class TestVerifyCiEnvironmentScript:
         monkeypatch.setattr(verify.shutil, "which", lambda name: None)
         missing = verify.check_environment({}, path=[], baseline={})
         assert missing.interpreter_mismatch is not None
-        assert missing.interpreter_mismatch[1] == os.path.abspath(sys.executable)
+        assert missing.interpreter_mismatch[1] == verify._ABSOLUTE_INTERPRETER
 
     def test_a_chdir_does_not_collapse_two_interpreters_into_one(
             self, verify, tmp_path, monkeypatch):

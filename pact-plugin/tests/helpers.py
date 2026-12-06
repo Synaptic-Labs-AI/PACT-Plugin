@@ -93,7 +93,8 @@ except (OSError, ValueError, TypeError) as exc:
     # exception rendered.
     raise RuntimeError(
         "helpers.CHILD_PYTHON needs a sys.executable that resolves to a "
-        f"filesystem path; got {sys.executable!r} ({exc})."
+        f"filesystem path; got {sys.executable!r} ({exc}). Launch this "
+        "process by an absolute interpreter path instead."
     ) from None
 
 

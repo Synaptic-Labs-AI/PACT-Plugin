@@ -122,7 +122,8 @@ except (OSError, ValueError, TypeError) as exc:
     raise RuntimeError(
         "cannot launch the fast suite: sys.executable is "
         f"{sys.executable!r}, which has no absolute form: {exc}. Refusing "
-        "at import rather than launching the wrong path."
+        "at import rather than launching the wrong path. Launch the fast "
+        "suite by an absolute interpreter path instead."
     ) from None
 
 SCHEMA_VERSION = 2

@@ -327,6 +327,7 @@ def test_a_relative_spelling_under_a_missing_directory_is_refused(
     assert proc.returncode != 0, proc.stdout
     assert label in proc.stderr, proc.stderr
     assert "which has no absolute form" in proc.stderr, proc.stderr
+    assert "absolute interpreter path" in proc.stderr, proc.stderr
     assert "IMPORTED" not in proc.stdout, proc.stdout
 
 
@@ -362,6 +363,7 @@ def test_a_resolution_oserror_is_the_documented_refusal(
     assert proc.returncode != 0, proc.stdout
     assert label in proc.stderr, proc.stderr
     assert "which has no absolute form" in proc.stderr, proc.stderr
+    assert "absolute interpreter path" in proc.stderr, proc.stderr
     assert "OSError" not in proc.stderr, proc.stderr
     assert "IMPORTED" not in proc.stdout, proc.stdout
     assert "RuntimeError" in proc.stderr, proc.stderr

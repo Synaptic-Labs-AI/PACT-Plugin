@@ -115,16 +115,22 @@ def test_a_missing_resolved_directory_is_the_documented_refusal(
         monkeypatch, tmp_path: Path) -> None:
     """realpath(strict=False) returns a dead path on POSIX, so the explicit
     existence check must refuse it instead of storing a path no child can
-    launch. The wrapped OSError arm covers the resolution itself raising."""
-    original_executable = sys.executable  # guard-allow-raw-binding
+    launch. The wrapped OSError arm covers the resolution itself raising.
+
+    The finally block restores the ABSOLUTE constant, not a saved spelling:
+    the test has chdir'd to tmp_path, where a relative process spelling no
+    longer resolves and the reload would raise.
+    """
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
         sys, "executable", os.path.join("missing-r66", "python3"))
     try:
-        with pytest.raises(RuntimeError, match="needs a sys.executable"):
+        with pytest.raises(
+                RuntimeError, match="needs a sys.executable") as caught:
             importlib.reload(helpers)
+        assert "absolute interpreter path" in str(caught.value), caught.value
     finally:
-        monkeypatch.setattr(sys, "executable", original_executable)
+        monkeypatch.setattr(sys, "executable", helpers.CHILD_PYTHON)
         importlib.reload(helpers)
 
 
@@ -142,8 +148,10 @@ def test_a_resolution_oserror_is_the_documented_refusal(monkeypatch) -> None:
     monkeypatch.setattr(sys, "executable", os.path.join("gone", "python3"))
     monkeypatch.setattr(os.path, "realpath", missing)
     try:
-        with pytest.raises(RuntimeError, match="needs a sys.executable"):
+        with pytest.raises(
+                RuntimeError, match="needs a sys.executable") as caught:
             importlib.reload(helpers)
+        assert "absolute interpreter path" in str(caught.value), caught.value
     finally:
         monkeypatch.setattr(os.path, "realpath", original_realpath)
         monkeypatch.setattr(sys, "executable", original_executable)
