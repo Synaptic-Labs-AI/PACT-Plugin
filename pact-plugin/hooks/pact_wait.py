@@ -500,6 +500,20 @@ def _hold_watcher_lock(path, root):
         yield path
 
 
+def _protection_left(held: list) -> str:
+    """What still refuses a duplicate when a lock fault stopped the locks
+    from being taken in full. Locks are taken path lock first, so a held
+    lock is the path lock."""
+    if not held:
+        return "WITHOUT duplicate protection"
+    return (
+        "with duplicate protection by path only: a second watcher on this "
+        "team directory's real path is still refused, one that reaches the "
+        "same directory under another path (after a rename, for example) "
+        "is not"
+    )
+
+
 def wait_for_deliverable(
     team_name: str,
     task_id: str,
@@ -525,12 +539,14 @@ def wait_for_deliverable(
         )
     with ExitStack() as stack:
         path = None
+        held: list = []
         try:
             root = get_claude_config_dir()
             for path in _watcher_lock_paths(
                 team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
             ):
                 stack.enter_context(_hold_watcher_lock(path, root))
+                held.append(path)
         # AlreadyLocked is itself an OSError: it must be matched first.
         except state_file.AlreadyLocked:
             covered = wait_target.covered_revision_for_target(
@@ -544,9 +560,14 @@ def wait_for_deliverable(
                 "no polling started here and that watcher's deadline is "
                 "unchanged. Its exit notifies only the agent that armed it: "
                 "if you armed it, do not arm another; if you did not, its "
-                "exit will not wake you — run the command below as one "
-                "tracked background task (it returns when that watcher "
-                "exits), end your turn, and re-arm when it completes:\n"
+                "exit will not wake you. An in-process teammate does not run "
+                "the command below: it SETs intentional_wait with "
+                "expected_resolver naming the lead, tells the team-lead by "
+                "SendMessage that the target is already watched, and ends "
+                "its turn. A lead or a separate-process teammate runs the "
+                "command below as one tracked background task (it returns "
+                "when that watcher exits), ends its turn, and re-arms when "
+                "it completes:\n"
                 f"{wait_target.holder_wait_command(path)}",
                 file=sys.stderr,
             )
@@ -555,7 +576,7 @@ def wait_for_deliverable(
             print(
                 f"pact-wait LOCK UNAVAILABLE: watching task {sanitized} "
                 f"(raw team {team_name}, predicate '{predicate_name}') "
-                f"WITHOUT duplicate protection — {type(fault).__name__}: {fault}",
+                f"{_protection_left(held)} — {type(fault).__name__}: {fault}",
                 file=sys.stderr,
             )
         return _poll_deliverable(

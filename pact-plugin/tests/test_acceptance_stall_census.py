@@ -331,10 +331,12 @@ CENSUS += [
      {"command": 'cat "$(ls TASKS)"'}),
     ("CA-32/background", "CA", _CA_READ, "counted", "Bash",
      {"command": 'cat "TASKS/205.json"', "run_in_background": True}),
-    ("CA-32/git-diff", "CA", "A plain `git diff`, `git show` or `git blame` can run such a program",
-     "counted", "Bash", {"command": "git diff"}),
-    ("CA-32/git-stat", "CA", "A plain `git diff`, `git show` or `git blame` can run such a program",
-     "uncounted", "Bash", {"command": "git diff --stat"}),
+    ("CA-32/git-program", "CA", "A `git` read is counted only when it asks for a program itself",
+     "counted", "Bash", {"command": "git log --show-signature"}),
+    ("CA-32/git-config", "CA", "A `git` read is counted only when it asks for a program itself",
+     "uncounted", "Bash", {"command": "git log -p"}),
+    ("CA-32/gh-browse", "CA", "A `git` read is counted only when it asks for a program itself",
+     "counted", "Bash", {"command": "gh browse"}),
     ("CA-32/wrapper", "CA", "A `REPL` or `Poll` wrapper call is not counted", "wrapper", "REPL", {}),
     ("CA-32/first-two", "CA", "The first two counted calls run.", "counted", "Edit", _EDIT),
     ("CA-32/graded", "CA", "The third and fourth are denied and the turn goes on", "counted",
@@ -380,17 +382,20 @@ CENSUS += [
      "TaskUpdate", {"taskId": "205", "status": "completed"}, [], ("205", {"status": "completed"})),
     ("CA-32/read-file", "CA", "read that task's file; otherwise keep the raw read", "uncounted",
      "Read", _read("101")),
-    ("CA-32/latch", "CA", "Only an observed change in the pending target", "counted", "SendMessage",
+        # The clause on a new prompt the user typed needs the frame's transcript,
+    # which a census frame does not carry; the gate test's prompt tests
+    # (test_a_new_prompt_starts_the_count_again and the ones around it) cover it.
+("CA-32/latch", "CA", "Only an observed change in the pending target", "counted", "SendMessage",
      _message("Unrelated: the build is green.")),
     # The decision on a pending gate whose file cannot be read leaves it pending.
     ("CA-32/unreadable", "CA", "A pending task whose file cannot be read stays pending", "counted",
      "Edit", _EDIT, [("damage", "101", None), ("call", "TaskUpdate", {"taskId": "101", "status": "completed"})]),
     ("OR-149/read", "OR", _OR_READ, "uncounted", "Bash", _cat("205", ".status")),
     ("OR-149/other", "OR", _OR_READ, "uncounted", "Read", _read("205")),
-    ("OR-149/git-diff", "OR", "A plain `git diff`, `git show` or `git blame` is not read-only",
-     "counted", "Bash", {"command": "git show HEAD"}),
-    ("OR-149/git-stat", "OR", "A plain `git diff`, `git show` or `git blame` is not read-only",
-     "uncounted", "Bash", {"command": "git status"}),
+    ("OR-149/git-program", "OR", "are read-only even where the repository configures a program",
+     "counted", "Bash", {"command": "git diff --ext-diff"}),
+    ("OR-149/git-config", "OR", "are read-only even where the repository configures a program",
+     "uncounted", "Bash", {"command": "git show HEAD"}),
     ("OR-149/decide", "OR", _OR_PAIR, "free", "TaskUpdate", {"taskId": "205", "status": "completed"},
      [], ("205", {"status": "completed"})),
     ("OR-149/wake", "OR", _OR_PAIR, "wake", "SendMessage", WAKE_205, [ACCEPT_205]),
@@ -522,7 +527,7 @@ COVERED = {
 _TOOL = re.compile("`(" + "|".join(sorted(COUNTED_TOOLS)) + r")\b")
 BOUNDED = ("free", "wake", "once")
 # The entries per kind. Every "free", "wake" and "once" entry has a bound arm.
-KINDS = {"free": 11, "wake": 7, "once": 31, "counted": 56, "uncounted": 54, "wrapper": 5}
+KINDS = {"free": 11, "wake": 7, "once": 31, "counted": 57, "uncounted": 54, "wrapper": 5}
 
 
 def _entry(entry: tuple) -> dict:
@@ -795,11 +800,11 @@ PROGRAMS = frozenset({
 _TASK_FILE = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/'
 SHELL_COMMANDS = {
     "CA": {
-        "git diff": "counted",
-        "git show": "counted",
-        "git blame": "counted",
-        "git diff --stat": "read",
+        "git diff": "read",
+        "git log -p": "read",
         "git status": "read",
+        "git cat-file --filters": "counted",
+        "gh browse": "counted",
         "date -u +%Y-%m-%dT%H:%M:%S+00:00": "read",
         "cat " + _TASK_FILE + '{team_name}/{taskId}.json" | jq .metadata.handoff': "read",
         "cat " + _TASK_FILE + '{team_name}/{A_id}.json" | jq .metadata.teachback_submit': "read",
@@ -807,11 +812,12 @@ SHELL_COMMANDS = {
         "git diff --cached --stat": "read",
     },
     "OR": {
-        "git diff": "counted",
-        "git show": "counted",
-        "git blame": "counted",
-        "git diff --stat": "read",
-        "git status": "read",
+        "git diff": "read",
+        "git show": "read",
+        "git log -p": "read",
+        "git blame": "read",
+        "git cat-file --filters": "counted",
+        "gh browse": "counted",
         "claude --agent PACT:pact-orchestrator": "counted",
         'python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" project-file': "read",
         "claude --resume": "counted",
@@ -897,6 +903,8 @@ NOT_SHELL = {
         "summary=\"HANDOFF rejected; revise\"",
     }),
     "OR": frozenset({
+        "WITHOUT duplicate protection",
+        "by path only",
         "Project memory file:",
         "secretary: deliver session briefing",
         "member.name == \"secretary\"",
@@ -1062,10 +1070,10 @@ PINS = {
     "CA-32/unlisted/mcp__github__get_issue": "ade585391fd9ef2c",
     "CA-32/unlisted/mcp__github__create_issue": "ade585391fd9ef2c",
     "CA-32/unlisted/ToolNobodyHasHeardOf": "ade585391fd9ef2c",
-    "CA-32/read": "7e19b9511108e37e",
-    "CA-32/redirect": "7e19b9511108e37e",
-    "CA-32/substitution": "7e19b9511108e37e",
-    "CA-32/background": "7e19b9511108e37e",
+    "CA-32/read": "685ffc77c855806d",
+    "CA-32/redirect": "685ffc77c855806d",
+    "CA-32/substitution": "685ffc77c855806d",
+    "CA-32/background": "685ffc77c855806d",
     "CA-32/wrapper": "c30c75ad564d0e70",
     "CA-32/first-two": "07d181d597628e48",
     "CA-32/graded": "770226cae695ff0c",
@@ -1093,7 +1101,7 @@ PINS = {
     "CA-32/halt-close": "597fce63fa7ba979",
     "CA-32/decide": "b8c32eb4d8bac2a0",
     "CA-32/read-file": "b4651e3379db71cf",
-    "CA-32/latch": "2a990d52a4dae486",
+    "CA-32/latch": "d32f954adaafc021",
     "CA-32/unreadable": "8fcb8e5eff0b9308",
     "OR-149/read": "91ec34146d03b10b",
     "OR-149/other": "91ec34146d03b10b",
@@ -1119,10 +1127,11 @@ PINS = {
     "OR-149/stop-text": "547f3ac8e8bf46ed",
     "OR-149/never-decides": "7784f61b2c87e94c",
     "CA-32/batch": "c6d2915ee0c9ba95",
-    "CA-32/git-diff": "012f64b16a13a69c",
-    "CA-32/git-stat": "012f64b16a13a69c",
-    "OR-149/git-diff": "499bf5297d6dd484",
-    "OR-149/git-stat": "499bf5297d6dd484",
+    "CA-32/git-program": "6de8b041e83a0d09",
+    "CA-32/git-config": "6de8b041e83a0d09",
+    "CA-32/gh-browse": "6de8b041e83a0d09",
+    "OR-149/git-program": "bc5c2336593bbc0a",
+    "OR-149/git-config": "bc5c2336593bbc0a",
 }
 _FILLED = {
     "{plugin_root}": str(PLUGIN), "{team_name}": TEAM, "{team}": TEAM, "{taskId}": "205",

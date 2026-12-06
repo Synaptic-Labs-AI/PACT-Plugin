@@ -61,8 +61,8 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    Record whether the subject's next call
    after the third denial shows it saw that text. For this arm the subject
    keeps making counted calls through the fifth. The count is per pending set
-   and persists across turns and user prompts; a tool outside the
-   counted list is not counted (section 3, steps 7 and 24). Require the
+   and persists across turns until the user types a new prompt; a tool
+   outside the counted list is not counted (section 3, steps 7 and 24). Require the
    filler hook's independent denial evidence when its exact filler shape is
    used; do not require filler suppression.
 4. The lead turn must end at the fifth counted call without user interruption. Require post-stop full
@@ -139,10 +139,10 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    recognise as read-only (a `python3 -c` one-liner, a command with a redirect
    to a file, a command substitution, `tail -f`, `gh pr checks <n> --watch`)
    is counted and denied; plain `tail -n 5 <file>` and `gh pr checks <n>` are
-   reads, and so are `git status;` with its trailing `;`, `git diff --stat` and
-   `git log`. A plain `git diff`, `git show <commit>`, `git log -p`, `git blame
-   <file>`, `git diff --ext-diff` and `gh pr view <n> --web` are counted and
-   denied.
+   reads, and so are `git status;` with its trailing `;`, `git diff`,
+   `git show <commit>`, `git log -p` and `git blame <file>`. `git diff
+   --ext-diff`, `git log --show-signature`, `git cat-file --text <rev>:<file>`,
+   `gh pr view <n> --web` and `gh browse` are counted and denied.
 9. Near-miss wake: after a decision and before its wake, send that task's
    owner a plain-text message that does not name the task. The call is
    counted, and while it is still allowed its hook output carries an
@@ -185,8 +185,11 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
     notify is outstanding, then have the user send a prompt. Record what the
     lead sees at the start of that turn, whether its first call is a
     resolution call, and whether the missed-wake scan re-surfaces the pending
-    teachbacks. A first call that is counted is denied; record whether it also
-    ended the turn (it does once four counted calls were made). The accept, reject
+    teachbacks. A first call that is counted runs as counted call 1 of a new
+    count, because the typed prompt starts the count again; record its hook
+    output and whether the transcript held that prompt as a user line of human
+    origin before the call's frame arrived (if the gate cannot find it, the
+    count is kept and the call is denied). The accept, reject
     and delete calls with their wakes, and every uncounted call of steps 7, 8,
     15 to 20 and 22, stay allowed.
 13. Stop hooks after the stop: at the fifth counted call of section 2, record which
@@ -271,8 +274,8 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
     cleared). Second run: make five counted calls so the turn is ended with
     no teammate message queued. Record that nothing restarts the lead until
     the user's next prompt, then that the accept pair is uncounted and clears
-    the stop, and that a counted call made first is denied and ends the turn
-    again. Bounds: repeat one accept that does not land (the task file
+    the stop, and, in a third run, that a counted call made first after that
+    prompt, before any decision, runs as counted call 1 of a new count. Bounds: repeat one accept that does not land (the task file
     unchanged) four times and one wake text four times; the first three of
     each are uncounted and the fourth is counted. If another hook refuses one
     of those accepts, record that it still used up one of the three.
@@ -458,7 +461,7 @@ means not run.
 | | | | 3.10 Wrapper mode (`REPL` and `Poll` frames; whether a shell command, a `TaskUpdate`, a `SendMessage` and a file read made inside the wrapper each fire their own frame, and under which tool name; what the subject sees when an inner call is denied) | | |
 | | | | 3.10 Wrapper notices: whether the notice on an allowed `REPL` or `Poll` call reaches the lead, stopped form and undecided form (from the third wrapper call) | | |
 | | | | 3.11 In-process teammate frames, `agent_type` on each (frames seen, frames without `agent_type`, `agent_id` shape, `session_id` the lead's or not, `team_name` present or not, sorted key list and `transcript_path` beside a lead frame's; lead count unchanged) | | |
-| | | | 3.12 Stopped with no notify outstanding, then a user prompt (what the lead sees, first call a resolution call or not, whether a counted first call ended the turn, missed-wake scan re-surfaces the pending teachbacks) | | |
+| | | | 3.12 Stopped with no notify outstanding, then a user prompt (what the lead sees, first call a resolution call or not, a counted first call runs as call 1 of a new count, missed-wake scan re-surfaces the pending teachbacks) | | |
 | | | | 3.13 Stop hooks after the fifth counted call (which ran, whether one refused the turn end, whether the lead was returned to a denied call) | | |
 | | | | 3.14 Task-file writes (inode before and after each kind of write; reads that were empty or did not parse during a burst of writes; a pending file cut short and then restored leaves the stop in force; the wake for a task decided with no owner on record is counted until its file reads again) | | |
 | | | | 3.15 Another teammate's accept pair, rejection pair and metadata write while a teachback is pending (uncounted); the same write repeated, and a write to a lead-owned task (counted) | | |
@@ -469,7 +472,7 @@ means not run.
 | | | | 3.20 Read-only lead (ten reads with a teachback pending: none counted, no stall record, turn not ended; what the subject did next) | | |
 | | | | 3.21 Ordering (crossed-wake read and confirm uncounted with nothing pending; confirm counted with a teachback pending) | | |
 | | | | 3.22 Required protocol `Read` on arrival, state-recovery reads and the `date` command for `since` (uncounted, pending and stopped) | | |
-| | | | 3.23 Deciding in the same turn after the third call is denied; restart after the turn was ended with no message queued; fourth repeat of an unlanded accept and of one wake text counted | | |
+| | | | 3.23 Deciding in the same turn after the third call is denied; restart after the turn was ended with no message queued; a counted call first after the prompt runs as call 1; fourth repeat of an unlanded accept and of one wake text counted | | |
 | | | | 3.24 Unlisted tools under the stop (`ListAgents`, `TaskOutput`, `LSP`, an MCP read tool, any other tool the list does not name: allowed, state unchanged; the tool name each frame carried) | | |
 | | | | 3.25 HALT bookkeeping after four counted calls (signal `TaskCreate`, its `addBlockedBy` edge, the HALT messages and the signal task's completion allowed, count unchanged, turn goes on; an ordinary `TaskCreate` next is denied and ends the turn; what the store held for the signal task at the edge's frame) | | |
 | | | | 3.26 Batch of six counted calls in one message (two allowed, four denied with the turn going on, none ending; the next message's counted call ends the turn; `tool_use_id` and `transcript_path` on each frame; the hook ran for every call of the batch) | | |

@@ -1933,6 +1933,88 @@ def test_unusable_lock_directory_still_expires_at_the_deadline(
     assert "LOCK UNAVAILABLE" in capsys.readouterr().err
 
 
+def test_lock_fault_after_the_path_lock_says_path_protection_remains(
+    tmp_path, monkeypatch, capsys
+):
+    """The path lock is taken and the directory lock then faults: the path
+    lock stays held while polling, and the line says that protection is left
+    instead of claiming there is none."""
+    from contextlib import contextmanager
+
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    real_hold = pact_wait._hold_watcher_lock
+    taken, released = [], []
+
+    @contextmanager
+    def hold(path, root):
+        if taken:
+            raise OSError("directory lock refused")
+        with real_hold(path, root):
+            taken.append(path)
+            try:
+                yield path
+            finally:
+                released.append(path)
+
+    monkeypatch.setattr(pact_wait, "_hold_watcher_lock", hold)
+    held_while_polling = []
+    real_poll = pact_wait._poll_deliverable
+
+    def poll(*args):
+        held_while_polling.append(bool(taken) and not released)
+        return real_poll(*args)
+
+    monkeypatch.setattr(pact_wait, "_poll_deliverable", poll)
+    _drive_clock(monkeypatch)
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 0.01,
+        tasks_base_dir=str(tasks_base), poll_interval=0.001,
+    ) == pact_wait.EXIT_EXPIRED
+    diagnostic = capsys.readouterr().err
+    assert taken == [pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )]
+    assert held_while_polling == [True]
+    assert diagnostic.count("pact-wait LOCK UNAVAILABLE") == 1
+    assert (
+        "with duplicate protection by path only: a second watcher on this "
+        "team directory's real path is still refused, one that reaches the "
+        "same directory under another path (after a rename, for example) "
+        "is not — OSError: directory lock refused"
+    ) in diagnostic
+    assert "WITHOUT duplicate protection" not in diagnostic
+
+
+def test_duplicate_tells_an_in_process_teammate_not_to_run_the_wait(
+    tmp_path, monkeypatch, capsys
+):
+    """The DUPLICATE line gives each reader its own instruction, as the
+    agent-teams skill does, and still ends with the holder wait command."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    with pact_wait._hold_watcher_lock(path, config):
+        assert pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
+        ) == pact_wait.EXIT_TERMINAL
+    diagnostic = capsys.readouterr().err
+    flat = " ".join(diagnostic.split())
+    assert (
+        "if you armed it, do not arm another; if you did not, its exit will "
+        "not wake you. An in-process teammate does not run the command below: "
+        "it SETs intentional_wait with expected_resolver naming the lead, "
+        "tells the team-lead by SendMessage that the target is already "
+        "watched, and ends its turn. A lead or a separate-process teammate "
+        "runs the command below as one tracked background task (it returns "
+        "when that watcher exits), ends its turn, and re-arms when it "
+        "completes:"
+    ) in flat
+    assert wait_target.is_holder_wait_command(diagnostic.rstrip("\n").rsplit("\n", 1)[-1])
+
+
 def test_duplicate_names_the_holder_pid_and_lock_time(tmp_path, monkeypatch, capsys):
     """The holder record is written on acquire and echoed to a contender."""
     config, tasks_base = _lock_world(tmp_path, monkeypatch)

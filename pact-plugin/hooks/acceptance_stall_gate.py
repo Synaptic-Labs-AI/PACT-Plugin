@@ -52,7 +52,10 @@ Calls of the message that made the first denial (several calls sent together)
 are denied and leave the turn running. A call is placed in its message by its
 tool_use_id in the transcript; a call made inside a wrapper, or one not found
 there, cannot be placed, and it, or any call after such a call's denial, ends
-the turn from the fifth counted call as before. Nothing in this hook starts
+the turn from the fifth counted call as before. The first counted call after
+a new prompt the user typed starts the count again; a prompt is a user line
+of the transcript whose origin is human, and when none can be found the
+count is kept. Nothing in this hook starts
 the next turn: a turn that ended with no teammate message queued waits for the
 user.
 
@@ -386,9 +389,7 @@ def _git_reads(args: list) -> bool:
         return False
     verb, rest = args[0], args[1:]
     if verb in _GIT_READS:
-        return not _git_runs_a_driver(verb, rest) and not any(
-            _git_runs_a_program(verb, arg) for arg in rest
-        )
+        return not any(_git_runs_a_program(verb, arg) for arg in rest)
     if verb in ("worktree", "stash"):
         return rest == ["list"]
     if verb == "config":
@@ -401,67 +402,24 @@ def _git_reads(args: list) -> bool:
     return flags is not None and all(arg in flags for arg in rest)
 
 
-# Options that make git print a patch, which runs the drivers below, and
-# options that print only names or counts, which run neither.
-_GIT_PATCH_OPTIONS = re.compile(
-    r"-[pumc]|-U\d*|--patch.*|--cc|--word-diff.*|--color-words.*|--unified.*"
-)
-_GIT_NO_PATCH_OPTIONS = re.compile(
-    r"--(?:stat|dirstat)(?:=.*)?|--numstat|--shortstat|--name-only|--name-status"
-    r"|--raw|--summary"
-)
-
-
-def _git_prints_a_patch(rest: list, default: bool) -> bool:
-    if any(_GIT_PATCH_OPTIONS.fullmatch(arg) for arg in rest):
-        return True
-    if any(_GIT_NO_PATCH_OPTIONS.fullmatch(arg) for arg in rest):
-        return False
-    return default
-
-
-# git status, and every diff against the working tree, run a clean filter the
-# repository configures; that is not counted (lead ruling). Planting one takes a
-# filter driver plus an attribute in the repository, and the clean filters
-# honest repositories use only write to git's own store.
-def _git_runs_a_driver(verb: str, rest: list) -> bool:
-    """True for a read that prints a patch or blames a file, so that git runs
-    the external diff program or textconv filter the repository may configure:
-    diff and show unless only names or counts are asked for, log with a patch,
-    and blame. --no-ext-diff and --no-textconv together stop both for diff,
-    show and log; --no-textconv alone for blame. A clean filter is not
-    counted; see the comment above."""
-    stopped = "--no-ext-diff" in rest and "--no-textconv" in rest
-    if verb == "diff":
-        return not stopped and _git_prints_a_patch(rest, True)
-    if verb == "blame":
-        return "--no-textconv" not in rest
-    if verb == "show":
-        # -s and --no-patch print no diff; REV:path names a blob, shown as is.
-        words = [arg for arg in rest if not arg.startswith("-")]
-        return not (
-            stopped
-            or "-s" in rest
-            or "--no-patch" in rest
-            or (words and all(":" in word for word in words))
-        ) and _git_prints_a_patch(rest, True)
-    if verb == "log":
-        return not stopped and _git_prints_a_patch(rest, False)
-    return False
-
-
 def _git_runs_a_program(verb: str, arg: str) -> bool:
-    """True for an option that asks a read to run a configured program: an
-    external diff driver, a textconv filter, or a command to execute. blame
-    and cat-file complete a prefix of a long option."""
+    """True for an option that itself asks a read to run a program: an
+    external diff driver, a textconv filter, a command to execute, or a
+    signature check. A program only the repository's configuration sets up
+    (a textconv driver, diff.external, core.fsmonitor, gpg.program,
+    log.showSignature, a clean filter) is not counted, by ruling: an honest
+    lead does not plant one, and a plain read is the same call with or
+    without it."""
     name = arg.split("=", 1)[0]
-    if name in ("--ext-diff", "--textconv") or name.startswith("--exec"):
+    if name in ("--ext-diff", "--textconv", "--show-signature") or name.startswith("--exec"):
         return True
-    # git takes an option's exact name over an abbreviation of a longer one.
-    if name in ("--text", "--filter"):
-        return False
-    return verb in ("blame", "cat-file") and len(name) >= 4 and (
-        "--textconv".startswith(name) or "--filters".startswith(name)
+    # %G asks git to check a commit's signature, which runs gpg.
+    if name in ("--format", "--pretty") and "%G" in arg:
+        return True
+    # cat-file completes any prefix of --textconv, --text included; the other
+    # read verbs complete no counted option.
+    return verb == "cat-file" and (
+        name == "--filters" or (len(name) >= 3 and "--textconv".startswith(name))
     )
 
 
@@ -944,15 +902,24 @@ def advance_stall(
     signature: str,
     owners: dict | None = None,
     edit: str | None = None,
+    prompt: str | None = None,
 ) -> tuple[dict, bool]:
     """Advance one counted call, returning the new state and whether the call
     is denied. A record at the last count stays there. edit is the signature
     of the pending set the lead's own edit of a pending teachback leaves, and
     marks it for the next call; a call that is denied did not run and leaves
     no mark, so a stop is still cleared by any change of the pending set.
+    prompt is the newest prompt the user typed ("" for none in the part of
+    the transcript read), or None when the transcript cannot be read: the
+    first counted call after a new one starts the count again, and a prompt
+    that cannot be told keeps it.
     """
     current = _stall_for(current, team, signature, owners)
+    if prompt and current.get("prompt") is not None and current["prompt"] != prompt:
+        current = _new_stall(team, signature, current.get("owners"))
     new = dict(current)
+    if prompt is not None:
+        new["prompt"] = prompt
     new["count"] = min(_END_TURN_AT, current["count"] + 1)
     new["stopped"] = new["count"] >= _MAX_NON_RESOLUTION
     new.pop("edited", None)
@@ -1416,19 +1383,12 @@ def edited_signature(
     ))
 
 
-def assistant_message(frame: dict) -> str | None:
-    """The id of the assistant message that made this call, read from the
-    end of the transcript, or None when it cannot be told: a call made inside
-    a wrapper (its id is not the model's), no readable transcript, or a call
-    not found near its end."""
-    tool_use_id = frame.get("tool_use_id")
+def _transcript_tail(frame: dict) -> bytes | None:
+    """The last _TRANSCRIPT_TAIL_BYTES of the transcript, or None when the
+    frame names no absolute transcript path or the file cannot be read as a
+    regular file."""
     path = frame.get("transcript_path")
-    if (
-        not isinstance(tool_use_id, str)
-        or not _TOP_LEVEL_TOOL_USE_ID.fullmatch(tool_use_id)
-        or not isinstance(path, str)
-        or not os.path.isabs(path)
-    ):
+    if not isinstance(path, str) or not os.path.isabs(path):
         return None
     try:
         # Opened without blocking, and read only when it is a regular file:
@@ -1439,15 +1399,19 @@ def assistant_message(frame: dict) -> str | None:
                 return None
             transcript.seek(0, os.SEEK_END)
             transcript.seek(max(0, transcript.tell() - _TRANSCRIPT_TAIL_BYTES))
-            tail = transcript.read(_TRANSCRIPT_TAIL_BYTES)
+            return transcript.read(_TRANSCRIPT_TAIL_BYTES)
     except OSError:
         return None
-    needle = f'"{tool_use_id}"'.encode()
+
+
+def _entries_carrying(tail: bytes, needle: bytes):
+    """The JSON objects on lines of tail that carry needle, newest first; a
+    line that cannot be parsed is skipped."""
     end = len(tail)
     while True:
         found = tail.rfind(needle, 0, end)
         if found < 0:
-            return None
+            return
         start = tail.rfind(b"\n", 0, found) + 1
         stop = tail.find(b"\n", found)
         line = tail[start: None if stop < 0 else stop]
@@ -1456,8 +1420,48 @@ def assistant_message(frame: dict) -> str | None:
             entry = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        if not isinstance(entry, dict):
-            continue
+        if isinstance(entry, dict):
+            yield entry
+
+
+def user_prompt(frame: dict) -> str | None:
+    """The uuid of the newest prompt the user typed, read from the end of the
+    transcript; "" when the end that was read holds none, and None when the
+    transcript cannot be read. Only a user line whose origin is human counts:
+    teammate messages, task notifications, hook context, tool results and
+    compaction summaries carry no such origin, and a line that cannot be read
+    is skipped. The end read only moves forward, so a prompt first seen after
+    a read that held none was typed after that read."""
+    tail = _transcript_tail(frame)
+    if tail is None:
+        return None
+    for entry in _entries_carrying(tail, b'"human"'):
+        origin = entry.get("origin")
+        if (
+            entry.get("type") == "user"
+            and isinstance(origin, dict)
+            and origin.get("kind") == "human"
+            and not entry.get("isMeta")
+            and not entry.get("isSidechain")
+            and isinstance(entry.get("uuid"), str)
+            and entry["uuid"]
+        ):
+            return entry["uuid"]
+    return ""
+
+
+def assistant_message(frame: dict) -> str | None:
+    """The id of the assistant message that made this call, read from the
+    end of the transcript, or None when it cannot be told: a call made inside
+    a wrapper (its id is not the model's), no readable transcript, or a call
+    not found near its end."""
+    tool_use_id = frame.get("tool_use_id")
+    if not isinstance(tool_use_id, str) or not _TOP_LEVEL_TOOL_USE_ID.fullmatch(tool_use_id):
+        return None
+    tail = _transcript_tail(frame)
+    if tail is None:
+        return None
+    for entry in _entries_carrying(tail, f'"{tool_use_id}"'.encode()):
         body = entry.get("message")
         if (
             entry.get("type") == "assistant"
@@ -1483,6 +1487,7 @@ def _advance_persisted(
     wake_input: dict | None = None,
     edit: str | None = None,
     message=lambda: None,
+    prompt=lambda: None,
 ) -> tuple[str, list[str]]:
     """Count this call unless it is a credited wake. Returns "" for a call
     that runs, "deny" for one that is denied and "end" for one that also ends
@@ -1522,6 +1527,7 @@ def _advance_persisted(
             signature=signature,
             owners={entry.task_id: entry.owner for entry in pending},
             edit=edit,
+            prompt=prompt(),
         )
         terminal = ""
         if denied:
@@ -1907,6 +1913,7 @@ def main() -> int:
         terminal, unsent = _advance_persisted(
             frame, team, pending, snapshot, wake_input=wake_input, edit=edit,
             message=lambda: assistant_message(frame),
+            prompt=lambda: user_prompt(frame),
         )
         notice = near_miss_notice(wake_input.get("to"), unsent) if unsent else ""
         if write is not None and write.decision:

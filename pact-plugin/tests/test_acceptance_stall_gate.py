@@ -3004,9 +3004,30 @@ READ_ONLY_COMMANDS = [
     "git blame --no-textconv -- f",
     "git cat-file --batch-check",
     "git blame --no-textconv --text f", "git cat-file --filter=blob:none --batch-check",
-    # free although it runs a configured clean filter: see the comment above
-    # _git_runs_a_driver in the gate.
-    "git status",
+    # free although the repository may configure a program it runs (a clean
+    # filter, textconv, diff.external, gpg): see _git_runs_a_program in the gate.
+    "git status", "git status -v", "git status -vv",
+    "git diff", "git diff --no-ext-diff", "git diff --no-textconv", "git diff --cached",
+    "git diff HEAD~1 HEAD", "git diff --stat -p", "git diff --cached --stat -U3",
+    "git diff --stat --binary", "git diff --stat -S foo HEAD~2 HEAD",
+    "git diff --name-only -G bar HEAD~2 HEAD",
+    "git show", "git show HEAD", "git show --stat --patch", "git show --no-ext-diff HEAD",
+    "git show -s -p HEAD", "git show --format=%H -s --patch HEAD", "git show -s --binary",
+    "git show --stat -G bar HEAD~1", "git show -S two --stat HEAD~1", "git show HEAD:f HEAD",
+    "git log -p -1", "git log --patch -1", "git log -u -1", "git log -p -1 --no-textconv",
+    "git log -1 --stat -p", "git log -S b --oneline", "git log -1 -Sb", "git log -G bar --oneline",
+    "git log --pickaxe-regex -S two", "git log --oneline -S two --pickaxe-all",
+    "git log --diff-filter=M -S two", "git log -L1,1:f.txt -1", "git log -L:one:a.txt",
+    "git log --remerge-diff", "git log --dd -1", "git log --diff-merges=on -1",
+    "git log --diff-merges=first-parent", "git log --stat --binary",
+    "git log -1 -pR HEAD~1", "git log -1 -pw", "git log -1 -wp", "git log -1 -up",
+    "git log -1 --format=%H", "git log --pretty=oneline -1", "git rev-list HEAD -1",
+    "git blame f", "git blame -w f", "git blame -- f", "git blame --text f",
+    "cd /repo && git diff",
+    # options git rejects run nothing: blame completes no counted option, and
+    # cat-file --filt and --filte are ambiguous
+    "git blame --textc f", "git blame --tex f", "git cat-file --filt HEAD:f",
+    "git cat-file --filte=x --batch-check",
     "git status --short", "git log", "git log --stat -1", "git log --name-only -1",
     "git show --no-patch", "git show HEAD:f", "git show --stat --no-ext-diff --no-textconv",
     "git diff --stat", "git --no-pager diff --stat HEAD~1", "git diff --no-ext-diff --stat",
@@ -3017,14 +3038,17 @@ READ_ONLY_COMMANDS = [
     "git branch", "git stash list", "git worktree list",
 ]
 COUNTED_COMMANDS = [
-    # a git read that runs a configured diff driver or textconv program
-    "git diff", "git diff --no-ext-diff", "git diff --no-textconv", "git diff --cached",
-    "git diff HEAD~1 HEAD", "git diff --stat -p", "git diff --cached --stat -U3",
-    "git show", "git show HEAD", "git show --stat --patch", "git show --no-ext-diff HEAD",
-    "git log -p -1", "git log --patch -1", "git log -u -1", "git log -p -1 --no-textconv",
-    "git log -1 --stat -p",
-    "git blame f", "git blame -w f", "git blame -- f", "git blame --text f",
-    "cd /repo && git diff",
+    # a git read given an option that itself asks for a program: an external
+    # diff, a textconv filter, a signature check, a command to run
+    "git diff --no-ext-diff --no-textconv --ext-diff", "git diff --ext-diff --stat",
+    "git log --textconv -p -1", "git show --textconv HEAD", "git blame --textconv f",
+    "git log --show-signature -1", "git show --show-signature -s",
+    "git -C /repo log --show-signature -1", "git log --format=%G? -1",
+    "git log -1 --pretty=%GK", "git log --pretty=format:%GS -1",
+    "git rev-list --format=%G? -1 HEAD", "git show -s --format=%H%G?",
+    "git cat-file --text HEAD:f", "git cat-file --textc HEAD:f", "git cat-file --t HEAD:f",
+    "git cat-file --textconv HEAD:f", "git cat-file --filters HEAD:f",
+    "gh browse", "gh browse 12", "gh pr view 1 --web",
     # redirection, substitution, background, more than one line
     "echo hi > out.txt", "cat a >> b", "ls 2> err", "ls > /dev/nullx", "cat < in",
     "echo $(rm x)", "echo `rm x`", "cat <(ls)", "ls &", "ls |& cat", "ls\nrm x",
@@ -3111,8 +3135,8 @@ COUNTED_COMMANDS = [
     "git show --ext-diff", "git diff --textconv", "git show --textconv HEAD:f",
     "git log --exec=x", "git log --exec x", "git cat-file --textconv HEAD:f",
     "git cat-file --textc HEAD:f", "git cat-file --filters HEAD:f",
-    "git cat-file --filt HEAD:f", "git blame --textconv f", "git blame --textc f",
-    "git blame --tex f", "git cat-file --filte=x --batch-check",
+    "git blame --textconv f",
+
     "git -c diff.external=x diff", "git --config-env=a.b=C diff",
     "git -C /r -c x=y log", "gh pr view 1 --web", "gh pr view --web 1",
     "gh pr view 1 --web=true", "gh pr list -w", "gh issue view 1 -w",
@@ -4230,6 +4254,158 @@ def test_transcript_line_nested_too_deep_is_read_like_a_torn_line(seam):
     assert shapes == ["allow", "allow", "deny", "deny", "end"]
 
 
+# --- a new prompt the user typed gives back the calls that keep the turn going ---
+
+
+def _prompt_line(uuid: str, **extra) -> str:
+    entry = {"type": "user", "uuid": uuid, "origin": {"kind": "human"},
+             "message": {"role": "user", "content": "do the next thing"}}
+    entry.update(extra)
+    return json.dumps(entry)
+
+
+def _write_transcript(seam: Seam, lines: list[str]) -> Path:
+    path = seam.root / "transcript.jsonl"
+    path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    return path
+
+
+def _append(path: Path, line: str) -> None:
+    with path.open("a", encoding="utf-8") as transcript:
+        transcript.write(line + "\n")
+
+
+def _calls(seam: Seam, path: Path | None, count: int) -> list[str]:
+    extra = {} if path is None else {"transcript_path": str(path)}
+    return [_shape(seam.invoke(extra=extra)) for _ in range(count)]
+
+
+FIVE = ["allow", "allow", "deny", "deny", "end"]
+
+
+def test_one_prompt_keeps_the_count_across_calls(seam):
+    path = _write_transcript(seam, [_prompt_line("p-1")])
+    assert _calls(seam, path, 6) == FIVE + ["end"]
+    assert seam.stall()["prompt"] == "p-1"
+
+
+def test_a_new_prompt_starts_the_count_again(seam):
+    path = _write_transcript(seam, [_prompt_line("p-1")])
+    assert _calls(seam, path, 5) == FIVE
+    _append(path, _prompt_line("p-2"))
+    assert _calls(seam, path, 5) == FIVE
+    _append(path, _prompt_line("p-3"))
+    assert _calls(seam, path, 1) == ["allow"]
+    assert (seam.count(), seam.stall()["prompt"]) == (1, "p-3")
+
+
+def test_a_prompt_cannot_be_told_without_a_transcript(seam):
+    assert _calls(seam, None, 5) == FIVE
+    assert "prompt" not in seam.stall()
+    assert _calls(seam, None, 2) == ["end", "end"]
+    # A transcript that shows a prompt for the first time records it and
+    # keeps the count.
+    path = _write_transcript(seam, [_prompt_line("p-1")])
+    assert _calls(seam, path, 1) == ["end"]
+    assert seam.stall()["prompt"] == "p-1"
+
+
+def test_a_prompt_beyond_the_read_tail_keeps_the_count(seam, monkeypatch):
+    import acceptance_stall_gate as gate
+
+    path = _write_transcript(seam, [_prompt_line("p-1")])
+    assert _calls(seam, path, 5) == FIVE
+    _append(path, _prompt_line("p-2"))
+    _append(path, json.dumps({"type": "assistant", "pad": "x" * 2048}))
+    monkeypatch.setattr(gate, "_TRANSCRIPT_TAIL_BYTES", 1024)
+    assert gate.user_prompt({"transcript_path": str(path)}) == ""
+    first, _ = gate.advance_stall(None, team="t", signature="s", prompt="p-1")
+    kept, _ = gate.advance_stall(first, team="t", signature="s", prompt="")
+    assert (first["count"], kept["count"], kept["prompt"]) == (1, 2, "")
+
+
+def test_a_prompt_first_seen_after_a_tail_that_held_none_starts_the_count_again(seam):
+    path = _write_transcript(seam, [json.dumps({"type": "assistant", "uuid": "a-1"})])
+    assert _calls(seam, path, 5) == FIVE
+    _append(path, _prompt_line("p-1"))
+    assert _calls(seam, path, 5) == FIVE
+
+
+_NOT_A_PROMPT = {
+    "teammate message": json.dumps({"type": "user", "uuid": "n-1", "message": {"content":
+        '<teammate-message teammate_id="coder-1">done, see "human" review</teammate-message>'}}),
+    "other session message": json.dumps({"type": "user", "uuid": "n-2", "message": {"content":
+        "Another Claude session sent a message: human"}}),
+    "task notification": json.dumps({"type": "user", "uuid": "n-3",
+        "origin": {"kind": "task-notification"}, "message": {"content": "<task-notification> human"}}),
+    "hook context": json.dumps({"type": "user", "uuid": "n-4", "isMeta": True,
+        "origin": {"kind": "human"}, "message": {"content": "A session-scoped Stop hook is now active"}}),
+    "tool result": json.dumps({"type": "user", "uuid": "n-5", "toolUseResult": {"stdout": "human"},
+        "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_x", "content": '"human"'}]}}),
+    "compaction summary": json.dumps({"type": "user", "uuid": "n-6", "isCompactSummary": True,
+        "message": {"content": "This session is being continued: human"}}),
+    "command output": json.dumps({"type": "user", "uuid": "n-7", "message": {"content":
+        "<local-command-stdout>human</local-command-stdout>"}}),
+    "sidechain prompt": _prompt_line("n-8", isSidechain=True),
+    "assistant quoting a prompt": json.dumps({"type": "assistant", "uuid": "n-9",
+        "origin": {"kind": "human"}, "message": {"content": "human"}}),
+    "prompt with no uuid": json.dumps({"type": "user", "origin": {"kind": "human"},
+        "message": {"content": "human"}}),
+    "torn prompt": _prompt_line("n-10")[:-1],
+    "prompt nested too deep": '{"type": "user", "uuid": "n-11", "origin": {"kind": "human"}, "x": '
+        + "[" * 200_000 + "]" * 200_000 + "}",
+    "attachment": json.dumps({"type": "attachment", "uuid": "n-12", "origin": {"kind": "human"},
+        "attachment": {"type": "queued_command", "prompt": "human"}}),
+}
+
+
+@pytest.mark.parametrize("line", list(_NOT_A_PROMPT.values()), ids=list(_NOT_A_PROMPT))
+def test_a_line_that_is_not_a_typed_prompt_keeps_the_count(seam, line):
+    path = _write_transcript(seam, [_prompt_line("p-1")])
+    assert _calls(seam, path, 5) == FIVE
+    _append(path, line)
+    assert _calls(seam, path, 1) == ["end"]
+    assert seam.stall()["prompt"] == "p-1"
+
+
+def test_no_usable_transcript_path_gives_no_prompt():
+    import acceptance_stall_gate as gate
+
+    assert gate.user_prompt({}) is None
+    assert gate.user_prompt({"transcript_path": "relative.jsonl"}) is None
+
+
+def test_the_newest_typed_prompt_wins_over_older_ones(seam):
+    import acceptance_stall_gate as gate
+
+    path = _write_transcript(seam, [_prompt_line("p-1"), _prompt_line("p-2"),
+                                    _NOT_A_PROMPT["teammate message"]])
+    assert gate.user_prompt({"transcript_path": str(path)}) == "p-2"
+
+
+def test_a_new_prompt_clears_the_denials_the_batch_rule_reads(seam):
+    """After a new prompt, the batch rule starts over too: calls of one
+    message after the third are denied with the turn going on."""
+    first = _ids("a", 5)
+    second = _ids("b", 8)
+    lines = [_prompt_line("p-1")]
+    for tool_use_id in first:
+        lines.append(json.dumps({"type": "assistant", "message": {"id": "msg_A", "content": [
+            {"type": "tool_use", "id": tool_use_id, "name": "TaskCreate", "input": {}}]}}))
+    path = _write_transcript(seam, lines)
+    for tool_use_id in first[:3]:
+        seam.invoke(extra={"tool_use_id": tool_use_id, "transcript_path": str(path)})
+    _append(path, _prompt_line("p-2"))
+    for tool_use_id in second:
+        _append(path, json.dumps({"type": "assistant", "message": {"id": "msg_B", "content": [
+            {"type": "tool_use", "id": tool_use_id, "name": "TaskCreate", "input": {}}]}}))
+    shapes = [
+        _shape(seam.invoke(extra={"tool_use_id": tool_use_id, "transcript_path": str(path)}))
+        for tool_use_id in second
+    ]
+    assert shapes == ["allow", "allow"] + ["deny"] * 6
+
+
 def test_assistant_message_is_read_only_from_a_regular_file(seam):
     import acceptance_stall_gate as gate
 
@@ -4280,17 +4456,20 @@ def test_full_ledger_keeps_halt_bookkeeping_free_up_to_its_own_bound(seam):
     assert seam.count() == 4
 
 
-def test_full_ledger_bounds_all_halt_bookkeeping_together(seam):
-    import acceptance_stall_gate as gate
-
+@pytest.mark.parametrize("held, free", [(23, True), (24, False)])
+def test_full_ledger_bounds_all_halt_bookkeeping_together(seam, held, free):
+    """24 signal keys past a full ledger, all kinds together."""
     _fill_ledger(seam, 256)
     state = json.loads(seam.state_path.read_text(encoding="utf-8"))
     state[LEAD_TYPE]["acceptance_ledger"]["keys"] += [
-        ["signal-edge", str(number), "1", 0]
-        for number in range(gate._SIGNAL_KEYS_PAST_FULL)
+        ["signal-edge", str(number), "1", 0] for number in range(held)
     ]
     seam.write_state(state)
-    _terminal(seam.invoke("TaskCreate", _HALT_TASK))
+    proc = seam.invoke("TaskCreate", _HALT_TASK)
+    if free:
+        _allow(proc)
+    else:
+        _terminal(proc)
 
 
 def test_edit_of_a_teachback_in_the_middle_of_the_set_is_predicted(seam):

@@ -452,8 +452,9 @@ do not run that command: SET `intentional_wait` with `expected_resolver`
 naming the lead, `SendMessage` the team-lead that the target is already
 watched, and end the turn. Do not
 stop the other watcher. A watcher another session armed on the same
-target does not refuse yours. A `LOCK UNAVAILABLE` line means the watch is running without
-duplicate protection. An absent HANDOFF exits 4 on the second consecutive
+target does not refuse yours. A `LOCK UNAVAILABLE` line means the watch is running with less duplicate
+protection: none when it says `WITHOUT duplicate protection`, and only
+against a second watcher on the same real path when it says `by path only`. An absent HANDOFF exits 4 on the second consecutive
 read that finds a blocker open, or on the second consecutive read that cannot
 read a blocker record;
 arm a fresh watcher only after unblock. In-process teammates keep the
