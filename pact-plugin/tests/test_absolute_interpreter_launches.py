@@ -137,8 +137,10 @@ THE GUARD REFUSES NINE SHAPES:
 ACCEPTED ABSOLUTE FORMS: ``CHILD_PYTHON`` by bare name only while the file
 establishes it -- an allow-listed ``from helpers import CHILD_PYTHON``, or
 every same-file assignment of that name is a provably accepted absolute form
-(the real ``<scan_root>/helpers.py`` is exempt because it defines the
-constant; a same-named file elsewhere is not) -- ``helpers.CHILD_PYTHON``
+(the real ``<scan_root>/helpers.py`` is exempt from THIS allow-list rule
+because it defines the constant; a same-named file elsewhere is not, and the
+definition-site raw-binding scan below still applies to that file, with its
+two capture statements carrying the statement marker) -- ``helpers.CHILD_PYTHON``
 only while the file binds ``helpers`` by module import and binds it in no
 other way, and ``os.path.dirname(<accepted absolute form>)``.
 ``os.path.abspath(<raw sys.executable>)`` is refused: it absolutizes at call
@@ -303,7 +305,9 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
   - a raw interpreter binding defined in ANOTHER file and imported (for
     example ``constants.py: PYTHON = sys.executable``, then
     ``from constants import PYTHON`` and a launch): the DEFINING file is now
-    refused at the binding, which is what closes the cross-file class, but
+    refused at the binding, which is what closes the cross-file class -- a
+    defining file named ``helpers.py`` included, because the allow-list
+    exemption above does not skip its definition-site scan -- but
     the importing file carries neither scan token and is still skipped, so
     the import site and its launch are not reported. A binding whose value is
     built dynamically (no literal ``sys.executable`` in the source) is not
@@ -3774,66 +3778,52 @@ def _violations_in_file(
     # program walk reports) is already that finding; a non-program use such
     # as env= does not cover it. Class-body bindings are the `class
     # attribute` category.
-    if not is_helpers_definition:
-        # The launch scan resolves a program Name through the nearest
-        # enclosing binding; that binding is the read the launch makes and
-        # its definition is the only one the launch finding covers. A name
-        # in `cwd=`, `env=` or another non-program position is not a program
-        # read and does not suppress the binding.
-        program_binding_statements: set[int] = set()
-        for node in ast.walk(tree):
-            if _is_launch_call(node, modules, functions):
-                program_binding_statements.update(
-                    id(statement)
-                    for statement in _program_binding_statements(
-                        node, parents))
-        binding_statements: list[
-            tuple[ast.AST, set[str], ast.AST]] = []
-        for statement in ast.walk(tree):
-            if not isinstance(
-                    statement, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
-                continue
-            value = getattr(statement, "value", None)
-            if value is None:
-                continue
-            # The first enclosing scope decides whether this is a class-body
-            # binding, which the `class attribute` scan above already reads.
-            current = parents.get(statement)
-            in_class = False
-            while current is not None:
-                if isinstance(current, ast.ClassDef):
-                    in_class = True
-                    break
-                if isinstance(
-                        current,
-                        (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
-                    break
-                current = parents.get(current)
-            if in_class:
-                continue
-            targets = _simple_binding_names(statement)
-            if targets:
-                binding_statements.append((statement, targets, value))
-        # The raw-valued names of this file, to a fixed point, so an alias of
-        # a raw binding is itself raw.
-        raw_names: set[str] = set()
-        changed = True
-        while changed:
-            changed = False
-            for _statement, targets, value in binding_statements:
-                if not (
-                    _is_raw_binding_value(
-                        value, raw_names, sys_modules, sys_executables)
-                    or _container_carries_raw(
-                        value, raw_names, sys_modules, sys_executables)
-                ):
-                    continue
-                new = targets - raw_names
-                if new:
-                    raw_names.update(new)
-                    changed = True
-        seen_binding_lines: set[int] = set()
-        for statement, targets, value in binding_statements:
+    # The launch scan resolves a program Name through the nearest
+    # enclosing binding; that binding is the read the launch makes and
+    # its definition is the only one the launch finding covers. A name
+    # in `cwd=`, `env=` or another non-program position is not a program
+    # read and does not suppress the binding.
+    program_binding_statements: set[int] = set()
+    for node in ast.walk(tree):
+        if _is_launch_call(node, modules, functions):
+            program_binding_statements.update(
+                id(statement)
+                for statement in _program_binding_statements(
+                    node, parents))
+    binding_statements: list[
+        tuple[ast.AST, set[str], ast.AST]] = []
+    for statement in ast.walk(tree):
+        if not isinstance(
+                statement, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            continue
+        value = getattr(statement, "value", None)
+        if value is None:
+            continue
+        # The first enclosing scope decides whether this is a class-body
+        # binding, which the `class attribute` scan above already reads.
+        current = parents.get(statement)
+        in_class = False
+        while current is not None:
+            if isinstance(current, ast.ClassDef):
+                in_class = True
+                break
+            if isinstance(
+                    current,
+                    (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
+                break
+            current = parents.get(current)
+        if in_class:
+            continue
+        targets = _simple_binding_names(statement)
+        if targets:
+            binding_statements.append((statement, targets, value))
+    # The raw-valued names of this file, to a fixed point, so an alias of
+    # a raw binding is itself raw.
+    raw_names: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for _statement, targets, value in binding_statements:
             if not (
                 _is_raw_binding_value(
                     value, raw_names, sys_modules, sys_executables)
@@ -3841,37 +3831,50 @@ def _violations_in_file(
                     value, raw_names, sys_modules, sys_executables)
             ):
                 continue
-            if id(statement) in program_binding_statements:
-                continue
-            # A binding whose own value carries a launch (an IfExp arm, a
-            # lambda body) is already covered by the launch scan.
-            if any(
-                _is_launch_call(child, modules, functions)
-                for child in ast.walk(statement)
-            ):
-                continue
-            if statement.lineno in program_raw_lines:
-                continue
-            if statement.lineno in seen_binding_lines:
-                continue
-            seen_binding_lines.add(statement.lineno)
-            line_text = (
-                source_lines[statement.lineno - 1]
-                if statement.lineno - 1 < len(source_lines) else "")
-            if _RAW_BINDING_SANCTION in line_text:
-                if binding_sanctions is not None:
-                    binding_sanctions.append(
-                        (path, ast.unparse(statement)))
-                continue
-            found.append(
-                Violation(
-                    path,
-                    statement.lineno,
-                    "alias",
-                    f"{ast.unparse(statement)}",
-                    ((statement.lineno, statement.col_offset),),
-                )
+            new = targets - raw_names
+            if new:
+                raw_names.update(new)
+                changed = True
+    seen_binding_lines: set[int] = set()
+    for statement, targets, value in binding_statements:
+        if not (
+            _is_raw_binding_value(
+                value, raw_names, sys_modules, sys_executables)
+            or _container_carries_raw(
+                value, raw_names, sys_modules, sys_executables)
+        ):
+            continue
+        if id(statement) in program_binding_statements:
+            continue
+        # A binding whose own value carries a launch (an IfExp arm, a
+        # lambda body) is already covered by the launch scan.
+        if any(
+            _is_launch_call(child, modules, functions)
+            for child in ast.walk(statement)
+        ):
+            continue
+        if statement.lineno in program_raw_lines:
+            continue
+        if statement.lineno in seen_binding_lines:
+            continue
+        seen_binding_lines.add(statement.lineno)
+        line_text = (
+            source_lines[statement.lineno - 1]
+            if statement.lineno - 1 < len(source_lines) else "")
+        if _RAW_BINDING_SANCTION in line_text:
+            if binding_sanctions is not None:
+                binding_sanctions.append(
+                    (path, ast.unparse(statement)))
+            continue
+        found.append(
+            Violation(
+                path,
+                statement.lineno,
+                "alias",
+                f"{ast.unparse(statement)}",
+                ((statement.lineno, statement.col_offset),),
             )
+        )
 
     # A match whose subject is raw and whose cases capture names hands the
     # reference to the capture (``match sys.executable: case PY:``).
@@ -6156,6 +6159,8 @@ _SANCTIONED_RAW_BINDINGS = [
     "tests/clock_shift/clock_shift_census.py: executable = sys.executable",
     "tests/clock_shift/clock_shift_census.py: executable = sys.executable",
     "tests/clock_shift/clock_shift_census.py: resolved = os.path.join(os.path.realpath(os.path.dirname(executable)), os.path.basename(executable))",
+    "tests/helpers.py: CHILD_PYTHON = _resolved_python",
+    "tests/helpers.py: _resolved_python = sys.executable if os.path.isabs(sys.executable) else os.path.join(os.path.realpath(os.path.dirname(sys.executable)), os.path.basename(sys.executable))",
     "tests/test_child_python_constant.py: bindir = os.path.basename(real_dir)",
     "tests/test_child_python_constant.py: original = sys.executable",
     "tests/test_child_python_constant.py: original = sys.executable",
@@ -6174,10 +6179,12 @@ _SANCTIONED_RAW_BINDINGS = [
 
 def test_the_raw_binding_sanction_inventory_is_pinned(
         project_scan: _PROJECT_SCAN) -> None:
-    """A raw interpreter binding is refused wherever it is defined. The
-    marker is the only way a legitimate capture or save/restore site is
-    accepted, so the complete inventory is pinned: a new sanctioned binding
-    is a visible diff, never a quiet widening of the guard."""
+    """A raw interpreter binding is refused wherever it is defined -- the
+    defining ``tests/helpers.py`` included, whose two capture statements
+    carry the marker like the census captures. The marker is the only way a
+    legitimate capture or save/restore site is accepted, so the complete
+    inventory is pinned: a new sanctioned binding is a visible diff, never a
+    quiet widening of the guard."""
     _violations, _sanctioned, binding_sanctions, _population, _analyzed = project_scan
     assert binding_sanctions == _SANCTIONED_RAW_BINDINGS
 
@@ -6348,6 +6355,42 @@ def test_a_binding_shared_across_files_is_refused_at_its_definition(
         (violation.category, violation.path.name, violation.line)
         for violation in find_violations(corpus)
     ] == [("alias", "interp.py", 2)]
+
+
+def test_the_helpers_definition_file_is_refused_for_an_unmarked_binding(
+        tmp_path: Path) -> None:
+    """The allow-list exemption for <scan_root>/helpers.py does not skip the
+    definition-site raw-binding scan: an unmarked raw binding there is
+    refused, which is what keeps the cross-file class closed for the defining
+    file as well."""
+    corpus = tmp_path / "helpers_unmarked"
+    _write_corpus(corpus, {
+        "helpers": (
+            "import sys\n"
+            "PYTHON = sys.executable\n"
+        ),
+        "test_uses": (
+            "import subprocess\n"
+            "from helpers import PYTHON\n"
+            "subprocess.run([PYTHON, '-c', 'pass'])\n"
+        ),
+    })
+    assert [
+        (violation.category, violation.path.name, violation.line)
+        for violation in find_violations(corpus)
+    ] == [("alias", "helpers.py", 2)]
+
+
+def test_a_marked_raw_binding_in_the_helpers_definition_is_clean(
+        tmp_path: Path) -> None:
+    corpus = tmp_path / "helpers_marked"
+    _write_corpus(corpus, {
+        "helpers": (
+            "import sys\n"
+            "PYTHON = sys.executable  # guard-allow-raw-binding\n"
+        ),
+    })
+    assert scan(corpus) == []
 
 
 def test_a_binding_used_only_outside_the_program_position_is_still_refused(
@@ -6945,12 +6988,14 @@ def test_percent_and_format_shebangs_with_the_accepted_absolute_are_clean(
 def test_a_decoy_helpers_file_does_not_inherit_the_exemption(
         tmp_path: Path) -> None:
     # Only <scan_root>/helpers.py is the definition site. A same-named file
-    # under fixtures/ gets the rebinding rule like any other module.
+    # under fixtures/ gets the rebinding rule like any other module. The
+    # definition site's own raw binding is sanctioned by the statement
+    # marker, as the real tests/helpers.py does.
     corpus = tmp_path / "decoy"
     _write_corpus(corpus, {
         "helpers": (
             "import os, sys\n"
-            "CHILD_PYTHON = os.path.abspath(sys.executable)\n"
+            "CHILD_PYTHON = os.path.abspath(sys.executable)  # guard-allow-raw-binding\n"
         ),
     })
     (corpus / "fixtures").mkdir()

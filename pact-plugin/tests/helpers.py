@@ -68,7 +68,7 @@ if (not isinstance(sys.executable, str) or not sys.executable
         "cannot be used as a path."
     )
 try:
-    _resolved_python = (
+    _resolved_python = (  # guard-allow-raw-binding
         sys.executable
         if os.path.isabs(sys.executable)
         else os.path.join(
@@ -80,7 +80,7 @@ try:
             and not os.path.exists(_resolved_python)):
         raise OSError(
             f"the resolved path does not exist: {_resolved_python!r}")
-    CHILD_PYTHON = _resolved_python
+    CHILD_PYTHON = _resolved_python  # guard-allow-raw-binding
 except (OSError, ValueError, TypeError) as exc:
     # A relative spelling that passes the component check but resolves to a
     # path that does not exist (for example whose directory was removed) is
