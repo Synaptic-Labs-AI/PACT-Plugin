@@ -3103,19 +3103,37 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             and func.value.value.id in names
         )
 
+    def _enclosing_scope_is_module(node: ast.AST) -> bool:
+        """True when no function or class body encloses ``node``. A missing
+        ancestor counts as module, so a module-namespace write cannot
+        escape."""
+        current = parents.get(id(node))
+        while current is not None:
+            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                    ast.ClassDef)):
+                return False
+            current = parents.get(id(current))
+        return True
+
     def _dynamic_namespace_write(target: ast.AST) -> bool:
         """A write through ``globals()``, ``locals()`` or no-argument
-        ``vars()`` subscripting: at module scope all three name the module
-        namespace and can bind any name. ``vars(obj)`` names another
-        object's namespace and is not modelled."""
-        return (
+        ``vars()`` subscripting. ``globals()`` names the module namespace at
+        any scope; ``locals()`` and no-argument ``vars()`` name it only at
+        module scope, because a function or class body's ``locals()`` is
+        that scope's own namespace. ``vars(obj)`` names another object's
+        namespace and is not modelled."""
+        if not (
             isinstance(target, ast.Subscript)
             and isinstance(target.value, ast.Call)
             and isinstance(target.value.func, ast.Name)
             and target.value.func.id in {"globals", "locals", "vars"}
             and not target.value.args
             and not target.value.keywords
-        )
+        ):
+            return False
+        if target.value.func.id == "globals":
+            return True
+        return _enclosing_scope_is_module(target)
 
     def _file_wide_rebinding_uncached(name: str) -> bool:
         """True when ``name`` is rebound anywhere in the file.
@@ -3127,9 +3145,10 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         ``X.setattr(name, '<constant>', ...)`` and
         ``name.__dict__.update(...)`` call spellings, and a write through any
         same-file alias bound by ``import <name> as <alias>`` reaches the
-        same object. A ``globals()``, ``locals()`` or no-argument ``vars()``
-        subscript write counts as well: the proofs read attribute spellings,
-        and these writes change what they supply.
+        same object. A module-scope ``globals()``, ``locals()`` or no-argument
+        ``vars()`` subscript write counts as well: the proofs read attribute
+        spellings, and these writes change what they supply; the same write
+        inside a function or class body names that scope and does not count.
         """
         write_names = {name} | module_aliases(name)
         for node in ast.walk(tree):

@@ -1531,19 +1531,28 @@ def _attribute_write_target(target: ast.AST, names: set[str]) -> bool:
             and target.value.args[0].id in names)
 
 
-def _dynamic_namespace_target(target: ast.AST) -> bool:
+def _dynamic_namespace_target(
+        target: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
     """A write through ``globals()``, ``locals()`` or no-argument ``vars()``
-    subscripting: at module scope all three name the module namespace and can
-    bind any name. ``vars(obj)`` names another object's namespace and is not
-    modelled."""
-    return (
+    subscripting. ``globals()`` names the module namespace at any scope;
+    ``locals()`` and no-argument ``vars()`` name it only at module scope,
+    because a function or class body's ``locals()`` is that scope's own
+    namespace. An unknown enclosing scope counts as module, so a
+    module-namespace write cannot escape. ``vars(obj)`` names another
+    object's namespace and is not modelled."""
+    if not (
         isinstance(target, ast.Subscript)
         and isinstance(target.value, ast.Call)
         and isinstance(target.value.func, ast.Name)
         and target.value.func.id in {"globals", "locals", "vars"}
         and not target.value.args
         and not target.value.keywords
-    )
+    ):
+        return False
+    if target.value.func.id == "globals":
+        return True
+    enclosing = next(_enclosing_scopes(target, parents), None)
+    return enclosing is None or isinstance(enclosing, ast.Module)
 
 
 def _setattr_write(node: ast.AST, names: set[str]) -> bool:
@@ -1579,7 +1588,9 @@ def _dict_update_write(node: ast.AST, names: set[str]) -> bool:
     )
 
 
-def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
+def _other_binding_forms(
+        tree: ast.AST, name: str,
+        parents: dict[ast.AST, ast.AST]) -> list[str]:
     """Binding forms of ``name`` other than its allow-listed import.
 
     A plain same-file assignment stays subject to the separate value scan
@@ -1590,9 +1601,11 @@ def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
     write on ``name`` (``name.attr =``, ``name.__dict__[...] =``,
     ``vars(name)[...] =``, ``setattr(name, '<constant>', ...)``,
     ``X.setattr(name, '<constant>', ...)`` or ``name.__dict__.update(...)``)
-    is a binding form too, and a ``globals()[...] =`` write may bind any
-    name. A write through a same-file alias of the module (``import module as
-    alias``) is the same attribute write and counts the same way.
+    is a binding form too, and a module-scope ``globals()``, ``locals()`` or
+    no-argument ``vars()`` subscript write may bind any name; the same write
+    inside a function or class body binds that scope's namespace, not the
+    module. A write through a same-file alias of the module (``import module
+    as alias``) is the same attribute write and counts the same way.
     """
     attribute_names = {name} | _module_aliases(tree, name)
     forms: list[str] = []
@@ -1652,7 +1665,7 @@ def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
                     forms.append("unpacking")
                 if _attribute_write_target(target, attribute_names):
                     forms.append("attribute write")
-                if _dynamic_namespace_target(target):
+                if _dynamic_namespace_target(target, parents):
                     forms.append("dynamic namespace write")
         elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
             target = node.target
@@ -1661,7 +1674,7 @@ def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
                     forms.append("augassign")
             elif _attribute_write_target(target, attribute_names):
                 forms.append("attribute write")
-            if _dynamic_namespace_target(target):
+            if _dynamic_namespace_target(target, parents):
                 forms.append("dynamic namespace write")
         elif isinstance(node, ast.Call):
             if _setattr_write(node, attribute_names):
@@ -3180,12 +3193,12 @@ def _violations_in_file(
     # ``helpers`` anywhere disables the form for the whole file.
     helpers_raw = (
         not _helpers_module_imported(tree)
-        or bool(_other_binding_forms(tree, "helpers"))
+        or bool(_other_binding_forms(tree, "helpers", parents))
         or bool(_assigned_values(tree, "helpers"))
     )
     child_python_raw = False if is_helpers_definition else (
         not _child_python_established(tree, helpers_raw)
-        or bool(_other_binding_forms(tree, "CHILD_PYTHON"))
+        or bool(_other_binding_forms(tree, "CHILD_PYTHON", parents))
         or any(
             # Only a provably accepted absolute form keeps the name usable;
             # a non-raw value of unknown provenance is as untrusted as a raw
@@ -3494,10 +3507,10 @@ def _violations_in_file(
                     )
                 )
 
-    # A dynamic namespace write can bind any name, so the VALUE is judged at
-    # the write: ``globals()['PY'] = sys.executable`` carries the raw
-    # spelling even when the name is never launched from this file, and the
-    # write itself can be imported by another file.
+    # A module-scope dynamic namespace write can bind any name, so the VALUE
+    # is judged at the write: ``globals()['PY'] = sys.executable`` carries the
+    # raw spelling even when the name is never launched from this file, and
+    # the write itself can be imported by another file.
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
             targets: list[ast.AST] = list(node.targets)
@@ -3508,7 +3521,8 @@ def _violations_in_file(
         value = getattr(node, "value", None)
         if value is None:
             continue
-        if not any(_dynamic_namespace_target(target) for target in targets):
+        if not any(_dynamic_namespace_target(target, parents)
+                   for target in targets):
             continue
         for raw_node in _disallowed_raw(
             value,
@@ -4060,6 +4074,15 @@ _SEEDED = {
         "vars()['CHILD_PYTHON'] = 'git'\n"
         "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
         "alias",
+    ),
+    "function_globals_write": (
+        "import subprocess, sys\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def f():\n"
+        "    globals()['CHILD_PYTHON'] = sys.executable\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+        2,
     ),
     "dynamic_global_raw_name": (
         "import subprocess, sys\n"
@@ -5116,6 +5139,27 @@ _LEGITIMATE = {
         "    pass\n"
         "box = Box()\n"
         "vars(box)['CHILD_PYTHON'] = 'git'\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
+    ),
+    "function_locals_write_clean": (
+        "import subprocess, sys\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def f():\n"
+        "    locals()['PY'] = sys.executable\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
+    ),
+    "function_vars_write_clean": (
+        "import subprocess, sys\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def f():\n"
+        "    vars()['PY'] = sys.executable\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
+    ),
+    "class_body_locals_write_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "class C:\n"
+        "    locals()['CHILD_PYTHON'] = 'git'\n"
         "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
     ),
     "delegation_clean": (

@@ -2888,6 +2888,40 @@ class TestChildPythonIsAnInterpreter:
             extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
         assert sites == (), sites
 
+    @pytest.mark.parametrize("namespace", ["locals", "vars"])
+    def test_a_function_local_namespace_write_does_not_poison_the_module(
+            self, core, tmp_path, namespace):
+        """A function-local `locals()`/`vars()` write names that function's
+        namespace, not the module, so a module-level proven `CHILD_PYTHON`
+        launch stays proven; the module-scope repro above stays unproven."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def helper():\n"
+            f"    {namespace}()['CHILD_PYTHON'] = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
+    def test_a_class_body_namespace_write_does_not_poison_the_module(
+            self, core, tmp_path):
+        """A class body's `locals()` is the class namespace, not the module,
+        so the module-level proven launch stays proven."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "class C:\n"
+            "    locals()['CHILD_PYTHON'] = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
     def test_a_bare_name_assignment_is_not_an_attribute_write(
             self, core, tmp_path):
         """The clean twin: binding the attribute to a bare name writes no
