@@ -18,6 +18,21 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.8.44: search prior sessions before the secretary declares evidence lost
+
+### Summary
+
+The secretary's Research Assistant role now checks for a host session-retrieval tool before it tells an asker that evidence is lost, and cites a hit as a session and event rather than as a saved memory. PACT memory holds what was saved, not everything a session saw, so a no-result answer taken from the store alone can deny evidence the host still holds. The capability is recognised by a tool's stated purpose in the agent's own tool list, not by the DSH tool names that serve only as an example; on a host without such a tool the secretary says this agent has none and falls back to pact-memory and the session journal. The absence surfaces — the session briefing's fresh-start line, the orchestrator query step, both specialist response formats, the S4 no-pattern fallback and the unknown-topic error row — now carry the same check, so an agent copying a template does not skip it. A hit is a pointer to a session or event, not proof that a proposal was adopted.
+
+### What landed
+
+- `agents/pact-secretary.md`: the new Host Session-Retrieval subsection defines the capability by the tool's stated purpose in the agent's own tool list, scopes the search to this project and states whether the current session is covered, prescribes the citation shape (session identifier plus event identifier, or the query that surfaced a search hit), reports a failed search as a gap rather than an absence, and adds a bounded stale/thin clause so a superseded memory is not presented as current. The session briefing, Orchestrator Queries step 4, the Specialist Queries text, the S4 no-pattern fallback, the unknown-topic ERROR HANDLING row and the Specialist Response Format no-results line now carry the precondition and the session-hit citation shape.
+- `.claude-plugin/marketplace.json`, `pact-plugin/.claude-plugin/plugin.json`, `pact-plugin/README.md` and `README.md`: version bumped to 4.8.44.
+
+### Why
+
+A secretary that answers "no memories found" from the store alone reports an absence it did not test: the host may still hold the session that produced the evidence, and the stored memory may be stale or silent on it. Naming the capability by what it does keeps the guidance working on a host that does not use the DSH names, and keeping the pointer/not-a-memory distinction stops a retrieved event from being reported as a settled record.
+
 ## v4.8.42: give review rounds a lead-owned scratch lifecycle
 
 ### Summary

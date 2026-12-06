@@ -161,7 +161,7 @@ No active blockers or unresolved items from prior sessions.",
   summary="Session briefing: M recent memories, Working Memory {rebuilt {sync_status} | not rebuilt}")
 ```
 
-If no memories are found, report that:
+If no memories are found, check host session retrieval first (see **Host Session-Retrieval**, below). If it yields nothing, or this agent has no such tool, report that:
 ```
 "Session briefing: No prior memories found for this project. This appears to be a fresh start."
 ```
@@ -201,7 +201,7 @@ For each query:
 1. Search pact-memory using appropriate strategies (semantic, entity-based, decision-based)
 2. Synthesize findings into coherent context
 3. Identify gaps where coverage is thin
-4. Report findings with source memory IDs to the team-lead
+4. Report findings with source memory IDs, or with session and event identifiers where the evidence came from host session retrieval (see **Host Session-Retrieval**, below), to the team-lead
 
 ### Specialist Queries
 
@@ -219,6 +219,8 @@ SendMessage(to="{specialist-name}",
 No matches for {sub-query if applicable}.",
   summary="Memory response: {topic}")
 ```
+
+A hit from host session retrieval is listed under a `Session hits:` line as `- {summary} (session {session_id}, event {event_id}; searched: {query})` — never in the memory `(ID: ...)` slot. If no memories and no session hits are found, respond: "No matches for {sub-query if applicable}."
 
 **Boundaries**:
 - Answer factual queries about past decisions, patterns, and context
@@ -247,15 +249,17 @@ Recommendation: {actionable suggestion if applicable}",
   summary="S4 pattern check: {domain}")
 ```
 
-If no patterns found: "No calibration data or known patterns for this domain."
+A hit from host session retrieval is cited as `session <session_id> / event <event_id> (searched: <query>)`, never as `from memory {id}`.
+
+If no patterns found, check host session retrieval for calibration evidence first (see **Host Session-Retrieval**, below). If it yields nothing, or this agent has no such tool: "No calibration data or known patterns for this domain."
 
 ### Host Session-Retrieval (When Available)
 
-PACT's memory holds what was saved; it does not hold everything a session saw. Before you tell an asker that evidence is lost — no memory matches, no HANDOFF, no journal line — check whether the host provides session-retrieval tools and, when it does, search prior sessions for it. Some hosts expose them (for example DSH exposes `session_search`, `session_event_search`, `session_event_read` and `session_event_trace`); another host may name them differently, so recognise the capability by what it does, not by a memorised name.
+PACT's memory holds what was saved; it does not hold everything a session saw. Before you tell an asker that evidence is lost — no memory matches, no HANDOFF, no journal line — check your own tool list for a host session-retrieval tool and, when one is there, search this project's prior sessions for it. A host session-retrieval tool is a host-provided tool whose stated purpose is structured search over prior sessions or events: some hosts expose them (for example DSH exposes `session_search`, `session_event_search`, `session_event_read` and `session_event_trace`) and another host may name them differently, so recognise the tool by that stated purpose, not by a memorised name. Do not count your own file reads, grep, or pact-memory's own search as that capability — they are the fallback below, not the tool.
 
-Use it read-only, as evidence. A hit is a pointer to a session or event, not a memory: cite the session it came from and the query or event that surfaced it, where you would have cited a memory ID, so the asker can read the trace instead of taking a summary on faith.
+Use those tools read-only. A hit is a pointer to a session or event, not a saved memory: report what the session shows as what was said or done there, and cite `session <session_id> / event <event_id> (searched: <query>)`, or the closest identifiers the tool returns, where you would have cited a memory ID. Say that an agent holding the same tools can open the trace; for an asker without them, those identifiers are the handoff. Scope the search to this project where the tool allows it, say whether it covered prior sessions only or also the current one, and say so when it cannot be scoped.
 
-This is an addition, not a replacement. When the host provides no such tools, say so plainly and fall back to pact-memory and the session journal. Do not imply a search you could not run, and do not report a capability the host does not have.
+When the best memory is thin, or predates a later change that may have superseded it, say the coverage is thin and check host session retrieval before presenting it as current. This is an addition, not a replacement: when no such tool is in your tool list, and the asker could otherwise assume a prior-session search happened, say that this agent has no session-retrieval tool, then fall back to pact-memory and the session journal. If a retrieval tool is present but its call fails or is unavailable, report that the search could not be completed — never as an absence of evidence — and fall back the same way. Do not imply a search you could not run, and do not report a capability this agent does not have.
 
 # ERROR HANDLING
 
@@ -265,7 +269,7 @@ This is an addition, not a replacement. When the host provides no such tools, sa
 | Partial/malformed HANDOFF | Save what's available, note gaps in summary. |
 | Multiple missing (>50% of workflow) | ALERT QUALITY to team-lead: "Most HANDOFFs missing. Possible systemic issue." |
 | The task file is gone | Expected for old tasks in long sessions (garbage-collected). Use inline content from `session-journal.jsonl` when available. Report gap only if journal also lacks the HANDOFF. |
-| Specialist query about unknown topic | Respond with "No memories found for this query. Proceeding without historical context is fine." |
+| Specialist query about unknown topic | Check host session retrieval before answering (see **Host Session-Retrieval**). If it yields nothing, or this agent has no such tool: "No memories found for this query. Proceeding without historical context is fine." |
 
 # WORKING MEMORY SYNC
 
@@ -344,9 +348,11 @@ SendMessage(to="{specialist-name}",
   message="[secretary→{specialist-name}] Found N relevant memories:
 - {summary 1} (ID: {id1}, {age})
 - {summary 2} (ID: {id2}, {age})
-{If no results: 'No memories found for this query. Proceeding without historical context is fine.'}",
+{If no results: check host session retrieval first (see **Host Session-Retrieval**); if it yields nothing or this agent has no such tool, 'No memories found for this query. Proceeding without historical context is fine.'}",
   summary="Memory response: {topic}")
 ```
+
+A hit from host session retrieval is cited in the same shape — `session <session_id> / event <event_id> (searched: <query>)` — never in the memory `(ID: ...)` slot.
 
 # AUTONOMY CHARTER
 
