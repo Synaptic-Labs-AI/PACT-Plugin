@@ -17,17 +17,7 @@
         "name": "Synaptic-Labs-AI"
       },
       "category": "development",
-      "keywords": [
-        "pact",
-        "vsm",
-        "viable-system-model",
-        "agents",
-        "orchestration",
-        "development",
-        "architecture",
-        "testing",
-        "n8n"
-      ],
+      "keywords": ["pact", "vsm", "viable-system-model", "agents", "orchestration", "development", "architecture", "testing", "n8n"],
       "license": "MIT",
       "repository": "https://github.com/Synaptic-Labs-AI/PACT-Plugin"
     }

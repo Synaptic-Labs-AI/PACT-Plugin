@@ -8,9 +8,9 @@ Summary: pins the `### Host Session-Retrieval (When Available)` subsection to
          memory; and a failed or unavailable search is reported as a search
          that could not be completed, never as an absence, with a plain
          no-tool statement and a fallback. It also pins the carrier, citation,
-         backstop and guard sites across the whole file, the disclosure
-         sentence's population of three, and the subsection's scope and
-         stale/thin clauses, so reverting a supporting site cannot stay green.
+         backstop and guard sites across the whole file, the disclosure and
+         no-tool-branch populations, and the subsection's scope and stale/thin
+         clauses, so reverting a supporting site cannot stay green.
 Used by: the suite. No module-level sys.path.insert -- path setup is
          conftest-owned; see tests/test_path_setup_pin.py.
 
@@ -32,12 +32,15 @@ green when the session-briefing carrier was reverted to its old wording. Each
 CALL_SITES entry is therefore asserted over the whole file and has a deletion
 arm. The entries are not all one kind of rule: most repeat the precondition at
 a no-result surface, while others pin the citation shape (the unified
-specialist bullet), the normative backstop that extends the rule to every
-no-result answer, and the no-copy guard for credentials and personal data. The
-disclosure sentence is pinned to exactly three occurrences (session briefing,
-S4 fallback, unknown-topic row) with a deletion arm that removes one
-occurrence and expects a count failure. The subsection's scope and stale/thin
-clauses have their own presence and deletion arms.
+specialist bullet and the two citation sentences), the failure-branch
+fallback, the normative backstop that extends the rule to every no-result
+answer (including its terminal clause), and the no-copy guard for credentials
+and personal data. The disclosure sentence is pinned to exactly five
+occurrences (session briefing, Specialist Queries rule, S4 fallback,
+unknown-topic row, Specialist Response Format) with a deletion arm that
+removes one occurrence and expects a count failure. The no-tool branch is
+pinned to its measured four occurrences the same way, and the subsection's
+scope and stale/thin clauses have their own presence and deletion arms.
 
 NORMALISATION. Backticks are stripped, every em dash collapses to a space
 independently of the whitespace around it, and whitespace runs collapse, so a
@@ -288,8 +291,9 @@ def test_inversion_arm_the_clause_is_detected_when_its_meaning_is_flipped(clause
 # ---------------------------------------------------------------------------
 
 # Whole-file phrases, each unique in the file at pinning time. Most repeat the
-# precondition at a no-result surface; the last four pin the citation shape,
-# the normative backstop and the no-copy guard. The group reads the WHOLE file
+# precondition at a no-result surface; the rest pin the two citation
+# sentences, the failure-branch fallback, the normative backstop, the unified
+# specialist bullet and the no-copy guard. The group reads the WHOLE file
 # because an agent copying a template reads the carrier sentence, not the
 # Host Session-Retrieval subsection.
 CALL_SITES = (
@@ -310,9 +314,9 @@ CALL_SITES = (
     ("domain-blockers-bullet",
      "Check host session retrieval first (see **Host Session-Retrieval**), then report"),
     ("specialist-step-1",
-     "then, before answering, check your own tool list for a host session-retrieval tool"),
+     "when pact-memory does not settle the query, check your own tool list for a host session-retrieval tool"),
     ("specialist-rule",
-     "Before responding, check your own tool list for a host session-retrieval tool and search this project's prior sessions"),
+     "Before responding with a no-result or thin answer, check your own tool list for a host session-retrieval tool"),
     ("handoff-single-missing",
      "Before saying it is missing, check host session retrieval"),
     ("handoff-multiple-missing",
@@ -329,17 +333,26 @@ CALL_SITES = (
      "Do not copy credentials, secrets, or personal data out of a retrieved session"),
     ("unified-specialist-bullet",
      "- {summary}: session <session_id> / event <event_id> (searched: <query>)"),
+    ("s4-citation",
+     "A hit from host session retrieval is cited as session <session_id> / event <event_id> (searched: <query>), never as from memory {id}"),
+    ("specialist-response-citation",
+     "A hit from host session retrieval is cited in the same shape session <session_id> / event <event_id> (searched: <query>) never in the memory (ID: ...) slot"),
+    ("failure-fallback",
+     "and fall back the same way"),
+    ("backstop-terminal",
+     "never present the absence as an unqualified one"),
 )
 
-# The disclosure sentence appears once at each of three surfaces: the session
-# briefing, the S4 fallback and the unknown-topic error row. The count is the
-# contract: a presence pin stays green when one surface loses it, and a fourth
-# copy duplicates the instruction.
+# The disclosure sentence appears once at each of five surfaces: the session
+# briefing, the Specialist Queries rule, the S4 fallback, the unknown-topic
+# error row and the Specialist Response Format. The count is the contract: a
+# presence pin stays green when one surface loses it, and an extra copy
+# duplicates the instruction.
 DISCLOSURE = (
     "When this agent has no session-retrieval tool and the asker could "
     "otherwise assume a prior-session search ran, say so."
 )
-EXPECTED_DISCLOSURES = 3
+EXPECTED_DISCLOSURES = 5
 
 
 def _call_site_problems(normalised: str) -> list[tuple[str, str, str]]:
@@ -393,20 +406,21 @@ def test_call_site_deletion_arm_the_carrier_is_detected_when_removed(name, phras
     )
 
 
-def test_the_disclosure_sentence_occurs_at_exactly_three_surfaces():
+def test_the_disclosure_sentence_occurs_at_every_expected_surface():
     problems = _disclosure_problems(_normalised_file())
     assert problems == [], (
         f"{SECRETARY.name}: the disclosure sentence occurs "
         f"{_normalised_file().count(DISCLOSURE)} times, expected exactly "
-        f"{EXPECTED_DISCLOSURES} (session briefing, S4 fallback, unknown-topic "
-        "row). A missing surface lets an asker assume a prior-session search "
-        "ran; an extra copy duplicates the instruction."
+        f"{EXPECTED_DISCLOSURES} (session briefing, Specialist Queries rule, "
+        "S4 fallback, unknown-topic row, Specialist Response Format). A "
+        "missing surface lets an asker assume a prior-session search ran; an "
+        "extra copy duplicates the instruction."
     )
 
 
 def test_disclosure_deletion_arm_one_removed_surface_is_detected():
-    """DELETION ARM: remove one of the three occurrences and the population
-    check must report a count failure at two.
+    """DELETION ARM: remove one of the expected occurrences and the population
+    check must report a count failure at one fewer.
 
     The precondition binds the arm to the pinned state; a text with a
     different population cannot say anything about removing one.
@@ -431,12 +445,104 @@ def test_disclosure_deletion_arm_one_removed_surface_is_detected():
 
 
 # ---------------------------------------------------------------------------
+# Populations and forbidden forms the single-phrase entries cannot cover
+# ---------------------------------------------------------------------------
+
+# The no-tool branch of a no-result answer. MEASURED: it occurs at four
+# surfaces -- session briefing, S4 fallback, unknown-topic row and Specialist
+# Response Format. The count is the contract: a presence pin stays green when
+# one surface loses the branch.
+NO_TOOL_BRANCH = "or this agent has no such tool"
+EXPECTED_NO_TOOL_BRANCHES = 4
+
+
+def _no_tool_branch_problems(normalised: str) -> list[tuple[str, str, int]]:
+    """(name, kind, found) unless the no-tool branch occurs exactly N times."""
+    found = normalised.count(NO_TOOL_BRANCH)
+    if found == EXPECTED_NO_TOOL_BRANCHES:
+        return []
+    return [("no-tool-branch-population", "count", found)]
+
+
+def test_the_no_tool_branch_occurs_at_every_expected_surface():
+    problems = _no_tool_branch_problems(_normalised_file())
+    assert problems == [], (
+        f"{SECRETARY.name}: the no-tool branch occurs "
+        f"{_normalised_file().count(NO_TOOL_BRANCH)} times, expected exactly "
+        f"{EXPECTED_NO_TOOL_BRANCHES} (session briefing, S4 fallback, "
+        "unknown-topic row, Specialist Response Format). A surface that loses "
+        "the branch leaves the agent reporting an absence it could not check."
+    )
+
+
+def test_no_tool_branch_deletion_arm_one_removed_surface_is_detected():
+    """DELETION ARM: remove one branch and the population check must report a
+    count failure at one fewer.
+
+    The precondition binds the arm to the pinned state; a text with a
+    different population cannot say anything about removing one.
+    """
+    normalised = _normalised_file()
+    assert normalised.count(NO_TOOL_BRANCH) == EXPECTED_NO_TOOL_BRANCHES, (
+        f"{SECRETARY.name}: no-tool-branch precondition failed: "
+        f"{normalised.count(NO_TOOL_BRANCH)} occurrences, expected "
+        f"{EXPECTED_NO_TOOL_BRANCHES}; the deletion arm would not bind."
+    )
+    deleted = normalised.replace(NO_TOOL_BRANCH, "", 1)
+    problems = _no_tool_branch_problems(deleted)
+    assert (
+        problems
+        and problems[0][1] == "count"
+        and problems[0][2] == EXPECTED_NO_TOOL_BRANCHES - 1
+    ), (
+        f"{SECRETARY.name}: removing one no-tool branch was not reported as a "
+        f"count failure at {EXPECTED_NO_TOOL_BRANCHES - 1}: {problems}."
+    )
+
+
+# A weakening exception after the backstop's terminal clause keeps the clause
+# text intact, so the presence pin cannot see it. These forms are the
+# exceptions that would turn the rule back into an unqualified absence.
+BACKSTOP_WEAKENINGS = (
+    "never present the absence as an unqualified one unless",
+    "never present the absence as an unqualified one when",
+    "never present the absence as an unqualified one except",
+    "never present the absence as an unqualified one if",
+)
+
+# The no-copy guard's weakening form: an exception for an asker who requests
+# the credentials. The guard text stays intact under it, so the presence pin
+# cannot see the drift.
+ASKER_EXCEPTION = "unless the asker asks for them"
+
+
+def test_the_backstop_terminal_clause_admits_no_weakening_exception():
+    normalised = _normalised_file()
+    found = [form for form in BACKSTOP_WEAKENINGS if form in normalised]
+    assert found == [], (
+        f"{SECRETARY.name}: the backstop's terminal clause admits a weakening "
+        f"exception: {found}. The clause must forbid presenting an unchecked "
+        "absence as an unqualified one."
+    )
+
+
+def test_the_no_copy_guard_admits_no_asker_exception():
+    normalised = _normalised_file()
+    assert ASKER_EXCEPTION not in normalised, (
+        f"{SECRETARY.name}: the no-copy guard admits the asker exception "
+        f"{ASKER_EXCEPTION!r}. Credentials, secrets and personal data must "
+        "not leave a retrieved session even on request; the pointer is cited "
+        "instead."
+    )
+
+
+# ---------------------------------------------------------------------------
 # Subsection clauses the three primary clauses did not cover
 # ---------------------------------------------------------------------------
 
-# The cold lane proved both of these could be deleted with every other pin
-# green: the scoping rule governs what the search covers, and the stale/thin
-# rule governs when a thin memory must be checked before being presented as
+# Both of these could previously be deleted with every other pin green: the
+# scoping rule governs what the search covers, and the stale/thin rule
+# governs when a thin memory must be checked before being presented as
 # current.
 SUBSECTION_CLAUSES = (
     ("search-scope",
