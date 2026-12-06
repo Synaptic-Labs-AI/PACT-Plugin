@@ -101,6 +101,15 @@ _initialized = False
 # `_initialized`, because the catch-up itself runs at most once per session.
 _last_catchup_result: "dict | None" = None
 
+# The full outcome of this session's initialization, kept for a STATUS READER
+# for the same reason as `_last_catchup_result`: `_ensure_ready()` discards
+# `ensure_memory_ready()`'s return value, and the dependency refusal in
+# particular is deliberately silent on stderr and carries nothing in `failed`,
+# so without this channel a host that cannot install is invisible. Written
+# once on the real initialization path; the fast-path return does NOT overwrite
+# it, or a second call in the same session would erase the recorded refusal.
+_last_ready_result: "dict | None" = None
+
 
 # Values of `CI` that mean "NOT running under CI" even though the variable is
 # SET. A bare `os.environ.get('CI')` treats every one of these as CI, because a
@@ -604,6 +613,11 @@ def ensure_memory_ready() -> dict:
         # of one per early return.
         global _last_catchup_result
         _last_catchup_result = embedding_result
+        # The one write site for `get_memory_init_status()`: `result` carries
+        # `deps` (including the interpreter refusal), `migration` and
+        # `embedding`. The fast-path return above is deliberately outside it.
+        global _last_ready_result
+        _last_ready_result = result
 
         if embedding_result.get("message") and embedding_result.get("status") == "ok":
             logger.info(f"Embedding catch-up: {embedding_result['message']}")
@@ -629,6 +643,26 @@ def get_embedding_catchup_status() -> "dict | None":
     and telling those apart is the entire reason this accessor exists.
     """
     return _last_catchup_result
+
+
+def get_memory_init_status() -> "dict | None":
+    """This session's initialization outcome, for a status reader.
+
+    None means initialization has not run in this process yet. Otherwise the
+    dict `ensure_memory_ready()` returned: `deps` carries the dependency
+    install result, `migration` the embedding migration, and `embedding` the
+    catch-up. A host that needs an install but cannot name an absolute
+    interpreter reports ``deps.status == 'error'`` with the reason in
+    ``deps.error`` and an EMPTY ``deps.failed`` list -- nothing was attempted,
+    and the module keeps its stderr quiet.
+
+    READ ``deps.status``, NOT ONLY THE LISTS. The refusal deliberately
+    occupies neither ``installed`` nor ``failed``, so an empty pair is
+    consistent with success AND with the refusal; the status is what tells
+    them apart. This accessor is the production channel that `_ensure_ready()`
+    discarding the return value left missing.
+    """
+    return _last_ready_result
 
 
 def reset_initialization() -> None:

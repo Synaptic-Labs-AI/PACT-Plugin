@@ -21,12 +21,23 @@ from pathlib import Path
 
 import pytest
 
+import ci_contract
 from helpers import CHILD_PYTHON, env_without_pytest_vars
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = PLUGIN_ROOT.parent
 RUNNER = REPO_ROOT / "scripts" / "run_fast_suite.py"
 VERIFIER = REPO_ROOT / "scripts" / "verify_full_collection.py"
+
+
+@pytest.fixture(autouse=True)
+def _source_checkout():
+    """The repo-level ``scripts/`` tree exists only in a source checkout.
+
+    In an installed plugin cache those paths do not exist, so every arm skips
+    loudly (``require_root``'s contract) instead of failing with a file error.
+    """
+    ci_contract.require_root("the shipped scripts' interpreter pins")
 
 
 def _relative_path_entry() -> str:

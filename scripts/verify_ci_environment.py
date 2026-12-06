@@ -239,6 +239,45 @@ def _bin_dir(executable: str) -> str:
     return os.path.realpath(os.path.dirname(os.path.abspath(executable)))
 
 
+def _captured_interpreter(executable):
+    """The process interpreter, absolute, using the six mirrors' derivation.
+
+    An already-absolute spelling is kept byte-identical; a relative spelling
+    resolves its DIRECTORY physically (the kernel follows a symlink before
+    ``..``) and keeps the basename. A broken value is returned raw: this
+    module is dev tooling and the comparison below refuses it as a malformed
+    bin directory rather than failing at import.
+    """
+    if (not isinstance(executable, str) or not executable
+            or not os.path.dirname(executable)
+            or "\x00" in executable):
+        return executable
+    if os.path.isabs(executable):
+        return executable
+    try:
+        return os.path.join(
+            os.path.realpath(os.path.dirname(executable)),
+            os.path.basename(executable),
+        )
+    except (OSError, ValueError, TypeError):
+        return executable
+
+
+# The process interpreter's physical bin directory, captured AT IMPORT.
+# `sys.executable` is fixed at process start: a relative spelling (the
+# process was found through a relative PATH entry) is valid only against the
+# START directory, so resolving it at check time made a chdir name the wrong
+# directory and the comparison report a mismatch for one interpreter or
+# equality across two. `found` stays call-time: `shutil.which` has just
+# searched THIS cwd, so its relative result must be resolved against the
+# same cwd. A broken capture yields None, and the comparison refuses it.
+_ABSOLUTE_INTERPRETER = _captured_interpreter(sys.executable)
+try:
+    _INTERPRETER_BIN_DIR = _bin_dir(_ABSOLUTE_INTERPRETER)
+except (OSError, ValueError, TypeError):
+    _INTERPRETER_BIN_DIR = None
+
+
 def _effective_distributions(path: Sequence[str]):
     """(name -> first distribution along `path`, name -> every location)."""
     effective: dict[str, importlib.metadata.Distribution] = {}
@@ -312,9 +351,14 @@ def check_environment(
     mismatch = None
     if check_interpreter:
         found = shutil.which("python3")
-        if found is None or _bin_dir(found) != _bin_dir(sys.executable):
+        if (found is None or _INTERPRETER_BIN_DIR is None
+                or _bin_dir(found) != _INTERPRETER_BIN_DIR):
+            reported_interpreter = (
+                _ABSOLUTE_INTERPRETER
+                if isinstance(_ABSOLUTE_INTERPRETER, str)
+                else repr(_ABSOLUTE_INTERPRETER))
             mismatch = (os.path.abspath(found) if found else _NO_PYTHON3,
-                        os.path.abspath(sys.executable))
+                        reported_interpreter)
     return Verdict(
         wrong_version=wrong_version,
         missing=tuple(sorted(missing)),

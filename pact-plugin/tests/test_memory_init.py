@@ -2100,6 +2100,68 @@ class TestVerifyCiEnvironmentScript:
         assert missing.interpreter_mismatch is not None
         assert missing.interpreter_mismatch[1] == os.path.abspath(sys.executable)
 
+    def test_a_chdir_does_not_collapse_two_interpreters_into_one(
+            self, verify, tmp_path, monkeypatch):
+        """The process interpreter is fixed at start; PATH is searched now.
+
+        A process started through a relative PATH entry spells
+        ``sys.executable`` relative to its START directory. Resolving that
+        fixed spelling at check time made a chdir resolve BOTH sides against
+        the new cwd, so a `python3` found there under the same relative
+        spelling compared equal to an interpreter that is not running.
+        Red before the import-time capture (no mismatch), green after.
+        """
+        real = CHILD_PYTHON
+        assert os.path.isabs(real), (
+            "this arm needs an absolute process interpreter to derive a "
+            f"relative spelling from; got {real!r}")
+        relative = os.path.relpath(real, start=os.getcwd())
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        misplaced = os.path.join(str(elsewhere), relative)
+        assert not os.path.exists(misplaced), (
+            "the relative spelling resolves from the chdir target, so this "
+            f"arm would not measure the collapse: {misplaced}")
+        monkeypatch.setattr(sys, "executable", relative)
+        monkeypatch.chdir(elsewhere)
+        # `which` returns the same relative spelling: it just searched the
+        # NEW cwd, so the two sides are one string and one fixed process
+        # spelling -- exactly the pair the old call-time resolution read as
+        # the same directory.
+        monkeypatch.setattr(verify.shutil, "which", lambda name: relative)
+        verdict = verify.check_environment({}, path=[], baseline={})
+        assert verdict.interpreter_mismatch is not None, (
+            "a python3 found under the chdir target compared equal to the "
+            "process interpreter, so the fixed spelling was resolved at "
+            "call time")
+        assert misplaced in verdict.interpreter_mismatch[0]
+
+    def test_a_chdir_does_not_invent_a_mismatch_for_one_interpreter(
+            self, verify, tmp_path, monkeypatch):
+        """The converse direction of the same collapse.
+
+        `which` reports the SAME interpreter by absolute path while the
+        process's ``sys.executable`` is a relative spelling. Resolving that
+        fixed spelling at check time, after a chdir, named the wrong
+        directory and reported a mismatch that does not exist. Red before
+        the import-time capture (mismatch), green after (none).
+        """
+        real = CHILD_PYTHON
+        assert os.path.isabs(real)
+        relative = os.path.relpath(real, start=os.getcwd())
+        elsewhere = tmp_path / "elsewhere2"
+        elsewhere.mkdir()
+        misplaced = os.path.join(str(elsewhere), relative)
+        assert not os.path.exists(misplaced)
+        monkeypatch.setattr(sys, "executable", relative)
+        monkeypatch.chdir(elsewhere)
+        monkeypatch.setattr(verify.shutil, "which", lambda name: real)
+        verdict = verify.check_environment({}, path=[], baseline={})
+        assert verdict.interpreter_mismatch is None, (
+            "the same interpreter was refused because the process's fixed "
+            f"spelling was resolved against {elsewhere}: "
+            f"{verdict.interpreter_mismatch}")
+
     def test_main_exit_codes(self, verify, tmp_path, monkeypatch, capsys):
         good = tmp_path / "good.txt"
         good.write_text("alpha==1.0\n", encoding="utf-8")
@@ -3875,6 +3937,70 @@ def test_ensure_memory_ready_does_not_warn_for_the_refusal(
         ] == [], caplog.records
     finally:
         memory_init.reset_initialization()
+
+
+def test_the_status_reader_sees_the_dependency_refusal(monkeypatch):
+    """The refusal is readable from production, not only its discarded return.
+
+    `ensure_memory_ready()`'s only production caller discards the result, so
+    before `get_memory_init_status()` a host with no absolute interpreter
+    installed nothing, logged nothing, and exposed nothing. The reader must
+    carry the SAME dict, and a later fast-path call must not erase it: the
+    fast path returns only `already_initialized`, so recording there would
+    hide a refusal that happened.
+    """
+    import builtins
+    from scripts import memory_init
+
+    monkeypatch.delenv("CI", raising=False)
+    original_import = builtins.__import__
+
+    def mock_import(name, *args, **kwargs):
+        if name in ("pysqlite3", "sqlite_vec", "model2vec"):
+            raise ImportError(name)
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(memory_init, "_ABSOLUTE_PYTHON", None)
+    monkeypatch.setattr(builtins, "__import__", mock_import)
+    monkeypatch.setattr(
+        memory_init, "maybe_migrate_embeddings", lambda: {"status": "ok"})
+    monkeypatch.setattr(
+        memory_init, "maybe_embed_pending", lambda: {"status": "ok"})
+    memory_init.reset_initialization()
+    try:
+        result = memory_init.ensure_memory_ready()
+        status = memory_init.get_memory_init_status()
+        assert status is result, (status, result)
+        assert status["deps"]["status"] == "error", status
+        assert status["deps"]["failed"] == [], status
+        assert "no absolute form" in status["deps"]["error"], status
+        assert memory_init.ensure_memory_ready() == {
+            "already_initialized": True}
+        assert memory_init.get_memory_init_status() is result, (
+            "the fast path overwrote the recorded refusal")
+    finally:
+        memory_init.reset_initialization()
+        memory_init._last_ready_result = None
+
+
+def test_get_status_carries_the_memory_init_result(tmp_path):
+    """`get_status` exposes the initialization outcome, the channel the
+    embedding catch-up already uses, so a host that could not install is
+    visible without reading a discarded return value."""
+    from scripts import memory_api
+
+    sentinel = {
+        "already_initialized": False,
+        "deps": {"status": "error", "installed": [], "failed": [],
+                 "error": "cannot install memory dependencies: no absolute form"},
+        "migration": {"status": "ok"},
+        "embedding": {"status": "ok"},
+    }
+    with patch.object(memory_api, "_ensure_ready"), patch.object(
+            memory_api, "get_memory_init_status", return_value=sentinel):
+        status = memory_api.PACTMemory(
+            db_path=tmp_path / "probe.db").get_status()
+    assert status["memory_init"] == sentinel
 
 
 def test_a_relative_process_spelling_launches_by_the_absolute_constant():

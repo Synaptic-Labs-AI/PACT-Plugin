@@ -925,6 +925,50 @@ def test_a_command_spelling_difference_is_not_a_mismatch(tmp_path, rig):
     assert "VERIFY-OK" in proc.stdout
 
 
+def test_a_chdir_after_import_cannot_change_the_expected_identity(
+        tmp_path, rig, monkeypatch, capsys):
+    """The expected interpreter is captured at import, not resolved at call time.
+
+    A process started through a relative PATH entry spells ``sys.executable``
+    relative to its START directory. ``build_argv`` returns that raw spelling,
+    and the verifier used to resolve it inside ``_require_commands``: an
+    in-process ``main()`` call after a chdir therefore named the wrong
+    directory and refused a valid pair. This arm replaces ``sys.executable``
+    with a spelling valid only against the directory the test starts in,
+    chdirs to a directory where that spelling names nothing, and asserts the
+    valid pair still verifies. Red before the import-time capture
+    (CANARY-COMMAND-MISMATCH), green after.
+    """
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    real = CHILD_PYTHON
+    assert os.path.isabs(real), (
+        "this arm needs an absolute process interpreter to derive a relative "
+        f"spelling from; got {real!r}")
+    relative = os.path.relpath(real, start=os.getcwd())
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    # Non-vacuity: from the chdir target the spelling must name no existing
+    # file, or the call-time resolution this arm exercises could land on the
+    # same interpreter by accident and the arm would measure nothing.
+    misplaced = os.path.join(str(target), relative)
+    assert not os.path.exists(misplaced), (
+        "the relative spelling resolves from the chdir target, so this arm "
+        f"would not measure call-time resolution: {misplaced}")
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("BASE_SHA", raising=False)
+    monkeypatch.setattr(sys, "executable", relative)
+    monkeypatch.chdir(target)
+    rc = verifier.main([
+        "--summary", str(summary), "--canary", str(canary),
+        "--repo-root", str(root), "--manifest", str(manifest),
+        "--base-sha", base_sha,
+        "--run-record", str(root / ".full-run-record.json")])
+    captured = capsys.readouterr()
+    assert rc == 0, captured.out + captured.err
+    assert "VERIFY-OK" in captured.out
+
+
 def test_a_recorded_directory_alias_of_the_interpreter_is_not_a_mismatch(
         tmp_path, rig):
     """The recorded side may reach the interpreter's directory through a

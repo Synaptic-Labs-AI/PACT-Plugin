@@ -4098,9 +4098,10 @@ def find_project_violations(plugin_root: Path) -> list[Violation]:
     """Every refused site in the fast lane's test population.
 
     The population is the working tree: every ``*.py`` under
-    ``pact-plugin/tests/`` plus every test module the selector discovers
-    elsewhere under ``pact-plugin/``. The ``tests/`` root stays the
-    definition-site exemption root for every file.
+    ``pact-plugin/tests/``, the root ``pact-plugin/conftest.py`` that pytest
+    loads for every run rooted at or below the plugin, plus every test module
+    the selector discovers elsewhere under ``pact-plugin/``. The ``tests/``
+    root stays the definition-site exemption root for every file.
     """
     return _project_scan(plugin_root)[0]
 

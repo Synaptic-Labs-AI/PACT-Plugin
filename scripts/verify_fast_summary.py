@@ -22,10 +22,10 @@ a regular file, so this cannot become a false accept. The fast-tests workflow
 runs the canary/run and verify steps in one
 job, and setup-python supplies an absolute interpreter, so both resolve the
 same file. A RELATIVE recorded argv[0] is refused outright; the expected side
-is the verifier's own ``sys.executable``, which ``_interpreter_identity``
-resolves physically, so a verifier launched through a relative PATH entry
-still compares by physical identity and verifies (the path-entry arm pins
-this). The
+is the verifier's own interpreter, captured absolutely at import, so a
+verifier launched through a relative PATH entry still compares by physical
+identity and verifies (the path-entry arm pins this), and a chdir between
+process start and verification cannot move it (the chdir arm pins this). The
 directory identity is a string comparison after ``os.path.realpath``, so a
 case-insensitive filesystem can refuse two case-different spellings of one
 directory; CI is Linux.
@@ -359,9 +359,11 @@ def _content_identity(executable: str) -> str | None:
     exhaust memory. A missing, unstattable or malformed path yields ``None``;
     no input raises. A ``None`` identity is never comparison evidence: the
     interpreter comparison refuses every pair in which either side carries
-    it. The identity is computed at verification time from the current file,
-    and the record holds only a path, so a file replaced between the run and
-    this check is not detected.
+    it. The RECORDED side's identity is computed at verification time from
+    the current file, and the record holds only a path, so a file replaced
+    between the run and this check is not detected; the EXPECTED side's
+    identity is computed once at import (``_EXPECTED_INTERPRETER_IDENTITY``),
+    so the interpreter file read there is the one the verifier started as.
     """
     if not isinstance(executable, str) or not executable:
         # A non-string or empty value is malformed: realpath("") is the cwd,
@@ -469,6 +471,41 @@ def _interpreter_identity(executable: str) -> tuple[str, str | None]:
     return (directory, _content_identity(executable))
 
 
+# The verifier's own interpreter, captured ABSOLUTELY AT IMPORT, and the
+# identity the independently constructed command must carry. `build_argv`
+# returns the process's raw ``sys.executable``; every launcher replaces that
+# element with a value captured at import, and this verifier is such a
+# consumer -- it builds the EXPECTED command and compares it with a recorded
+# one. A process started through a relative PATH entry has a
+# ``sys.executable`` valid only against its START directory, so resolving
+# that spelling at comparison time made a chdir between start and
+# verification name the wrong directory and refuse a valid pair. The
+# derivation is the six mirrors': a relative spelling resolves its DIRECTORY
+# physically (the kernel follows a symlink before ``..``) and keeps the
+# basename. Unlike them, this module stays importable with a broken
+# interpreter: the raw value is kept so the comparison refuses the artifact
+# with its named malformed-identity condition instead of failing at import.
+# Only the RECORDED side is transformed at call time; the expected identity
+# is computed here once.
+if (isinstance(sys.executable, str) and sys.executable
+        and os.path.dirname(sys.executable)
+        and "\x00" not in sys.executable):
+    try:
+        _VERIFIER_PYTHON = (
+            sys.executable
+            if os.path.isabs(sys.executable)
+            else os.path.join(
+                os.path.realpath(os.path.dirname(sys.executable)),
+                os.path.basename(sys.executable),
+            )
+        )
+    except (OSError, ValueError, TypeError):
+        _VERIFIER_PYTHON = sys.executable
+else:
+    _VERIFIER_PYTHON = sys.executable
+_EXPECTED_INTERPRETER_IDENTITY = _interpreter_identity(_VERIFIER_PYTHON)
+
+
 class _AbsentArgument:
     """A command element past the end of the shorter list."""
 
@@ -547,6 +584,10 @@ def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path
             "SELECTION-ARGS-INVALID",
             f"the recomputed selection could not be converted to pytest "
             f"arguments ({exc})") from exc
+    # Build the expected command from the interpreter captured at import,
+    # never from the raw element `build_argv` read at call time.
+    expected_canary[0] = _VERIFIER_PYTHON
+    expected_run[0] = _VERIFIER_PYTHON
     # Physical directory AND file CONTENT -- in BOTH directions. The
     # directory is the environment boundary: a file-only comparison would
     # read a venv and the system python as the same program (the venv's
@@ -561,12 +602,11 @@ def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path
     # apart. The runner records argv[0] as the absolute path it captured at
     # import, which CPython spells WITHOUT normalizing when the runner was
     # started by a relative argv[0] containing a slash
-    # (`/…/pact-plugin/../.venv/bin/python3`); this verifier's own
-    # sys.executable is the spelling ITS process was started by, which is
-    # relative under a relative PATH entry. Apply the identity transform to
-    # the first element of BOTH sides so a valid run is not refused for a
-    # spelling difference; a genuinely different program still differs. The
-    # originals are kept so the mismatch messages print paths, not hashes.
+    # (`/…/pact-plugin/../.venv/bin/python3`). Apply the identity transform to
+    # the recorded side at call time so a valid run is not refused for a
+    # spelling difference; the expected side is the import-time capture
+    # above, already absolute, so a later chdir cannot move it. The originals
+    # are kept so the mismatch messages print paths, not hashes.
     recorded_canary_program = canary_command[0]
     recorded_run_program = run_command[0]
     expected_canary_program = expected_canary[0]
@@ -577,8 +617,8 @@ def _require_commands(canary: dict, summary: dict, recomputed, plugin_root: Path
     run_command = [
         _interpreter_identity(recorded_run_program), *run_command[1:]
     ]
-    expected_canary[0] = _interpreter_identity(expected_canary_program)
-    expected_run[0] = _interpreter_identity(expected_run_program)
+    expected_canary[0] = _EXPECTED_INTERPRETER_IDENTITY
+    expected_run[0] = _EXPECTED_INTERPRETER_IDENTITY
     canary_identity_absent = not (
         _identity_is_evidenced(canary_command[0])
         and _identity_is_evidenced(expected_canary[0]))

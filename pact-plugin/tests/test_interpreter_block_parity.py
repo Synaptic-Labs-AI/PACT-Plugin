@@ -30,10 +30,23 @@ from pathlib import Path
 
 import pytest
 
+import ci_contract
 from helpers import CHILD_PYTHON
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = PLUGIN_ROOT.parent
+
+
+@pytest.fixture(autouse=True)
+def _source_checkout():
+    """The repo-level ``scripts/`` tree exists only in a source checkout.
+
+    In an installed plugin cache ``run_fast_suite.py`` and
+    ``verify_full_collection.py`` do not exist, so every arm skips loudly
+    (``require_root``'s contract) instead of failing with a file error.
+    """
+    ci_contract.require_root("the eight interpreter-resolution mirrors")
+
 
 BLOCKS = {
     "helpers": PLUGIN_ROOT / "tests" / "helpers.py",

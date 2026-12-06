@@ -72,7 +72,7 @@ from .working_memory import (
     sync_to_claude_md,
     sync_retrieved_to_claude_md,
 )
-from .memory_init import ensure_memory_ready, get_embedding_catchup_status
+from .memory_init import ensure_memory_ready, get_embedding_catchup_status, get_memory_init_status
 # Dual import: relative (when loaded as package) vs absolute (when tests add scripts/ to sys.path)
 try:
     from .pact_session import (
@@ -2573,6 +2573,9 @@ class PACTMemory:
                 },
                 "capabilities": get_search_capabilities(),
                 "embedding_catchup": get_embedding_catchup_status(),
+                # The initialization outcome, including a dependency refusal
+                # that is silent on stderr and empty in `failed`.
+                "memory_init": get_memory_init_status(),
                 # A PROCESS fact, like session_id and capabilities, and part of
                 # the envelope every other status call returns. Dropping it on
                 # this arm alone would change the envelope's key set.
@@ -2608,6 +2611,9 @@ class PACTMemory:
             # `degraded` and `error` both mean OUTSTANDING WORK IS UNKNOWN.
             # Do NOT read an absent backlog as an empty one.
             "embedding_catchup": get_embedding_catchup_status(),
+            # THE INITIALIZATION OUTCOME, same reason: `_ensure_ready` discards
+            # it, and a dependency refusal is silent everywhere else.
+            "memory_init": get_memory_init_status(),
             # THE NON-CREATING RESOLVER, BECAUSE THIS IS A REPORT. `get_db_path`
             # creates the parent directory as a side result, so asking a
             # read-shaped method where the store is used to LEAVE A DIRECTORY
