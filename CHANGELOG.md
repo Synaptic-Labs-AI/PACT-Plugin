@@ -18,6 +18,24 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.1: repository-identity follow-up fixes
+
+### Summary
+
+Follow-up fixes to the repository-identity release. An earlier canonical id that only session records place here moves only with `--from-another-repository`. A legacy bucket is no longer read, or moved by a defaulted rekey, on the strength of a prune ledger too long to read in full. A whole-bucket rekey no longer holds the store's write lock for seconds. A git call that times out is asked again later in the same command. A long-lived memory instance no longer reuses a worktree listing taken before a worktree was added or removed.
+
+### What landed
+
+- **A prune ledger cut at its tail keeps a bucket out.** The prune ledger is read only from its last 1 MiB, about 5,000 pruned sessions. A memory whose writing session is found in no session record, while some ledger is longer than that, may come from a session recorded at another folder whose line lies past the tail. Such memories are now counted as `sessions.past_ledger_tail`, and the bucket is `unproven` with the reason `ledger_cut`: it is not read, and it gets no whole-bucket rekey command. Before, those memories counted as `unattributed`, and a bucket another session placed here was read (`included_unverified`), or was `verified` and moved by a defaulted rekey when a file row placed it. Memories with no session id, and every bucket while no ledger is cut, behave as before.
+- **Rekey cost.** A rekey's per-file relation statements look rows up by index instead of scanning `file_relations` once per moved file. The orphan filter is a correlated `EXISTS`, and a new index `idx_file_relations_target` serves lookups by target; an existing store gains the index on its next write. Measured on a synthetic store, a move of 3,000 merging file rows went from 8.8 s to 0.26 s, all of it inside `BEGIN IMMEDIATE`. The rows a move leaves are unchanged.
+- **A git timeout is asked again.** Inside one detection pass, the common-dir, git-dir-and-top-level, `rev-parse` and worktree-listing readers no longer keep a timeout's empty answer for the rest of the command. The next asker runs git again, as the git-dir reader already did. A completed answer is still kept, and an answer built from a timed-out one is not kept either. After a timeout the ownership question is still not asked again in that pass.
+- **Held worktree listing.** A memory instance hands the git answers its construction took to its first legacy read only while the repository's worktree records are unchanged, and holds none after that read.
+- **An earlier id that file rows do not place here moves only with the flag.** A canonical bucket that only session records place in this checkout (no file row here) is still named as a possible earlier id, but it gets no rekey command. `project-id rekey` refuses to move it, the dry run and `--apply` alike, unless `--from-another-repository` is passed, because session records cannot tell a renamed repository from a save into another live repository. Before, the printed command moved such a bucket without the flag, so a live sibling repository's memories could be merged into this one. A genuine rename whose memories link no file now needs the flag too. The same refusal covers an earlier id with file rows in one of this checkout's submodules, which already showed no command but whose rekey used to move it without the flag. The bucket under this checkout's own origin id, when a pin overrides it, keeps its command. A store in a folder this process cannot search now gets the "traverse its parent directory" remedy on Python 3.14 as well, where `Path.exists` answers False instead of raising: the store's presence is judged by the OS error.
+
+### Why
+
+Each was confirmed on v4.9.0 by a probe against a scratch store. The ledger case let another checkout's memories into this repository's reads and into a defaulted move. The rekey cost grew with the square of the file count while every other writer waited. The kept timeout made every later question in a command answer "no repository" after one slow git call.
+
 ## v4.9.0: key project memory by repository identity, not folder name
 
 ### Summary

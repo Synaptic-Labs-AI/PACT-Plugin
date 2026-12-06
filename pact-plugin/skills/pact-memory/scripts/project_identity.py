@@ -2554,6 +2554,7 @@ def git_dir_answer(start) -> Optional[str]:
     except subprocess.TimeoutExpired:
         # NOT KEPT, as `answered_once` keeps no timeout: it measures how long
         # this asker waited, so a later asker in the pass asks git again.
+        note_unkept_answer()
         return None
     except OSError:
         # A FAILURE TO START GIT is not kept here either: `answered_once`
@@ -2653,14 +2654,51 @@ DETECTION_LISTINGS: "contextvars.ContextVar[Optional[dict]]" = contextvars.Conte
 LISTING_UNASKED: Any = object()
 
 
+# One list per open `detection_answer` ask; a reader that swallowed a git
+# timeout appends to it (`note_unkept_answer`), so that answer is returned
+# but not kept.
+_UNKEPT_ASK: "contextvars.ContextVar[Optional[list]]" = contextvars.ContextVar(
+    "_UNKEPT_ASK", default=None
+)
+
+
+def note_unkept_answer() -> None:
+    """Mark the answer now being asked as not to be kept for the pass: git
+    ran out of time, which measures how long this asker waited, not what git
+    answers (`answered_once`), so the next asker runs git again."""
+    marks = _UNKEPT_ASK.get()
+    if marks is not None:
+        marks.append(True)
+
+
+def unkept_ask(ask):
+    """(`ask()`'s answer, whether a reader inside it noted a timeout). A
+    timeout noted inside is also noted for an enclosing ask, whose answer
+    was built from this one."""
+    outer = _UNKEPT_ASK.get()
+    marks: list = []
+    token = _UNKEPT_ASK.set(marks)
+    try:
+        answer = ask()
+    finally:
+        _UNKEPT_ASK.reset(token)
+    if marks and outer is not None:
+        outer.append(True)
+    return answer, bool(marks)
+
+
 def detection_answer(question: tuple, ask):
-    """`ask()`'s answer, asked once per detection pass for each question.
-    Outside a pass every call asks."""
+    """`ask()`'s answer, asked once per detection pass for each question,
+    except an answer a git timeout gave (`note_unkept_answer`), which the next
+    asker asks again. Outside a pass every call asks."""
     memo = DETECTION_ANSWERS.get()
     if memo is None:
         return ask()
     if question not in memo:
-        memo[question] = ask()
+        answer, unkept = unkept_ask(ask)
+        if unkept:
+            return answer
+        memo[question] = answer
     return memo[question]
 
 
@@ -2798,7 +2836,9 @@ def worktree_records(prefix: list) -> "Optional[List[List[str]] | ListingFault]"
         nul = result.returncode != _GIT_USAGE_ERROR
         if not nul:
             result = ask([])
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError, ValueError):
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError, ValueError) as exc:
+        if isinstance(exc, subprocess.TimeoutExpired):
+            note_unkept_answer()
         return None
     if result.returncode != 0:
         return None

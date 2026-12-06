@@ -478,8 +478,10 @@ def _suppressed_bucket_rows(store: str, bucket: Optional[str]) -> int:
 
 # The prune ledger is read from its end, at most this many bytes. A line is
 # about 200 bytes, so this covers roughly the last 5,000 pruned sessions of
-# one project; an older pruned session reads as no evidence (unproven), the
-# fail-closed direction, and the unproven notice prints its remedy.
+# one project. A session whose line lies past the tail is found nowhere: while
+# any ledger is longer than this, such a session keeps its bucket unproven
+# (`past_ledger_tail`, reason `ledger_cut`), the fail-closed direction, and
+# the unproven notice prints its remedy.
 _PRUNE_LEDGER_TAIL_BYTES = 1024 * 1024
 
 
@@ -644,9 +646,13 @@ def _pruned_session_index(ledger: Path) -> Dict[str, List[dict]]:
 # at a gate root with no confirmed start: its journal has no readable first
 # event, so it cannot be dated against `description`), `unattributed`
 # (no session id, no record found, or a record whose directory no longer
-# exists). Every place but `unattributed` is a directory that exists.
+# exists), `past_ledger_tail` (a named session found in no record while some
+# prune ledger is longer than the part read, `_PRUNE_LEDGER_TAIL_BYTES`: its
+# line may lie past the tail and place it elsewhere). Every place but
+# `unattributed` and `past_ledger_tail` is a directory that exists.
 _SESSION_CENSUS_KEYS = (
     "here", "elsewhere", "subfolder", "description_newer", "undated", "unattributed",
+    "past_ledger_tail",
 )
 
 
@@ -718,9 +724,11 @@ def _legacy_session_census(
     rows as no rival's.
 
     WHAT THIS CANNOT TELL APART: a row whose writing session has no record
-    anywhere (no session id, a session older than session records, or one
-    pruned past the ledger's tail). Such a row reads like this repository's
-    own once another of the bucket's sessions counts here. A row whose
+    anywhere (no session id, or a session older than session records). Such
+    a row reads like this repository's own once another of the bucket's
+    sessions counts here. A NAMED SESSION FOUND NOWHERE WHILE A LEDGER IS
+    CUT may instead have been pruned past that ledger's tail, at a folder no
+    read can name, so it counts `past_ledger_tail`, never `unattributed`. A row whose
     session IS recorded at another checkout keeps the whole bucket out of
     the read scope (its `elsewhere` count). A repository that has no
     origin keeps writing folder-name rows after the upgrade, so a bucket can
@@ -772,6 +780,30 @@ def _legacy_session_census(
         except Exception:
             sessions_root = None
     ledgers: Dict[str, Dict[str, List[dict]]] = {}
+    cut: List[bool] = []
+
+    def ledger_cut() -> bool:
+        """Whether any slug folder's prune ledger is longer than the part
+        `_pruned_session_records` reads; asked once per call. A ledger that
+        cannot be measured counts as cut."""
+        if not cut:
+            found = False
+            for slug, present in entries.items():
+                ledger = sessions_root / slug / PRUNE_LEDGER_NAME
+                try:
+                    if present is not None and PRUNE_LEDGER_NAME not in present:
+                        continue
+                    status = os.lstat(ledger)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    found = True
+                    break
+                if stat.S_ISREG(status.st_mode) and status.st_size > _PRUNE_LEDGER_TAIL_BYTES:
+                    found = True
+                    break
+            cut.append(found)
+        return cut[0]
 
     names: Dict[str, Any] = {}
 
@@ -869,7 +901,10 @@ def _legacy_session_census(
                     here_sessions.add(session_id)
                 break
         else:
-            counts["unattributed"] += count
+            if not places and sessions_root is not None and ledger_cut():
+                counts["past_ledger_tail"] += count
+            else:
+                counts["unattributed"] += count
     return counts
 
 
@@ -1026,6 +1061,12 @@ _UNPROVEN_CAUSES = {
         "no file row places it and no session launched at the root of this "
         "repository or of one of its linked worktrees wrote it"
     ),
+    "ledger_cut": (
+        "{past_ledger_tail} of its memories came from sessions found in no "
+        "session record while a prune ledger is longer than the part that is "
+        "read, and such a session may be recorded at another folder ({here} "
+        "by sessions recorded here)"
+    ),
 }
 
 # The clauses that differ when git names no repository for the session's
@@ -1176,6 +1217,10 @@ def decide_bucket(
         own = contained or counts["here"]
         state = "unproven" if own else "excluded"
         reason = "recorded_elsewhere"
+    elif counts["past_ledger_tail"]:
+        # A SESSION THAT MAY LIE PAST A LEDGER'S TAIL may be recorded
+        # elsewhere: never read, never moved by a defaulted rekey.
+        state, reason = "unproven", "ledger_cut"
     elif contained:
         state, reason = "verified", None
     elif counts["here"]:
@@ -1234,7 +1279,7 @@ PLACED_MEMORIES = (
 
 # The unproven reasons whose evidence places rows in another checkout too:
 # such a bucket is shared, so no surface offers a whole-bucket move.
-SHARED_BUCKET_REASONS = frozenset({"foreign_rows", "recorded_elsewhere"})
+SHARED_BUCKET_REASONS = frozenset({"foreign_rows", "recorded_elsewhere", "ledger_cut"})
 
 
 def _warn_legacy_unproven(
@@ -3073,6 +3118,29 @@ def detection_pass():
         _drop_held_answers()
 
 
+def _worktree_admin_stamp(common_dir: str) -> Optional[tuple]:
+    """What a worktree listing of `common_dir` depends on: its `worktrees`
+    folder and each admin folder's `gitdir` record, which a worktree added,
+    removed or moved changes. None when it cannot be read, and None never
+    matches. Never raises."""
+    try:
+        admin = Path(common_dir) / "worktrees"
+        try:
+            folder = os.stat(admin)
+        except FileNotFoundError:
+            return ("no worktrees",)
+        entries = []
+        for name in sorted(os.listdir(admin)):
+            try:
+                record = os.stat(admin / name / "gitdir")
+                entries.append((name, record.st_mtime_ns, record.st_size, record.st_ino))
+            except OSError:
+                entries.append((name, None))
+        return (folder.st_mtime_ns, folder.st_ino, tuple(entries))
+    except Exception:
+        return None
+
+
 def main_repo_common_dir(start: Optional[str] = None) -> Optional[Path]:
     """Resolve the repository's GIT COMMON DIR via `git rev-parse`.
 
@@ -3105,9 +3173,13 @@ def main_repo_common_dir(start: Optional[str] = None) -> Optional[Path]:
             if key not in memo:
                 outside_pass = _DETECTION_COMMON_DIRS.set(None)
                 try:
-                    memo[key] = main_repo_common_dir(start)
+                    answer, unkept = project_identity.unkept_ask(lambda: main_repo_common_dir(start))
                 finally:
                     _DETECTION_COMMON_DIRS.reset(outside_pass)
+                # A TIMED-OUT ANSWER IS NOT KEPT: the next asker runs git again.
+                if unkept:
+                    return answer
+                memo[key] = answer
             return memo[key]
 
     command = ["git"]
@@ -3160,8 +3232,11 @@ def main_repo_common_dir(start: Optional[str] = None) -> Optional[Path]:
         return common.resolve()
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError, ValueError) as exc:
         if isinstance(exc, subprocess.TimeoutExpired):
-            # Noted for the pass, so the ownership question does not wait again.
+            # Noted for the pass, so the ownership question does not wait
+            # again; this answer itself is not kept, so the next asker of the
+            # common dir runs git again.
             project_identity.note_git_timeout()
+            project_identity.note_unkept_answer()
         # git not installed, not a repo, command timed out, a subprocess-level
         # refusal (ValueError: e.g. an embedded NUL), or the path could not be
         # resolved. NOT an undecodable answer: stdout is bytes and decoded by
@@ -3492,7 +3567,10 @@ def _ask_git_dir_and_toplevel(start: Optional[str]) -> "tuple[Optional[str], Opt
             text=False,
             env=git_env_without_location(),
         )
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError, ValueError):
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError, ValueError) as exc:
+        if isinstance(exc, subprocess.TimeoutExpired):
+            # Not kept for the pass: the next asker runs git again.
+            project_identity.note_unkept_answer()
         return None, None
     git_dir, toplevel = _parse_git_dir_and_toplevel(result.stdout, result.returncode, start)
     # Both paths are ones git prints absolute. A git dir that is not, such
@@ -3569,7 +3647,10 @@ def _ask_rev_parse(start: Optional[str], args: tuple) -> Optional[str]:
             text=False,
             env=git_env_without_location(),
         )
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError, ValueError):
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError, ValueError) as exc:
+        if isinstance(exc, subprocess.TimeoutExpired):
+            # Not kept for the pass: the next asker runs git again.
+            project_identity.note_unkept_answer()
         return None
     answer = project_identity.one_git_answer(result)
     # Every path this asks for is one git prints absolute; anything else,
@@ -3876,6 +3957,11 @@ class PACTMemory:
             # so it takes from copies and the caller keeps its answers.
             self._detection_common_dirs = dict(memos["common_dirs"]) if joined else memos["common_dirs"]
             self._detection_listings = dict(memos["listings"]) if joined else memos["listings"]
+            # What each held listing depended on when it was taken: the first
+            # read uses a listing only while this still matches.
+            self._detection_listing_stamps = {
+                key: _worktree_admin_stamp(key) for key in self._detection_listings
+            }
             self._project_id = detected.project_id
             self._project_id_source = detected.source
             # The name the PRE-change resolver produced for this location.
@@ -5476,16 +5562,20 @@ class PACTMemory:
             # read; a later read lists again, answered from an open
             # pass's git results when it already listed that common
             # dir, and by git otherwise.
+            # A HELD LISTING IS USED ONLY WHILE THE WORKTREES IT LISTED ARE
+            # UNCHANGED (`_worktree_admin_stamp`): a worktree added, removed or
+            # moved since the construction is listed again.
             try:
                 listings = getattr(self, "_detection_listings", None) or {}
+                held = listings.pop(str(gate_common), None) if gate_common is not None else None
+                if held is not None:
+                    stamp = (getattr(self, "_detection_listing_stamps", None) or {}).get(str(gate_common))
+                    if stamp is None or stamp != _worktree_admin_stamp(str(gate_common)):
+                        held = None
                 gate_roots.extend(
                     str(root)
                     for root in project_identity.verified_worktree_roots(
-                        Path(repo_root),
-                        gate_common,
-                        listings.pop(str(gate_common), None)
-                        if gate_common is not None
-                        else None,
+                        Path(repo_root), gate_common, held,
                     )
                 )
             except Exception:
@@ -5494,6 +5584,16 @@ class PACTMemory:
                 # realpath, which never raises: a looped root is kept as
                 # far as it resolves.
                 gate_roots = [os.path.realpath(str(repo_root))]
+            # THE FIRST READ ENDS WHAT THE CONSTRUCTION HELD: every later read
+            # asks git, or the pass then open. Emptied, not rebound: only the
+            # construction binds them.
+            for held_answers in (
+                getattr(self, "_detection_common_dirs", None),
+                getattr(self, "_detection_listings", None),
+                getattr(self, "_detection_listing_stamps", None),
+            ):
+                if held_answers:
+                    held_answers.clear()
         return list(dict.fromkeys(gate_roots)), gate_common
 
     def _read_project_scopes(self, conn: Any = None) -> tuple:

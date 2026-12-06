@@ -2001,6 +2001,19 @@ class TestEveryRouteEntryConditionIsARoute:
         ("call", "<call to no function project_identity: DETECTION_LISTINGS.get>"): (
             "the per-pass worktree-listing memo, set only by detection_pass"
         ),
+        ("call", "<call to no function project_identity: _UNKEPT_ASK.get>"): (
+            "the marks of the answer being asked, read to note a git timeout so the pass does not keep it; "
+            "it asks git nothing"
+        ),
+        ("call", "<call to no function project_identity: _UNKEPT_ASK.set>"): (
+            "opens the marks for one asked answer (unkept_ask); it asks git nothing"
+        ),
+        ("call", "<call to no function project_identity: _UNKEPT_ASK.reset>"): (
+            "closes the marks for one asked answer (unkept_ask); it asks git nothing"
+        ),
+        ("call", "<call to no function project_identity: a method of what _UNKEPT_ASK.get returns>"): (
+            "appends a mark to the marks of the answer being asked; it asks git nothing"
+        ),
         ("call", "<call to no function project_identity: back.is_absolute>"): (
             "a method of the path a worktree's gitdir file names, which the census cannot type; it checks that a listed worktree points back at its marker, for the read scope" + _AFTER_DETECTION
         ),
