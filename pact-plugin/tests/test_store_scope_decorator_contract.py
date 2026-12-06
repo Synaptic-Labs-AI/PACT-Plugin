@@ -39,6 +39,8 @@ from __future__ import annotations
 import ast
 import pathlib
 
+import pytest
+
 from scripts.memory_api import PACTMemory  # noqa: E402
 
 
@@ -68,6 +70,10 @@ EXEMPT = {
     "session_id": "a read of instance state bound at construction",
     "last_embedding_status": "a read of the status left by the last save",
     "last_sync_status": "a read of the status left by the last save",
+    "last_cascade_skipped": (
+        "reads the per-call cascade-skip counter left by the last update; it "
+        "opens no store"
+    ),
     "last_project_scope": "a read of the scope disclosure left by the last save",
     "db_path": (
         "binds the instance's own store scope with store_scope(self._db_path) "
@@ -76,6 +82,10 @@ EXEMPT = {
     "track_file": "records a path on the instance, and opens no store",
     "get_tracked_files": "reads the paths recorded on the instance",
     "clear_tracked_files": "clears the paths recorded on the instance",
+    "detect_project_basename": (
+        "a static read of the folder-name project id from the session's "
+        "location and git; it opens no store"
+    ),
 }
 
 
@@ -148,6 +158,19 @@ class TestTheInstrumentIsLive:
                 "the exemption for {0} carries no reason".format(name)
             )
 
+    def test_every_public_callable_is_a_definition_the_scan_reads(self):
+        """The population is the class body's `def` statements, so a public
+        method bound any other way (an alias of a private function, a
+        `partialmethod`, an attribute set after the class) would be outside
+        it and carry no decorator unseen. Every public callable or
+        descriptor the class defines must be one of those definitions."""
+        bound = {
+            name for name, value in vars(PACTMemory).items()
+            if not name.startswith("_") and (callable(value) or hasattr(value, "__get__"))
+        }
+        assert bound - set(_public_methods()) == set(), sorted(bound - set(_public_methods()))
+        assert "save" in bound, "the runtime read found no public method"
+
 
 class TestEachPublicEntryPointCarriesTheScope:
     """FAIL-CLOSED over the public surface.
@@ -194,6 +217,65 @@ class TestEachPublicEntryPointCarriesTheScope:
             "these exempt methods open a connection: {0}. An exemption says "
             "the method reaches no store, and this one does".format(offenders)
         )
+
+
+# One call per exemption, keyed by name: the map's keys are the exemption
+# set, so no wording in a reason selects what is run.
+_OPENS_NO_STORE = {
+    "project_id": lambda memory: memory.project_id,
+    "session_id": lambda memory: memory.session_id,
+    "last_embedding_status": lambda memory: memory.last_embedding_status,
+    "last_sync_status": lambda memory: memory.last_sync_status,
+    "last_cascade_skipped": lambda memory: memory.last_cascade_skipped,
+    "last_project_scope": lambda memory: memory.last_project_scope,
+    "db_path": lambda memory: memory.db_path,
+    "track_file": lambda memory: memory.track_file("src/x.py"),
+    "get_tracked_files": lambda memory: memory.get_tracked_files(),
+    "clear_tracked_files": lambda memory: memory.clear_tracked_files(),
+    "detect_project_basename": lambda memory: PACTMemory.detect_project_basename(),
+}
+
+
+def test_each_exemption_opens_no_store(tmp_path, monkeypatch):
+    """Every exemption is run, in a repository with a store beside it, with
+    `sqlite3.connect` and `sqlite3.Connection` refused. Each refusal is
+    recorded as well as raised, so an open inside a handler that swallows
+    the raise is still seen. RED WHEN an exempt member opens a store through
+    either name, or an exemption is added without a call here.
+
+    NOT COVERED: a store read as a plain file (`open`, `read_bytes`), and a
+    connection class reached under another name than the two refused."""
+    from fixtures.identity_git import assert_outside_repository, make_repo
+    from scripts.database import db_connection, ensure_initialized
+    from scripts.database import sqlite3 as db_sqlite3
+
+    assert set(EXEMPT) == set(_OPENS_NO_STORE)
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote="https://github.com/acme/widget.git")
+    store = tmp_path / "store.db"
+    with db_connection(store) as conn:
+        ensure_initialized(conn)
+    monkeypatch.chdir(repo)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    memory = PACTMemory(session_id="s", db_path=store)
+
+    opened = []
+
+    def refused(*args, **kwargs):
+        opened.append(args)
+        raise AssertionError(f"a store was opened: {args!r}")
+
+    monkeypatch.setattr(db_sqlite3, "Connection", refused)
+    with pytest.raises(AssertionError, match="a store was opened"):
+        db_sqlite3.Connection(str(store))  # control: the class is refused by this name
+    monkeypatch.setattr(db_sqlite3, "connect", refused)
+    with pytest.raises(AssertionError, match="a store was opened"):
+        memory.get_status()  # control: the refusal reaches a method that opens one
+    assert len(opened) >= 2, opened  # control: both refusals above were recorded
+    del opened[:]
+    for name, call in _OPENS_NO_STORE.items():
+        call(memory)
+        assert opened == [], (name, opened)
 
 
 class TestNoDecoratedMethodIsAGenerator:

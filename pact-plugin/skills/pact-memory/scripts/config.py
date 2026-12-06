@@ -151,6 +151,37 @@ def store_scope(db_path: Optional[Path]) -> Iterator[None]:
         _STORE_DB_PATH.reset(token)
 
 
+_READ_ONLY_SCOPE: ContextVar[bool] = ContextVar(
+    "pact_memory_read_only_scope", default=False
+)
+
+
+@contextmanager
+def read_only_scope() -> Iterator[None]:
+    """Declare that this block must not write to the store.
+
+    The read verbs wrap their store work and lazy initialization in this: no
+    migration, vector-table CREATE, embedding migration, store creation or
+    journal-mode switch, so a READ emits no schema DDL on a store it reports
+    on. A DECLARATION about schema, not a connection mode: the catch-up still
+    adds, moves and removes the read's vector rows; a dry-run rekey rolls back.
+
+    The same thread caveat as `store_scope` applies: this package starts no
+    thread today, and a ContextVar set here is not visible in a thread
+    started later.
+    """
+    token = _READ_ONLY_SCOPE.set(True)
+    try:
+        yield
+    finally:
+        _READ_ONLY_SCOPE.reset(token)
+
+
+def read_only_scope_active() -> bool:
+    """Whether the current block declared that it must not write."""
+    return _READ_ONLY_SCOPE.get()
+
+
 def get_memory_dir() -> Path:
     """Return the base directory for the PACT memory DATABASE.
 
@@ -174,16 +205,69 @@ def get_memory_dir() -> Path:
     directory whether the store binding worked or not, and no arm could tell the
     two apart.
 
-    An empty value counts as unset, so `PACT_TEST_MEMORY_DIR=""` cannot silently
-    relocate the store to the current directory.
+    An empty value counts as unset. A set value that is not an absolute path
+    is refused (`memory_dir_override`), so the store never follows the cwd.
     """
     scoped = _STORE_DB_PATH.get()
     if scoped is not None:
         return scoped.parent
-    override = os.environ.get(MEMORY_DIR_ENV)
-    if override:
-        return Path(override).expanduser()
+    override = memory_dir_override()
+    if override is not None:
+        return override
     return Path.home() / ".claude" / "pact-memory"
+
+
+class MemoryDirOverrideError(ValueError):
+    """`PACT_TEST_MEMORY_DIR` is set to a value that names no directory.
+
+    A ValueError raised to whoever resolves the store. `cli.main` checks the
+    variable before any command and refuses with exit 2, and
+    `shared.backlog` catches this class by name. The variable is the test
+    harness's; production leaves it unset, so no session meets this."""
+
+
+def memory_dir_override() -> Optional[Path]:
+    """The directory `PACT_TEST_MEMORY_DIR` names, or None when it is unset
+    or empty. Creates nothing.
+
+    Only an ABSOLUTE path is a directory here. A relative value would make
+    the store, and the user-scope identity setting read beside it, follow
+    whatever directory the process happens to run in, and a `~user` that
+    cannot be expanded names nothing. A SET value of either kind raises
+    `MemoryDirOverrideError` naming the variable and the value. It is never
+    read as unset: whoever set the variable meant to leave the home store
+    alone, and falling back would open exactly that store.
+    """
+    value = os.environ.get(MEMORY_DIR_ENV)
+    if not value:
+        return None
+    try:
+        path = Path(value).expanduser()
+    except RuntimeError:
+        path = None
+    if path is None or not path.is_absolute():
+        raise MemoryDirOverrideError(
+            f"{MEMORY_DIR_ENV}={value!r} is not an absolute path, so it names "
+            "no memory directory and no store was opened. Set it to an "
+            "absolute path, or unset it to use the default store."
+        )
+    return path
+
+
+def get_user_memory_dir() -> Path:
+    """The USER's memory directory, whatever store a block has bound.
+
+    `get_memory_dir` with the store scope set aside: the test variable when
+    set, else the default root. A user-scoped setting is read from here,
+    because `get_memory_dir` follows a `--db-path`, and a setting read
+    through it would change which identity a session resolves whenever a
+    command names a different store. Creates nothing.
+    """
+    token = _STORE_DB_PATH.set(None)
+    try:
+        return get_memory_dir()
+    finally:
+        _STORE_DB_PATH.reset(token)
 
 
 def resolve_db_path() -> Path:
@@ -202,6 +286,20 @@ def resolve_db_path() -> Path:
     if scoped is not None:
         return scoped
     return get_memory_dir() / DB_FILENAME
+
+
+def home_default_db_path() -> Optional[Path]:
+    """The store a command given no `--db-path` opens, the store scope set
+    aside, when it is the home default; None when `PACT_TEST_MEMORY_DIR`
+    relocates it, since a command run from another shell may not carry that
+    variable. Creates nothing."""
+    token = _STORE_DB_PATH.set(None)
+    try:
+        if store_path_origin() != STORE_ORIGIN_HOME:
+            return None
+        return resolve_db_path()
+    finally:
+        _STORE_DB_PATH.reset(token)
 
 
 # WHERE A RESOLVED STORE PATH CAME FROM.
@@ -231,7 +329,7 @@ def store_path_origin() -> str:
     """
     if _STORE_DB_PATH.get() is not None:
         return STORE_ORIGIN_SCOPE
-    if os.environ.get(MEMORY_DIR_ENV):
+    if memory_dir_override() is not None:
         return STORE_ORIGIN_ENV
     return STORE_ORIGIN_HOME
 
@@ -251,3 +349,37 @@ def compute_db_path() -> Path:
     failing loudly. There is no longer a `get_db_path` here to reach for.
     """
     return resolve_db_path()
+
+
+# The project ids a read may touch, bound while its lazy initialization runs
+# (`catchup_projects`); None outside such a block.
+_CATCHUP_PROJECTS: ContextVar[Optional[tuple]] = ContextVar(
+    "pact_memory_catchup_projects", default=None
+)
+
+
+@contextmanager
+def catchup_projects(project_ids) -> Iterator[None]:
+    """Limit the embedding catch-up inside this block to `project_ids`, the
+    read scope of the read that runs it, so a read embeds no other project's
+    memories. An empty scope embeds nothing. A str is ONE id, as
+    `database.normalise_project_scopes` reads it, never its characters, and
+    an empty str is an empty scope, as it reads that too. None is the empty
+    scope as well, never "unbound": binding nothing would let a read embed
+    every project's memories. Every other value is read by
+    `database.normalise_project_scopes` (an element that is not a non-empty
+    str is dropped), then sorted, so one scope is one key however it was
+    ordered or repeated."""
+    from .database import normalise_project_scopes
+
+    bound = () if project_ids is None else tuple(sorted(normalise_project_scopes(project_ids)))
+    token = _CATCHUP_PROJECTS.set(bound)
+    try:
+        yield
+    finally:
+        _CATCHUP_PROJECTS.reset(token)
+
+
+def catchup_projects_bound() -> Optional[tuple]:
+    """The project ids `catchup_projects` bound, or None when unbound."""
+    return _CATCHUP_PROJECTS.get()

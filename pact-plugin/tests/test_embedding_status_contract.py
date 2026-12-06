@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
@@ -353,6 +354,7 @@ class TestCliStderrStaysCleanOnTheFaultPath:
         )
 
     @pytest.mark.claude_md_ambient  # §11.3.1 (f): CPD-presence sensitivity — with CPD declared the child files under the tmp project while its location stays in the repo, and the location-divergence warning breaks the stderr-purity assertion
+    @pytest.mark.requires_embedding_backend
     def test_fault_is_reported_on_stdout_and_stderr_stays_empty(self, memory_store):
         proc = self._run_cli_save_with_a_forced_fault(memory_store("probe.db"))
 
@@ -391,10 +393,16 @@ class TestSqliteVecAbsenceIsReportedAsKeyword:
     """
 
     def test_missing_sqlite_vec_reports_keyword_not_semantic(self, mem, conn):
-        with patch.dict("sys.modules", {"sqlite_vec": None}), \
+        # setitem, not patch.dict: patch.dict restores the WHOLE of
+        # sys.modules on exit, so a module first imported inside the window
+        # (numpy, through the embedding backend) is evicted with it, and the
+        # next import of numpy in this process fails. Only the one key is
+        # restored here.
+        with pytest.MonkeyPatch.context() as modules, \
              patch("scripts.memory_api.SQLITE_EXTENSIONS_ENABLED", True), \
              patch("scripts.memory_api.generate_embedding_text", return_value="text"), \
              patch("scripts.memory_api.generate_embedding", return_value=[0.1] * 256):
+            modules.setitem(sys.modules, "sqlite_vec", None)
             result = mem._store_embedding(conn, "mem-1", _memory())
 
         assert result == "degraded:keyword:no-vector-store", (
@@ -458,7 +466,7 @@ class TestAmbientWorkingMemorySyncIsRefusedUnderPytest:
 
         # POSITIVE ARM 2: the record really is in the database, so the sync is
         # the ONLY thing that did not happen.
-        import sqlite3 as _sqlite3
+        from scripts.database import sqlite3 as _sqlite3
         with _sqlite3.connect(db) as con:
             count = con.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
         assert count == 1, f"expected the probe record to be stored, found {count}"
