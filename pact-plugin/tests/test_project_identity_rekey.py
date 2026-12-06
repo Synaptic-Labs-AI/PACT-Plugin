@@ -5,6 +5,13 @@ PARTIAL move (k rows moved, N-k left) and a committed move whose auxiliary
 rows (files, links, relations, vectors) did not follow.
 
 Each arm names the defect it would catch.
+
+Pinned in other modules: a store with no schema (`schema_absent`) and an
+error that ends the transaction mid-move, in tests/test_store_rekey_contract.py;
+the upper-bound vector count, in tests/test_rekey_vector_count_bound.py; the
+sentence the CLI prints for vectors left behind, in
+tests/test_memory_cli_refusal_reporting.py; the edges of a partial move, in
+tests/test_partial_rekey_edges.py.
 """
 
 from __future__ import annotations
@@ -90,7 +97,8 @@ def _seed(env, memories, files=(), links=(), relations=()):
 
 
 def _rows(store):
-    """A comparable snapshot of the row sets the rekey touches."""
+    """A comparable snapshot of the row sets the rekey touches. Vectors are
+    compared by the vector arms, which need the extension loaded."""
     with db_connection(store) as conn:
         ensure_initialized(conn)
         return {
@@ -106,6 +114,12 @@ def _rows(store):
                 (row["memory_id"], row["file_id"])
                 for row in conn.execute("SELECT memory_id, file_id FROM memory_files")
             ),
+            "relations": sorted(
+                (row["source_file"], row["target_file"], row["relationship"])
+                for row in conn.execute(
+                    "SELECT source_file, target_file, relationship FROM file_relations"
+                )
+            ),
         }
 
 
@@ -120,7 +134,14 @@ class TestRekeyLifecycle:
         _seed(
             rekey_env,
             [("m1", LEGACY), ("m2", LEGACY)],
-            files=[("f1", "src/a.py", LEGACY)],
+            # f1 merges into the target's row of its path, which re-points
+            # its relation: work the dry run does and must roll back.
+            files=[
+                ("f1", "src/a.py", LEGACY),
+                ("f2", "src/a.py", CANONICAL),
+                ("f3", "src/b.py", LEGACY),
+            ],
+            relations=[("f1", "f3")],
         )
         before = _rows(rekey_env.store)
         with db_connection(rekey_env.store) as conn:
@@ -232,6 +253,21 @@ class TestRekeyLifecycle:
 # ---------------------------------------------------------------------------
 
 class TestRekeyAtomicity:
+    def test_a_connection_with_an_open_transaction_is_refused(self, rekey_env):
+        """The rekey owns its transaction. RED WHEN it runs inside a caller's
+        open transaction, whose commit or rollback would then decide the
+        move, or it ends that transaction itself."""
+        _seed(rekey_env, [("m1", LEGACY)])
+        before = _rows(rekey_env.store)
+        with db_connection(rekey_env.store) as conn:
+            conn.execute("UPDATE memories SET context = 'pending' WHERE id = 'm1'")
+            assert conn.in_transaction
+            with pytest.raises(ValueError, match="open transaction"):
+                rekey_project(conn, LEGACY, CANONICAL, dry_run=False)
+            assert conn.in_transaction, "the refusal ended the caller's transaction"
+            conn.rollback()
+        assert _rows(rekey_env.store) == before
+
     def test_a_failure_mid_move_leaves_the_old_partition_intact(self, rekey_env):
         """THE EITHER/OR ARM. A trigger aborts the files UPDATE after the
         memories UPDATE has run; the transaction must roll BOTH back.
@@ -263,8 +299,8 @@ class TestRekeyAtomicity:
 
         assert _rows(rekey_env.store) == before, (
             "partial move: the row-id snapshot changed across a rolled-back "
-            "apply; the crash must leave the old partition byte-identical OR "
-            "the new one complete"
+            "apply; the crash must leave the old partition's rows as they were "
+            "OR the new one complete"
         )
 
     @pytest.mark.parametrize("event", ["INSERT", "UPDATE"], ids=["copy", "in-place"])
@@ -408,6 +444,8 @@ def _vec_store(env):
     pytest.importorskip("sqlite_vec", reason="the sqlite-vec extension is not installed here")
     conn = db_sqlite3.connect(str(env.store))
     conn.row_factory = db_sqlite3.Row
+    # As the store's own connections run: a move that breaks a reference fails.
+    conn.execute("PRAGMA foreign_keys = ON")
     from helpers import create_test_schema
 
     create_test_schema(conn)
@@ -516,9 +554,66 @@ class TestVectorMove:
             counters = rekey_project(conn, LEGACY, CANONICAL, dry_run=False)
             assert counters["vectors_moved"] == 0
             assert counters["vectors_pending"] == 1
+            # The count is an upper bound, and the CLI's sentence says so.
+            assert counters["vectors_unread"] is True
+            assert cli._vectors_left_behind(
+                counters["vectors_pending"], counters["vectors_unread"]
+            ).startswith("Up to 1 moved memory kept its search vector")
             assert conn.execute(
                 "SELECT project_id FROM vec_memories WHERE memory_id = 'm1'"
             ).fetchone()[0] == LEGACY
+        finally:
+            conn.close()
+
+    def test_one_vector_whose_move_fails_is_pending_and_keeps_its_place(
+        self, rekey_env
+    ):
+        """Two memories with vectors; writing m1's vector under the target
+        fails while the transaction stays open. The move goes on: m1's vector
+        is restored under the old id and counted pending, m2's moves. RED
+        WHEN one failed vector ends the whole move, is left deleted, or is
+        counted as moved."""
+        conn, blob = _vec_store(rekey_env)
+        other = struct.pack("3f", 0.4, 0.5, 0.6)
+        conn.execute(
+            "INSERT INTO memories (id, context, project_id, session_id, created_at, updated_at) "
+            "VALUES ('m2', 'ctx', ?, 's', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+            (LEGACY,),
+        )
+        conn.execute(
+            "INSERT INTO vec_memories (memory_id, project_id, embedding) VALUES (?, ?, ?)",
+            ("m2", LEGACY, other),
+        )
+        conn.commit()
+
+        class FailsOneVectorInsert:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+            def execute(self, sql, *args):
+                if sql.startswith("INSERT INTO vec_memories") and args[0][0] == "m1":
+                    raise db_sqlite3.OperationalError("injected vector failure")
+                return self._conn.execute(sql, *args)
+
+        try:
+            counters = rekey_project(
+                FailsOneVectorInsert(conn), LEGACY, CANONICAL, dry_run=False
+            )
+            assert (
+                counters["memories"], counters["vectors_moved"],
+                counters["vectors_pending"], counters["vectors_unread"],
+            ) == (2, 1, 1, False), counters
+            rows = {
+                row["memory_id"]: (row["project_id"], bytes(row["embedding"]))
+                for row in conn.execute("SELECT memory_id, project_id, embedding FROM vec_memories")
+            }
+            assert rows == {"m1": (LEGACY, blob), "m2": (CANONICAL, other)}, rows
+            assert [row[0] for row in conn.execute("SELECT project_id FROM memories")] == [
+                CANONICAL, CANONICAL,
+            ]
         finally:
             conn.close()
 
@@ -579,6 +674,9 @@ class TestCliSurface:
     def test_candidates_lists_every_bucket_with_the_literal_command(
         self, rekey_env, capfd
     ):
+        """Catches a candidates list that omits a bucket, prints a command
+        for a bucket that is not this checkout's, or prints one that cannot
+        be run as written against the store it was read from."""
         _seed(rekey_env, [("l1", LEGACY), ("f1", "foreign")])
         code, payload = _cli(
             [
@@ -609,6 +707,8 @@ class TestCliSurface:
         assert f"--db-path={rekey_env.store}" in argv, argv
 
     def test_rekey_dry_run_then_apply_then_noop(self, rekey_env, capfd):
+        """Catches a dry run that moves the row, an apply that leaves it, and
+        a second apply that reports a move again."""
         _seed(rekey_env, [("l1", LEGACY)])
         # A recorded session of this checkout wrote the row, which admits the
         # bucket to reads; a bucket read on session evidence alone moves only
@@ -758,6 +858,8 @@ class TestCliSurface:
             ).fetchone()[0] == LEGACY, "the refused rekey moved the row"
 
     def test_dry_run_and_apply_are_mutually_exclusive(self, rekey_env, capfd):
+        """Catches the two flags given together being read as one of them:
+        the command is bad input and the row stays where it was."""
         _seed(rekey_env, [("l1", LEGACY)])
         code, payload = _cli(
             [
@@ -775,6 +877,10 @@ class TestCliSurface:
         assert code == 2
         assert payload["error"] == "INVALID_INPUT", payload
         assert "mutually exclusive" in payload["message"], payload
+        with db_connection(rekey_env.store) as conn:
+            assert conn.execute(
+                "SELECT project_id FROM memories WHERE id = 'l1'"
+            ).fetchone()[0] == LEGACY, "the refused rekey moved the row"
 
 # ---------------------------------------------------------------------------
 # The reported incident flow, end to end
@@ -789,12 +895,11 @@ class TestOldFolderNameRowsReachableAfterRekey:
         Rows live under the OLD folder name (`PACT-prompt`) while the current
         checkout is `PACT-Plugin`, so the derived read union cannot reach
         them. `project-id show` must name the bucket, `rekey --apply` must
-        move it, and the canonical read must then return the rows with the
-        scope collapsed.
+        move it, and the canonical read must then return the rows, with none
+        left under the old name.
 
-        RED WHEN: `show` omits the bucket, the rekey is a no-op, or the
-        post-rekey read still needs the union (the last would mean the rows
-        did not move).
+        RED WHEN: `show` omits the bucket, the rekey is a no-op, or rows are
+        still filed under the old name after it.
         """
         assert_outside_repository(tmp_path)
         repo = make_repo(
@@ -850,13 +955,38 @@ class TestOldFolderNameRowsReachableAfterRekey:
             "old1",
             "old2",
         ], "the canonical read did not return the moved rows"
-        assert memory._read_project_scopes() == (CANONICAL,), (
-            "the scope did not collapse after the rekey"
+        with db_connection(env.store) as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE project_id = 'PACT-prompt'"
+            ).fetchone()[0] == 0, "rows are still filed under the old name"
+
+    def test_the_read_scope_drops_a_legacy_bucket_once_its_rows_moved(
+        self, rekey_env, capfd
+    ):
+        """A bucket this checkout's own sessions wrote is read beside the
+        canonical id until the rekey empties it. RED WHEN the scope before
+        the move lacks the bucket (the fixture is then no read union), or the
+        scope after it still names the bucket."""
+        _seed(rekey_env, [("l1", LEGACY)])
+        seed_session_evidence(
+            rekey_env.tmp_path / "home" / ".claude", rekey_env.repo, "s"
         )
+
+        def scope():
+            return PACTMemory(session_id="s", db_path=rekey_env.store)._read_project_scopes()
+
+        assert scope() == (CANONICAL, LEGACY)
+        code, payload = _cli(
+            ["project-id", "rekey", "--from", LEGACY, "--to", CANONICAL, "--apply",
+             "--db-path", str(rekey_env.store)],
+            capfd,
+        )
+        assert code == 0 and payload["result"]["memories"] == 1, payload
+        assert scope() == (CANONICAL,)
 
 
 # ---------------------------------------------------------------------------
-# The two counters no other arm asserts
+# What the link and relation counters count
 # ---------------------------------------------------------------------------
 
 class TestRekeyCounterMeaning:
@@ -869,12 +999,15 @@ class TestRekeyCounterMeaning:
 
     def test_links_repointed_counts_every_examined_memory_link(self, rekey_env):
         """Two memories linked to a retiring file row whose path already
-        exists under the target.
+        exists under the target; one of them is linked to the target's row
+        too, with the same relationship.
 
         `links_repointed` counts the links on file rows MERGED into an
-        existing target row, so both links are counted and both follow to
-        the target row. RED WHEN the counter reports the surviving link rows
-        instead of the links moved (e.g. `+= 1`), or the links do not follow.
+        existing target row, so both links are counted although only one
+        link row is written (the other pair is already there, and nothing is
+        lost). RED WHEN the counter reports the link rows written (1) or one
+        per merged file row (1), a same-relationship pair is counted as a
+        conflict, or the links do not follow.
         """
         _seed(
             rekey_env,
@@ -883,16 +1016,17 @@ class TestRekeyCounterMeaning:
                 ("f-old", "src/x.py", LEGACY),
                 ("f-new", "src/x.py", CANONICAL),
             ],
-            links=[("m1", "f-old"), ("m2", "f-old")],
+            links=[("m1", "f-old"), ("m2", "f-old"), ("m1", "f-new")],
         )
         with db_connection(rekey_env.store) as conn:
             counters = rekey_project(conn, LEGACY, CANONICAL, dry_run=False)
             assert counters["links_repointed"] == 2, counters
-            linked = [
-                row[0]
-                for row in conn.execute("SELECT file_id FROM memory_files")
-            ]
-        assert linked == ["f-new", "f-new"], (
+            assert counters["links_conflicted"] == 0, counters
+            linked = sorted(
+                tuple(row)
+                for row in conn.execute("SELECT memory_id, file_id FROM memory_files")
+            )
+        assert linked == [("m1", "f-new"), ("m2", "f-new")], (
             "the counter claimed two repointed links but the rows did not "
             f"follow: {linked!r}"
         )
@@ -1009,6 +1143,32 @@ class TestRekeyCounterMeaning:
 # ---------------------------------------------------------------------------
 
 class TestSubsetMove:
+    def test_the_cli_flag_moves_only_the_memories_placed_here(self, rekey_env, capfd):
+        """`project-id rekey --only-placed-here --apply` through the CLI: the
+        memory whose file is in this checkout moves; the one whose file is in
+        another checkout of the same folder name stays. RED WHEN the flag
+        moves the whole bucket, or nothing."""
+        other = make_repo(rekey_env.tmp_path / "else" / LEGACY)
+        here, there = rekey_env.repo / "e.py", other / "t.py"
+        here.write_text("x\n")
+        there.write_text("x\n")
+        _seed(
+            rekey_env,
+            [("m-here", LEGACY), ("m-there", LEGACY)],
+            files=[("f-here", str(here), LEGACY), ("f-there", str(there), LEGACY)],
+            links=[("m-here", "f-here"), ("m-there", "f-there")],
+        )
+        code, payload = _cli(
+            ["project-id", "rekey", f"--from={LEGACY}", f"--to={CANONICAL}",
+             "--only-placed-here", "--apply", "--db-path", str(rekey_env.store)],
+            capfd,
+        )
+        assert code == 0 and payload["result"]["memories"] == 1, payload
+        with db_connection(rekey_env.store) as conn:
+            assert dict(conn.execute("SELECT id, project_id FROM memories").fetchall()) == {
+                "m-here": CANONICAL, "m-there": LEGACY,
+            }
+
     def test_a_partial_move_does_not_count_the_edges_its_copy_creates(self, rekey_env):
         """m1 moves; f-merge (its own row) merges into the target's row of that
         path, and f-shared, also linked by the staying m2, is copied. The copy
@@ -1176,10 +1336,6 @@ class TestSubsetMove:
                 ("f-x", "f-s"), ("f-s", "f-t"), ("f-y", "f-s"),
                 (s_copy, t_copy), ("f-y", s_copy),
             ])
-            target_rows = set(ids.values())
-            for source, target in conn.execute("SELECT source_file, target_file FROM file_relations"):
-                if target in target_rows - {"f-y"}:
-                    assert source in target_rows, (source, target)
             assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
     def test_an_edge_kept_by_a_row_that_moves_whole_surfaces_from_neither_bucket(self, rekey_env):

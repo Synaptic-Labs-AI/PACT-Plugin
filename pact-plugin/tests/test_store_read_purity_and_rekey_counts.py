@@ -189,6 +189,10 @@ class TestADryRunLeavesTheJournalMode:
         assert _journal_mode(store) == "wal"
 
 
+# A project document a healthy sync or save writes its section into.
+_SEEDED_DOCUMENT = "# Project\n\nNotes kept by hand.\n"
+
+
 class TestACorruptStoreExitsThreeOnEveryVerb:
     """Catches a verb answering a store fault with exit 2, the bad-input
     code: `show` and `--candidates` once did while `rekey` exited 3, and
@@ -213,11 +217,36 @@ class TestACorruptStoreExitsThreeOnEveryVerb:
         monkeypatch.chdir(repo)
         store = identity_env / "bad.db"
         store.write_bytes(b"not a sqlite store, " * 8)
+        document = repo / "CLAUDE.md"
+        document.write_text(_SEEDED_DOCUMENT, encoding="utf-8")
         argv = [arg.replace("{repo}", str(repo)) for arg in argv]
         code, envelope = _cli([*argv, "--db-path", str(store)], capfd)
         assert code == 3, envelope
         assert "exists but cannot be opened" in envelope["message"]
-        assert not (repo / "CLAUDE.md").exists()
+        assert document.read_text(encoding="utf-8") == _SEEDED_DOCUMENT
+
+    @pytest.mark.parametrize("argv", [
+        ["sync", "--claude-md-root", "{repo}"],
+        ["save", json.dumps({"context": "healthy store"})],
+    ], ids=["sync", "save"])
+    def test_control_a_healthy_store_rewrites_the_seeded_document(
+        self, identity_env, monkeypatch, capfd, argv
+    ):
+        """The same seeded document under a store that opens: sync and save
+        rewrite it, so the unchanged file above is the fault's doing. RED
+        WHEN the seed stops being a document a healthy verb writes to."""
+        from scripts import memory_api
+
+        memory_api._LEGACY_SCOPE_CACHE.clear()
+        repo = make_repo(identity_env / "proj", remote=REMOTE)
+        monkeypatch.chdir(repo)
+        store = _store_with_row(identity_env / "store.db", CANONICAL)
+        document = repo / "CLAUDE.md"
+        document.write_text(_SEEDED_DOCUMENT, encoding="utf-8")
+        argv = [arg.replace("{repo}", str(repo)) for arg in argv]
+        code, envelope = _cli([*argv, "--db-path", str(store)], capfd)
+        assert code == 0, envelope
+        assert document.read_text(encoding="utf-8") != _SEEDED_DOCUMENT
 
 
 def _rekey_store(tmp_path, edges, target_edges=()):
@@ -961,10 +990,17 @@ class TestAReadDoesNotCreateAStore:
 
         home = tmp_path / "home"
         home.mkdir()
+        # A built env, as fixtures/project_dir.py builds one: the child's
+        # embedding marker goes where the suite keeps its own, not the real
+        # /tmp, and CI is declared so a missing package is never installed
+        # at test time.
+        env = {"HOME": str(home), "PATH": os.environ["PATH"], "CI": "1"}
+        if os.environ.get("PACT_TEST_MARKER_DIR"):
+            env["PACT_TEST_MARKER_DIR"] = os.environ["PACT_TEST_MARKER_DIR"]
         done = subprocess.run(
             [sys.executable, scripts.cli.__file__, "list"],
             cwd=tmp_path,
-            env={"HOME": str(home), "PATH": os.environ["PATH"]},
+            env=env,
             capture_output=True,
             text=True,
             timeout=120,
@@ -977,15 +1013,16 @@ class TestAReadDoesNotCreateAStore:
         assert "memories" in tables
 
 
-def _pre_ct_store(path: Path) -> Path:
+def _pre_ct_store(path: Path, project_id: str = "p", memory_id: str = "m1") -> Path:
     """A store from before v3.8.0: no reasoning_chains, agreements_reached
     or disagreements_resolved columns."""
     conn = sqlite3.connect(str(path))
     create_test_schema(conn)
     conn.execute(
         "INSERT INTO memories (id, context, lessons_learned, project_id, "
-        "created_at, updated_at) VALUES ('m1', 'old', '[\"about widgets\"]', "
-        "'p', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+        "created_at, updated_at) VALUES (?, 'old', '[\"about widgets\"]', "
+        "?, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+        (memory_id, project_id),
     )
     conn.commit()
     for col in ("reasoning_chains", "agreements_reached", "disagreements_resolved"):
@@ -993,6 +1030,9 @@ def _pre_ct_store(path: Path) -> Path:
     conn.commit()
     conn.close()
     return path
+
+
+_OLD_ROW = "0123456789abcdef0123456789abcdef"
 
 
 class TestAPreCtStoreIsReadableWithoutAMigration:
@@ -1010,6 +1050,30 @@ class TestAPreCtStoreIsReadableWithoutAMigration:
             rows = search_memories_by_text(conn, "widgets", "p")
             conn.close()
         assert [r["id"] for r in rows] == ["m1"]
+        conn = sqlite3.connect(str(path))
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(memories)")}
+        conn.close()
+        assert not columns & {"reasoning_chains", "agreements_reached", "disagreements_resolved"}, columns
+
+    @pytest.mark.parametrize("verb, found", [
+        (lambda m: [r.id for r in m.search("widgets")], [_OLD_ROW]),
+        (lambda m: m.search_by_file("/p/a"), []),
+        (lambda m: m.get(_OLD_ROW).id, _OLD_ROW),
+        (lambda m: [r.id for r in m.list()], [_OLD_ROW]),
+        (lambda m: m.get_status()["memory_count"], 1),
+    ], ids=["search", "search_by_file", "get", "list", "get_status"])
+    def test_every_read_verb_answers_from_the_old_schema(
+        self, identity_env, monkeypatch, verb, found
+    ):
+        """Each read verb of the API on that store, whose row is in the
+        session's scope. RED WHEN a read verb names a column the old schema
+        lacks (it raises 'no such column'), or a read adds the columns."""
+        from scripts import memory_api
+
+        memory_api._LEGACY_SCOPE_CACHE.clear()
+        monkeypatch.chdir(make_repo(identity_env / "proj", remote=REMOTE))
+        path = _pre_ct_store(identity_env / "old.db", CANONICAL, _OLD_ROW)
+        assert verb(memory_api.PACTMemory(db_path=path)) == found
         conn = sqlite3.connect(str(path))
         columns = {r[1] for r in conn.execute("PRAGMA table_info(memories)")}
         conn.close()
@@ -1075,24 +1139,25 @@ class TestThePruneLedgerIsBounded:
     1 MiB: past twice that window the writer keeps the window's whole lines."""
 
     def test_compaction_keeps_the_newest_whole_lines(self, tmp_path):
+        """Appends that cross the limit and go on past it. RED WHEN the
+        ledger grows past the limit, a kept line is cut, or the newest lines
+        are not last and in order."""
         import session_end
         slug = tmp_path / "slug"
-        slug.mkdir()
-        line = json.dumps({"session_id": "s", "project_dir": "/x",
-                           "started_at": "2026-01-01T00:00:00+00:00",
-                           "pad": "x" * 200})
-        count = (3 * session_end._PRUNE_LEDGER_KEEP_BYTES) // len(line)
-        for i in range(count):
-            session_end._append_ledger_line(slug, line.replace('"s"', f'"s{i}"') + "\n")
-        ledger = slug / "pruned-sessions.jsonl"
+        ledger, line = self._ledger_one_line_below_compaction(slug)
+        width = len(line("s000000"))
+        for i in range(40):
+            session_end._append_ledger_line(slug, line(f"n{i:05d}"))
         data = ledger.read_bytes()
         assert len(data) <= session_end._PRUNE_LEDGER_COMPACT_BYTES
         lines = data.splitlines()
         assert all(json.loads(item) for item in lines)
-        assert json.loads(lines[-1])["session_id"] == f"s{count - 1}"
+        assert [json.loads(item)["session_id"] for item in lines[-40:]] == [
+            f"n{i:05d}" for i in range(40)
+        ]
         # The window's whole lines: all of the last KEEP bytes but the one
-        # partial line at its start.
-        assert len(data) >= session_end._PRUNE_LEDGER_KEEP_BYTES - len(line) - 1, len(data)
+        # partial line at its start, plus what was appended since.
+        assert len(data) >= session_end._PRUNE_LEDGER_KEEP_BYTES - width, len(data)
 
     def test_one_compaction_keeps_the_whole_window_not_its_last_line(self, tmp_path):
         """The ledger read right after the append that compacts it. RED WHEN

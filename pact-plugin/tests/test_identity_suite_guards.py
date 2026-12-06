@@ -8,10 +8,12 @@ remove while every other test stayed green:
   envelope assertion cannot see the warning channel);
 - the read-scope cache key includes the store's `-wal` sibling, so a commit
   that another connection left only in the WAL is still seen;
-- the same key creates the `-wal` before it stamps, so the read that would
-  create it does not make the next read decide again, while a writer that
-  commits and closes (deleting the `-wal`), a checkpoint that empties it,
-  and a write landing during a read still make the next read decide again;
+- a read of a store with no `-wal` opens it immutable and creates none, so
+  repeated reads decide the scope once, while a checkpoint that empties the
+  `-wal`, a commit and close that moves the main file's stamp, and a write
+  landing during a read still make the next read decide again; a commit and
+  close inside one timestamp tick that leaves the main file's size alone is
+  NOT seen, the limit the key's docstring names and one arm here records;
 - the test-data copies of the working-memory comment equal the shipped
   constants, so a copy cannot drift from the string it stands for.
 - the shipped memory scripts and this change's own test modules carry no
@@ -22,6 +24,7 @@ Every fixture is a real repository and a real on-disk store under tmp_path.
 
 from __future__ import annotations
 
+import ast
 import functools
 import logging
 import os
@@ -156,7 +159,11 @@ class TestTheReadScopeCacheSeesAWalOnlyCommit:
             conn.commit()
 
         memory = PACTMemory(session_id="s", db_path=store)
-        assert [m.id for m in memory.list(limit=10)] == ["c1"]
+        assert memory._read_project_scopes() == (CANONICAL,)
+        # The scope is read directly, not through `list`: a first `list`
+        # grows the main file after the key was taken, so the next read
+        # would decide again whatever the `-wal` leg holds.
+        keyed = memory_api._store_stat_key(str(store))
 
         other = sqlite3.connect(str(store))
         try:
@@ -176,8 +183,11 @@ class TestTheReadScopeCacheSeesAWalOnlyCommit:
                 main_before.st_mtime_ns,
                 main_before.st_size,
             ), "the commit reached the main file; the arm would not isolate the WAL leg"
+            assert keyed[0] == memory_api._store_stat_key(str(store))[0], (
+                "the main leg moved after the scope read; the arm would not isolate the WAL leg"
+            )
 
-            assert sorted(m.id for m in memory.list(limit=10)) == ["c1", "l1"], (
+            assert memory._read_project_scopes() == (CANONICAL, LEGACY), (
                 "a commit that landed only in the -wal file was not seen"
             )
         finally:
@@ -340,17 +350,13 @@ class TestTheReadScopeCacheServesTheSecondRead:
             "file's size"
         ) in doc, doc
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "KNOWN STALE READ, the limit _store_stat_key's docstring names: a commit and "
-        "close inside one timestamp tick, with no change in the main file's size, is "
-        "not seen by the next scope read of the same command. If this now passes, the "
-        "limit is fixed: remove this marker, and the docstring paragraph and its pin "
-        "(test_the_one_tick_limit_is_named_in_the_key_docstring)."
-    ))
     def test_a_commit_and_close_inside_one_tick_is_read(self, repo_env, monkeypatch):
         """The read after another process's commit and close inside one tick
         (the arm holds the main leg with `os.utime`) sees the new bucket, as
-        it does when the stamp moves. Expected to fail while the limit stands."""
+        it does when the stamp moves. Reported as an expected failure while
+        the limit stands, and ONLY for the stale answer itself: a failed
+        precondition fails the test, and so does the read once it sees the
+        commit, which is the day to remove the expected failure."""
         repo, store = repo_env
         _seed_canonical(store)
         memory = PACTMemory(session_id="s", db_path=store)
@@ -362,8 +368,19 @@ class TestTheReadScopeCacheServesTheSecondRead:
         assert store.stat().st_size == main_before.st_size, "the commit resized the main file"
         os.utime(store, ns=(store.stat().st_atime_ns, main_before.st_mtime_ns))
         seen = len(decisions)
-        assert memory._read_project_scopes() == (CANONICAL, LEGACY)
-        assert len(decisions) == seen + 1
+        answer = (memory._read_project_scopes(), len(decisions) - seen)
+        if answer == ((CANONICAL,), 0):
+            pytest.xfail(
+                "KNOWN STALE READ, the limit _store_stat_key's docstring names: a commit "
+                "and close inside one timestamp tick, with no change in the main file's "
+                "size, is not seen by the next scope read of the same command."
+            )
+        assert answer == ((CANONICAL, LEGACY), 1), answer
+        pytest.fail(
+            "the one-tick limit no longer holds: remove this expected failure, and the "
+            "docstring paragraph and its pin "
+            "(test_the_one_tick_limit_is_named_in_the_key_docstring)."
+        )
 
     def test_a_write_landing_during_the_read_is_not_served_from_the_cache(
         self, repo_env, monkeypatch
@@ -680,8 +697,12 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "skills/pact-memory/SKILL.md": (re.compile(r"issue " + "#" + r"234\b"),),
         # The five numbered PACT systems (the intelligence checkpoint, the
         # autonomy rules) are terms of the protocol the agent follows.
-        "agents/pact-secretary.md": (re.compile(r"\bS[1-5]\b"),),
-        "protocols/pact-state-recovery.md": (re.compile(r"\bS[1-5]\b"),),
+        # Only where the number stands before the system's own name, so
+        # a label of the same shape anywhere else in the file is flagged.
+        "agents/pact-secretary.md": (
+            re.compile(r"\bS4(?= checkpoints\b| pattern check\b)|\bS1(?= Autonomy\b)"),
+        ),
+        "protocols/pact-state-recovery.md": (re.compile(r"\bS2(?= coordination state\b)"),),
         # The agent role whose findings a harvest reads, not a review lane.
         "skills/pact-handoff-harvest/SKILL.md": (re.compile(r"\b[Aa]n [a]uditor (?:carries|as having)\b"),),
         # A fictional pull request in an example memory, and a processor's name.
@@ -691,6 +712,9 @@ class TestIdentityFilesCarryNoPlanningLabels:
         ),
     }
 
+    # A LABEL SCAN MATCHES THE SHAPES LISTED HERE AND NO OTHERS: a label in a
+    # shape no row names (a new lane name, a reader's name, a number spelled
+    # out) passes, and the row for it is added when one is found.
     LABELS = (
         (re.compile(r"#\d{3,4}\b"), "issue or PR number"),
         # A design surface tag in any case, with or without a separator.
@@ -736,7 +760,7 @@ class TestIdentityFilesCarryNoPlanningLabels:
         (re.compile(r"(?i)\bamendment[- ]?\d"), "plan amendment label"),
         # Who looked, and when: a review lane, a reviewer's role, a review
         # or audit event. None of them is the behaviour under test.
-        (re.compile(r"(?i)\bcold[- ]review"), "review lane name"),
+        (re.compile(r"(?i)\bcold[- ](?:review|probe|read)"), "review lane name"),
         (re.compile(r"(?i)\bauditor\b"), "review lane name"),
         (re.compile(r"(?i)\bthe review (?:proved|found|showed)\b|\breview findings:"), "review event"),
         # (Each `[a]` keeps this pattern's own source from reading as a label.)
@@ -802,6 +826,8 @@ class TestIdentityFilesCarryNoPlanningLabels:
         ("# fixed in commit " + "0f3c9a1" + " on the branch", "commit id"),
         ("# Amend" + "ment 2: pre-change names", "plan amendment label"),
         ("in the co" + "ld review's probe shape", "review lane name"),
+        ('"""The co' + "ld probe: one bucket, two checkouts", "review lane name"),
+        ('"""Co' + "ld-read 2: a checkout with no origin", "review lane name"),
         ('"""The aud' + "itor's rig end to end", "review lane name"),
         ("# Review find" + "ings: the arms that were missing", "review event"),
         ("the arms the review pro" + "ved were missing", "review event"),
@@ -927,10 +953,72 @@ def test_every_created_test_module_lists_its_text_pins():
         source = path.read_text(encoding="utf-8")
         pins = source_text_pins(source)
         pinning += bool(pins)
-        if pins and not ("_KEPT_TEXT_PINS = " in source and "kept_pin_mismatch(" in source):
+        if pins and not _checks_its_pin_table(source):
             unchecked[path.name] = sorted(pins)
     assert pinning >= 10, pinning  # control: the detector finds the pinning modules
     assert unchecked == {}, unchecked
+
+
+def _checks_its_pin_table(source: str) -> bool:
+    """Whether a module assigns `_KEPT_TEXT_PINS` at its top level and a
+    `test_` function of it passes that name to `kept_pin_mismatch`, read
+    from the syntax tree, so neither a comment nor a string counts."""
+    tree = ast.parse(source)
+    assigned = any(
+        isinstance(target, ast.Name) and target.id == "_KEPT_TEXT_PINS"
+        for node in tree.body if isinstance(node, (ast.Assign, ast.AnnAssign))
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+    )
+    checked = any(
+        isinstance(call, ast.Call)
+        and getattr(call.func, "id", getattr(call.func, "attr", None)) == "kept_pin_mismatch"
+        and any(isinstance(arg, ast.Name) and arg.id == "_KEPT_TEXT_PINS" for arg in call.args)
+        for function in ast.walk(tree)
+        if isinstance(function, ast.FunctionDef) and function.name.startswith("test_")
+        for call in ast.walk(function)
+    )
+    return assigned and checked
+
+
+@pytest.mark.parametrize("source, checked", [
+    ("_KEPT_TEXT_PINS = {}\ndef test_each_kept_text_pin_names_a_pin_here():\n    assert kept_pin_mismatch(m, _KEPT_TEXT_PINS) == {}\n", True),
+    ("# _KEPT_TEXT_PINS = {}\n# kept_pin_mismatch(m, _KEPT_TEXT_PINS)\n", False),
+    ('NOTE = "_KEPT_TEXT_PINS = {} and kept_pin_mismatch(m, _KEPT_TEXT_PINS)"\n', False),
+    ("_KEPT_TEXT_PINS = {}\ndef helper():\n    kept_pin_mismatch(m, _KEPT_TEXT_PINS)\n", False),
+    ("_KEPT_TEXT_PINS = {}\ndef test_each_kept_text_pin_names_a_pin_here():\n    kept_pin_mismatch(m, {})\n", False),
+    ("def test_each_kept_text_pin_names_a_pin_here():\n    kept_pin_mismatch(m, _KEPT_TEXT_PINS)\n", False),
+], ids=["checked", "comment only", "string only", "not in a test", "another table", "no table"])
+def test_a_pin_table_counts_only_when_a_test_checks_it(source, checked):
+    """RED WHEN the two names anywhere in the text count as a checked table."""
+    assert _checks_its_pin_table(source) is checked
+
+
+def test_a_default_and_a_decorator_read_the_enclosing_scopes_bindings():
+    """`scopes` puts a nested function's parameter default and decorator,
+    and a class's base, among the ENCLOSING scope's nodes, so a name in one
+    resolves with the bindings Python evaluates it under. RED WHEN they sit
+    in the inner scope and resolve through the inner function's bindings."""
+    from fixtures.identity_git import resolve_constant, scopes
+
+    source = (
+        'KEY = "module"\n'
+        "def outer():\n"
+        '    KEY = "a-outer"\n'
+        "    @mark(KEY)\n"
+        "    def inner(key=KEY, *, other=KEY):\n"
+        '        KEY = "z-inner"\n'
+        "        return KEY\n"
+        "    class Held(base(KEY)):\n"
+        '        KEY = "z-class"\n'
+    )
+    found = {}
+    for nodes, visible in scopes(ast.parse(source)):
+        for node in nodes:
+            if isinstance(node, ast.Name) and node.id == "KEY" and isinstance(node.ctx, ast.Load):
+                found.setdefault(node.lineno, []).append(resolve_constant(node, visible))
+    # A name bound more than once in a scope resolves to its smallest value,
+    # so the enclosing function's binding sorts first here.
+    assert found == {4: ["a-outer"], 5: ["a-outer", "a-outer"], 7: ["z-inner"], 8: ["a-outer"]}
 
 
 # The exact-text pins this module keeps: a function here that reads Python
@@ -938,8 +1026,8 @@ def test_every_created_test_module_lists_its_text_pins():
 # a behaviour check cannot stand in for it.
 _KEPT_TEXT_PINS = {
     "TestTheReadScopeCacheServesTheSecondRead.test_the_one_tick_limit_is_named_in_the_key_docstring": (
-        "`_store_stat_key`'s docstring names a limit; the anchor ties that paragraph to the strict xfail "
-        "beside it, which passes, and so turns red, the day the limit is fixed"
+        "`_store_stat_key`'s docstring names a limit; the anchor ties that paragraph to the expected "
+        "failure beside it, which turns red the day the limit is fixed"
     ),
 }
 

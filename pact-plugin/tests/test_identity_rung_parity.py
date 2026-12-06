@@ -50,6 +50,7 @@ from __future__ import annotations
 import ast
 import collections
 import functools
+import importlib.util
 import os
 import re
 import subprocess
@@ -75,7 +76,6 @@ from fixtures.code_readers import (
 )
 from fixtures.identity_git import (
     assert_outside_repository,
-    bindings,
     import_aliases,
     make_repo,
     qualified_name,
@@ -400,8 +400,11 @@ def matrix(tmp_path_factory):
     fired = set()
     files = {str(file): file.relative_to(PLUGIN_ROOT).as_posix() for file in _identity_caller_files()}
     executed = set()
+    owners = _census_function_files(predicates)
 
     def tracer(frame, event, arg):
+        if not _own_code(frame.f_code, owners):
+            return None
         if event == "return" and frame.f_code.co_name in predicates and (
             arg is True or (frame.f_code.co_name in refusals and isinstance(arg, str))
         ):
@@ -835,6 +838,32 @@ def _identity_caller_files() -> list:
     return scripts + [PLUGIN_ROOT / "hooks" / "shared" / "backlog.py"]
 
 
+def _census_function_files(predicates=()) -> dict:
+    """{function name: the files that define it}, for every function a
+    tracer here matches by name: the identity functions and `_root_guard`,
+    wherever the caller files define them, and `predicates`, which are
+    project_identity's."""
+    owners = collections.defaultdict(set)
+    for path in _identity_caller_files():
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name in IDENTITY_FUNCTIONS | {"_root_guard"}
+            ):
+                owners[node.name].add(str(path))
+    for name in predicates:
+        owners[name].add(pi.__file__)
+    return owners
+
+
+def _own_code(code, owners: dict) -> bool:
+    """Whether a frame's code is a function the census means: its name is
+    listed and it was compiled from a file that defines that name. A
+    same-named function in any other file is not one, so running it marks
+    no predicate fired and no call site executed."""
+    return code.co_filename in owners.get(code.co_name, ())
+
+
 # (file relative to the plugin root, enclosing function, callee) -> (how many
 # call sites of that callee the function holds, why they bind no store key).
 # The count makes a second, unexcused call in an excused function fail.
@@ -866,76 +895,62 @@ NO_IDENTITY_BOUND = {
 }
 
 
-def _callee(func, aliases: dict, scope_bindings: dict):
-    """The identity function a call's target names, or None.
+def _callee(func, aliases: dict):
+    """The identity function an expression names, or None.
 
     Resolved through the shared scanner resolution: an import, an import-as,
     a from-import and an attribute chain (`pi.detect_id_for_root`,
-    `from scripts.project_identity import detect_id_for_root as d`), and a
-    plain name assigned from one of those in the same scope (`r =
-    main_repo_root`). An attribute on a call result (`_memory_api().x`)
-    resolves by its attribute name. Every other way to reach one (a name in a
-    string handed to `getattr`, `eval` or an import, or a namespace such as
-    `globals()`) is banned by `_identity_reaches_unread`.
+    `from scripts.project_identity import detect_id_for_root as d`). An
+    attribute on a call result (`_memory_api().x`) resolves by its
+    attribute name. NO ASSIGNED NAME IS FOLLOWED: a name bound to an identity
+    function (`r = main_repo_root`) is a read `_identity_call_forms` lists
+    as unresolved, since following it one step misses the second step, a
+    class attribute and a `global` set in another function. Every other way
+    to reach one (a name in a string handed to `getattr`, `eval` or an
+    import, or a namespace such as `globals()`) is banned by
+    `_identity_reaches_unread`.
     """
-    targets = [func]
-    if isinstance(func, ast.Name) and func.id not in aliases:
-        targets += [
-            value for value in scope_bindings.get(func.id, ())
-            if isinstance(value, (ast.Name, ast.Attribute))
-        ]
-    for target in targets:
-        name = qualified_name(target, aliases)
-        if name is None and isinstance(target, ast.Attribute):
-            name = target.attr
-        leaf = name.rsplit(".", 1)[-1] if name else None
-        if leaf in IDENTITY_FUNCTIONS:
-            return leaf
-    return None
+    name = qualified_name(func, aliases)
+    if name is None and isinstance(func, ast.Attribute):
+        name = func.attr
+    leaf = name.rsplit(".", 1)[-1] if name else None
+    return leaf if leaf in IDENTITY_FUNCTIONS else None
 
 
 def _identity_call_forms(paths=None) -> tuple:
     """(sites, unresolved). `sites` is {(file, enclosing function, callee,
     first line, last line, column)}: one site per call expression of an identity
     function in the memory scripts and the backlog writer, module-level code
-    included (`<module>`). FAIL CLOSED: an identity function read other than
-    as a call target or the value of an assignment to plain names (which `_callee`
-    resolves through the scope's bindings), for example passed to `partial`
-    or stored in a container, is listed in `unresolved`. Only reads count:
-    an assignment's target is a name being bound, not a reference."""
+    included (`<module>`). FAIL CLOSED: an identity function read any other
+    way than as a call's target (assigned to a name, passed to `partial`,
+    stored in a container or on a class) is listed in `unresolved`, as the
+    rung census lists a rung (`_unresolved_rung_references`). Only reads
+    count: an assignment's target is a name being bound, not a reference."""
     sites, unresolved = set(), []
     for path in paths or _identity_caller_files():
         rel = path.relative_to(PLUGIN_ROOT).as_posix() if path.is_relative_to(PLUGIN_ROOT) else path.name
         tree = ast.parse(path.read_text(encoding="utf-8"))
         aliases = import_aliases(tree)
-        module_bindings = bindings(tree, top_level_only=True)
 
-        def visit(node, function, scope_bindings):
+        def visit(node, function):
             for child in ast.iter_child_nodes(node):
                 if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    # A nested def sees the names its enclosing function binds.
-                    scoped = dict(scope_bindings)
-                    scoped.update(bindings(child))
-                    visit(child, child.name, scoped)
+                    visit(child, child.name)
                     continue
                 if isinstance(child, ast.Call):
-                    callee = _callee(child.func, aliases, scope_bindings)
+                    callee = _callee(child.func, aliases)
                     if callee is not None:
                         sites.add((rel, function, callee, child.lineno, child.end_lineno, child.col_offset))
                 elif (
                     isinstance(child, (ast.Name, ast.Attribute))
                     and isinstance(child.ctx, ast.Load)
                     and not (isinstance(node, ast.Call) and child is node.func)
-                    and not (
-                        isinstance(node, ast.Assign) and child is node.value
-                        and all(isinstance(target, ast.Name) for target in node.targets)
-                    )
-                    and _callee(child, aliases, scope_bindings) is not None
+                    and _callee(child, aliases) is not None
                 ):
                     unresolved.append(f"{rel}:{child.lineno}: {ast.unparse(node)}")
-                visit(child, function, scope_bindings)
+                visit(child, function)
 
-        visit(tree, "<module>", module_bindings)
+        visit(tree, "<module>")
     return sites, unresolved
 
 
@@ -1040,9 +1055,10 @@ def identity_callers(matrix, tmp_path_factory):
     (file, caller line, callee), {shape: cwd_repo id})."""
     files = {str(path): path.relative_to(PLUGIN_ROOT).as_posix() for path in _identity_caller_files()}
     executed = set(matrix[3])
+    owners = _census_function_files()
 
     def tracer(frame, event, arg):
-        if event == "call" and frame.f_code.co_name in IDENTITY_FUNCTIONS:
+        if event == "call" and frame.f_code.co_name in IDENTITY_FUNCTIONS and _own_code(frame.f_code, owners):
             caller = frame.f_back
             if caller is not None and caller.f_code.co_filename in files:
                 executed.add((files[caller.f_code.co_filename], caller.f_lineno, frame.f_code.co_name))
@@ -1126,6 +1142,16 @@ class TestEveryIdentityCallerIsCovered:
             "an identity call site no route executes and no reason excuses: "
             f"{uncovered}"
         )
+
+    def test_no_excused_site_is_one_a_route_runs(self, identity_callers):
+        """An excuse stands for a site no route executes. A listed site that
+        a route does run is covered by that run, and its excuse, a prose
+        reason nothing measures, must go."""
+        executed, _cwd_ids = identity_callers
+        unexecuted = {site[:3] for site in _unexecuted_sites(executed)}
+        assert unexecuted, "control: some call site is unexecuted"
+        run_anyway = sorted(key for key in NO_IDENTITY_BOUND if key not in unexecuted)
+        assert run_anyway == [], f"excused, yet a route runs it: {run_anyway}"
 
     def test_every_excused_function_holds_exactly_its_excused_sites(self):
         """An excused function with a second identity call, or an excused
@@ -1502,8 +1528,10 @@ def _bindings(tree, name: str) -> int:
     `name` or starts `name.` (an import, `global`, `nonlocal`, a def, a
     class, an `except ... as`, a match capture, a parameter). An identifier
     that binds nothing (an attribute or keyword named the same) is counted
-    too, so the count can only be too high, never too low."""
-    return _binding_counts(tree)[name]
+    too, and a `from m import *` counts once for every name, since it may
+    bind any, so the count can only be too high, never too low."""
+    counts = _binding_counts(tree)
+    return counts[name] + counts["*"]
 
 
 # The last tree counted and its counts. Callers ask about one tree for many
@@ -1636,23 +1664,18 @@ def _return_kind(function, defined: "dict | None" = None, seen: frozenset = froz
 # detector to replace with a check of the behaviour it states.
 _KEPT_TEXT_PINS = {
     "NAMED_LAYOUT_FORMS": (
-        "each row is a judgement that the git-call floor still covers a form the layout walk cannot "
-        "read; a new form must fail until someone makes it. Rows are keyed by the function a form "
-        "calls (`_layout_form_key`), not by its text, and each reason is derived from the live site "
-        "by what the walk reads, not by how an annotation is spelled"
+        "each row lists, with its count, a form the layout walk cannot read, so a new form fails "
+        "until someone adds its row. The reason column is no judgement: it restates the code at the "
+        "site, is derived again from the live site and compared by equality, and is kept so a reader "
+        "of the table sees what each form is without opening the code. Rows are keyed by the "
+        "function a form calls (`_layout_form_key`), not by its text, and each reason follows what "
+        "the walk reads, not how an annotation is spelled"
     ),
     "TestEveryIdentityCallerIsCovered.test_a_rebinding_through_the_module_object_is_listed_not_read": (
         "`module_string_constants`' docstring names its one adversarial-only form; the anchor "
         "`sys.modules[__name__]` ties that listing to the row in the same test that shows the table "
         "does not read the form"
     ),
-    "_CONVERSION_MISSING": (
-        "Python 3.12's ast records no field types, so the grammar's identifier fields are read from the "
-        "compiler's own conversion errors; changed wording empties the result, which fails "
-        "`test_every_identifier_field_of_the_grammar_has_a_form` (its `Name.id` control) instead of passing"
-    ),
-    "_CONVERSION_SORT": "the same compiler wording, read for the class a field expects",
-    "_CONVERSION_IDENTIFIER": "the same compiler wording, read for a field that holds an identifier",
 }
 
 
@@ -2064,7 +2087,7 @@ def _rung_family(route: str) -> str:
 _GIT_CALL_TABLE = """
 Measured git subprocesses per detection, by layout
 and rung, as the fewest to the most over that rung's
-routes (each takes about 1 ms):
+routes:
   checkout: git root 4, CLAUDE_PROJECT_DIR 4, cwd marker 5;
   linked worktree: git root 5, CLAUDE_PROJECT_DIR 5, cwd marker 6;
   submodule: git root 5, CLAUDE_PROJECT_DIR 5, cwd marker 6;
@@ -2114,7 +2137,7 @@ def _documented_floor() -> tuple:
                 r"([A-Za-z_ ]+?) (\d+)(?:-(\d+))?(?:, |$)", line.group(1)
             )
         }
-    rows = re.search(r"routes \(each takes about 1 ms\): (.+?)\.(?: |$)", doc)
+    rows = re.search(r"that rung's routes: (.+?)\.(?: |$)", doc)
     assert rows, "_GIT_CALL_TABLE has no git-call table"
     stated = {row.split(": ", 1)[0] for row in rows.group(1).split("; ")}
     assert stated == set(FLOOR_LAYOUTS), (
@@ -2214,9 +2237,19 @@ def test_a_seeded_store_has_the_schema_an_in_place_store_has(tmp_path, monkeypat
 
     if change in ("none", "embedding dimension 384", "sqlite-vec load fails"):
         # these three need a vector table to compare; without the extension
-        # there is none, and the arm skips rather than fail on the fixture
+        # there is none, and the arm skips rather than fail on the fixture.
+        # Only an ABSENT extension skips: one that is installed and cannot be
+        # imported fails the arm here, and a broken install failing loudly is
+        # the wanted outcome.
         pytest.importorskip("sqlite_vec")
     _seed_bucket(tmp_path / "warm.db", "b")
+    if importlib.util.find_spec("sqlite_vec") is not None:
+        # control, for the two arms that turn the extension off: the first
+        # store holds the vector table, so a cache key that misses the change
+        # serves a store the in-place one differs from. WITHOUT THE EXTENSION
+        # those two arms compare stores that never had the table and cannot
+        # fail.
+        assert any(name == "vec_memories" for _, name, _ in schema(tmp_path / "warm.db"))
     if change == "vector extension off":
         monkeypatch.setattr(database, "SQLITE_EXTENSIONS_ENABLED", False)
     elif change == "embedding dimension 384":
@@ -2900,6 +2933,7 @@ class TestAnUnresolvableMarkerIsNotTheIdentityRoot:
     def test_the_spelled_marker_directory_is_tested(self, tmp_path, monkeypatch):
         """RED WHEN the fallback for a marker folder that will not resolve
         is dropped, or tests the identity root instead."""
+        assert_outside_repository(tmp_path)
         home = tmp_path / "home"
         (home / ".git").mkdir(parents=True)
         (home / "sub").mkdir()
@@ -2925,6 +2959,7 @@ class TestAnUnresolvableMarkerIsNotTheIdentityRoot:
         git toplevel and an identity root elsewhere: a `.git` at HOME lands
         home from a folder below it. RED WHEN the marker half is dropped or
         tests another directory."""
+        assert_outside_repository(tmp_path)
         home = tmp_path / "home"
         (home / ".git").mkdir(parents=True)
         (home / "sub").mkdir()
@@ -2941,6 +2976,7 @@ class TestTheCwdRungIsToldFromTheGitRootRung:
 
     @staticmethod
     def _asked_sources(tmp_path, route):
+        assert_outside_repository(tmp_path)
         base = tmp_path / route.replace(" ", "_").replace("(", "").replace(")", "")
         base.mkdir()
         target = SHAPES["control_own_checkout"](base)
@@ -2985,6 +3021,7 @@ class TestTheIdentityIsAskedOfItsOwnRepository:
     def _layout(self, base: Path):
         from fixtures.identity_routes import VICTIM
 
+        assert_outside_repository(base)
         victim = make_repo(base / "victim", remote=VICTIM)
         run_git("worktree", "add", "-q", str(base / "victim-linked"), cwd=victim)
         project = make_repo(base / "project", remote=OWN)
@@ -3290,10 +3327,3 @@ class TestAGitPathAnswerIsNeverStripped:
         run_git("--git-dir", str(admin), "config", "core.worktree", str(checkout), cwd=tmp_path)
         assert pi._admin_dir_refusal(admin, checkout) is None
 
-
-# These read CPython's compiler error text. KNOWN LIMIT: a Python release
-# that rewords those errors fails the scanners' probes with no change here;
-# the patterns are then updated to the new wording.
-_CONVERSION_MISSING = re.compile(r'required field "(\w+)" missing from (\w+)')
-_CONVERSION_SORT = re.compile(r"expected some sort of (\w+)")
-_CONVERSION_IDENTIFIER = "AST identifier must be of type str"

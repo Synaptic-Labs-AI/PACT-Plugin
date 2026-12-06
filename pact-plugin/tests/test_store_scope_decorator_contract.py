@@ -219,25 +219,36 @@ class TestEachPublicEntryPointCarriesTheScope:
         )
 
 
+# One call per exemption, keyed by name: the map's keys are the exemption
+# set, so no wording in a reason selects what is run.
 _OPENS_NO_STORE = {
+    "project_id": lambda memory: memory.project_id,
+    "session_id": lambda memory: memory.session_id,
+    "last_embedding_status": lambda memory: memory.last_embedding_status,
+    "last_sync_status": lambda memory: memory.last_sync_status,
     "last_cascade_skipped": lambda memory: memory.last_cascade_skipped,
+    "last_project_scope": lambda memory: memory.last_project_scope,
     "db_path": lambda memory: memory.db_path,
     "track_file": lambda memory: memory.track_file("src/x.py"),
+    "get_tracked_files": lambda memory: memory.get_tracked_files(),
+    "clear_tracked_files": lambda memory: memory.clear_tracked_files(),
     "detect_project_basename": lambda memory: PACTMemory.detect_project_basename(),
 }
 
 
-def test_each_exemption_that_says_it_opens_no_store_opens_none(tmp_path, monkeypatch):
-    """The reasons that say "opens no store" are run, in a repository with a
-    store beside it, with every store connection refused. RED WHEN one of
-    them reaches a store by any route, or a new exemption makes the claim
-    without a call here."""
+def test_each_exemption_opens_no_store(tmp_path, monkeypatch):
+    """Every exemption is run, in a repository with a store beside it, with
+    `sqlite3.connect` and `sqlite3.Connection` refused. RED WHEN an exempt
+    member opens a store through sqlite by any route, or an exemption is
+    added without a call here.
+
+    NOT COVERED: a store read as a plain file (`open`, `read_bytes`), and a
+    connection class reached under another name than the two refused."""
     from fixtures.identity_git import assert_outside_repository, make_repo
     from scripts.database import db_connection, ensure_initialized
     from scripts.database import sqlite3 as db_sqlite3
 
-    claimed = {name for name, reason in EXEMPT.items() if "opens no store" in reason}
-    assert claimed == set(_OPENS_NO_STORE)
+    assert set(EXEMPT) == set(_OPENS_NO_STORE)
     assert_outside_repository(tmp_path)
     repo = make_repo(tmp_path / "widget", remote="https://github.com/acme/widget.git")
     store = tmp_path / "store.db"
@@ -250,6 +261,9 @@ def test_each_exemption_that_says_it_opens_no_store_opens_none(tmp_path, monkeyp
     def refused(*args, **kwargs):
         raise AssertionError(f"a store was opened: {args!r}")
 
+    monkeypatch.setattr(db_sqlite3, "Connection", refused)
+    with pytest.raises(AssertionError, match="a store was opened"):
+        db_sqlite3.Connection(str(store))  # control: the class is refused by this name
     monkeypatch.setattr(db_sqlite3, "connect", refused)
     with pytest.raises(AssertionError, match="a store was opened"):
         memory.get_status()  # control: the refusal reaches a method that opens one

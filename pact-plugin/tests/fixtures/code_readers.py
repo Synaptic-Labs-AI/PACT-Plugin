@@ -23,6 +23,18 @@ binary operation (`(a + b)(x)`) is not read as a call result
 (`call_result_callees`); and `source_text_pins` does not see text read
 through a handle a `with open(<a .py file>) as fh` binds. A good-faith edit
 to the scanned code writes none of them today.
+
+READ WITH A STATED LIMIT (rows in test_route_analyser.py). An unpacking with
+a starred target pairs each other target with its element counted from the
+nearer end when the value is a literal with no star of its own; any other
+value hands each target "an element of it", and a literal of the wrong
+length is read as unknown. A `property` or `cached_property` is read as a
+call of its getter under those two names only: a descriptor class the file
+defines is read as an instance, and its `__get__` is not followed. An
+unbound attribute method (`object.__getattribute__(x, name)`) is told from
+the bound one by its argument count, so a call that passes its arguments
+starred is read as the bound form. `source_text_pins` states its own
+limits in its docstring.
 """
 
 from __future__ import annotations
@@ -154,6 +166,12 @@ _DYNAMIC_ACCESS_FORMS = {
     "threading.settrace_all_threads": (("namespace", None),),
 }
 
+
+# The attribute methods, with the positional arguments a bound call takes
+# (`x.__getattribute__(name)`). The unbound form takes the receiver first
+# (`object.__getattribute__(x, name)`), so with one more argument the name
+# is one place later.
+_BOUND_ARITY = {".__getattribute__": 1, ".__setattr__": 2, ".__delattr__": 1}
 
 # The forms whose every positional argument from the row's index on is a name.
 _EVERY_ARGUMENT_FROM = frozenset({"operator.attrgetter"})
@@ -343,6 +361,8 @@ def dynamic_reaches(paths, forms, reaches_by_name, read_outright=lambda path, ca
                     if kind == "namespace":
                         hit = True
                     else:
+                        if len(node.args) == _BOUND_ARITY.get(name, -1) + 1:
+                            index += 1  # the unbound form: the receiver comes first
                         # `attrgetter("a", "b")` takes every name from its position on.
                         arguments = node.args[index:] if name in _EVERY_ARGUMENT_FROM else node.args[index:index + 1]
                         found_values = [name_values(argument, tree) for argument in arguments]
@@ -683,18 +703,25 @@ class _CalleeReader:
             if isinstance(parent, ast.Starred):
                 path.append(None)
             else:
-                path.append(next(i for i, e in enumerate(parent.elts) if e is node))
+                index = next(i for i, e in enumerate(parent.elts) if e is node)
+                starred = any(isinstance(e, ast.Starred) for e in parent.elts)
+                if any(isinstance(e, ast.Starred) for e in parent.elts[:index]):
+                    index -= len(parent.elts)  # after the star: counted from the end
+                path.append((index, len(parent.elts), starred))
             node, parent = parent, self.parent[id(parent)]
         path.reverse()
         if isinstance(parent, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
             if parent.value is None:
                 return ("nothing", None)
             value = parent.value
-            for index in path:
-                if index is None or not isinstance(value, (ast.Tuple, ast.List)) or any(
+            for step in path:
+                if step is None or not isinstance(value, (ast.Tuple, ast.List)) or any(
                     isinstance(e, ast.Starred) for e in value.elts
                 ):
                     return ("element", value)
+                index, count, starred = step
+                if len(value.elts) < count - 1 if starred else len(value.elts) != count:
+                    return ("unknown", None)  # the unpacking raises: no element is paired
                 value = value.elts[index]
             return ("value", value)
         if isinstance(parent, ast.AugAssign):
@@ -1055,8 +1082,22 @@ class _CalleeReader:
         value = False  # the def or class itself
         scope = self.scope.get(id(node))
         for decorator in reversed(node.decorator_list):
+            if self._is_property(decorator, scope):
+                value = True  # reading the name calls the getter: a call's result
+                continue
             value = self._applied_may_be(decorator, value, scope)
         return value
+
+    def _is_property(self, decorator, scope):
+        """Whether `decorator` is the builtin `property`, or
+        `cached_property` by that name (`functools.cached_property`, or the
+        name imported), which the file does not define itself."""
+        if isinstance(decorator, ast.Name):
+            held = self.held(decorator.id, scope)
+            return (decorator.id == "property" and not held) or (
+                decorator.id == "cached_property" and all(kind == "import" for kind, _value in held)
+            )
+        return isinstance(decorator, ast.Attribute) and decorator.attr == "cached_property"
 
     def _applied_may_be(self, decorator, prev, scope):
         if isinstance(decorator, ast.Lambda):
@@ -1419,17 +1460,18 @@ def _module_file(node) -> bool:
         return isinstance(node, ast.Name) and node.id == "__file__"
 
 
-def _reads_source_text(node, python_paths) -> bool:
+def _reads_source_text(node, python_paths, text_calls=frozenset()) -> bool:
     """True when `node` itself evaluates to source or docstring text: a
-    `__doc__` attribute, an `inspect`/`ast` source call, or `read_text()`
-    of a Python file."""
+    `__doc__` attribute, an `inspect`/`ast` source call, `read_text()`
+    of a Python file, or a call of a module-level function that returns
+    such text (`text_calls`)."""
     if isinstance(node, ast.Attribute):
         return node.attr == "__doc__"
     if not isinstance(node, ast.Call):
         return False
     func = node.func
     name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-    if name in _SOURCE_TEXT_CALLS:
+    if name in _SOURCE_TEXT_CALLS or (isinstance(func, ast.Name) and name in text_calls):
         return True
     if name == "read" and isinstance(func, ast.Attribute) and isinstance(func.value, ast.Call) and (
             getattr(func.value.func, "id", None) == "open" and func.value.args
@@ -1439,7 +1481,7 @@ def _reads_source_text(node, python_paths) -> bool:
     return name == "read_text" and isinstance(func, ast.Attribute) and _names_a_python_file(func.value, python_paths)
 
 
-def _carries_source_text(node, text_names, python_paths) -> bool:
+def _carries_source_text(node, text_names, python_paths, text_calls=frozenset()) -> bool:
     """True when `node` holds source text: a read, or a name bound from one,
     anywhere in it except under `ast.parse(...)`, which turns text into
     structure."""
@@ -1447,13 +1489,33 @@ def _carries_source_text(node, text_names, python_paths) -> bool:
         func = node.func
         if (func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")) == "parse":
             return False
-    if _reads_source_text(node, python_paths) or (isinstance(node, ast.Name) and node.id in text_names):
+    if _reads_source_text(node, python_paths, text_calls) or (
+            isinstance(node, ast.Name) and node.id in text_names):
         return True
-    return any(_carries_source_text(child, text_names, python_paths) for child in ast.iter_child_nodes(node))
+    return any(
+        _carries_source_text(child, text_names, python_paths, text_calls)
+        for child in ast.iter_child_nodes(node)
+    )
 
 
-def _text_names(function, python_paths) -> set:
-    """The local names `function` binds, at any depth, from source text."""
+def _is_source_text(node, text_names, python_paths, text_calls=frozenset()) -> bool:
+    """True when `node` IS source text, not a structure holding some: a
+    read (`_reads_source_text`), a name bound from one, or a method called
+    on either (`getsource(f).strip()`)."""
+    while isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and not _reads_source_text(
+            node, python_paths, text_calls):
+        node = node.func.value
+    return node is not None and (
+        _reads_source_text(node, python_paths, text_calls)
+        or (isinstance(node, ast.Name) and node.id in text_names)
+    )
+
+
+def _bound_names(function, holds) -> set:
+    """The local names `function` binds, at any depth, from a value
+    `holds(value, names so far)` accepts: by assignment (plain, annotated,
+    augmented, `:=`) or as the target of a `for` or a comprehension over
+    it. Followed to a fixed point, so a name bound from such a name counts."""
     names, grew = set(), True
     while grew:
         grew = False
@@ -1466,27 +1528,65 @@ def _text_names(function, python_paths) -> set:
                 targets, value = [node.target], node.iter
             else:
                 continue
-            if _carries_source_text(value, names, python_paths):
+            if holds(value, names):
                 new = {m.id for target in targets for m in ast.walk(target) if isinstance(m, ast.Name)} - names
                 names |= new
                 grew = grew or bool(new)
     return names
 
 
+# The calls a path expression is built from. Any other call in a value (a
+# read, a parse) makes it something read from the file, not the file's path.
+_PATH_BUILDERS = frozenset({
+    "Path", "PurePath", "str", "fspath", "abspath", "realpath", "join", "resolve", "absolute",
+    "joinpath", "with_name", "with_suffix", "glob", "rglob", "iterdir", "sorted", "list", "tuple",
+})
+
+
+def _is_path_expression(value) -> bool:
+    return all(
+        (call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", ""))
+        in _PATH_BUILDERS
+        for call in ast.walk(value) if isinstance(call, ast.Call)
+    )
+
+
+def _local_python_paths(function, python_paths) -> set:
+    """`python_paths` and the local names `function` binds from a path
+    expression that names a Python file (`_names_a_python_file`, built only
+    from `_PATH_BUILDERS` calls), a loop target over such values included."""
+    return set(python_paths) | _bound_names(
+        function,
+        lambda value, names: _is_path_expression(value)
+        and _names_a_python_file(value, set(python_paths) | names),
+    )
+
+
+def _text_names(function, python_paths, text_calls=frozenset()) -> set:
+    """The local names `function` binds, at any depth, from source text."""
+    return _bound_names(
+        function, lambda value, names: _carries_source_text(value, names, python_paths, text_calls)
+    )
+
+
 # A compiled pattern's methods that look a pattern up in the text they are given.
 _PATTERN_LOOKUPS = frozenset({"search", "match", "fullmatch", "findall", "finditer", "sub", "subn", "split"})
 
 
-def _text_lookups(function, python_paths, module_text=frozenset(), re_names=frozenset({"re"})) -> list:
+def _text_lookups(function, python_paths, module_text=frozenset(), re_names=frozenset({"re"}),
+                  text_calls=frozenset()) -> list:
     """The lines where `function` looks something up in source text: `x in
     text`, a str lookup method on text, an `re` call over text (`re_names`:
     the names the module binds to `re`, `import re as regex` included), or a
     compiled pattern's lookup method given text. `module_text` names the
-    module-level names bound to source text."""
-    names = _text_names(function, python_paths) | set(module_text)
+    module-level names bound to source text, and `text_calls` the
+    module-level functions that return it. A Python file is one
+    `python_paths` names or a local name of the function is bound to."""
+    python_paths = _local_python_paths(function, python_paths)
+    names = _text_names(function, python_paths, text_calls) | set(module_text)
 
     def text(node):
-        return _carries_source_text(node, names, python_paths)
+        return _carries_source_text(node, names, python_paths, text_calls)
 
     found = []
     for node in ast.walk(function):
@@ -1516,7 +1616,22 @@ def source_text_pins(source: str) -> dict:
     compiled pattern's lookup method. Text read from any other file (a
     Markdown skill, a JSON fixture) and code read as a tree (`ast.parse`)
     are not source text. A nested def is reported under its outermost
-    function."""
+    function.
+
+    The file a `read_text()` reads is placed from a `.py` literal, a
+    `__file__` or a name bound to one at module level or in the function
+    itself (an assignment, a loop target). Text also counts when it comes
+    from a call of a module-level function of the same source one of whose
+    returns is such text (the read itself, a name bound from one, or a
+    method called on either).
+
+    NOT READ: a path the reader cannot place is taken as not a Python file,
+    so a lookup in its text is not listed. That is a path held in a
+    parameter, an attribute or a subscript, a loop over a list that is not
+    written in the function or named at module level, a helper method or a
+    helper from another module that returns the text, a helper that returns
+    the text inside a container, and a helper that takes the path as its
+    argument."""
     tree = ast.parse(source)
     python_paths = {
         target.id
@@ -1534,6 +1649,19 @@ def source_text_pins(source: str) -> dict:
         alias.asname for node in ast.walk(tree) if isinstance(node, ast.Import)
         for alias in node.names if alias.name == "re" and alias.asname
     }
+    # Module-level functions one of whose returns holds source text, to a
+    # fixed point: a helper that returns another helper's text is one too.
+    text_calls, grew = set(), True
+    while grew:
+        grew = False
+        for node in tree.body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name in text_calls:
+                continue
+            paths = _local_python_paths(node, python_paths)
+            names = _text_names(node, paths, text_calls) | module_text
+            if any(_is_source_text(returned.value, names, paths, text_calls) for returned in _own_returns(node)):
+                text_calls.add(node.name)
+                grew = True
     pins = {}
 
     def visit(body, prefix):
@@ -1541,7 +1669,7 @@ def source_text_pins(source: str) -> dict:
             if isinstance(node, ast.ClassDef):
                 visit(node.body, f"{prefix}{node.name}.")
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                lines = _text_lookups(node, python_paths, module_text, re_names)
+                lines = _text_lookups(node, python_paths, module_text, re_names, text_calls)
                 if lines:
                     pins[prefix + node.name] = lines
 

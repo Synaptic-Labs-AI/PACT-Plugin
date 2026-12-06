@@ -130,11 +130,14 @@ def test_control_a_writable_ledger_reaps_silently(slug, capsys):
 
 
 def test_a_fault_is_recorded_for_session_start_and_cleared_once_fixed(slug, tmp_path, monkeypatch):
-    """The fault lands where SessionStart reads it, with the cause and how to
-    clear it; once the ledger is fixed, the next sweep reaps and removes the
-    record, and no notice follows. A sweep that tries no line leaves the
-    record. RED WHEN the only signal is SessionEnd's stderr, or the record
-    outlives the fault."""
+    """The sweep records the fault with its cause under the slug folder's
+    name. This test then MOVES THE RECORD BY HAND to the name SessionStart
+    looks up for the project, beside a ledger with the same fault, to read
+    the notice's text; the unassisted path from a real sweep to a real start
+    is `test_a_recorded_fault_reaches_a_real_session_start`. Once the ledger
+    is fixed, the next sweep reaps and removes the record. A sweep that tries
+    no line leaves the record. RED WHEN the only signal is SessionEnd's
+    stderr, or the record outlives the fault."""
     import session_init
 
     slug_dir, entries = slug
@@ -144,7 +147,7 @@ def test_a_fault_is_recorded_for_session_start_and_cleared_once_fixed(slug, tmp_
     assert pact_context.read_prune_ledger_fault(tmp_path, "slug") == "it is not a regular file"
     monkeypatch.setattr(session_init, "get_claude_config_dir", lambda: tmp_path / "config")
     root = tmp_path / "config" / "pact-sessions"
-    root.mkdir(parents=True)
+    (root / "proj" / LEDGER).mkdir(parents=True)
     os.replace(pact_context.prune_ledger_fault_path(tmp_path, "slug"),
                pact_context.prune_ledger_fault_path(root, "proj"))
     notice = session_init._prune_ledger_fault_notice(str(tmp_path / "proj"))
@@ -160,6 +163,28 @@ def test_a_fault_is_recorded_for_session_start_and_cleared_once_fixed(slug, tmp_
     pact_context.prune_ledger_fault_path(tmp_path, "slug").write_text("kept\n", encoding="utf-8")
     _reap(slug_dir)  # nothing left to reap: the record is left as it is
     assert pact_context.read_prune_ledger_fault(tmp_path, "slug") == "kept"
+
+
+def test_a_fault_record_write_that_stopped_is_swept_once_old(slug, tmp_path):
+    """A fault-record write that stopped before its rename leaves
+    `<record name>.<8 characters>` beside the record. The next sweep of the
+    slug removes it once it is an hour old. RED WHEN such files pile up.
+    Controls: a new one (a write in progress), another slug's record, and a
+    name that is not the write's shape all stay."""
+    slug_dir, _entries = slug
+    record = pact_context.prune_ledger_fault_path(tmp_path, "slug")
+    stale = record.with_name(record.name + ".abcd_123")
+    fresh = record.with_name(record.name + ".wxyz_789")
+    other_record = pact_context.prune_ledger_fault_path(tmp_path, "slug2")
+    other_shape = record.with_name(record.name + ".abcd_1234")
+    old = time.time() - 2 * session_end._FAULT_RECORD_LEFTOVER_SECONDS
+    for path in (stale, fresh, other_record, other_shape):
+        path.write_text("left\n", encoding="utf-8")
+    for path in (stale, other_record, other_shape):
+        os.utime(path, (old, old))
+    _reap(slug_dir)
+    assert not stale.exists()
+    assert fresh.exists() and other_record.exists() and other_shape.exists()
 
 
 def test_control_no_record_gives_no_notice(tmp_path, monkeypatch):

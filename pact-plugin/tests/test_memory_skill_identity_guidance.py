@@ -51,6 +51,8 @@ def _table_row(path: Path, first_cell: str) -> str:
     return _flatten(rows[0])
 
 
+# The release these notes belong to. Written out, not read from plugin.json:
+# a later release must not move these arms onto its own section.
 RELEASE = "4.9.0"
 
 
@@ -112,7 +114,8 @@ class TestIdShapeIsDocumented:
     def test_each_value_the_code_emits_is_named(self):
         """RED WHEN the code emits an `id_shape` the skill does not define."""
         source = (SKILL_DIR / "scripts" / "memory_api.py").read_text(encoding="utf-8")
-        block = source.split("self._project_id_shape = (", 1)[1][:300]
+        # The assignment's own parenthesised value, to its closing line.
+        block = re.split(r"\n\s*\)\n", source.split("self._project_id_shape = (", 1)[1], maxsplit=1)[0]
         emitted = set(re.findall(r'"(\w+)"', block))
         emitted |= set(re.findall(r'self\._project_id_shape = "(\w+)"', source))
         assert emitted == {"canonical", "basename", "caller"}, emitted
@@ -149,12 +152,18 @@ class TestAnIncludeSectionWithNoOriginDeclines:
             "origin_unrepresentable and takes no folder-name id"
         )
         assert clause in _body(SKILL)
-        after = _body(SKILL).split(clause, 1)[1][:400]
-        assert "add an origin remote" in after
-        assert "ask the user to write a canonical id" in after
-        notes = _release_section()
-        assert "include section" in notes
-        assert "no origin" in notes.split("include section", 1)[0][-200:]
+        # The remedy sentence is the second one after the clause, read whole.
+        assert (
+            clause + ": save is refused (PROJECT_IDENTITY_UNRESOLVED) and reads "
+            "return empty results. To proceed, add an origin remote, or ask the "
+            "user to write a canonical id to the file "
+            "decline_reason.override_path names."
+        ) in _body(SKILL)
+        assert (
+            "A repository with no origin whose own .git/config holds an include "
+            "section refuses too, because an included file can set the origin on "
+            "one branch and not another; add an origin remote or write the pin."
+        ) in _release_section()
 
 
 class TestAnUnusableOriginKeepsTheFolderName:
@@ -166,7 +175,9 @@ class TestAnUnusableOriginKeepsTheFolderName:
         assert "so it uses its folder-name id" in _flatten(pi.UNUSABLE_ORIGIN_DETAIL)
         assert "so it uses its folder-name id" in _flatten(pi.LOOPBACK_ORIGIN_DETAIL)
         notes = _release_section()
-        kept = notes.split("keeps its folder name", 1)[0][-420:]
+        # The sentence that ends in the phrase, from its first word.
+        kept = notes.split("keeps its folder name", 1)[0].rsplit(". ", 1)[-1]
+        assert kept.startswith("A folder with no remote"), kept
         assert "an origin git cannot use" in kept, kept
         assert "an origin on this machine" in kept, kept
 
@@ -243,11 +254,15 @@ class TestAPinThatHidesTheOriginNamedBucket:
             "read scope"
         )
         assert clause in body
-        after = body.split(clause, 1)[1][:300]
+        # What follows the clause, cut at the sentences that open each part
+        # and at the sentence that opens the next subject.
+        rest = body.split(clause + ". ", 1)[1]
+        placed, unplaced_at = "When a file row here or a session recorded at this checkout places that bucket", "When nothing places it, a notice names it with no command"
+        assert rest.startswith(placed), rest[:120]
+        after = rest[:rest.index(unplaced_at)]
+        unplaced = rest[rest.index(unplaced_at):rest.index("A populated bucket whose id differs")]
         assert "earlier_id" in after
         assert "only with the user's explicit approval" in after
-        unplaced = body.split(clause, 1)[1][:900]
-        assert "When nothing places it, a notice names it with no command" in unplaced
         assert "Do not build a rekey command for it; tell the user" in unplaced
         assert "pass --from-another-repository only on the user's explicit approval" in unplaced
         cli = (SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8")
@@ -383,10 +398,14 @@ class TestTheStoreBarNamesItsExceptions:
     def test_the_bar_allows_a_printed_rekey_command(self):
         """RED WHEN the bar forbids every --db-path and the section below it
         tells the reader to run a printed command that carries one."""
-        assert "its --db-path included. Never add --db-path to a command yourself." in _body(SKILL)
+        assert (
+            "its --db-path names the store the CLI resolved, so if you are told to "
+            "run it, run it exactly as printed, its --db-path included. Never add "
+            "--db-path to a command yourself."
+        ) in _body(SKILL)
         assert (
             "The one exception is a project-id rekey command the CLI prints "
-            "for you: when you run it, run it exactly as printed, its "
+            "for you: if you are told to run it, run it exactly as printed, its "
             "--db-path included."
         ) in _store_bar(SKILL)
 
@@ -401,10 +420,11 @@ class TestTheStoreBarNamesItsExceptions:
 
 
 class TestTheHarvestSyncStepsReportWhatTheBriefingReports:
+    PROJECTED_ZERO = "When sync shows projected: 0, report that to the team-lead."
     REPORT = (
-        "or its output carries a legacy_scope or an earlier_ids list beside "
-        "result, report that legacy_scope or earlier_ids entry and the rekey "
-        "command it names to the team-lead; do not run that command yourself."
+        "When its output carries a legacy_scope or an earlier_ids list beside "
+        "result, report that entry and the rekey command it names to the "
+        "team-lead; do not run that command yourself."
     )
     NULL_ID = (
         "A null project_id means no project identity resolved: run the "
@@ -419,6 +439,10 @@ class TestTheHarvestSyncStepsReportWhatTheBriefingReports:
         harvest = _body(HARVEST)
         assert harvest.count("On empty, record the envelope's project_id beside sync_status") == 2
         assert harvest.count(self.REPORT) == 2
+        # An empty projection is reported on its own: it can come with
+        # neither list, and then there is no entry to report.
+        assert briefing.count(self.PROJECTED_ZERO + " " + self.REPORT) == 1
+        assert harvest.count(self.PROJECTED_ZERO + " " + self.REPORT) == 2
         assert harvest.count(self.NULL_ID) == 2
 
     COMMANDLESS = (
@@ -451,7 +475,8 @@ class TestTheHarvestSyncStepsReportWhatTheBriefingReports:
         """RED WHEN a verb puts identity_declined on stdout and the skill or
         the release notes leave that verb out."""
         cli = (SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8")
-        assert cli.count("**_hidden_bucket_scope(memory))") == 3  # list, search, sync
+        # Every call of the helper, however its result reaches the envelope.
+        assert len(re.findall(r"(?<!def )\b_hidden_bucket_scope\(memory\)", cli)) == 3  # list, search, sync
         assert "list, search and sync then carry identity_declined" in _body(SKILL)
         assert "list, search and sync add identity_declined" in _release_section()
 
@@ -529,21 +554,37 @@ class TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo:
         assert sentence in _release_section()
 
     def test_a_git_link_that_names_no_repository_is_passed_over(self):
-        assert "is passed over, as git passes over it" in _release_section()
+        assert (
+            "A .git link in a subfolder that points nowhere, or at a folder that "
+            "is no git directory, is passed over, as git passes over it, and the "
+            "checkout is judged by the .git above it."
+        ) in _release_section()
 
     def test_only_a_first_start_dates_a_session(self):
         """RED WHEN a session start written at a resume or a compaction dates
         a session and the notes still call such a session evidence."""
         context = (PLUGIN_ROOT / "hooks" / "shared" / "pact_context.py").read_text(encoding="utf-8")
         assert '_FIRST_START_SOURCES = (None, "startup", "clear", "fork")' in context
-        assert "with a resume or a compaction, or any other event) dates nothing" in _release_section()
+        assert (
+            "A session whose start SessionStart did not record (its journal "
+            "begins with a prompt's record, as after a healed session record, "
+            "with a resume or a compaction, or any other event) dates nothing "
+            "and is not evidence."
+        ) in _release_section()
 
     def test_the_cleanup_ledger_line_is_durable_before_the_folder_goes(self):
         notes = _release_section()
-        assert "is flushed to disk before the folder is removed" in notes
-        assert "A project folder that cannot be examined keeps its line" in notes
-        assert "a drive that is not mounted included" in notes
-        assert "that is not a regular file is reported as a fault" in notes
+        # Each pin is a whole sentence, subject first: a fragment from the
+        # middle stays present when the sentence is negated from its start.
+        assert (
+            "A line is flushed to disk before the folder is removed, and a line "
+            "that cannot be flushed keeps the folder."
+        ) in notes
+        assert (
+            "A project folder that cannot be examined keeps its line; an absent "
+            "one, a drive that is not mounted included, drops it."
+        ) in notes
+        assert "A ledger replaced by something that is not a regular file is reported as a fault." in notes
 
     def test_the_telegram_check_names_the_variables_it_ignores(self):
         config = (PLUGIN_ROOT / "telegram" / "config.py").read_text(encoding="utf-8")
@@ -555,20 +596,25 @@ class TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo:
 
     def test_store_faults_on_either_driver_and_a_setup_that_recovers(self):
         notes = _release_section()
-        assert "on the standard-library sqlite driver too" in notes
-        assert "setup reports ready when the repeat it runs to name the cause succeeds" in notes
+        assert "A read's store-fault remedies are given on the standard-library sqlite driver too." in notes
+        assert ". setup reports ready when the repeat it runs to name the cause succeeds." in notes
 
     def test_a_rekey_target_holding_a_control_character_is_refused(self):
         database = (SKILL_DIR / "scripts" / "database.py").read_text(encoding="utf-8")
         assert "holds a control character or a lone surrogate" in database
-        assert "holding a control character or a lone surrogate is refused, exit 2" in _release_section()
+        assert (
+            "A rekey --to GitHub id holding a control character or a lone "
+            "surrogate is refused, exit 2, and nothing is moved."
+        ) in _release_section()
 
     def test_the_catch_up_limit_and_its_unknown_answer(self):
         catchup = (SKILL_DIR / "scripts" / "embedding_catchup.py").read_text(encoding="utf-8")
         assert "limit: int = 20," in catchup and '"unembedded_unknown"' in catchup
         notes = _release_section()
-        assert "embeds at most 20 memories" in notes
-        assert "reports that as unknown, not as no work" in notes
+        assert (
+            "A pass embeds at most 20 memories, and a catch-up that cannot tell "
+            "what is left reports that as unknown, not as no work."
+        ) in notes
 
     def test_an_update_that_changes_the_project_prints_no_notice(self):
         assert "An update that changes project_id prints none of these lines." in _body(SKILL)
@@ -577,7 +623,148 @@ class TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo:
     def test_an_id_the_user_chose_claims_no_clone_by_origin(self):
         api = (SKILL_DIR / "scripts" / "memory_api.py").read_text(encoding="utf-8")
         assert 'self._project_id_source in ("supplied", "user setting")' in api
-        assert "counts no other clone as its own by origin url" in _release_section()
+        assert (
+            "A session whose id was supplied, or comes from the user-scope "
+            "project_id setting, counts no other clone as its own by origin url."
+        ) in _release_section()
+
+
+class TestTheNotesStateTheLaterRefusalsAndReports:
+    """Each sentence is pinned whole, from its subject, beside the behaviour
+    or the code line that makes it true."""
+
+    def test_the_remote_spellings_the_parser_reads_or_refuses(self):
+        from scripts import project_identity as pi
+
+        notes = _release_section()
+        assert pi.normalize_remote_url("git@[host.example:2222]:o/r") == pi.normalize_remote_url(
+            "ssh://git@host.example:2222/o/r"
+        ) == "host.example:2222/o/r"
+        assert pi.classify_remote_origin("git@[host.example:0]:o/r")[0] == "no_portable_origin"
+        assert (
+            "An scp remote spelled with a bracketed host "
+            "(git@[host:2222]:owner/repo) gives the id of its ssh:// spelling, "
+            "where it used to be refused as an IPv6 literal; a port there that "
+            "git cannot connect to makes the origin one git cannot use."
+        ) in notes
+        for url, mark in (("ssh://host.example/o/r?x", "?"), ("git://host.example/o/r?x", "?"),
+                          ("git@host.example:o/r?x", "?"), ("ssh://host.example/o/r#x", "#")):
+            assert pi.normalize_remote_url(url) is None, url
+            assert pi.unrepresentable_detail(url) == f"its path holds a '{mark}', which can carry a credential", url
+        assert (
+            "A ? or a # in an ssh, git:// or scp remote path refuses too (its "
+            "path holds a '?', which can carry a credential), where it used to "
+            "land in the id as %3F or %23."
+        ) in notes
+        assert pi.unrepresentable_detail("https://host:80:90/o/r") == "its host is not a valid host name"
+        assert (
+            "An authority with two ports, such as host:80:90, is named as a "
+            "host that is not a valid host name."
+        ) in notes
+
+    def test_a_url_is_no_project_id_and_a_short_prefix_is_refused(self):
+        import pytest
+
+        from scripts import database
+
+        notes = _release_section()
+        for url in ("https://github.com/o/r", "ssh://host/o/r"):
+            with pytest.raises(ValueError, match="a project id is not a url"):
+                database.validate_project_id_for_write(url)
+        database.validate_project_id_for_write("github.com/o/r")  # control: an id passes
+        assert (
+            "A project id given to save or update as a url (anything holding "
+            "://) is refused as bad input (INVALID_INPUT, exit 2) from every "
+            "checkout; give the id as host/owner/repo or a folder name."
+        ) in notes
+        assert database.MIN_PREFIX_LENGTH == 7
+        assert (
+            "get with a prefix shorter than 7 characters is refused "
+            "(PREFIX_TOO_SHORT, exit 1) before any read, so it prints no bucket "
+            "notices. update and delete given a prefix print none of the notices "
+            "about buckets a read leaves out."
+        ) in notes
+
+    def test_the_reports_the_code_makes(self):
+        scripts = SKILL_DIR / "scripts"
+        identity = (scripts / "project_identity.py").read_text(encoding="utf-8")
+        for reason in ("too_long", "control_chars", "not_regular"):
+            assert f'refused("{reason}")' in identity, reason
+        cli = (scripts / "cli.py").read_text(encoding="utf-8")
+        assert '_exit_store_fault(exc, store, "REKEY_FAILED")' in cli
+        assert "entries; only this report of it failed." in cli
+        assert 'sorted(_sessions_here_or_fail(memory, state["candidate"], "SYSTEM_ERROR"))' in cli
+        catchup = (scripts / "embedding_catchup.py").read_text(encoding="utf-8")
+        assert 'QUERY_FAILED = "query_failed"' in catchup
+        telegram = (PLUGIN_ROOT / "telegram" / "config.py").read_text(encoding="utf-8")
+        assert 'key != "GIT_CEILING_DIRECTORIES"' in telegram
+        notes = _release_section()
+        for sentence in (
+            (
+                "A user-scope project_id setting that is too long, holds a control "
+                "character, or sits in a config.json that is not a regular file is "
+                "reported in override_ignored with the reason too_long, "
+                "control_chars or not_regular, where it used to be dropped with no "
+                "notice."
+            ),
+            (
+                "project-id rekey reports a store fault met while counting rows as "
+                "REKEY_FAILED (exit 3), like its other store faults."
+            ),
+            (
+                "When sync has written the section and then cannot read the records "
+                "for its report, it exits 3 and the message says the section was "
+                "written and with how many entries. project-id show, status and "
+                "project-id rekey --only-placed-here exit 3 with the reason when "
+                "the session records cannot be read, where they used to answer as "
+                "if no session were recorded."
+            ),
+            (
+                "A catch-up whose wider look for unembedded memories fails reports "
+                "that it could not look, not that there was no work, and status "
+                "keeps a catch-up's real outcome when a later read in the same "
+                "process skips its own."
+            ),
+            (
+                "It ignores an inherited GIT_CEILING_DIRECTORIES too, so a "
+                "credentials file inside a repository is refused even when a "
+                "ceiling would hide that repository."
+            ),
+        ):
+            assert sentence in notes, sentence
+
+    def test_the_sentences_with_no_single_code_line(self):
+        notes = _release_section()
+        for sentence in (
+            (
+                "A session filed under a folder-name id is not told its own bucket "
+                "is hidden, or offered a move onto itself, when an earlier name of "
+                "it differs only by letter case."
+            ),
+            (
+                "The report is dropped too when the project's session folder is "
+                "gone."
+            ),
+            (
+                "A tab or a carriage return inside a value of the repository's "
+                "config is read as written, as git 2.45 and later reads it."
+            ),
+            (
+                "A checkout whose pin path is a directory, a FIFO or too large to "
+                "read is not counted as the same owner as this one. A file path "
+                "stored as bytes no longer breaks the count of evidence for a bucket."
+            ),
+            (
+                "The store rule carried by every instruction file says to run a "
+                "printed project-id rekey command exactly as printed only if you "
+                "are told to run it. The secretary's briefing step and both harvest "
+                "sync steps report projected: 0 on its own, and report a "
+                "legacy_scope or earlier_ids entry with its command when the output "
+                "carries one."
+            ),
+        ):
+            assert sentence in notes, sentence
+        assert "if you are told to run it, run it exactly as printed" in _store_bar(SKILL)
 
 
 # The exact-text pins this module keeps: a function here that reads Python
@@ -602,6 +789,7 @@ _KEPT_TEXT_PINS = dict.fromkeys((
     "TestTheExitCodeTableMatchesTheCli._codes",
     "TestTheHarvestSyncStepsReportWhatTheBriefingReports.test_every_sync_step_reports_each_record_a_sync_can_carry",
     "TestTheHarvestSyncStepsReportWhatTheBriefingReports.test_the_skill_and_the_notes_name_every_verb_that_carries_a_decline",
+    "TestTheNotesStateTheLaterRefusalsAndReports.test_the_reports_the_code_makes",
     "TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo.test_a_rekey_target_holding_a_control_character_is_refused",
     "TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo.test_an_id_the_user_chose_claims_no_clone_by_origin",
     "TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo.test_only_a_first_start_dates_a_session",

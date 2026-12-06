@@ -694,6 +694,11 @@ def embed_pending_memories(
             break
         asked = limit + without_text
         wider = get_unembedded_memories(project_id=project_id, limit=asked)
+        if not getattr(wider, "answerable", True):
+            # The wider question could not be answered: what is still pending
+            # is unknown, not nothing.
+            result["unembedded_unknown"] = wider.reason
+            return result
         got = len(wider)
         batch = [memory_id for memory_id in wider if memory_id not in seen]
 

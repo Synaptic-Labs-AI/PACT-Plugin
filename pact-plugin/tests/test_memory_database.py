@@ -4240,13 +4240,23 @@ class TestTheStatusEnvelopeCarriesTheDbPathRaw:
         # at exactly that path.
         from scripts.database import get_connection
 
+        from scripts.database import sqlite3 as db_sqlite3
+
         conn = get_connection(reported)
         try:
             conn.execute("CREATE TABLE probe (x)")
+            conn.execute("INSERT INTO probe VALUES ('written through the reported path')")
             conn.commit()
         finally:
             conn.close()
-        assert (tmp_path / "store\u202eX.db").is_file()
+        # Read back through the path spelled out here, not the reported one.
+        direct = db_sqlite3.connect(str(tmp_path / "store\u202eX.db"))
+        try:
+            assert direct.execute("SELECT x FROM probe").fetchall() == [
+                ("written through the reported path",)
+            ]
+        finally:
+            direct.close()
 
     def test_the_zeroed_arm_reports_the_path_raw(self, tmp_path, monkeypatch):
         memory = self._memory(tmp_path, monkeypatch, detected="proj\udcff")
@@ -4944,29 +4954,31 @@ def test_init_schema_inside_a_transaction_leaves_wal_to_the_next_open(tmp_path):
 def test_init_schema_never_issues_the_wal_switch_inside_a_transaction(tmp_path):
     """The guard itself, pinned without relying on SQLite's silent no-op: on
     a connection that reports an open transaction, init_schema issues no
-    journal_mode pragma; on one that does not, it does. RED WHEN the guard
-    is dropped (the pragma is sent mid-transaction) or inverted."""
+    journal_mode pragma; on one that does not, it does. The statements are
+    recorded by the driver's trace callback, so a pragma sent through
+    `executescript` or a cursor is seen as one sent through `execute` is.
+    RED WHEN the guard is dropped (the pragma is sent mid-transaction) or
+    inverted."""
     from scripts.database import sqlite3 as db_sqlite3
 
-    class Recording:
+    class Reporting:
+        """The connection, reporting the transaction state the arm names."""
+
         def __init__(self, conn, in_transaction):
             self._conn = conn
             self.in_transaction = in_transaction
-            self.sent = []
-
-        def execute(self, sql, *args):
-            self.sent.append(sql)
-            return self._conn.execute(sql, *args)
 
         def __getattr__(self, name):
             return getattr(self._conn, name)
 
     for in_transaction in (True, False):
         conn = db_sqlite3.connect(str(tmp_path / f"m{int(in_transaction)}.db"))
+        sent = []
+        conn.set_trace_callback(sent.append)
         try:
-            recording = Recording(conn, in_transaction)
-            init_schema(recording)
-            switched = any("journal_mode" in sql.lower() for sql in recording.sent)
-            assert switched is (not in_transaction), (in_transaction, recording.sent[-3:])
+            init_schema(Reporting(conn, in_transaction))
+            assert any("create table" in sql.lower() for sql in sent), "the trace recorded nothing"
+            switched = any("journal_mode" in sql.lower() for sql in sent)
+            assert switched is (not in_transaction), (in_transaction, sent[-3:])
         finally:
             conn.close()

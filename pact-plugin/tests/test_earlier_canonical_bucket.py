@@ -276,7 +276,7 @@ def test_list_and_search_name_the_earlier_id_on_stdout(renamed, capfd, verb):
     assert f"--from={OLD}" in earlier[OLD] and f"--to={NEW}" in earlier[OLD], earlier
 
 
-def test_buckets_with_no_row_under_this_checkout_cost_no_git_call(tmp_path, monkeypatch):
+def test_buckets_with_no_row_under_this_checkout_ask_for_no_gate_roots(tmp_path, monkeypatch):
     """Forty other canonical buckets whose rows lie elsewhere, and a live
     repository that cross-links one file here: the scan asks for the gate
     roots (a `git worktree list`) not once. RED WHEN the scan walks every
@@ -308,7 +308,7 @@ def test_buckets_with_no_row_under_this_checkout_cost_no_git_call(tmp_path, monk
     assert asked == [], asked
 
 
-def test_an_old_shared_file_alone_costs_no_git_call(tmp_path, monkeypatch):
+def test_an_old_shared_file_alone_asks_for_no_gate_roots(tmp_path, monkeypatch):
     """A bucket whose only row here is a README this checkout shares, linked
     by a memory older than the clone, can never be named: a read asks for the
     gate roots (a `git worktree list`) not once. RED WHEN the pre-git filter
@@ -594,7 +594,8 @@ def test_a_reads_shared_worktree_list_does_not_outlive_it(renamed):
     memory = PACTMemory(session_id="s", db_path=store)
     memory._read_project_scopes()
     assert OLD in memory._earlier_canonical
-    assert getattr(memory, "_read_gate_roots", None) is None
+    assert hasattr(memory, "_read_gate_roots")  # control: a renamed attribute fails here
+    assert memory._read_gate_roots is None
 
 
 def test_a_new_store_stamp_replaces_the_cached_answer(renamed):

@@ -11,6 +11,7 @@ import ast
 import collections
 import itertools
 import logging
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -30,7 +31,21 @@ from fixtures.identity_git import (
     unread_reason_keys,
     write_common_dir_override,
 )
-from fixtures.python_resolve import resolve_as_python_3_13 as _resolve_as_python_3_13
+from fixtures.python_resolve import resolve_as_python_3_12, resolve_as_python_3_13
+
+# Path.resolve as each Python runs it on a symlink loop, so both arms run on
+# any interpreter: {arm: the patch that gives that Python's answer}.
+_RESOLVE_AS = {"3.12": resolve_as_python_3_12, "3.13": resolve_as_python_3_13}
+
+
+def _assert_resolve_answers_as(python: str, loop: Path) -> None:
+    """Control: on `loop`, Path.resolve now answers as the arm's Python does,
+    whichever interpreter runs the suite."""
+    if python == "3.12":
+        with pytest.raises(RuntimeError):
+            loop.resolve()
+    else:
+        assert loop.resolve() == Path(os.path.realpath(loop))
 from scripts.memory_api import PACTMemory
 from shared import backlog
 
@@ -853,14 +868,14 @@ def _config_root(tmp_path: Path) -> Path:
 
 
 def _fresh_scope_state() -> None:
-    """Clear the per-process read-scope cache and the once-only notice memos."""
-    for name in (
-        "_LEGACY_SCOPE_CACHE", "_EXCLUSION_WARNED", "_CASE_VARIANT_WARNED",
-        "_UNPROVEN_WARNED", "_SUBMODULE_SUPPRESSED",
-    ):
-        # getattr with no default: a renamed or removed cache raises here
-        # instead of leaving its state to the next test
-        getattr(memory_api, name).clear()
+    """Clear the per-process read-scope cache and every once-only notice
+    memo, through the module's own list of them, so a registry added there
+    is cleared here."""
+    memory_api._LEGACY_SCOPE_CACHE.clear()
+    registries = memory_api._notice_registries()
+    assert len(registries) >= 7, registries  # control: the list is not emptied
+    for registry in registries:
+        registry.clear()
 
 
 REMOTE = "https://github.com/o/proj.git"
@@ -3301,8 +3316,11 @@ class TestTheLegacyProbeLetsTheCallersErrorThrough:
 # `core.worktree` fails. With
 # ECHO followed by
 # a `rev-parse` option, it answers as a git that predates that option:
-# rev-parse prints an option it does not know back as an argument, in its
-# place, and answers the rest.
+# rev-parse prints an option it does not know back as an argument and
+# answers the rest. The wrapper prints the echoed option FIRST, whatever
+# its position among the arguments. KNOWN LIMIT: a call asking rev-parse
+# for another option before the echoed one would get the two answers in
+# the wrong order here, where a real older git keeps the order asked.
 _GIT_WRAPPER = """#!/bin/sh
 case "{mode}" in
   ECHO*)
@@ -3823,6 +3841,14 @@ class TestAnUnknownZFieldIsMatchedByItsWholeKey:
 # KNOWN LIMIT: a wording fix to a printed clause fails the census until its
 # row here is rewritten; each clause is judged as written, so none is taken
 # on a pattern.
+# SCOPE: the census reads two print paths, the decline warning and the
+# unresolved-identity refusal. What the `project-id show` and `status`
+# verbs render for a decline (its cause, detail and per-cause remedy) is
+# not read here: test_identity_cli_contracts.py states the remedy each
+# cause renders there. A detail whose text holds a run-time value is read
+# with one sample per branch (`_RENDERED_DETAIL_BUILDERS`), and the
+# declarations with one folder from each source, so a branch added to such
+# a builder is unread until its row gains a sample.
 _OBSERVED = "reports what was observed"
 _DETAIL = "part of a rung detail: the rung and the path it read"
 _DESCRIBED_PRINTED_CLAUSES = {
@@ -3834,6 +3860,24 @@ _DESCRIBED_PRINTED_CLAUSES = {
     "the working tree again, or work from the folder it names, which is read as whatever "
     "repository holds that folder": "names git's own command, run by the user, and the other way to work",
     "an agent does not change the setting": "keeps the repair with the user",
+    # A repository git refuses for its owner (`_dubious_ownership_detail`): the
+    # trust is the user's to give, in the user's own git config, never a `.git`.
+    "git refuses it as owned by another user (dubious ownership)": _OBSERVED,
+    "if the user trusts this repository, the user, not an agent, runs "
+    "`git config --global --add safe.directory /home/u/repo`":
+        "names git's own command, run by the user, on the user's global config",
+    "if the user trusts this repository, the user, not an agent, runs "
+    "`git config --global --add safe.directory <this repository's path>` "
+    "(the path holds a control character":
+        "the same command with the path withheld",
+    "it is not printed in this line)": "says why the path is withheld",
+    # The declarations a refusal lists when any is set: each source and the
+    # folder it named, as read.
+    "Declarations present": _OBSERVED,
+    "declared via CLAUDE_PROJECT_DIR": _OBSERVED,
+    "'/home/u/repo'": "the folder the environment declared",
+    "declared via the session record": _OBSERVED,
+    "'/home/u/recorded'": "the folder the session record declared",
     # An origin whose id is over the length an id can hold: no change to a `.git`.
     "the id it gives is longer than an id can hold": _OBSERVED,
     # A declaration that could not be resolved: the pin is the user's to write.
@@ -3848,6 +3892,8 @@ _DESCRIBED_PRINTED_CLAUSES = {
     "its host is not a valid host name": _OBSERVED,
     "its path is empty or holds a segment an id cannot hold": _OBSERVED,
     "its path holds a ';' path parameter, which can carry a credential": _OBSERVED,
+    "its path holds a '?', which can carry a credential": _OBSERVED,
+    "its path holds a '#', which can carry a credential": _OBSERVED,
     "its path is the login's home (~), and the login cannot be held in an id": _OBSERVED,
     "the origin url carries a query or fragment ('?' or '#'), which names no repository": _OBSERVED,
     "the origin url holds a backslash or more than one '@'": _OBSERVED,
@@ -4172,7 +4218,10 @@ _DETAIL_CARRIERS = {"cause_detail", "decline_detail", "_decline_detail"}
 
 # What a maintainer does when `_printer_details` cannot follow a detail. The
 # census fails closed, so a behaviour-neutral refactor (a decline moved into a
-# helper that takes its detail as a parameter) reds it too.
+# helper that takes its detail as a parameter) reds it too. A detail a
+# function assigns to its own carrier parameter is followed; one bound
+# through any other name (a local of another name passed on by position to
+# a callee this module does not define) is not, and is not reported either.
 _UNRESOLVED_DETAIL_REMEDY = (
     "each (module, source) listed is a printed decline detail the census cannot "
     "follow to its text: a function parameter, an attribute or a call it "
@@ -4184,11 +4233,27 @@ _UNRESOLVED_DETAIL_REMEDY = (
 )
 
 
+# The detail builders whose text holds a value only a run gives (a quoted
+# path): {builder name: the details it returns, one per branch}. A call to
+# one, bound to a carrier, is read by calling it, so its text and its type
+# (the remedy chosen for an ownership detail rests on the type) are the
+# ones printed. `_printer_details` fails on a row no carrier is bound to.
+_RENDERED_DETAIL_BUILDERS = {
+    "_dubious_ownership_detail": lambda: [
+        memory_api._dubious_ownership_detail(Path("/home/u/repo")),
+        memory_api._dubious_ownership_detail(Path("/home/u/re\npo")),  # a control character: the path is withheld
+    ],
+}
+
+
 def _printer_details() -> tuple:
     """(texts, unresolved) for every detail the decline printers can append,
     read from the code. In memory_api, every value bound to a carrier (a
-    `cause_detail` or `decline_detail` argument, by keyword or position, and
-    every `_decline_detail` assignment) is followed with `_detail_values`;
+    `cause_detail` or `decline_detail` argument, by keyword or position,
+    every `_decline_detail` assignment, and every assignment to a local or
+    parameter of a carrier's name, which is how a builder fills in its own
+    parameter) is followed with `_detail_values`, a call to a
+    `_RENDERED_DETAIL_BUILDERS` builder by calling it;
     a carrier passed on from a carrier is skipped, and a value read from a
     resolved identity's `detail` is every `detail` a `RootIdentity` is built
     with in project_identity, followed the same way. Every form left over
@@ -4199,7 +4264,7 @@ def _printer_details() -> tuple:
         name: ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
         for name, module in (("memory_api", memory_api), ("project_identity", pi))
     }
-    texts, unresolved = set(), []
+    texts, unresolved, rendered = set(), [], set()
 
     def take(module, expression, function):
         found, more = _detail_values(expression, trees[module])
@@ -4235,12 +4300,18 @@ def _printer_details() -> tuple:
                     arg for index, arg in enumerate(node.args)
                     if index + offset < len(names) and names[index + offset] in _DETAIL_CARRIERS
                 ]
-            elif isinstance(node, ast.Assign):
-                if any(isinstance(t, ast.Attribute) and t.attr in _DETAIL_CARRIERS for t in node.targets):
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                if any(getattr(t, "attr", None) in _DETAIL_CARRIERS or getattr(t, "id", None) in _DETAIL_CARRIERS for t in targets):
                     bound.append(node.value)
         for expression in bound:
             if isinstance(expression, ast.Name) and expression.id in own and expression.id in _DETAIL_CARRIERS:
-                continue  # passed on: read where the caller binds it
+                continue  # passed on: read where the caller binds it, and where this function assigns it (above)
+            builder = getattr(getattr(expression, "func", None), "id", None)
+            if isinstance(expression, ast.Call) and builder in _RENDERED_DETAIL_BUILDERS:
+                rendered.add(builder)
+                texts.update(_RENDERED_DETAIL_BUILDERS[builder]())
+                continue
             field = (
                 expression.attr if isinstance(expression, ast.Attribute)
                 else expression.args[1].value
@@ -4253,6 +4324,7 @@ def _printer_details() -> tuple:
             if field == "detail":
                 continue  # a resolved identity's detail: every RootIdentity detail, read above
             take("memory_api", expression, function)
+    assert rendered == set(_RENDERED_DETAIL_BUILDERS), f"no carrier is bound to {set(_RENDERED_DETAIL_BUILDERS) - rendered}"
     return texts, unresolved
 
 
@@ -4274,17 +4346,28 @@ def _override_reasons() -> set:
 def _refusal_openings() -> list:
     """What each unresolved-identity refusal says it refused: the default
     of `_unresolved_identity_message`'s parameter, and every string a call
-    passes to it."""
-    tree = ast.parse(Path(memory_api.__file__).read_text(encoding="utf-8"))
-    openings = []
+    passes to it, by position or by the parameter's name. A call that
+    passes anything but a string there, or unpacks its arguments, fails
+    here: its opening would be printed and never read."""
+    return _openings_passed(ast.parse(Path(memory_api.__file__).read_text(encoding="utf-8")))
+
+
+def _openings_passed(tree) -> list:
+    definition = next(
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "_unresolved_identity_message"
+    )
+    parameter = definition.args.args[1].arg  # after self
+    openings = [ast.literal_eval(d) for d in definition.args.defaults]
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "_unresolved_identity_message":
-            openings += [ast.literal_eval(d) for d in node.args.defaults]
-        if (
-            isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "_unresolved_identity_message"
-            and node.args
-        ):
-            openings.append(ast.literal_eval(node.args[0]))
+        if not (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "_unresolved_identity_message"):
+            continue
+        passed = [*node.args[:1], *(k.value for k in node.keywords if k.arg in (parameter, None))]
+        for value in passed:
+            assert isinstance(value, ast.Constant) and isinstance(value.value, str), (
+                f"line {node.lineno}: the opening {ast.unparse(value)} is not a string the census can read"
+            )
+            openings.append(value.value)
     return openings
 
 
@@ -4301,7 +4384,9 @@ def _printed_identity_messages(monkeypatch, caplog) -> list:
       cause;
     - the ignored-override warning and every refusal that names the
       ignored override, for every reason an override read gives, with the
-      path and with the path withheld."""
+      path and with the path withheld;
+    - every refusal again with a project directory declared by the
+      environment and by the session record, which a refusal lists."""
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     monkeypatch.setattr(memory_api, "get_project_dir_from_session_record", lambda: None)
     openings = _refusal_openings()
@@ -4344,6 +4429,11 @@ def _printed_identity_messages(monkeypatch, caplog) -> list:
                     memory_api._warn_declined(record if token else None, root="/home/u/repo", cause_detail=detail)
                 messages += [entry.getMessage() for entry in caplog.records]
                 messages += refusals(record if token else None, None, detail)
+    # With a declaration from each source, a refusal lists both.
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", "/home/u/repo")
+    monkeypatch.setattr(memory_api, "get_project_dir_from_session_record", lambda: "/home/u/recorded")
+    for token in [*sorted(memory_api._DECLINE_CAUSES), None]:
+        messages += refusals({"reason": token, "source": "cwd", "override_path": None} if token else None, None, None)
     return messages
 
 
@@ -4424,11 +4514,13 @@ def _relocated_worktree(field: str, how: str):
             linked.rename(base / "target")
         else:
             shutil.copytree(linked, base / "target", symlinks=True)
+        # Without `-z`, which a git before 2.36 rejects: these paths hold no
+        # newline, so the line form reads the same records on every git.
         listing = subprocess.run(
-            ["git", "-C", str(main), "worktree", "list", "--porcelain", "-z"],
+            ["git", "-C", str(main), "worktree", "list", "--porcelain"],
             capture_output=True, check=True,
         ).stdout.decode()
-        records = [record.split("\0") for record in listing.split("\0\0") if record]
+        records = [record.split("\n") for record in listing.split("\n\n") if record.strip()]
         entry = [r for r in records if r[0] == f"worktree {linked.resolve()}"]
         marked["prunable"] = bool(entry) and any(f.startswith("prunable ") for f in entry[0])
         return base / "target"
@@ -4667,6 +4759,35 @@ class TestARedirectRefusalNamesWhatWasObserved:
         for remedy in (memory_api._REDIRECT_REMEDY, memory_api._REDIRECT_MOVED_REMEDY):
             assert _printed_clauses([remedy]) <= set(_DESCRIBED_PRINTED_CLAUSES), remedy
 
+    def test_an_opening_passed_by_name_is_read_and_one_not_a_string_fails(self):
+        """The refusal openings are read wherever a call passes one. RED WHEN
+        an opening passed by the parameter's name is left out of the census,
+        or a call whose opening cannot be read passes in silence."""
+        source = (
+            "class M:\n"
+            "    def _unresolved_identity_message(self, refused='the write was refused.'):\n"
+            "        return refused\n"
+            "    def by_name(self):\n"
+            "        return self._unresolved_identity_message(refused='the prefix was refused.')\n"
+        )
+        assert _openings_passed(ast.parse(source)) == ["the write was refused.", "the prefix was refused."]
+        for call in ("refused=text", "**given", "text"):
+            unread = source + f"    def unread(self, text, given):\n        return self._unresolved_identity_message({call})\n"
+            with pytest.raises(AssertionError, match="not a string the census can read"):
+                _openings_passed(ast.parse(unread))
+        assert len(_refusal_openings()) >= 2  # control: the module's own openings are read
+
+    def test_the_census_reads_the_ownership_detail_and_the_declarations(self, monkeypatch, caplog):
+        """Two printed texts no fixed string holds: the detail a decline
+        builds for a repository git refuses for its owner, and the
+        declarations a refusal lists. RED WHEN either leaves the messages
+        the census reads."""
+        details, _unresolved = _printer_details()
+        assert [d for d in details if isinstance(d, memory_api._OwnershipDetail)], sorted(details)
+        messages = _printed_identity_messages(monkeypatch, caplog)
+        assert [m for m in messages if "safe.directory /home/u/repo`" in m]
+        assert [m for m in messages if "Declarations present: declared via CLAUDE_PROJECT_DIR" in m]
+
     def test_the_redirect_remedy_names_the_users_own_layouts_as_theirs(self):
         """The remedy's sentences: the first asks only for read-only git
         answers or a run elsewhere; the one naming `git worktree repair`,
@@ -4727,15 +4848,16 @@ class TestNoRouteBindsWithoutAGitDir:
         """A `--git-dir` answer that names a symlink loop resolves to
         nothing, so the root lookup gives no root and the guard names the
         path that would not resolve, on every Python: 3.12's resolve raises
-        on the loop, 3.13's returns it (simulated). RED WHEN the loop is
-        caught only through resolve raising."""
+        on the loop, 3.13's returns it (each simulated where the interpreter
+        is the other). RED WHEN the loop is caught only through resolve
+        raising."""
 
         assert_outside_repository(tmp_path)
-        if python == "3.13":
-            _resolve_as_python_3_13(monkeypatch)
+        _RESOLVE_AS[python](monkeypatch)
         checkout = make_repo(tmp_path / "proj")
         (tmp_path / "loop-a").symlink_to(tmp_path / "loop-b")
         (tmp_path / "loop-b").symlink_to(tmp_path / "loop-a")
+        _assert_resolve_answers_as(python, tmp_path / "loop-a")
         real = memory_api._git_rev_parse
         monkeypatch.setattr(
             memory_api, "_git_rev_parse",
@@ -4754,12 +4876,12 @@ class TestNoRouteBindsWithoutAGitDir:
         """The listing check compares the checkout's top level with git's
         listed worktrees; a top level that names a symlink loop resolves to
         nothing, so the check names a path that would not resolve rather than
-        answering from a comparison it could not make, on 3.12 and on 3.13's
-        non-raising resolve (simulated)."""
+        answering from a comparison it could not make, on 3.12's raising
+        resolve and on 3.13's non-raising one (each simulated where the
+        interpreter is the other)."""
 
         assert_outside_repository(tmp_path)
-        if python == "3.13":
-            _resolve_as_python_3_13(monkeypatch)
+        _RESOLVE_AS[python](monkeypatch)
         main = make_repo(tmp_path / "main")
         worktree = tmp_path / "wt"
         run_git("worktree", "add", "-q", str(worktree), "-b", "wt", cwd=main)
@@ -4767,6 +4889,7 @@ class TestNoRouteBindsWithoutAGitDir:
         assert memory_api._worktree_redirect_cause(worktree, common) is None  # control: listed
         (tmp_path / "loop-a").symlink_to(tmp_path / "loop-b")
         (tmp_path / "loop-b").symlink_to(tmp_path / "loop-a")
+        _assert_resolve_answers_as(python, tmp_path / "loop-a")
         assert memory_api._worktree_redirect_cause(
             worktree, common, toplevel=tmp_path / "loop-a"
         ) == memory_api.REDIRECT_UNRESOLVABLE

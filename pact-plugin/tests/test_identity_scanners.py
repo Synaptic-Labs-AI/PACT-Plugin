@@ -11,6 +11,7 @@ scanner failure is told apart from a rung-parity failure.
 from __future__ import annotations
 
 import ast
+import re
 import sys
 
 import pytest
@@ -43,14 +44,20 @@ from fixtures.code_readers import (
 )
 from test_identity_rung_parity import (
     IDENTITY_FUNCTIONS,
-    _CONVERSION_IDENTIFIER,
-    _CONVERSION_MISSING,
-    _CONVERSION_SORT,
     _bindings,
+    _census_function_files,
     _identity_call_forms,
     _identity_caller_files,
     _is_refusal,
+    _own_code,
 )
+
+# These read CPython's compiler error text. KNOWN LIMIT: a Python release
+# that rewords those errors fails the grammar probes below with no change
+# here; the patterns are then updated to the new wording.
+_CONVERSION_MISSING = re.compile(r'required field "(\w+)" missing from (\w+)')
+_CONVERSION_SORT = re.compile(r"expected some sort of (\w+)")
+_CONVERSION_IDENTIFIER = "AST identifier must be of type str"
 
 
 @pytest.mark.parametrize("source, flagged", [
@@ -101,8 +108,11 @@ def test_a_parameter_a_caller_in_another_file_fills_is_read(tmp_path):
 
 class TestEveryIdentityCallerIsCovered:
     def test_the_callee_reader_reads_every_binding_in_the_identity_scope(self):
-        """The ban above is only as wide as its reader: every name the
-        compiled identity-scope modules bind is read by some binding form."""
+        """The ban on a callee another call returned
+        (`test_no_identity_scope_call_has_a_call_result_as_its_callee` in
+        test_identity_rung_parity.py) is only as wide as its reader: every
+        name the compiled identity-scope modules bind is read by some
+        binding form."""
         assert unread_bindings(_identity_caller_files()) == []
 
     @pytest.mark.parametrize("source, held", [
@@ -676,6 +686,14 @@ class TestEveryBindingFormOfADetailIsCounted:
     def test_each_form_counts_once(self, source):
         assert _bindings(ast.parse(source), "X") == 1, source
 
+    def test_a_star_import_counts_for_every_name(self):
+        """`from m import *` may bind any name, so it adds one to each
+        count. RED WHEN a name bound once and then covered by a star import
+        counts 1."""
+        assert _bindings(ast.parse("X = 'a'\nfrom m import *\n"), "X") == 2
+        assert _bindings(ast.parse("from m import *\n"), "X") == 1
+        assert _bindings(ast.parse("X = 'a'\ny = 2 * 3\n"), "X") == 1  # control: a product is no star import
+
     @pytest.mark.parametrize("context", sorted(_NAME_CONTEXT_FORMS))
     def test_a_name_counts_in_a_binding_context_only(self, context):
         source, count = _NAME_CONTEXT_FORMS[context]
@@ -695,10 +713,54 @@ class TestEveryBindingFormOfADetailIsCounted:
             assert _is_refusal(defined["refusal"], defined, frozenset(), tree) is expected, module
 
 
-def test_the_identity_call_census_reads_nested_aliases_and_each_call(tmp_path):
-    """A nested def calling an alias its enclosing function bound is a call
-    site; an identity function stored on an attribute is listed unresolved;
-    two calls on one line are two sites."""
+@pytest.mark.parametrize("form, body", [
+    ("an alias of an alias", "def f():\n    a = main_repo_root\n    b = a\n    return b()\n"),
+    ("a class attribute", "class C:\n    root = main_repo_root\n\n\ndef f():\n    return C.root()\n"),
+    ("a global set in another function",
+     "def bind():\n    global g\n    g = main_repo_root\n\n\ndef f():\n    return g()\n"),
+    ("a plain alias", "def f():\n    r = main_repo_root\n    return r()\n"),
+    ("a partial", "import functools\n\n\ndef f():\n    return functools.partial(main_repo_root)()\n"),
+])
+def test_an_identity_function_read_other_than_as_a_call_target_is_unresolved(tmp_path, form, body):
+    """The census cannot list a call made through a name, a class attribute
+    or a global an identity function was stored in, so the storing read
+    itself is listed unresolved and fails the census arm. RED WHEN a read
+    assigned to a plain name is followed instead, which reads one step and
+    misses the next."""
+    module = tmp_path / "m.py"
+    module.write_text("from scripts.memory_api import main_repo_root\n\n\n" + body, encoding="utf-8")
+    sites, unresolved = _identity_call_forms([module])
+    assert len(unresolved) == 1 and "main_repo_root" in unresolved[0], (form, unresolved)
+    assert sites == set(), (form, sites)
+    # control: the direct call is a site and nothing is unresolved
+    module.write_text(
+        "from scripts.memory_api import main_repo_root\n\n\ndef f():\n    return main_repo_root()\n",
+        encoding="utf-8",
+    )
+    sites, unresolved = _identity_call_forms([module])
+    assert len(sites) == 1 and unresolved == []
+
+
+def test_a_tracer_takes_a_same_named_function_elsewhere_for_no_census_function():
+    """The tracers match a frame by its function's name and the file that
+    defines it. RED WHEN the name alone is matched, so a helper of the same
+    name in another file marks a predicate fired or a call site executed."""
+    from scripts import memory_api
+
+    def main_repo_root():
+        return None
+
+    owners = _census_function_files({"_is_git_directory"})
+    assert main_repo_root.__code__.co_name in IDENTITY_FUNCTIONS  # control: the name alone would match
+    assert not _own_code(main_repo_root.__code__, owners)
+    assert _own_code(memory_api.main_repo_root.__code__, owners)
+    assert set(owners) >= IDENTITY_FUNCTIONS | {"_root_guard", "_is_git_directory"}, sorted(owners)
+
+
+def test_the_identity_call_census_lists_each_call_and_every_other_read(tmp_path):
+    """A name an identity function is assigned to and an attribute it is
+    stored on are each listed unresolved, and a call through that name is no
+    site; two calls on one line are two sites."""
     module = tmp_path / "m.py"
     module.write_text(
         "from scripts.memory_api import main_repo_root\n\n\n"
@@ -709,9 +771,9 @@ def test_the_identity_call_census_reads_nested_aliases_and_each_call(tmp_path):
     )
     sites, unresolved = _identity_call_forms([module])
     assert sorted((function, line) for _file, function, _callee, line, _end, _column in sites) == [
-        ("inner", 8), ("twice", 18), ("twice", 18),
+        ("twice", 18), ("twice", 18),
     ], sites
-    assert [entry.split(": ", 1)[0] for entry in unresolved] == ["m.py:14"], unresolved
+    assert [entry.split(": ", 1)[0] for entry in unresolved] == ["m.py:5", "m.py:14"], unresolved
 
 
 def test_the_code_readers_not_covered_forms_are_named_and_missed(tmp_path):
@@ -755,6 +817,13 @@ def test_the_reader_cache_keeps_a_bounded_number_of_trees():
 # source or a docstring and looks a literal up in it must be listed with why
 # a behaviour check cannot stand in for it.
 _KEPT_TEXT_PINS = {
+    "_CONVERSION_MISSING": (
+        "Python 3.12's ast records no field types, so the grammar's identifier fields are read from the "
+        "compiler's own conversion errors; changed wording empties the result, which fails "
+        "`test_every_identifier_field_of_the_grammar_has_a_form` (its `Name.id` control) instead of passing"
+    ),
+    "_CONVERSION_SORT": "the same compiler wording, read for the class a field expects",
+    "_CONVERSION_IDENTIFIER": "the same compiler wording, read for a field that holds an identifier",
     "test_the_code_readers_not_covered_forms_are_named_and_missed": (
         "a reader's blind spot is known only from its module docstring; each named form is also run and "
         "seen to be missed, and the sentence is tied to that run"

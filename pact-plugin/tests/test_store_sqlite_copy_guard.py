@@ -21,7 +21,7 @@ there; the suite's conftest then runs that module's tests under
 import ast
 from pathlib import Path
 
-from fixtures.sqlite_copy_probe import ALLOWED, STDLIB_SQLITE3, CopyProbe
+from fixtures.sqlite_copy_probe import ALLOWED, STDLIB_SQLITE3, CopyProbe, allowed_module
 
 TESTS = Path(__file__).resolve().parent
 SCRIPTS = TESTS.parent / "skills" / "pact-memory" / "scripts"
@@ -93,8 +93,10 @@ def _store_helpers(directory=None):
 def _reads_the_store(tree, store_fixtures=None, store_helpers=None):
     """A module reads the store when it imports the memory scripts, a
     fixtures module that does, or a name of a support module that does
-    (`_store_helpers`; the whole module imported counts). A store reached
-    only through a conftest fixture argument is not seen."""
+    (`_store_helpers`; the whole module imported counts). NOT COVERED,
+    kept as a stated limit: a store reached only through a conftest fixture
+    argument. This reader follows imports, and a fixture argument is not
+    one."""
     if store_fixtures is None:
         store_fixtures = _store_fixtures()
     if store_helpers is None:
@@ -149,6 +151,16 @@ def test_no_store_test_imports_the_standard_sqlite3():
         f"import sqlite3 from scripts.database in {unexplained}, or name the reason "
         "in ALLOWED: a second SQLite copy beside the store's corrupts its WAL"
     )
+
+
+def test_an_allowed_name_in_another_folder_is_not_the_allowed_module(tmp_path):
+    """RED WHEN the allowlist is matched on the file's name alone, so a test
+    file of the same name elsewhere runs under the allowed module's probe."""
+    name = sorted(ALLOWED)[0]
+    assert allowed_module(TESTS / name) is True
+    assert allowed_module(TESTS / "fixtures" / name) is False
+    assert allowed_module(tmp_path / name) is False
+    assert allowed_module(TESTS / "test_store_sqlite_copy_guard.py") is False
 
 
 def test_every_allowlisted_module_states_why_it_is_safe():

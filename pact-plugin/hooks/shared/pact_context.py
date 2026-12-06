@@ -1620,11 +1620,17 @@ def prune_ledger_writable(sessions_root: Path, slug: str) -> bool:
     """Whether `slug`'s prune ledger can be written now, so a recorded fault
     (`read_prune_ledger_fault`) no longer holds: the ledger is absent or a
     regular file that opens for append, and its folder takes a new file and
-    a write. The trial file is removed; the ledger itself is not created or
-    changed. False on any doubt. Never raises."""
+    a write. A slug folder that is gone also answers True: it holds no
+    session folder to keep, and the next session's own folder creates it
+    anew. The trial file is removed; the ledger itself is not created or
+    changed. False on any other doubt. Never raises."""
     slug_dir = Path(sessions_root) / slug
     ledger = slug_dir / PRUNE_LEDGER_NAME
     try:
+        try:
+            os.lstat(slug_dir)
+        except FileNotFoundError:
+            return True
         try:
             if not stat.S_ISREG(os.lstat(ledger).st_mode):
                 return False

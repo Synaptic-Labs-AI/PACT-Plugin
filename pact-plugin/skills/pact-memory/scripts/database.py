@@ -521,11 +521,14 @@ def init_schema(conn: sqlite3.Connection) -> None:
     # store that has content. No production caller opens one first.
     if not conn.in_transaction:
         conn.execute("PRAGMA journal_mode=WAL")
-    # HARDEN THE SIDECARS THE SWITCH MAY HAVE CREATED. `get_connection` cannot
-    # do it for an existing 0-byte store (it deliberately leaves an empty
-    # store alone), so the create point must. The store path comes from the
-    # connection: row_factory is not guaranteed for a raw test connection, so
-    # the file column is read by position.
+    # HARDEN THE SIDECARS THAT EXIST BY NOW: those of a store this connection
+    # created, whose CREATEs above already wrote through the WAL. For an
+    # existing 0-byte store no sidecar exists yet at this line (the switch
+    # alone creates none); SQLite creates them at the first write after it,
+    # with the store file's own mode, so they are never more open than the
+    # store. The store path comes from the connection: row_factory is not
+    # guaranteed for a raw test connection, so the file column is read by
+    # position.
     try:
         row = conn.execute("PRAGMA database_list").fetchone()
         _harden_sidecars(row[2] if row is not None else None)
@@ -1297,6 +1300,27 @@ def validate_identifier_for_write(value: object) -> None:
         )
 
 
+def validate_project_id_for_write(value: object) -> None:
+    """The write-ingress rule for a project id a save or an update stores:
+    `validate_identifier_for_write`, and no `://`. A url typed as an id
+    would file the row under that text, where no read looks: a repository's
+    id is `host/owner/repo`, and a folder name cannot hold a `/`. Only the
+    stored id is held to this; a rekey's `from_id` names a bucket that
+    already exists, whatever its spelling, so such rows can still be moved.
+
+    Raises:
+        ValueError: naming the rule, never the value (a url can carry a
+            credential).
+    """
+    validate_identifier_for_write(value)
+    if "://" in value:
+        raise ValueError(
+            "a project id is not a url: give the id as host/owner/repo (for "
+            "example github.com/owner/repo) or a folder name; nothing was "
+            "written."
+        )
+
+
 # =============================================================================
 # Union read scope: one normalisation and one predicate for every seam
 # =============================================================================
@@ -1836,7 +1860,8 @@ def _git_config_entries(text: str) -> Optional[List[Tuple[str, str, Optional[str
     (`""` for a valueless key). Parsed as git parses it: several headers,
     and a key, may share a line; a valueless key is None; a value's leading
     and trailing unquoted blanks are dropped and each inner blank (a tab or
-    a carriage return too) is a space; `"` quoting; `#`/`;` comments
+    a carriage return too) is kept as written, as git 2.45 and later keeps
+    it (an older git read each as a space); `"` quoting; `#`/`;` comments
     outside quotes; the escapes `\\\\`, `\\"`, `\\n`, `\\t`, `\\b` and a
     backslash-newline continuation; a value cut at a NUL as git's C string
     is; a leading UTF-8 BOM skipped. None for a file git refuses (a bad
@@ -1881,7 +1906,7 @@ def _git_config_entries(text: str) -> Optional[List[Tuple[str, str, Optional[str
             raw_start = i
             raw_end: Optional[int] = None
             chars: List[str] = []
-            pending = 0
+            pending = ""
             quoted = False
             started = False
             while True:
@@ -1896,7 +1921,7 @@ def _git_config_entries(text: str) -> Optional[List[Tuple[str, str, Optional[str
                     break
                 if c in " \t\r" and not quoted:
                     if started:
-                        pending += 1
+                        pending += c
                     i += 1
                     continue
                 if c in "#;" and not quoted:
@@ -1905,8 +1930,8 @@ def _git_config_entries(text: str) -> Optional[List[Tuple[str, str, Optional[str
                         i += 1
                     break
                 if pending:
-                    chars.append(" " * pending)
-                    pending = 0
+                    chars.append(pending)
+                    pending = ""
                 if c == "\\":
                     i += 1
                     # git reads `\r\n` and the end of the file as a newline, so a
@@ -2402,8 +2427,10 @@ def checkout_is_same_owner(checkout: str, own_id: str, own_url: Optional[str]) -
     (`origin_url_in_config`) is EXACTLY `own_url`, the url this session's id
     comes from (None when its id comes from a pin), compared as written, not
     normalized. A pin the resolver would ignore (a symlink, a rejected value)
-    is ignored here too. A pin file that cannot be READ is not ignored: it
-    answers nothing, so the checkout is not the same owner whatever its url.
+    is ignored here too. A pin path that cannot be READ as a pin (no read
+    permission, a directory, a FIFO, a file over the read limit) is not
+    ignored: it answers nothing, so the checkout is not the same owner
+    whatever its url.
 
     FILES ONLY, NO GIT: no git command runs on a path a store row names. So
     only a checkout whose `.git` is a directory is judged, read straight from
@@ -2422,7 +2449,12 @@ def checkout_is_same_owner(checkout: str, own_id: str, own_url: Optional[str]) -
         pin = os.path.join(git_dir, "pact-project-id")
         if os.path.lexists(pin) and not os.path.islink(pin):
             text = read_git_file(pin)
-            value = pin_file_value(os.fsencode(text))[0] if text is not None else None
+            if text is None:
+                # Present, and not a file that can be read as a pin (a
+                # directory, a FIFO, one over the read limit): it answers
+                # nothing, as a pin with no read permission does.
+                return False
+            value = pin_file_value(os.fsencode(text))[0]
             if value is not None:
                 return value == own_id
         url = origin_url_in_config(os.path.join(git_dir, "config"))
@@ -2476,6 +2508,11 @@ def _foreign_kind(
 ) -> Optional[str]:
     """`"checkout"` or `"folder"` when an existing, uncontained row is
     evidence of another owner, else None.
+
+    ONE OWNERSHIP RULE FOR EVERY OLD BUCKET, ON PURPOSE: `bucket_evidence`
+    classes each row through here, so a read, a count and a rekey judge a
+    folder-name bucket alike. tests/test_legacy_ownership_matrix.py pins the
+    outcome for each kind of row.
 
     (a) Its nearest checkout is not nested inside a gate root, and that
     checkout's pre-change name, its folder's name or its folder-name id
@@ -2613,7 +2650,8 @@ def bucket_evidence(
     says whether the bucket is read.
 
     Each `files.path` row of `bucket` falls in exactly one class:
-      - `relative`: not absolute; it carries no location;
+      - `relative`: not absolute, or not text at all (a BLOB, a number);
+        it carries no location;
       - `unresolvable`: absolute, but `realpath` raises (an embedded NUL);
       - `contained_rows`: its resolved path lies under a gate root, and no
         directory strictly between the root and the row is a separate
@@ -2642,6 +2680,9 @@ def bucket_evidence(
     `foreign_rows` is the only class against this repository and
     `contained_rows` the only class for it; the rest are disclosed only.
     `absolute_rows` counts every absolute row; `roots` the gate roots.
+    NO GATE ROOT (None or an empty value, which is what a caller with no
+    identity root passes) contains nothing: `roots` is 0 and no row counts
+    for this repository.
 
     `roots` is the identity root plus its two-way-linked worktrees, which the
     caller computes (this module runs no git); a single `Path`/`str` is one
@@ -2726,7 +2767,9 @@ def _row_place(
     THE ONE CLASSIFICATION of where a row lies, read by `bucket_evidence`
     and by `placed_memory_split`, so a memory is placed exactly when every
     row it links is one the gate counts as here."""
-    if not path or not os.path.isabs(path):
+    # A path that is not text (a hand-written BLOB or number) names no
+    # location either, so it is counted with the relative rows.
+    if not isinstance(path, str) or not path or not os.path.isabs(path):
         return "relative", None
     try:
         resolved = _realpath_by_folder(path, real_dirs)
@@ -3435,7 +3478,7 @@ def create_memory(
     # for callers that fill it in upstream.
     supplied_project = memory.get("project_id")
     if supplied_project is not None:
-        validate_identifier_for_write(supplied_project)
+        validate_project_id_for_write(supplied_project)
 
     ensure_initialized(conn)
 
@@ -3744,7 +3787,7 @@ def update_memory(
     # below is allowed to make.
     supplied_project = updates.get("project_id")
     if supplied_project is not None:
-        validate_identifier_for_write(supplied_project)
+        validate_project_id_for_write(supplied_project)
 
     ensure_initialized(conn)
 

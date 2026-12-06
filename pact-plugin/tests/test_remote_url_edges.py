@@ -1,11 +1,14 @@
 """
 Location: pact-plugin/tests/test_remote_url_edges.py
-Summary: Remote url edge spellings: a percent-encoded `.git` suffix, read as
-each transport sends it (dropped on a generic host, declined on GitHub, kept
-in scp syntax); an Azure DevOps collection name in any case and an empty
-port, which give the plain form's id; a host with an empty label, which
-declines; and a config text whose `[include]` line continues a value, which
-git reads as part of that value.
+Summary: Remote url edge spellings, each read as git and the host read it:
+escapes and a `.git` suffix per transport; hosts (IPv6 and IPv4 literals,
+a bracketed scp host name and port, an underscore, an empty label, a
+loopback name); ports (empty, default, padded, one GitHub serves nothing
+on); GitHub's other hosts and the paths it does not serve; a `?` in a path
+git sends; remote-helper transports; where curl ends an authority; the
+case of a scheme; and a config text whose `[include]` line continues a
+value. Several arms hold the backlog's remote parser and the pin rule to
+the same answer.
 Used by: the test suite; no production code imports it.
 """
 
@@ -17,11 +20,8 @@ from scripts import project_identity as pi
 @pytest.mark.parametrize(
     "url, expected",
     [
-        # GitHub drops only a literal `.git` (measured: https://github.com/git/git%2Egit
-        # is 'not found' while https://github.com/git/gi%74 is git/git), so an
-        # escaped suffix there declines.
-        ("https://github.com/o/r%2Egit", None),
-        ("https://github.com/o/r%2egit/", None),
+        # On GitHub an escaped suffix declines:
+        # `test_a_github_path_github_does_not_serve_declines`.
         ("https://h.example/o/R%2E%67%69%74", "h.example/o/R"),
         ("https://h.example/o/%2Egit", "h.example/o"),
         # scp syntax sends `%2E` to the server as written, so it names a
@@ -94,11 +94,8 @@ def test_an_escape_a_segment_needs_survives_the_decode(url, expected):
     [
         ("https://github.com/O/R%2Dx", "github.com/o/r-x"),
         ("https://h.example/O/Caf%c3%a9", "h.example/O/Caf%C3%A9"),
-        # GitHub drops only a literal `.git` (measured: `repo.GIT`, `repo.Git`
-        # and `repo.git.git` reach nothing), and no GitHub name ends in
-        # `.git`, so a `.GIT` spelling declines and never binds `repo`'s id.
-        ("https://github.com/O/R.GIT", None),
-        ("git@github.com:O/R.Git", None),
+        # On GitHub a `.GIT` spelling declines:
+        # `test_the_backlog_strips_a_git_suffix_as_the_id_does`.
         ("https://h.example/o/r.GIT", "h.example/o/r.GIT"),
         ("https://h.example/o/r.git", "h.example/o/r"),
     ],
@@ -108,8 +105,7 @@ def test_github_case_folding_keeps_escapes_and_only_dot_git_is_a_suffix(url, exp
     first, and a name needing any other escape declines); elsewhere escapes
     stay upper-case as the id grammar requires, and only a lower-case
     `.git` is dropped on every host, because git looks up exactly
-    `<path>.git`. RED WHEN an escape is lower-cased or a `.GIT` is dropped,
-    on GitHub or elsewhere."""
+    `<path>.git`. RED WHEN an escape is lower-cased or a `.GIT` is dropped."""
     assert pi.normalize_remote_url(url) == expected
 
 
@@ -403,17 +399,24 @@ def test_a_ported_github_remote_is_no_github_slug(url, written, expected):
     assert backlog._slug_from_remote_url(url) is None
 
 
-@pytest.mark.parametrize("url", [
-    "https://github.com:22/O/N",
-    "https://github.com:9418/O/N",
-    "https://www.github.com:22/O/N",
-    "git://github.com:9418/O/N",
+@pytest.mark.parametrize("url, written", [
+    ("https://github.com:22/O/N", "github.com:22/O/N"),
+    ("https://github.com:9418/O/N", "github.com:9418/O/N"),
+    ("https://www.github.com:22/O/N", "www.github.com:22/O/N"),
+    ("git://github.com:9418/O/N", "github.com:9418/O/N"),
 ])
-def test_a_github_remote_on_a_port_github_serves_nothing_on_declines(url):
+def test_a_github_remote_on_a_port_github_serves_nothing_on_declines(url, written):
     """A port that is another scheme's default would fold to github.com's
-    id, and GitHub serves nothing there for this scheme. RED WHEN it takes
-    an id, with or without the port."""
+    id, and GitHub serves nothing there for this scheme, so the remote
+    takes no id. THE PIN OF THE SAME TEXT DIFFERS, by its own rule: a pin
+    names no scheme, so a port some scheme takes as its default is dropped
+    and the pin is github.com's id. The two never give two ids for one
+    remote, since the remote gives none. RED WHEN the remote takes an id,
+    with or without the port, or the pin keeps the port."""
+    from scripts.database import pin_file_value
+
     assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None)
+    assert pin_file_value(written.encode()) == ("github.com/o/n", None)
 
 
 @pytest.mark.parametrize("url", [
@@ -487,10 +490,6 @@ def test_control_a_default_port_keeps_the_github_slug(url):
 
     assert pi.normalize_remote_url(url) == "github.com/o/n"
     assert backlog._slug_from_remote_url(url) == ("o", "n")
-
-
-def test_control_another_port_on_that_host_keeps_its_own_id():
-    assert pi.normalize_remote_url("ssh://git@ssh.github.com:2222/Acme/Widget") == "ssh.github.com:2222/Acme/Widget"
 
 
 HELPERS = [
@@ -643,7 +642,9 @@ def test_control_show_has_no_identity_detail_for_a_canonical_origin(tmp_path, mo
 ])
 def test_the_backlog_strips_a_git_suffix_as_the_id_does(url, expected):
     """A github.com path drops one literal `.git`; a `.GIT` spelling
-    declines. The id and the backlog's slug agree on both."""
+    declines and never binds `repo`'s id (measured: `repo.GIT`, `repo.Git`
+    and `repo.git.git` reach nothing, and no GitHub name ends in `.git`).
+    The id and the backlog's slug agree on both."""
     from shared import backlog
 
     slug = backlog._slug_from_remote_url(url)
@@ -868,3 +869,141 @@ def test_a_scheme_is_matched_case_sensitively_as_git_does(url):
     assert pi.normalize_remote_url(url) is None
     assert pi.classify_remote_origin(url) == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None)
     assert backlog._slug_from_remote_url(url) is None
+
+
+@pytest.mark.parametrize("scp_url, ssh_url, expected", [
+    ("git@[example.com]:o/r", "ssh://git@example.com/o/r", "example.com/o/r"),
+    ("git@[example.com:2222]:o/r", "ssh://git@example.com:2222/o/r", "example.com:2222/o/r"),
+    ("[example.com:2222]:o/r.git", "ssh://example.com:2222/o/r.git", "example.com:2222/o/r"),
+    ("git@[example.com:22]:/o/r", "ssh://git@example.com:22/o/r", "example.com/o/r"),
+    ("git@[example.com:022]:o/r", "ssh://git@example.com:022/o/r", "example.com/o/r"),
+    ("git@[github.com:22]:Acme/Widget", "ssh://git@github.com:22/Acme/Widget", "github.com/acme/widget"),
+    ("git@[ssh.github.com:443]:Acme/Widget", "ssh://git@ssh.github.com:443/Acme/Widget", "github.com/acme/widget"),
+    ("git@[github.com:2222]:O/N", "ssh://git@github.com:2222/O/N", "github.com:2222/o/n"),
+])
+def test_a_bracketed_scp_host_name_takes_the_id_of_its_ssh_url(scp_url, ssh_url, expected):
+    """git reads a bracketed scp host holding no colon as a host name and
+    one holding a single colon as a name and a port (measured, git 2.56.1:
+    `git@[example.com:2222]:o/r` runs ssh with `-p 2222 git@example.com`),
+    so it names the server its ssh:// url names and takes that id. RED WHEN
+    a bracketed host name is read as an IPv6 literal and declines, or its
+    port is lost."""
+    assert pi.classify_remote_origin(scp_url) == (pi.OUTCOME_CANONICAL, expected)
+    assert pi.classify_remote_origin(ssh_url) == (pi.OUTCOME_CANONICAL, expected)
+    assert pi.unrepresentable_detail(scp_url) is None
+
+
+def test_a_bracketed_scp_port_the_id_keeps_is_noted_as_a_url_port_is():
+    assert pi.ssh_alias_detail("git@[example.com:2222]:o/r") == pi.PORT_SPLIT_DETAIL
+    assert pi.ssh_alias_detail("ssh://git@example.com:2222/o/r") == pi.PORT_SPLIT_DETAIL
+    assert pi.ssh_alias_detail("git@[example.com:22]:o/r") is None  # control: a port that folds away
+
+
+@pytest.mark.parametrize("scp_url, ssh_url", [
+    ("git@[example.com:0]:o/r", "ssh://git@example.com:0/o/r"),
+    ("git@[example.com:99999]:o/r", "ssh://git@example.com:99999/o/r"),
+    ("git@[example.com:abc]:o/r", "ssh://git@example.com:abc/o/r"),
+    ("git@[example.com:]:o/r", None),
+])
+def test_a_bracketed_scp_port_git_cannot_connect_to_is_an_unusable_origin(scp_url, ssh_url):
+    """git hands `-p 0` to ssh, and takes `host:99999`, `host:abc` and
+    `host:` whole as a host name no resolver answers (measured, git
+    2.56.1), as it does for the url form. RED WHEN such a port declines as
+    an IPv6 literal, or is dropped and the host takes an id."""
+    assert pi.classify_remote_origin(scp_url) == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None)
+    assert pi._git_cannot_use(scp_url)
+    if ssh_url is not None:
+        assert pi.classify_remote_origin(ssh_url) == (pi.OUTCOME_NO_PORTABLE_ORIGIN, None)
+
+
+def test_a_bracketed_scp_github_port_github_serves_nothing_on_declines():
+    """ssh to github.com:443 is closed, in either spelling, and the detail
+    names the transport and port, not the path."""
+    for url in ("git@[github.com:443]:O/N", "ssh://git@github.com:443/O/N"):
+        assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None), url
+        assert pi.unrepresentable_detail(url).startswith(
+            "GitHub serves nothing on that transport and port"
+        ), url
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("git@[2001:db8::1]:o/r", "[2001:db8::1]/o/r"),
+    # Two colons or more: git takes the whole of it as the host, with no port.
+    ("git@[2001:db8::1:2222]:o/r", "[2001:db8::1:2222]/o/r"),
+    ("git@example.com:o/r", "example.com/o/r"),
+])
+def test_control_an_ipv6_literal_and_a_bare_scp_host_are_read_as_before(url, expected):
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_CANONICAL, expected)
+
+
+def test_the_detail_splits_a_url_authority_where_the_grammar_does():
+    """The grammar splits host from port at the authority's LAST colon, so
+    `host:80:90` is the host `host:80`, which is no host name. RED WHEN
+    the detail splits at the first colon and names another cause."""
+    url = "https://host:80:90/o/r"
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None)
+    assert pi.unrepresentable_detail(url) == "its host is not a valid host name"
+    # control: one colon, a valid port, an id
+    assert pi.classify_remote_origin("https://host:8090/o/r") == (pi.OUTCOME_CANONICAL, "host:8090/o/r")
+
+
+QUESTION_MARK_DETAIL = "its path holds a '?', which can carry a credential"
+
+
+@pytest.mark.parametrize("url", [
+    "ssh://h.example/o/r?token=SECRET",
+    "git+ssh://h.example/o/r?token=SECRET",
+    "ssh+git://h.example/o/r?token=SECRET",
+    "git://h.example/o/r?token=SECRET",
+    "git@h.example:o/r?token=SECRET",
+    # An escaped one in a url git decodes is the same sent path.
+    "ssh://h.example/o/r%3Ftoken=SECRET",
+])
+def test_a_question_mark_in_a_path_git_sends_declines(url):
+    """An ssh, git:// or scp remote has no query part: git sends the `?`
+    and what follows as part of the path, so it would land in the id, and
+    what follows can be a credential. It declines as a `;` does, with its
+    own reason, which never echoes the url. RED WHEN the `?` is escaped
+    into the id (`h.example/o/r%3Ftoken=SECRET`)."""
+    assert pi.normalize_remote_url(url) is None
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None)
+    assert pi.unrepresentable_detail(url) == QUESTION_MARK_DETAIL
+
+
+HASH_DETAIL = "its path holds a '#', which can carry a credential"
+
+
+@pytest.mark.parametrize("url", [
+    "ssh://h.example/o/r#token=SECRET",
+    "git+ssh://h.example/o/r#token=SECRET",
+    "ssh+git://h.example/o/r#token=SECRET",
+    "git://h.example/o/r#token=SECRET",
+    "git@h.example:o/r#token=SECRET",
+    # An escaped one in a url git decodes is the same sent path.
+    "ssh://h.example/o/r%23token=SECRET",
+])
+def test_a_hash_in_a_path_git_sends_declines(url):
+    """An ssh, git:// or scp remote has no fragment part either: git sends
+    the `#` and what follows as part of the path, the same credential
+    shape as a `?`, so it declines the same way with its own reason.
+    RED WHEN the `#` is escaped into the id
+    (`h.example/o/r%23token=SECRET`)."""
+    assert pi.normalize_remote_url(url) is None
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None)
+    assert pi.unrepresentable_detail(url) == HASH_DETAIL
+
+
+@pytest.mark.parametrize("url, expected", [
+    # scp sends `%3F` and `%23` as written: a literal percent sign, no
+    # question mark and no hash.
+    ("git@h.example:o/r%3Fx", "h.example/o/r%253Fx"),
+    ("git@h.example:o/r%23x", "h.example/o/r%2523x"),
+])
+def test_control_other_characters_in_a_sent_path_keep_their_id(url, expected):
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_CANONICAL, expected)
+
+
+def test_control_an_http_query_keeps_its_own_reason():
+    assert pi.unrepresentable_detail("https://h.example/o/r?token=SECRET") == (
+        "the origin url carries a query or fragment ('?' or '#'), which names no repository"
+    )

@@ -12,6 +12,12 @@ call with its whole environment, and failing when a sentinel reaches one. A
 variable the rig itself passed in unchanged is the rig's value, not one the
 CLI handed to git, so only the variables the CLI set or changed are judged.
 
+The git log is cleared before each command and read as soon as the command
+exits. That is the whole of the command's git calls because every one is a
+`subprocess.run` the command waits for: the memory scripts start no thread
+and no child they do not wait for, which
+`test_no_memory_script_starts_work_that_outlives_its_command` holds.
+
 `ROUTES` lists what runs: every command of the memory CLI's parser, by each
 flag that changes what it reads (setup; save with `--claude-md-root`, with
 `--no-sync` and with its default root; search plain, with `--current-file`
@@ -54,7 +60,6 @@ import contextlib
 import json
 import os
 import shutil
-import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -62,6 +67,7 @@ from pathlib import Path
 import pytest
 from fixtures.claude_md_seed import seed_claude_md
 from fixtures.identity_git import make_repo, start_after_description
+from scripts.database import sqlite3  # the store's own SQLite copy: a second one beside it corrupts its WAL
 from shared.pact_context import PRUNE_LEDGER_NAME, project_slug
 
 PLUGIN = Path(__file__).resolve().parent.parent
@@ -250,9 +256,10 @@ def rig(tmp_path_factory):
         CLAUDE_PROJECT_DIR=str(repo), CLAUDE_CODE_SESSION_ID=CURRENT_SESSION,
         PYTHONPATH=str(sitedir), Q76_READ_LOG=str(read_log), Q76_READ_ROOT=str(config),
     )
-    runs = []
+    runs, commands = [], []
 
     def run(label, *argv, stdin=None, session=CURRENT_SESSION):
+        commands.append(tuple(map(str, argv[:2])) if argv[0] == "project-id" else (str(argv[0]),))
         git_log.unlink(missing_ok=True)
         done = subprocess.run(
             [sys.executable, str(CLI), *map(str, argv),
@@ -346,12 +353,67 @@ def rig(tmp_path_factory):
     run("rekey --from (legacy, explicit --to)", "project-id", "rekey", "--from", "proj",
         "--to", canonical)
     return {
-        "runs": runs, "recorded": recorded, "read_log": read_log, "base": base,
+        "runs": runs, "commands": commands, "recorded": recorded, "read_log": read_log, "base": base,
         "documents": documents, "claude_md": claude_md,
         "records": {"legacy live session record": legacy_live,
                     "legacy session record naming another directory": legacy_elsewhere,
                     "prune ledger": ledger, "disagreeing session record": disagreeing_record},
     }
+
+
+def _parser_commands() -> set:
+    """Every command of the memory CLI's parser, as the words that select
+    it: `("save",)`, `("project-id", "rekey")`."""
+    import argparse
+
+    from scripts import cli
+
+    def choices(parser):
+        return next(
+            action.choices for action in parser._actions
+            if isinstance(action, argparse._SubParsersAction)
+        )
+
+    found = set()
+    for name, sub in choices(cli.build_parser()).items():
+        try:
+            found |= {(name, inner) for inner in choices(sub)}
+        except StopIteration:
+            found.add((name,))
+    return found
+
+
+def test_the_rig_runs_every_command_of_the_parser(rig):
+    """`ROUTES` is written by hand. RED WHEN the parser gains a command the
+    rig does not run, so the leak check never sees it."""
+    commands = _parser_commands()
+    assert ("save",) in commands and ("project-id", "rekey") in commands  # the reader finds both levels
+    assert set(rig["commands"]) == commands
+
+
+def test_no_memory_script_starts_work_that_outlives_its_command():
+    """The rig reads the git log as soon as the CLI exits, so a git call from
+    a child or thread still running then would be missed. RED WHEN a memory
+    script names a way to start one. A name reached by `getattr` or through
+    another module is not read."""
+    import ast
+
+    starters = {
+        "Popen", "fork", "forkpty", "Thread", "Timer", "Process", "Pool",
+        "ThreadPoolExecutor", "ProcessPoolExecutor", "create_subprocess_exec",
+        "create_subprocess_shell", "start_new_thread", "posix_spawn", "posix_spawnp",
+    }
+    scripts = sorted(CLI.parent.glob("*.py"))
+    assert CLI in scripts and len(scripts) > 5
+    found = []
+    for path in scripts:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            name = getattr(node, "attr", None) or getattr(node, "id", None)
+            if name in starters or (isinstance(name, str) and name.startswith("spawn")):
+                found.append(f"{path.name}:{node.lineno}: {name}")
+            if isinstance(node, ast.alias) and node.name.rsplit(".", 1)[-1] in starters:
+                found.append(f"{path.name}:{node.lineno}: {node.name}")
+    assert found == []
 
 
 def test_no_store_work_value_reaches_a_git_command(rig):

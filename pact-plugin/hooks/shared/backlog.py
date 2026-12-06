@@ -242,6 +242,15 @@ def _memory_dir_override_error() -> type:
     return config.MemoryDirOverrideError
 
 
+def _is_memory_dir_override_error(exc: BaseException) -> bool:
+    """Whether `exc` is that error. A memory package that cannot be imported
+    answers False, so the exception being handled is the one that leaves."""
+    try:
+        return isinstance(exc, _memory_dir_override_error())
+    except Exception:
+        return False
+
+
 def _project_name() -> Optional[str]:
     """This location's pre-change project name, detected once per input."""
     detector = _memory_api().PACTMemory.detect_project_basename
@@ -1529,6 +1538,10 @@ def _origin_repo_slug(project_path: Any = None) -> Optional[Tuple[str, str]]:
     anchor = _git_anchor(project_path)
     if anchor is None:
         return None
+    # A private name of the sibling module, imported at call time. A rename
+    # there fails here on the first call, which tests/test_backlog.py makes
+    # against a real repository
+    # (`test_the_origin_slug_is_this_projects_whatever_git_dir_says`).
     from shared.project_scope import _rev_parse_path
 
     try:
@@ -2346,9 +2359,13 @@ def _main(args: argparse.Namespace, backlog_dir: Optional[Path], held: _HeldWarn
         held.replay()
         print(f"refused: {exc}", file=sys.stderr)
         return _EXIT_REFUSED
-    except _memory_dir_override_error() as exc:
+    except Exception as exc:
         # The project name's last rung reads the user's memory settings; an
         # override that names no directory is the caller's to fix, not a crash.
+        # The class is looked up here, not in the `except` clause: a lookup
+        # that fails there would replace the exception being handled.
+        if not _is_memory_dir_override_error(exc):
+            raise
         held.replay()
         print(f"refused: {exc} Nothing was written.", file=sys.stderr)
         return _EXIT_REFUSED

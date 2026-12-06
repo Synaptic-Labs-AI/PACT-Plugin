@@ -33,14 +33,16 @@ def _linked_loop(tmp_path, target):
 
 def test_the_3_13_stand_in_resolves_the_links_before_a_loop(tmp_path, monkeypatch):
     """Control for the shared 3.13 stand-in: a loop behind a link comes back
-    with the link resolved and the loop as spelled, as CPython 3.13 answers
-    (`os.path.realpath`), not as spelled whole."""
-    import os
-
+    with the link resolved and the loop as spelled, as CPython 3.13 answers,
+    not as spelled whole. The expected path is built from the link's target,
+    which holds no loop, so it does not pass through the stand-in's own
+    answer for a loop."""
+    target = tmp_path / "real" / "target"
+    looped = _linked_loop(tmp_path, target)
+    expected = target.resolve() / "loop-a"
     _resolve_as_python_3_13(monkeypatch)
-    looped = _linked_loop(tmp_path, tmp_path / "real" / "target")
-    assert looped.resolve() == (tmp_path / "real" / "target" / "loop-a").resolve(strict=False).parent / "loop-a"
-    assert str(looped.resolve()) == os.path.realpath(looped)
+    assert looped.resolve() == expected
+    assert looped.resolve() != looped.absolute()  # the link was resolved
 
 
 def test_a_looped_path_through_a_link_is_no_submodule_admin_dir(tmp_path, python):

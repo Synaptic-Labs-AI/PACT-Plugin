@@ -576,38 +576,116 @@ def _function(tree, qualified: str):
     return found
 
 
-def _names_called(function) -> set:
-    called = set()
-    for node in ast.walk(function):
-        if isinstance(node, ast.Call):
-            func = node.func
-            called.add(func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None))
-    return called
-
-
-def _defs(*trees) -> dict:
-    """{name: def} for every function and method of the given modules."""
+def _defs(trees: dict) -> dict:
+    """{(module, qualified name): def} for every top-level function and every
+    method of a top-level class of the given modules, so two functions of
+    one name in different modules or classes are two entries."""
     found = {}
-    for tree in trees:
-        for node in ast.walk(tree):
+    for module, tree in trees.items():
+        for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                found.setdefault(node.name, node)
+                found[(module, node.name)] = node
+            elif isinstance(node, ast.ClassDef):
+                for item in node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        found[(module, f"{node.name}.{item.name}")] = item
     return found
 
 
-def _reaches(function, target: str, defs: dict, depth: int = 4) -> bool:
-    """Whether `function` calls `target`, directly or through the modules'
-    own functions, within `depth` calls."""
-    seen, frontier = set(), [function]
+def _callees(key, defs: dict) -> set:
+    """The entries of `defs` the function `key` calls, each call resolved by
+    its receiver: a bare name is a function of the same module, or of
+    another given module when this one defines none of that name; `self.m()`
+    is a method of the function's own class; `module.f()` is that module's
+    function; `Class.m()` and `x.m()` where this function bound `x = Class(...)`
+    are that class's method.
+
+    NOT FOLLOWED: a call on any other receiver (a parameter, an attribute, a
+    call's result), a nested function, and a function handed on as a value.
+    A route that exists only through one of those is reported as no route,
+    so a consumer that stops reaching the target that way fails here."""
+    module, qualified = key
+    owner = qualified.rpartition(".")[0]
+    modules = {name for name, _qualified in defs}
+    classes = {name.split(".")[0]: mod for mod, name in defs if "." in name}
+    built = {}
+    for node in ast.walk(defs[key]):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            made = node.value.func
+            name = made.attr if isinstance(made, ast.Attribute) else getattr(made, "id", None)
+            if name in classes:
+                built.update({target.id: name for target in node.targets if isinstance(target, ast.Name)})
+    found = set()
+    for node in ast.walk(defs[key]):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name):
+            found.update([(mod, func.id) for mod in (module, *sorted(modules - {module})) if (mod, func.id) in defs][:1])
+        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            receiver = func.value.id
+            if receiver in ("self", "cls") and owner:
+                found.add((module, f"{owner}.{func.attr}"))
+            elif receiver in modules:
+                found.add((receiver, func.attr))
+            elif built.get(receiver, receiver) in classes:
+                name = built.get(receiver, receiver)
+                found.add((classes[name], f"{name}.{func.attr}"))
+    return {callee for callee in found if callee in defs}
+
+
+def _reaches(key, target, defs: dict, depth: int = 4) -> bool:
+    """Whether the function `key` calls the function `target` (both
+    `(module, qualified name)`), directly or through the given modules'
+    own functions as `_callees` resolves them, within `depth` calls."""
+    seen, frontier = {key}, [key]
     for _ in range(depth):
         called = set()
         for node in frontier:
-            called |= _names_called(node)
+            called |= _callees(node, defs)
         if target in called:
             return True
-        frontier = [defs[name] for name in called - seen if name in defs]
+        frontier = sorted(called - seen)
         seen |= called
     return False
+
+
+def _keeps_the_verdict(function) -> bool:
+    """Whether `function` binds what `self._bucket_verdict(...)` returns and
+    stores that name as `self._legacy_verdict`: the verdict is kept, not
+    computed and dropped."""
+    bound, kept = set(), False
+    for node in ast.walk(function):
+        if not isinstance(node, ast.Assign):
+            continue
+        value = node.value
+        if isinstance(value, ast.Call) and getattr(value.func, "attr", None) == "_bucket_verdict":
+            bound.update(target.id for target in node.targets if isinstance(target, ast.Name))
+    for node in ast.walk(function):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name) and node.value.id in bound:
+            kept = kept or any(getattr(target, "attr", None) == "_legacy_verdict" for target in node.targets)
+    return kept
+
+
+def _reads_the_kept_verdict(function) -> bool:
+    """Whether `function` reads `_legacy_verdict`, as an attribute or through
+    `getattr` with that constant."""
+    for node in ast.walk(function):
+        if isinstance(node, ast.Attribute) and node.attr == "_legacy_verdict" and isinstance(node.ctx, ast.Load):
+            return True
+        if (
+            isinstance(node, ast.Call) and getattr(node.func, "id", None) == "getattr"
+            and len(node.args) > 1 and getattr(node.args[1], "value", None) == "_legacy_verdict"
+        ):
+            return True
+    return False
+
+
+def _script_trees() -> dict:
+    from scripts import cli
+
+    return {name: ast.parse(Path(mod.__file__).read_text(encoding="utf-8"))
+            for name, mod in (("memory_api", memory_api), ("cli", cli))}
 
 
 @pytest.mark.parametrize("module, qualified", [
@@ -615,15 +693,53 @@ def _reaches(function, target: str, defs: dict, depth: int = 4) -> bool:
     ("cli", "_project_id_rekey"),
 ])
 def test_s1_every_consumer_takes_the_one_verdict(module, qualified):
-    """Each consumer reaches decide_bucket through the module's own functions,
-    and none compares the retired gate's outcome string."""
-    from scripts import cli
-
-    trees = {name: ast.parse(Path(mod.__file__).read_text(encoding="utf-8"))
-             for name, mod in (("memory_api", memory_api), ("cli", cli))}
+    """Each consumer reaches decide_bucket through the modules' own functions
+    and uses what it answers: the scope read stores the verdict, the rekey
+    reads the stored one. None compares the retired gate's outcome string.
+    RED WHEN a consumer no longer reaches the decision, or reaches it and
+    drops the answer."""
+    trees = _script_trees()
+    defs = _defs(trees)
+    assert _reaches((module, qualified), ("memory_api", "decide_bucket"), defs), qualified
+    assert _keeps_the_verdict(defs[("memory_api", "PACTMemory._read_project_scopes")])
+    if module == "cli":
+        assert _reads_the_kept_verdict(defs[(module, qualified)]), qualified
     function = _function(trees[module], qualified)
-    assert _reaches(function, "decide_bucket", _defs(*trees.values())), qualified
     assert _outcome_comparisons(function) == [], qualified
+
+
+def test_s1_a_route_is_followed_by_receiver_not_by_bare_name():
+    """Control for the reachability reader. RED WHEN a call on an unknown
+    receiver (`rows.list()`) counts as a call of a method of that name, a
+    same-named function of another module stands in for this module's, or a
+    verdict that is computed and dropped counts as kept."""
+    trees = {
+        "one": ast.parse(
+            "def decide():\n    pass\n"
+            "def helper():\n    decide()\n"
+            "class Store:\n"
+            "    def list(self):\n        helper()\n"
+            "    def through_self(self):\n        self.list()\n"
+            "    def unknown_receiver(self, rows):\n        rows.list()\n"
+        ),
+        "two": ast.parse(
+            "def helper():\n    pass\n"
+            "def own_helper():\n    helper()\n"
+            "def builds():\n    store = Store()\n    store.list()\n"
+            "def by_module():\n    one.helper()\n"
+        ),
+    }
+    defs, target = _defs(trees), ("one", "decide")
+    reached = {key for key in defs if _reaches(key, target, defs)}
+    assert reached == {
+        ("one", "helper"), ("one", "Store.list"), ("one", "Store.through_self"),
+        ("two", "builds"), ("two", "by_module"),
+    }
+    kept = ast.parse("def f(self):\n    verdict = self._bucket_verdict(c)\n    self._legacy_verdict = verdict\n")
+    dropped = ast.parse("def f(self):\n    self._bucket_verdict(c)\n    self._legacy_verdict = None\n")
+    assert _keeps_the_verdict(kept) is True and _keeps_the_verdict(dropped) is False
+    assert _reads_the_kept_verdict(ast.parse('getattr(memory, "_legacy_verdict", None)')) is True
+    assert _reads_the_kept_verdict(ast.parse("memory._legacy_verdict = None")) is False
 
 
 def test_s1_the_retired_gate_is_defined_and_named_nowhere():
@@ -865,6 +981,18 @@ def row_a23c(tmp_path, canonical):
     return Layout(root, tmp_path / "store.db", files=files)
 
 
+def row_a23d(tmp_path, canonical):
+    """The control for the row above: the same layout with the enclosing
+    worktree's `.git` file left readable. Its pre-change name is then known
+    (`main`, not the bucket's), so the row is no other checkout's of this
+    name and the bucket stays unproven, not excluded."""
+    main = make_repo(tmp_path / "m" / "main")
+    worktree = make_worktree(main, tmp_path / "wt" / "feat")
+    files = [_touch(worktree / "src.py")]
+    root = _repo(worktree / "vendor" / B, canonical)
+    return Layout(root, tmp_path / "store.db", files=files)
+
+
 def row_a24(tmp_path, canonical):
     """A row under the root and a row under <home>/.config/B (no marker)."""
     root = _repo(tmp_path / "work" / B, canonical)
@@ -949,6 +1077,7 @@ AMENDED_ROWS = [
     (row_a23, None, FOLDER_OK),
     (row_a23b, None, FOLDER_OK),
     (row_a23c, EXCLUDED_FOREIGN, FOLDER_OK),
+    (row_a23d, NO_SESSION, FOLDER_OK),
     (row_a24, VERIFIED, FOLDER_OK),
     (row_a25, VERIFIED, FOLDER_OK),
     (row_a25b, NO_SESSION, FOLDER_OK),

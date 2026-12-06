@@ -776,7 +776,7 @@ def _origin_host(value: str) -> Optional[str]:
             return authority.partition("]")[0] + "]"
         return authority.rpartition(":")[0] if ":" in authority else authority
     match = _scp_match(value)
-    return match.group("host") if match is not None else None
+    return _scp_host_port(match)[0] if match is not None else None
 
 
 def _plain_origin(url: str) -> Optional[str]:
@@ -861,6 +861,14 @@ def _normalize_segment(raw: str) -> Optional[str]:
             out.append(canonical_escape(hex_pair))
             index += 3
             continue
+        # A ';', A '?' AND A '#' DECLINE, so a credential never lands in an
+        # id: a ';' path parameter in any url, and a '?' or '#' in the path
+        # git sends for an ssh, git:// or scp remote
+        # (`ssh://host/o/r?token=SECRET`, `ssh://host/o/r#token=SECRET`),
+        # which has no query or fragment part, so the character and what
+        # follows would be kept as part of the name. Those callers leave the
+        # '?' and '#' raw for this branch (`_escape_sent_path` with `keep`);
+        # an http(s) url with a query or fragment never reaches here.
         if char in _SEGMENT_RAW_CHARS and char != ";":
             out.append(char)
         elif ord(char) > 0x7F:
@@ -908,7 +916,7 @@ def _ssh_path_as_git_sends_it(path: str) -> Optional[str]:
     sent = _decoded_sent_path(path)
     if _has_control_character(sent):
         return None
-    return _escape_sent_path(sent)
+    return _escape_sent_path(sent, keep="?#")
 
 
 def _strip_path_suffixes(path: str) -> str:
@@ -1074,7 +1082,9 @@ def _identifier(host: str, port: str, segments: list) -> str:
 
 def _strip_one_terminator(url: str) -> str:
     """Drop exactly one trailing line ending (`\n` or `\r\n`), as git
-    writes it.
+    writes it. For the readers that only describe an origin
+    (`_is_network_shaped`, `ssh_alias_detail`); `normalize_remote_url` does
+    not call it: there a trailing newline is part of the url, which declines.
 
     A broad `.strip()` is deliberately NOT used: it would widen the grammar
     for every future form, and a remote with a trailing space must never be
@@ -1111,6 +1121,22 @@ def _scp_match(value: str) -> Optional["re.Match[str]"]:
     ):
         return None
     return match
+
+
+def _scp_host_port(match: "re.Match[str]") -> tuple:
+    """(host, port) of an scp match, as git reads it; port is None when none
+    is named. A bracketed host holding no colon is a host name, and one
+    holding exactly one colon is a host name and a port (measured, git
+    2.56.1: `git@[example.com:2222]:o/r` runs ssh with `-p 2222
+    git@example.com`, and `[example.com]` with no `-p`), so the name is
+    returned without the brackets and the port as written, valid or not
+    (`_git_cannot_use` judges it). Any other host, an IPv6 literal included
+    (two colons or more), is returned as written with no port."""
+    host = match.group("host")
+    if host.startswith("[") and host.count(":") <= 1:
+        name, colon, port = host[1:-1].partition(":")
+        return name, (port if colon else None)
+    return host, None
 
 
 def _git_reads_as_scp(value: str) -> bool:
@@ -1339,9 +1365,20 @@ def normalize_remote_url(url: object) -> Optional[str]:
             # Neither a URL nor scp syntax: indistinguishable from a relative
             # local path, which is NO PORTABLE ORIGIN.
             return None
-        host = _url_host(scp_match.group("host"))
+        scp_host, port = _scp_host_port(scp_match)
+        host = _url_host(scp_host)
         if host is None:
             return None
+        # A bracketed host's port (`[host:2222]:path`), written as a url's is,
+        # with ssh's own default dropped.
+        if port is None:
+            port = ""
+        elif not _valid_port(port):
+            return None
+        else:
+            port = _port_text(port)
+            if port == "22":
+                port = ""
         # RELATIVE AND ABSOLUTE SCP PATHS ARE DELIBERATELY ONE ID.
         # `git@host:srv/repo`, `git@host:/srv/repo` and `ssh://git@host/srv/repo`
         # all become `host/srv/repo`. On a forge the path is virtual and the
@@ -1389,15 +1426,18 @@ def normalize_remote_url(url: object) -> Optional[str]:
             # An ssh:// or git:// url's path is decoded and escaped again, so
             # the same path there is `%40` and has an id (`ssh://host/o/r@x`
             # is `host/o/r%40x`); the scp and http(s) spellings decline.
-            scp_path = _escape_sent_path(scp_path, keep="@")
+            # A `?` and a `#` stay raw too and decline in every spelling.
+            scp_path = _escape_sent_path(scp_path, keep="@?#")
         else:
             # Azure decodes the path itself, so a `%` keeps its meaning, but a
             # raw space or other character is sent as written and escaped as
             # the ssh:// spelling of the same path is.
-            scp_path = _escape_sent_path(scp_path, keep_percent=True, keep="@")
+            scp_path = _escape_sent_path(scp_path, keep_percent=True, keep="@?#")
         if scp_path is None:
             return None
-        github_unserved = _github_does_not_serve(scp_path)
+        github_unserved = _github_does_not_serve(scp_path) or _github_endpoint_unserved(
+            "ssh", host, port
+        )
         path = _strip_path_suffixes(scp_path)
         segments = _split_path(path)
         if not segments:
@@ -1410,7 +1450,7 @@ def normalize_remote_url(url: object) -> Optional[str]:
         # the same endpoint, and the grammar allows a single segment;
         # declining the scp spelling while accepting the URL spelling would
         # split one repository into two ids.
-        identifier = _identifier(host, "", segments)
+        identifier = _identifier(host, port, segments)
 
     if len(identifier) > _max_id_length():
         _OVER_LENGTH.set(True)
@@ -1617,7 +1657,8 @@ def _git_cannot_use(url: str) -> bool:
     text holds (`a_b`, `-x`, `git@host:x`, a path), and whatever comes
     first: a leading BOM, any leading whitespace (a space, a tab, U+00A0,
     U+3000) or a control character before the scheme is refused the same
-    way (git 2.43). So is a url of a scheme an id is read from whose port is
+    way (git 2.43). So is a url of a scheme an id is read from, or an scp
+    form with a bracketed host (`[host:port]:path`), whose port is
     not one git can connect to (`_valid_port`): curl rejects it before
     connecting, port 0 never connects, and ssh and git's daemon client take
     `host:abc` as a host name no resolver answers. So is a url or scp form
@@ -1635,7 +1676,13 @@ def _git_cannot_use(url: str) -> bool:
     if _invalid_namespace(value):
         return True
     if "://" not in value:
-        return False
+        # A BRACKETED SCP HOST NAMING A PORT git cannot connect to
+        # (`git@[host:0]:o/r`, `[host:abc]:o/r`, `[host:]:o/r`): git treats it
+        # as it treats a url's (measured, git 2.56.1: `-p 0`, or `host:abc`
+        # handed to ssh as the host name).
+        scp = _scp_match(value)
+        port = _scp_host_port(scp)[1] if scp is not None else None
+        return port is not None and not _valid_port(port)
     scheme = _SCHEME_PREFIX_RE.match(value)
     if scheme is None:
         return True
@@ -1802,9 +1849,10 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
                 if not (host.isascii() and _valid_host(host.lower())):
                     return "its host is not a valid host name"
             return None
-        authority = scp_match.group("host")
-    # Only a url whose '?' or '#' starts a query or fragment declines on it: an
-    # scp, ssh or git:// path holds them as ordinary characters.
+        authority, scp_port = _scp_host_port(scp_match)
+    # A url whose '?' or '#' starts a query or fragment declines on it. An
+    # scp, ssh or git:// remote has neither part, and a '?' or '#' in its
+    # path declines below, as a ';' does.
     if (
         scheme_match is not None
         and scheme_match.group("scheme").lower() not in _DECODED_PATH_SCHEMES
@@ -1819,12 +1867,18 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
         sent = scp_match.group("path")
     if ";" in sent:
         return "its path holds a ';' path parameter, which can carry a credential"
+    if "?" in sent:
+        return "its path holds a '?', which can carry a credential"
+    if "#" in sent:
+        return "its path holds a '#', which can carry a credential"
     authority = authority.rpartition("@")[2]
     if authority.startswith("["):
         host, _, rest = authority.partition("]")
         host, port = host + "]", rest[1:] if rest.startswith(":") else ""
-    elif scheme_match is not None:
-        host, _, port = authority.partition(":")
+    elif scheme_match is not None and ":" in authority:
+        # At the LAST colon, as the grammar splits it: `host:80:90` is the
+        # host `host:80`, which is no host name.
+        host, _, port = authority.rpartition(":")
     else:
         host, port = authority, ""
     if not host.isascii():
@@ -1839,13 +1893,15 @@ def unrepresentable_detail(url: Optional[str]) -> Optional[str]:
         return None
     if not _valid_host(host):
         return "its host is not a valid host name"
-    detail_scheme = scheme_match.group("scheme").lower() if scheme_match is not None else None
+    if scheme_match is not None:
+        detail_scheme = scheme_match.group("scheme").lower()
+    else:
+        # An scp form is ssh, with the port its bracketed host names.
+        detail_scheme, port = "ssh", scp_port or ""
     detail_port = port.lstrip("0") or ("0" if port else "")
     if detail_port == str(_scheme_default_port(detail_scheme)):
         detail_port = ""  # the scheme's own default, as the grammar drops it
-    if host in _GITHUB_HOSTS and detail_scheme is not None and _github_endpoint_unserved(
-        detail_scheme, host, detail_port
-    ):
+    if host in _GITHUB_HOSTS and _github_endpoint_unserved(detail_scheme, host, detail_port):
         return (
             "GitHub serves nothing on that transport and port (https and http "
             "on github.com or www.github.com at their default port, ssh on port "
@@ -1897,8 +1953,9 @@ def ssh_alias_detail(url: Optional[str]) -> Optional[str]:
     alias, or None: a host with no dot (not a fully qualified name), or one
     that starts with `github.com` followed by a character other than a dot
     (`git@github.com-work:o/r`), which gets the github.com example. A fully qualified host that merely contains "github" (a GitHub
-    Enterprise host such as `github.mycorp.com`) gets none. A url origin of
-    any scheme whose id keeps a port (`ssh://git@host:2222/o/r` gives
+    Enterprise host such as `github.mycorp.com`) gets none. An origin of
+    any form whose id keeps a port (`ssh://git@host:2222/o/r` and
+    `git@[host:2222]:o/r` give
     `host:2222/o/r`, `https://host:8443/o/r` gives `host:8443/o/r`) gets
     `PORT_SPLIT_DETAIL`, since the same repository over another transport has
     another id; a port that folds away (a scheme's default) gets none."""
@@ -1916,20 +1973,20 @@ def ssh_alias_detail(url: Optional[str]) -> Optional[str]:
         scp_match = _scp_match(value)
         if scp_match is None:
             return None
-        host = scp_match.group("host")
+        host = _scp_host_port(scp_match)[0]
     if not host.isascii():
         return None
     host = host.lower()
     if not host or host.startswith("[") or host in ("github.com", "www.github.com", _GITHUB_SSH_443_HOST):
         # No alias note for these, but a port the id keeps is still noted.
-        return _port_split_detail(value) if scheme_match is not None else None
+        return _port_split_detail(value)
     if host.startswith("github.com") and host[len("github.com"):][:1] not in ("", "."):
         # `github.com-work` is an alias; `github.com.evil.example` is a real,
         # fully qualified host that only starts with the name.
         return SSH_ALIAS_GITHUB_DETAIL
     if "." not in host:
         return SSH_ALIAS_DETAIL
-    return _port_split_detail(value) if scheme_match is not None else None
+    return _port_split_detail(value)
 
 
 def _port_split_detail(value: str) -> Optional[str]:
@@ -2009,7 +2066,10 @@ def read_origin(git_dir: Path, own_dir: Optional[Path] = None) -> OriginRead:
     repository's own config file (`<git_dir>/config`); values git reads from
     files that config includes are skipped, wherever they sit. With no
     include before it, that is the url git fetches from; later values are
-    push urls.
+    push urls. With an include before it that sets an origin, git fetches
+    from the included url and the id still follows the own file's, by
+    intent: an included file is machine-local, and the id must be the same
+    in every checkout of the repository.
 
     INCLUDED VALUES ARE SKIPPED, AND WITH NO VALUE FROM THE OWN FILE THE READ
     IS `not_own_file`, WHICH THE CALLER DECLINES. Read through `--git-dir
@@ -2207,7 +2267,12 @@ def read_user_setting(config_path: Path, ignored: Optional[list] = None) -> Opti
     folded as a pin is, and one a pin would refuse is None, with `{path, reason}` (the pin's reason:
     `path_parameter`, `not_canonical`, ...) appended to `ignored` when a
     list is given, the disclosure an ignored pin gets. A
-    folder-name value is returned as written.
+    folder-name value is returned as written. Any value longer than an id
+    (`too_long`) or holding a control character or lone surrogate
+    (`control_chars`), and a `config.json` that is a symlink or any other
+    non-regular file (`not_regular`), is disclosed the same way. A file
+    that is absent, unreadable, over the size cap or not a JSON object with
+    a non-empty string `project_id` sets nothing and is not disclosed.
 
     The user-scope fallback for a session with no repository at all. Applied
     by the caller only when no repository is found, so a repo-scoped override
@@ -2223,9 +2288,14 @@ def read_user_setting(config_path: Path, ignored: Optional[list] = None) -> Opti
     the setting.
     """
     path = Path(config_path)
+
+    def refused(reason: str) -> None:
+        if ignored is not None:
+            ignored.append({"path": str(path), "reason": reason})
+
     try:
         if not stat.S_ISREG(os.lstat(path).st_mode):
-            return None
+            return refused("not_regular")
         fd = os.open(
             path,
             os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -2233,7 +2303,7 @@ def read_user_setting(config_path: Path, ignored: Optional[list] = None) -> Opti
         )
         with open(fd, "rb") as handle:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return None
+                return refused("not_regular")
             data = handle.read(_MAX_USER_SETTING_BYTES + 1)
         if len(data) > _MAX_USER_SETTING_BYTES:
             return None
@@ -2243,13 +2313,18 @@ def read_user_setting(config_path: Path, ignored: Optional[list] = None) -> Opti
     if not isinstance(payload, dict):
         return None
     value = payload.get("project_id")
-    if not isinstance(value, str) or not value or len(value) > _max_id_length():
+    if not isinstance(value, str) or not value:
         return None
+    # A VALUE THAT IS SET AND REFUSED IS DISCLOSED, by a pin's reasons.
+    if len(value) > _max_id_length():
+        return refused("too_long")
     try:
         _, validate_identifier_for_write = _server_identity_impl()
         validate_identifier_for_write(value)
-    except (ImportError, ValueError):
+    except ImportError:
         return None
+    except ValueError:
+        return refused("control_chars")
     if "/" not in value:
         return value
     from .database import pin_file_value
@@ -3407,11 +3482,13 @@ def detect_id_for_root(
     An UNUSABLE override is carried in `override_ignored` and resolution
     CONTINUES: a bad file must not disable memory. Never raises.
     """
-    if root is None:
+    # A root holding a NUL byte names no folder: no id, a folder name included.
+    if root is None or "\0" in str(root):
         return RootIdentity(None, None, "declined", None)
     name = Path(root).name
     if common_dir is None:
         return RootIdentity(name, "basename", "basename", None)
+    common_dir = Path(common_dir)
 
     override = read_override(common_dir)
     override_ignored = None

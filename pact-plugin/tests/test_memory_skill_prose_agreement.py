@@ -11,7 +11,10 @@ a failure as something else. Each arm here binds one load-bearing clause.
 HOW THE ARMS READ THE PROSE. Markdown heading lines are dropped before any
 search, so a heading cannot satisfy its own clause. Backticks are removed and
 whitespace is collapsed on both sides, so a re-wrap or a backtick change does
-not red an arm, while a deleted or inverted clause does.
+not red an arm. Each pin is a substring: an arm reds when its pinned text
+is deleted or changed. A change to the same sentence outside the pinned text
+(a negation placed before it, a qualifier after it) is not seen, so a pin
+starts at its sentence's subject wherever the sentence is the claim.
 """
 
 import re
@@ -40,12 +43,15 @@ def _flatten(text: str) -> str:
 def _body_lines(path: Path) -> list:
     """The file's lines with every markdown heading line removed. A line
     inside a code fence (``` or ~~~) is kept whatever it starts with: a `#`
-    there is a shell comment, not a heading."""
-    lines, fenced = [], False
+    there is a shell comment, not a heading. A fence closes only on its own
+    marker: the other marker inside it is fence content."""
+    lines, fence = [], None
     for line in path.read_text(encoding="utf-8").splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        elif not fenced and re.match(r"#{1,6}(\s|$)", line.lstrip()):
+        stripped = line.lstrip()
+        marker = next((m for m in ("```", "~~~") if stripped.startswith(m)), None)
+        if marker is not None and fence in (None, marker):
+            fence = None if fence else marker
+        elif fence is None and re.match(r"#{1,6}(\s|$)", stripped):
             continue
         lines.append(line)
     return lines
@@ -59,6 +65,15 @@ def test_body_lines_keeps_a_hash_line_inside_either_fence(tmp_path):
     page = tmp_path / "page.md"
     page.write_text("# Title\n```\n# a\n```\n~~~\n# b\n~~~\ntext\n", encoding="utf-8")
     assert _body_lines(page) == ["```", "# a", "```", "~~~", "# b", "~~~", "text"]
+
+
+def test_body_lines_closes_a_fence_only_on_its_own_marker(tmp_path):
+    """RED WHEN a ~~~ line inside a ``` fence closes it: the `#` line after
+    it would be dropped as a heading, and the heading after the real close
+    would be kept as fence content."""
+    page = tmp_path / "page.md"
+    page.write_text("```\n~~~\n# kept\n```\n# Dropped\ntext\n", encoding="utf-8")
+    assert _body_lines(page) == ["```", "~~~", "# kept", "```", "text"]
 
 def _table_row(path: Path, first_cell: str) -> str:
     """The one table row whose first cell is `first_cell`, flattened."""
@@ -246,11 +261,25 @@ class TestExitCodeTableMatchesTheCli:
         assert "PYTEST_CURRENT_TEST" not in _table_row(SKILL, "2")
         assert "or a missing or invalid project-id option" in _table_row(SKILL, "2")
 
-    def test_three_is_a_store_fault_on_any_verb(self, tmp_path):
+    @pytest.mark.parametrize(
+        "verb",
+        (
+            ("list",),
+            ("search", "x"),
+            ("get", "a" * 32),
+            ("save", '{"context": "c"}'),
+            ("update", "a" * 32, '{"context": "c"}'),
+            ("delete", "a" * 32),
+            ("status",),
+            ("sync",),
+        ),
+        ids=lambda verb: verb[0],
+    )
+    def test_three_is_a_store_fault_on_any_verb(self, tmp_path, verb):
         store = tmp_path / "corrupt.db"
         store.write_bytes(b"this is not a sqlite database" * 64)
-        result = self._run(tmp_path, "list", "--db-path", str(store))
-        assert result.returncode == 3, result.stderr
+        result = self._run(tmp_path, *verb, "--db-path", str(store))
+        assert result.returncode == 3, (verb, result.stdout, result.stderr)
         row = _table_row(SKILL, "3")
         assert (
             "Operational fault on any verb: the store cannot be opened, read or "
@@ -418,10 +447,10 @@ class TestSecretaryProjectionKey:
 
     def test_a_hidden_bucket_on_sync_is_reported_to_the_lead(self):
         assert (
-            "When sync shows projected: 0, or its output carries a legacy_scope "
-            "or an earlier_ids list beside result, report that legacy_scope or "
-            "earlier_ids entry and the rekey command it names to the team-lead; "
-            "do not run that command yourself."
+            "When sync shows projected: 0, report that to the team-lead. When "
+            "its output carries a legacy_scope or an earlier_ids list beside "
+            "result, report that entry and the rekey command it names to the "
+            "team-lead; do not run that command yourself."
         ) in _body(SECRETARY)
 
     def test_the_resolver_restatement_is_gone(self):
@@ -597,11 +626,21 @@ class TestOverridePathIsNullWhenNoPinCanRemedy:
         assert "Its fields, then the decline remedies, follow the table" in row
         assert "Decline remedies. For gitfile_redirect, the CLI prints: " in _body(SKILL)
 
-    def test_the_redirect_remedy_is_the_code_remedy(self):
-        from scripts.memory_api import _REDIRECT_REMEDY
-
+    def test_the_redirect_remedy_is_the_one_the_cli_prints(self, null_rig):
+        """The remedy the skill quotes is compared with a real decline:
+        `project-id show` run in a folder whose `.git` file names another
+        repository's git directory. RED WHEN the CLI prints another remedy
+        for that decline than the one the skill quotes."""
+        cwd, declared, shimmed = null_rig.layouts[("gitfile_redirect", "redirect")]
+        shown = null_rig.run(["project-id", "show"], cwd, declared, shimmed)
+        assert '"reason": "gitfile_redirect"' in shown.stdout, (shown.stdout, shown.stderr)
         clause = self._clause()
-        assert 'For gitfile_redirect, the CLI prints: "' + _flatten(_REDIRECT_REMEDY) + '"' in clause
+        opening = 'For gitfile_redirect, the CLI prints: "'
+        quoted = clause[clause.index(opening) + len(opening):]
+        quoted = quoted[:quoted.index('"')]
+        assert quoted.startswith("Check that git can answer for this checkout"), quoted  # control
+        assert quoted.endswith("see the pact-memory skill."), quoted  # control: the whole remedy
+        assert quoted in _flatten(shown.stderr), shown.stderr
         assert "In this skill, that is the next sentence" not in _body(SKILL)
 
     def test_only_the_user_writes_the_separate_git_dir_pin(self):
@@ -855,7 +894,6 @@ class TestRekeyRemediesNameTheirTarget:
         # one does, with its placeholder in place of the value.
         documented = _body(SKILL)
         for flag, placeholder in (("--from=", "<id>"), ("--to=", "<canonical>"), ("--db-path=", "<store>")):
-            assert flag in rendered, flag
             assert f"{flag}{placeholder}" in documented, (flag, placeholder)
 
     def test_a_printed_command_carries_db_path_only_for_a_store_not_the_default(self, monkeypatch):
@@ -937,12 +975,11 @@ class TestRekeyRemediesNameTheirTarget:
         an empty --from bucket answers from_bucket_empty; both carry
         target_defaulted and legacy_verdict."""
         import json
-        from scripts.database import sqlite3
 
         from fixtures.identity_git import assert_outside_repository
-        from helpers import create_test_schema
         from scripts.cli import main
         from scripts.config import resolve_db_path
+        from scripts.database import db_connection, ensure_initialized
 
         assert_outside_repository(tmp_path)
         monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
@@ -959,9 +996,10 @@ class TestRekeyRemediesNameTheirTarget:
 
         absent = rekey()
         assert not resolve_db_path().exists()
-        conn = sqlite3.connect(str(resolve_db_path()))
-        create_test_schema(conn)
-        conn.close()
+        # The present store is built by the store's own initialiser, so the
+        # fields compared below are the ones a real store answers with.
+        with db_connection(resolve_db_path()) as conn:
+            ensure_initialized(conn)
         present = rekey()
         assert {key: absent.get(key) for key in ("store_absent", "from_bucket_empty")} == {
             "store_absent": True, "from_bucket_empty": True,
@@ -979,8 +1017,14 @@ class TestRekeyRemediesNameTheirTarget:
         assert {"from", "vectors_moved", "legacy_verdict"} <= documented, documented  # control
         assert documented <= set(present), sorted(documented - set(present))
 
-    def test_links_repointed_is_not_misdescribed(self):
-        assert "links_repointed counts old links examined" not in _body(SKILL)
+    def test_the_skill_does_not_describe_links_repointed(self):
+        """The skill names the rekey counters it explains and leaves
+        `links_repointed` to the envelope, so it cannot misdescribe it. RED
+        WHEN the skill starts describing the counter: point this arm at the
+        code's definition then."""
+        row = _rekey_rules()
+        assert "REKEY_REFUSED" in row  # control: the rekey rules were read
+        assert "links_repointed" not in _body(SKILL)
 
 
 class TestRepositorySessionsNeverWriteAFolderNameBucket:
@@ -1029,19 +1073,16 @@ class TestRepositorySessionsNeverWriteAFolderNameBucket:
         assert "LEGACY_BUCKET_WRITE_REFUSED" not in bad_input
 
     def test_the_remedy_is_the_one_the_refusal_prints(self, tmp_path, monkeypatch):
-        from scripts.database import sqlite3
-
         from fixtures.identity_git import assert_outside_repository, make_repo
-        from helpers import create_test_schema
+        from scripts.database import db_connection, ensure_initialized
         from scripts.memory_api import PACTMemory
 
         assert_outside_repository(tmp_path)
         monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
         monkeypatch.chdir(make_repo(tmp_path / "proj", remote="https://github.com/o/proj.git"))
         store = tmp_path / "store.db"
-        conn = sqlite3.connect(str(store))
-        create_test_schema(conn)
-        conn.close()
+        with db_connection(store) as conn:
+            ensure_initialized(conn)
         with pytest.raises(ValueError) as refusal:
             PACTMemory(session_id="s", db_path=store).save(
                 {"context": "x", "project_id": "proj"}, sync_to_claude=False
@@ -1355,6 +1396,30 @@ class TestUpdateCascadeQuarantineIsDocumented:
         assert exit_info.value.code == 0
         assert json.loads(capsys.readouterr().out)["result"]["last_cascade_skipped"] == 3
 
+    def test_a_real_update_carries_the_field(self, tmp_path, monkeypatch, capfd):
+        """`update` run by the CLI on a real memory in a real store carries
+        `last_cascade_skipped`: 0 when no file link was left behind. RED WHEN
+        the envelope drops the field or the update aborts."""
+        import json
+
+        from fixtures.identity_git import assert_outside_repository, make_repo
+        from scripts.cli import main
+        from scripts.database import db_connection, ensure_initialized
+        from scripts.memory_api import PACTMemory
+
+        assert_outside_repository(tmp_path)
+        monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+        monkeypatch.chdir(make_repo(tmp_path / "proj", remote="https://github.com/o/proj.git"))
+        store = tmp_path / "store.db"
+        with db_connection(store) as conn:
+            ensure_initialized(conn)
+        memory_id = PACTMemory(session_id="s", db_path=store).save({"context": "x"}, sync_to_claude=False)
+        with pytest.raises(SystemExit) as exit_info:
+            main(["update", memory_id, '{"context": "y"}', "--db-path", str(store)])
+        captured = capfd.readouterr()
+        assert exit_info.value.code == 0, captured
+        assert json.loads(captured.out)["result"]["last_cascade_skipped"] == 0, captured.out
+
 
 @pytest.fixture(scope="module")
 def null_rig(tmp_path_factory):
@@ -1529,8 +1594,10 @@ def null_cells(routed_matrix):
 class TestNullOverridePathIsMeasured:
     """When `override_path` is null is MEASURED, never restated.
 
-    Every cause the code defines (`DECLINE_REASONS`) is produced in every
-    layout that can produce it, and every resolver route in
+    Every cause the code defines (`DECLINE_REASONS`) is produced in each
+    layout `_layouts` builds for it (`ONE_LAYOUT_CAUSES` have a single
+    layout, so "null in every cell" is one layout's evidence for them), and
+    every resolver route in
     `identity_routes.ROUTES` is pointed at each cell. The detected decline
     decides: a cause that is null in every cell belongs in the SKILL's cause
     list, and a cell that nulls a cause which elsewhere carries a path is a
@@ -1545,6 +1612,9 @@ class TestNullOverridePathIsMeasured:
     """
 
     BAD_ORIGIN = "https://host/own%ZZr/repo.git"
+
+    # The causes `_layouts` builds in one layout only.
+    ONE_LAYOUT_CAUSES = {"broken_git_marker", "declaration_unresolved", "submodule_checkout"}
 
     # The SKILL clause states the location route as a PROPERTY of the cell,
     # measured per cell by git (see `points_at_outside_store`).
@@ -1685,6 +1755,8 @@ class TestNullOverridePathIsMeasured:
 
     @staticmethod
     def _always_null(matrix) -> set:
+        """The causes whose override path is null in every cell built for
+        them: for a cause in `ONE_LAYOUT_CAUSES` that is one layout."""
         causes = {cell[0] for cell in matrix}
         return {
             cause for cause in causes
@@ -1752,6 +1824,14 @@ class TestNullOverridePathIsMeasured:
 
         assert {cell[0] for cell in null_cells} == set(DECLINE_REASONS)
 
+    def test_the_causes_built_in_one_layout_are_the_named_ones(self, null_rig):
+        """RED WHEN a cause is measured on a single layout and the class text
+        does not say so."""
+        layouts = {}
+        for cause, layout in null_rig.layouts:
+            layouts.setdefault(cause, set()).add(layout)
+        assert {cause for cause, built in layouts.items() if len(built) == 1} == self.ONE_LAYOUT_CAUSES
+
     def test_the_documented_causes_are_the_always_null_causes(self, null_cells):
         assert self._documented_causes() == self._always_null(null_cells)
 
@@ -1811,35 +1891,55 @@ class TestNullOverridePathIsMeasured:
         disclose (a literal `source`, `label` or `decline_label`, a declared
         rung's label, the recorded label, and `_disclosed_source`'s returns),
         and the JSON example carries the field. RED WHEN a source the code
-        emits is undocumented, or the list names one it never emits."""
+        emits is undocumented, or the list names one it never emits.
+
+        WHAT IS READ: a value written at one of those sites as a string
+        literal, or as a module-level name bound to one. NOT READ: a value
+        computed any other way (a local variable, a call, a name imported
+        from another module); a source emitted only that way is outside this
+        arm."""
         import ast
         import re
 
         tree = ast.parse((SKILL.parent / "scripts" / "memory_api.py").read_text(encoding="utf-8"))
+        named = {
+            target.id: node.value.value
+            for node in tree.body
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+            for target in node.targets if isinstance(target, ast.Name)
+        }
+
+        def text(value):
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                return value.value
+            if isinstance(value, ast.Name):
+                return named.get(value.id)
+            return None
+
         emitted = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
                 for kw in node.keywords:
                     values = kw.value.values if isinstance(kw.value, ast.BoolOp) else [kw.value]
                     if kw.arg in ("source", "label", "decline_label"):
-                        emitted |= {v.value for v in values if isinstance(v, ast.Constant) and isinstance(v.value, str)}
+                        emitted |= {text(v) for v in values} - {None}
                 func = node.func
                 if isinstance(func, ast.Attribute) and func.attr == "_declared_dir_identity":
                     # `source` by position or by keyword; a call that passes neither fails here.
                     given = node.args[1] if len(node.args) > 1 else next(
                         (kw.value for kw in node.keywords if kw.arg == "source"), None)
                     assert given is not None, ast.unparse(node)
-                    if isinstance(given, ast.Constant):
-                        emitted.add(given.value)
+                    if text(given) is not None:
+                        emitted.add(text(given))
             if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and any(
                 isinstance(t, ast.Name) and t.id == "recorded_label" for t in node.targets
             ):
                 emitted.add(node.value.value)
             if isinstance(node, ast.FunctionDef) and node.name == "_disclosed_source":
                 emitted |= {
-                    r.value.value for r in ast.walk(node)
-                    if isinstance(r, ast.Return) and isinstance(r.value, ast.Constant)
-                }
+                    text(r.value) for r in ast.walk(node) if isinstance(r, ast.Return)
+                } - {None}
         assert {"origin remote", "remote helper", "unusable origin", "unresolved"} <= emitted, emitted
         raw = SKILL.read_text(encoding="utf-8")
         bullet = next(line for line in raw.splitlines() if line.startswith("- `source` says how the id was decided: "))
@@ -2108,8 +2208,11 @@ def override_read_matrix(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def override_cli_anchors(tmp_path_factory):
-    """{route: (in-process override, CLI-envelope override)} for the routes a
-    plain subprocess can take, on one read shape and one never-read shape."""
+    """{route: (in-process override, CLI-envelope override)} for the five
+    routes of the `plain` table below, each reached by a subprocess given only
+    a working directory and environment, on one read shape and one never-read
+    shape. The other routes of `identity_routes.ROUTES` need an in-process
+    patch and are not run through the CLI here."""
     import json
     import os
     import subprocess
@@ -2299,8 +2402,13 @@ class TestOverrideIsReadOnEveryRouteItIsSaidToBe:
         assert self.NO_GIT_DIR in self._sentence()
 
     def test_the_cli_envelope_reports_what_the_detection_set(self, override_cli_anchors):
-        """The in-process value is the one `project-id show` emits, on every
-        route a plain subprocess can take, for a read and a never-read shape."""
+        """The in-process value is the one `project-id show` emits, on the five
+        routes the fixture runs through the CLI, for a read and a never-read
+        shape."""
+        assert {route for _shape, route in override_cli_anchors} == {
+            "git root", "git root (subdirectory)", "CLAUDE_PROJECT_DIR",
+            "CLAUDE_PROJECT_DIR (subdirectory)", "cwd marker",
+        }
         differ = {key: pair for key, pair in override_cli_anchors.items() if pair[0] != pair[1]}
         assert differ == {}, f"the CLI envelope and the detection disagree: {differ}"
         assert any(pair[0] is not None for pair in override_cli_anchors.values())

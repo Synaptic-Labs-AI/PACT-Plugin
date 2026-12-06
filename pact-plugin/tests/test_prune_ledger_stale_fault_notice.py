@@ -100,6 +100,36 @@ def test_a_fixed_ledger_stops_the_notice_and_drops_the_record(start):
     assert os.listdir(slug_dir) == [SESSION]
 
 
+def test_a_record_whose_slug_folder_is_gone_is_dropped_without_a_notice(tmp_path):
+    """A slug folder that was deleted holds nothing to keep, so its record is
+    stale. The record sits under the project's spelled name here, whose folder
+    the start does not create (it creates the resolved name's). RED WHEN the
+    user is told to make a path writable inside a folder that is gone."""
+    config = tmp_path / "config"
+    real = tmp_path / "real"
+    real.mkdir()
+    project = tmp_path / "link"
+    project.symlink_to(real)
+    root = config / "pact-sessions"
+    root.mkdir(parents=True)
+    record = pact_context.prune_ledger_fault_path(root, "link")
+    record.write_text(CAUSE + "\n", encoding="utf-8")
+    assert pact_context.prune_ledger_writable(root, "link") is True
+    shown = _start_session(config, project, tmp_path)
+    assert "prune ledger" not in shown, shown
+    assert not record.exists()
+    assert not (root / "link").exists()
+
+
+def test_control_a_slug_folder_that_is_a_file_keeps_the_record(tmp_path):
+    """Only a folder that is gone clears the record: a file in its place
+    still blocks the ledger."""
+    root = tmp_path / "pact-sessions"
+    root.mkdir()
+    (root / "slug").write_text("", encoding="utf-8")
+    assert pact_context.prune_ledger_writable(root, "slug") is False
+
+
 def test_a_fixed_ledger_that_exists_is_left_as_it_was(start):
     slug_dir, record, run = start
     ledger = slug_dir / LEDGER

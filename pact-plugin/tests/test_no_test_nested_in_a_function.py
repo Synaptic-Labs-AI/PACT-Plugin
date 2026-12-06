@@ -6,9 +6,18 @@ shapes lose one silently, and the module still runs green without it:
   turns every method below it into a function nested in the test above);
 - a test method in a class pytest does not collect: one whose name does not
   start with `Test` and that is no `unittest.TestCase` (a dropped class line
-  under a helper class hands its methods to that class);
+  under a helper class hands its methods to that class), or one pytest
+  skips for its `__init__` or its `__test__ = False`. A class a collected
+  class of the same module inherits from is a mixin: its tests run there;
 - a test defined twice in one scope, where the second hides the first. The
   lint legs select F401 and F821 only, not F811, so nothing else sees it.
+
+NOT COVERED: a base class is followed only inside its own module, by its
+bare name. A mixin whose only collected subclass is in another module is
+reported, a `TestCase` subclass reached through an imported base of another
+name is not recognised, and an `__init__` or `__test__` inherited from an
+imported base is not seen. A `python_classes` or `python_functions` setting
+other than pytest's default is not read.
 Used by: the test suite; no production code imports it.
 """
 
@@ -18,12 +27,62 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parent
 
 
-def _collected_class(node) -> bool:
-    """Whether pytest collects the class: its name starts with `Test`, or a
-    base is spelled `TestCase` (`unittest.TestCase`), whatever its name."""
-    return node.name.startswith("Test") or any(
-        ast.unparse(base).rsplit(".", 1)[-1] == "TestCase" for base in node.bases
+def _classes(tree) -> dict:
+    """{name: class} for every class of the module, the first of a name."""
+    found = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            found.setdefault(node.name, node)
+    return found
+
+
+def _ancestry(node, classes: dict) -> list:
+    """The class and each base of it defined in the same module, nearest
+    first, followed by bare name."""
+    line, queue = [], [node]
+    while queue:
+        current = queue.pop(0)
+        if current in line:
+            continue
+        line.append(current)
+        queue.extend(
+            classes[name] for name in (ast.unparse(base).rsplit(".", 1)[-1] for base in current.bases)
+            if name in classes
+        )
+    return line
+
+
+def _is_test_case(node, classes: dict) -> bool:
+    """Whether the class, or a base of it in the module, names `TestCase`
+    (`unittest.TestCase`) as a base."""
+    return any(
+        ast.unparse(base).rsplit(".", 1)[-1] == "TestCase"
+        for ancestor in _ancestry(node, classes) for base in ancestor.bases
     )
+
+
+def _skipped_by_pytest(node, classes: dict) -> bool:
+    """Whether pytest passes the class over although its name fits: it or a
+    base in the module sets `__test__ = False`, or it is no `TestCase` and
+    defines `__init__`."""
+    for ancestor in _ancestry(node, classes):
+        for item in ancestor.body:
+            if isinstance(item, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "__test__" for target in item.targets
+            ):
+                return isinstance(item.value, ast.Constant) and item.value.value is False
+    return not _is_test_case(node, classes) and any(
+        isinstance(item, ast.FunctionDef) and item.name == "__init__"
+        for ancestor in _ancestry(node, classes) for item in ancestor.body
+    )
+
+
+def _collected_class(node, classes: dict | None = None) -> bool:
+    """Whether pytest collects the class: its name starts with `Test` or it
+    is a `TestCase` (directly or through a base in the module), and pytest
+    does not skip it (`_skipped_by_pytest`)."""
+    classes = classes or {}
+    return (node.name.startswith("Test") or _is_test_case(node, classes)) and not _skipped_by_pytest(node, classes)
 
 
 def _collected_name(node) -> bool:
@@ -61,14 +120,21 @@ def _nested_tests(tree) -> list:
 
 def _tests_in_helper_classes(tree) -> list:
     """(line, name) of each test method in a class pytest does not collect
-    (`_collected_class`), outside any function."""
+    (`_collected_class`), outside any function. A class that a collected
+    class of the module inherits from is left out: its methods run in the
+    subclass."""
     found = []
+    classes = _classes(tree)
+    mixins = {
+        id(ancestor) for node in classes.values() if _collected_class(node, classes)
+        for ancestor in _ancestry(node, classes)[1:]
+    }
 
     def visit(node):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                 continue
-            if isinstance(child, ast.ClassDef) and not _collected_class(child):
+            if isinstance(child, ast.ClassDef) and id(child) not in mixins and not _collected_class(child, classes):
                 found.extend(
                     (method.lineno, f"{child.name}.{method.name}") for method in child.body
                     if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and _collected_name(method)
@@ -160,6 +226,29 @@ def test_the_scan_sees_a_test_in_a_helper_class():
         "class Rows(TestCase):\n    def test_collected(self):\n        pass\n"
     )
     assert _tests_in_helper_classes(ast.parse(source)) == [(4, "_Rig.test_lost"), (11, "Helper.testcase")]
+
+
+def test_the_scan_follows_bases_and_pytests_two_skip_rules():
+    """Control: a mixin a collected class inherits and a `TestCase` reached
+    through a base in the module are not reported; a `Test*` class pytest
+    skips for its `__init__` or its `__test__ = False` is, and so is a mixin
+    no collected class uses. A `TestCase` with an `__init__` is collected."""
+    source = (
+        "class _Shared:\n    def test_shared(self):\n        pass\n\n"
+        "class TestUsesIt(_Shared):\n    pass\n\n"
+        "class _Base(unittest.TestCase):\n    def test_in_base(self):\n        pass\n\n"
+        "class Rows(_Base):\n    def test_rows(self):\n        pass\n\n"
+        "class TestBuilt:\n    def __init__(self):\n        pass\n    def test_never_run(self):\n        pass\n\n"
+        "class TestOff:\n    __test__ = False\n    def test_off(self):\n        pass\n\n"
+        "class _Unused:\n    def test_unused(self):\n        pass\n\n"
+        "class Case(unittest.TestCase):\n    def __init__(self, *a):\n        pass\n    def test_case(self):\n        pass\n\n"
+        "class _OnlyAnOffClassUsesIt:\n    def test_lost_too(self):\n        pass\n\n"
+        "class TestOffToo(_OnlyAnOffClassUsesIt):\n    __test__ = False\n"
+    )
+    assert _tests_in_helper_classes(ast.parse(source)) == [
+        (19, "TestBuilt.test_never_run"), (24, "TestOff.test_off"), (28, "_Unused.test_unused"),
+        (38, "_OnlyAnOffClassUsesIt.test_lost_too"),
+    ]
 
 
 def test_the_scan_sees_a_test_defined_twice():

@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from test_backlog import _git_wrapper  # the one logging git the backlog tests share
+
 BACKLOG = Path(__file__).resolve().parent.parent / "hooks" / "shared" / "backlog.py"
 
 
@@ -39,19 +41,7 @@ def _logging_git(tmp_path: Path) -> "tuple[Path, Path]":
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     wrapper = bin_dir / "git"
-    wrapper.write_text(
-        "#!/bin/sh\n"
-        "question=$(where=$(pwd -P)\n"
-        "  while [ $# -ge 2 ] && [ \"$1\" = -C ]; do\n"
-        "    case \"$2\" in /*) next=$2 ;; *) next=$where/$2 ;; esac\n"
-        "    where=$(cd -P \"$next\" 2>/dev/null && pwd -P || printf '%s' \"$next\")\n"
-        "    shift 2\n"
-        "  done\n"
-        "  printf '%s\\t%s' \"$where\" \"$*\")\n"
-        f"printf '%s\\n' \"$question\" >> \"{log}\"\n"
-        f"exec \"{shutil.which('git')}\" \"$@\"\n",
-        encoding="utf-8",
-    )
+    wrapper.write_text(_git_wrapper(log, shutil.which("git")), encoding="utf-8")
     wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
     return bin_dir, log
 

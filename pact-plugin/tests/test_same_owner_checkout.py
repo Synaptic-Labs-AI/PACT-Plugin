@@ -485,12 +485,17 @@ def test_a_github_pin_pasted_with_its_dot_git_names_the_remotes_id(pin, expected
     remote gives; one that still ends in .git names nothing. A ported
     github.com pin and other hosts keep it. RED WHEN the pasted pin keeps the
     suffix and splits its checkout from every clone."""
-    from scripts import project_identity as pi
     from scripts.database import pin_file_value
 
     assert pin_file_value((pin + "\n").encode()) == expected
-    if expected[0] == "github.com/acme/widget":
-        assert pi.normalize_remote_url("https://github.com/acme/widget.git") == expected[0]
+
+
+def test_control_the_remote_of_that_repository_gives_the_id_the_pin_names():
+    """The id the pasted pins above must come to: what the same repository's
+    remote url resolves to."""
+    from scripts import project_identity as pi
+
+    assert pi.normalize_remote_url("https://github.com/acme/widget.git") == "github.com/acme/widget"
 
 
 @pytest.mark.parametrize("raw", [
@@ -603,3 +608,25 @@ def _pin_copied_from_url_names_its_remotes_id(url, pin):
     from scripts.database import pin_file_value
 
     assert pin_file_value((pin + "\n").encode()) == (pi.normalize_remote_url(url), None)
+
+
+@pytest.mark.parametrize("kind", ["directory", "fifo", "over-the-read-limit"])
+def test_a_pin_path_that_is_no_readable_file_keeps_the_checkout_a_rival(tmp_path, kind):
+    """A pin path that exists and cannot be read as a pin answers nothing
+    about the checkout, as a pin with no read permission does. RED WHEN such
+    a checkout is matched by its url instead."""
+    import os
+
+    from shared.git_helpers import GIT_FILE_LIMIT
+
+    assert_outside_repository(tmp_path)
+    clone = make_repo(tmp_path / "b" / "proj", remote=URL)
+    assert checkout_is_same_owner(str(clone), ID, URL) is True  # control: no pin, the url matches
+    pin = clone / ".git" / "pact-project-id"
+    if kind == "directory":
+        pin.mkdir()
+    elif kind == "fifo":
+        os.mkfifo(pin)
+    else:
+        pin.write_bytes(b"#" * (GIT_FILE_LIMIT + 1))
+    assert checkout_is_same_owner(str(clone), ID, URL) is False

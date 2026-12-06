@@ -64,6 +64,8 @@ from .database import (
     resolve_memory_id_prefix,
     _unusable_identifier,
     MEMORY_ID_LENGTH,
+    MIN_PREFIX_LENGTH,
+    PrefixTooShortError,
     SQLITE_EXTENSIONS_ENABLED,
     BUCKET_EVIDENCE_KEYS,
     UNKNOWN_NAME,
@@ -75,6 +77,7 @@ from .database import (
     pre_change_name,
     pre_change_name_of_common,
     validate_identifier_for_write,
+    validate_project_id_for_write,
 )
 from .embeddings import (
     generate_embedding,
@@ -1543,11 +1546,20 @@ def _folded_payload_project(payload_id: Any) -> Any:
     """A caller's `project_id` through `database.folded_github_id`, the fold
     a rekey target takes too. Raises PayloadIdRefusedError for a value it
     refuses: a `/` and a `;` anywhere (any host), or a port-less github.com
-    value that is not owner/repo."""
+    value that is not owner/repo; and for a url typed as an id
+    (`validate_project_id_for_write`). Both are refused here, before the
+    folder-name bucket guard, so a url is bad input in every checkout and
+    never reads as a refused write into a folder-name bucket."""
     try:
-        return folded_github_id(payload_id, "project_id")
+        folded = folded_github_id(payload_id, "project_id")
     except ValueError as exc:
         raise PayloadIdRefusedError(f"{exc} Nothing was written.") from None
+    if isinstance(folded, str):
+        try:
+            validate_project_id_for_write(folded)
+        except ValueError as exc:
+            raise PayloadIdRefusedError(str(exc)) from None
+    return folded
 
 
 def _decline_cause(token: Optional[str], cause_detail: Optional[str]) -> Optional[str]:
@@ -2282,14 +2294,25 @@ def _store_stat_key(store: str):
     return ((main.st_mtime_ns, main.st_size), wal_key)
 
 
+def _held_answers() -> tuple:
+    """Every module table that holds an answer a read took from the store.
+    An in-process write and the end of a detection pass both drop exactly
+    these (`_drop_held_answers`), so a table added here is dropped by both."""
+    return (
+        _LEGACY_SCOPE_CACHE, _EARLIER_CANONICAL, _UNPLACED_ORIGIN,
+        _BUCKET_CENSUS_CACHE, _CASE_VARIANT_IDS,
+    )
+
+
+def _drop_held_answers() -> None:
+    for table in _held_answers():
+        table.clear()
+
+
 def _invalidate_legacy_scope_cache() -> None:
     """Drop every cached read scope and earlier-id answer after an
     in-process write."""
-    _LEGACY_SCOPE_CACHE.clear()
-    _EARLIER_CANONICAL.clear()
-    _UNPLACED_ORIGIN.clear()
-    _BUCKET_CENSUS_CACHE.clear()
-    _CASE_VARIANT_IDS.clear()
+    _drop_held_answers()
 
 
 # Set while a read that found the store changing under an immutable open is
@@ -2439,8 +2462,18 @@ def _stable_read_only(store: str, read: Callable[[], Any]) -> Any:
         if _LOCKED_READS_ONLY.get():
             return read()
         before = _store_stamp(store)
-        if before is None or before[3]:
+        if before is None:
             return read()
+        if before[3]:
+            # A JOURNAL AT THE STAMP: the read is locked whatever the open
+            # then finds. A writer that closes between this stamp and the
+            # open removes the journal, and the open would be immutable with
+            # no repeat to cover it.
+            locked = _LOCKED_READS_ONLY.set(True)
+            try:
+                return read()
+            finally:
+                _LOCKED_READS_ONLY.reset(locked)
         # THE FIRST ATTEMPT'S NOTICES ARE HELD until it is kept: a read the
         # store moved under is thrown away, and so are the verdicts it would
         # have printed and the once-per-process marks it set, so one command
@@ -2921,11 +2954,7 @@ def detection_pass():
     finally:
         for var, token in reversed(tokens):
             var.reset(token)
-        _LEGACY_SCOPE_CACHE.clear()
-        _EARLIER_CANONICAL.clear()
-        _UNPLACED_ORIGIN.clear()
-        _BUCKET_CENSUS_CACHE.clear()
-        _CASE_VARIANT_IDS.clear()
+        _drop_held_answers()
 
 
 def main_repo_common_dir(start: Optional[str] = None) -> Optional[Path]:
@@ -5470,7 +5499,15 @@ class PACTMemory:
                     ),
                 )
                 return (scope,)
+            # THE READ SCOPE'S OWN BUCKET IS NEVER ITS OWN CANDIDATE OR CASE
+            # VARIANT. A folder-name id whose pre-change name differs from it
+            # only by letter case would otherwise match itself: its own
+            # bucket reported as hidden, offered a move onto itself, and its
+            # own row's update refused.
+            # The filter is applied where the buckets are matched (`others`,
+            # the case-variant list below); `buckets` keeps every count.
             buckets = project_bucket_counts(connection)
+            others = {bucket: buckets[bucket] for bucket in buckets if bucket != scope}
             # The canonical count is what lets a SAVE disclose that it landed
             # in a bucket with no prior rows. The pass's cache makes a second
             # READ in one command cheap, but every save/update/delete clears
@@ -5483,7 +5520,7 @@ class PACTMemory:
             # attribute so a test can substitute it.
             allow_fold = project_identity.filesystem_case_insensitive(repo_root)
             candidate, ambiguous = _match_legacy_candidate(
-                legacy, buckets, allow_fold=allow_fold
+                legacy, others, allow_fold=allow_fold
             )
             # THE FOLD SUPPRESSION IS SILENT LOSS UNLESS DISCLOSED. On a
             # case-sensitive filesystem a bucket that differs from the legacy
@@ -5496,7 +5533,7 @@ class PACTMemory:
                 sorted(
                     bucket
                     for bucket in buckets
-                    if bucket.casefold() == legacy.casefold()
+                    if bucket.casefold() == legacy.casefold() and bucket != scope
                 )
                 if candidate is None and not allow_fold
                 else []
@@ -5809,7 +5846,9 @@ class PACTMemory:
         - `cwd_repo` — the CANONICAL PROJECT ID of the process's working
           directory repository, or None when none resolved (NOT the repo
           root path: the root is `repo_root` on the `project-id show`
-          envelope);
+          envelope). It has two consumers, and neither needs a folder name:
+          the `location_divergence` comparison below, and the CLI envelope,
+          which prints it;
         - `override_ignored` — `{path, reason}` when the identity read found
           `<git-common-dir>/pact-project-id` unusable, else None (a rung that
           declines before that read, or a home-directory root, reads none);
@@ -7008,6 +7047,11 @@ class PACTMemory:
         # store has no row to return, so it answers None without creating one.
         if not self._schema_present():
             return None
+        # A PREFIX TOO SHORT TO RESOLVE IS REFUSED BEFORE THE READ SCOPE IS
+        # JUDGED, so the refusal prints no bucket notice of a read it never
+        # makes.
+        if len(memory_id) < MIN_PREFIX_LENGTH:
+            raise PrefixTooShortError(memory_id)
         # Ensure memory system is ready (lazy initialization). A full id is
         # looked up without the read scope, so the scope is not judged.
         self._ensure_ready_for_read(judge_scope=len(memory_id) < MEMORY_ID_LENGTH)
@@ -7211,7 +7255,10 @@ class PACTMemory:
         with db_connection() as conn:
             ensure_initialized(conn)
 
-            resolved = self._resolve_id_or_full(conn, memory_id)
+            # QUIET: a prefix is resolved within the read scope, and the
+            # notices about what a READ leaves out are not a write verb's.
+            with legacy_notices_quiet():
+                resolved = self._resolve_id_or_full(conn, memory_id)
             if resolved is None:
                 return None
             memory_id = resolved
@@ -7615,7 +7662,10 @@ class PACTMemory:
         with db_connection() as conn:
             ensure_initialized(conn)
 
-            resolved = self._resolve_id_or_full(conn, memory_id)
+            # QUIET: a prefix is resolved within the read scope, and the
+            # notices about what a READ leaves out are not a write verb's.
+            with legacy_notices_quiet():
+                resolved = self._resolve_id_or_full(conn, memory_id)
             if resolved is None:
                 return None
             memory_id = resolved

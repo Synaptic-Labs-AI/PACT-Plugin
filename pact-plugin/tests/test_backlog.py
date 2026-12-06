@@ -3781,7 +3781,9 @@ def test_two_origin_less_submodules_share_one_backlog_file(tmp_path):
     folder) are ones a user builds by hand. This pins what a collision does,
     so a change to it is a decision: both writes land in `modules.json`,
     both items are kept, project_path stays the first writer's root and the
-    recorded roots become the second writer's.
+    recorded roots become the second writer's. The memory store's repository
+    id does not name backlog files: the backlog keeps this key on purpose, so
+    the collision is left as it is, not overlooked.
 
     Real repositories, real git, the CLI."""
     store = tmp_path / "store"

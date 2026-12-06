@@ -253,3 +253,45 @@ def test_a_row_naming_a_nested_checkouts_root_folder_is_not_the_outer_repository
     _seed_rows(tmp_path / "m.db", [sub, sub / "x.py"], OLD)
     counts = _evidence(tmp_path / "m.db", repo)
     assert counts["contained_rows"] == 0, counts
+
+
+def test_a_path_stored_as_bytes_is_counted_and_raises_nothing(tmp_path):
+    """A hand-written `files.path` that is a BLOB or a number names no
+    location. RED WHEN such a row raises out of the count, or is read as a
+    row for or against this repository."""
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "a" / "foo")
+    inside = repo / "src.py"
+    inside.write_text("x")
+    store = tmp_path / "store.db"
+    _seed(store, inside, OLD)
+    with db_connection(store) as conn:
+        conn.execute("INSERT INTO files (id, path, project_id) VALUES ('blob', ?, 'foo')", (os.fsencode(inside),))
+        conn.execute("INSERT INTO files (id, path, project_id) VALUES ('number', 7, 'foo')")
+        conn.commit()
+    counts = _evidence(store, repo)
+    assert (counts["file_rows"], counts["relative"], counts["contained_rows"]) == (3, 2, 1), counts
+    assert (counts["absolute_rows"], counts["foreign_rows"], counts["unresolvable"]) == (1, 0, 0), counts
+    with db_connection(store) as conn:
+        placed = database.placed_memory_split(conn, "foo", [repo], root_common=repo / ".git")
+    assert placed is not None  # the split reads the same rows and raises nothing
+
+
+@pytest.mark.parametrize("roots", [None, [], (), ""], ids=["none", "empty-list", "empty-tuple", "empty-text"])
+def test_no_gate_root_contains_no_row(tmp_path, roots):
+    """With no gate root nothing is contained, so no row counts for this
+    repository. RED WHEN an empty `roots` is read as "every path" or as the
+    working directory."""
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "a" / "foo")
+    inside = repo / "src.py"
+    inside.write_text("x")
+    store = tmp_path / "store.db"
+    _seed(store, inside, OLD)
+    assert _evidence(store, repo)["contained_rows"] == 1  # control: with the root it is contained
+    conn = sqlite3.connect(str(store))
+    try:
+        counts = bucket_evidence(conn, "foo", roots)
+    finally:
+        conn.close()
+    assert (counts["roots"], counts["contained_rows"], counts["absolute_rows"]) == (0, 0, 1), counts

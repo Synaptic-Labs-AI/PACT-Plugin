@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import itertools
+import json
 import os
 import re
 import shutil
@@ -751,7 +752,11 @@ class TestOneDeclineRecord:
         """Every dict carrying a `reason` key, other than the `override_ignored`
         `{path, reason}` pair, must go through `decline_record`, so its shape
         and its reason set cannot drift. The sites are found in every form the
-        code can build such a dict (`reason_dict_sites`), not only a literal."""
+        code can build such a dict (`reason_dict_sites`), not only a literal.
+        This arm reads project_identity alone; memory_api is read by the same
+        scan in tests/test_identity_resolver.py
+        (`TestOneDeclineRecord::test_no_decline_dict_literal_remains`), where
+        the suppression record's one builder is the only dict allowed."""
         import inspect
 
         tree = ast.parse(inspect.getsource(pi))
@@ -2371,24 +2376,44 @@ _IMPORT_ROOTS = [
 
 def _in_child(code: str, *args: str) -> str:
     """What `code` prints, run in a child python with the plugin importable
-    and `args` as `sys.argv[1:]`. A read that blocks fails the test when the
-    child is killed after 20 s, instead of hanging the run."""
+    and `args` as `sys.argv[1:]`. A child that does not finish fails the test
+    when it is killed after 20 s, instead of hanging the run, and the
+    failure carries what the child wrote to stderr, since a blocked read is
+    one cause among others.
+
+    THE CHILD LOADS NO EMBEDDING MODEL FROM THE NETWORK: it inherits this
+    process's environment, where the suite's autouse fixture pins the model
+    cache and sets `HF_HUB_OFFLINE` (`hf_cache_env`), so a `save` in the
+    child with a cold cache degrades at once instead of downloading."""
 
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(_IMPORT_ROOTS))
+    assert env.get("HF_HUB_OFFLINE") == "1", "the child would inherit no offline pin"
     try:
         result = subprocess.run(
             [sys.executable, "-c", "import sys\n" + code, *args],
             capture_output=True, text=True, timeout=20, env=env,
         )
-    except subprocess.TimeoutExpired:
-        pytest.fail("the read blocked: the child was killed after 20 s")
+    except subprocess.TimeoutExpired as expired:
+        stderr = expired.stderr
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", "replace")
+        pytest.fail(
+            "the child was killed after 20 s (a blocked read, or any other "
+            f"wait). Its stderr: {stderr or '(nothing)'}"
+        )
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
 
 def _wait_until_waiting_in_open(proc):
     """Return once `proc` waits in a FIFO open for a reader. Linux names that
-    wait `wait_for_partner` in /proc; where /proc is absent, wait a second."""
+    wait `wait_for_partner` in /proc; where /proc is absent, wait a second.
+
+    KNOWN LIMIT: where /proc is absent or hides the wait channel, the second
+    is a guess, not a reading. A writer slower than that is still before its
+    open when this returns, and the caller's arm then passes without the
+    reader having met a waiting writer. Only the /proc reading proves the
+    wait."""
     import time
 
     wchan = Path(f"/proc/{proc.pid}/wchan")
@@ -3217,6 +3242,74 @@ class TestAPathHoldingANulByteIsUnreadable:
         identity = pi.detect_id_for_root(Path("a\0b"), Path("a\0b"))
         assert (identity.project_id, identity.source) == (None, "declined")
 
+    @pytest.mark.parametrize("root", [Path("a\0b"), "a\0b", Path("/srv/a\0b")])
+    def test_a_root_alone_takes_no_folder_name_id(self, root):
+        """With no git directory named, the id would be the folder's name,
+        NUL and all. RED WHEN a root holding a NUL gives any id."""
+        identity = pi.detect_id_for_root(root)
+        assert (identity.project_id, identity.id_shape, identity.source) == (None, None, "declined")
+        # control: a root without one takes its folder name
+        assert pi.detect_id_for_root(Path("/srv/ab")).project_id == "ab"
+
+
+def test_a_root_and_git_directory_given_as_text_resolve_as_paths_do(tmp_path):
+    """`detect_id_for_root` never raises, and callers hold paths as text as
+    often as `Path`. RED WHEN a text git directory raises a TypeError."""
+    assert_outside_repository(tmp_path)
+    root = make_repo(tmp_path / "proj", remote="https://example.com/me/proj.git")
+    as_paths = pi.detect_id_for_root(root, root / ".git")
+    assert as_paths.project_id == "example.com/me/proj"  # control: an id, not a decline
+    assert pi.detect_id_for_root(str(root), str(root / ".git")) == as_paths
+
+
+class TestAUserSettingThatIsSetAndRefusedIsDisclosed:
+    """`read_user_setting` answers None for a value it will not use; a list
+    passed as `ignored` then holds one `{path, reason}` entry, by the reason
+    an ignored pin gets, so the caller can say the setting was not used."""
+
+    @staticmethod
+    def _config(tmp_path, value):
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps({"project_id": value}), encoding="utf-8")
+        return path
+
+    @pytest.mark.parametrize("value, reason", [
+        ("x" * 300, "too_long"),
+        ("h.example/" + "o" * 300, "too_long"),
+        ("a\x01b", "control_chars"),
+        ("h.example/o/r\x01", "control_chars"),
+        ("h.example/o/r;tok", "path_parameter"),
+    ])
+    def test_a_refused_value_leaves_one_entry(self, tmp_path, value, reason):
+        """RED WHEN an over-long value or one holding a control character
+        returns None with nothing appended."""
+        path = self._config(tmp_path, value)
+        ignored = []
+        assert pi.read_user_setting(path, ignored) is None
+        assert ignored == [{"path": str(path), "reason": reason}]
+
+    def test_a_linked_config_file_leaves_one_entry(self, tmp_path):
+        """The file is read only when it is a regular file; a link to a
+        valid one is refused and said so. RED WHEN it is refused silently."""
+        real = tmp_path / "real.json"
+        real.write_text(json.dumps({"project_id": "h.example/o/r"}), encoding="utf-8")
+        path = tmp_path / "config.json"
+        path.symlink_to(real)
+        ignored = []
+        assert pi.read_user_setting(path, ignored) is None
+        assert ignored == [{"path": str(path), "reason": "not_regular"}]
+        assert pi.read_user_setting(real, []) == "h.example/o/r"  # control: the target is a valid setting
+
+    def test_control_a_used_value_and_no_setting_leave_none(self, tmp_path):
+        ignored = []
+        assert pi.read_user_setting(self._config(tmp_path, "h.example/o/r"), ignored) == "h.example/o/r"
+        assert pi.read_user_setting(self._config(tmp_path, "proj"), ignored) == "proj"
+        assert pi.read_user_setting(self._config(tmp_path, ""), ignored) is None
+        assert pi.read_user_setting(tmp_path / "absent.json", ignored) is None
+        assert ignored == []
+        # No list given: the same answers, and nothing raised.
+        assert pi.read_user_setting(self._config(tmp_path, "a\x01b")) is None
+
 
 # Config section headers, each written into a repository's own config with
 # `path = inc` (the file `inc` sets an origin). `{repo}` is the checkout.
@@ -3571,31 +3664,58 @@ class TestTheSubmoduleWorktreeCheckNamesItsCause:
                 wrong[type(failure).__name__] = answer
         assert wrong == {}, wrong
 
-    def test_the_caught_set_covers_what_a_real_git_call_raises(self, tmp_path):
+    def test_the_function_answers_unread_for_what_a_real_git_call_raises(
+        self, tmp_path, monkeypatch
+    ):
         """The arm above reads its population from the `except` clauses, so it
-        cannot see a class dropped from them. This one makes real
-        `subprocess.run` calls fail each way the git call can (an argument
-        holding NUL, as a NUL-filled admin path gives; no such program; a
-        program that cannot run; no answer in time) and requires every raised
-        exception to be one the function catches."""
-        caught = tuple(type(error) for error in self._caught_exceptions())
-        (tmp_path / "not-a-program").mkdir()
+        cannot see a class dropped from them. This one calls the function
+        itself and makes its own git call fail each way it really can (an
+        admin path holding NUL; no `git` on PATH; a `git` that cannot run;
+        a `git` that does not answer in time), and requires the unread
+        detail from each. The call is the real `subprocess.run`: the wrapper
+        only records what it raised, and shortens the wait of the last."""
+        admin, checkout = self._submodule(tmp_path)
+        real = pi.subprocess.run
+        raised = {}
+
+        def recording(cause, timeout=None):
+            def run(command, *args, **kwargs):
+                if timeout is not None:
+                    kwargs["timeout"] = timeout
+                try:
+                    return real(command, *args, **kwargs)
+                except Exception as error:
+                    raised[cause] = type(error).__name__
+                    raise
+            return run
+
+        def a_path_with_git_as(name, body):
+            folder = tmp_path / name
+            folder.mkdir()
+            if body is not None:
+                (folder / "git").write_text(body)
+                (folder / "git").chmod(0o755)
+            return str(folder)
+
         attempts = {
-            "argument holding NUL": (["git", "--git-dir", "a\0b", "config"], 5),
-            "no such program": ([str(tmp_path / "absent")], 5),
-            "program cannot run": ([str(tmp_path / "not-a-program")], 5),
-            "no answer in time": ([sys.executable, "-c", "import time; time.sleep(5)"], 0.05),
+            "admin path holding NUL": (Path("a\0b"), None, None),
+            "no git on PATH": (admin, a_path_with_git_as("empty", None), None),
+            "a git that cannot run": (admin, a_path_with_git_as("broken", "\x00not a program\n"), None),
+            "no answer in time": (admin, a_path_with_git_as(
+                "slow", f"#!/bin/sh\nexec '{sys.executable}' -c 'import time; time.sleep(5)'\n"
+            ), 0.05),
         }
-        raised, uncaught = {}, {}
-        for cause, (command, timeout) in attempts.items():
-            try:
-                subprocess.run(command, capture_output=True, timeout=timeout)
-            except Exception as error:  # noqa: BLE001 - the raised class is the measurement
-                raised[cause] = type(error).__name__
-                if not isinstance(error, caught):
-                    uncaught[cause] = type(error).__name__
-        assert len(raised) == len(attempts), raised  # control: every attempt raised
-        assert uncaught == {}, uncaught
+        answers = {}
+        for cause, (admin_dir, path, timeout) in attempts.items():
+            with monkeypatch.context() as patched:
+                if path is not None:
+                    patched.setenv("PATH", path)
+                patched.setattr(pi.subprocess, "run", recording(cause, timeout))
+                answers[cause] = pi._admin_dir_refusal(admin_dir, checkout)
+        assert set(raised) == set(attempts), raised  # control: every real call raised
+        assert len(set(raised.values())) >= 3, raised  # control: the ways differ
+        wrong = {cause: answer for cause, answer in answers.items() if answer != pi.CORE_WORKTREE_UNREAD_DETAIL}
+        assert wrong == {}, wrong
 
     def test_every_exit_but_an_answer_is_named_as_unread(self, tmp_path, monkeypatch):
         """git answers the `core.worktree` read only by exiting 0 with the
@@ -3971,12 +4091,13 @@ def test_a_tab_in_an_http_url_is_an_unusable_origin_like_a_space():
     assert pi._git_cannot_use("https://h.example/a\tb/r")
 
 
-@pytest.mark.parametrize("char", ["#", "?", '"', "^", "|", "{", "<", "`"])
+@pytest.mark.parametrize("char", ['"', "^", "|", "{", "<", "`"])
 def test_an_scp_path_is_escaped_as_the_ssh_spelling_of_the_same_sent_path(char):
-    """git 2.43 sends an scp path as written (git-upload-pack 'a#b/r' and so
-    on) and an ssh path decoded ('/a#b/r'), the same path, so the scp
+    """git 2.43 sends an scp path as written (git-upload-pack 'a^b/r' and so
+    on) and an ssh path decoded ('/a^b/r'), the same path, so the scp
     spelling gets the ssh spelling's id instead of declining. RED WHEN scp
-    escapes only %, space and tab."""
+    escapes only %, space and tab. A '?' and a '#' are not in the list:
+    they decline in both spellings."""
     scp = pi.classify_remote_origin(f"git@h.example:a{char}b/r")
     ssh = pi.classify_remote_origin(f"ssh://git@h.example/a{char}b/r")
     assert scp[0] == pi.OUTCOME_CANONICAL and scp == ssh, (scp, ssh)
@@ -4101,17 +4222,18 @@ def test_a_folder_name_id_and_an_escaped_semicolon_are_kept():
 @pytest.mark.parametrize("url, reason", [
     ("h.example:a#b;c/r", "its path holds a ';' path parameter, which can carry a credential"),
     ("git@h.example:a?b;c/r", "its path holds a ';' path parameter, which can carry a credential"),
-    ("git@-bad.example:a#b/r", "its host is not a valid host name"),
-    ("ssh://-bad.example/a?b/r", "its host is not a valid host name"),
+    ("git@-bad.example:a#b/r", "its path holds a '#', which can carry a credential"),
+    ("ssh://-bad.example/a#b/r", "its path holds a '#', which can carry a credential"),
+    ("ssh://-bad.example/a?b/r", "its path holds a '?', which can carry a credential"),
+    ("h.example:a#b/r", "its path holds a '#', which can carry a credential"),
 ])
-def test_a_question_mark_or_hash_names_no_decline_outside_a_url_query(url, reason):
-    """'?' and '#' are ordinary path characters in an scp, ssh or git://
-    remote (h.example:a#b/r is h.example/a%23b/r), so a decline there names
-    its real cause, never the query-or-fragment reason. RED WHEN the
+def test_a_question_mark_or_hash_outside_a_url_query_never_names_the_query_reason(url, reason):
+    """An scp, ssh or git:// remote has no query or fragment: a '#' and a
+    '?' in its path each decline with their own reason, so a decline there
+    names its real cause, never the query-or-fragment reason. RED WHEN the
     query-or-fragment reason is given before the real one."""
     assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None), url
     assert pi.unrepresentable_detail(url) == reason, url
-    assert pi.classify_remote_origin("h.example:a#b/r") == (pi.OUTCOME_CANONICAL, "h.example/a%23b/r")
     assert pi.unrepresentable_detail("https://h.example/o/r#x") == (
         "the origin url carries a query or fragment ('?' or '#'), which names no repository"
     )

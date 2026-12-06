@@ -32,7 +32,7 @@ STORE. Do not name a store by `--db-path`, by an environment variable, or by
 one more route somebody adds later. Let the CLI resolve it. A store you
 select is not the store the memory of the team lives in, so a save there is
 lost rather than shared. The one exception is a `project-id rekey` command
-the CLI prints for you: when you run it, run it exactly as printed, its
+the CLI prints for you: if you are told to run it, run it exactly as printed, its
 `--db-path` included. STORE INSPECTION is different: a row count, a column
 audit, or a schema check on the file. To inspect, do not run a CLI verb, do
 not import a module below `skills/pact-memory/scripts/`, and do not open the
@@ -57,8 +57,8 @@ store. The flag binds the store you name, so the danger is that your save
 lands in a store nobody reads. For a memory system, a write that goes nowhere
 costs as much as a write that goes incorrectly. The one exception is a
 `project-id rekey` command the CLI prints for you: its `--db-path` names the
-store the CLI resolved, so run it exactly as printed, its `--db-path`
-included. Never add `--db-path` to a command yourself.
+store the CLI resolved, so if you are told to run it, run it exactly as
+printed, its `--db-path` included. Never add `--db-path` to a command yourself.
 
 ### To inspect the store
 

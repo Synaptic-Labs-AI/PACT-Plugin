@@ -1,8 +1,9 @@
 """
 Location: pact-plugin/tests/test_resolver_git_env.py
 Summary: The resolvers that pick a CLAUDE.md or a project root run git without
-         an inherited GIT_DIR, GIT_WORK_TREE or GIT_COMMON_DIR -- the same
-         environment the memory write guard uses. An inherited GIT_DIR (a git
+         an inherited GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR or
+         GIT_OBJECT_DIRECTORY -- the same environment the memory write guard
+         uses. An inherited GIT_DIR (a git
          hook exports one for its own repository) otherwise makes git answer
          from that repository whatever the working directory is.
 Used by: pytest.
@@ -205,6 +206,62 @@ def test_the_telegram_check_drops_the_same_variables_as_the_resolvers():
     assert tuple(telegram_config._GIT_LOCATION_VARIABLES) == tuple(_GIT_LOCATION_VARIABLES)
 
 
+def test_the_location_variables_are_these_four():
+    """The names themselves, so the two lists cannot lose one together."""
+    import telegram.config as telegram_config
+    from shared.project_scope import _GIT_LOCATION_VARIABLES
+
+    names = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
+    assert tuple(_GIT_LOCATION_VARIABLES) == names
+    assert tuple(telegram_config._GIT_LOCATION_VARIABLES) == names
+
+
+def test_the_path_reader_ignores_an_inherited_GIT_COMMON_DIR(tmp_path, monkeypatch, unrelated):
+    """With GIT_COMMON_DIR inherited, git names that folder as the common
+    dir of every checkout. RED WHEN a linked worktree's common dir is read
+    as the unrelated repository's."""
+    from shared import project_scope
+
+    main = _repo(tmp_path / "M", document=False)
+    worktree = tmp_path / "W"
+    _git("worktree", "add", "-q", str(worktree), "-b", "w", cwd=main)
+    monkeypatch.setenv("GIT_COMMON_DIR", str(unrelated / ".git"))
+    assert _same(project_scope._rev_parse_path(worktree, "--git-common-dir"), main / ".git")
+
+
+def test_the_path_reader_ignores_an_inherited_GIT_OBJECT_DIRECTORY(tmp_path, monkeypatch, unrelated):
+    """Git takes `objects/` from GIT_OBJECT_DIRECTORY, so with it inherited a
+    `.git` folder holding no `objects/` answers as a repository. RED WHEN
+    such a folder is read as one."""
+    import shutil
+
+    from shared import project_scope
+
+    # Initialised only, with no commit: a commit can start git's background
+    # maintenance, which writes into `objects/` while it is being removed.
+    hollow = tmp_path / "H"
+    hollow.mkdir()
+    _git("init", "-q", ".", cwd=hollow)
+    shutil.rmtree(hollow / ".git" / "objects")
+    assert project_scope._rev_parse_path(hollow, "--git-dir") is None  # control: nothing inherited
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(unrelated / ".git" / "objects"))
+    assert project_scope._rev_parse_path(hollow, "--git-dir") is None
+
+
+def test_the_telegram_credentials_check_ignores_an_inherited_ceiling(tmp_path, monkeypatch):
+    """GIT_CEILING_DIRECTORIES stops git's upward search, so a ceiling at the
+    repository's root hides it from a folder below. RED WHEN a credentials
+    file inside a repository passes as outside every one."""
+    from telegram.config import check_not_in_git
+
+    repo = _repo(tmp_path / "R", document=False)
+    (repo / "sub").mkdir()
+    path = _credentials_file(repo / "sub")
+    assert check_not_in_git(path) is False  # control: nothing inherited
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(repo))
+    assert check_not_in_git(path) is False
+
+
 # EVERY git call in the memory scripts and in the shared project-root module
 # is a resolver call: each one answers a question about "the repository this
 # session is in", and an inherited GIT_DIR would answer it for another
@@ -322,9 +379,13 @@ def _program(node, bindings: dict, seen: frozenset = frozenset()):
     A string (the `shell=True` form) names git when any of its words is
     git, quoted or not, cannot be resolved when it holds a shell operator,
     expansion, quote or escape (so `cd D && git status` is checked, not read
-    as `cd`), and otherwise names its first word. A list or tuple
-    names its first element, and a starred first element names whatever its
-    operand names. A `+` concatenation names what its left operand names, or
+    as `cd`), and otherwise names its first word. A list or tuple names git
+    when any element does (so `["env", "GIT_DIR=x", "git", ...]`, `["sudo",
+    "git", ...]` and `["sh", "-c", "git status"]` are git), cannot be
+    resolved when its first element is a program that runs another
+    (`_WRAPPERS`) and a later element cannot be resolved, and otherwise names
+    its first element; a starred element names whatever its operand names. A
+    `+` concatenation is read the same way over its two operands, and names
     its right operand when the left is an empty literal. A name names what
     its bindings name, followed through aliases to a fixed point: any
     binding that names git makes the name git, and any binding that cannot
@@ -345,15 +406,17 @@ def _program(node, bindings: dict, seen: frozenset = frozenset()):
     if isinstance(node, (ast.List, ast.Tuple)):
         if not node.elts:
             return None
-        first = node.elts[0]
-        if isinstance(first, ast.Starred):
-            return _program(first.value, bindings, seen)
-        return _program(first, bindings, seen)
+        return _first_program([
+            _program(item.value if isinstance(item, ast.Starred) else item, bindings, seen)
+            for item in node.elts
+        ])
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         left = node.left
         if isinstance(left, (ast.List, ast.Tuple)) and not left.elts:
             return _program(node.right, bindings, seen)
-        return _program(left, bindings, seen)
+        return _first_program([
+            _program(left, bindings, seen), _program(node.right, bindings, seen),
+        ])
     if isinstance(node, ast.Name):
         if node.id in seen or node.id not in bindings:
             return None
@@ -369,6 +432,25 @@ def _program(node, bindings: dict, seen: frozenset = frozenset()):
     ):
         return "python"
     return None
+
+
+# Programs that run the program their arguments name. After one of these an
+# argument the scan cannot resolve may be git.
+_WRAPPERS = frozenset({
+    "env", "sudo", "doas", "timeout", "nice", "nohup", "stdbuf", "setsid",
+    "time", "xargs", "command", "exec", "sh", "bash", "zsh", "dash",
+})
+
+
+def _first_program(programs: list):
+    """The program of an argv whose parts name `programs`, in order: git
+    when any part does, unresolvable (None) when the first part is a wrapper
+    and a later part is unresolvable, and otherwise the first part's."""
+    if "git" in programs:
+        return "git"
+    if programs[0] in _WRAPPERS and None in programs[1:]:
+        return None
+    return programs[0]
 
 
 # What `_program` cannot resolve: the one value of a name bound opaquely.
@@ -740,6 +822,9 @@ def test_every_resolver_git_call_passes_the_location_free_env():
     NOT COVERED: a runner reached through `getattr`, `exec` or a re-export
     from another module, a runner module passed as an argument or held in a
     container, a list changed by a method call (`argv.insert(0, "git")`),
+    git reached through a program outside `_WRAPPERS` that runs its
+    arguments, with git held where the scan cannot resolve it
+    (`["chronic", tool]`),
     and a call of a partial's RESULT that overrides the environment the
     partial bound (the partial itself is checked), which only adversarial
     code would write."""
@@ -857,6 +942,16 @@ def test_the_scan_resolves_every_argv_form_and_fails_closed():
             getoutput("git log")  # bad
             subprocess.run(["/usr/bin/git", "log"])  # bad
             subprocess.run(["/usr/bin/gitk"])  # skip
+            subprocess.run(["env", "GIT_DIR=x", "git", "status"])  # bad
+            subprocess.run(["sudo", "git", "log"])  # bad
+            subprocess.run(["timeout", "5", "git", "log"])  # bad
+            subprocess.run(["sh", "-c", "git status"])  # bad
+            subprocess.run(["sh", "-c", args])  # bad
+            subprocess.run(["env"] + args)  # bad
+            subprocess.run(["env", "A=1"] + ["git", "log"])  # bad
+            subprocess.run(["env", "git", "log"], env=git_env_without_location())  # ok
+            subprocess.run(["env", "A=1", "ls"])  # skip
+            subprocess.run(["sh", "-c", "ls -l"])  # skip
             os.system("git status")  # bad
             os.system("ls -l")  # skip
             os.popen(args)  # bad
@@ -919,7 +1014,7 @@ def test_the_scan_resolves_every_argv_form_and_fails_closed():
         call.lineno: ("ok" if passes else "bad")
         for _name, call, passes in _module_git_calls(source)
     }
-    assert len(expected) == 81, expected  # every marked fixture line was read
+    assert len(expected) == 91, expected  # every marked fixture line was read
     got = {number: seen.get(number, "skip") for number in expected}
     assert got == expected
     assert sorted(seen) == sorted(n for n, v in expected.items() if v != "skip")
@@ -1186,22 +1281,43 @@ def test_every_node_is_in_exactly_one_scope():
     assert problems == []
 
 
+def _compiler_scopes_not_yielded(label: str, source: str, reader=scopes) -> list:
+    """The compiler's scopes of `source` that `reader` does not yield, as
+    `label: kind at line N`. Counted, not collected into a set: two scopes
+    that open on one line are two scopes."""
+    import symtable
+
+    owners = collections.Counter(
+        ("class" if isinstance(nodes[0], ast.ClassDef) else "function", nodes[0].lineno)
+        for nodes, _bindings in reader(ast.parse(source))
+        if not isinstance(nodes[0], ast.Module)
+    )
+    compiled = collections.Counter(_symtable_scopes(symtable.symtable(source, label, "exec")))
+    return [
+        f"{label}: {kind} at line {line}"
+        for kind, line in sorted((compiled - owners).elements())
+    ]
+
+
 def test_every_compiler_scope_is_a_yielded_scope():
     """Every function, lambda, class and generator scope the compiler builds
     (`symtable`) is a scope the shared helper yields, at the same line. A
     scope kind the helper skips, or a newer Python adds, fails here."""
-    import symtable
-
     missing = []
     for label, source in _scope_sources():
-        owners = {
-            ("class" if isinstance(nodes[0], ast.ClassDef) else "function", nodes[0].lineno)
-            for nodes, _bindings in scopes(ast.parse(source))
-            if not isinstance(nodes[0], ast.Module)
-        }
-        compiled = set(_symtable_scopes(symtable.symtable(source, label, "exec")))
-        missing += [f"{label}: {kind} at line {line}" for kind, line in sorted(compiled - owners)]
+        missing += _compiler_scopes_not_yielded(label, source)
     assert missing == []
+
+
+def test_a_scope_missed_beside_another_on_its_line_is_reported():
+    """Two lambdas open on one line. RED WHEN a reader that yields only one
+    of them passes because the two share a kind and a line."""
+    source = "pair = lambda: (lambda: 1)\n"
+    assert _compiler_scopes_not_yielded("two on a line", source) == []  # control
+    one_short = lambda tree: list(scopes(tree))[:-1]  # noqa: E731
+    assert _compiler_scopes_not_yielded("two on a line", source, one_short) == [
+        "two on a line: function at line 1"
+    ]
 
 
 def test_the_subprocess_runners_are_read_from_the_module():

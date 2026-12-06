@@ -292,6 +292,18 @@ SCOPE_KINDS = tuple(
 )
 
 
+def _evaluated_outside(owner) -> list:
+    """The parts of a scope's own node that run in the scope enclosing it:
+    decorators, parameter defaults, and a class's bases and keywords."""
+    parts = list(getattr(owner, "decorator_list", []))
+    arguments = getattr(owner, "args", None)
+    if isinstance(arguments, ast.arguments):
+        parts += [*arguments.defaults, *(d for d in arguments.kw_defaults if d is not None)]
+    if isinstance(owner, ast.ClassDef):
+        parts += [*owner.bases, *(keyword.value for keyword in owner.keywords)]
+    return parts
+
+
 def scopes(tree: ast.Module):
     """Yield `(nodes, bindings)` once per scope: the module, then every node
     of a `SCOPE_KINDS` type (function, async function, lambda, class body,
@@ -302,7 +314,14 @@ def scopes(tree: ast.Module):
     The bindings are the names the scope can see: the module's, then each
     enclosing function's, then its own, the inner one taking precedence. A
     class body sees its own top-level assignments, and, as in Python, a
-    function inside a class does not."""
+    function inside a class does not. A scope's decorators, parameter
+    defaults, and a class's bases and keywords are evaluated where the scope
+    is defined, so they are nodes of the ENCLOSING scope and read its
+    bindings.
+
+    NOT COVERED: a comprehension's first iterable and an annotation, which
+    Python also evaluates outside the scope they are written in; they stay
+    with the inner scope here."""
     module_bindings = bindings(tree, top_level_only=True)
     pending = [(tree, module_bindings)]
     while pending:
@@ -316,10 +335,14 @@ def scopes(tree: ast.Module):
             visible = {**seen, **bindings(owner)}
             inherited = visible
         nodes, stack = [owner], list(ast.iter_child_nodes(owner))
+        outside = {id(part) for part in _evaluated_outside(owner)}
         while stack:
             node = stack.pop()
+            if id(node) in outside:
+                continue
             if isinstance(node, SCOPE_KINDS):
                 pending.append((node, inherited))
+                stack.extend(_evaluated_outside(node))
                 continue
             nodes.append(node)
             stack.extend(ast.iter_child_nodes(node))

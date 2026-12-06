@@ -822,7 +822,12 @@ def _hidden_bucket_scope(memory) -> dict:
     bucket this checkout's origin names and no session places it here
     (`PACTMemory.unplaced_origin_bucket`); else {}. The stderr notice says
     the same; this puts it on stdout too, beside `result`, so a caller
-    reading only stdout sees why rows are missing."""
+    reading only stdout sees why rows are missing.
+
+    These are store reads made after the verb's own work, and a store fault
+    in them fails the command (exit 3) rather than reporting a result with
+    the records left out. `list` and `search` have written nothing by then;
+    `sync` has, and says so in its failure message (`cmd_sync`)."""
     state = memory._legacy_scope_state
     # A BUCKET READ ON SESSION EVIDENCE ALONE hides nothing and is named all
     # the same: a row no session wrote may be another checkout's, and the
@@ -1096,6 +1101,28 @@ def cmd_sync(args, db_path=None):
     except ProjectScopeDisagreementError as exc:
         # Same deliberate refusal shape as cmd_save: both values + remedy.
         _scope_refusal(exc)
+    # THE REPORT'S OWN READS RUN AFTER THE SECTION IS WRITTEN, and a store
+    # fault in them is still a failure (exit 3): a fault must not read as a
+    # clean result. The message says what the sync had already done, so the
+    # caller does not take the file for untouched.
+    from scripts.database import sqlite3 as db_sqlite3
+
+    try:
+        read_scope = list(memory._read_project_scopes())
+        hidden = _hidden_bucket_scope(memory)
+    except (db_sqlite3.DatabaseError, PermissionError) as exc:
+        _exit_store_fault(
+            exc,
+            Path(db_path) if db_path else resolve_db_path(),
+            "SYSTEM_ERROR",
+            done=(
+                f"The sync itself had finished before this fault: the Working Memory section "
+                f"was written with {len(memory_ids)} entries; only this report of it failed."
+                if memory.last_sync_status
+                else "The sync itself had finished before this fault and left the Working "
+                "Memory section as it was; only this report of it failed."
+            ),
+        )
     _success({
         "sync_status": memory.last_sync_status,
         "projected": len(memory_ids),
@@ -1114,8 +1141,8 @@ def cmd_sync(args, db_path=None):
         # (or other) id, then an admitted legacy bucket; `[]` with no
         # identity. A consumer counting this project's records must count
         # across all of it, not only `project_id`.
-        "read_scope": list(memory._read_project_scopes()),
-    }, **_hidden_bucket_scope(memory))
+        "read_scope": read_scope,
+    }, **hidden)
 
 
 def cmd_project_file(args, db_path=None) -> NoReturn:
@@ -1173,8 +1200,10 @@ def _project_candidates(memory, db_path) -> list:
     )
 
 
-def _exit_store_fault(exc, store, error) -> NoReturn:
-    """Report a store that cannot serve the command: exit 3.
+def _exit_store_fault(exc, store, error, done: str = "") -> NoReturn:
+    """Report a store that cannot serve the command: exit 3. `done` is a
+    sentence added to the message, for a command that finished its work
+    before the fault (what it had already written).
 
     Every verb keeps one exit code for an OPERATIONAL fault (a locked store,
     an integrity error, an I/O fault), so a corrupt store answers alike
@@ -1204,6 +1233,8 @@ def _exit_store_fault(exc, store, error) -> NoReturn:
             message = present_store_fault(exc, str(store)) or str(exc)
         except db_sqlite3.OperationalError as unreachable:
             message = str(unreachable)
+    if done:
+        message = f"{message} {done}"
     _error(error, escape_for_envelope(_scrub(message)), exit_code=3)
 
 
@@ -1475,7 +1506,25 @@ def _unverified_sessions_here(memory) -> list:
     state = memory._legacy_scope_state or {}
     if not state.get("included_unverified") or not state.get("candidate"):
         return []
-    return sorted(memory._sessions_recorded_here(state["candidate"]))
+    return sorted(_sessions_here_or_fail(memory, state["candidate"], "SYSTEM_ERROR"))
+
+
+def _sessions_here_or_fail(memory, bucket: str, error: str) -> set:
+    """`PACTMemory._sessions_recorded_here(bucket)`, or exit 3 under `error`
+    when it answers None: the records could not be read, which is not "no
+    sessions", so the command fails with that reason and reports no list."""
+    here = memory._sessions_recorded_here(bucket)
+    if here is None:
+        _error(
+            error,
+            escape_for_envelope(
+                f"the sessions recorded at this checkout that wrote the bucket {bucket!r} "
+                "could not be read (the warning above names the cause), so which of its "
+                "memories are this checkout's is not determined. Nothing was written."
+            ),
+            exit_code=3,
+        )
+    return here
 
 
 def _bucket_file_rows(store: Path, bucket: str, table: str = "files") -> int:
@@ -1517,7 +1566,7 @@ def _placed_split(memory, store: Path, bucket: str) -> dict:
     # foreign) is placed by file rows alone, as `project-id show` places it.
     state = memory._legacy_scope_state or {}
     skipped = state.get("candidate") == bucket and state.get("sessions") is None
-    here = frozenset() if skipped else frozenset(memory._sessions_recorded_here(bucket))
+    here = frozenset() if skipped else frozenset(_sessions_here_or_fail(memory, bucket, "REKEY_FAILED"))
 
     def split() -> dict:
         conn = _read_only_connection(str(store))
@@ -1821,6 +1870,14 @@ def _project_id_rekey(args, db_path) -> NoReturn:
     # docstring promises, not a defaulted move of a canonical bucket, so the
     # refusals below, which guard what a defaulted move would claim, do not
     # apply. The unresolved-identity refusal above still runs first.
+    def file_rows(table: str = "files") -> int:
+        # A store fault while counting is this command's failure, named as
+        # every other store fault of a rekey is.
+        try:
+            return _bucket_file_rows(store, from_id, table)
+        except db_sqlite3.DatabaseError as exc:
+            _exit_store_fault(exc, store, "REKEY_FAILED")
+
     if target_defaulted and not noop:
         if is_canonical(from_id):
             _error(
@@ -1841,7 +1898,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             legacy_verdict is None
             and own_legacy
             and _store_present(store)
-            and _bucket_file_rows(store, from_id)
+            and file_rows()
         ):
             _error(
                 "REKEY_REFUSED",
@@ -1855,8 +1912,8 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         if legacy_verdict is None and not own_legacy and not (
             _store_present(store)
             and (
-                _bucket_file_rows(store, from_id, "memories")
-                or _bucket_file_rows(store, from_id)
+                file_rows("memories")
+                or file_rows()
             )
         ):
             # THE BUCKET IS EMPTY, which is the first thing wrong with it: a

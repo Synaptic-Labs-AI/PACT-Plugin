@@ -5,8 +5,10 @@ a FIFO: the memory CLI and the project-memory root answer without blocking,
 and so does each memory-script reader of that file (database,
 project_identity, memory_api), because every admin `gitdir` read goes
 through a bounded, regular-file-only reader.
-Used by: pytest. Real repos, real git, each read in a child process with a
-hard time limit.
+Used by: pytest. Real repos, real git. The CLI and project-root reads each
+run in a child process with a hard time limit; the memory scripts' own
+readers (the last test) run in this process on a daemon thread joined with a
+time limit (`_within`), which releases a blocked open before it fails.
 """
 
 import json

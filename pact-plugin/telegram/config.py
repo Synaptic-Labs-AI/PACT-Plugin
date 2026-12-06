@@ -160,7 +160,9 @@ def check_not_in_git(path: Path) -> bool:
     Verify .env file is not inside a git working tree.
 
     This prevents accidental commits of credentials. Git is asked about the
-    file's own folder, without any inherited git location variable.
+    file's own folder, without any inherited git location variable and
+    without an inherited GIT_CEILING_DIRECTORIES, which stops git's upward
+    search and so hides a repository above the file.
 
     Args:
         path: Path to the .env file.
@@ -181,6 +183,7 @@ def check_not_in_git(path: Path) -> bool:
             env={
                 key: value for key, value in os.environ.items()
                 if key not in _GIT_LOCATION_VARIABLES
+                and key != "GIT_CEILING_DIRECTORIES"
             },
         )
         if result.returncode == 0 and result.stdout.strip() == "true":

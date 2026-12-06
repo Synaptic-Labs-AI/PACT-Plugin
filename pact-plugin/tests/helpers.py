@@ -31,8 +31,11 @@ from typing import Any
 # repository-local variables, the ones git clears when it enters another
 # repository (`git rev-parse --local-env-vars`), plus GIT_NAMESPACE,
 # GIT_QUARANTINE_PATH, the discovery limits GIT_CEILING_DIRECTORIES and
-# GIT_DISCOVERY_ACROSS_FILESYSTEM, and the config files GIT_CONFIG_GLOBAL and
-# GIT_CONFIG_SYSTEM. GIT_CONFIG_NOSYSTEM is not in it: tests/conftest.py sets it.
+# GIT_DISCOVERY_ACROSS_FILESYSTEM, the config files GIT_CONFIG_GLOBAL and
+# GIT_CONFIG_SYSTEM, and GIT_TEMPLATE_DIR, whose folder `git init` copies
+# into every repository a fixture builds (a `config` there gives each one
+# that file's remotes). GIT_CONFIG_NOSYSTEM is not in it: tests/conftest.py
+# sets it.
 GIT_REDIRECTING_VARIABLES = (
     # git rev-parse --local-env-vars (git 2.43)
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
@@ -42,6 +45,7 @@ GIT_REDIRECTING_VARIABLES = (
     # additions
     "GIT_NAMESPACE", "GIT_QUARANTINE_PATH", "GIT_CEILING_DIRECTORIES",
     "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+    "GIT_TEMPLATE_DIR",
 )
 
 def env_without_pytest_vars(source=None):

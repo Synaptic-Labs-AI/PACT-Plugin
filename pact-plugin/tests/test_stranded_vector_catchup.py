@@ -214,6 +214,32 @@ def test_a_pending_query_that_fails_after_a_move_is_not_reported_as_no_work(
     assert _vectors(store)["moved"][0] == "new"
 
 
+
+def test_a_wider_query_that_fails_is_not_reported_as_no_work(tmp_path, monkeypatch, no_ram_gate):
+    """A full batch of memories with nothing to embed, then the wider
+    question behind them cannot be answered. RED WHEN that empty answer ends
+    the pass with no reason, as if nothing were pending."""
+    rows = [(f"e{index}", None, "p", {"lessons_learned": "{}"}) for index in range(3)]
+    rows += [("behind", "text", "p")]
+    store = _store(tmp_path, rows, [])
+    real, asked = embedding_catchup.get_unembedded_memories, []
+
+    def pending(**kwargs):
+        asked.append(kwargs)
+        if len(asked) == 1:
+            return real(**kwargs)
+        return embedding_catchup.UnembeddedResult(
+            reason=embedding_catchup.UnembeddedResult.QUERY_FAILED
+        )
+
+    monkeypatch.setattr(embedding_catchup, "get_unembedded_memories", pending)
+    monkeypatch.setattr(embedding_catchup, "generate_embedding", lambda text: [0.5] * EMBEDDING_DIM)
+    with store_scope(store):
+        result = embedding_catchup.embed_pending_memories(limit=3)
+    assert [call["limit"] for call in asked] == [3, 6], asked  # control: the wider question was asked
+    assert result["unembedded_unknown"] == embedding_catchup.UnembeddedResult.QUERY_FAILED, result
+    assert (result["processed"], result["failed"]) == (0, False), result
+
 def test_a_failing_model_still_stops_the_pass_at_the_first_memory(tmp_path, monkeypatch, no_ram_gate):
     """A memory WITH text whose embedding fails is a fault, not a memory to
     step over. RED WHEN the pass goes on to run the model for the next one."""

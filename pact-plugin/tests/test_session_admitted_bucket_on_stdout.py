@@ -151,6 +151,9 @@ def _child(repo: Path, home: Path, argv: list) -> subprocess.CompletedProcess:
         "HOME": str(home),
         "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
         "PYTHONDONTWRITEBYTECODE": "1",
+        # The child runs a memory verb: its embedding marker goes to this
+        # test's marker folder, not the real /tmp.
+        "PACT_TEST_MARKER_DIR": os.environ["PACT_TEST_MARKER_DIR"],
     }
     return subprocess.run(
         [sys.executable, str(CLI), *[str(arg) for arg in argv]],

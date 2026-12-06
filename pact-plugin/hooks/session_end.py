@@ -628,6 +628,7 @@ def _keep_ledger_fault_record(slug_dir: Path, faults: list, recorded: bool) -> N
     (it tried none, its folders had no evidence line, or the ledger already
     held each) leaves the record as it is. Never raises."""
     record = prune_ledger_fault_path(slug_dir.parent, slug_dir.name)
+    _remove_fault_record_leftovers(record)
     with contextlib.suppress(Exception):
         if faults:
             fd, temporary = tempfile.mkstemp(dir=str(slug_dir.parent), prefix=record.name + ".")
@@ -642,6 +643,33 @@ def _keep_ledger_fault_record(slug_dir: Path, faults: list, recorded: bool) -> N
         elif recorded:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(record)
+
+
+# A fault-record write lasts milliseconds; a new file this old was left by a
+# write that stopped before its rename.
+_FAULT_RECORD_LEFTOVER_SECONDS = 3600
+
+
+def _remove_fault_record_leftovers(record: Path) -> None:
+    """Remove the new files of earlier fault-record writes that stopped
+    before their rename: `record`'s name + '.' + the 8 characters `mkstemp`
+    adds, once `_FAULT_RECORD_LEFTOVER_SECONDS` old, so a write another
+    session end has in progress is left alone. A slug holds no '.', so no
+    slug's record has such a name. Only regular files go; never raises."""
+    pattern = re.compile(rf"{re.escape(record.name)}\.[a-z0-9_]{{8}}")
+    try:
+        names = os.listdir(record.parent)
+    except OSError:
+        return
+    for name in names:
+        if not pattern.fullmatch(name):
+            continue
+        path = record.parent / name
+        with contextlib.suppress(OSError):
+            found = os.lstat(path)
+            if (stat.S_ISREG(found.st_mode)
+                    and time.time() - found.st_mtime > _FAULT_RECORD_LEFTOVER_SECONDS):
+                os.unlink(path)
 
 
 def _warn_ledger_fault(slug_dir: Path, faults: list) -> None:

@@ -34,22 +34,43 @@ _TARGET = "host/owner/repo"
 _SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "skills" / "pact-memory" / "scripts"
 
 
+# The placeholder ids prose uses to show the command's shape. Any other
+# upper-case word after `--from=` is a bucket named by hand.
+_PLACEHOLDER_IDS = ("FOLDER_NAME", "BUCKET")
+
+
 def _hand_rolled_rekey_commands(directory: Path) -> list:
     """(file, line) of each rekey command a module in `directory` builds
-    outside `render_rekey_command`: a string piece holding `project-id
-    rekey` followed by a flag, or a list or tuple holding the word "rekey".
-    Docstrings are skipped."""
+    outside `render_rekey_command`. A command is: a string piece holding
+    `project-id rekey` followed by a flag or by a value formatted in (an
+    f-string field, `%s`, `{}`), or ending there with a space so the rest is
+    joined on; a list or tuple holding the word "rekey"; or "rekey" appended
+    or inserted into a list. Docstrings are skipped, and so is prose showing
+    the shape with a placeholder id (`_PLACEHOLDER_IDS`, or `<...>`).
+
+    KNOWN LIMIT: a command assembled from pieces none of which holds
+    `project-id rekey` (the two words in separate strings joined later, a
+    verb held in a variable), and a bucket literally named as a placeholder
+    is, are not seen. The sentinel test below covers the surfaces it
+    drives whatever their form."""
+    return _rekey_command_census(directory)[0]
+
+
+def _rekey_command_census(directory: Path) -> tuple:
+    """(`_hand_rolled_rekey_commands`, files read, strings naming the verb)."""
     import ast
     import re
 
-    command = re.compile(r"project-id rekey\s+-")
-    # Prose that shows the command's shape with a placeholder for the id
-    # (`--from=FOLDER_NAME`, `--from=<id>`) names no bucket, so it is not
-    # a command built by hand.
-    placeholder = re.compile(r"--from=(?:[A-Z][A-Z_]+\b|<)")
-    found = []
+    command = re.compile(r"project-id rekey(?:\s+(?:-|%|\{)|\s+$)")
+    placeholder = re.compile(r"--from=(?:(?:%s)\b|<)" % "|".join(_PLACEHOLDER_IDS))
+    found, scanned, anchors = [], 0, 0
     for path in sorted(directory.glob("*.py")):
+        scanned += 1
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        anchors += sum(
+            isinstance(node, ast.Constant) and isinstance(node.value, str) and "project-id rekey" in node.value
+            for node in ast.walk(tree)
+        )
         skip = set()
         for node in ast.walk(tree):
             body = getattr(node, "body", None)
@@ -68,7 +89,11 @@ def _hand_rolled_rekey_commands(directory: Path) -> list:
                 isinstance(item, ast.Constant) and item.value == "rekey" for item in node.elts
             ):
                 found.append((path.name, node.lineno))
-    return found
+            elif isinstance(node, ast.Call) and getattr(node.func, "attr", None) in ("append", "insert") and any(
+                isinstance(item, ast.Constant) and item.value == "rekey" for item in node.args
+            ):
+                found.append((path.name, node.lineno))
+    return found, scanned, anchors
 
 
 def _assert_rekey_argv(argv, from_id, store) -> None:
@@ -333,7 +358,12 @@ class TestEveryRenderSurfaceUsesTheHelper:
         rekey command itself: a string holding `project-id rekey` followed by
         a flag, or an argv list holding "rekey". Docstrings, and prose that
         shows the shape with a placeholder id, are not commands."""
-        assert _hand_rolled_rekey_commands(_SCRIPTS_DIR) == []
+        found, scanned, anchors = _rekey_command_census(_SCRIPTS_DIR)
+        # Controls: the scripts were read and they name the verb, so a moved
+        # or renamed directory cannot pass as one holding no command.
+        assert scanned >= 10, scanned
+        assert anchors >= 5, "no script string names `project-id rekey`: the census read no text"
+        assert found == []
 
     @pytest.mark.parametrize("source, rolled", [
         ("def f(b):\n    return f'python3 cli.py project-id rekey --from={b}'\n", True),
@@ -344,11 +374,20 @@ class TestEveryRenderSurfaceUsesTheHelper:
         ("def f():\n    return 'no command: `project-id rekey` refuses it'\n", False),
         ("def f():\n    return 'preview `project-id rekey --from=FOLDER_NAME --to=x`'\n", False),
         ("def f(b):\n    return 'project-id rekey --from=' + b\n", True),
+        ("def f(flag, b):\n    return f'python3 cli.py project-id rekey {flag}={b}'\n", True),
+        ("def f(flag, b):\n    return 'python3 cli.py project-id rekey %s=%s' % (flag, b)\n", True),
+        ("def f(b):\n    return 'python3 cli.py project-id rekey ' + b\n", True),
+        ("def f(argv):\n    argv.append('rekey')\n    return argv\n", True),
+        ("def f():\n    return 'run `project-id rekey --from=PROD --to=x`'\n", True),
+        ("def f():\n    return 'preview `project-id rekey --from=BUCKET --to=x`'\n", False),
+        ("def f():\n    return 'preview `project-id rekey --from=<id> --to=x`'\n", False),
     ])
     def test_the_census_sees_a_hand_rolled_command(self, tmp_path, source, rolled):
-        """Control rows for the census: a command built in an f-string or an
-        argv list is found; the helper itself, a dict key, a docstring and
-        prose naming the verb are not."""
+        """Control rows for the census: a command built in an f-string, by
+        concatenation or formatting (its flag formatted in too), in an argv
+        list or by appending the verb, and one naming an upper-case bucket,
+        is found; the helper itself, a dict key, a docstring, prose naming
+        the verb and prose with a placeholder id are not."""
         (tmp_path / "m.py").write_text(source, encoding="utf-8")
         assert bool(_hand_rolled_rekey_commands(tmp_path)) is rolled
 
@@ -504,15 +543,25 @@ class TestDeclaredRungDisclosesAnOperatorPin:
             "operator/pinned-id\n", encoding="utf-8"
         )
         monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(repo))
+        # Only a lookup that names the declared folder is answered. One with
+        # no start is the process-repository rung, which answers nothing
+        # here, so a declared rung that fell through could not read the same
+        # pin from there and pass for it.
+        asked = []
+
+        def common_dir(start=None, *_a, **_k):
+            asked.append(start)
+            return None if start is None else common
+
+        monkeypatch.setattr("scripts.memory_api.main_repo_common_dir", common_dir)
         monkeypatch.setattr(
-            "scripts.memory_api.main_repo_common_dir", lambda *a, **k: common
-        )
-        monkeypatch.setattr(
-            "scripts.memory_api.main_repo_root", lambda *a, **k: repo
+            "scripts.memory_api.main_repo_root",
+            lambda start=None, *_a, **_k: None if start is None else repo,
         )
 
         detected = PACTMemory._detect_project_identity_with_legacy()
 
+        assert [start for start in asked if start is not None], asked  # control: the declared folder was asked
         assert detected.project_id == "operator/pinned-id"
         assert detected.source == "override file", (
             f"the declaration label leaked instead of the pin: {detected.source!r}"

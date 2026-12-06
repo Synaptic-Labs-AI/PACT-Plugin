@@ -53,6 +53,32 @@ def test_a_relative_memory_dir_override_is_refused_without_a_traceback(tmp_path)
     assert os.listdir(tmp_path / "home") == []
 
 
+def test_an_exception_survives_a_memory_package_that_cannot_be_imported(tmp_path, monkeypatch):
+    """The override error's class is looked up only to recognise it. RED
+    WHEN a failed lookup replaces the exception the command raised."""
+    import argparse
+
+    from shared import backlog
+
+    class Original(Exception):
+        pass
+
+    def raises(*_args, **_kwargs):
+        raise Original("the command's own failure")
+
+    def no_memory_package():
+        raise ImportError("no memory package")
+
+    monkeypatch.setattr(backlog, "_handle_write_or_show", raises)
+    monkeypatch.setattr(backlog, "_memory_dir_override_error", no_memory_package)
+    try:
+        backlog._main(argparse.Namespace(command="show"), tmp_path, held=None)
+    except Original:
+        pass
+    else:
+        raise AssertionError("the command's exception did not leave _main")
+
+
 def test_control_without_the_override_the_cli_gives_its_usual_refusal(tmp_path):
     done = _show(tmp_path)
     assert done.returncode == REFUSED, (done.returncode, done.stderr)

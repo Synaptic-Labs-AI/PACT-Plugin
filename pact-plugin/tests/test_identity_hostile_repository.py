@@ -1641,6 +1641,9 @@ def test_a_newline_in_a_repo_path_does_not_forge_a_warning_line(
     with caplog.at_level(logging.WARNING):
         PACTMemory(db_path=tmp_path / "store" / "memory.db")
     records = [r.getMessage() for r in caplog.records]
+    # CONTROL: a record names the hostile folder, with its newline written as
+    # an escape. Without one, "no record holds a newline" checks nothing.
+    assert any("hostile\\ndir" in r for r in records), records
     # THE SPECIFIC CAUSE, NOT THE GENERIC SENTENCE. The remote here is
     # present but unrepresentable (`https://-bad.example` has no path), so
     # the decline token is `origin_unrepresentable` and the warning must name
@@ -1679,12 +1682,16 @@ _QUOTED_SUBSECTION_FORMS = {
 }
 
 
-@pytest.mark.parametrize("form", list(_QUOTED_SUBSECTION_FORMS))
-def test_the_include_scan_reads_a_quoted_subsection_as_git_does(tmp_path, form):
-    """Where git reads the file, the scan finds an include section exactly
-    when git lists a key in an `include` or `includeIf` section; where git
-    refuses it, the origin read is unavailable whatever the scan says."""
-    repo = tmp_path / "proj"
+def _git_reading_of_a_subsection_form(folder: Path, form: str):
+    """(git dir, config file, what git says) for a fresh repository whose
+    config ends with `form`'s text: None where git refuses the file, else
+    whether git lists a key in an `include` or `includeIf` section.
+
+    THE ORACLE IS THE INSTALLED GIT, so the comparison holds on any git
+    version by construction: a version that reads a form differently changes
+    both sides of it. No form here needs a newer git; one that did would
+    skip by version."""
+    repo = folder / "proj"
     subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
     git_dir = (repo / ".git").resolve()
     config = git_dir / "config"
@@ -1694,12 +1701,36 @@ def test_the_include_scan_reads_a_quoted_subsection_as_git_does(tmp_path, form):
         capture_output=True, text=True,
     )
     if listed.returncode != 0:
-        assert pi.read_origin(git_dir).state == pi.ORIGIN_UNAVAILABLE
-        return
-    git_says = any(
+        return git_dir, config, None
+    return git_dir, config, any(
         name.split(".")[0] in ("include", "includeif") for name in listed.stdout.split()
     )
+
+
+@pytest.mark.parametrize("form", list(_QUOTED_SUBSECTION_FORMS))
+def test_the_include_scan_reads_a_quoted_subsection_as_git_does(tmp_path, form):
+    """Where git reads the file, the scan finds an include section exactly
+    when git lists a key in an `include` or `includeIf` section; where git
+    refuses it, the origin read is unavailable whatever the scan says."""
+    git_dir, config, git_says = _git_reading_of_a_subsection_form(tmp_path, form)
+    if git_says is None:
+        assert pi.read_origin(git_dir).state == pi.ORIGIN_UNAVAILABLE
+        return
     assert pi._holds_include_section(pi.read_git_file(config)) == git_says, form
+
+
+def test_control_the_installed_git_reads_forms_of_each_kind(tmp_path):
+    """The arm above compares the scan with git only for a form git reads,
+    so on a git that refused every form it would compare nothing. This
+    counts what the installed git does with the forms and requires both
+    answers among those it reads: an include section found, and none."""
+    answers = {}
+    for index, form in enumerate(_QUOTED_SUBSECTION_FORMS):
+        folder = tmp_path / str(index)
+        folder.mkdir()
+        answers[form] = _git_reading_of_a_subsection_form(folder, form)[2]
+    compared = [says for says in answers.values() if says is not None]
+    assert True in compared and False in compared, answers
 
 
 # The exact-text pins this module keeps: a function here that reads Python

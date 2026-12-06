@@ -5,7 +5,12 @@ and the helpers behind them. Its arms are in test_route_analyser.py.
 KNOWN LIMIT: it reads the code by static rules, so a refactor its rules do
 not follow can fail its arms with no change in behaviour, and a form outside
 them is not seen; `route_inputs` and `_traced_sources` list the forms they
-cover and the ones they do not."""
+cover and the ones they do not. The helpers beside them state their own:
+`_table_written` reads the import-time code and every function the module
+defines, wherever it stands (`_DetectionGraph.load`);
+`_computed_callee_calls` reads plain, tuple-target and local-to-local
+bindings and loop variables, and not a callee bound by `with ... as`, an
+`except ... as`, a `global` or an attribute."""
 import functools
 import re
 from pathlib import Path
@@ -137,6 +142,11 @@ class _DetectionGraph:
         # {module: the code the module runs when imported, as a function}
         # (`_import_time_code`).
         self.import_time = {}
+        # {(module, name): lines of the further definitions of a name a
+        # compound statement defines again}: only the first is in `defs`,
+        # and `route_inputs` reports the rest when the name is reached.
+        # {module: names a function is defined under by a compound statement}.
+        self.redefined, self.conditional = {}, {}
 
     @staticmethod
     def _path(name: str):
@@ -221,13 +231,32 @@ class _DetectionGraph:
                     bound.add(name)
                     changed = True
         self.env_aliases[module] = bound
-        for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                self.defs[(module, node.name)] = node
-            elif isinstance(node, ast.ClassDef):
-                for item in node.body:
-                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        self.defs[(module, f"{node.name}.{item.name}")] = item
+        self.conditional[module] = set()
+
+        def register(statements, prefix, conditional):
+            """Every function the module defines outside a function: at
+            module level, in a class body at any depth (`Outer.Inner.m`),
+            and in the blocks of a compound statement of either (`if`,
+            `try`, `with`, a loop, `match`). A plain later `def` replaces
+            an earlier one, as it does when the module runs; a name a
+            compound statement defines again keeps its first definition
+            and the others are listed in `redefined`."""
+            for node in statements:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    key = (module, prefix + node.name)
+                    if conditional:
+                        self.conditional[module].add(prefix + node.name)
+                    if conditional and key in self.defs:
+                        self.redefined.setdefault(key, []).append(node.lineno)
+                    else:
+                        self.defs[key] = node
+                elif isinstance(node, ast.ClassDef):
+                    register(node.body, f"{prefix}{node.name}.", conditional)
+                else:
+                    for block in _statement_blocks(node):
+                        register(block, prefix, True)
+
+        register(tree.body, "", False)
         from fixtures.code_readers import module_string_constants
 
         # every module-level binding of a name, by any binding form, assigns this string
@@ -414,14 +443,16 @@ class _DetectionGraph:
         return found
 
     def _methods_named(self, module: str, method: str) -> list:
-        """(owner, qualified, class) for every def of `module` whose name
-        after its first dot is `method`, in `self.defs` order. The index is
+        """(owner, qualified, class) for every method of `module` named
+        `method` (the name after the last dot; the class is what stands
+        before it, `Outer.Inner` for a nested one), in `self.defs` order. The index is
         rebuilt whenever `self.defs` has grown, since `load` only adds."""
         if getattr(self, "_method_index_size", None) != len(self.defs):
             index: dict = {}
             for owner, qualified in self.defs:
-                cls, _, name = qualified.partition(".")
-                index.setdefault((owner, name), []).append((owner, qualified, cls))
+                cls, dot, name = qualified.rpartition(".")
+                if dot:
+                    index.setdefault((owner, name), []).append((owner, qualified, cls))
             self._method_index, self._method_index_size = index, len(self.defs)
         return self._method_index.get((module, method), [])
 
@@ -453,6 +484,13 @@ class _DetectionGraph:
             if other:
                 return self.follow(f"{other}.{func.attr}")
         if isinstance(func, ast.Attribute):
+            # `Outer.Inner.m()`: a method of a class in a class, as spelled.
+            parts, value = [func.attr], func.value
+            while isinstance(value, ast.Attribute):
+                parts.append(value.attr)
+                value = value.value
+            if isinstance(value, ast.Name) and (module, ".".join([value.id, *reversed(parts)])) in self.defs:
+                return module, ".".join([value.id, *reversed(parts)])
             dotted = qualified_name(func, self.aliases[module])
             return self.follow(dotted) if dotted else None
         return None
@@ -1142,6 +1180,16 @@ def _class_names(tree) -> dict:
     return found
 
 
+def _statement_blocks(statement) -> list:
+    """The statement lists a compound statement holds: its body, `else` and
+    `finally` blocks, its handlers and its `match` cases."""
+    blocks = [getattr(statement, field) for field in ("body", "orelse", "finalbody")
+              if isinstance(getattr(statement, field, None), list)]
+    blocks += [handler.body for handler in getattr(statement, "handlers", ())]
+    blocks += [case.body for case in getattr(statement, "cases", ())]
+    return blocks
+
+
 def _class_statement_names(node):
     """(role, expression) for each base, keyword value (`metaclass=`
     included) and decorator of the class statement `node`."""
@@ -1182,6 +1230,10 @@ def _import_time_code(tree):
         for node in ast.walk(statement):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 node.body = [ast.Pass()]
+    # `type_params` (a field of `FunctionDef` since Python 3.12) is given so
+    # the built node carries every field its class declares; on 3.12
+    # `ast.unparse`, `compile` and `ast.walk` accept the node without it, so
+    # no arm fails when it is dropped.
     code = ast.FunctionDef(
         name="<import>",
         args=ast.arguments(posonlyargs=[], args=[], vararg=None, kwonlyargs=[],
@@ -1466,7 +1518,8 @@ def _pass_with_statements(tree, setups) -> list:
 
 
 def _table_written(graph, module: str, name: str) -> bool:
-    """Whether code of `module`, at import or in any of its functions, writes
+    """Whether code of `module`, at import or in any of its functions
+    (wherever the module defines them: `_DetectionGraph.load`), writes
     into its module-level table `name` after the display that binds it, or
     could: an item assignment or deletion, an augmented assignment, or a
     writer method (`_CONTAINER_WRITERS`, `update` and `setdefault` among
@@ -1713,7 +1766,12 @@ def _computed_callee_calls(graph) -> list:
     """`module.py:line` and source for each call with a positional argument
     whose callee is computed: a subscript (`KINDS[k](x)`), the result of
     another call (`getattr(m, "Found")(x)`), or a local the same function
-    binds to either (`maker = KINDS[k]; maker(x)`), a conditional or boolean
+    binds to either (`maker = KINDS[k]; maker(x)`), by a tuple target too
+    (`_, maker = 0, KINDS[k]`; a name unpacked from anything but a display
+    of the same length is an item of it, unless it is a project function's
+    result whose every `return` puts an imported project function at that
+    place) or through another local (`build = maker`),
+    a conditional or boolean
     choice (`(A if c else B)(x)`, `(T.get(k) or A)(x)`), or a loop or
     comprehension variable (`for f in T.values(): f(x)`), in any def or
     module-level code of the loaded graph. `_field_values` cannot see which
@@ -1754,6 +1812,37 @@ def _computed_callee_calls(graph) -> list:
                         and _function_table(graph, owner, func.value))
         return False
 
+    def returns_function(owner, value, place, count) -> bool:
+        # `check, _ = _impl()`: the name at `place` holds a function when
+        # `_impl` is a project function whose every `return` is a display of
+        # `count` names and the one at `place` is bound there only by a
+        # `from` import of a project function.
+        target = graph.refers_to(value.func, owner) if isinstance(value, ast.Call) else None
+        if target is None:
+            return False
+        function, path = graph.defs[target], graph._files[target[0]]
+        package = target[0].split(".")[:-1] if path.name != "__init__.py" else target[0].split(".")
+        returned = [sub.value for sub in ast.walk(function) if isinstance(sub, ast.Return)]
+        names = set()
+        for display in returned:
+            if not (isinstance(display, ast.Tuple) and len(display.elts) == count
+                    and isinstance(display.elts[place], ast.Name)):
+                return False
+            names.add(display.elts[place].id)
+        for name in names:
+            sources = []
+            for sub in ast.walk(function):
+                if isinstance(sub, ast.Name) and sub.id == name and not isinstance(sub.ctx, ast.Load):
+                    return False
+                if isinstance(sub, ast.ImportFrom) and sub.level - 1 <= len(package):
+                    base = package[: len(package) - (sub.level - 1)] if sub.level else []
+                    origin = ".".join([*base, *([sub.module] if sub.module else [])])
+                    sources += [f"{origin}.{alias.name}" for alias in sub.names if (alias.asname or alias.name) == name]
+            found_all = sources and all(graph.follow(source) is not None for source in sources)
+            if not found_all or any("." in graph.follow(source)[1] for source in sources):
+                return False
+        return bool(names)
+
     found = []
     scopes = [(owner, node) for (owner, _name), node in graph.defs.items()]
     scopes += list(graph.import_time.items())
@@ -1767,6 +1856,22 @@ def _computed_callee_calls(graph) -> list:
             for target in targets:
                 if isinstance(target, ast.Name) and getattr(statement, "value", None) is not None:
                     locals_.setdefault(target.id, []).append(statement.value)
+                elif isinstance(target, (ast.Tuple, ast.List)):
+                    # `a, maker = 1, KINDS[k]`: each name takes the value at its
+                    # place; with a star, a nested target or any other value it
+                    # is an item of something, read as a loop variable is.
+                    value = statement.value
+                    paired = isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts) and not any(
+                        isinstance(part, ast.Starred) for part in [*value.elts, *target.elts])
+                    for place, part in enumerate(target.elts):
+                        if paired and isinstance(part, ast.Name):
+                            locals_.setdefault(part.id, []).append(value.elts[place])
+                        elif isinstance(part, ast.Name) and returns_function(owner, value, place, len(target.elts)):
+                            continue
+                        else:
+                            for name in ast.walk(part):
+                                if isinstance(name, ast.Name):
+                                    locals_.setdefault(name.id, []).append(_LOOP_ITEM())
             if isinstance(statement, (ast.For, ast.AsyncFor, ast.comprehension)):
                 # `for f in T.values(): f(x)`: an item of a container.
                 for target in ast.walk(statement.target):
@@ -1776,9 +1881,16 @@ def _computed_callee_calls(graph) -> list:
             if not (isinstance(call, ast.Call) and call.args):
                 continue
             func = call.func
-            if computed(owner, func) or (
-                isinstance(func, ast.Name) and any(computed(owner, value) for value in locals_.get(func.id, ()))
-            ):
+
+            def held(name, seen=()):
+                # `build = maker`: a local bound to another local holds what it holds.
+                return any(
+                    computed(owner, value) or (
+                        isinstance(value, ast.Name) and value.id not in seen and held(value.id, (*seen, name)))
+                    for value in locals_.get(name, ())
+                )
+
+            if computed(owner, func) or (isinstance(func, ast.Name) and held(func.id)):
                 found.append(f"{owner}.py:{call.lineno} {ast.unparse(call)[:80]}")
     return sorted(set(found))
 
@@ -1930,7 +2042,24 @@ def route_inputs() -> dict:
     directory is the rung-parity census's to catch, and a new setting read
     from the home directory is not caught here.
 
-    NOT COVERED: a call through `getattr`, `exec` or `importlib`; modules
+    WHERE A FUNCTION IS DEFINED: one a module defines at module level, in a
+    class body at any depth, or in the block of a compound statement of
+    either (`if`, `try`, a loop, `with`, `match`) is read when called
+    (`_DetectionGraph.load`). When a compound statement defines a name
+    again, the first definition is the one read and each other is
+    `("call", "<definition not read ...>")` at its line; so is a name both
+    defined under a condition and imported from a project module. A key
+    reader also named as a value, or whose method name is called on a
+    receiver no rule types, beside calls that resolve, is `("env", "<...
+    used as a value ...>")` or `("env", "<... perhaps called through an
+    untyped receiver ...>")` (`_env_from_call_sites`).
+
+    NOT COVERED: a function defined inside another function and reached by
+    a name outside it (a `def` under `global`), and a call of a nested
+    class's method through anything but its spelled path
+    (`Outer.Inner.m()`) or `self`; a conditional definition's owning class
+    is not typed (`_owner_class` reads a class body's own statements); a
+    call through `getattr`, `exec` or `importlib`; modules
     outside the plugin (the standard library, third-party packages); an
     environment read reached only through such a call; a read through a
     C extension (`ctypes`), which no source anchor can see; a method called
@@ -2092,6 +2221,14 @@ def route_inputs() -> dict:
                 add(("home",), f"{site}:{sub.lineno}")
     for condition, site, target in _env_from_call_sites(graph, scanned, parameter_keys):
         add(condition, site)
+    for module, name in sorted(reached):
+        for line in graph.redefined.get((module, name), ()):
+            add(("call", f"<definition not read {module}: {name} is defined again under a condition>"),
+                f"{module}.py:{line}")
+        imported_as = graph.aliases[module].get(name, "") if name in graph.conditional.get(module, ()) else ""
+        if imported_as and graph.follow(imported_as) is not None:
+            add(("call", f"<definition not read {module}: {name} is also imported from a project module>"),
+                f"{module}.py")
     for condition, site in _unresolved_opening_locals(graph):
         add(condition, site)
     for condition, sites in outward.items():
@@ -2105,17 +2242,29 @@ def _env_from_call_sites(graph, scanned, parameter_keys: dict) -> list:
     environment key: the constant or module-constant argument there, or a
     report naming the call; and a report for each such function no scanned
     call passes a key to (one reached as a value, through `partial` or
-    `map`). A method called on an attribute binds its first
+    `map`), and for each such use beside calls that do resolve: the reader
+    named as a value, or a method of its name called on a receiver no rule
+    types. A method called on an attribute binds its first
     parameter (`_binds_its_first`), so its arguments start at the next."""
     import ast
 
-    found, passed = [], set()
+    found, passed, loose = [], set(), []
+    methods = {name.rpartition(".")[2]: (owner, name) for owner, name in parameter_keys if "." in name}
     for key, scope in scanned:
         constants = graph.constants[key[0]]
+        callees = {id(node.func) for node in ast.walk(scope) if isinstance(node, ast.Call)}
         for node in ast.walk(scope):
+            if isinstance(node, (ast.Name, ast.Attribute)) and id(node) not in callees and isinstance(
+                    node.ctx, ast.Load) and graph.refers_to(node, key[0]) in parameter_keys:
+                # `map(reader, [...])`: the keys are whatever the receiver passes.
+                loose.append((graph.refers_to(node, key[0]), "used as a value", f"{key[0]}.py:{node.lineno}"))
             if not isinstance(node, ast.Call):
                 continue
             target = graph.target(node, key[0])
+            if target is None and isinstance(node.func, ast.Attribute) and node.func.attr in methods:
+                # `other.read(key)`: a method of that name on a receiver no rule types.
+                loose.append((methods[node.func.attr], "perhaps called through an untyped receiver",
+                              f"{key[0]}.py:{node.lineno}"))
             if target not in parameter_keys:
                 continue
             site = f"{key[0]}.py:{node.lineno}"
@@ -2148,6 +2297,11 @@ def _env_from_call_sites(graph, scanned, parameter_keys: dict) -> list:
     for target in sorted(set(parameter_keys) - passed):
         found.append((("env", f"<{target[0]}.{target[1]}: a key parameter no call site passes>"),
                       f"{target[0]}.py", target))
+    # The same, beside calls that do resolve: their keys are read above, and
+    # the keys of this use are not.
+    for target, how, site in loose:
+        if target in passed:
+            found.append((("env", f"<{target[0]}.{target[1]}: {how} at {site}>"), site, target))
     return found
 
 
@@ -2326,8 +2480,8 @@ def _one_runner_problems(trees: dict) -> tuple:
     `answered_once` the same `cwd=`, and a runner with no `cwd=` must not
     pass one. Each argument is compared as written, so an argv, text, env
     or cwd the runner reaches by another expression fails, even when it
-    holds the same value. A timeout is a number, a module-level name bound
-    only to one number, or a parameter of the enclosing def resolved at each
+    holds the same value. A timeout is a number (`None`, which waits for
+    ever, is not one), a module-level name bound only to one number, or a parameter of the enclosing def resolved at each
     caller that asks once per pass (`run_git`'s).
 
     The sites of one question must then run it the same way: the same
@@ -2416,6 +2570,10 @@ def _one_runner_problems(trees: dict) -> tuple:
                 parameter.arg for parameter in parameters] else None
             if isinstance(timeout, ast.Constant) or number is not None:
                 value = timeout.value if isinstance(timeout, ast.Constant) else number
+                if not _is_seconds(value):
+                    # `timeout=None` waits for ever: it is no timeout.
+                    problems.append(f"{path}:{call.lineno}: the timeout is {value!r}, not a number of seconds")
+                    continue
                 timeouts.add(value)
                 asked.append((f"{path}:{call.lineno}", signature, extras, value))
             elif isinstance(timeout, ast.Name) and timeout.id in [parameter.arg for parameter in parameters]:
@@ -2434,7 +2592,10 @@ def _one_runner_problems(trees: dict) -> tuple:
                             problems.append(f"{function.name} call at line {caller.lineno}: once_per_pass is not a constant")
                         elif flags["once_per_pass"].value is True:
                             value = flags.get(timeout.id, caller.args[index] if len(caller.args) > index else default)
-                            if isinstance(value, ast.Constant):
+                            if isinstance(value, ast.Constant) and not _is_seconds(value.value):
+                                problems.append(f"{function.name} call at line {caller.lineno}: the timeout is "
+                                                f"{value.value!r}, not a number of seconds")
+                            elif isinstance(value, ast.Constant):
                                 timeouts.add(value.value)
                                 words = caller.args[0] if caller.args else flags.get("args")
                                 asked.append((
@@ -2456,9 +2617,15 @@ def _one_runner_problems(trees: dict) -> tuple:
         if len(ways) > 1:
             problems.append(
                 f"{', '.join(site for site, *_rest in group)}: sites of one question run it different ways: "
-                f"{sorted(ways)}"
+                f"{sorted(ways, key=repr)}"
             )
     return sites, sorted(set(problems), key=problems.index), timeouts, forms
+
+
+def _is_seconds(value) -> bool:
+    """Whether a constant is a timeout: a number, so not `None` (which
+    waits for ever), a string or a truth value."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _two_askers(first, second, prelude=""):
@@ -2476,7 +2643,10 @@ def _two_askers(first, second, prelude=""):
 _GIT_RUNNERS = frozenset({"answered_once", "run_git"})
 
 
-_SUBPROCESS_RUNNERS = frozenset({"subprocess.run", "subprocess.check_output", "subprocess.Popen", "subprocess.call"})
+_SUBPROCESS_RUNNERS = frozenset({
+    "subprocess.run", "subprocess.check_output", "subprocess.Popen", "subprocess.call",
+    "subprocess.check_call", "subprocess.getoutput", "subprocess.getstatusoutput",
+})
 
 
 def _store_work_git_questions(graph) -> tuple:

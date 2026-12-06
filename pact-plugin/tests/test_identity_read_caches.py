@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import inspect
 
-from fixtures.identity_git import assert_outside_repository, make_repo
+from fixtures.identity_git import add_remote, assert_outside_repository, make_repo, seed_session_evidence
 from scripts import memory_api
 from scripts.memory_api import PACTMemory
 
@@ -34,8 +34,6 @@ def _repo_with_a_folder_bucket(tmp_path, monkeypatch):
     repo = make_repo(tmp_path / "proj")
     monkeypatch.chdir(repo)
     PACTMemory(session_id="old", db_path=store).save({"context": "before the origin"})
-    from fixtures.identity_git import add_remote
-
     add_remote(repo, "https://example.com/acme/widget.git")
     return repo, store
 
@@ -78,8 +76,6 @@ def test_the_earlier_id_scan_asks_for_paths_under_the_root_as_a_range(tmp_path, 
 
 
 def _canonical_checkout_with_a_folder_name_bucket(tmp_path, monkeypatch):
-    from fixtures.identity_git import assert_outside_repository, make_repo
-
     assert_outside_repository(tmp_path)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     store = tmp_path / "store" / "memory.db"
@@ -106,8 +102,6 @@ def test_a_bucket_shared_with_another_checkout_lists_the_worktrees_once(tmp_path
 
 
 def test_a_sync_of_a_bucket_read_on_session_evidence_lists_once(tmp_path, monkeypatch):
-    from fixtures.identity_git import seed_session_evidence
-
     repo, store = _canonical_checkout_with_a_folder_name_bucket(tmp_path, monkeypatch)
     seed_session_evidence(tmp_path / "home" / ".claude", repo, "here-1")
     PACTMemory(session_id="here-1", project_id="proj", db_path=store).save({"context": "old"})

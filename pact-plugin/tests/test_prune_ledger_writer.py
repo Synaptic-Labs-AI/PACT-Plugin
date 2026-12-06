@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -714,3 +715,24 @@ def test_a_failed_write_keeps_the_folder_and_writes_no_line(tmp_path, monkeypatc
     _reap(slug_dir)
     assert not entry.exists()
     assert len(_lines(slug_dir)) == 1
+
+
+# The exact-text pins this module keeps, each with why a behaviour check
+# cannot stand in for it (`fixtures.code_readers.source_text_pins` lists the
+# functions that look a literal up in Python source).
+_KEPT_TEXT_PINS = {
+    "TestOneLedgerName.test_the_writer_and_the_reader_name_the_ledger_through_the_constant": (
+        "the hook and the memory store's reader cannot import one another's module at test time "
+        "to compare a value, and the defect is a second spelling of the file name: only the source "
+        "shows a literal that happens to equal the constant today"
+    ),
+}
+
+
+def test_each_kept_text_pin_names_a_pin_here():
+    """Every function here that pins Python source text is in
+    `_KEPT_TEXT_PINS` with a reason, and every function listed there still
+    pins it."""
+    from fixtures.code_readers import kept_pin_mismatch
+
+    assert kept_pin_mismatch(sys.modules[__name__], _KEPT_TEXT_PINS) == {"unlisted": [], "stale": []}

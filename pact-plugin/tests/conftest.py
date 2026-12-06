@@ -158,7 +158,7 @@ from fixtures.hf_cache import hf_cache_env  # noqa: E402
 from fixtures.root_guard import MARKER as _NON_ROOT_MARKER  # noqa: E402
 from fixtures.root_guard import non_root_skip_reason  # noqa: E402
 from fixtures.session_marker import remove_importer_markers  # noqa: E402
-from fixtures.sqlite_copy_probe import ALLOWED as _STDLIB_SQLITE3_ALLOWED  # noqa: E402
+from fixtures.sqlite_copy_probe import allowed_module as _sqlite_copy_allowed_module  # noqa: E402
 from fixtures.sqlite_copy_probe import STDLIB_SQLITE3 as _STDLIB_SQLITE3  # noqa: E402
 from fixtures.sqlite_copy_probe import ACTIVE as _ACTIVE_COPY_PROBES  # noqa: E402
 from fixtures.sqlite_copy_probe import ModuleProbe as _ModuleProbe  # noqa: E402
@@ -326,6 +326,10 @@ def pytest_configure(config):
         "as root. Prefer a mode-free fault (a directory where a file is "
         "expected) that keeps the test running under root.",
     )
+    # NO RUN UNDER ROOT IS KEPT FOR THESE TESTS. The repository's CI job runs
+    # on a hosted runner as an ordinary user (.github/workflows/tests.yml sets
+    # no container), so every one of them runs there; under uid 0 they skip
+    # with the reason above and what they pin is not checked.
 
     # CLOCK-SHIFT CENSUS. Inert unless PACT_TEST_CLOCK_SHIFT_SECONDS is set; the
     # sweep command is in tests/clock_shift/clock_shift_shim.py.
@@ -1068,7 +1072,7 @@ def _sqlite_copy_probe_for_module(request):
     tests/test_store_sqlite_copy_guard.py). An overlap no test reported, such
     as one in a module fixture's teardown, fails the module's teardown."""
     name = request.node.path.name
-    if name not in _STDLIB_SQLITE3_ALLOWED:
+    if not _sqlite_copy_allowed_module(request.node.path):
         yield None
         return
     try:

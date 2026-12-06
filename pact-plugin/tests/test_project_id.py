@@ -506,9 +506,10 @@ class TestSourceEquivalence:
         returns a bare ".git" at a repo root, and a caller joining a relative
         base against a path would get a cwd-relative result.
         """
-        helper_body = _extract_method_body(_MEMORY_API_PATH, "main_repo_common_dir")
-        assert helper_body is not None, "main_repo_common_dir must exist in memory_api.py"
-        assert '"rev-parse", "--git-common-dir"' in helper_body
+        # Code only (`_function_code`): a comment or the docstring naming a
+        # marker cannot stand in for it. `ast.unparse` writes single quotes.
+        helper_body = _function_code(_MEMORY_API_PATH, "main_repo_common_dir")
+        assert "'rev-parse', '--git-common-dir'" in helper_body
         assert "timeout=5" in helper_body
         # ValueError is in the tuple because an undecodable git answer is
         # "could not answer", not a crash.
@@ -538,8 +539,7 @@ class TestSourceEquivalence:
         a worktree. A helper that always joined against the cwd would change
         Strategy 1 silently, in the one case the caller exists to handle.
         """
-        helper_body = _extract_method_body(_MEMORY_API_PATH, "main_repo_common_dir")
-        assert helper_body is not None
+        helper_body = _function_code(_MEMORY_API_PATH, "main_repo_common_dir")
         assert "Path(start) if start is not None else Path.cwd()" in helper_body
 
     def test_detect_project_id_does_not_rebind_the_helper_name(self):

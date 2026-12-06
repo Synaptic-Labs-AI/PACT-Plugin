@@ -44,3 +44,34 @@ def test_a_github_id_holding_a_control_character_is_refused_not_cut(value):
     message = str(refused.value)
     assert message.startswith("--to ") and "control character" in message, message
     assert value not in message
+
+
+@pytest.mark.parametrize("value", [
+    "https://github.com/o/r", "ssh://git@host/o/r.git", "file:///srv/r", "x://y",
+])
+def test_a_url_is_refused_as_a_project_id(tmp_path, value):
+    """A url typed as a project id filed the row under that text, where no
+    later read looks. RED WHEN a save or an update writes a project id
+    holding `://`, or the refusal repeats the value (a url can carry a
+    credential)."""
+    from scripts.database import create_memory, db_connection, get_memory, update_memory
+
+    with db_connection(tmp_path / "store.db") as conn:
+        kept = create_memory(conn, {"context": "kept", "project_id": "github.com/o/r"})
+        with pytest.raises(ValueError) as on_save:
+            create_memory(conn, {"context": "new", "project_id": value})
+        with pytest.raises(ValueError) as on_update:
+            update_memory(conn, kept, {"project_id": value})
+        for refused in (on_save, on_update):
+            assert "host/owner/repo" in str(refused.value) and value not in str(refused.value)
+        assert get_memory(conn, kept)["project_id"] == "github.com/o/r"
+        assert conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("value", ["github.com/o/r", "widget", "a:b", "notes//2024", "h:8443/o/r"])
+def test_control_an_id_that_is_no_url_is_still_written(tmp_path, value):
+    from scripts.database import create_memory, db_connection, get_memory
+
+    with db_connection(tmp_path / "store.db") as conn:
+        saved = create_memory(conn, {"context": "new", "project_id": value})
+        assert get_memory(conn, saved)["project_id"] == value

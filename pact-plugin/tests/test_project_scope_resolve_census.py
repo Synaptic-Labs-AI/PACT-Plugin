@@ -13,7 +13,15 @@ body of a `try` that has a handler naming RuntimeError, and an
 `os.path.realpath` call, which never raises on a loop on any Python and
 returns the looped path, stands only where `REALPATH_SITES` says why a
 looped answer is harmless there. A new call of any kind outside the rule
-turns this red.
+turns this red, and so does the function handed over uncalled
+(`map(os.path.realpath, paths)`, `key=Path.resolve`): a bare reference to
+`resolve` counts as a bare call, one to `loopfree_resolve` is refused
+because where it runs cannot be read off, and one to `realpath` counts in
+its function's total.
+
+NOT COVERED: a name reached as text (`getattr(os.path, "realpath")`), a star
+import, and a reference kept under another name once bound (the binding
+itself is counted; later uses of the new name are not).
 """
 from __future__ import annotations
 
@@ -49,16 +57,44 @@ def _guarded_lines(tree) -> set[int]:
     return lines
 
 
+def _called(tree) -> set[int]:
+    """The ids of the nodes that are called."""
+    return {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+
+
+def _named(node, name: str) -> bool:
+    return (isinstance(node, ast.Name) and node.id == name) or (
+        isinstance(node, ast.Attribute) and node.attr == name
+    )
+
+
 def _resolve_calls(tree) -> list[int]:
-    return [
-        node.lineno
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "resolve"
-        # `p.resolve()`, and the unbound `Path.resolve(p)`, which takes it.
-        and (not node.args or ast.unparse(node.func.value) in ("Path", "pathlib.Path"))
-    ]
+    """Lines of each `.resolve()` call and each `.resolve` handed over
+    uncalled."""
+    called = _called(tree)
+    return sorted(
+        [
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "resolve"
+            # `p.resolve()`, and the unbound `Path.resolve(p)`, which takes it.
+            and (not node.args or ast.unparse(node.func.value) in ("Path", "pathlib.Path"))
+        ] + [
+            node.lineno for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute) and node.attr == "resolve" and id(node) not in called
+        ]
+    )
+
+
+def _loopfree_references(tree) -> list[int]:
+    """Lines where `loopfree_resolve` is named without being called."""
+    called = _called(tree)
+    return sorted(
+        node.lineno for node in ast.walk(tree)
+        if _named(node, "loopfree_resolve") and id(node) not in called
+    )
 
 
 def _loopfree_calls(tree) -> list[int]:
@@ -100,17 +136,13 @@ def _own_nodes(function):
 
 
 def _realpath_calls(tree) -> dict:
-    """{function: calls named realpath in it, however imported or aliased},
-    a nested function's calls counted for it alone."""
+    """{function: uses of the name realpath in it, called or handed over
+    uncalled, however imported or aliased}, a nested function's uses counted
+    for it alone."""
     found: dict = {}
     for function in ast.walk(tree):
         if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            count = sum(
-                isinstance(node, ast.Call) and (
-                    node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
-                ) == "realpath"
-                for node in _own_nodes(function)
-            )
+            count = sum(_named(node, "realpath") for node in _own_nodes(function))
             if count:
                 found[function.name] = count
     return found
@@ -149,6 +181,8 @@ def test_every_resolve_call_is_caught_for_a_symlink_loop():
     # Control: the census sees the calls it is about.
     assert len(calls) >= 9, calls
     assert bare == [], f"project_scope.py lines with a bare .resolve() (not loop-aware on 3.13): {bare}"
+    uncalled = _loopfree_references(tree)
+    assert uncalled == [], f"project_scope.py lines naming loopfree_resolve without calling it: {uncalled}"
 
     unguarded = sorted(set(calls) - _guarded_lines(tree))
 
@@ -183,3 +217,20 @@ def test_the_census_sees_the_other_spellings_of_each_call():
     assert _resolve_calls(tree) == [6]
     assert _loopfree_calls(tree) == [7]
     assert _realpath_calls(tree) == {"f": 2}
+
+
+def test_the_census_counts_a_function_handed_over_uncalled():
+    """Control: each of the three names passed as a value, not called, is
+    found. RED WHEN a matcher counts calls only."""
+    tree = ast.parse(
+        "import os\nfrom pathlib import Path\n"
+        "def f(paths):\n"
+        "    a = list(map(os.path.realpath, paths))\n"
+        "    b = sorted(paths, key=Path.resolve)\n"
+        "    c = list(map(loopfree_resolve, paths))\n"
+        "    return a, b, c, loopfree_resolve(paths[0])\n"
+    )
+    assert _resolve_calls(tree) == [5]
+    assert _loopfree_references(tree) == [6]
+    assert _loopfree_calls(tree) == [7]
+    assert _realpath_calls(tree) == {"f": 1}

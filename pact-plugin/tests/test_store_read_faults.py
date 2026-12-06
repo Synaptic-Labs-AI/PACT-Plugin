@@ -329,3 +329,106 @@ def test_an_id_the_user_chose_claims_no_clone_by_its_origin_url(tmp_path, source
     memory = _memory(tmp_path / "memory.db")
     memory._project_id_source = source
     assert memory._own_identity(common) == ((PROJECT, url) if owned_by_url else None)
+
+
+@pytest.mark.parametrize("folds", [True, False], ids=["case-folding-filesystem", "case-sensitive-filesystem"])
+def test_a_folder_name_session_is_never_shown_its_own_bucket_as_hidden(tmp_path, monkeypatch, caplog, folds):
+    """A checkout made with `git init --separate-git-dir` and no origin, whose
+    id (`MyProj`, the git dir's name) and pre-change name (`myproj`, the git
+    dir's parent) differ only by letter case, built and detected for real. RED WHEN its own
+    bucket is its legacy candidate or its case variant: reported as hidden,
+    offered a move onto itself, or its own row's update refused."""
+    from fixtures.identity_git import assert_outside_repository, make_separate_git_dir_repo
+
+    assert_outside_repository(tmp_path)
+    work = make_separate_git_dir_repo(tmp_path / "work", tmp_path / "gitdirs" / "myproj" / "MyProj")
+    monkeypatch.chdir(work)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    monkeypatch.setattr(memory_api.project_identity, "filesystem_case_insensitive", lambda root: folds)
+    for registry in memory_api._notice_registries():
+        registry.clear()  # a notice printed by an earlier test is owed again here
+    store = tmp_path / "store" / "memory.db"
+    store.parent.mkdir()
+    memory = PACTMemory(session_id="s", db_path=store)
+    # Control: the layout gives the two names, and the legacy name is judged.
+    assert (memory.project_id, memory._legacy_project_basename) == ("MyProj", "myproj")
+    assert memory._folder_name_gated()
+    saved = memory.save({"context": "this session's own row"})
+    caplog.clear()
+    assert [row.id for row in memory.list()] == [saved]
+    assert memory._read_project_scopes() == ("MyProj",)
+    state = memory._legacy_scope_state or {}
+    assert memory_api.hidden_legacy_buckets(state) == []
+    assert state.get("candidate") is None and not state.get("case_variant"), state
+    assert "rekey" not in caplog.text and "NOT in this read scope" not in caplog.text, caplog.text
+    assert memory.update(saved, {"project_id": "example.com/acme/other"}) == saved
+
+
+def test_a_journal_seen_at_the_stamp_locks_the_read_when_it_is_gone_at_the_open(tmp_path, monkeypatch):
+    """A writer that closes between the stamp and the open removes the
+    journal. RED WHEN that read opens immutable: it has no repeat to cover a
+    store that moves under it."""
+    store = tmp_path / "memory.db"
+    memory_api.sqlite3.connect(str(store)).close()
+    opened = []
+    real_connect = memory_api.sqlite3.connect
+
+    def connect(database, **kwargs):
+        opened.append(database)
+        return real_connect(database, **kwargs)
+
+    monkeypatch.setattr(memory_api.sqlite3, "connect", connect)
+
+    def read():
+        memory_api._read_only_connection(str(store)).close()
+
+    for at_stamp, immutable in ((True, False), (False, True)):
+        answers = iter([at_stamp])
+        monkeypatch.setattr(memory_api, "_journal_present", lambda path: next(answers, False))
+        opened.clear()
+        memory_api._stable_read_only(str(store), read)
+        # The second row is the control: with no journal at the stamp the
+        # open is immutable, so the first row's answer is this branch's.
+        assert ["immutable=1" in uri for uri in opened] == [immutable], (at_stamp, opened)
+    assert memory_api._LOCKED_READS_ONLY.get() is False
+
+
+def _scope_reads(monkeypatch) -> list:
+    """Record, for each read-scope computation, whether notices were quiet."""
+    quiet = []
+    real = PACTMemory._read_project_scopes
+
+    def scopes(self, conn=None):
+        quiet.append(memory_api._LEGACY_NOTICES_QUIET.get())
+        return real(self, conn)
+
+    monkeypatch.setattr(PACTMemory, "_read_project_scopes", scopes)
+    return quiet
+
+
+def test_a_prefix_too_short_to_resolve_is_refused_before_the_scope_is_judged(tmp_path, monkeypatch):
+    """RED WHEN `get` judges the read scope (and prints its bucket notices)
+    for a prefix it then refuses as too short."""
+    from scripts.database import PrefixTooShortError
+
+    memory = _memory(tmp_path / "memory.db")
+    saved = memory.save({"context": "a row"})
+    reads = _scope_reads(monkeypatch)
+    with pytest.raises(PrefixTooShortError):
+        memory.get(saved[:3])
+    assert reads == []
+    assert memory.get(saved[:8]).id == saved and reads  # control: a usable prefix judges it
+
+
+@pytest.mark.parametrize("verb", ["update", "delete"])
+def test_a_write_verb_resolves_a_prefix_with_the_read_notices_quiet(tmp_path, monkeypatch, verb):
+    """RED WHEN `update` or `delete` by prefix computes the read scope with
+    the read notices on."""
+    memory = _memory(tmp_path / "memory.db")
+    saved = memory.save({"context": "a row"})
+    reads = _scope_reads(monkeypatch)
+    if verb == "update":
+        assert memory.update(saved[:8], {"context": "changed"}) == saved
+    else:
+        assert memory.delete(saved[:8]) == saved
+    assert reads and all(reads), reads

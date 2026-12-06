@@ -423,15 +423,30 @@ def _remove_process_marker() -> None:
     never runs atexit handlers and leaves its marker behind. Those markers are
     empty and unmatchable rather than harmful, so nothing recovers them.
     """
-    try:
-        _unlink_marker(_MARKER_DIR / f"pact_embedding_attempted_{_PROCESS_MARKER_TOKEN}")
-    except OSError:
-        pass
+    base = _MARKER_DIR / f"pact_embedding_attempted_{_PROCESS_MARKER_TOKEN}"
+    # BY NAME, not by listing: this runs at the exit of every process that
+    # imported the module, and the directory is `/tmp` in production. Only
+    # this process can have written a marker under its own token, so the
+    # read-attempt markers it recorded are all there are.
+    for marker in (base, *sorted(_process_read_markers)):
+        try:
+            os.unlink(marker)
+        except OSError:  # absent included: there is nothing to remove
+            pass
+
+
+# The read-attempt markers this process wrote under its own fallback token,
+# for `_remove_process_marker`.
+_process_read_markers: set = set()
 
 
 def _unlink_marker(base: Path) -> None:
     """Remove the attempt marker `base` and every read-attempt marker beside
-    it (`_read_attempt_path`, one per read scope). Raises what unlink raises."""
+    it (`_read_attempt_path`, one per read scope). Raises what unlink raises.
+
+    It lists the marker directory, because another process of the same
+    session may have written a read-attempt marker; only an explicit clear
+    calls it, never the exit hook."""
     base.unlink(missing_ok=True)
     # EXACTLY `_read_attempt_path`'s names: a looser `<name>_read_*` glob also
     # matches another session's marker whose id starts with `<id>_read_`.
@@ -522,6 +537,10 @@ def maybe_embed_pending() -> dict:
     # whose embedding keeps failing is tried once per session by reads, not by
     # every read.
     scope = catchup_projects_bound()
+    if scope is not None and not scope:
+        # AN EMPTY SCOPE (a `get` by full id) EMBEDS NOTHING, so it spends
+        # no marker and starts no pass.
+        return result
     marker_path = _get_embedding_attempted_path()
     attempt_path = marker_path if scope is None else _read_attempt_path(marker_path, scope)
     try:
@@ -537,6 +556,8 @@ def maybe_embed_pending() -> dict:
     except OSError:
         result["message"] = "Could not create session marker"
         return result
+    if scope is not None and _PROCESS_MARKER_TOKEN in marker_path.name:
+        _process_read_markers.add(attempt_path)
 
     try:
         # Import the embedding catch-up function from sibling module
@@ -710,9 +731,6 @@ def ensure_memory_ready() -> dict:
             # rather than inside `maybe_embed_pending` so there is ONE write
             # site instead of one per early return.
             _last_catchup_result = embedding_result
-            if catchup_projects_bound() is not None:
-                # A read's scoped catch-up leaves the store-wide sweep due.
-                _catchup_deferred.add(_store_key())
         result["embedding"] = embedding_result
 
         if embedding_result.get("message") and embedding_result.get("status") == "ok":
@@ -749,7 +767,11 @@ def _read_catchup() -> dict:
         _last_catchup_result = postponed
         return postponed
     swept = maybe_embed_pending()
-    _last_catchup_result = swept
+    # A SKIP IS NOT AN OUTCOME: a read that skips (the session's sweep already
+    # ran, an empty scope, a marker fault) looked at nothing, so it does not
+    # replace what an earlier sweep found. A status reader keeps that.
+    if _last_catchup_result is None or swept.get("status") != "skipped":
+        _last_catchup_result = swept
     if scope is not None:
         # A read's scoped catch-up leaves the store-wide sweep due.
         _catchup_deferred.add(_store_key())

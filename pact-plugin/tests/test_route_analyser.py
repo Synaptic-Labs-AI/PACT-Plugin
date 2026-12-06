@@ -1,6 +1,12 @@
 """The arms of the route census and value trace in
 fixtures/route_analyser.py: every route entry condition is a route, no
-git question takes a store-work value, and the analyser's own rows."""
+git question takes a store-work value, and the analyser's own rows.
+
+RUN TIME: most of this module's time is one build of the store-work trace
+over the production code (`_store_work_taint_for`, one to four minutes by
+machine load). It is built once for the session, keyed on the source it
+reads, and every arm that needs it shares that build; the arm that runs
+first pays for it, so a per-test timing names that arm, not a slow test."""
 import functools
 
 import pytest
@@ -466,7 +472,6 @@ _READ_AS_BUILTIN_ROWS = {
 _FOLLOWED_ROWS = {
     "an attribute assignment": "class Box:\n    pass\n\ndef ask():\n    box = Box()\n    box.root = read_row()\n"
                                "    return run(['git', '-C', box.root])\n",
-    "a writer method": "def ask():\n    argv = ['git']\n    argv.append(read_row())\n    return run(argv)\n",
     # Measured as followed, though a review read them as lost: a nested
     # function handed on as a value, and a callee unpacked from a tuple.
     "a nested function handed on": "def ask():\n    def inner():\n        return read_row()\n"
@@ -540,8 +545,11 @@ def test_the_trace_lists_its_adversarial_only_forms_and_does_not_follow_them(tmp
     rows += [(_MEMORY + source, True) for source in _FOLLOWED_ROWS.values()]
     for index, (source, followed) in enumerate(rows):
         (tmp_path / str(index)).mkdir()
-        sources, _unresolved = _traced_rows(tmp_path / str(index), monkeypatch, source)
+        sources, unresolved = _traced_rows(tmp_path / str(index), monkeypatch, source)
         assert ("read_row" in sources) is followed, (source, sources)
+        # A listed form the trace reported instead would be reported, not
+        # silently unfollowed, and its paragraph would be wrong.
+        assert unresolved == [], (source, unresolved)
 
 
 _MEMORY = "class Memory:\n    def get(self, key):\n        return read_row()\n\n"
@@ -687,8 +695,8 @@ def test_the_trace_names_what_it_does_not_cover(tmp_path, monkeypatch):
     assert [anchor for anchor in _NOT_COVERED_ROWS if anchor not in named] == [], named
     for index, source in enumerate(_NOT_COVERED_ROWS.values()):
         (tmp_path / str(index)).mkdir()
-        sources, _unresolved = _traced_rows(tmp_path / str(index), monkeypatch, source)
-        assert "read_row" not in sources, (source, sources)
+        sources, unresolved = _traced_rows(tmp_path / str(index), monkeypatch, source)
+        assert "read_row" not in sources and unresolved == [], (source, sources, unresolved)
 
 
 def test_the_nested_crossing_limit_is_named_and_holds():
@@ -720,8 +728,8 @@ def test_the_trace_names_its_limits(tmp_path, monkeypatch):
     assert [anchor for anchor in anchors.values() if anchor not in named] == [], named
     for index, (form, source) in enumerate(_LIMIT_ROWS.items()):
         (tmp_path / str(index)).mkdir()
-        sources, _unresolved = _traced_rows(tmp_path / str(index), monkeypatch, _MEMORY + source)
-        assert "read_row" not in sources, (form, sources)
+        sources, unresolved = _traced_rows(tmp_path / str(index), monkeypatch, _MEMORY + source)
+        assert "read_row" not in sources and unresolved == [], (form, sources, unresolved)
 
 
 def test_no_production_call_builds_through_a_computed_callee():
@@ -990,7 +998,9 @@ def test_each_git_question_has_one_runner():
     files = sorted({*SCRIPTS.glob("*.py"), *(PLUGIN_ROOT / "hooks").rglob("*.py")})
     sites, problems, timeouts, forms = _one_runner_problems(_parse_files(files, PLUGIN_ROOT))
     assert problems == [], problems
-    assert sites and timeouts and forms == {"lambda", "nested def"}  # control: both runner forms were read
+    assert sites and forms == {"lambda", "nested def"}  # control: both runner forms were read
+    assert timeouts and all(
+        isinstance(value, (int, float)) and not isinstance(value, bool) for value in timeouts), timeouts
 
 
 _ASKED_ONCE = "answered_once(argv, {run}, text=False, env=None{cwd})"
@@ -1472,34 +1482,6 @@ class TestEveryRouteEntryConditionIsARoute:
             "a method on the escaped scp path string; every project object built on "
             "the path is a named build"
         ),
-        ("call", "<call to no function project_identity: authority.partition>"): (
-            "a method on a local the census cannot type; every project object built on "
-            "the path is a named build"
-        ),
-        ("call", "<call to no function project_identity: authority.rpartition>"): (
-            "a method on a local the census cannot type; every project object built on "
-            "the path is a named build"
-        ),
-        ("call", "<call to no function project_identity: authority.startswith>"): (
-            "a method on a local the census cannot type; every project object built on "
-            "the path is a named build"
-        ),
-        ("call", "<call to no function project_identity: rest.startswith>"): (
-            "a method on a local the census cannot type; every project object built on "
-            "the path is a named build"
-        ),
-        ("call", "<call to no function project_identity: host.lower>"): (
-            "a method on a local the census cannot type; every project object built on "
-            "the path is a named build"
-        ),
-        ("call", "<call to no function project_identity: host.startswith>"): (
-            "a method on a local the census cannot type; every project object built on "
-            "the path is a named build"
-        ),
-        ("call", "<call to no function project_identity: host.endswith>"): (
-            "a method on a local the census cannot type; every project object built on "
-            "the path is a named build"
-        ),
         ("call", "store_scope"): (
             "the _with_store_scope decorator runs each PACTMemory method inside "
             "store_scope(self._db_path), which binds the store file; get_user_memory_dir, "
@@ -1557,9 +1539,9 @@ class TestEveryRouteEntryConditionIsARoute:
             "database's one copy of the github.com payload fold, applied to a project_id value "
             "a caller passed; pure, it asks git nothing"
         ),
-        ("call", "<call to no function project_identity: port.lstrip>"): (
-            "unrepresentable_detail drops a remote port's leading zeros to judge it against its "
-            "scheme's default, as the grammar does; a string step on the url, it asks git nothing"
+        ("call", "validate_project_id_for_write"): (
+            "database's write-ingress rule, applied to the folded project_id value a caller "
+            "passed, so a url typed as an id is refused; pure, it asks git nothing"
         ),
         ("call", "is_git_directory"): (
             "shared.git_helpers' one copy of git's is_git_directory rule (a valid HEAD, objects "
@@ -2234,6 +2216,13 @@ class TestEveryRouteEntryConditionIsARoute:
         ("call", "<name imported from a project module memory_api: MEMORY_ID_LENGTH>"): (
             'the length of a full memory id, a constant' + _AFTER_DETECTION
         ),
+        ("call", "<name imported from a project module memory_api: MIN_PREFIX_LENGTH>"): (
+            'the shortest memory-id prefix a lookup accepts, a constant' + _AFTER_DETECTION
+        ),
+        ("call", "PrefixTooShortError"): (
+            "database's error class, built and raised when a lookup is given a prefix shorter than "
+            "MIN_PREFIX_LENGTH, before the read scope is judged" + _AFTER_DETECTION
+        ),
         ("call", "<name imported from a project module memory_api: PRUNE_LEDGER_NAME>"): (
             "the prune ledger's file name, a constant" + _AFTER_DETECTION
         ),
@@ -2370,20 +2359,18 @@ class TestEveryRouteEntryConditionIsARoute:
         pattern compiled from a non-literal, and the class with an
         `__init_subclass__` get none, so the census fails until NOT_A_ROUTE
         names them."""
-        import sys
-
-        package = tmp_path / "pkg"
-        package.mkdir()
-        (package / "__init__.py").write_text("")
-        (package / "m.py").write_text(
+        # The conditions are the ones the census reads from this code, so a
+        # change in how it spells one is seen here.
+        inputs = _single_module_inputs(tmp_path, monkeypatch, (
             "import re\nfrom typing import NamedTuple\n\nPATTERN = re.compile(r'x', re.I)\n"
             "SOURCE = 'x'\nLOOSE = re.compile(SOURCE)\n\n"
             "class Record(NamedTuple):\n    name: str = ''\n\n"
             "class Busy(NamedTuple):\n    name: str = ''\n\n    def size(self):\n        return 1\n\n"
             "class Plain:\n    pass\n\n"
-            "class Hooked:\n    def __init_subclass__(cls):\n        pass\n"
-        )
-        monkeypatch.setattr(sys.modules[route_analyser.__name__], "_PROJECT_ROOTS", (tmp_path,))
+            "class Hooked:\n    def __init_subclass__(cls):\n        pass\n\n"
+            "def caller(plain: Plain, hooked: Hooked):\n    PATTERN.match('x')\n    LOOSE.match('x')\n"
+            "    return Record(), Busy()\n"
+        ))
         graph = _DetectionGraph()
         assert graph.load("pkg.m")
         _pass_openings(graph)
@@ -2397,7 +2384,7 @@ class TestEveryRouteEntryConditionIsARoute:
             "<call to no function pkg.m: LOOSE.match>": None,
             own.format("Hooked"): None,
         }
-        assert {text: _derived_reason(graph, ("call", text)) for text in rows} == rows
+        assert {condition[1]: _derived_reason(graph, condition) for condition in inputs} == rows
 
     def test_a_class_statement_on_a_project_class_is_reported(self):
         """A base, keyword value or decorator of a class statement reached
@@ -2601,11 +2588,11 @@ class TestEveryRouteEntryConditionIsARoute:
         )
         assert PLUGIN_ROOT / "hooks" / "shared" / "backlog.py" in files  # control: the hooks are read
         found = [f"{path.name}: {call}" for path in files
-                 for call in setters(tree if path == SCRIPTS / "memory_api.py" else ast.parse(path.read_text()))]
+                 for call in setters(tree if path == SCRIPTS / "memory_api.py" else ast.parse(path.read_text(encoding="utf-8")))]
         assert found == [], found
         elsewhere = []
         for path in files:
-            module = tree if path == SCRIPTS / "memory_api.py" else ast.parse(path.read_text())
+            module = tree if path == SCRIPTS / "memory_api.py" else ast.parse(path.read_text(encoding="utf-8"))
             skip = {id(part) for part in assigned(init)} if module is tree else set()
             elsewhere += [f"{path.name}:{part.lineno} {ast.unparse(part)}" for part in assigned(module)
                           if part.attr in identity and id(part) not in skip]
@@ -2644,10 +2631,12 @@ class TestEveryRouteEntryConditionIsARoute:
         for _condition, site in allowed:
             module, _, line = site.rpartition(".py:")
             # The innermost method holding the line, whatever order the defs
-            # table lists its enclosing defs in.
+            # table lists its enclosing defs in. The block of a pass a method
+            # opens is a def of its own in the table, on the method's line and
+            # named after it: it is that method.
             holding = [(node.lineno, name) for (owned, name), node in graph.defs.items() if owned == module and any(
                 getattr(sub, "lineno", None) == int(line) for sub in ast.walk(node)) and "." in name]
-            handing.add(max(holding)[1])
+            handing.add(max(holding)[1].removesuffix(" <pass opening>"))
         assert handing and all(name.startswith("PACTMemory.") and name != "PACTMemory.__init__"
                                for name in handing), handing
         # Control: the git commands are found, and the read scope's question
@@ -3242,7 +3231,7 @@ def test_route_inputs_reads_home_through_a_path_s_expanduser(tmp_path, monkeypat
     assert ("home",) in inputs
 
 
-def test_the_recording_monkeypatch_records_each_input_it_changes():
+def test_the_recording_monkeypatch_records_each_input_it_changes(monkeypatch):
     """`_RecordingMonkeyPatch` records an environment variable a route
     deletes (`delenv` deletes through `delitem`) or sets or deletes on
     `os.environ` as an item, and an attribute it deletes, as it records
@@ -3251,6 +3240,11 @@ def test_the_recording_monkeypatch_records_each_input_it_changes():
 
     from scripts import memory_api
 
+    # Each of the six has a state before the patch that undoing must bring back.
+    monkeypatch.setenv("PACT_TEST_RECORDED_ABSENT", "before")
+    monkeypatch.setenv("PACT_TEST_RECORDED_DELETED", "before")
+    monkeypatch.delenv("PACT_TEST_RECORDED_ITEM", raising=False)
+    before = (memory_api.resolve_db_path, memory_api.PACTMemory.list, memory_api.is_canonical)
     patch = _RecordingMonkeyPatch()
     try:
         patch.delenv("PACT_TEST_RECORDED_ABSENT", raising=False)
@@ -3264,9 +3258,16 @@ def test_the_recording_monkeypatch_records_each_input_it_changes():
             ("env", "PACT_TEST_RECORDED_DELETED"), ("call", "resolve_db_path"), ("call", "list"),
             ("call", "is_canonical"),
         }, patch.driven
+        # Control: all six changes were live.
+        assert "PACT_TEST_RECORDED_ABSENT" not in os.environ and "PACT_TEST_RECORDED_DELETED" not in os.environ
+        assert os.environ["PACT_TEST_RECORDED_ITEM"] == "1" and not hasattr(memory_api, "resolve_db_path")
+        assert memory_api.PACTMemory.list is not before[1] and memory_api.is_canonical is not before[2]
     finally:
         patch.undo()
-    assert hasattr(memory_api, "resolve_db_path") and "PACT_TEST_RECORDED_ITEM" not in os.environ
+    assert os.environ["PACT_TEST_RECORDED_ABSENT"] == "before"
+    assert os.environ["PACT_TEST_RECORDED_DELETED"] == "before"
+    assert "PACT_TEST_RECORDED_ITEM" not in os.environ
+    assert (memory_api.resolve_db_path, memory_api.PACTMemory.list, memory_api.is_canonical) == before
 
 
 def test_a_patch_of_an_unrelated_object_drives_nothing():
@@ -3587,3 +3588,312 @@ def test_a_relative_import_above_its_package_names_no_callable():
     assert _imported_callable(Graph(), "pkg.m", function, "helper") is None
     # control: an import inside the package is followed
     assert _imported_callable(Graph(), "pkg.m", function, "local") == [("pkg.m", function, ("pkg", "pkg.local"))]
+
+
+# The shared code readers (fixtures/code_readers.py) the analyser and the
+# censuses build on: forms each reader follows, each with a control.
+
+
+@pytest.mark.parametrize("source, held", [
+    # A starred target: a target after the star pairs from the right end.
+    ("def a():\n    pass\n*rest, get = [None, a, operator.methodcaller('a', n)]\nget(x)\n", True),
+    ("def a():\n    pass\n*rest, fn = [operator.methodcaller('a', n), None, a]\nfn(x)\n", False),
+    ("def a():\n    pass\nfn, *rest, get = [a, None, None, operator.methodcaller('a', n)]\nget(x)\n", True),
+    ("def a():\n    pass\nfn, *rest, get = [a, None, None, operator.methodcaller('a', n)]\nfn(x)\n", False),
+    # An unpacking of the wrong length raises at run time: unknown, not a crash here.
+    ("def a():\n    pass\nfn, b, c = (a, a)\nfn(x)\n", True),
+    ("def a():\n    pass\nfn, *rest, c = (a,)\nfn(x)\n", True),
+    ("def a():\n    pass\nfn, b = (a, a)\nfn(x)\n", False),  # control: the right length pairs
+    # A property hands out what its getter returns: a call's result.
+    ("class K:\n    @property\n    def get(self):\n        return self._get\nK().get(x)\n", True),
+    ("import functools\nclass K:\n    @functools.cached_property\n    def get(self):\n        return self._get\nK().get(x)\n", True),
+    ("from functools import cached_property\nclass K:\n    @cached_property\n    def get(self):\n        return self._get\nK().get(x)\n", True),
+    ("class K:\n    def get(self):\n        return 1\nK().get(x)\n", False),  # control: a plain method
+    ("class K:\n    @staticmethod\n    def get():\n        return 1\nK.get()\n", False),  # control: another builtin decorator
+])
+def test_the_callee_reader_pairs_a_starred_target_and_reads_a_property_as_a_call(tmp_path, source, held):
+    """RED WHEN a target after a star is paired by its position from the
+    left, an unpacking of the wrong length raises in the reader, or a
+    property is read as the plain def under it."""
+    from fixtures.code_readers import call_result_callees
+
+    path = tmp_path / "scope.py"
+    path.write_text(source, encoding="utf-8")
+    assert bool(call_result_callees([path])) is held, call_result_callees([path])
+
+
+@pytest.mark.parametrize("source, reached", [
+    # The unbound form names the receiver first, so the name is one place later.
+    ('holder = "plain"\nobject.__getattribute__(holder, "secret")\n', True),
+    ('holder = "secret"\nobject.__getattribute__(holder, "plain")\n', False),
+    ('holder = "plain"\nobject.__setattr__(holder, "secret", 1)\n', True),
+    ('holder = "secret"\nobject.__setattr__(holder, "plain", 1)\n', False),
+    ('holder = "plain"\nobject.__delattr__(holder, "secret")\n', True),
+    # Controls: the bound form still names its first argument.
+    ('thing.__getattribute__("secret")\n', True),
+    ('thing.__getattribute__("plain")\n', False),
+    ('thing.__setattr__("plain", "secret")\n', False),
+])
+def test_an_unbound_attribute_method_names_its_second_argument(tmp_path, source, reached):
+    """RED WHEN `object.__getattribute__(x, "name")` is read as reaching
+    whatever `x` holds, not `name`."""
+    from fixtures.code_readers import dynamic_access_forms, dynamic_reaches
+
+    path = tmp_path / "scope.py"
+    path.write_text(source, encoding="utf-8")
+    found = dynamic_reaches([path], dynamic_access_forms([path]), lambda kind, value: value == "secret")
+    assert bool(found) is reached, found
+
+
+_PIN_FORMS = {
+    "a local path": (
+        "from pathlib import Path\ndef t():\n    path = Path('a') / 'm.py'\n    assert 'x' in path.read_text()\n", True),
+    "a local path through another local": (
+        "from pathlib import Path\ndef t():\n    folder = Path('m.py').parent\n    path = folder / 'n.py'\n"
+        "    text = path.read_text()\n    assert 'x' in text\n", True),
+    "a loop target": (
+        "from pathlib import Path\ndef t():\n    for path in (Path('a.py'), Path('b.py')):\n"
+        "        assert 'x' in path.read_text()\n", True),
+    "a loop over the Python files of a folder": (
+        "from pathlib import Path\nROOT = Path('.')\ndef t():\n    for path in ROOT.glob('*.py'):\n"
+        "        assert 'x' in path.read_text()\n", True),
+    "a helper that returns the source": (
+        "import inspect\ndef _text(f):\n    return inspect.getsource(f)\ndef t():\n    assert 'x' in _text(t)\n", True),
+    "a helper of a helper, with a method on the text": (
+        "import inspect\ndef _raw(f):\n    return inspect.getsource(f).strip()\ndef _text(f):\n    return _raw(f)\n"
+        "def t():\n    assert 'x' in _text(t)\n", True),
+    # Controls: what must stay unlisted.
+    "a local path to another kind of file": (
+        "from pathlib import Path\ndef t():\n    path = Path('a') / 'SKILL.md'\n    assert 'x' in path.read_text()\n", False),
+    "a local bound from a parse of the file": (
+        "import ast\nfrom pathlib import Path\ndef t():\n    tree = ast.parse(Path('m.py').read_text())\n"
+        "    assert 'x' in tree.body\n", False),
+    "a helper that returns no text": (
+        "def _name(f):\n    return f.__name__\ndef t():\n    assert 'x' in _name(t)\n", False),
+    # The stated limits (`source_text_pins`, NOT READ): still unlisted.
+    "a path held in a parameter": ("def t(path):\n    assert 'x' in path.read_text()\n", False),
+    "a helper that returns the text inside a container": (
+        "import inspect\ndef _both(f):\n    return (f.__name__, inspect.getsource(f))\ndef t():\n"
+        "    assert 'x' in _both(t)[1]\n", False),
+}
+
+
+@pytest.mark.parametrize("form", sorted(_PIN_FORMS))
+def test_a_text_pin_is_found_through_a_local_path_and_a_helper(form):
+    """RED WHEN a lookup in source text is listed only when the file's path
+    is a module-level name and the read is written in the test itself. The
+    last two rows are the limits the reader's docstring states."""
+    from fixtures.code_readers import source_text_pins
+
+    source, pinned = _PIN_FORMS[form]
+    assert list(source_text_pins(source)) == (["t"] if pinned else []), form
+
+
+# --- functions defined under a compound statement or in a nested class ------
+
+_PLACED_DEFS = {
+    "in an except block": (
+        "import os\n\ntry:\n    import nothing_here\nexcept ImportError:\n"
+        "    def _fallback():\n        return os.environ.get('HIDDEN')\n\n"
+        "def caller():\n    return _fallback()\n"),
+    "in an if block": (
+        "import os\nimport sys\n\nif sys.platform:\n"
+        "    def _fallback():\n        return os.environ.get('HIDDEN')\n\n"
+        "def caller():\n    return _fallback()\n"),
+    "a method of a nested class": (
+        "import os\n\nclass Outer:\n    class Inner:\n        @staticmethod\n"
+        "        def read():\n            return os.environ.get('HIDDEN')\n\n"
+        "def caller():\n    return Outer.Inner.read()\n"),
+    "a method under an if in a class body": (
+        "import os\nimport sys\n\nclass Box:\n    if sys.platform:\n        @staticmethod\n"
+        "        def read():\n            return os.environ.get('HIDDEN')\n\n"
+        "def caller():\n    return Box.read()\n"),
+}
+
+
+@pytest.mark.parametrize("placed", sorted(_PLACED_DEFS))
+def test_a_function_defined_under_a_compound_statement_is_read(tmp_path, monkeypatch, placed):
+    """A function a module defines in the block of an `if` or a `try`, or
+    as a method of a class in a class, is read when the detection path calls
+    it. RED WHEN only plain module-level functions and methods of
+    module-level classes are registered."""
+    envs = _env_conditions(tmp_path, monkeypatch, _PLACED_DEFS[placed])
+    assert envs == ["HIDDEN"], (placed, envs)
+
+
+def test_a_name_defined_again_under_a_condition_is_reported(tmp_path, monkeypatch):
+    """Only the first definition of a name is read when an `if` and its
+    `else` each define it, so the other one is reported at its line. RED
+    WHEN the second definition is dropped in silence. The second row is the
+    control: one definition, nothing reported."""
+    twice = (
+        "import os\nimport sys\n\nif sys.platform:\n    def _pick():\n        return os.environ.get('FIRST')\n"
+        "else:\n    def _pick():\n        return os.environ.get('SECOND')\n\n"
+        "def caller():\n    return _pick()\n"
+    )
+    inputs = _single_module_inputs(tmp_path, monkeypatch, twice)
+    assert inputs[("call", "<definition not read pkg.m: _pick is defined again under a condition>")] == [
+        "pkg.m.py:8"], inputs
+    assert [condition[1] for condition in inputs if condition[0] == "env"] == ["FIRST"], inputs
+
+
+def test_control_a_name_defined_once_under_a_condition_reports_nothing(tmp_path, monkeypatch):
+    inputs = _single_module_inputs(tmp_path, monkeypatch, _PLACED_DEFS["in an if block"])
+    assert not [condition for condition in inputs if "definition not read" in condition[-1]], inputs
+
+
+def test_a_conditional_def_beside_a_project_import_of_its_name_is_reported(tmp_path, monkeypatch):
+    """`try: from other import pick` with an `except` that defines
+    `pick` gives the name two meanings; the def is the one read, so the
+    imported one is reported."""
+    (tmp_path / "other.py").write_text("import os\n\ndef pick():\n    return os.environ.get('OTHER')\n")
+    source = (
+        "import os\n\ntry:\n    from other import pick\nexcept ImportError:\n"
+        "    def pick():\n        return os.environ.get('LOCAL')\n\n"
+        "def caller():\n    return pick()\n"
+    )
+    inputs = _single_module_inputs(tmp_path, monkeypatch, source)
+    assert ("call", "<definition not read pkg.m: pick is also imported from a project module>") in inputs, inputs
+
+
+@pytest.mark.parametrize("writer", [
+    "import sys\nif sys.platform:\n    def register():\n        _TABLE['b'] = reads\n",
+    "try:\n    import nothing_here\nexcept ImportError:\n    def register():\n        _TABLE['b'] = reads\n",
+    "class Outer:\n    class Inner:\n        def register(self):\n            _TABLE['b'] = reads\n",
+])
+def test_a_table_written_from_a_conditional_or_nested_def_is_listed_unresolved(tmp_path, monkeypatch, writer):
+    """The writer of a table is found wherever the module defines it: in the
+    block of an `if` or a `try`, or as a method of a class in a class."""
+    source = (
+        "def safe():\n    return 'x'\n\ndef reads():\n    return read_row()\n\n_TABLE = {'a': safe}\n\n"
+        + writer + "\ndef ask(k):\n    handler = _TABLE[k]\n    return run(['git', '-C', handler()])\n"
+    )
+    sources, unresolved = _traced_rows(tmp_path, monkeypatch, source)
+    assert unresolved, (sources, unresolved)
+
+
+# --- a timeout is a number of seconds; every subprocess runner is a question --
+
+@pytest.mark.parametrize("timeout, honest", [(5, True), (2.5, True), (None, False), ("'5'", False), (True, False)])
+def test_a_timeout_that_is_no_number_is_a_problem(timeout, honest):
+    """`timeout=None` waits for ever, so it is no timeout, and neither is a
+    string or a truth value. RED WHEN any constant counts as a timeout."""
+    import ast
+
+    source = _two_askers((_GIT_DIR, "", timeout), (_WORKTREE, "", 5))
+    sites, problems, timeouts, _forms = _one_runner_problems({"m.py": ast.parse(source)})
+    assert len(sites) == 2  # control: both calls were read
+    assert (problems == []) is honest, problems
+    assert all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in timeouts), timeouts
+
+
+def test_a_run_git_callers_timeout_of_none_is_a_problem():
+    """The same rule where the timeout is a parameter each caller gives."""
+    import ast
+
+    source = (
+        "import subprocess\nfrom shared.git_helpers import answered_once\n\n"
+        "def run_git(args, timeout=5, once_per_pass=False):\n    argv = ['git', *args]\n"
+        "    return answered_once(argv, lambda: subprocess.run(argv, capture_output=True, text=False, "
+        "timeout=timeout, env=None), text=False, env=None)\n\n"
+        "def asks():\n    return run_git(['status'], timeout=None, once_per_pass=True)\n"
+    )
+    _sites, problems, timeouts, _forms = _one_runner_problems({"m.py": ast.parse(source)})
+    assert any("not a number of seconds" in problem for problem in problems) and not timeouts, (problems, timeouts)
+
+
+@pytest.mark.parametrize("runner", sorted(route_analyser._SUBPROCESS_RUNNERS))
+def test_every_subprocess_runner_in_command_work_is_a_git_question(tmp_path, monkeypatch, runner):
+    """Each way the `subprocess` module starts a command is read as a
+    question the command work asks. RED WHEN one is missing from
+    `_SUBPROCESS_RUNNERS` (the names are pinned below)."""
+    import sys
+
+    (tmp_path / "cli.py").write_text(f"import subprocess\n\ndef cmd_x(where):\n    return {runner}(['git', '-C', where])\n")
+    module = sys.modules[route_analyser.__name__]
+    monkeypatch.setattr(module, "_PROJECT_ROOTS", (tmp_path,))
+    graph = module._DetectionGraph()
+    assert graph.load("cli")
+    questions, _reached = module._store_work_git_questions(graph)
+    assert [(owner, key[1]) for owner, key, _call in questions] == [("cli", "cmd_x")], questions
+
+
+def test_the_subprocess_runners_are_every_way_the_module_starts_a_command():
+    import subprocess
+
+    names = {"run", "call", "check_call", "check_output", "getoutput", "getstatusoutput", "Popen"}
+    assert route_analyser._SUBPROCESS_RUNNERS == {f"subprocess.{name}" for name in names}
+    assert all(callable(getattr(subprocess, name)) for name in names)
+
+
+# --- a key reader used beside its resolved calls; unpacked and aliased callees --
+
+@pytest.mark.parametrize("use, reported", [
+    ("    return list(map(_env, ['HIDDEN']))\n", "<pkg.m._env: used as a value at pkg.m.py:10>"),
+    ("    handed = _env\n    return handed('HIDDEN')\n", "<pkg.m._env: used as a value at pkg.m.py:10>"),
+    ("    return 0\n", None),
+])
+def test_a_key_reader_used_as_a_value_beside_a_resolved_call_is_reported(tmp_path, monkeypatch, use, reported):
+    """A reader that takes its variable as a parameter is read at each call
+    that names it; where it is also handed on as a value, the keys that use
+    passes are not read, so the use is reported. RED WHEN one resolved call
+    is enough to drop the report. The last row is the control."""
+    envs = _env_conditions(tmp_path, monkeypatch, (
+        "import os\n\n\ndef _env(key):\n    return os.environ.get(key)\n\n\n"
+        "def caller():\n    first = _env('PACT_A')\n" + use
+    ))
+    assert envs == sorted(["PACT_A", *([reported] if reported else [])]), envs
+
+
+_METHOD_READER = (
+    "import os\n\n\nclass Reader:\n    def read(self, key):\n        return os.environ.get(key)\n\n"
+    "    def first(self):\n        return self.read('PACT_A')\n\n"
+    "    def again(self, other):\n        return {call}\n\n\n"
+    "def caller():\n    return Reader().first(), Reader().again(None)\n"
+)
+
+
+def test_a_key_reader_method_on_an_untyped_receiver_is_reported(tmp_path, monkeypatch):
+    """A method reader called on `self` is read; a call of the same method
+    name on a receiver no rule types (a parameter of a method) may be the
+    reader with another key, so it is reported. RED WHEN one resolved call
+    is enough to drop it."""
+    envs = _env_conditions(tmp_path, monkeypatch, _METHOD_READER.replace("{call}", "other.read('HIDDEN')"))
+    assert envs == ["<pkg.m.Reader.read: perhaps called through an untyped receiver at pkg.m.py:12>", "PACT_A"], envs
+
+
+def test_control_a_key_reader_method_called_on_self_only_reports_nothing(tmp_path, monkeypatch):
+    envs = _env_conditions(tmp_path, monkeypatch, _METHOD_READER.replace("{call}", "self.read('PACT_B')"))
+    assert envs == ["PACT_A", "PACT_B"], envs
+
+
+def test_a_computed_callee_is_found_through_a_tuple_target_and_an_alias(tmp_path, monkeypatch):
+    """`_computed_callee_calls` reads a local bound by a tuple target and a
+    local bound to another local. RED WHEN only a plain `name = value`
+    binding is read. A name unpacked from a project function whose returns
+    put imported project functions there is a function, not counted."""
+    import sys
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "helpers.py").write_text("def check(value):\n    return value\n\ndef other(value):\n    return value\n")
+    (package / "m.py").write_text(
+        "class Found:\n    pass\n\nKINDS = {'found': Found}\n\n"
+        "def by_tuple(holder):\n    _, maker = 0, KINDS['found']\n    return maker(holder)\n\n"
+        "def by_alias(holder):\n    maker = KINDS['found']\n    build = maker\n    return build(holder)\n\n"
+        "def by_unpacked_call(holder):\n    maker, _ = holder.pair()\n    return maker(holder)\n\n"
+        "def by_star(holder):\n    maker, *_ = KINDS['found'], 0\n    return maker(holder)\n\n"
+        "def _impl():\n    from .helpers import check, other\n    return check, other\n\n"
+        "def by_functions(holder):\n    check, _ = _impl()\n    return check(holder)\n\n"
+        "def _classes():\n    return Found, Found\n\n"
+        "def by_returned_class(holder):\n    maker, _ = _classes()\n    return maker(holder)\n\n"
+        "def plain_pair(holder, make):\n    first, second = make, 0\n    return first(holder)\n"
+    )
+    monkeypatch.setattr(sys.modules[route_analyser.__name__], "_PROJECT_ROOTS", (tmp_path,))
+    graph = _DetectionGraph()
+    assert graph.load("pkg.m")
+    found = _computed_callee_calls(graph)
+    assert [site.split(" ", 1)[0] for site in found] == [
+        "pkg.m.py:13", "pkg.m.py:17", "pkg.m.py:21", "pkg.m.py:36", "pkg.m.py:8",
+    ], found

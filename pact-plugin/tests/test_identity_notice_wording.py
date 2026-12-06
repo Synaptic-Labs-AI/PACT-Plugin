@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import subprocess
 from pathlib import Path
 
 from fixtures.identity_git import assert_outside_repository, common_dir, make_repo
@@ -72,8 +74,20 @@ def test_a_canonical_id_found_from_the_cwd_discloses_its_remote(tmp_path, monkey
     assert_outside_repository(tmp_path)
     repo = make_repo(tmp_path / "proj", remote="https://example.com/acme/widget.git")
     (repo / "sub").mkdir()
-    assert _detect(monkeypatch, repo / "sub").source == "origin remote"  # control: git-root rung
+
+    def git_finds_the_repository() -> bool:
+        # The question the git-root rung asks, in this process's environment.
+        return subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"], cwd=repo / "sub",
+            env=dict(os.environ), capture_output=True,
+        ).returncode == 0
+
+    assert git_finds_the_repository()  # control: here the git-root rung answers
+    assert _detect(monkeypatch, repo / "sub").source == "origin remote"
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(repo))
+    # The ceiling stops git below the root, so the git-root rung has no
+    # answer and the id below comes from the walk up from the cwd.
+    assert not git_finds_the_repository()
     detected = _detect(monkeypatch, repo / "sub")
     assert detected.project_id == "example.com/acme/widget"
     assert detected.source == "origin remote"

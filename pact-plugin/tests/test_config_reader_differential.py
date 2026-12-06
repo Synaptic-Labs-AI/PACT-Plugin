@@ -160,3 +160,21 @@ def test_the_pinned_files_agree_with_git(tmp_path, text):
     """RED WHEN a file a seeded run once found the readers misreading is
     misread again."""
     assert not _disagrees(tmp_path / "pinned", text), ascii(text)
+
+
+@pytest.mark.parametrize("blank", ["\t", "\r", " \t ", "\t\r"], ids=["tab", "carriage-return", "space-tab-space", "tab-carriage-return"])
+def test_a_blank_inside_a_value_is_kept_as_written(tmp_path, blank):
+    """RED WHEN the reader turns an unquoted tab or carriage return inside a
+    value into a space. git 2.45 and later keeps each as written; an older
+    git wrote a space for each, so either of those is accepted from the
+    installed git, and the reader must give the newer answer."""
+    from scripts.database import _git_config_entries
+
+    kept = f"https://h/o/a{blank}b"
+    text = f'[remote "origin"]\n\turl = \t{kept} \t\n'
+    config = tmp_path / "config"
+    config.write_bytes(text.encode("utf-8"))
+    assert [(key, value) for _, key, value, _ in _git_config_entries(text)] == [("url", kept)]
+    (name, git_value), = _git_list(config)
+    assert name == "remote.origin.url"
+    assert git_value in (kept, "https://h/o/a" + " " * len(blank) + "b"), git_value

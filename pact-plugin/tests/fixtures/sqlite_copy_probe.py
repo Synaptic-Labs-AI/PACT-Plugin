@@ -191,4 +191,14 @@ class ModuleProbe:
 # (conftest's `_sqlite_copy_probe_for_module`).
 ACTIVE = {}
 
+
+def allowed_module(path) -> bool:
+    """Whether `path` is one of the ALLOWED test modules: a file of that
+    name directly in the tests folder. A file of the same name in another
+    folder is a different module and is not probed as this one."""
+    return os.path.dirname(os.path.abspath(path)) == _TESTS and os.path.basename(path) in ALLOWED
+
+
+_TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 STDLIB_SQLITE3 = _stdlib_sqlite3

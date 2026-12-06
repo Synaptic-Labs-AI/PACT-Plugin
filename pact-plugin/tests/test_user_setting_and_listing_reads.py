@@ -4,9 +4,11 @@ Summary: The user-scope `config.json` is read like the other identity inputs
 (a regular file only, never through a FIFO or a symlink, size-capped), and the
 directory-listing and prune-ledger memos notice a change that leaves the mtime
 unchanged. The listing keys on mtime, ctime, size and inode, so an entry added
-while the mtime is held still is seen through the ctime; on a filesystem whose
-ctime is as coarse as its mtime, an entry added within that one tick is a
-known limit.
+while the mtime is held still is seen through the key: through the ctime, and
+on a filesystem where a folder's size follows its entries through the size
+too, so this arm does not single out the ctime. On a filesystem whose ctime
+is as coarse as its mtime and whose folder size stays put, an entry added
+within that one tick is a known limit.
 Used by: pytest; exercises project_identity.read_user_setting,
 memory_api._listing and memory_api._pruned_session_index on real files.
 """
@@ -183,7 +185,8 @@ def test_the_listing_sees_an_entry_added_within_one_mtime_tick(tmp_path, monkeyp
     assert memory_api._listing(folder) == {"a"}
     (folder / "b").mkdir()
     # The add lands in the same mtime tick. Restoring the mtime moves the
-    # ctime, which is what the listing then sees. A ctime as coarse as the
+    # ctime, one member of the key the listing then sees it through (the
+    # size is another where it follows the entries). A ctime as coarse as the
     # mtime (the module docstring's limit) can leave it in the old tick, so
     # the restore repeats until the ctime has moved, as a later write would.
     deadline = time.monotonic() + 5

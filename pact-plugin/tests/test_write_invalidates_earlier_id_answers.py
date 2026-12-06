@@ -10,10 +10,22 @@ import pytest
 from scripts import memory_api
 from scripts.memory_api import PACTMemory
 
-_HELD_ANSWERS = (
-    "_LEGACY_SCOPE_CACHE", "_EARLIER_CANONICAL", "_UNPLACED_ORIGIN",
-    "_BUCKET_CENSUS_CACHE", "_CASE_VARIANT_IDS",
+# The module names of the tables production keeps in its one list
+# (`_held_answers`): the write invalidation and the detection pass's end both
+# iterate that list, so no second hand list can fall behind it.
+_HELD_ANSWERS = sorted(
+    name for name, value in vars(memory_api).items()
+    if any(value is table for table in memory_api._held_answers())
 )
+
+
+def test_the_held_answers_are_the_module_s_read_caches():
+    """Control: the list holds real module tables, the five a read fills.
+    RED WHEN the list is emptied or holds something that is no table."""
+    assert len(memory_api._held_answers()) >= 5
+    assert len(_HELD_ANSWERS) == len(memory_api._held_answers())  # each table has one module name
+    assert all(isinstance(table, dict) for table in memory_api._held_answers())
+    assert {"_LEGACY_SCOPE_CACHE", "_CASE_VARIANT_IDS"} <= set(_HELD_ANSWERS)
 
 
 @pytest.mark.parametrize("held", _HELD_ANSWERS)
