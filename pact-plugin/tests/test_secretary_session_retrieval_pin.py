@@ -7,10 +7,10 @@ Summary: pins the `### Host Session-Retrieval (When Available)` subsection to
          hit is a session/event pointer cited by session/event id, not a
          memory; and a failed or unavailable search is reported as a search
          that could not be completed, never as an absence, with a plain
-         no-tool statement and a fallback. It also pins the eight carrier
-         sentences that repeat the precondition across the whole file and the
-         disclosure sentence's population of three, so reverting a carrier
-         outside the subsection cannot stay green.
+         no-tool statement and a fallback. It also pins the carrier, citation,
+         backstop and guard sites across the whole file, the disclosure
+         sentence's population of three, and the subsection's scope and
+         stale/thin clauses, so reverting a supporting site cannot stay green.
 Used by: the suite. No module-level sys.path.insert -- path setup is
          conftest-owned; see tests/test_path_setup_pin.py.
 
@@ -29,10 +29,15 @@ deletion with extra words.
 CALL SITES READ THE WHOLE FILE. An agent copying a template reads the carrier
 sentence, not the subsection, so a pin that sliced only the subsection stayed
 green when the session-briefing carrier was reverted to its old wording. Each
-of the eight carrier sentences is therefore asserted over the whole file and
-has a deletion arm, and the disclosure sentence is pinned to exactly three
-occurrences (session briefing, S4 fallback, unknown-topic row) with a deletion
-arm that removes one occurrence and expects a count failure.
+CALL_SITES entry is therefore asserted over the whole file and has a deletion
+arm. The entries are not all one kind of rule: most repeat the precondition at
+a no-result surface, while others pin the citation shape (the unified
+specialist bullet), the normative backstop that extends the rule to every
+no-result answer, and the no-copy guard for credentials and personal data. The
+disclosure sentence is pinned to exactly three occurrences (session briefing,
+S4 fallback, unknown-topic row) with a deletion arm that removes one
+occurrence and expects a count failure. The subsection's scope and stale/thin
+clauses have their own presence and deletion arms.
 
 NORMALISATION. Backticks are stripped, every em dash collapses to a space
 independently of the whitespace around it, and whitespace runs collapse, so a
@@ -279,12 +284,14 @@ def test_inversion_arm_the_clause_is_detected_when_its_meaning_is_flipped(clause
 
 
 # ---------------------------------------------------------------------------
-# Call sites: the precondition repeated outside the subsection
+# Call sites: supporting rules outside the subsection
 # ---------------------------------------------------------------------------
 
-# Whole carrier phrases, each unique in the file at pinning time. The group
-# reads the WHOLE file because an agent copying a template reads the carrier
-# sentence, not the Host Session-Retrieval subsection.
+# Whole-file phrases, each unique in the file at pinning time. Most repeat the
+# precondition at a no-result surface; the last four pin the citation shape,
+# the normative backstop and the no-copy guard. The group reads the WHOLE file
+# because an agent copying a template reads the carrier sentence, not the
+# Host Session-Retrieval subsection.
 CALL_SITES = (
     ("session-briefing",
      "If no memories are found, check host session retrieval first"),
@@ -302,6 +309,26 @@ CALL_SITES = (
      "when a session-retrieval tool is present, check it first"),
     ("domain-blockers-bullet",
      "Check host session retrieval first (see **Host Session-Retrieval**), then report"),
+    ("specialist-step-1",
+     "then, before answering, check your own tool list for a host session-retrieval tool"),
+    ("specialist-rule",
+     "Before responding, check your own tool list for a host session-retrieval tool and search this project's prior sessions"),
+    ("handoff-single-missing",
+     "Before saying it is missing, check host session retrieval"),
+    ("handoff-multiple-missing",
+     "Before alerting, check host session retrieval for the missing HANDOFFs"),
+    ("task-file-gone",
+     "then check host session retrieval (see **Host Session-Retrieval**) before reporting the gap"),
+    ("autonomy-critical-recovery",
+     "No relevant memories found for critical recovery after checking host session retrieval"),
+    ("autonomy-handoff-majority",
+     "More than 50% of HANDOFFs are missing (systemic issue) after checking host session retrieval"),
+    ("no-result-backstop",
+     "Every no-result answer in this file"),
+    ("no-copy-guard",
+     "Do not copy credentials, secrets, or personal data out of a retrieved session"),
+    ("unified-specialist-bullet",
+     "- {summary}: session <session_id> / event <event_id> (searched: <query>)"),
 )
 
 # The disclosure sentence appears once at each of three surfaces: the session
@@ -335,10 +362,10 @@ def _disclosure_problems(normalised: str) -> list[tuple[str, str, int]]:
 def test_the_carrier_sentences_are_present_across_the_whole_file():
     problems = _call_site_problems(_normalised_file())
     assert problems == [], (
-        f"{SECRETARY.name}: carrier sentence(s) missing from the whole file: "
-        f"{problems}. An agent copying a template reads the carrier, not the "
-        "Host Session-Retrieval subsection, so a reverted carrier silently "
-        "removes the precondition from that surface."
+        f"{SECRETARY.name}: call-site phrase(s) missing from the whole file: "
+        f"{problems}. An agent copying a template reads the call-site rule, "
+        "not the Host Session-Retrieval subsection, so a reverted rule "
+        "silently removes it from that surface."
     )
 
 
@@ -346,11 +373,11 @@ def test_the_carrier_sentences_are_present_across_the_whole_file():
     "name, phrase", CALL_SITES, ids=[name for name, _ in CALL_SITES]
 )
 def test_call_site_deletion_arm_the_carrier_is_detected_when_removed(name, phrase):
-    """DELETION ARM: remove the carrier phrase and the call-site group must
-    report `missing` for that surface.
+    """DELETION ARM: remove the call-site phrase and the group must report
+    `missing` for that site.
 
     The count precondition binds the arm: a duplicate phrase would delete only
-    the first occurrence and leave the carrier satisfied.
+    the first occurrence and leave the rule satisfied.
     """
     normalised = _normalised_file()
     assert normalised.count(phrase) == 1, (
@@ -361,8 +388,8 @@ def test_call_site_deletion_arm_the_carrier_is_detected_when_removed(name, phras
     deleted = normalised.replace(phrase, "", 1)
     named = [p for p in _call_site_problems(deleted) if p[0] == name]
     assert named and named[0][1] == "missing", (
-        f"{SECRETARY.name}: deleting the {name!r} carrier {phrase!r} did not "
-        f"make the call-site group report missing: {named}."
+        f"{SECRETARY.name}: deleting the {name!r} call-site phrase {phrase!r} "
+        f"did not make the call-site group report missing: {named}."
     )
 
 
@@ -400,4 +427,66 @@ def test_disclosure_deletion_arm_one_removed_surface_is_detected():
         f"{SECRETARY.name}: removing one disclosure occurrence was not "
         f"reported as a count failure at {EXPECTED_DISCLOSURES - 1}: "
         f"{problems}."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Subsection clauses the three primary clauses did not cover
+# ---------------------------------------------------------------------------
+
+# The cold lane proved both of these could be deleted with every other pin
+# green: the scoping rule governs what the search covers, and the stale/thin
+# rule governs when a thin memory must be checked before being presented as
+# current.
+SUBSECTION_CLAUSES = (
+    ("search-scope",
+     "Scope the search to this project where the tool allows it"),
+    ("stale-thin",
+     "When the best memory is thin, or predates a later change that may have superseded it"),
+)
+
+
+def _subsection_clause_problems(normalised: str) -> list[tuple[str, str, str]]:
+    """(name, kind, phrase) for every subsection clause absent from the text."""
+    return [
+        (name, "missing", phrase)
+        for name, phrase in SUBSECTION_CLAUSES
+        if phrase not in normalised
+    ]
+
+
+@pytest.mark.parametrize(
+    "name", [name for name, _ in SUBSECTION_CLAUSES]
+)
+def test_subsection_clause_is_present_where_the_secretary_reads_it(name):
+    named = [p for p in _subsection_clause_problems(_normalised_subsection())
+             if p[0] == name]
+    assert named == [], (
+        f"{SECRETARY.name}: subsection clause {name!r} is missing: {named}. "
+        "The scope and stale/thin rules govern how a retrieved hit is used, "
+        "so dropping either changes behaviour with the primary clauses intact."
+    )
+
+
+@pytest.mark.parametrize(
+    "name, phrase", SUBSECTION_CLAUSES, ids=[name for name, _ in SUBSECTION_CLAUSES]
+)
+def test_subsection_clause_deletion_arm_the_clause_is_detected_when_removed(name, phrase):
+    """DELETION ARM: remove the clause from the subsection and the group must
+    report `missing`.
+
+    The count precondition binds the arm: a duplicated clause would delete
+    only the first occurrence and leave the rule satisfied.
+    """
+    normalised = _normalised_subsection()
+    assert normalised.count(phrase) == 1, (
+        f"{SECRETARY.name}: subsection-clause needle for {name!r} occurs "
+        f"{normalised.count(phrase)} times, expected exactly 1; the deletion "
+        "arm would not bind."
+    )
+    deleted = normalised.replace(phrase, "", 1)
+    named = [p for p in _subsection_clause_problems(deleted) if p[0] == name]
+    assert named and named[0][1] == "missing", (
+        f"{SECRETARY.name}: deleting the {name!r} clause {phrase!r} did not "
+        f"make the subsection-clause group report missing: {named}."
     )
