@@ -23,6 +23,7 @@ spelling only the byte-identical passthrough reproduces the child's path.
 
 from __future__ import annotations
 
+import ast
 import os
 import subprocess
 from pathlib import Path
@@ -56,9 +57,76 @@ ATTRIBUTES = {
 }
 
 
+CENSUS_SKIP = {".git", ".venv", "node_modules", "docs", "build", "dist",
+               "__pycache__"}
+CENSUS_NAMES = {"_ABSOLUTE_PYTHON", "CHILD_PYTHON", "_PROCESS_INTERPRETER"}
+
+
+def _mirror_files_by_formula() -> set[Path]:
+    """Files that assign one of the three constants from the shared formula.
+
+    The marker is the assignment VALUE, not the name alone: a module-level
+    (or block-local) ``_ABSOLUTE_PYTHON``/``CHILD_PYTHON``/
+    ``_PROCESS_INTERPRETER`` bound to ``_resolved_python`` or to a
+    ``_capture_process_interpreter()`` call. ``None`` assignments in a lazy
+    block's other branch are not the marker, but the file already matches
+    through its real capture.
+    """
+    found: set[Path] = set()
+    for dirpath, dirnames, filenames in os.walk(REPO_ROOT):
+        dirnames[:] = sorted(
+            name for name in dirnames if name not in CENSUS_SKIP)
+        for name in sorted(filenames):
+            if not name.endswith(".py"):
+                continue
+            path = Path(dirpath) / name
+            try:
+                source = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if ("_resolved_python" not in source
+                    and "_capture_process_interpreter" not in source):
+                continue
+            try:
+                tree = ast.parse(source)
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                value = getattr(node, "value", None)
+                if value is None:
+                    continue
+                if isinstance(node, ast.Assign):
+                    targets = node.targets
+                elif isinstance(node, ast.AnnAssign):
+                    targets = [node.target]
+                else:
+                    continue
+                names = {
+                    target.id for target in targets
+                    if isinstance(target, ast.Name)
+                }
+                if not names & CENSUS_NAMES:
+                    continue
+                if (isinstance(value, ast.Name)
+                        and value.id == "_resolved_python"):
+                    found.add(path.resolve())
+                elif (isinstance(value, ast.Call)
+                        and isinstance(value.func, ast.Name)
+                        and value.func.id == "_capture_process_interpreter"):
+                    found.add(path.resolve())
+    return found
+
+
 def test_the_parity_set_names_every_mirror() -> None:
     """The six blocks and the two test-census captures are the set. Removing
-    one from BLOCKS would silently drop it from every spelling arm."""
+    one from BLOCKS would silently drop it from every spelling arm, and a new
+    mirror file copied under one of the three constant names would run no arm.
+    The tree census below discovers those files by their shared formula, so
+    adding a ninth mirror reddens this test until it is registered here.
+
+    Residual: a mirror copied under a FOURTH constant name is not discovered
+    by this name-keyed census; only the three names above are searched.
+    """
     assert set(BLOCKS) == {
         "helpers",
         "archive_pin",
@@ -70,6 +138,13 @@ def test_the_parity_set_names_every_mirror() -> None:
         "child_pytest_census",
     }
     assert set(ATTRIBUTES) == set(BLOCKS)
+    registered = {path.resolve() for path in BLOCKS.values()}
+    discovered = _mirror_files_by_formula()
+    assert discovered == registered, (
+        "interpreter-block mirrors not registered in BLOCKS: "
+        f"{sorted(str(path) for path in discovered - registered)}; "
+        "registered paths not found by the formula census: "
+        f"{sorted(str(path) for path in registered - discovered)}")
 
 
 def _probe_source() -> str:

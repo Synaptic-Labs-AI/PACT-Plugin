@@ -227,8 +227,12 @@ not performed (blind spot 9):
 
 On a pytest child that is not deterministic, or that starts through a program
 the census does not read, the census records a line naming PYTEST_CURRENT_TEST,
-the argv, the cwd (`unavailable` when the process's own cwd has been deleted;
-the census resolves no path against it), the family that decided the refusal
+the argv, the cwd (the launch cwd carried from the audit event, or the
+process's own working directory when the event carries none; `unavailable`
+when that directory cannot be read; a non-absolute interpreter word is
+resolved against this same directory, so an unreadable or deleted path
+leaves it unproven and the launch falls back to the wrapper refusal), the
+family that decided the refusal
 (`(family [module])`, or `(family [shell], then [module])` for a command in a
 shell's -c text; the first family to match, in the order [wrapper], then
 [program], [coverage], [module] and [script], then [mention]), for a [wrapper]
@@ -620,10 +624,12 @@ def _family_label(family, in_shell):
 
 
 def _where(cwd):
-    """The directory a refusal line names. The census judges a launch by its
-    words and resolves no path against this directory, so a cwd that cannot be
-    read (deleted under the process) changes only what the line shows, and the
-    launch is still judged and refused."""
+    """The directory a refusal line names: the launch cwd carried from the
+    audit event, or the process's own working directory when the event
+    carries none (`unavailable` when it cannot be read). A non-absolute
+    interpreter word is resolved against this same directory, so an
+    unreadable or deleted path leaves the word unproven and a relative
+    interpreter word falls back to the wrapper refusal."""
     if cwd is not None:
         return os.fsdecode(cwd)
     try:

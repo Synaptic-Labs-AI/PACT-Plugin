@@ -2452,6 +2452,22 @@ class TestChildPythonIsAnInterpreter:
         sites = _classify(core, tmp_path, source)
         assert any("unproven argv" in site for site in sites), sites
 
+    def test_a_module_level_sys_shadow_reaches_a_top_level_function(
+            self, core, tmp_path):
+        """A module-level rebinding shadows the imported module inside a
+        top-level function too. The function scope has no recorded enclosing
+        scope, so the walk must fall back to the module scope, as the
+        name-resolution proof beside it does."""
+        source = (
+            "import subprocess, sys\n"
+            "from types import SimpleNamespace\n"
+            "sys = SimpleNamespace(executable='sometool')\n"
+            "def test_x(tmp_path):\n"
+            "    subprocess.run([sys.executable, '-m', 'pytest', '-q'], "
+            "cwd=tmp_path)\n")
+        sites = _classify(core, tmp_path, source)
+        assert any("unproven argv" in site for site in sites), sites
+
     def test_the_monkeypatched_sys_executable_value_stays_proven(
             self, core, tmp_path):
         """The shadow rule does not reject a plain imported sys.executable

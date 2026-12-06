@@ -67,10 +67,14 @@ THE GUARD REFUSES NINE SHAPES:
    attribute  reference; the assignment alone is refused, read or not
   match       a match whose subject carries a raw interpreter reference and
    capture    whose cases bind names (``match sys.executable: case PY:``)
-  relative    a program-position expression that derives a relative spelling
-              from an accepted absolute constant: ``os.path.basename(<accepted>)``
+  relative    one of the NAMED program-position derivations this bullet
+              lists, which strip absoluteness from an accepted absolute
+              constant: ``os.path.basename(<accepted>)``
               or ``os.path.relpath(<accepted>)``, or an f-string, ``%``
               substitution or string concatenation carrying such a constant.
+              A derivation outside that list is not judged, even when it
+              strips the absolute prefix; the blind-spot inventory below
+              names measured examples.
               The structural proof does not evaluate string composition, so
               that group is refused even when its literal prefix happens to
               be absolute. A ``+`` chain with ANY List/Tuple operand is list
@@ -152,8 +156,10 @@ call (through ``import os [as X]``, ``import os.path`` or ``from os import
 second and ``posix_spawn*`` first. For a subprocess launch the program is ``executable=``
 when present, else the first positional argument or ``args=``; a list/tuple's
 first element is argv[0]. ``create_subprocess_exec`` takes its program at
-positional 0 or ``program=``; ``create_subprocess_shell`` takes one command
-string, judged as an expression in the program position: a literal command is
+positional 0 or ``program=`` and treats every later positional argument as
+one argv word, each scanned as its own target; ``create_subprocess_shell``
+takes one command string at positional 0 or ``cmd=``, judged as an
+expression in the program position: a literal command is
 clean, a raw reference is refused, and a bare accepted absolute form is
 accepted (a composed command obeys the ``relative`` rule below). A literal ``**{...}`` keyword spread with constant string keys
 is read as the same launch keywords; a non-literal spread is not. Raw-reference
@@ -271,7 +277,11 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     derived relative value reached through a star/slice, another index, a
     dict-held program, an attribute-held container, a deeper binding chain, a
     bare-Name return from a helper, or a join component spread through
-    ``*args`` is not followed
+    ``*args`` is not followed. Nor is a relative derivation through a method
+    or part-scope that is not a named form:
+    ``Path(<accepted>).parts[i]``, ``<accepted>.removeprefix('/')`` and
+    ``<accepted>.partition('/')[2]`` all yield a relative spelling that the
+    scan does not judge
   - capture timing: the constant is absolute only when it is imported. A
     module imported AFTER a chdir in a relative-spelled process captures the
     working directory's spelling, which no import-time capture can prevent
@@ -1404,15 +1414,17 @@ def _disallowed_raw(
     return found
 
 
-def _launch_bindings(tree: ast.AST) -> tuple[dict[str, str], set[str]]:
-    """(module aliases by module, imported function names) naming a launch.
+def _launch_bindings(
+        tree: ast.AST) -> tuple[dict[str, str], dict[str, str]]:
+    """(module aliases by module, imported launch names by original name).
 
     ``modules`` maps each local module alias to the module it names
-    (``subprocess`` or ``asyncio``); ``functions`` holds local names bound by
-    a from-import of a launch function from either module.
+    (``subprocess`` or ``asyncio``); ``functions`` maps each local name bound
+    by a from-import of a launch function to its ORIGINAL name, so an aliased
+    import keeps its family and program position.
     """
     modules: dict[str, str] = {}
-    functions: set[str] = set()
+    functions: dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -1426,9 +1438,10 @@ def _launch_bindings(tree: ast.AST) -> tuple[dict[str, str], set[str]]:
                 if alias.name == "*":
                     # A star import exposes every public launch name as a
                     # bare call; fail closed and treat them all as launches.
-                    functions.update(names)
+                    for name in names:
+                        functions[name] = name
                 elif alias.name in names:
-                    functions.add(alias.asname or alias.name)
+                    functions[alias.asname or alias.name] = alias.name
     return modules, functions
 
 
@@ -1459,7 +1472,8 @@ def _sys_bindings(tree: ast.AST) -> tuple[set[str], set[str]]:
 
 
 def _is_launch_call(
-        node: ast.AST, modules: dict[str, str], functions: set[str]) -> bool:
+        node: ast.AST, modules: dict[str, str],
+        functions: dict[str, str]) -> bool:
     if not isinstance(node, ast.Call):
         return False
     func = node.func
@@ -1470,6 +1484,23 @@ def _is_launch_call(
             or (module == "asyncio" and func.attr in ASYNCIO_LAUNCH_FUNCTIONS)
         )
     return isinstance(func, ast.Name) and func.id in functions
+
+
+def _asyncio_launch_name(
+        call: ast.Call, modules: dict[str, str],
+        functions: dict[str, str]) -> str | None:
+    """The original asyncio launch function ``call`` names, else None."""
+    func = call.func
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        if (modules.get(func.value.id) == "asyncio"
+                and func.attr in ASYNCIO_LAUNCH_FUNCTIONS):
+            return func.attr
+        return None
+    if isinstance(func, ast.Name):
+        name = functions.get(func.id)
+        if name in ASYNCIO_LAUNCH_FUNCTIONS:
+            return name
+    return None
 
 
 _SCOPE_TYPES = (
@@ -2441,9 +2472,12 @@ def _program_expression(call: ast.Call) -> tuple[ast.AST | None, str]:
         ):
             return executable, "executable"
     # asyncio.create_subprocess_exec names its first parameter ``program``;
-    # every other modelled launch takes it positionally or through args=.
+    # asyncio.create_subprocess_shell names it ``cmd``; every other modelled
+    # launch takes it positionally or through args=.
     program = keywords.get("program") or (
         call.args[0] if call.args else keywords.get("args"))
+    if program is None:
+        program = keywords.get("cmd")
     return program, "positional"
 
 
@@ -3067,17 +3101,17 @@ def _assignment_target_names(node: ast.AST) -> list[str]:
 
 
 def _launch_helper_arguments(
-    tree: ast.AST, modules: dict[str, str], functions: set[str]
+    tree: ast.AST, modules: dict[str, str], functions: dict[str, str]
 ) -> list[ast.AST]:
     """Call-site arguments for same-file helpers that launch a parameter.
 
-    Covers a parameter used directly as the launch program and one local
-    rebinding from a parameter. Only calls that ARE launches by the
-    ``_is_launch_call`` predicate count; an ordinary call (``json.dumps``,
-    ``Path``) must not make its parameter look like a launch program. Calls
-    through aliases/attributes, spreads, defaults, deeper forwarding,
-    recursion and multiple same-name definitions are documented blind spots,
-    not followed here.
+    Covers a parameter used directly as the launch program, as one of an
+    asyncio exec call's argv words, and one local rebinding from a parameter.
+    Only calls that ARE launches by the ``_is_launch_call`` predicate count;
+    an ordinary call (``json.dumps``, ``Path``) must not make its parameter
+    look like a launch program. Calls through aliases/attributes, spreads,
+    defaults, deeper forwarding, recursion and multiple same-name definitions
+    are documented blind spots, not followed here.
     """
     helpers: dict[str, tuple[list[str], set[str]]] = {}
     for function in ast.walk(tree):
@@ -3096,10 +3130,16 @@ def _launch_helper_arguments(
         for node in ast.walk(function):
             if not _is_launch_call(node, modules, functions):
                 continue
+            values: list[ast.AST] = []
             program, _ = _program_expression(node)
-            if program is None:
-                continue
-            for value in _program_values(program):
+            if program is not None:
+                values.extend(_program_values(program))
+            if _asyncio_launch_name(node, modules, functions) == (
+                    "create_subprocess_exec"):
+                tail_start = 0 if "program" in _launch_keywords(node) else 1
+                for argument in node.args[tail_start:]:
+                    values.extend(_program_values(argument))
+            for value in values:
                 if isinstance(value, ast.Name):
                     launch_names.add(value.id)
         launched = {name for name in launch_names if name in parameters}
@@ -3218,7 +3258,7 @@ def _is_os_launch_function(
 def _is_launchish(
     node: ast.AST,
     modules: dict[str, str],
-    functions: set[str],
+    functions: dict[str, str],
     os_modules: set[str],
     os_functions: dict[str, str],
 ) -> bool:
@@ -3365,6 +3405,19 @@ def _violations_in_file(
             targets: list[tuple[ast.AST, str]] = []
             if program is not None:
                 targets.append((program, origin))
+            if (is_launch
+                    and _asyncio_launch_name(node, modules, functions)
+                    == "create_subprocess_exec"):
+                # create_subprocess_exec takes the program first, or through
+                # ``program=`` while every positional argument then still
+                # lands in ``*args``; each such word is scanned as its own
+                # dynamic target, so an interpreter in any word is reported.
+                # The subprocess list form reports one violation for the same
+                # payload because its whole list is one target; here each
+                # word is a target of its own.
+                tail_start = 0 if "program" in keywords else 1
+                for argument in node.args[tail_start:]:
+                    targets.append((argument, "positional"))
             if origin == "executable":
                 # `executable=` replaces argv[0]; the positional list / args=
                 # value is still the executed argv, so it is scanned too.
@@ -4383,6 +4436,59 @@ _SEEDED = {
         "f'{CHILD_PYTHON} -m pytest')\n",
         "relative",
     ),
+    "asyncio_exec_raw_tail": (
+        "import asyncio, sys\n"
+        "async def f():\n"
+        "    await asyncio.create_subprocess_exec("
+        "'/bin/bash', '-c', f'{sys.executable} -m pytest')\n",
+        "direct",
+    ),
+    "asyncio_exec_raw_tail_program_keyword": (
+        "import asyncio, sys\n"
+        "async def f():\n"
+        "    await asyncio.create_subprocess_exec("
+        "f'{sys.executable} -m pytest', '-c', program='/bin/bash')\n",
+        "direct",
+    ),
+    "asyncio_exec_from_import_alias_raw_tail": (
+        "import sys\n"
+        "from asyncio import create_subprocess_exec as cse\n"
+        "async def f():\n"
+        "    await cse('/bin/bash', '-c', f'{sys.executable} -m pytest')\n",
+        "direct",
+    ),
+    "asyncio_shell_cmd_raw": (
+        "import asyncio, sys\n"
+        "async def f():\n"
+        "    await asyncio.create_subprocess_shell("
+        "cmd=f'{sys.executable} -m pytest')\n",
+        "direct",
+    ),
+    "asyncio_shell_cmd_child_python_composed": (
+        "import asyncio\n"
+        "from helpers import CHILD_PYTHON\n"
+        "async def f():\n"
+        "    await asyncio.create_subprocess_shell("
+        "cmd=f'{CHILD_PYTHON} -m pytest')\n",
+        "relative",
+    ),
+    "asyncio_exec_helper_tail_argument": (
+        "import asyncio, sys\n"
+        "async def _run(cmd):\n"
+        "    await asyncio.create_subprocess_exec('/bin/bash', '-c', cmd)\n"
+        "async def f():\n"
+        "    await _run(f'{sys.executable} -m pytest')\n",
+        "alias",
+    ),
+    "asyncio_exec_helper_tail_child_python_composed": (
+        "import asyncio\n"
+        "from helpers import CHILD_PYTHON\n"
+        "async def _run(cmd):\n"
+        "    await asyncio.create_subprocess_exec('/bin/bash', '-c', cmd)\n"
+        "async def f():\n"
+        "    await _run(f'{CHILD_PYTHON} -m pytest')\n",
+        "relative",
+    ),
     "dynamic_setitem_method": (
         "import subprocess\n"
         "from helpers import CHILD_PYTHON\n"
@@ -5375,6 +5481,39 @@ _LEGITIMATE = {
     "bash_launch": (
         "import subprocess\n"
         "subprocess.run(['bash', '-c', 'x'])\n"
+    ),
+    "asyncio_exec_literal_bash_clean": (
+        "import asyncio\n"
+        "async def f():\n"
+        "    await asyncio.create_subprocess_exec("
+        "'/bin/bash', '-c', 'python3 -m pytest')\n"
+    ),
+    "asyncio_shell_cmd_literal_clean": (
+        "import asyncio\n"
+        "async def f():\n"
+        "    await asyncio.create_subprocess_shell("
+        "cmd='python3 -m pytest')\n"
+    ),
+    "asyncio_shell_cmd_child_python_clean": (
+        "import asyncio\n"
+        "from helpers import CHILD_PYTHON\n"
+        "async def f():\n"
+        "    await asyncio.create_subprocess_shell(cmd=CHILD_PYTHON)\n"
+    ),
+    "asyncio_exec_child_python_tail_clean": (
+        "import asyncio\n"
+        "from helpers import CHILD_PYTHON\n"
+        "async def f():\n"
+        "    await asyncio.create_subprocess_exec("
+        "'/bin/bash', '-c', f'{CHILD_PYTHON} -m pytest')\n"
+    ),
+    "asyncio_exec_helper_tail_child_python_clean": (
+        "import asyncio\n"
+        "from helpers import CHILD_PYTHON\n"
+        "async def _run(cmd):\n"
+        "    await asyncio.create_subprocess_exec('/bin/bash', '-c', cmd)\n"
+        "async def f():\n"
+        "    await _run(CHILD_PYTHON)\n"
     ),
     "data_only": (
         "import subprocess, sys\n"
@@ -6749,6 +6888,37 @@ def test_later_argv_elements_with_the_accepted_absolute_are_clean(
             "from helpers import CHILD_PYTHON\n"
             "subprocess.run(['bash', '-c', f'{CHILD_PYTHON} run.py'])\n"
             "subprocess.run(['bash', '-c', CHILD_PYTHON])\n"
+        ),
+    })
+    assert scan(corpus) == []
+
+
+def test_documented_relative_derivations_stay_unseen(tmp_path: Path) -> None:
+    """Accepted misses, pinned so a future widening updates the inventory.
+
+    Each expression strips the absolute prefix, but none is one of the named
+    forms the relative scan judges. The blind-spot inventory in the module
+    docstring lists them; if one starts being refused, move it into the
+    category summary and the refused-arm corpus rather than leaving the
+    inventory claiming it is unseen.
+    """
+    corpus = tmp_path / "relative_misses"
+    _write_corpus(corpus, {
+        "path_parts": (
+            "from pathlib import Path\n"
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "subprocess.run([Path(CHILD_PYTHON).parts[-1], '-m', 'pytest'])\n"
+        ),
+        "removeprefix": (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "subprocess.run([CHILD_PYTHON.removeprefix('/'), '-m', 'pytest'])\n"
+        ),
+        "partition": (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "subprocess.run([CHILD_PYTHON.partition('/')[2], '-m', 'pytest'])\n"
         ),
     })
     assert scan(corpus) == []

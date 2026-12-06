@@ -2689,8 +2689,9 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         the imported module: a parameter or local assignment in an enclosing
         scope, a parameter of an enclosing lambda (its BODY only; a default is
         evaluated outside the lambda scope), or a file-wide global/nonlocal
-        declaration of the name. Imports are not shadows, and a missing
-        ancestor is not one either (the module reading stays as it was).
+        declaration of the name. Imports are not shadows. A scope with no
+        recorded ancestor is a top-level scope (function or class), so the
+        walk falls back to the module scope and consults its bindings too.
 
         Residual: a rebinding performed through ``globals()['sys'] = ...`` is
         not consulted here, and a lambda ``*args``/``**kwargs`` parameter is
@@ -2703,7 +2704,9 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         while current is not None:
             if root.id in params(current) or root.id in bindings_of(current):
                 return True
-            current = enclosing.get(id(current))
+            if current is module_scope:
+                break
+            current = enclosing.get(id(current), module_scope)
         walk = node
         while id(walk) in parents:
             parent = parents[id(walk)]
