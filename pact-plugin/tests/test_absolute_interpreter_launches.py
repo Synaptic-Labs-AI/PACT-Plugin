@@ -17,6 +17,13 @@ same-file bindings for up to two hops, so ``abspath(PY)``, ``dirname(PY)``,
 import; in-scope launches must use it, or ``helpers.CHILD_PYTHON`` while the
 file binds ``helpers`` with a module import and does not shadow it.
 
+THE GUARD'S POPULATION AND LIMITS: the scan reads every ``*.py`` under
+``pact-plugin/tests/`` plus the test modules the fast lane discovers elsewhere,
+and only statically visible launches in the nine shapes below; shapes outside
+its model -- a raw reference passed as a scalar positional or keyword argument
+to an imported helper, a launch assembled at runtime, a dynamically built
+argv -- are enumerated under DOCUMENTED BLIND SPOTS.
+
 THE GUARD REFUSES NINE SHAPES:
 
   direct      a launch whose program is raw ``sys.executable`` or a one-level

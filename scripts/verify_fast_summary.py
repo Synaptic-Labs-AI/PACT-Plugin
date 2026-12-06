@@ -7,7 +7,12 @@ with every xdist worker reporting and all outcome/skip arithmetic intact.
 Absent evidence is a failure, never a zero. Full-suite skip-allowlist findings
 remain advisory because this lane deliberately runs a selected subset. The
 recorded and recomputed interpreters must share a physical DIRECTORY and a
-file-content identity. A byte-identical copy in one directory unifies for a
+file-content identity. The record carries the interpreter PATH, not a digest,
+so this comparison is a verify-time staleness and spelling guard: it proves
+the recorded command names the verifier's physical interpreter directory and
+a file with the same content, not that the runner executed those bytes; an
+interpreter replaced between the run and verification is an accepted limit of
+a path-only record. A byte-identical copy in one directory unifies for a
 readable regular file at or below the 64 MiB cap; above the cap or when the
 file cannot be read the identity is file-specific stat data, so a copy does
 not unify, and a non-regular file gets its own ``special:<mode>`` sentinel. The
@@ -354,7 +359,9 @@ def _content_identity(executable: str) -> str | None:
     exhaust memory. A missing, unstattable or malformed path yields ``None``;
     no input raises. A ``None`` identity is never comparison evidence: the
     interpreter comparison refuses every pair in which either side carries
-    it.
+    it. The identity is computed at verification time from the current file,
+    and the record holds only a path, so a file replaced between the run and
+    this check is not detected.
     """
     if not isinstance(executable, str) or not executable:
         # A non-string or empty value is malformed: realpath("") is the cwd,

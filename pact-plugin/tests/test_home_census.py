@@ -1330,12 +1330,22 @@ def test_plain():
 '''
 
 
+def _render_gated_rig() -> str:
+    """The template with its interpreter placeholder substituted once.
+
+    Both the pin and the write site call this, so an edit to the placeholder
+    or the renderer cannot pass one and miss the other.
+    """
+    return _GATED_RIG_TESTS.replace("{python}", repr(str(CHILD_PYTHON)))
+
+
 def test_the_gated_rig_launches_by_the_passed_interpreter() -> None:
     """The generated gated fixture embeds the absolute interpreter the parent
     passes instead of a raw sys.executable spelling."""
     python = repr(str(CHILD_PYTHON))
     assert "sys.executable" not in _GATED_RIG_TESTS
-    assert python in _GATED_RIG_TESTS.replace("{python}", python)
+    assert "{python}" in _GATED_RIG_TESTS
+    assert python in _render_gated_rig()
 
 
 @pytest.mark.parametrize("gate", ["closed", "run"])
@@ -1347,8 +1357,7 @@ def test_a_gated_test_is_judged_where_it_runs_and_stopped_before_its_child(tmp_p
     (tmp_path / "conftest.py").write_text(
         _RIG_CONFTEST.format(conftest=str(_CONFTEST)), encoding="utf-8")
     (tmp_path / "test_gated.py").write_text(
-        _GATED_RIG_TESTS.replace("{python}", repr(str(CHILD_PYTHON))),
-        encoding="utf-8")
+        _render_gated_rig(), encoding="utf-8")
     marker = tmp_path / "child-started"
     env = _child_environ()
     env.update(HOME_CENSUS_RIG_GATE=gate, HOME_CENSUS_RIG_MARKER=str(marker))
