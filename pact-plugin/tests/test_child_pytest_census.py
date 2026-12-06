@@ -26,6 +26,17 @@ _CONFTEST = Path(__file__).resolve().with_name("conftest.py")
 _BLOCK = ["-p", "no:randomly"]
 
 
+def test_the_capture_returns_none_for_a_missing_resolved_directory(
+        monkeypatch, tmp_path):
+    """realpath(strict=False) returns a dead path on POSIX; the explicit
+    existence check must leave the capture None rather than storing it. The
+    spelling-equality clause in _same_file_as_process_interpreter is separate
+    and unchanged."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(census.sys, "executable", "missing-r67/python3")
+    assert census._capture_process_interpreter() is None
+
+
 def test_the_capture_returns_none_when_resolution_raises_oserror(monkeypatch):
     """The wrapped resolution yields None for a genuine OSError: a relative
     spelling whose directory was removed must not escape as a bare

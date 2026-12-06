@@ -109,7 +109,11 @@ def _capture_process_interpreter():
     no directory component, so ``realpath("")`` would resolve to the working
     directory and fabricate ``<cwd>/<name>`` -- the input the canonical block
     refuses. Such a launch stays classifiable by the name-prefix clause and
-    by spelling equality with ``sys.executable``.
+    by spelling equality with ``sys.executable``. A relative spelling whose
+    resolved path does not exist (for example whose directory was removed)
+    yields None too. The spelling-equality clause in
+    ``_same_file_as_process_interpreter`` is separate and unchanged: a launch
+    spelling equal to ``sys.executable`` is still accepted by spelling.
     """
     executable = sys.executable  # guard-allow-raw-binding
     if not isinstance(executable, str) or not executable:
@@ -121,12 +125,13 @@ def _capture_process_interpreter():
     if os.path.isabs(executable):
         return executable
     try:
-        return os.path.join(
+        resolved = os.path.join(  # guard-allow-raw-binding
             os.path.realpath(os.path.dirname(executable)),
             os.path.basename(executable),
         )
     except (OSError, ValueError, TypeError):
         return None
+    return resolved if os.path.exists(resolved) else None
 
 
 _PROCESS_INTERPRETER = _capture_process_interpreter()

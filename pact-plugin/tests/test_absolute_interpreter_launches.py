@@ -197,6 +197,10 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     injected under another name (``@pytest.fixture(name=...)``), an indirect
     fixture, and a fixture whose return is an attribute or an unresolvable
     global are not resolved
+  - a pytest fixture in ANOTHER file (a conftest, a plugin, or an imported
+    fixture module) is not resolved at all: the fixture model is same-file
+    only, so a test parameter it supplies is an ordinary unresolved name and
+    a raw interpreter it returns is not seen
   - launch keywords are read from explicit keywords and from a ``**`` dict
     literal with constant string keys; the ``os.path`` basename/relpath path
     argument is read the same way; a non-literal spread (``**kwargs``, a
@@ -495,6 +499,14 @@ def _container_carries_raw(
     the exclusion that keeps ``argv = _launched(executable, argv)`` out of the
     definition-site rule still holds.
     """
+    if isinstance(value, ast.IfExp):
+        return any(
+            _is_raw_binding_value(
+                arm, raw_names, sys_modules, sys_executables)
+            or _container_carries_raw(
+                arm, raw_names, sys_modules, sys_executables)
+            for arm in (value.body, value.orelse)
+        )
     if not isinstance(value, (ast.List, ast.Tuple)):
         return False
     element = _program_element(value)
@@ -1631,9 +1643,9 @@ def _module_namespace_expression(
 def _dynamic_namespace_call_write(
         node: ast.AST, parents: dict[ast.AST, ast.AST],
         sys_modules: set[str]) -> bool:
-    """A module-namespace write through ``.update(...)``, ``.setdefault(...)``
-    or ``setattr(...)``. Fail-closed like the subscript spelling: every key
-    or name the call may bind counts."""
+    """A module-namespace write through ``.update(...)``, ``.setdefault(...)``,
+    ``.__setitem__(...)`` or ``setattr(...)``. Fail-closed like the subscript
+    spelling: every key or name the call may bind counts."""
     if not isinstance(node, ast.Call):
         return False
     func = node.func
@@ -4284,6 +4296,32 @@ _SEEDED = {
         "subprocess.run(PYTEST)\n",
         "alias",
     ),
+    "container_ifexp_body": (
+        "import sys\n"
+        "flag = True\n"
+        "PYTEST = [sys.executable, '-m', 'pytest'] if flag else ['x']\n",
+        "alias",
+    ),
+    "container_ifexp_orelse": (
+        "import sys\n"
+        "flag = True\n"
+        "PYTEST = ['x'] if flag else [sys.executable, '-m', 'pytest']\n",
+        "alias",
+    ),
+    "container_ifexp_nested": (
+        "import sys\n"
+        "flag = True\n"
+        "PYTEST = ([sys.executable, '-x'] if flag else ['x']) "
+        "if flag else ['y']\n",
+        "alias",
+    ),
+    "container_ifexp_launched": (
+        "import subprocess, sys\n"
+        "flag = True\n"
+        "PYTEST = [sys.executable, '-m', 'pytest'] if flag else ['x']\n"
+        "subprocess.run(PYTEST)\n",
+        "alias",
+    ),
     "dynamic_setitem_method": (
         "import subprocess\n"
         "from helpers import CHILD_PYTHON\n"
@@ -5445,6 +5483,11 @@ _LEGITIMATE = {
         "MARKER = 'executable'\n"
         "PYTEST = ['python3', '-m', 'pytest']\n"
     ),
+    "container_ifexp_literal_clean": (
+        "MARKER = 'executable'\n"
+        "flag = True\n"
+        "PYTEST = ['python3'] if flag else ['x']\n"
+    ),
     "basename_spread_clean": (
         "import os, subprocess\n"
         "subprocess.run([os.path.basename(**{'p': 'relative/tool'}), "
@@ -5878,8 +5921,10 @@ def test_the_sanctioned_relative_launch_inventory_is_pinned(
 _SANCTIONED_RAW_BINDINGS = [
     "tests/child_pytest_census.py: executable = sys.executable",
     "tests/child_pytest_census.py: executable = sys.executable",
+    "tests/child_pytest_census.py: resolved = os.path.join(os.path.realpath(os.path.dirname(executable)), os.path.basename(executable))",
     "tests/clock_shift/clock_shift_census.py: executable = sys.executable",
     "tests/clock_shift/clock_shift_census.py: executable = sys.executable",
+    "tests/clock_shift/clock_shift_census.py: resolved = os.path.join(os.path.realpath(os.path.dirname(executable)), os.path.basename(executable))",
     "tests/test_child_python_constant.py: bindir = os.path.basename(real_dir)",
     "tests/test_child_python_constant.py: original = sys.executable",
     "tests/test_child_python_constant.py: original = sys.executable",

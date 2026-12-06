@@ -3194,8 +3194,9 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
 
     def _dynamic_namespace_call_write(node: ast.AST) -> bool:
         """A module-namespace write through ``.update(...)``,
-        ``.setdefault(...)`` or ``setattr(...)``. Fail-closed like the
-        subscript spelling: every key or name the call may bind counts."""
+        ``.setdefault(...)``, ``.__setitem__(...)`` or ``setattr(...)``.
+        Fail-closed like the subscript spelling: every key or name the call
+        may bind counts."""
         if not isinstance(node, ast.Call):
             return False
         func = node.func
