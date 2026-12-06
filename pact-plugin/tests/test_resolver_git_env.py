@@ -823,6 +823,41 @@ def test_every_module_that_runs_git_is_scanned_or_listed():
     assert stale == [], f"listed modules that no longer run git: {stale}"
 
 
+def _exempted_call(where: str, name: str, call: ast.Call):
+    """The `_NOT_GIT_CALLS` key a call in function `name` of module `where`
+    is exempted under, or None: only a call whose argv is a list led by the
+    name its entry gives."""
+    key = f"{where}::{name}"
+    exempt = _NOT_GIT_CALLS.get(key)
+    argv = call.args[0] if call.args else None
+    if (
+        exempt is not None and isinstance(argv, ast.List) and argv.elts
+        and isinstance(argv.elts[0], ast.Name) and argv.elts[0].id == exempt[0]
+    ):
+        return key
+    return None
+
+
+def test_an_exemption_covers_only_a_call_led_by_its_name():
+    """In the exempted function, a call whose argv is led by the entry's name
+    is exempt, and one led by another name the scan cannot resolve is not;
+    the same name in another function of the module is not. RED WHEN the
+    exemption widens to every call of the function or of the module."""
+    key, (led_by, _why) = next(iter(_NOT_GIT_CALLS.items()))
+    where, function = key.split("::")
+    source = (
+        f"import subprocess\n\n\ndef {function}(other):\n"
+        f"    subprocess.run([{led_by}, '-m', 'pip'])\n"
+        "    subprocess.run([other, '-m', 'pip'])\n\n\n"
+        f"def elsewhere():\n    subprocess.run([{led_by}, '-V'])\n"
+    )
+    verdicts = {
+        (name, call.lineno): _exempted_call(where, name, call)
+        for name, call, passes in _module_git_calls(source) if not passes
+    }
+    assert verdicts == {(function, 5): key, (function, 6): None, ("elsewhere", 10): None}, verdicts
+
+
 def test_every_resolver_git_call_passes_the_location_free_env():
     """Guard arm: every `run_git` call, and every call of a subprocess
     runner (every public subprocess callable that runs a command,
@@ -875,13 +910,9 @@ def test_every_resolver_git_call_passes_the_location_free_env():
         for name, call, passes in calls:
             if passes:
                 continue
-            exempt = _NOT_GIT_CALLS.get(f"{where}::{name}")
-            argv = call.args[0] if call.args else None
-            if (
-                exempt is not None and isinstance(argv, ast.List) and argv.elts
-                and isinstance(argv.elts[0], ast.Name) and argv.elts[0].id == exempt[0]
-            ):
-                exempted.add(f"{where}::{name}")
+            key = _exempted_call(where, name, call)
+            if key is not None:
+                exempted.add(key)
                 continue
             missing.append(f"{where}::{name}:{call.lineno}")
         unread += [f"{where}:{line}" for line in _unread_runner_references(source)]
