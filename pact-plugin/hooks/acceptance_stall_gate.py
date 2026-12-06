@@ -160,7 +160,7 @@ _PLAIN_READERS = frozenset({
 # Readers that read nothing by themselves. A command made only of these is the
 # no-op a stalled lead fills a turn with, so it is counted; beside a command
 # that reads they are how a read is composed (cd dir && ..., ... || echo no).
-_CONNECTIVES = frozenset({"echo", "printf", "true", "false", "test", "[", "cd"})
+_CONNECTIVES = frozenset({"echo", "printf", "true", "false", "cd"})
 _OPERATOR_CHARS = frozenset("|&;<>()")
 _SEGMENT_OPERATORS = frozenset({"|", "&&", "||", ";"})
 # A line break between two commands: it separates them as ";" does.
@@ -734,7 +734,8 @@ def authority_write(
             else ""
         )
         return AuthorityWrite(
-            task_id, owner, 1, decision, bool(decision) and credited, further, 1
+            task_id, owner, gate.revision if gate is not None else 1, decision,
+            bool(decision) and credited, further, 1,
         )
     task = snapshot.tasks[stem]
     record = _teammate_record(task)
@@ -892,6 +893,9 @@ def _stall_for(current: object, team: str, signature: str, owners: dict | None) 
         and current.get("edited") == signature
     ):
         new["count"] = current["count"]
+        # The count goes on under the same prompt: a later prompt starts it again.
+        if "prompt" in current:
+            new["prompt"] = current["prompt"]
     return new
 
 
@@ -1427,19 +1431,29 @@ def _entries_carrying(tail: bytes, needle: bytes):
 def user_prompt(frame: dict) -> str | None:
     """The uuid of the newest prompt the user typed, read from the end of the
     transcript; "" when the end that was read holds none, and None when the
-    transcript cannot be read. Only a user line whose origin is human counts:
-    teammate messages, task notifications, hook context, tool results and
-    compaction summaries carry no such origin, and a line that cannot be read
-    is skipped. The end read only moves forward, so a prompt first seen after
-    a read that held none was typed after that read."""
+    transcript cannot be read. Only a user line whose origin is human counts,
+    or a prompt queued while the turn ran (an attachment line whose
+    queued_command, in prompt mode, has a human origin): teammate messages,
+    task notifications, hook context, tool results and compaction summaries
+    carry no such origin, and a line that cannot be read is skipped. The end
+    read only moves forward, so a prompt first seen after a read that held
+    none was typed after that read."""
     tail = _transcript_tail(frame)
     if tail is None:
         return None
     for entry in _entries_carrying(tail, b'"human"'):
         origin = entry.get("origin")
+        queued = entry.get("attachment")
+        if entry.get("type") == "attachment" and isinstance(queued, dict):
+            # A prompt typed while the turn runs: queued, with its origin
+            # inside the attachment.
+            origin = queued.get("origin") if (
+                queued.get("type") == "queued_command" and queued.get("commandMode") == "prompt"
+            ) else None
+        elif entry.get("type") != "user":
+            continue
         if (
-            entry.get("type") == "user"
-            and isinstance(origin, dict)
+            isinstance(origin, dict)
             and origin.get("kind") == "human"
             and not entry.get("isMeta")
             and not entry.get("isSidechain")

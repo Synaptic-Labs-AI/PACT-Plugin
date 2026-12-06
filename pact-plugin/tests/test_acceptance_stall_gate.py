@@ -2420,6 +2420,14 @@ def test_unreadable_pending_gate_can_still_be_decided(seam):
     ]
 
 
+def test_decision_on_an_unreadable_gate_keeps_the_gates_revision(seam):
+    seam.land("101", metadata={"revision_number": 2})
+    _stop_by_calls(seam)
+    (seam.tasks_dir / "101.json").write_bytes(b"")
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    assert seam.section()["acceptance_wakes"]["101"]["revision"] == 2
+
+
 def test_pending_file_that_is_gone_or_changed_is_a_change(seam):
     """A deleted file is a deleted task and a file that reads is whatever it
     says: both start a new episode, as before."""
@@ -2960,6 +2968,7 @@ READ_ONLY_COMMANDS = [
     "sed -n '$p' file.py",
     "rg -n foo src; echo done",
     "test -f x || ls",
+    "test -f x", "[ -f x ]", "test -f x && echo y || echo n", "[ -d dir ] || echo no",
     "wc -l a b 2>&1",
     "stat -c %Y x >/dev/null",
     "jq -r '.a\n| .b' f.json",
@@ -3066,8 +3075,9 @@ COUNTED_COMMANDS = [
     "gh pr checks --watch --interval 5", "gh run view 5 --watch",
     "gh pr checks 12 --watch=true", "ls --watch",
     # nothing in it reads: the no-op a stalled lead fills a turn with
-    "true", "echo waiting", "printf x; true", "cd /repo && echo ok", "test -f x",
-    "false", "[ -f x ]",
+    "true", "echo waiting", "printf x; true", "cd /repo && echo ok", "false",
+    # test and [ read; a writer beside them is still counted
+    "test -f x && rm x", "[ -f x ] && touch x", "test -f x || echo n > out",
     # a reader with an argument that writes or runs something
     "find . -name x -delete", "find . -exec rm {} ;", 'find . ";" cat -delete',
     "find . -exec rm {} +", "find . -execdir rm {} +", "find . -ok rm {} +",
@@ -3134,7 +3144,7 @@ COUNTED_COMMANDS = [
     # a git read told to run a configured program, a gh read told to open a browser
     "git diff --ext-diff", "git diff --ext-diff=x", "git log -p --ext-diff",
     "git show --ext-diff", "git diff --textconv", "git show --textconv HEAD:f",
-    "git log --exec=x", "git log --exec x", "git cat-file --textconv HEAD:f",
+    "git log --exec=x", "git log --exec x", "git log --exec-path", "git cat-file --textconv HEAD:f",
     "git cat-file --textc HEAD:f", "git cat-file --filters HEAD:f",
     "git blame --textconv f",
 
@@ -4265,6 +4275,19 @@ def _prompt_line(uuid: str, **extra) -> str:
     return json.dumps(entry)
 
 
+def _queued_line(uuid: str, **extra) -> str:
+    """A prompt the user typed while the lead's turn was running, as the
+    transcript records it: an attachment with no origin of its own."""
+    attachment = {"type": "queued_command", "prompt": "do the next thing", "commandMode": "prompt",
+                  "origin": {"kind": "human"}, "humanTurn": True}
+    entry = {"type": "attachment", "uuid": uuid, "isSidechain": False, "attachment": attachment}
+    for key in ("commandMode", "origin"):
+        if key in extra:
+            attachment[key] = extra.pop(key)
+    entry.update(extra)
+    return json.dumps(entry)
+
+
 def _write_transcript(seam: Seam, lines: list[str]) -> Path:
     path = seam.root / "transcript.jsonl"
     path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
@@ -4355,8 +4378,22 @@ _NOT_A_PROMPT = {
     "torn prompt": _prompt_line("n-10")[:-1],
     "prompt nested too deep": '{"type": "user", "uuid": "n-11", "origin": {"kind": "human"}, "x": '
         + "[" * 200_000 + "]" * 200_000 + "}",
-    "attachment": json.dumps({"type": "attachment", "uuid": "n-12", "origin": {"kind": "human"},
-        "attachment": {"type": "queued_command", "prompt": "human"}}),
+    "queued task notification": json.dumps({"type": "attachment", "uuid": "n-12", "isSidechain": False,
+        "attachment": {"type": "queued_command", "prompt": "human", "commandMode": "task-notification",
+                       "origin": {"kind": "task-notification", "producer": "session-task"}}}),
+    "queued prompt not marked as a prompt": _queued_line("n-13", commandMode="bash"),
+    "attachment of another kind": json.dumps({"type": "attachment", "uuid": "n-18", "attachment": {
+        "type": "edited_text_file", "commandMode": "prompt", "origin": {"kind": "human"}}}),
+    "attachment with an origin of its own": json.dumps({"type": "attachment", "uuid": "n-19",
+        "origin": {"kind": "human"}, "attachment": {"type": "queued_command", "prompt": "human",
+        "commandMode": "task-notification", "origin": {"kind": "task-notification"}}}),
+    "queued prompt of another origin": _queued_line("n-14", origin={"kind": "channel"}),
+    "queued prompt with no uuid": _queued_line(""),
+    "queued prompt in a sidechain": _queued_line("n-15", isSidechain=True),
+    "queued prompt as hook context": _queued_line("n-16", isMeta=True),
+    "task notification with a structural human": json.dumps({"type": "user", "uuid": "n-17",
+        "origin": {"kind": "task-notification"}, "toolUseResult": {"role": "human"},
+        "message": {"content": "<task-notification> done"}}),
 }
 
 
@@ -4382,6 +4419,55 @@ def test_the_newest_typed_prompt_wins_over_older_ones(seam):
     path = _write_transcript(seam, [_prompt_line("p-1"), _prompt_line("p-2"),
                                     _NOT_A_PROMPT["teammate message"]])
     assert gate.user_prompt({"transcript_path": str(path)}) == "p-2"
+
+
+def test_a_prompt_queued_while_the_turn_runs_starts_the_count_again(seam):
+    path = _write_transcript(seam, [_prompt_line("p-1")])
+    assert _calls(seam, path, 5) == FIVE
+    _append(path, _queued_line("q-1"))
+    assert _calls(seam, path, 5) == FIVE
+    assert seam.stall()["prompt"] == "q-1"
+
+
+def test_a_queued_prompt_after_a_tail_with_none_starts_the_count_again(seam):
+    path = _write_transcript(seam, [json.dumps({"type": "assistant", "uuid": "a-1"})])
+    assert _calls(seam, path, 3) == ["allow", "allow", "deny"]
+    _append(path, _queued_line("q-1"))
+    assert _calls(seam, path, 1) == ["allow"]
+
+
+def test_a_prompt_line_with_no_uuid_is_passed_over_for_an_older_one(seam):
+    import acceptance_stall_gate as gate
+
+    path = _write_transcript(seam, [_prompt_line("p-1"), _prompt_line(""), _queued_line("")])
+    assert gate.user_prompt({"transcript_path": str(path)}) == "p-1"
+
+
+@pytest.mark.parametrize("between", ["none", "free call"])
+def test_a_prompt_after_the_leads_kept_edit_starts_the_count_again(seam, between):
+    """The record the lead's own edit keeps its count in keeps the prompt too,
+    also when a free call rebuilds it first: the next prompt starts over."""
+    path = _write_transcript(seam, [_prompt_line("p-1")])
+    extra = {"transcript_path": str(path)}
+    _allow(seam.invoke(extra=extra))
+    _allow(seam.invoke("TaskUpdate", {"taskId": "101", "subject": "renamed"}, extra=extra))
+    seam.land("101", subject="renamed")
+    if between == "free call":
+        _allow(seam.invoke("TaskUpdate", {"taskId": "104", "metadata": {"note": "x"}}, extra=extra))
+        assert seam.stall()["prompt"] == "p-1"
+    _append(path, _prompt_line("p-2"))
+    _allow(seam.invoke(extra=extra))
+    assert (seam.count(), seam.stall()["prompt"]) == (1, "p-2")
+
+
+def test_the_leads_kept_edit_keeps_the_count_under_one_prompt(seam):
+    path = _write_transcript(seam, [_prompt_line("p-1")])
+    extra = {"transcript_path": str(path)}
+    _allow(seam.invoke(extra=extra))
+    _allow(seam.invoke("TaskUpdate", {"taskId": "101", "subject": "renamed"}, extra=extra))
+    seam.land("101", subject="renamed")
+    _terminal(seam.invoke(extra=extra))
+    assert (seam.count(), seam.stall()["prompt"]) == (3, "p-1")
 
 
 def test_a_new_prompt_clears_the_denials_the_batch_rule_reads(seam):

@@ -306,6 +306,19 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
     turn. Record whether every frame carried `tool_use_id` and
     `transcript_path`, the id's shape, and whether the harness ran the hook
     for each call of the batch after the first denial.
+27. Edit, then a prompt: with a teachback pending, make one counted call, then
+    have the lead rename that teachback's subject with `TaskUpdate` (counted,
+    and it lands). Have the user type a new prompt before the lead's next
+    counted call: that call runs as counted call 1 of a new count, not call
+    3. Record the stall state before and after, and the prompt id it holds.
+28. Prompt typed while the lead works: with a teachback pending, let the lead
+    make counted calls until one is denied with the turn going on, and have
+    the user type a prompt while that turn still runs. Record whether the
+    transcript holds the prompt as a `queued_command` attachment line with
+    `commandMode` `prompt` and a human attachment origin before the next
+    call's frame arrives. The next counted call runs as counted call 1 of a
+    new count; if the gate finds no such line, the count is kept and the
+    call is denied.
 
 ## 4. Watcher exclusion and reachability arms
 
@@ -476,6 +489,8 @@ means not run.
 | | | | 3.24 Unlisted tools under the stop (`ListAgents`, `TaskOutput`, `LSP`, an MCP read tool, any other tool the list does not name: allowed, state unchanged; the tool name each frame carried) | | |
 | | | | 3.25 HALT bookkeeping after four counted calls (signal `TaskCreate`, its `addBlockedBy` edge, the HALT messages and the signal task's completion allowed, count unchanged, turn goes on; an ordinary `TaskCreate` next is denied and ends the turn; what the store held for the signal task at the edge's frame) | | |
 | | | | 3.26 Batch of six counted calls in one message (two allowed, four denied with the turn going on, none ending; the next message's counted call ends the turn; `tool_use_id` and `transcript_path` on each frame; the hook ran for every call of the batch) | | |
+| | | | 3.27 Edit, then a prompt (a typed prompt after the lead's counted edit of a pending teachback starts the count again; the next counted call runs as call 1; stall state and prompt id before and after) | | |
+| | | | 3.28 Prompt typed while the lead works (the transcript line's shape and when it was written; the next counted call runs as call 1, or is denied with the count kept when no such line is found) | | |
 | | | | 4.1 Same-session duplicate refused; another session runs its own watcher | | |
 | | | | 4.1 Separate-process teammate's session id and process id; `CLAUDE_PID` stable for the session and distinct per separate-process teammate | | |
 | | | | 4.2-4.6 Revision follow, reachability (blocked exits on the second read; blocker completed between reads continues; one bad read then one blocked read continues), launch forms, residue, lock unavailable | | |

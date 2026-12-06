@@ -382,14 +382,19 @@ CENSUS += [
      "TaskUpdate", {"taskId": "205", "status": "completed"}, [], ("205", {"status": "completed"})),
     ("CA-32/read-file", "CA", "read that task's file; otherwise keep the raw read", "uncounted",
      "Read", _read("101")),
-        # The clause on a new prompt the user typed needs the frame's transcript,
+    # The clause on a new prompt the user typed needs the frame's transcript,
     # which a census frame does not carry; the gate test's prompt tests
     # (test_a_new_prompt_starts_the_count_again and the ones around it) cover it.
-("CA-32/latch", "CA", "Only an observed change in the pending target", "counted", "SendMessage",
+    ("CA-32/latch", "CA", "Only an observed change in the pending target", "counted", "SendMessage",
      _message("Unrelated: the build is green.")),
     # The decision on a pending gate whose file cannot be read leaves it pending.
     ("CA-32/unreadable", "CA", "A pending task whose file cannot be read stays pending", "counted",
      "Edit", _EDIT, [("damage", "101", None), ("call", "TaskUpdate", {"taskId": "101", "status": "completed"})]),
+    ("OR-149/turn", "OR", "the fifth and each later one are denied and end it", "counted", "Edit", _EDIT),
+    ("OR-149/early-read", "OR", "A denial can name a task before its teammate's notify message",
+     "uncounted", "Read", _read("101")),
+    ("CA-32/early-read", "CA", "A denial can name a task before its teammate's notify message",
+     "uncounted", "Bash", _cat("101", ".metadata.teachback_submit")),
     ("OR-149/read", "OR", _OR_READ, "uncounted", "Bash", _cat("205", ".status")),
     ("OR-149/other", "OR", _OR_READ, "uncounted", "Read", _read("205")),
     ("OR-149/git-program", "OR", "are read-only even where the repository configures a program",
@@ -527,7 +532,7 @@ COVERED = {
 _TOOL = re.compile("`(" + "|".join(sorted(COUNTED_TOOLS)) + r")\b")
 BOUNDED = ("free", "wake", "once")
 # The entries per kind. Every "free", "wake" and "once" entry has a bound arm.
-KINDS = {"free": 11, "wake": 7, "once": 31, "counted": 57, "uncounted": 54, "wrapper": 5}
+KINDS = {"free": 11, "wake": 7, "once": 31, "counted": 58, "uncounted": 56, "wrapper": 5}
 
 
 def _entry(entry: tuple) -> dict:
@@ -729,6 +734,34 @@ def test_census_sentences_are_as_pinned():
     ]
     assert not changed, "\n".join(changed)
     assert set(PINS) == set(IDS)
+
+
+# Sentences that state what the gate or the watcher does without a call the
+# census can make: each is pinned whole, so any change to one is read
+# before its pin is renewed.
+FIXED_DOCS = {
+    "OR": DOCS["OR"],
+    "SK": PLUGIN / "skills" / "pact-agent-teams" / "SKILL.md",
+    "CL": PLUGIN.parent / "CHANGELOG.md",
+}
+FIXED_PINS = {
+    ("OR", "A `LOCK UNAVAILABLE` line means"): "f5b67bc5901a5758",
+    ("SK", "A `LOCK UNAVAILABLE` line means"): "f5b67bc5901a5758",
+    ("CL", "a `git` read is counted only when the call itself asks for a program"): "d10d1c52ce4c6d01",
+    ("CL", "The count persists across turns until the user types a new prompt"): "13ed349731d34a15",
+}
+
+
+def test_fixed_sentences_are_as_pinned():
+    """A sentence that changed in any way: read it against the gate or the
+    watcher before giving it a new pin."""
+    changed = []
+    for (document, phrase), pin in FIXED_PINS.items():
+        text = FIXED_DOCS[document].read_text(encoding="utf-8")
+        assert text.count(phrase) == 1, f"{document}: {phrase!r} is not in the file exactly once"
+        if _pin(text, phrase) != pin:
+            changed.append(f"{document}: {_pin(text, phrase)} {_sentence(text, phrase)!r}")
+    assert not changed, "\n".join(changed)
 
 
 def test_sentence_of_a_phrase_runs_between_sentence_ends_on_its_line():
@@ -1006,8 +1039,8 @@ PINS = {
     "OR-145/shell": "b2ff4514942324f2",
     "OR-145/sleep": "b2ff4514942324f2",
     "OR-145/poll": "b2ff4514942324f2",
-    "OR-wrap/REPL": "a532bd1c202117d9",
-    "OR-wrap/Poll": "a532bd1c202117d9",
+    "OR-wrap/REPL": "d03d90434e0cfa1d",
+    "OR-wrap/Poll": "d03d90434e0cfa1d",
     "OR-151/arm": "bc068ca405b07cbf",
     "OR-179": "9c53006aca1f3fd6",
     "OR-177": "04183930d5e86eb2",
@@ -1101,7 +1134,7 @@ PINS = {
     "CA-32/halt-close": "597fce63fa7ba979",
     "CA-32/decide": "b8c32eb4d8bac2a0",
     "CA-32/read-file": "b4651e3379db71cf",
-    "CA-32/latch": "d32f954adaafc021",
+    "CA-32/latch": "c37844ffad0aa5c7",
     "CA-32/unreadable": "8fcb8e5eff0b9308",
     "OR-149/read": "91ec34146d03b10b",
     "OR-149/other": "91ec34146d03b10b",
@@ -1132,6 +1165,9 @@ PINS = {
     "CA-32/gh-browse": "6de8b041e83a0d09",
     "OR-149/git-program": "bc5c2336593bbc0a",
     "OR-149/git-config": "bc5c2336593bbc0a",
+    "OR-149/turn": "bcc5f5982eda921c",
+    "OR-149/early-read": "3221dc3a00318a30",
+    "CA-32/early-read": "3221dc3a00318a30",
 }
 _FILLED = {
     "{plugin_root}": str(PLUGIN), "{team_name}": TEAM, "{team}": TEAM, "{taskId}": "205",
