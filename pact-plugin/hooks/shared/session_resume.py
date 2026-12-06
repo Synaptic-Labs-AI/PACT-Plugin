@@ -48,6 +48,7 @@ from shared.claude_md_manager import (
     file_lock,
 )
 from shared.failure_cause import failure_cause
+from shared.git_helpers import loopfree_resolve
 from shared.project_scope import SessionRoot, unknown_root_reason
 from shared.handoff_schema import resolve_handoff_field
 from shared.pact_context import (
@@ -639,12 +640,12 @@ def _validate_under_pact_sessions(path: str) -> str | None:
     fail-closed — callers already treat None as "no previous session").
     """
     try:
-        sessions_root = (get_claude_config_dir() / "pact-sessions").resolve()
-        candidate = Path(path).resolve(strict=False)
+        sessions_root = loopfree_resolve(get_claude_config_dir() / "pact-sessions")
+        candidate = loopfree_resolve(path)
         if candidate == sessions_root or sessions_root in candidate.parents:
             return path
     except (TypeError, ValueError, OSError, RuntimeError):
-        # RuntimeError: a symlink loop, on Pythons before 3.13.
+        # RuntimeError: a symlink loop (`loopfree_resolve`).
         pass
     return None
 

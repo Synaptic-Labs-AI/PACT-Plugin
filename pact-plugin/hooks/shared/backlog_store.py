@@ -20,7 +20,9 @@ NOTHING HERE MAY IMPORT pact-memory, subprocess, or any network client.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -561,11 +563,24 @@ def _archived(data: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def _resolved(path: Path) -> Path:
     """Absolute, symlink-free form, or the path unchanged when it will not
-    resolve. Never raises, so a comparison is always well defined."""
+    resolve: a symlink loop on every Python, as `git_helpers.loopfree_resolve`
+    finds one (Python 3.13's resolve returns the looped path, whose stat
+    raises ELOOP). Not imported from there: that module imports `subprocess`,
+    so a module-level import would put it in this module's import closure,
+    which is kept free of it, and an import here would load it on every read
+    that calls this. Never raises, so a comparison is always well defined."""
     try:
-        return path.resolve()
-    except (OSError, RuntimeError):
+        resolved = path.resolve()
+    except (OSError, RuntimeError, ValueError):
         return path
+    try:
+        os.stat(resolved)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return path
+    except ValueError:
+        return path
+    return resolved
 
 
 def file_local_flags(

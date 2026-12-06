@@ -8,6 +8,9 @@ This conftest.py is intentionally thin. It owns:
 - the suite-wide CLAUDE.md resolution redirect (``_isolate_claude_md_target``,
   opt-out via the ``claude_md_ambient`` marker)
 
+Platforms: Linux decides (CI runs there); macOS is a development platform,
+so a shell fixture uses POSIX sh and `printf`, never a GNU-only form.
+
 Concern-specific helpers live in tests/fixtures/<concern>.py and are
 imported directly by the test files that need them (direct-import
 symbols); pytest-fixture-injected symbols would need a conftest
@@ -149,10 +152,16 @@ from clock_shift import clock_shift_census  # noqa: E402
 # on sys.path from the insert above, so these sit after it (E402-suppressed
 # for the same reason the clock_shift import is).
 from fixtures.claude_md_seed import seed_claude_md  # noqa: E402
+from fixtures.embedding_model_cache import MARKER as _EMBEDDING_MARKER  # noqa: E402
+from fixtures.embedding_model_cache import refuse_a_cold_cache  # noqa: E402
 from fixtures.hf_cache import hf_cache_env  # noqa: E402
 from fixtures.root_guard import MARKER as _NON_ROOT_MARKER  # noqa: E402
 from fixtures.root_guard import non_root_skip_reason  # noqa: E402
 from fixtures.session_marker import remove_importer_markers  # noqa: E402
+from fixtures.sqlite_copy_probe import allowed_module as _sqlite_copy_allowed_module  # noqa: E402
+from fixtures.sqlite_copy_probe import STDLIB_SQLITE3 as _STDLIB_SQLITE3  # noqa: E402
+from fixtures.sqlite_copy_probe import ACTIVE as _ACTIVE_COPY_PROBES  # noqa: E402
+from fixtures.sqlite_copy_probe import ModuleProbe as _ModuleProbe  # noqa: E402
 
 # These copy names from shared modules at first import; loading them here keeps a test patch from being copied.
 # tests/test_conftest_import_guard.py derives which modules need a line here.
@@ -221,6 +230,12 @@ _MEMORY_DIR_ENV = "PACT_TEST_MEMORY_DIR"
 # Session-wide fallback store, created once and reused. See pytest_configure.
 _SESSION_MEMORY_DIR = os.path.join(_process_temp_dir("pact-memory-suite-"), "pact-memory")
 
+# The variable that relocates memory_init's embedding markers, duplicated from
+# `scripts.memory_init.MARKER_DIR_ENV` for the reason above, and the
+# session-wide directory it names. See pytest_configure.
+_MARKER_DIR_ENV = "PACT_TEST_MARKER_DIR"
+_SESSION_MARKER_DIR = _process_temp_dir("pact-markers-suite-")
+
 
 def pytest_configure(config):
     """Register markers that DECLARE an external dependency.
@@ -237,13 +252,20 @@ def pytest_configure(config):
     skip. Skipping by default would hide the dependency inside the skip
     count, where a reviewer reading "N skipped" cannot tell an intentional
     environmental exclusion from a test quietly disabled to buy a green.
+
+    ONE EXCEPTION, AND IT IS NEVER GREEN: with the embedding model absent
+    from the local cache, the first `requires_embedding_backend` test of a
+    process is refused at setup (one error) with the command that warms the
+    cache, and the marked tests after it are skipped naming that test
+    (tests/fixtures/embedding_model_cache.py).
     """
     config.addinivalue_line(
         "markers",
         "requires_embedding_backend: exercises the real pact-memory CLI "
         "save path, which spins the embedding backend and reads its model "
-        "from a local cache. On a COLD cache that read is a network "
-        "download — deselect in a sandboxed or offline environment.",
+        "from a local cache. On a COLD cache the first such test errors with "
+        "the command that warms it and the rest are skipped — warm the "
+        "cache, or deselect in a sandboxed or offline environment.",
     )
     config.addinivalue_line(
         "markers",
@@ -287,6 +309,9 @@ def pytest_configure(config):
     # would point the whole suite at the very store this exists to protect. The
     # fail direction of `setdefault` here is ALLOW, and it is silent.
     os.environ[_MEMORY_DIR_ENV] = _SESSION_MEMORY_DIR
+    # The embedding markers likewise, for the same two reasons: an import at
+    # collection and a spawned child both read it before any fixture runs.
+    os.environ[_MARKER_DIR_ENV] = _SESSION_MARKER_DIR
 
     # UNLIKE `requires_embedding_backend` AND `claude_md_ambient` ABOVE, THIS
     # MARKER SKIPS THE TEST. The first is left for the operator to deselect, and
@@ -301,6 +326,10 @@ def pytest_configure(config):
         "as root. Prefer a mode-free fault (a directory where a file is "
         "expected) that keeps the test running under root.",
     )
+    # NO RUN UNDER ROOT IS KEPT FOR THESE TESTS. The repository's CI job runs
+    # on a hosted runner as an ordinary user (.github/workflows/tests.yml sets
+    # no container), so every one of them runs there; under uid 0 they skip
+    # with the reason above and what they pin is not checked.
 
     # CLOCK-SHIFT CENSUS. Inert unless PACT_TEST_CLOCK_SHIFT_SECONDS is set; the
     # sweep command is in tests/clock_shift/clock_shift_shim.py.
@@ -308,12 +337,15 @@ def pytest_configure(config):
 
 
 def pytest_runtest_setup(item):
-    """Skip a `requires_non_root` test when the suite runs as root."""
-    if item.get_closest_marker(_NON_ROOT_MARKER) is None:
-        return
-    reason = non_root_skip_reason()
-    if reason:
-        pytest.skip(reason)
+    """Skip a `requires_non_root` test when the suite runs as root, and
+    refuse the first test that needs the embedding model when its cache is
+    cold, skipping the later ones (tests/fixtures/embedding_model_cache.py)."""
+    if item.get_closest_marker(_NON_ROOT_MARKER) is not None:
+        reason = non_root_skip_reason()
+        if reason:
+            pytest.skip(reason)
+    if item.get_closest_marker(_EMBEDDING_MARKER) is not None:
+        refuse_a_cold_cache(item.nodeid)
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -992,6 +1024,109 @@ def _scrub_session_id_from_test_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _confine_embedding_markers(tmp_path_factory, monkeypatch):
+    """Point memory_init's marker directory at a directory of this test's own.
+    Runs for EVERY test (autouse).
+
+    `memory_init` writes its embedding markers in `_MARKER_DIR` (`/tmp` in
+    production), and a session's marker outlives its process by design, so
+    without this a run leaves markers in the real /tmp. The variable carries
+    the directory to a child the test spawns; the session-wide one set in
+    pytest_configure covers what runs outside a test. The bare `memory_init`
+    module some tests import is pointed at the same directory, so a marker
+    it writes is one the importer-id guard sees. A test that sets
+    `_MARKER_DIR` itself replaces this one for that test.
+
+    NOT COVERED: a child whose environment the test builds without this
+    variable. It writes its marker in the real /tmp while it runs and
+    removes it at exit (a killed child leaves it), so a test that runs a
+    memory verb in a child passes the variable on.
+
+    One directory per test, not one per session: a marker one test writes
+    must not be the "already attempted" the next test reads.
+    """
+    try:
+        from scripts import memory_init
+    except Exception:  # noqa: BLE001 — a broken import fails its own tests
+        yield
+        return
+    # A folder of a random name inside one `markers` folder of the run's base
+    # temp directory, not `mktemp`: that lists the base temp directory to
+    # number its folder, which costs more the more tests have run, and a
+    # folder per test placed there would lengthen every other listing of it.
+    root = tmp_path_factory.getbasetemp() / "markers"
+    root.mkdir(exist_ok=True)
+    markers = Path(tempfile.mkdtemp(dir=root))
+    # A child spawned by the test reads the variable at import.
+    monkeypatch.setenv(_MARKER_DIR_ENV, str(markers))
+    monkeypatch.setattr(memory_init, "_MARKER_DIR", markers)
+    # The bare `memory_init` (the scripts directory is on sys.path) is a
+    # second module object with its own directory, bound when it was first
+    # imported; it writes here too, where the importer-id guard looks.
+    bare = sys.modules.get("memory_init")
+    if bare is not None and bare is not memory_init:
+        monkeypatch.setattr(bare, "_MARKER_DIR", markers)
+    yield
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _sqlite_copy_probe_for_module(request):
+    """The probe for an ALLOWED module (fixtures/sqlite_copy_probe.py), or
+    None. Module-scoped and autouse, so it is installed before the module's
+    own module-scoped fixtures run and a connection they open is probed too
+    (a session- or package-scoped fixture there is refused by
+    tests/test_store_sqlite_copy_guard.py). An overlap no test reported, such
+    as one in a module fixture's teardown, fails the module's teardown."""
+    name = request.node.path.name
+    if not _sqlite_copy_allowed_module(request.node.path):
+        yield None
+        return
+    try:
+        from scripts import database
+    except Exception:  # noqa: BLE001 — a broken import fails its own tests
+        yield None
+        return
+    patcher = pytest.MonkeyPatch()
+    probe = _ModuleProbe(_STDLIB_SQLITE3, database.sqlite3)
+    probe.install(patcher)
+    _ACTIVE_COPY_PROBES[name] = probe
+    try:
+        yield probe
+    finally:
+        _ACTIVE_COPY_PROBES.pop(name, None)
+        patcher.undo()
+    left = probe.unreported()
+    assert not left, (
+        "a standard-library and a store-code connection to one file overlapped "
+        "(two SQLite copies corrupt its WAL): " + "; ".join(left)
+    )
+
+
+@pytest.fixture(autouse=True)
+def _probe_sqlite_copies(_sqlite_copy_probe_for_module):
+    """Fail a test of an ALLOWED module (fixtures/sqlite_copy_probe.py) during
+    or before which a standard-library sqlite3 connection to a file was open
+    while a store-code connection to the same file opened or closed, or the
+    reverse. Those modules import the standard module beside the memory
+    scripts; where pysqlite3 links SQLite statically that is a second SQLite
+    copy, and an overlap corrupts the store's WAL. Every other test module
+    keeps the standard module, and the plugin modules that open it
+    (`STDLIB_SQLITE3_USERS`), out of its own imports
+    (tests/test_store_sqlite_copy_guard.py), so only these are wrapped. A
+    standard-library connection reached any other way is not seen.
+    """
+    probe = _sqlite_copy_probe_for_module
+    yield
+    if probe is None:
+        return
+    overlaps = probe.unreported()
+    assert not overlaps, (
+        "a standard-library and a store-code connection to one file overlapped "
+        "(two SQLite copies corrupt its WAL): " + "; ".join(overlaps)
+    )
+
+
+@pytest.fixture(autouse=True)
 def _refuse_a_marker_under_an_importer_session_id():
     """Fail a test after which an importer session id's embedding marker exists.
 
@@ -1025,9 +1160,10 @@ def _reset_memory_init_state():
 
     WHAT THIS DOES NOT CLOSE, stated here so the reset is not read as more than
     it is. `maybe_embed_pending()` has a SECOND, INDEPENDENT guard: a marker
-    file at `/tmp/pact_embedding_attempted_<session>`, which is session-scoped
-    and shared, not per-database, and which this fixture deliberately does not
-    remove -- the marker belongs to any real session on the same machine, and
+    file `pact_embedding_attempted_<session>` (in a per-test directory, see
+    `_confine_embedding_markers`), which is session-scoped, not per-database,
+    and which this fixture deliberately does not remove -- outside the suite
+    the marker belongs to the session, and
     `memory_init` separates `clear_embedding_marker()` from
     `reset_initialization()` for exactly that reason. So a second store still
     gets "Already attempted this session" for the catch-up. This fixture

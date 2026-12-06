@@ -2486,11 +2486,14 @@ delete a record) goes through the pact-memory CLI. YOU DO NOT SELECT A
 STORE. Do not name a store by `--db-path`, by an environment variable, or by
 one more route somebody adds later. Let the CLI resolve it. A store you
 select is not the store the memory of the team lives in, so a save there is
-lost rather than shared. STORE INSPECTION is different: a row count, a
-column audit, or a schema check on the file. To inspect, do not run a CLI
-verb, do not import a module below `skills/pact-memory/scripts/`, and do not
-open the store read-write. In ONE command, against ONE resolved path, check
-that `memory.db-wal` and `memory.db-shm` are both absent by their full
+lost rather than shared. The one exception is a `project-id rekey` command
+the CLI prints for you: if you are told to run it, run it exactly as printed, its
+`--db-path` included. STORE INSPECTION is different: a row count, a column
+audit, or a schema check on the file. To inspect, do not run a CLI verb, do
+not import a module below `skills/pact-memory/scripts/`, and do not open the
+store read-write. The one CLI verb outside this rule is `project-id show`:
+it creates and changes no store. In ONE command, against ONE resolved path,
+check that `memory.db-wal` and `memory.db-shm` are both absent by their full
 names, then open with `mode=ro` and `immutable=1`. Without `immutable=1` the
 open fails. If a sidecar is present, stop and report. The read does not load
 the vector extension, so it cannot answer a question about `vec_memories`.

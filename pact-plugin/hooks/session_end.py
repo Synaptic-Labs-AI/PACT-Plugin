@@ -19,8 +19,11 @@ Output: None (SessionEnd hooks cannot inject context)
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
+import tempfile
 import re
 import shutil
 import stat
@@ -37,11 +40,14 @@ from shared.error_output import hook_error_json
 from shared import check_pr_state
 import shared.pact_context as pact_context
 from shared.pact_context import (
+    PRUNE_LEDGER_NAME,
     _UNSAFE_SLUG_CHARS_RE,
+    prune_ledger_fault_path,
     get_project_dir,
     get_session_id,
     get_team_name,
     project_slug,
+    read_session_record,
 )
 from shared.session_journal import (
     _parse_ts,
@@ -76,14 +82,25 @@ def _at_or_after(ts: object, ref_ts: object) -> bool:
         return False
 
 
+# A PR number is a positive C int on GitHub, so ten digits bound it.
+_PR_NUMBER_MAX_DIGITS = 10
+
+
 def _as_pr_int(pr_number: object) -> int | None:
-    """The PR number as an int: an int (not a bool) as is, a digit string
-    converted, anything else None, which matches no wrap-up record."""
+    """The PR number as an int: an int (not a bool) as is, a string of at most
+    ten ASCII digits converted, anything else None, which matches no wrap-up
+    record. Never raises: `str.isdigit` alone accepts `²`, which `int()`
+    refuses, and `int()` refuses a decimal string past 4300 digits."""
     if isinstance(pr_number, bool):
         return None
     if isinstance(pr_number, int):
         return pr_number
-    if isinstance(pr_number, str) and pr_number.isdigit():
+    if (
+        isinstance(pr_number, str)
+        and len(pr_number) <= _PR_NUMBER_MAX_DIGITS
+        and pr_number.isascii()
+        and pr_number.isdigit()
+    ):
         return int(pr_number)
     return None
 
@@ -161,7 +178,7 @@ def check_unpaused_pr(
             handoff = metadata.get("handoff") or {}
             for value in handoff.values():
                 if isinstance(value, str):
-                    match = re.search(r'github\.com/[^/]+/[^/]+/pull/(\d+)', value)
+                    match = re.search(r'github\.com/[^/]+/[^/]+/pull/([0-9]+)', value)
                     if match:
                         pr_number = match.group(1)
                         break
@@ -521,6 +538,9 @@ def _reap_slug_dir(
     if not slug_dir.exists():
         return
 
+    ledger_wait = True
+    faults: list = []
+    recorded = False
     try:
         for entry in slug_dir.iterdir():
             # Skip symlinks (live or dangling) — is_symlink uses lstat
@@ -567,6 +587,22 @@ def _reap_slug_dir(
                     if _journal_carries_unharvested_handoffs(
                         str(entry)
                     ) is False:
+                        # The evidence line goes BEFORE the removal. A line
+                        # that could not be written (the lock held, the
+                        # ledger unusable) KEEPS THE FOLDER for a later
+                        # sweep, so its evidence is never lost with it.
+                        # After one lock timeout the run tries each later
+                        # line once without waiting, so a held lock costs
+                        # ~1 s, not 1 s a folder, and a lock freed mid-sweep
+                        # still records the rest.
+                        landed: list = []
+                        if not _record_pruned_session(
+                            slug_dir, entry, wait=ledger_wait, faults=faults,
+                            landed=landed,
+                        ):
+                            ledger_wait = False
+                            continue
+                        recorded = recorded or bool(landed)
                         shutil.rmtree(entry, ignore_errors=True)
             except Exception:
                 # Wider than OSError, and the width is load-bearing HERE
@@ -581,6 +617,440 @@ def _reap_slug_dir(
                 continue
     except OSError:
         pass
+    _warn_ledger_fault(slug_dir, faults)
+    _keep_ledger_fault_record(slug_dir, faults, recorded)
+
+
+def _keep_ledger_fault_record(slug_dir: Path, faults: list, recorded: bool) -> None:
+    """Record the first fault for SessionStart to show
+    (`pact_context.prune_ledger_fault_path`), or remove the record once a
+    line is written with no fault (`recorded`). A sweep that wrote no line
+    (it tried none, its folders had no evidence line, or the ledger already
+    held each) leaves the record as it is. Never raises."""
+    record = prune_ledger_fault_path(slug_dir.parent, slug_dir.name)
+    _remove_fault_record_leftovers(record)
+    with contextlib.suppress(Exception):
+        if faults:
+            fd, temporary = tempfile.mkstemp(dir=str(slug_dir.parent), prefix=record.name + ".")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(f"{faults[0]}\n")
+                os.replace(temporary, record)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(temporary)
+                raise
+        elif recorded:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(record)
+
+
+# A fault-record write lasts milliseconds; a new file this old was left by a
+# write that stopped before its rename.
+_FAULT_RECORD_LEFTOVER_SECONDS = 3600
+
+
+def _remove_fault_record_leftovers(record: Path) -> None:
+    """Remove the new files of earlier fault-record writes that stopped
+    before their rename: `record`'s name + '.' + the 8 characters `mkstemp`
+    adds, once `_FAULT_RECORD_LEFTOVER_SECONDS` old, so a write another
+    session end has in progress is left alone. A slug holds no '.', so no
+    slug's record has such a name. Only regular files go; never raises."""
+    pattern = re.compile(rf"{re.escape(record.name)}\.[a-z0-9_]{{8}}")
+    try:
+        names = os.listdir(record.parent)
+    except OSError:
+        return
+    for name in names:
+        if not pattern.fullmatch(name):
+            continue
+        path = record.parent / name
+        with contextlib.suppress(OSError):
+            found = os.lstat(path)
+            if (stat.S_ISREG(found.st_mode)
+                    and time.time() - found.st_mtime > _FAULT_RECORD_LEFTOVER_SECONDS):
+                os.unlink(path)
+
+
+def _warn_ledger_fault(slug_dir: Path, faults: list) -> None:
+    """Say ONCE PER SWEEP of a slug that its prune ledger cannot be written
+    for a reason that will not clear on its own, since every old folder is
+    kept until it can be. A held lock is never reported. Never raises."""
+    if not faults:
+        return
+    with contextlib.suppress(Exception):
+        print(
+            "Hook warning (session_end prune ledger): "
+            f"{str(slug_dir / PRUNE_LEDGER_NAME)!r} cannot be written ({faults[0]}); "
+            "session folders past their age are kept until it can be.",
+            file=sys.stderr,
+        )
+
+
+def _pruned_session_line(entry: Path) -> str | None:
+    """The prune-ledger line for the session folder `entry`, or None.
+
+    `{session_id, project_dir, started_at}` copied from the folder's own
+    `pact-session-context.json`, with `started_at` the session's earliest
+    confirmed start (`read_session_record`: a bounded read of a regular
+    file). With no confirmed start (no readable first journal event, or a
+    start that is not a zone-aware ISO-8601 timestamp) the line has no
+    `started_at`: it still places the session's folder, and readers take it
+    as no evidence that a bucket is the repository's. None when the context
+    is absent, not a regular file, oversized or malformed, when its sanitized
+    session id is not the folder's name, or when `project_dir` is absent. A
+    `project_dir` on a drive that is not mounted reads as absent, and its
+    line is dropped with it. A `project_dir` whose stat fails for any other
+    cause (no permission, an I/O error) is not shown gone, and keeps its
+    line. Reads only; never raises.
+    """
+    try:
+        context = read_session_record(entry)
+        if context is None:
+            return None
+        session_id = context.get("session_id")
+        project_dir = context.get("project_dir")
+        started_at = context.get("started_at")
+        if not isinstance(session_id, str) or not session_id:
+            return None
+        if not isinstance(project_dir, str) or not project_dir:
+            return None
+        if _UNSAFE_SLUG_CHARS_RE.sub("_", session_id) != entry.name:
+            return None
+        try:
+            os.stat(project_dir)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError:
+            pass
+        line = {"session_id": session_id, "project_dir": project_dir}
+        # `read_session_record` gives a zone-aware ISO start or none at all.
+        if started_at is not None:
+            line["started_at"] = started_at
+        return json.dumps(line) + "\n"
+    except Exception:
+        return None
+
+
+# The memory store's evidence reader reads only the last 1 MiB of the ledger
+# (`memory_api._PRUNE_LEDGER_TAIL_BYTES`), so lines older than that window are
+# never read. Past twice the window the writer keeps only the last window's
+# whole lines, which bounds the file without dropping a line the reader sees.
+# test_prune_ledger_window_bound holds the writer's keep at least the reader's.
+_PRUNE_LEDGER_KEEP_BYTES = 1024 * 1024
+_PRUNE_LEDGER_COMPACT_BYTES = 2 * _PRUNE_LEDGER_KEEP_BYTES
+
+
+def _cut_back_file_pattern(ledger: Path) -> "re.Pattern[str]":
+    """The exact name of a cut-back's new file: '.' + the ledger's name + '.'
+    + 8 lowercase hex digits, as `_create_cut_back_file` makes it."""
+    return re.compile(rf"\.{re.escape(ledger.name)}\.[0-9a-f]{{8}}")
+
+
+def _create_cut_back_file(ledger: Path) -> tuple[int, Path]:
+    """Create the cut-back's new file next to the ledger, mode 0600, and
+    return its fd and path. O_EXCL never reuses a name; a collision retries."""
+    for _ in range(16):
+        path = ledger.parent / f".{ledger.name}.{os.urandom(4).hex()}"
+        try:
+            # O_EXCL refuses any existing name, a symlink included.
+            return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), path
+        except FileExistsError:
+            continue
+    raise FileExistsError(f"no free cut-back name next to {ledger}")
+
+
+def _remove_cut_back_leftovers(ledger: Path) -> None:
+    """Remove the new files of earlier cut-backs that stopped before their
+    rename. The caller holds the ledger's lock, and a cut-back's file exists
+    only while its cut-back holds that lock, so none of these is in use. Only
+    regular files with the exact cut-back name go; never raises."""
+    pattern = _cut_back_file_pattern(ledger)
+    try:
+        names = os.listdir(ledger.parent)
+    except OSError:
+        return
+    for name in names:
+        if not pattern.fullmatch(name):
+            continue
+        path = ledger.parent / name
+        with contextlib.suppress(OSError):
+            if stat.S_ISREG(os.lstat(path).st_mode):
+                os.unlink(path)
+
+
+def _compact_ledger(ledger: Path, fd: int, size: int) -> None:
+    """Replace the ledger open on `fd` with its last whole lines within the
+    reader's window. The caller holds the lock. The kept lines go to a new
+    file in the same folder, which is then renamed over the ledger, so the
+    unlocked reader sees the whole old file or the whole new one, never an
+    empty or half-written one. A writer waiting on the old file's lock finds
+    the inode changed and reopens (`_open_locked_ledger`)."""
+    # Read from ONE BYTE BEFORE the window, so dropping everything through the
+    # first newline drops only a partial line: when the window starts exactly
+    # on a line boundary, that byte is the newline and the first line is kept.
+    want = _PRUNE_LEDGER_KEEP_BYTES + 1
+    os.lseek(fd, size - want, os.SEEK_SET)
+    tail = b""
+    while len(tail) < want:
+        chunk = os.read(fd, want - len(tail))
+        if not chunk:
+            break
+        tail += chunk
+    # No newline in the window: it holds one partial line only, so keep none.
+    newline = tail.find(b"\n")
+    tail = tail[newline + 1:] if newline >= 0 else b""
+    _remove_cut_back_leftovers(ledger)
+    new_fd, new_path = _create_cut_back_file(ledger)
+    try:
+        try:
+            _write_all(new_fd, tail)
+            os.fsync(new_fd)
+        finally:
+            os.close(new_fd)
+        os.replace(new_path, ledger)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(new_path)
+        raise
+    _fsync_directory(ledger.parent)
+
+
+def _fsync_directory(directory: Path) -> None:
+    """Flush `directory`'s entries, so a rename into it survives a crash.
+    Best effort: a folder that cannot be opened or flushed is left as is."""
+    with contextlib.suppress(OSError):
+        dir_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+
+
+# The ledger lock is taken non-blocking and retried for at most about one
+# second; a holder past that costs one evidence line, never a hung SessionEnd.
+_LEDGER_LOCK_ATTEMPTS = 20
+_LEDGER_LOCK_PAUSE_SECONDS = 0.05
+
+
+def _lock_ledger_bounded(fd: int, wait: bool = True) -> bool:
+    """Take the exclusive lock on `fd` within the bounded retry, or in one
+    attempt when `wait` is False; False when another holder kept it. A busy
+    lock is not a fault: the append answers False with nothing recorded, and
+    the folder is kept for the next reap, which under many session ends at
+    once is the expected answer for a few of them."""
+    attempts = _LEDGER_LOCK_ATTEMPTS if wait else 1
+    for attempt in range(attempts):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if attempt + 1 < attempts:
+                time.sleep(_LEDGER_LOCK_PAUSE_SECONDS)
+    return False
+
+
+_NOT_A_REGULAR_FILE = "it is not a regular file"
+
+
+class _LedgerNotRegular(Exception):
+    """The file opened at the ledger's path is not a regular file."""
+
+
+def _open_locked_ledger(ledger: Path, wait: bool = True) -> int | None:
+    """Open the ledger for append and take its exclusive lock; return the fd,
+    or None when the lock stayed held past the bounded retry
+    (`_lock_ledger_bounded`). Raises `_LedgerNotRegular` when the opened
+    file is not a regular one.
+
+    A compaction renames a new file over the ledger, so a writer that opened
+    the old file and then waited for the lock would append to a file no one
+    reads. After the lock, the open file must still be the one at the path;
+    if it is not, reopen and lock again.
+    """
+    for _ in range(8):
+        fd = os.open(
+            ledger,
+            os.O_RDWR | os.O_APPEND | os.O_CREAT
+            | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+            0o600,
+        )
+        try:
+            held = os.fstat(fd)
+            if not stat.S_ISREG(held.st_mode):
+                raise _LedgerNotRegular()
+            if not _lock_ledger_bounded(fd, wait):
+                # Another session end holds the lock too long: skip this
+                # evidence line rather than hang the hook.
+                os.close(fd)
+                return None
+            current = os.lstat(ledger)
+        except FileNotFoundError:
+            os.close(fd)
+            continue
+        except BaseException:
+            os.close(fd)
+            raise
+        if (current.st_dev, current.st_ino) == (held.st_dev, held.st_ino):
+            return fd
+        os.close(fd)
+    return None
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    """Write every byte of `data` to `fd`; `os.write` may write fewer."""
+    while data:
+        data = data[os.write(fd, data):]
+
+
+def _read_ledger_tail(fd: int, size: int) -> bytes:
+    """The last `_PRUNE_LEDGER_KEEP_BYTES` of the ledger open on `fd`, the
+    window its reader sees. Leaves the file offset where it was."""
+    start = max(0, size - _PRUNE_LEDGER_KEEP_BYTES)
+    chunks = []
+    while start < size:
+        chunk = os.pread(fd, size - start, start)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        start += len(chunk)
+    return b"".join(chunks)
+
+
+def _ledger_cause(exc: BaseException) -> str:
+    """The cause a ledger fault is reported with: the OS's words for an
+    errno, else the exception's type."""
+    errno_value = getattr(exc, "errno", None)
+    return os.strerror(errno_value) if errno_value else type(exc).__name__
+
+
+def _append_ledger_line(
+    slug_dir: Path, line: str, wait: bool = True, faults: list | None = None,
+    landed: list | None = None,
+) -> bool:
+    """Append `line` to the slug's prune ledger. Never raises. False when the
+    line was not written: the ledger could not be opened and locked (another
+    holder kept the lock past the bounded wait, or the ledger is not a
+    regular file), or the write itself failed. A caller keeps the folder, and can
+    try its remaining appends with `wait=False` (one lock attempt, no wait)
+    rather than wait again for each.
+
+    A line the reader's window already holds is not written again and answers
+    True: a folder whose removal failed is recorded once, however many sweeps
+    retry it. A ledger whose last byte is not a newline gets one first, so
+    the line never joins onto a record that was cut short.
+
+    `faults`, when given, gets the cause of a failure that a later sweep
+    would meet again (a ledger that is not a regular file, whether the lstat
+    or the opened descriptor shows it, an open or write the OS refuses); a
+    held lock adds nothing, since it clears on its own. `landed`, when
+    given, gets one item when this call wrote the line: a line skipped as
+    already held adds nothing.
+
+    Refuses a ledger that is a symlink or not a regular file. O_NOFOLLOW
+    refuses a symlink planted after the lstat, and O_NONBLOCK keeps a planted
+    FIFO from hanging the hook on open. The append and any compaction run
+    under an exclusive lock, so concurrent session ends do not interleave.
+    The written line is flushed to disk before the answer, since the caller
+    removes the session's folder on True; when this call created the
+    ledger, its folder's entry is flushed too. A write that fails partway, or a
+    line that cannot be flushed, is cut back, so no partial line remains, and
+    answers False, as any failure before the line was written does; a
+    failure after it (the compaction) answers True.
+    """
+    written = created = False
+    try:
+        ledger = slug_dir / PRUNE_LEDGER_NAME
+        try:
+            if not stat.S_ISREG(os.lstat(ledger).st_mode):
+                _note_fault(faults, _NOT_A_REGULAR_FILE)
+                return False
+        except FileNotFoundError:
+            created = True
+        try:
+            fd = _open_locked_ledger(ledger, wait)
+        except _LedgerNotRegular:
+            # Swapped in after the lstat: as lasting as one found by it.
+            _note_fault(faults, _NOT_A_REGULAR_FILE)
+            return False
+        except OSError as exc:
+            # A symlink planted after the lstat (O_NOFOLLOW refuses it), or
+            # any other failed open (a read-only ledger or file system, a
+            # slug folder that cannot be written): the ledger was not opened.
+            _note_fault(faults, _ledger_cause(exc))
+            return False
+        if fd is None:
+            # A held lock, which clears on its own: nothing to report.
+            return False
+        try:
+            before = os.fstat(fd).st_size
+            data = line.encode("utf-8")
+            # Each append reads the reader's window again (up to
+            # `_PRUNE_LEDGER_KEEP_BYTES`) and flushes, once per reaped
+            # folder. That is a cost only for a slug with thousands of aged
+            # folders, and the hook runs async, so no session waits on it.
+            tail = _read_ledger_tail(fd, before)
+            if b"\n" + data in b"\n" + tail:
+                return True
+            if tail and not tail.endswith(b"\n"):
+                data = b"\n" + data
+            try:
+                _write_all(fd, data)
+                # The caller removes the session's folder next, so the line
+                # must be on disk first: a crash would otherwise lose both.
+                os.fsync(fd)
+            except BaseException:
+                # A short write (ENOSPC) would leave a partial line the next
+                # append joins onto, and a line that could not be flushed is
+                # not known to be kept; cut back to the last whole line.
+                os.ftruncate(fd, before)
+                raise
+            if created:
+                # The first line of a new ledger: its directory entry must be
+                # on disk too, or a crash loses the file with the folder.
+                _fsync_directory(ledger.parent)
+            written = True
+            if landed is not None:
+                landed.append(True)
+            size = os.fstat(fd).st_size
+            if size > _PRUNE_LEDGER_COMPACT_BYTES:
+                _compact_ledger(ledger, fd, size)
+        finally:
+            os.close(fd)
+    except Exception as exc:
+        # A LINE THAT WAS NOT WRITTEN (ENOSPC, EIO) answers False, so the
+        # caller keeps the folder; a later step failing (the compaction)
+        # after the line was written answers True.
+        if not written:
+            _note_fault(faults, _ledger_cause(exc))
+        return written
+    return True
+
+
+def _note_fault(faults: list | None, cause: str) -> None:
+    """Add `cause` to `faults` when the caller collects them."""
+    if faults is not None:
+        faults.append(cause)
+
+
+def _record_pruned_session(
+    slug_dir: Path, entry: Path, wait: bool = True, faults: list | None = None,
+    landed: list | None = None,
+) -> bool:
+    """Record `entry`'s evidence in the slug's prune ledger before it is reaped.
+
+    Never raises out of the hook. A failure a later sweep would meet again
+    is added to `faults` for the sweep's one warning (`_warn_ledger_fault`);
+    every other error is silent. Returns `_append_ledger_line`'s answer: False when the line was not written (the
+    ledger could not be opened and locked, or the write failed), which keeps
+    the folder for a later sweep. True when the line was written, the ledger
+    already held it, or there is no line to write (no usable evidence);
+    `landed` gets an item only in the first of those.
+    """
+    line = _pruned_session_line(entry)
+    if line is None:
+        return True
+    return _append_ledger_line(slug_dir, line, wait, faults, landed)
 
 
 def _dir_max_child_mtime(entry: Path, glob: str = "*.json") -> float | None:
@@ -1178,7 +1648,7 @@ def _prune_registry_dead_teams(
         try:
             os.fchmod(fd, 0o600)
             payload = ("\n".join(kept_lines) + "\n") if kept_lines else ""
-            os.write(fd, payload.encode("utf-8"))
+            _write_all(fd, payload.encode("utf-8"))
         finally:
             os.close(fd)
         os.replace(tmp_path, registry_path)

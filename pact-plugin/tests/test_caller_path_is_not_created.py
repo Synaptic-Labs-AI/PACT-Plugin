@@ -34,9 +34,9 @@ THE MECHANISM.
     test_the_derived_route_still_creates. An arm proving only the refusal would
     pass against a fix that broke each production caller.
 
-  PINS AN ACCEPTED TRADE RATHER THAN A DESIRED OUTCOME:
-    test_an_absent_path_is_reported_before_malformed_input. Read its docstring
-    before you change the boundary check.
+  PINS THE ORDER OF THE BOUNDARY CHECK:
+    test_malformed_input_is_reported_before_an_absent_path and its two
+    neighbours. Read their docstrings before you change the boundary check.
 """
 
 from __future__ import annotations
@@ -74,6 +74,9 @@ _MINIMAL_ARGS = {
     "update": ("a" * 32, '{"context": "x"}'),
     "delete": ("a" * 32,),
     "sync": (),
+    # `show` is the read-only verb; the absent-path guard sits before the
+    # handler, so the subcommand never reaches detection.
+    "project-id": ("show",),
 }
 
 # A command that opens no store takes no `--db-path`, so it has no caller path
@@ -265,46 +268,127 @@ class TestTheCreatingRouteKeepsItsHardening:
             # not vacuous. WAL mode creates them on the first write.
             assert hardened > 0
 
+    def test_a_new_store_made_through_the_schema_factory_hardens_file_and_sidecars(
+        self, tmp_path, monkeypatch
+    ):
+        """THE SHAPE THE DEFERRED-WAL REGRESSION SLIPPED THROUGH.
+
+        The arm above hand-rolls `get_connection` + `CREATE TABLE`, so it can
+        only observe sidecars that some earlier step happened to create. This
+        one goes through the SCHEMA FACTORY the production create path uses
+        (`init_schema`), and names EACH artifact and its mode: the store file,
+        `-wal` and `-shm` must all exist and be 0600. A deferred WAL switch
+        leaves the sidecars absent, which the presence check catches before
+        the mode check can be satisfied vacuously.
+        """
+        derived_root = tmp_path / "factory" / "pact-memory"
+        monkeypatch.setenv("PACT_TEST_MEMORY_DIR", str(derived_root))
+        store = derived_root / "memory.db"
+
+        from scripts.database import init_schema
+
+        with get_connection() as conn:
+            init_schema(conn)
+
+            assert stat.S_IMODE(store.stat().st_mode) == 0o600, (
+                "a brand-new store created through the schema factory is not "
+                "0600"
+            )
+            for suffix in ("-wal", "-shm"):
+                sidecar = Path(str(store) + suffix)
+                assert sidecar.exists(), (
+                    f"the new store has no {suffix} sidecar, so the creating "
+                    "path never switched to WAL and the hardening ran against "
+                    "artifacts that did not exist"
+                )
+                assert stat.S_IMODE(sidecar.stat().st_mode) == 0o600, (
+                    f"the {suffix} sidecar is not 0600"
+                )
+
+
+class TestAPresentButUnreadableStoreIsAnError:
+    """A store that EXISTS but cannot be read must not answer as a success.
+
+    MEASURED: `chmod 000` on a valid store made `cli list` return
+    `{"ok": true, "result": []}` with exit 0, and `status` a zeroed envelope
+    with no degraded marker, where a read that opened the store raised
+    `SYSTEM_ERROR`. An empty success is the silent-loss shape a pure read
+    must not have: a permission fault is not "this project has no
+    memories", and the operator is told nothing.
+    """
+
+    _VERBS = (("list",), ("status",), ("project-id", "show"))
+
+    @pytest.mark.requires_non_root
+    @pytest.mark.parametrize(
+        "argv", _VERBS, ids=["list", "status", "project-id-show"]
+    )
+    def test_an_unreadable_store_reports_an_error_naming_the_fault(
+        self, argv, tmp_path
+    ):
+        store = _make_store(tmp_path / "valid.db")
+        os.chmod(store, 0)
+        try:
+            proc = _run(*argv, "--db-path", str(store))
+        finally:
+            # Restore before any assertion can abort, so tmp cleanup is clean.
+            os.chmod(store, 0o600)
+
+        assert proc.returncode != 0, (
+            f"{' '.join(argv)} answered successfully on a store it could not "
+            f"read: rc={proc.returncode} stdout={proc.stdout!r}"
+        )
+        payload = _envelope(proc)
+        assert payload.get("ok") is False, payload
+        # THE MESSAGE FIELD ONLY, AND TOKENS THE TMP PATH CANNOT SMUGGLE.
+        # Searching the whole JSON was a false green: the tmp directory is
+        # named after this test, and "unreadable" contains "readable", so the
+        # token matched inside the echoed store path while the message said
+        # nothing about the fault. These tokens do not occur in the path.
+        message = str(payload.get("message", "")).lower()
+        assert str(store) in payload.get("message", ""), (
+            f"the error does not name the store: {payload!r}"
+        )
+        assert any(
+            token in message
+            for token in ("permission", "chmod", "denied", "traverse")
+        ), (
+            "the error names neither the fault nor a remedy the operator can "
+            f"act on: {payload!r}"
+        )
+
 
 class TestTheOrderOfTheBoundaryCheck:
-    def test_an_absent_path_is_reported_before_malformed_input(self, tmp_path):
-        """PINS AN ACCEPTED TRADE. DO NOT READ THIS AS A DESIRED OUTCOME.
-
-        The boundary check runs BEFORE the handler, so a caller who makes TWO
-        mistakes at one time, an absent `--db-path` AND malformed JSON, hears
-        about the PATH and not about the JSON.
-
-        WHY THAT ORDER SHIPS. To report the JSON first, the check must move
-        after input validation, which means placing it inside each handler that
-        opens a store. That is the per-caller seam this design rejected, and it
-        returns the refusal to a place that cannot tell a person from a library
-        caller.
-
-        WHY IT IS TOLERABLE. The message is TRUE rather than misleading. The
-        save cannot land anywhere, whatever the JSON says.
-
-        THIS ARM MAKES THE TRADE VISIBLE. Without it the order is untested
-        rather than chosen, and a later reader cannot tell which it was. If you
-        change the boundary check, change this arm deliberately.
+    def test_malformed_input_is_reported_before_an_absent_path(self, tmp_path):
+        """A caller who makes TWO mistakes at one time, an absent `--db-path`
+        AND malformed JSON, hears about the JSON: a wrong argument is wrong
+        whether or not the store is there, and it is refused before any path
+        is looked at. Neither order may create the absent store.
         """
         absent = tmp_path / "not-there.db"
 
         proc = _run("save", "--db-path", str(absent), "{not valid json")
 
-        assert proc.returncode != 0
-        assert _envelope(proc)["error"] == "DB_PATH_NOT_FOUND", (
-            "the boundary check no longer precedes handler input validation. "
-            "That may be an improvement. Read this docstring and decide, rather "
-            "than update the expected string to whatever the code now returns."
-        )
+        assert proc.returncode == 2
+        assert _envelope(proc)["error"] == "INVALID_JSON"
         assert not absent.exists()
 
-    def test_an_absent_path_precedes_malformed_input_to_update_too(self, tmp_path):
+    def test_well_formed_input_to_an_absent_path_names_the_path(self, tmp_path):
+        """CONTROL: with the JSON well formed, the same absent path is the
+        refusal, so the arm above is reading an order and not a missing check."""
+        absent = tmp_path / "not-there.db"
+
+        proc = _run("save", "--db-path", str(absent), '{"context": "x"}')
+
+        assert proc.returncode != 0
+        assert _envelope(proc)["error"] == "DB_PATH_NOT_FOUND"
+        assert not absent.exists()
+
+    def test_malformed_input_precedes_an_absent_path_to_update_too(self, tmp_path):
         """THE SECOND HANDLER OF THE PAIR, SO NEITHER ONE STANDS ALONE.
 
-        `cmd_save` and `cmd_update` are the ONLY two handlers that report an
-        error before they open a store. An arm on one of them leaves the other
-        free to drift. This arm is the same claim on `cmd_update`.
+        `cmd_save` and `cmd_update` are the two handlers that take a JSON
+        payload. An arm on one of them leaves the other free to drift.
         """
         absent = tmp_path / "not-there.db"
 
@@ -312,8 +396,8 @@ class TestTheOrderOfTheBoundaryCheck:
             "update", "--db-path", str(absent), "a" * 32, "{not valid json"
         )
 
-        assert proc.returncode != 0
-        assert _envelope(proc)["error"] == "DB_PATH_NOT_FOUND"
+        assert proc.returncode == 2
+        assert _envelope(proc)["error"] == "INVALID_JSON"
         assert not absent.exists()
 
     @pytest.mark.parametrize(
@@ -500,29 +584,23 @@ class TestTheEmptyStringIsNotACallerPath:
 
 
 class TestTheRefusalMessageStatesWhatItObserved:
-    """THE MESSAGE MUST NOT ASSERT ABSENCE, BECAUSE THE TEST CANNOT SEE IT.
+    """THE MESSAGE SAYS WHAT WAS OBSERVED AND WHERE THE OTHER CAUSE GOES.
 
-    `Path.exists()` answers False for a path that is ABSENT and for a path the
-    process cannot STAT. A permission fault on a parent directory therefore
-    reads the same as a typo, and a message that asserts the store is not
-    there sends such a caller to `setup`, which does not repair one.
+    The refusal fires only when nothing was found at the path. A path the
+    process cannot look at (a parent directory it may not search) raises in
+    the presence question and is reported as a store fault with exit 3, so
+    it cannot produce this refusal. The message therefore must not send the
+    caller to check a parent directory's permissions, and it says that such
+    a path is reported as a store fault instead.
 
-    THE PREMISE ABOVE IS MEASURED, NOT ASSUMED, AND THE MEASUREMENT IS NOT
-    IN THIS FILE. A store that is present below a parent directory at mode
-    0o000 makes `Path.exists()` answer False, and the CLI then reports
-    DB_PATH_NOT_FOUND for a store that IS there. `Path.exists()` delegates to
-    `os.path.exists`, which returns False for an OSError rather than raising
-    it. That is why the message names the stat case, and it is what lets this
-    arm stub the predicate rather than build the condition.
-
-    THIS ARM REPRODUCES THE CONDITION AND NOT THE CAUSE. It makes the
-    predicate answer False while the store IS present. That is the semantics
-    that matter, and it is environment-independent. A mode change on a parent
-    directory does not hold when the suite runs as root, and would give a
-    silent pass there.
+    THIS ARM DRIVES THE PREDICATE, NOT THE FILESYSTEM. It makes the presence
+    question answer False for one path, which is environment-independent. A
+    mode change on a parent directory does not hold when the suite runs as
+    root. The exit-3 route for an unsearchable folder is measured in
+    `test_memory_cli_unreachable_store_folder.py`.
     """
 
-    def test_the_message_does_not_claim_the_store_is_absent(
+    def test_the_message_names_where_an_unreachable_path_is_reported(
         self, tmp_path, monkeypatch, capfd
     ):
         store = _make_store(tmp_path / "present.db")
@@ -541,10 +619,15 @@ class TestTheRefusalMessageStatesWhatItObserved:
         envelope = json.loads(capfd.readouterr().err)
         assert envelope["error"] == "DB_PATH_NOT_FOUND"
         message = envelope["message"]
-        assert "cannot stat" in message, (
-            f"the message does not tell the caller that the test it failed "
-            f"also fails for a path this process cannot stat, so a permission "
-            f"fault reads as a typo: {message!r}"
+        assert "reported as a store fault instead" in message, (
+            f"the message does not tell the caller that a path this process "
+            f"cannot look at is reported as a store fault, not as this "
+            f"refusal: {message!r}"
+        )
+        assert "parent directory" not in message, (
+            f"the message sends the caller to check a parent directory, a "
+            f"cause that exits as a store fault and cannot reach this "
+            f"refusal: {message!r}"
         )
         assert "No store at" not in message, (
             f"the message asserts absence, which is an inference the "

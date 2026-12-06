@@ -31,8 +31,11 @@ from typing import Any
 # repository-local variables, the ones git clears when it enters another
 # repository (`git rev-parse --local-env-vars`), plus GIT_NAMESPACE,
 # GIT_QUARANTINE_PATH, the discovery limits GIT_CEILING_DIRECTORIES and
-# GIT_DISCOVERY_ACROSS_FILESYSTEM, and the config files GIT_CONFIG_GLOBAL and
-# GIT_CONFIG_SYSTEM. GIT_CONFIG_NOSYSTEM is not in it: tests/conftest.py sets it.
+# GIT_DISCOVERY_ACROSS_FILESYSTEM, the config files GIT_CONFIG_GLOBAL and
+# GIT_CONFIG_SYSTEM, and GIT_TEMPLATE_DIR, whose folder `git init` copies
+# into every repository a fixture builds (a `config` there gives each one
+# that file's remotes). GIT_CONFIG_NOSYSTEM is not in it: tests/conftest.py
+# sets it.
 GIT_REDIRECTING_VARIABLES = (
     # git rev-parse --local-env-vars (git 2.43)
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
@@ -42,6 +45,7 @@ GIT_REDIRECTING_VARIABLES = (
     # additions
     "GIT_NAMESPACE", "GIT_QUARANTINE_PATH", "GIT_CEILING_DIRECTORIES",
     "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+    "GIT_TEMPLATE_DIR",
 )
 
 def env_without_pytest_vars(source=None):
@@ -121,23 +125,30 @@ def create_test_schema(conn):
 
     Creates memories, files, memory_files, and file_relations tables with
     all indexes. Bypasses pysqlite3 compatibility issues by using raw SQL.
+
+    The four tables are the store's own, defaults and NOT NULL included, so
+    an insert must give `created_at` and `updated_at` as a real store
+    requires; tests/test_store_rekey_contract.py compares them with
+    `database.init_schema`. The store's `init_schema` is not called here
+    because it also builds the vector table and switches the store to WAL,
+    and the arms that build on this helper make or withhold those themselves.
     """
     conn.execute("""
         CREATE TABLE IF NOT EXISTS memories (
-            id TEXT PRIMARY KEY,
+            id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
             context TEXT, goal TEXT,
             active_tasks TEXT, lessons_learned TEXT,
             decisions TEXT, entities TEXT,
             reasoning_chains TEXT, agreements_reached TEXT,
             disagreements_resolved TEXT,
             project_id TEXT, session_id TEXT,
-            created_at TEXT DEFAULT (datetime('now')),
-            updated_at TEXT DEFAULT (datetime('now'))
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
         )
     """)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS files (
-            id TEXT PRIMARY KEY,
+            id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
             path TEXT NOT NULL, project_id TEXT,
             last_modified TEXT,
             UNIQUE(path, project_id)
@@ -859,3 +870,59 @@ def root_or_input(directory):
 
     root = known_root(directory)
     return root if root is not None else Path(directory)
+
+
+def cli_envelope(argv, capfd):
+    """Run the memory CLI in process; return (exit code, parsed JSON
+    envelope), read from stdout on success and from stderr's last line on
+    failure."""
+    import pytest
+    from scripts.cli import main
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv)
+    captured = capfd.readouterr()
+    if exit_info.value.code == 0:
+        return 0, json.loads(captured.out)
+    # The envelope is stderr's last line; a warning logged before it is not
+    # part of it.
+    lines = [line for line in captured.err.splitlines() if line.strip()]
+    assert lines, "the CLI failed with nothing on stderr"
+    return exit_info.value.code, json.loads(lines[-1])
+
+
+def symlink_loop(folder):
+    """Make `folder` hold two symlinks that name each other, `loop-a` and
+    `loop-b`; return `folder/loop-a`, a path no resolve can finish."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "loop-a").symlink_to(folder / "loop-b")
+    (folder / "loop-b").symlink_to(folder / "loop-a")
+    return folder / "loop-a"
+
+
+def logging_git_wrapper(log, real_git: str, before_exec: str = "") -> str:
+    """The text of a `git` that appends each command it runs to `log` as its
+    question, one line each: the resolved directory git runs in (the working
+    directory with each leading `-C` applied, each resolved physically as git
+    does, so a `..` after a symlink leaves the link's target), a tab, and the rest of its
+    arguments joined by spaces. It then runs `before_exec`, where `$question`
+    holds that line, and then `real_git`. Two commands are one question
+    exactly when both parts are equal."""
+    return (
+        "#!/bin/sh\n"
+        "question=$(where=$(pwd -P)\n"
+        "  while [ $# -ge 2 ] && [ \"$1\" = -C ]; do\n"
+        "    case \"$2\" in /*) next=$2 ;; *) next=$where/$2 ;; esac\n"
+        "    where=$(cd -P \"$next\" 2>/dev/null && pwd -P || printf '%s' \"$next\")\n"
+        "    shift 2\n"
+        "  done\n"
+        "  printf '%s\\t%s' \"$where\" \"$*\")\n"
+        f'printf \'%s\\n\' "$question" >> "{log}"\n'
+        f"{before_exec}"
+        f'exec "{real_git}" "$@"\n'
+    )
+
+
+def repeated_questions(questions: list) -> list:
+    """The questions asked more than once."""
+    return sorted({q for q in questions if questions.count(q) > 1})
