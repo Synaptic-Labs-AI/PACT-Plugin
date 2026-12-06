@@ -2691,19 +2691,10 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         if climbs_out(expr):
             return False
         # A whole expression that is a zero-argument confined value (for
-        # example sys.executable, CHILD_PYTHON or helpers.CHILD_PYTHON)
-        # passes no location and is confined by definition.
+        # example sys.executable or os.environ) passes no location and is
+        # confined by definition; the CHILD_PYTHON spellings are accepted
+        # by the provenance walk below.
         canonical_expr = canonical(expr)
-        if canonical_expr in ("CHILD_PYTHON", "helpers.CHILD_PYTHON"):
-            # Provenance, not spelling: only the helpers import (or a bare
-            # name every binding of which is the imported attribute) names
-            # the interpreter constant, and a shadowing parameter or local
-            # must not fall through to the generic confined-name route.
-            if (isinstance(expr, ast.Name)
-                    and file_wide_child_python_alias(expr.id)):
-                return True
-            return (canonical_expr == "helpers.CHILD_PYTHON"
-                    and helpers_binding_proven(expr))
         if canonical_expr is not None and canonical_expr in _ZERO_ARG_CONFINED:
             return True
         inner_parents = {id(child): node for node in ast.walk(expr)

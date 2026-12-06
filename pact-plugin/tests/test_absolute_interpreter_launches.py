@@ -50,7 +50,8 @@ THE GUARD REFUSES NINE SHAPES:
               reference, or ``os.path.dirname(<raw reference>)`` as a child
               PATH entry (a grandchild then resolves that spelling against its
               own cwd). The mapping is read from a dict literal, a name bound
-              to one, subscript writes, and ``.update({...})``/``|=`` merges;
+              to one, subscript writes, and
+              ``.update({...})``/``|=``/``.setdefault(key, value)`` merges;
               mutation-only scopes are walked outward until a rebinding
   delegation  a raw interpreter reference in a list/tuple argument passed to
               a call that is neither a recognized launch nor an accepted path
@@ -82,8 +83,11 @@ THE GUARD REFUSES NINE SHAPES:
               ``Path(<accepted>).stem`` (``Path`` or ``pathlib.Path``) keep
               one component and are refused; ``.parent`` keeps the whole
               prefix and is not. An ``os.path`` call is recognized when it is
-              rooted at a bare ``os`` name or a literal
-              ``__import__('os')`` call. ``os.path.split(<accepted>)[i]``
+              rooted at a bare ``os`` name, a literal ``__import__('os')``
+              call, a name imported from ``os.path`` (``from os.path import
+              <fn> [as <name>]``), or a module alias (``import os.path as
+              <name>``); the import marks are formed once per file.
+              ``os.path.split(<accepted>)[i]``
               keeps the absolute directory at index 0 and is the basename
               elsewhere.
               ``<accepted>.split('/', m)[i]`` is clean only at ``m == 0``
@@ -133,9 +137,11 @@ accepted as absolute is not a licence to DERIVE a relative spelling from it
 
 A launch is a call to ``run``/``Popen``/``call``/``check_call``/
 ``check_output`` bound by ``import subprocess [as X]`` or ``from subprocess
-import <name> [as local]``. The program is ``executable=`` when present,
-else the first positional argument or ``args=``; a list/tuple's first element
-is argv[0]. A literal ``**{...}`` keyword spread with constant string keys
+import <name> [as local]``, or an ``os`` ``exec*``/``spawn*``/``posix_spawn*``
+call, whose program argument is ``exec*`` first, ``spawn*`` second and
+``posix_spawn*`` first. For a subprocess launch the program is ``executable=``
+when present, else the first positional argument or ``args=``; a list/tuple's
+first element is argv[0]. A literal ``**{...}`` keyword spread with constant string keys
 is read as the same launch keywords; a non-literal spread is not. Raw-reference
 detection follows same-file bindings for up to two hops, in the program,
 ``executable=``, env and shebang positions alike. ``from sys import *`` binds
@@ -234,7 +240,10 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     non-literal ``maxsplit=`` keyword follows the unlimited path, and a call
     carrying both a positional and a keyword maxsplit (a runtime TypeError)
     is modelled by the keyword. An ``os.path`` call rooted at a non-literal
-    ``__import__`` argument is not recognized. At ``maxsplit == 0`` any
+    ``__import__`` argument is not recognized. An ``os.path`` alias bound by
+    ``from os import path as <name>`` is not recognized either, and a name
+    imported from ``os.path`` and then rebound locally is still treated as
+    ``os.path`` (fail-closed). At ``maxsplit == 0`` any
     literal index is treated as the whole string, so an index outside the
     single-element list is not separately refused. A bare Name
     counts as an accepted absolute form only when every same-file binding of
@@ -249,7 +258,11 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     working directory's spelling, which no import-time capture can prevent
   - multi-level aliasing of the interpreter import (for example a second
     binding of the module or of the imported name) is not resolved
-  - launches that do not use the five subprocess functions above
+  - launches that are neither the five subprocess functions above nor the os
+    exec/spawn/posix_spawn family (``os.system``, ``os.popen``, a ``fork``
+    followed by an exec) are not scanned. For the exec/spawn family only the
+    program position is scanned; the env argument of ``execve``/``spawnve``
+    and the argv tail beyond the program are not
   - a launch reached through ``getattr`` or a re-export, and a PROGRAM-position
     dynamic read with a non-literal key or a non-literal ``__import__``
     argument (``getattr(sys, key)``, ``sys.__dict__[key]``, ``vars(sys)[key]``,
@@ -264,14 +277,18 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     built dynamically (no literal ``sys.executable`` in the source) is not
     seen at the definition either
   - the process-environment scan covers string-keyed ``os.environ[...]`` /
-    ``environ[...]`` assignments, ``os.environ.setdefault`` calls, and
-    ``monkeypatch.setenv`` / ``os.putenv`` calls with a constant string key,
-    in positional or ``name=``/``value=``/``default=`` spelling. The keyword
-    forms of the built-ins ``os.putenv`` and ``dict.setdefault`` are
-    positional-only at runtime, so they are parsed defensively and are
-    unreachable. ``os.environ.update({...})``, ``os.environb``, a name bound
-    to ``os.environ``, non-constant keys and ``from os import putenv`` are not
-    resolved
+    ``environ[...]`` assignments, ``os.environ.setdefault`` calls,
+    ``os.environ |= {literal dict}`` merges, and ``monkeypatch.setenv`` /
+    ``os.putenv`` calls with a constant string key, in positional or
+    ``name=``/``value=``/``default=`` spelling. The keyword forms of the
+    built-ins ``os.putenv`` and ``dict.setdefault`` are positional-only at
+    runtime, so they are parsed defensively and are unreachable.
+    ``os.environ.update({...})``, ``os.environb``, a name bound to
+    ``os.environ``, non-constant keys and ``from os import putenv`` are not
+    resolved. An ``os.environ |=`` RHS that is a call result (for example a
+    same-file helper returning a raw derivation) is not followed and scans
+    clean; a child mapping's ``.setdefault`` value follows the same
+    static-binding rule
   - helper-argument flow follows direct Name calls to a same-file function
     whose launch program is a parameter or one local rebinding from one, and
     whose ``env=`` value is a parameter or reaches an env ``.update``/``|=``
@@ -479,8 +496,58 @@ def _is_os_expression(node: ast.AST) -> bool:
     )
 
 
+_OS_PATH_FUNCTIONS = frozenset({
+    "abspath", "realpath", "normpath", "dirname",
+    "basename", "join", "relpath", "split",
+})
+
+
+def _mark_os_path_calls(tree: ast.AST) -> None:
+    """Mark calls bound to an os.path function through a file import.
+
+    ``from os.path import basename [as b]`` binds a bare name and
+    ``import os.path as osp`` binds the module under another name; both are
+    the same path derivation as ``os.path.basename``. The marks live on the
+    parsed nodes because the predicates that ask the question do not carry
+    the tree. File-level, like the other allow-lists: a name imported from
+    os.path is treated as that function even if something later rebinds it,
+    which is fail-closed.
+    """
+    if getattr(tree, "_pact_os_path_marked", False):
+        return
+    functions: dict[str, str] = {}
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "os.path":
+            for alias in node.names:
+                if alias.name in _OS_PATH_FUNCTIONS:
+                    functions[alias.asname or alias.name] = alias.name
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "os.path" and alias.asname:
+                    modules.add(alias.asname)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id in functions:
+            node._pact_os_path_name = functions[func.id]  # type: ignore[attr-defined]
+        elif (
+            isinstance(func, ast.Attribute)
+            and func.attr in _OS_PATH_FUNCTIONS
+            and isinstance(func.value, ast.Name)
+            and func.value.id in modules
+        ):
+            node._pact_os_path_name = func.attr  # type: ignore[attr-defined]
+    tree._pact_os_path_marked = True  # type: ignore[attr-defined]
+
+
 def _is_os_path_call(node: ast.AST, name: str) -> bool:
-    """``os.path.<name>`` or ``__import__('os').path.<name>``."""
+    """``os.path.<name>``, ``__import__('os').path.<name>``, or a call bound
+    through an ``os.path`` import (``from os.path import <name>`` or
+    ``import os.path as <alias>``; the per-file marks carry the binding)."""
+    if getattr(node, "_pact_os_path_name", None) == name:
+        return True
     return (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -1704,6 +1771,20 @@ def _env_update_values(
                         else [keyword.value]
                     )
             elif (
+                isinstance(current, ast.Call)
+                and isinstance(current.func, ast.Attribute)
+                and current.func.attr == "setdefault"
+                and isinstance(current.func.value, ast.Name)
+                and current.func.value.id == name
+                and _position(current) < before
+            ):
+                # setdefault writes its value when the key is absent, which
+                # the scan cannot rule out; a call-result value is not
+                # followed.
+                default = _call_argument(current, 1, "default")
+                if default is not None:
+                    found.append(default)
+            elif (
                 isinstance(current, ast.AugAssign)
                 and isinstance(current.op, ast.BitOr)
                 and isinstance(current.target, ast.Name)
@@ -1840,6 +1921,16 @@ def _function_body_values(call: ast.AST, tree: ast.AST) -> list[ast.AST]:
                     if isinstance(keyword.value, ast.Dict)
                     else [keyword.value]
                 )
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "setdefault"
+            and isinstance(node.func.value, ast.Name)
+        ):
+            # env.setdefault(key, value) inside a same-file env helper.
+            default = _call_argument(node, 1, "default")
+            if default is not None:
+                body.append(default)
         elif (
             isinstance(node, ast.AugAssign)
             and isinstance(node.op, ast.BitOr)
@@ -2028,6 +2119,17 @@ def _env_values(
     return [(env, call)]
 
 
+def _is_environ_expression(node: ast.AST) -> bool:
+    """``os.environ`` or a bare ``environ`` Name."""
+    if isinstance(node, ast.Attribute):
+        return (
+            node.attr == "environ"
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "os"
+        )
+    return isinstance(node, ast.Name) and node.id == "environ"
+
+
 def _environ_subscript(node: ast.AST) -> bool:
     """True for a string-keyed ``os.environ[...]`` or ``environ[...]``."""
     if not isinstance(node, ast.Subscript):
@@ -2037,14 +2139,7 @@ def _environ_subscript(node: ast.AST) -> bool:
         and isinstance(node.slice.value, str)
     ):
         return False
-    value = node.value
-    if isinstance(value, ast.Attribute):
-        return (
-            value.attr == "environ"
-            and isinstance(value.value, ast.Name)
-            and value.value.id == "os"
-        )
-    return isinstance(value, ast.Name) and value.id == "environ"
+    return _is_environ_expression(node.value)
 
 
 def _is_setenv_call(node: ast.Call) -> bool:
@@ -2113,7 +2208,19 @@ def _process_env_raw_nodes(
     if isinstance(node, ast.Assign):
         if any(_environ_subscript(target) for target in node.targets):
             anchor, value = node, node.value
-    elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+    elif isinstance(node, ast.AugAssign):
+        if _environ_subscript(node.target):
+            anchor, value = node, node.value
+        elif (
+            isinstance(node.op, ast.BitOr)
+            and _is_environ_expression(node.target)
+        ):
+            # ``os.environ |= {...}`` merges the values into the inherited
+            # environment, the same hazard as a subscript write. A literal
+            # container, a same-file Name and an expression carrying the
+            # token are judged; a call result is the documented residual.
+            anchor, value = node, node.value
+    elif isinstance(node, ast.AnnAssign):
         if node.value is not None and _environ_subscript(node.target):
             anchor, value = node, node.value
     elif isinstance(node, ast.Call):
@@ -2883,8 +2990,10 @@ def _dotted_name(node: ast.AST) -> str | None:
     return ".".join(reversed(parts))
 
 
-def _is_launchish(node: ast.Call, modules: set[str], functions: set[str]) -> bool:
+def _is_launchish(node: ast.AST, modules: set[str], functions: set[str]) -> bool:
     """A recognized process launch, including the os exec/spawn family."""
+    if not isinstance(node, ast.Call):
+        return False
     if _is_launch_call(node, modules, functions):
         return True
     func = node.func
@@ -2898,6 +3007,36 @@ def _is_launchish(node: ast.Call, modules: set[str], functions: set[str]) -> boo
             or func.attr.startswith("posix_spawn")
         )
     )
+
+
+def _os_launch_program(call: ast.AST) -> tuple[ast.AST | None, str]:
+    """The program argument of an ``os`` exec*/spawn*/posix_spawn* call.
+
+    ``exec*`` takes the program first, ``spawn*`` takes the mode first and
+    ``posix_spawn*`` takes the path first. Only this position is modelled;
+    the env argument of ``execve``/``spawnve`` and the argv tail are
+    documented residuals.
+    """
+    if not isinstance(call, ast.Call):
+        return None, ""
+    func = call.func
+    if not (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "os"
+    ):
+        return None, ""
+    if func.attr.startswith("posix_spawn"):
+        index = 0
+    elif func.attr.startswith("spawn"):
+        index = 1
+    elif func.attr.startswith("exec"):
+        index = 0
+    else:
+        return None, ""
+    if len(call.args) <= index:
+        return None, ""
+    return call.args[index], "positional"
 
 
 _DELEGATION_CONSUMERS = frozenset({"str"})
@@ -2949,6 +3088,7 @@ def _violations_in_file(
         sanctioned: list[tuple[Path, str]] | None = None,
         binding_sanctions: list[tuple[Path, str]] | None = None) -> list[Violation]:
     tree = ast.parse(source, filename=str(path)) if tree is None else tree
+    _mark_os_path_calls(tree)
     source_lines = source.splitlines()
     parents: dict[ast.AST, ast.AST] = {}
     for parent in ast.walk(tree):
@@ -2987,9 +3127,19 @@ def _violations_in_file(
     program_raw_lines: set[int] = set()
 
     for node in ast.walk(tree):
-        if _is_launch_call(node, modules, functions):
-            keywords = _launch_keywords(node)
-            program, origin = _program_expression(node)
+        is_launch = _is_launch_call(node, modules, functions)
+        # The os exec/spawn family is a launch too: its program argument is
+        # scanned like a subprocess program, and the delegation scan already
+        # skips it.
+        os_launch = not is_launch and _is_launchish(
+            node, modules, functions)
+        if is_launch or os_launch:
+            if os_launch:
+                keywords = {}
+                program, origin = _os_launch_program(node)
+            else:
+                keywords = _launch_keywords(node)
+                program, origin = _program_expression(node)
             targets: list[tuple[ast.AST, str]] = []
             if program is not None:
                 targets.append((program, origin))
@@ -5616,6 +5766,144 @@ def test_a_global_or_nonlocal_rebinding_is_refused_at_its_definition(
     ) == [
         ("global_write.py", "alias", 5, "PY = sys.executable"),
         ("nonlocal_write.py", "alias", 6, "PY = sys.executable"),
+    ], scan(corpus)
+
+
+def test_the_remaining_process_and_child_env_writes_are_refused(
+        tmp_path: Path) -> None:
+    """`os.environ |= {...}` and a mapping's `.setdefault` write the same raw
+    PATH a subscript or `.update` does, in the process environment and in a
+    child mapping (including through a same-file env helper); benign values
+    stay clean."""
+    corpus = tmp_path / "env_writes"
+    _write_corpus(corpus, {
+        "process_or": (
+            "import os, sys\n"
+            "os.environ |= {'PATH': os.path.dirname(sys.executable)}\n"
+        ),
+        "process_or_copy": (
+            "import os\n"
+            "os.environ |= {'PA': os.environ['PA']}\n"
+        ),
+        "child_setdefault": (
+            "import os, subprocess, sys\n"
+            "env = os.environ.copy()\n"
+            "env.setdefault('PATH', os.path.dirname(sys.executable))\n"
+            "subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        ),
+        "helper_setdefault": (
+            "import os, subprocess, sys\n"
+            "def make_env():\n"
+            "    env = os.environ.copy()\n"
+            "    env.setdefault('PATH', os.path.dirname(sys.executable))\n"
+            "    return env\n"
+            "subprocess.run(['bash', '-c', 'x'], env=make_env())\n"
+        ),
+        "clean_twins": (
+            "import os, subprocess\n"
+            "os.environ |= {'X': '1'}\n"
+            "env = os.environ.copy()\n"
+            "env.setdefault('X', '1')\n"
+            "subprocess.run(['bash', '-c', 'x'], env=env)\n"
+        ),
+    })
+    assert sorted(
+        (violation.path.name, violation.category, violation.line)
+        for violation in find_violations(corpus)
+    ) == [
+        ("child_setdefault.py", "env", 3),
+        ("helper_setdefault.py", "env", 4),
+        ("process_or.py", "env", 2),
+    ], scan(corpus)
+
+
+def test_os_path_import_aliases_are_resolved(tmp_path: Path) -> None:
+    """`from os.path import basename` and `import os.path as osp` are the
+    same relative derivation as `os.path.basename`. A local function of the
+    same spelling and an alias join over an accepted absolute stay clean."""
+    corpus = tmp_path / "os_path_aliases"
+    _write_corpus(corpus, {
+        "from_import": (
+            "import subprocess\n"
+            "from os.path import basename\n"
+            "from helpers import CHILD_PYTHON\n"
+            "subprocess.run([basename(CHILD_PYTHON), 'x'])\n"
+        ),
+        "from_import_alias": (
+            "import subprocess\n"
+            "from os.path import basename as base\n"
+            "from helpers import CHILD_PYTHON\n"
+            "subprocess.run([base(CHILD_PYTHON), 'x'])\n"
+        ),
+        "from_import_relpath": (
+            "import subprocess\n"
+            "from os.path import relpath\n"
+            "from helpers import CHILD_PYTHON\n"
+            "subprocess.run([relpath(CHILD_PYTHON), 'x'])\n"
+        ),
+        "module_alias": (
+            "import os.path as osp\n"
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "subprocess.run([osp.basename(CHILD_PYTHON), 'x'])\n"
+        ),
+        "clean_twins": (
+            "import os.path as osp\n"
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "def basename(path):\n"
+            "    return path\n"
+            "subprocess.run([basename(CHILD_PYTHON), 'x'])\n"
+            "subprocess.run([osp.join(CHILD_PYTHON, 'x'), 'y'])\n"
+        ),
+    })
+    assert sorted(
+        (violation.path.name, violation.category, violation.line)
+        for violation in find_violations(corpus)
+    ) == [
+        ("from_import.py", "relative", 4),
+        ("from_import_alias.py", "relative", 4),
+        ("from_import_relpath.py", "relative", 4),
+        ("module_alias.py", "relative", 4),
+    ], scan(corpus)
+
+
+def test_os_exec_and_spawn_are_launches(tmp_path: Path) -> None:
+    """The delegation scan treats the os exec/spawn family as launches, and
+    their program argument is scanned: a raw program is direct, while the
+    accepted constant is accepted rather than a delegation refusal."""
+    corpus = tmp_path / "os_exec_family"
+    _write_corpus(corpus, {
+        "exec_accepted": (
+            "import os\n"
+            "from helpers import CHILD_PYTHON\n"
+            "os.execv(CHILD_PYTHON, ['x'])\n"
+        ),
+        "exec_raw": (
+            "import os, sys\n"
+            "os.execv(sys.executable, ['x'])\n"
+        ),
+        "spawn_accepted": (
+            "import os\n"
+            "from helpers import CHILD_PYTHON\n"
+            "os.spawnv(os.P_WAIT, CHILD_PYTHON, ['x'])\n"
+        ),
+        "spawn_raw": (
+            "import os, sys\n"
+            "os.spawnv(os.P_WAIT, sys.executable, ['x'])\n"
+        ),
+        "posix_spawn_raw": (
+            "import os, sys\n"
+            "os.posix_spawn(sys.executable, ['x'], {'PATH': '/usr/bin'})\n"
+        ),
+    })
+    assert sorted(
+        (violation.path.name, violation.category, violation.line)
+        for violation in find_violations(corpus)
+    ) == [
+        ("exec_raw.py", "direct", 2),
+        ("posix_spawn_raw.py", "direct", 2),
+        ("spawn_raw.py", "direct", 2),
     ], scan(corpus)
 
 
