@@ -302,6 +302,10 @@ class TestTheOriginIsTheUrlGitFetches:
             assert fetched.returncode == 128 and "missing value for 'remote.origin.url'" in fetched.stderr, fetched
         else:
             version = tuple(int(part) for part in asked("--version").stdout.split()[2].split(".")[:2])
+            # The answer before 2.46 (the own url kept) is read from git's
+            # documentation, not run: Documentation/config/remote.txt first
+            # says an empty remote.<name>.url clears the list of urls at
+            # v2.46.0 (absent at v2.45.0). No older git has run this branch.
             assert fetched.returncode == 0, fetched
             assert fetched.stdout.strip() == (own if version < (2, 46) else from_2_46), (version, fetched)
         assert pi.read_origin(repo / ".git") == pi.OriginRead(pi.ORIGIN_PRESENT, own)

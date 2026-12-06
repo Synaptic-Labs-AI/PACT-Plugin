@@ -20,7 +20,10 @@ there; the suite's conftest then runs that module's tests under
 
 import ast
 import functools
+import os
 from pathlib import Path
+
+import pytest
 
 from fixtures.sqlite_copy_probe import ALLOWED, STDLIB_SQLITE3, CopyProbe, allowed_module
 
@@ -39,10 +42,13 @@ def _tree(path):
     """The parsed module at `path`, or an empty module when the file is gone:
     another test process may plant and remove a file under `tests/` between a
     walk listing it and reading it, and a file that no longer exists holds no
-    import."""
+    import. A name that is still there and cannot be read (a symlink whose
+    target is missing) raises: what it imports cannot be read off."""
     try:
         return ast.parse(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        if os.path.lexists(path):
+            raise
         return ast.parse("")
 
 
@@ -233,6 +239,20 @@ def test_a_file_removed_after_it_was_listed_reads_as_an_empty_module(tmp_path):
     assert list(_imports(_tree(gone))) == []
 
 
+def test_a_symlink_whose_target_is_missing_fails_the_walk(tmp_path):
+    """A symlink under `tests/` or `hooks/` whose target is missing is
+    still listed and cannot be read, so the walk fails on it. RED WHEN it
+    reads as a module with no imports, which hides whatever it should hold."""
+    target = tmp_path / "target.py"
+    target.write_text("import sqlite3\n", encoding="utf-8")
+    link = tmp_path / "link.py"
+    link.symlink_to(target)
+    assert list(_imports(_tree(link))) == [("sqlite3", None)]  # control: a live symlink is read
+    target.unlink()
+    with pytest.raises(FileNotFoundError):
+        _tree(link)
+
+
 def test_the_guard_sees_both_import_shapes():
     """Control: both import shapes, at module and function scope, are caught,
     and the store's own module is not."""
@@ -293,7 +313,8 @@ def test_the_guard_sees_a_store_reached_through_a_hook_module(tmp_path):
     scripts (in any import shape, spelled from the hooks folder or from the
     plugin root, the hook's import inside a function included) and the
     standard `sqlite3` escapes, or a hook module that never imports them,
-    or one under another package of the same inner name, is counted."""
+    or one under another package of the same inner name (`other.shared`,
+    `pkg.hooks.shared`), is counted."""
     (tmp_path / "shared").mkdir()
     (tmp_path / "shared" / "writer.py").write_text(
         "def save():\n    from scripts import memory_api\n    return memory_api\n"
@@ -317,6 +338,9 @@ def test_the_guard_sees_a_store_reached_through_a_hook_module(tmp_path):
         "import sqlite3\nfrom hooks.shared import reader\n": False,
         "import sqlite3\nfrom hooks.shared.reader import load\n": False,
         "import sqlite3\nfrom other.shared.writer import save\n": False,
+        # `hooks.` is taken off only as the leading part of the name.
+        "import sqlite3\nfrom pkg.hooks.shared.writer import save\n": False,
+        "import sqlite3\nimport pkg.hooks.shared.writer\n": False,
     }
     for source, offends in cases.items():
         tree = ast.parse(source)

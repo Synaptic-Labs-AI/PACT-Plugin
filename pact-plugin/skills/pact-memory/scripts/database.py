@@ -2360,9 +2360,19 @@ def folded_github_id(value: Any, what: str) -> Any:
     `github.com/o/r`, `github.com:081/o/r` is `github.com:81/o/r`,
     `h.example:081/o/r` is `h.example:81/o/r`), and a number that is 0 or
     over 65535 raises ValueError naming `what`, since no remote names such
-    a port. Nothing else about another host's value is judged: a port that
-    is not ASCII digits, a second `:`, a scheme's default port and a value
-    with nothing before its `:` are returned as written. A GitHub-host
+    a port. A bracketed host (an IPv6 literal: it starts with `[`, has a
+    `]`, and holds a `:` before its first `]`) takes its port from the
+    text after that `]:` by the same rule (`[2001:db8::1]:081/o/r` is
+    `[2001:db8::1]:81/o/r`, `[2001:db8::1]:0/o/r` raises); one whose first
+    `]` is followed by text that does not start with `:` (a stray `]`
+    included) is returned as written. Any other host that starts with `[`
+    (an unclosed `[`, or a bracket with no `:` inside) is split at its
+    first `:`, as any host name is (`[x:0/o/r` raises, `[x]]:081/o/r` is
+    `[x]]:81/o/r`). Nothing else about another host's value is judged:
+    a port that is not ASCII digits, a second `:`, a scheme's default port,
+    a value with nothing before its `:` and an scp-shaped value (an `@` in
+    the text before the port's `:`, `git@h.example:0/o/r`, which a save or
+    update refuses as a remote) are returned as written. A GitHub-host
     value on another numeric port that is no canonical id (`github.com:81/`)
     is returned as written but for those zeros."""
     if not isinstance(value, str):
@@ -2377,8 +2387,23 @@ def folded_github_id(value: Any, what: str) -> Any:
     hostport, slash, path = value.partition("/")
     if ";" in value:
         raise ValueError(f"{what} {PATH_PARAMETER_RULE}")
-    host, colon, port = hostport.partition(":")
+    # A BRACKETED host is an IPv6 literal: it starts with `[`, has a `]`,
+    # and holds a `:` before its first `]`. Its port follows that first
+    # `]`, and only when `:` comes next: `colon` is then `]:` and `host`
+    # lacks its closing bracket; a first `]` followed by anything else (a
+    # stray `]` included) gives no port and the value as written. Any other
+    # host, an unclosed `[` or a bracket with no `:` inside included, is
+    # split at its first `:` as a host name is.
+    bracketed = hostport.startswith("[") and "]" in hostport and ":" in hostport.partition("]")[0]
+    if bracketed and hostport[hostport.find("]") + 1 :][:1] != ":":
+        return value
+    host, colon, port = hostport.partition("]:" if bracketed else ":")
     github = host.lower() in ("github.com", "www.github.com", "ssh.github.com")
+    if not github and "@" in host:
+        # An scp-shaped remote (`git@h.example:0/o/r`): its port is not
+        # judged, so a save or update refuses it as a remote
+        # (`validate_project_id_for_write`) whatever its port.
+        return value
     if not github and not (host and port and port.isascii() and port.isdigit()):
         return value
     if github and _unusable_identifier(value):
@@ -2407,7 +2432,7 @@ def folded_github_id(value: Any, what: str) -> Any:
             )
         if number != port:
             port = number
-            value = f"{host}:{port}{slash}{path}"
+            value = f"{host}{colon}{port}{slash}{path}"
     if not github:
         return value
     if github_default_port(host.lower(), colon, port):

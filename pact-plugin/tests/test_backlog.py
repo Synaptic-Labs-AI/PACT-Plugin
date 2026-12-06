@@ -3794,8 +3794,9 @@ def test_two_bare_repositories_in_one_folder_share_one_backlog_file(tmp_path):
     file to the folder holding the bare directory, whatever the bare
     directory is called: worktrees of `repos/a.git` and `repos/b.git` both
     write `repos.json`, and a worktree of `proj/.bare` writes `proj.json`.
-    The memory store names such a repository by its bare directory; the
-    backlog file does not follow that name, under the ruling above: a file
+    The memory store names `repos/a.git` by its bare directory (`a`) and
+    `proj/.bare` by its holding folder, as this file does; the
+    backlog file does not follow the store's name, under the ruling above: a file
     an earlier version wrote as `repos.json` stays the file that is read.
     RED WHEN the backlog file takes the bare directory's own name.
 

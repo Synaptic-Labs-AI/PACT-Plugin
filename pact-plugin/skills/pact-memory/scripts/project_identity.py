@@ -3595,7 +3595,8 @@ def detect_id_for_root(
       checkout's name, or the git dir's own name for a `--separate-git-dir`
       repository, shared by its main checkout and every linked worktree, or
       the bare directory's name without `.git` for a bare repository, or
-      that of the folder holding it when that name is empty or dot-led),
+      that of the folder holding it when that name is empty, dot-led or
+      holds a character no id may hold),
       EXCEPT in a submodule: there
       the checkout path is chosen by the superproject's tracked `.gitmodules`,
       so a basename would let a repository name another project's bucket. A

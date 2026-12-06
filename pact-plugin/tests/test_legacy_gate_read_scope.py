@@ -984,8 +984,10 @@ def test_core_bare_is_an_answer_only_when_git_gives_one(tmp_path, monkeypatch, a
         return sp.CompletedProcess(argv, code, out, b"")
 
     monkeypatch.setattr(pi.subprocess, "run", fake_run)
-    common = tmp_path / ("store-" + answer)
-    common.mkdir()
+    # A dot-led git dir: a bare one is named for the folder holding it, any
+    # other git dir by its own name, so the two answers differ.
+    common = tmp_path / "holder" / (".store-" + answer)
+    common.mkdir(parents=True)
     assert pi._git_dir_is_bare(common) is expected
     root = tmp_path / "work"
     if expected is None:
@@ -995,10 +997,10 @@ def test_core_bare_is_an_answer_only_when_git_gives_one(tmp_path, monkeypatch, a
         assert declined.decline_reason["reason"] == "origin_unreadable"
         assert declined.detail == pi.BARE_UNREAD_DETAIL
     else:
-        # Bare or not, a git dir of an ordinary name gives that name: a bare
-        # directory is named by `database.bare_repository_name`, another git
-        # dir by its own name.
-        assert pi.repository_folder_name(root, common) == common.name
+        # A bare directory is named by `database.bare_repository_name` (its
+        # holding folder, for a dot-led name), another git dir by its own name.
+        expected_name = "holder" if expected else common.name
+        assert pi.repository_folder_name(root, common) == expected_name
 
 
 @pytest.mark.parametrize("override_path", [None, "/r/.git/pact-project-id"])
@@ -1198,7 +1200,6 @@ def test_a_bare_repositorys_worktree_is_a_rival_under_each_name_it_has_filed_und
     subprocess.run([*git, "--git-dir", str(hub), "worktree", "add", "-q", str(wt)], check=True, env=env)
     (wt / "f.py").write_text("x\n")
     mine = make_repo(tmp_path / "mine", remote=ORIGIN)
-    store = tmp_path / "store.db"
     foreign = {}
     for name in ("hub", "hubs", "lane", "hub.git"):
         store = tmp_path / f"store-{name}.db"

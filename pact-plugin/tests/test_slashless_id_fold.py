@@ -5,8 +5,10 @@ Summary: A supplied id with no '/' is a folder name, never a GitHub id, so the
          A GitHub id holding a control character is refused, never cut at it,
          and one with a second ':' before its path, or a port that is not a
          number from 1 to 65535, is refused. A numeric port is judged by its
-         number on every host: leading zeros are dropped (before a GitHub
-         default port folds away), and 0 or a number over 65535 is refused.
+         number on every host, a bracketed host's after its ']:': leading
+         zeros are dropped (before a GitHub default port folds away), and 0
+         or a number over 65535 is refused. An scp-shaped value's port is not
+         judged, so a save or update refuses it as a remote.
 Used by: pytest; no files, no network.
 """
 
@@ -218,7 +220,9 @@ def test_a_pin_on_another_host_follows_the_same_port_rule():
 ])
 def test_control_one_port_or_another_host_is_answered_as_before(value, folded):
     """The neighbours of the refusal above: one port on another GitHub host
-    (dropped as a default; the control above holds the other one-port rows),
+    (dropped as a default;
+    test_control_a_numeric_port_or_another_host_is_answered_as_before holds
+    the other one-port rows),
     a `:` in the path (judged by the id rule, not as a port), a host that is
     not GitHub's, and a slash-less folder name."""
     if folded is None:
@@ -227,6 +231,103 @@ def test_control_one_port_or_another_host_is_answered_as_before(value, folded):
         assert GITHUB_ID_RULE in str(refused.value)
     else:
         assert folded_github_id(value, "--to") == folded
+
+
+@pytest.mark.parametrize("value, folded", [
+    ("[2001:db8::1]:081/o/r", "[2001:db8::1]:81/o/r"),
+    ("[2001:db8::1]:00081/o/r", "[2001:db8::1]:81/o/r"),
+    ("[2001:db8::1]:065535/o/r", "[2001:db8::1]:65535/o/r"),
+    (" [2001:db8::1]:081/o/r ", "[2001:db8::1]:81/o/r"),
+])
+def test_a_bracketed_hosts_port_is_judged_by_its_number(value, folded):
+    """A remote on `[2001:db8::1]:081` gives the id `[2001:db8::1]:81/o/r`,
+    so a supplied id does. RED WHEN the port is read at the first `:` inside
+    the brackets, so the padded spelling is returned as written and one
+    repository has two ids."""
+    from scripts.project_identity import normalize_remote_url
+
+    assert folded_github_id(value, "--to") == folded
+    assert folded_github_id(folded, "--to") == folded
+    assert normalize_remote_url("https://" + value.strip()) == folded
+
+
+@pytest.mark.parametrize("port", ["0", "00", "65536", "065536"])
+def test_a_bracketed_hosts_id_whose_port_is_no_port_number_is_refused(port):
+    """RED WHEN port 0 or a port above 65535 after a bracketed host is
+    returned as an id."""
+    value = f"[2001:db8::1]:{port}/o/r"
+    with pytest.raises(ValueError) as refused:
+        folded_github_id(value, "--to")
+    message = str(refused.value)
+    assert message.startswith("--to names no repository") and "from 1 to 65535" in message, message
+    assert value not in message
+
+
+@pytest.mark.parametrize("value", [
+    "[2001:db8::1]/o/r", "[2001:db8::1]:/o/r", "[2001:db8::1]:81/o/r",
+    "[2001:db8::1:081/o/r", "[2001:db8::1]x:081/o/r", "[2001:db8::1]:081:1/o/r",
+    "[2001:db8::1]:08a/o/r", "[2001:db8::1]",
+    "[[2001:db8::1]]:081/o/r", "[2001:db8::1]x]:0/o/r", "[2001:db8::1]]:081/o/r",
+])
+def test_control_a_bracketed_host_with_no_port_number_is_kept_as_written(value):
+    """No port, an empty port, a port without zeros, an unclosed bracket
+    whose text after its first `:` is no port number, text after the first
+    `]` that does not start with `:` (a stray `]` later in the host
+    included), a second `:`, a port that is not digits and a slash-less
+    folder name are returned as written."""
+    assert folded_github_id(value, "--to") == value
+
+
+@pytest.mark.parametrize("value", [
+    "git@h.example:0/o/r", "git@h.example:65536/o/r", "git@h.example:081/o/r",
+    "git@github.com:0/o/r", "u@[2001:db8::1]:0/o/r",
+])
+def test_an_scp_shaped_id_is_refused_as_a_remote_whatever_its_port(value):
+    """An scp-style remote typed as an id is refused as a remote, also when
+    its port is 0 or above 65535. RED WHEN the port is judged first, so the
+    refusal speaks of a port and never says that a project id is not a
+    remote."""
+    from scripts.memory_api import PayloadIdRefusedError, _folded_payload_project
+
+    assert folded_github_id(value, "--to") == value
+    with pytest.raises(PayloadIdRefusedError) as refused:
+        _folded_payload_project(value)
+    message = str(refused.value)
+    assert message.startswith("a project id is not a remote") and "port" not in message, message
+    assert value not in message
+
+
+@pytest.mark.parametrize("value", ["h.example:0/o/r", "h.example:65536/o/r"])
+def test_control_an_id_with_no_at_is_refused_for_its_port(value):
+    """The other order: with no `@` the port is judged, and the refusal
+    names the port."""
+    from scripts.memory_api import PayloadIdRefusedError, _folded_payload_project
+
+    with pytest.raises(PayloadIdRefusedError) as refused:
+        _folded_payload_project(value)
+    assert str(refused.value).startswith("project_id names no repository: its port"), refused.value
+
+
+@pytest.mark.parametrize("value, folded", [
+    ("[x]]:081/o/r", "[x]]:81/o/r"),
+    ("[]]:081/o/r", "[]]:81/o/r"),
+    ("[x][y]:081/o/r", "[x][y]:81/o/r"),
+])
+def test_a_bracket_with_no_colon_inside_is_split_at_its_first_colon(value, folded):
+    """A host that starts with `[` but holds no `:` before its first `]` is
+    no IPv6 literal, so its port follows the first `:` as any host's does.
+    RED WHEN such a host is read as bracketed and returned as written."""
+    assert folded_github_id(value, "--to") == folded
+
+
+@pytest.mark.parametrize("value", ["[x:0/o/r", "[x:65536/o/r", "[]]:0/o/r", "[x]]:0/o/r", "[x]y:0/o/r"])
+def test_an_unclosed_or_colonless_bracket_is_refused_for_its_port(value):
+    """An unclosed bracket, or one with no `:` inside, takes its port from
+    the first `:`, so port 0 or above 65535 is refused there too. RED WHEN
+    such a value is returned as written."""
+    with pytest.raises(ValueError) as refused:
+        folded_github_id(value, "--to")
+    assert "from 1 to 65535" in str(refused.value)
 
 
 def test_a_folder_name_keeps_its_spaces():

@@ -4500,20 +4500,27 @@ def test_an_applied_rekey_whose_marker_cannot_be_removed_still_succeeds_and_name
     assert f"warning: {warning}" in captured.err, captured.err
 
 
-@pytest.mark.parametrize("status, written", [("wrote", 1), ("wrote", 2), ("kept", 0), ("empty", 0)])
+@pytest.mark.parametrize("status, written", [("wrote", 0), ("wrote", 1), ("wrote", 2), ("kept", 0), ("empty", 0)])
 def test_a_fault_in_the_sync_report_says_what_the_sync_did_to_the_section(
     identity_env, store, monkeypatch, capfd, status, written
 ):
     """The report's reads run after the sync. RED WHEN a store fault in them
     says the section was written although the sync kept it (an entry it may
-    not clear) or left it (nothing to write), says neither, or counts one
-    written entry as "1 entries"."""
+    not clear) or left it (nothing to write), says neither, or counts the
+    written entries wrongly: one as "1 entries", or none (a section emptied
+    because its every entry names a row of a bucket the read hides) as
+    "0 entry"."""
     from scripts import cli
 
     repo = make_repo(identity_env / "proj", remote="https://github.com/o/proj.git")
     target = repo / "CLAUDE.md"
     original = "# proj\n"
-    if status == "wrote":
+    if status == "wrote" and written == 0:
+        # A hidden folder-name bucket and a section whose every entry names a
+        # row of it: the sync rewrites the section with no entry.
+        _seed(store, "proj", memory_id="row000001", path="a.py")
+        original = TestTheSyncHelpMatchesWhatSyncReports.STALE.format(memory_id="row000001")
+    elif status == "wrote":
         _seed(store, "github.com/o/proj", memory_id="canon001", path="a.py")
         if written == 2:
             _seed(store, "github.com/o/proj", memory_id="canon002", path="b.py")

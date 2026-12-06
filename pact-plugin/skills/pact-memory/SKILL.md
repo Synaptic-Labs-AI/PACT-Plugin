@@ -300,7 +300,8 @@ A bare repository without a portable origin has one folder-name id, from the
 bare directory and from every worktree: the bare directory's name without one
 trailing `.git` (`a` for `repos/a.git`), or, when that leaves nothing, a name
 that starts with a dot (`proj/.bare`) or a name that holds a control
-character, the name of the folder holding the bare directory (`proj`). A bare directory named `bare.git` gives the id
+character or a byte that is not valid UTF-8, the name of the folder holding
+the bare directory (`proj`). A bare directory named `bare.git` gives the id
 `bare`, shared with every repository laid out that way: when `project-id show`
 reports such an id, ask the user to write a canonical id to
 `<git-common-dir>/pact-project-id`.

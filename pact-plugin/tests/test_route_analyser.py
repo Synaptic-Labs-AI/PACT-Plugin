@@ -3980,6 +3980,33 @@ def test_the_loader_and_the_function_reader_read_one_relative_import_alike(tmp_p
     assert _imported_callable(graph, "stem", graph.defs[("stem", "f")], "absent") is None  # control: no such import
 
 
+def test_a_stem_named_modules_relative_import_is_read_at_import_time(tmp_path, monkeypatch):
+    """A detection module named by its file stem (as a memory script is)
+    runs `from .sibling import f` at module level, which imports the
+    top-level module `sibling`; the census reads that module's import-time
+    code. The imported name is never used, so only the import statement can
+    queue the module. RED WHEN the census's import reader refuses a relative
+    import that lands on the top (`_relative_base` given a stricter bound),
+    so the sibling's import-time read goes unreported."""
+    import sys
+
+    (tmp_path / "sibling.py").write_text(
+        "import os\n\nTOP = os.environ.get('SIBLING_AT_IMPORT')\n\ndef f():\n    return 1\n")
+    (tmp_path / "stem.py").write_text("from .sibling import f\n\ndef caller():\n    return 1\n")
+    module = sys.modules[route_analyser.__name__]
+    monkeypatch.setattr(module, "_PROJECT_ROOTS", (tmp_path,))
+    monkeypatch.setattr(module, "DETECTION_MODULES", ("stem",))
+    monkeypatch.setattr(module, "DETECTION_ENTRY", ("stem", "caller"))
+    monkeypatch.setattr(module, "PASS_SETUPS", ())
+
+    def no_openings(graph):
+        graph.opening_classes, graph.opening_locals = {}, {}
+        return {}
+
+    monkeypatch.setattr(module, "_pass_openings", no_openings)
+    envs = sorted(condition[1] for condition in route_inputs() if condition[0] == "env")
+    assert envs == ["SIBLING_AT_IMPORT"], envs
+
 # The shared code readers (fixtures/code_readers.py) the analyser and the
 # censuses build on: forms each reader follows, each with a control.
 

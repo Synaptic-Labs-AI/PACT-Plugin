@@ -286,10 +286,13 @@ def store_path(backlog_dir: Optional[Path] = None) -> Path:
     # linked worktree of a bare repository, a `--separate-git-dir` checkout or
     # worktree, and a submodule key on themselves, while the file keeps the
     # pre-change name: that of the folder holding their git directory. The
-    # memory store's name for a worktree of a bare repository (the bare
-    # directory's own name) is not that name and is not used here, so
-    # worktrees of two bare repositories kept in one folder (`repos/a.git`,
-    # `repos/b.git`) share `repos.json`, as they always did.
+    # memory store names a worktree of a bare repository by the bare
+    # directory's name less one trailing `.git` (`repos/a.git` gives `a`),
+    # and by the holding folder's name, this file's name too, only when what
+    # is left is empty, starts with a dot or is refused as an id
+    # (`proj/.bare` gives `proj` in both). The store's name is not used
+    # here, so worktrees of two bare repositories kept in one folder
+    # (`repos/a.git`, `repos/b.git`) share `repos.json`, as they always did.
     project = _project_name()
     if not project:
         raise BacklogWriteError(

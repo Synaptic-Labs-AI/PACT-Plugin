@@ -130,22 +130,29 @@ def _hook_imports(path: Path, source: str | None = None) -> set[Path]:
     named on the way brings its `__init__.py`. A file loaded by path
     (`importlib.util.spec_from_file_location`) is named by the `.py` strings
     of that load's own path argument: of the expression itself, or, when it
-    is a name, of every value the function holding the load (or the module)
-    assigns that name. Every hook-tree file of such a name is taken, which
-    can only widen the answer. A load whose path names no hook-tree file (a
-    parameter, a name bound to another name, a file outside the tree) fails
-    here, since what it loads cannot be read off, and so does a module
+    is a name, of every value the innermost function holding the load
+    assigns that name (the whole module's assignments when the load is at
+    module level). Every hook-tree file of such a name is taken, which can
+    only widen the answer. A load whose path names no hook-tree file fails
+    here, since what it loads cannot be read off: a parameter, a name bound
+    to another name, a file outside the tree, a name assigned more than once
+    where any one value names no hook-tree file, and a name the function
+    does not assign itself, a module-level name included. So does a module
     loaded by a name built at run time (`import_module`, `__import__`) or
-    through `SourceFileLoader`. NOT COVERED: source run some other way
-    (`runpy`, `exec` of a file's text). `source` stands in for the file's
-    text."""
+    through a loader this walk does not read (`SourceFileLoader`,
+    `SourcelessFileLoader`, `ExtensionFileLoader`, `spec_from_loader`).
+    NOT COVERED: source run some other way (`runpy`, `exec` of a file's
+    text). `source` stands in for the file's text."""
     found = set()
     tree = ast.parse(path.read_text(encoding="utf-8") if source is None else source)
     calls = {
         getattr(node.func, "attr", getattr(node.func, "id", None)): node
         for node in ast.walk(tree) if isinstance(node, ast.Call)
     }
-    for unread in ("import_module", "__import__", "SourceFileLoader"):
+    for unread in (
+        "import_module", "__import__", "SourceFileLoader", "SourcelessFileLoader",
+        "ExtensionFileLoader", "spec_from_loader",
+    ):
         assert unread not in calls, (
             f"{path.name}:{calls[unread].lineno} loads a module through {unread}, which this walk does not read"
         )
@@ -169,14 +176,19 @@ def _hook_imports(path: Path, source: str | None = None) -> set[Path]:
                 if isinstance(argument, ast.Name) else [argument]
             )
         ]
-        named = {
-            candidate
-            for value in values for node in ast.walk(value)
-            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.endswith(".py")
-            for candidate in _HOOKS.rglob(Path(node.value).name)
-        }
-        assert named, f"{path.name}:{load.lineno} loads a file by path that this walk cannot name"
-        found |= named
+        # Each value on its own: one value that names no hook-tree file is
+        # a load this walk cannot read, whatever the other values name.
+        named = [
+            {
+                candidate
+                for node in ast.walk(value)
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.endswith(".py")
+                for candidate in _HOOKS.rglob(Path(node.value).name)
+            }
+            for value in values
+        ]
+        assert named and all(named), f"{path.name}:{load.lineno} loads a file by path that this walk cannot name"
+        found |= set().union(*named)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             base, names = _HOOKS, [alias.name for alias in node.names]
@@ -250,15 +262,47 @@ def test_the_hook_import_walk_follows_a_file_loaded_by_path():
     }
 
 
+def test_the_hook_import_walk_fails_on_a_path_name_it_cannot_read_every_value_of():
+    """A path name assigned twice, one value a hook-tree file and one a value
+    the walk cannot read, fails the walk; so does a load in a function whose
+    path name only the module assigns. RED WHEN the readable value is
+    credited for the name, so the other value's load passes unseen."""
+    twice = (
+        "import os\n\ndef _load(other):\n    import importlib.util\n"
+        "    path = os.path.join(os.path.dirname(__file__), 'shared', 'backlog.py')\n"
+        "    path = other\n"
+        "    return importlib.util.spec_from_file_location('_loaded', path)\n"
+    )
+    with pytest.raises(AssertionError, match="importer.py:7 loads a file by path"):
+        _hook_imports(_HOOKS / "importer.py", source=twice)
+    # control: both values name hook-tree files
+    both = twice.replace("path = other", "path = os.path.join(os.path.dirname(__file__), 'session_init.py')")
+    assert _hook_imports(_HOOKS / "importer.py", source=both) == {
+        _HOOKS / "shared" / "backlog.py", _HOOKS / "session_init.py",
+    }
+    module_level = (
+        "import os\n\nPATH = os.path.join(os.path.dirname(__file__), 'shared', 'backlog.py')\n\n"
+        "def _load():\n    import importlib.util\n"
+        "    return importlib.util.spec_from_file_location('_loaded', PATH)\n"
+    )
+    with pytest.raises(AssertionError, match="importer.py:7 loads a file by path"):
+        _hook_imports(_HOOKS / "importer.py", source=module_level)
+
+
 @pytest.mark.parametrize("line", [
     "import importlib\nmodule = importlib.import_module('shared.' + 'backlog')",
     "module = __import__('shared.backlog')",
     "from importlib.machinery import SourceFileLoader\nloader = SourceFileLoader('_loaded', path)",
+    "from importlib.machinery import SourcelessFileLoader\nloader = SourcelessFileLoader('_loaded', path)",
+    "import importlib.machinery\nloader = importlib.machinery.ExtensionFileLoader('_loaded', path)",
+    "import importlib.util\nspec = importlib.util.spec_from_loader('_loaded', loader)",
 ])
 def test_the_hook_import_walk_fails_on_a_load_it_does_not_read(line):
-    """A hook that loads a module by a name built at run time, or through
-    `SourceFileLoader`, could reach the memory scripts unseen, so the walk
-    fails on it and names the call. RED WHEN such a load passes the walk."""
+    """A hook that loads a module by a name built at run time, or through a
+    loader the walk does not read (`SourceFileLoader`,
+    `SourcelessFileLoader`, `ExtensionFileLoader`, `spec_from_loader`),
+    could reach the memory scripts unseen, so the walk fails on it and names
+    the call. RED WHEN such a load passes the walk."""
     with pytest.raises(AssertionError, match=r"importer.py:\d+ loads a module through"):
         _hook_imports(_HOOKS / "importer.py", source=line + "\n")
 

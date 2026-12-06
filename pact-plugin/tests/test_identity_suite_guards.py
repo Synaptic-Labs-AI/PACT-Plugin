@@ -849,6 +849,9 @@ class TestIdentityFilesCarryNoPlanningLabels:
         ('"""' + "N" + "-" + "S" + "5: a rival checkout", "review finding id"),
         ("# " + "SSH" + "-" + "2: the port finding", "review finding id"),
         ("# " + "SSH" + "-" + "2.5 of the list", "review finding id"),
+        # Only the ssh version string `SSH-2.0` is a standard's name.
+        ("# " + "SSH" + "-" + "1.0 of the list", "review finding id"),
+        ("# " + "SSH" + "-" + "3.0: the banner finding", "review finding id"),
         ("# the " + "Bug" + "bot finding this closes", "review tool name"),
         ("MEASURED at " + "3ac1" + "d896: the list was empty", "commit id"),
         ('"""The ' + "693a" + "df3d shape: a held connection", "commit id"),

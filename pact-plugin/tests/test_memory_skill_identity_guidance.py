@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -62,21 +63,33 @@ def _sets_key(script: str, key: str, source: str | None = None, beside: str | No
     `<name>["<key>"]`. The key inside a string, a comment or a docstring does
     not count, and neither does a read of it. With `beside`, only a dict
     literal that holds both keys counts, either of them directly or in a dict
-    literal nested in it (a `**` spread), so one result is told from another
-    that sets the same key."""
+    literal it spreads with `**` (either branch of a conditional spread
+    included), so one result is told from another that sets the same key. A
+    dict that is the value of a key is another result: its keys do not
+    count."""
     if source is None:
         source = (SKILL_DIR / "scripts" / script).read_text(encoding="utf-8")
     tree = ast.parse(source)
     if beside is not None:
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Dict):
-                held = {
-                    k.value for inner in ast.walk(node) if isinstance(inner, ast.Dict)
-                    for k in inner.keys if isinstance(k, ast.Constant)
-                }
-                if key in held and beside in held:
-                    return True
-        return False
+        def spread(expr: ast.expr):
+            if isinstance(expr, ast.IfExp):
+                yield from spread(expr.body)
+                yield from spread(expr.orelse)
+            elif isinstance(expr, ast.Dict):
+                yield expr
+
+        def held(node: ast.Dict) -> set:
+            keys = {k.value for k in node.keys if isinstance(k, ast.Constant)}
+            for k, value in zip(node.keys, node.values):
+                if k is None:
+                    for inner in spread(value):
+                        keys |= held(inner)
+            return keys
+
+        return any(
+            isinstance(node, ast.Dict) and {key, beside} <= held(node)
+            for node in ast.walk(tree)
+        )
     for node in ast.walk(tree):
         if isinstance(node, ast.Dict) and any(
                 isinstance(k, ast.Constant) and k.value == key for k in node.keys):
@@ -118,8 +131,9 @@ def test_no_region_reader_returns_a_heading(tmp_path):
     could satisfy the clause it names, or `_sets_key` takes a mention or a
     read of a key for setting it, or `_between` accepts an anchor inside a
     code fence, or `_sets_key` with `beside` credits one dict with a key
-    another dict sets. The control: the body line beside each heading is
-    returned, and each of the two ways of setting a key is read."""
+    another dict sets, or with a key of a dict that is a key's value. The
+    control: the body line beside each heading is returned, and each of the
+    two ways of setting a key is read."""
     assert _release_section(
         f"## v{RELEASE}: title\n### The clause\nThe body.\n## v0.0.1\nOlder.\n"
     ) == "The body."
@@ -138,6 +152,7 @@ def test_no_region_reader_returns_a_heading(tmp_path):
     two = 'first = {"k": 1, "a": 2}\nsecond = {**({"k": 1} if w else {}), "b": 2}\n'
     assert _sets_key("", "k", source=two, beside="a") and _sets_key("", "k", source=two, beside="b")
     assert not _sets_key("", "k", source='first = {"k": 1, "a": 2}\nsecond = {"b": 2}\n', beside="b")
+    assert not _sets_key("", "k", source='result = {"k": 1, "detail": {"a": 2}}\n', beside="a")
     fenced = tmp_path / "fenced.md"
     fenced.write_text("Start:\nBetween.\n```\nStop.\n```\nAfter.\n", encoding="utf-8")
     assert _between(fenced, "Start:", "After.") == "Between. Stop."
@@ -829,8 +844,9 @@ class TestTheNotesStateTheRemoteWriteAndStoreEdges:
         "the same from every worktree and from the bare directory itself, "
         "so bare directories kept side by side in one folder each have "
         "their own id.",
-        "A bare directory whose name is then empty, starts with a dot or holds "
-        "a control character is named for the folder that holds it (proj for "
+        "A bare directory whose name is then empty, starts with a dot, or holds "
+        "a control character or a byte that is not valid UTF-8 is named for "
+        "the folder that holds it (proj for "
         "proj/.bare with "
         "worktrees proj/main and proj/feature), the same name as before "
         "this release, so its existing memories stay in view.",
@@ -862,6 +878,10 @@ class TestTheNotesStateTheRemoteWriteAndStoreEdges:
         "h.example:81/o/r, and github.com:022/o/r as github.com/o/r, 22 being "
         "a default GitHub port), and port 0 or a number above 65535 is refused "
         "as bad input.",
+        "A bracketed (IPv6) host's port is read the same way "
+        "([2001:db8::1]:081/o/r is filed as [2001:db8::1]:81/o/r).",
+        "An scp-style remote given as a project id is refused as a remote "
+        "whatever its port (git@h.example:0/o/r), not for its port.",
         "The session-start test of the ledger removes a leftover "
         ".prune-ledger-trial.* file that an earlier process left in the "
         "project's session folder when it was killed mid-test.",
@@ -958,15 +978,17 @@ class TestTheNotesStateTheRemoteWriteAndStoreEdges:
         from scripts import database
 
         for common, name in (("/x/repos/a.git", "a"), ("/x/proj/.bare", "proj"), ("/x/proj/bare.git", "bare"),
-                             ("/x/proj/a\tb.git", "proj"), ("/x/proj/a b.git", "a b")):
+                             ("/x/proj/a\tb.git", "proj"), ("/x/proj/a b.git", "a b"),
+                             (os.fsdecode(b"/x/proj/a\xffb.git"), "proj")):
             assert database.bare_repository_name(common) == name, common
         assert (
             "A bare repository without a portable origin has one folder-name id, "
             "from the bare directory and from every worktree: the bare "
             "directory's name without one trailing .git (a for repos/a.git), or, "
             "when that leaves nothing, a name that starts with a dot "
-            "(proj/.bare) or a name that holds a control character, the name of "
-            "the folder holding the bare directory "
+            "(proj/.bare) or a name that holds a control character or a byte "
+            "that is not valid UTF-8, the name of the folder holding the bare "
+            "directory "
             "(proj). A bare directory named bare.git gives the id bare, shared "
             "with every repository laid out that way: when project-id show "
             "reports such an id, ask the user to write a canonical id to "
