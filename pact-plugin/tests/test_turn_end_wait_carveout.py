@@ -15,9 +15,8 @@ hermetic World layout the stop-gate matrix uses, so the carve-out is proven
 at the surface real traffic takes. The PAIR the dispatch names:
   (a) a watcher-shaped job does not block the lead's turn end;
   (b) a lookalike non-watcher command still counts.
-The duplicate-watcher re-arm is a named scenario: two watcher jobs (a stale
-one and its re-arm) both exempt — in reality the second fast-exits 0 via
-deliverable-present, and at this layer neither may block the turn end.
+Same-identity contention is covered by the watcher process tests: the second
+process rejects before polling, so only the one live watcher reaches this layer.
 """
 import json
 import os
@@ -36,12 +35,14 @@ MATE = "backend-coder"
 SUPPRESS = {"suppressOutput": True}
 
 
-def _arm_command(watcher_path="/plugins/cache/pact-plugin/hooks/pact_wait.py"):
+def _arm_command(
+    watcher_path="/plugins/cache/pact-plugin/hooks/pact_wait.py", task_id="12"
+):
     """The command the arm-supply advisories emit, built by the shared
     builder itself so this fixture cannot drift from the emitters."""
     from shared.wait_target import arm_command
 
-    return arm_command(TEAM, "12", "handoff", 1800, watcher=watcher_path)
+    return arm_command(TEAM, task_id, "handoff", 1800, watcher=watcher_path)
 
 
 def job(job_id: str, command: str) -> dict:
@@ -189,17 +190,23 @@ def test_watcher_exempt_real_job_still_blocks_on_the_real_job(tmp_path):
     assert "`watcher1`" not in out["reason"]
 
 
-def test_duplicate_watcher_re_arm_both_exempt(tmp_path):
-    """Named scenario — duplicate-watcher re-arm: the stale watcher and its
-    re-arm are both watcher-shaped, so neither blocks the turn end (in
-    reality the duplicate fast-exits 0 via deliverable-present; at this
-    layer both are the same scheduled wake)."""
+def test_two_watchers_on_two_tasks_are_both_exempt(tmp_path):
+    """A lead waiting on two teammates holds two live watchers at once, one
+    per task. Each is its own scheduled wake: neither blocks the turn end,
+    and a real job beside them is still the only one listed."""
     world = World(tmp_path)
-    frame = stop_frame(jobs=[
-        job("watcher-stale", _arm_command()),
-        job("watcher-rearm", _arm_command()),
-    ])
-    assert world.output(world.run(frame)) == SUPPRESS
+    watchers = [
+        job("watcher-a", _arm_command(task_id="12")),
+        job("watcher-b", _arm_command(task_id="13")),
+    ]
+    assert world.output(world.run(stop_frame(jobs=watchers))) == SUPPRESS
+    out = world.output(world.run(stop_frame(
+        jobs=[*watchers, job("real1", "sleep 300")]
+    )))
+    assert out["decision"] == "block"
+    assert "`real1`" in out["reason"]
+    assert "`watcher-a`" not in out["reason"]
+    assert "`watcher-b`" not in out["reason"]
 
 
 # --- the teammate extension -------------------------------------------------
@@ -266,6 +273,130 @@ def test_in_process_teammate_watcher_still_counts(tmp_path, monkeypatch):
     assert [e["id"] for e in subagent_stop] == ["iw1"]
     # Stop (separate-process): the watcher is exempt.
     assert stop == []
+
+
+# --- the holder wait a DUPLICATE line hands out ------------------------------
+
+_LOCK = "/home/u/.claude/pact-filler-state/wait-" + "ab" * 32 + ".lock"
+
+
+def _holder_wait(lock_path=_LOCK):
+    """The command pact_wait prints, built by the shared builder itself."""
+    from shared.wait_target import holder_wait_command
+
+    return holder_wait_command(lock_path)
+
+
+def test_holder_wait_does_not_block_lead_or_separate_process_teammate(tmp_path):
+    """The command a DUPLICATE line tells a reader to run in the background
+    and then end the turn is that reader's scheduled wake: the real stop
+    gate lets the turn end, for a config root that needs quoting too."""
+    world = World(tmp_path)
+    world.register_teammate(MATE_SID, MATE)
+    spaced = _holder_wait("/Users/it's me/.claude/pact-filler-state/wait-" + "0f" * 32 + ".lock")
+    for command in (_holder_wait(), spaced):
+        assert world.output(world.run(stop_frame(jobs=[job("h1", command)]))) == SUPPRESS
+        assert world.output(
+            world.run(teammate_stop_frame(jobs=[job("h2", command)]))
+        ) == SUPPRESS
+
+
+def _wrapped(core: str) -> dict:
+    """Every wrapper form the watcher shape admits, around `core` (a
+    command starting with a bare python3): a recorded command may carry any
+    of them."""
+    return {
+        "cd-prefix": "cd /repo/work && " + core,
+        "cd-quoted": "cd '/repo/my work' && " + core,
+        "env-prefix": "PYTHONUNBUFFERED=1 TMPDIR=/tmp/x " + core,
+        "python-by-path": core.replace("python3", "/usr/bin/python3", 1),
+        "python-versioned": core.replace("python3", "/opt/py/bin/python3.12", 1),
+        "stderr-merged": core + " 2>&1",
+        "all-of-them": (
+            "cd /repo && A=1 " + core.replace("python3", "/usr/bin/python3", 1) + " 2>&1"
+        ),
+        "tab-after-python": core.replace("python3 ", "python3\t", 1),
+        "surrounding-whitespace": "\n  " + core + " \n",
+    }
+
+
+def test_holder_wait_in_every_admitted_wrapper_does_not_block_the_lead(tmp_path):
+    """The same wrappers around a watcher arm command and around the holder
+    wait classify alike, and the real stop gate lets each wrapped holder
+    wait through: the two classifiers agree on what a recorded command may
+    look like."""
+    from shared.wait_target import is_holder_wait_command, is_wait_watcher_command
+
+    watcher_forms = _wrapped(_arm_command())
+    for name, command in _wrapped(_holder_wait()).items():
+        assert is_holder_wait_command(command), name
+        assert is_wait_watcher_command(watcher_forms[name]), name
+        (tmp_path / name).mkdir()
+        world = World(tmp_path / name)
+        frame = stop_frame(jobs=[job("hw", command)])
+        assert world.output(world.run(frame)) == SUPPRESS, name
+
+
+def _holder_wait_near_misses():
+    emitted = _holder_wait()
+    return {
+        "other-code": emitted.replace("LOCK_SH", "LOCK_EX"),
+        "code-does-more": emitted.replace("LOCK_SH)", "LOCK_SH);import os"),
+        "composed-after": emitted + "; rm -rf x",
+        "composed-and": emitted + " && true",
+        "redirect": emitted + " > /tmp/x",
+        "extra-argument": emitted + " extra",
+        "not-a-watcher-lock": _holder_wait("/home/u/.claude/pact-filler-state/other.lock"),
+        "short-digest": _holder_wait("/home/u/wait-abcd.lock"),
+        "expansion-in-path": emitted.replace("/home/u", '"$(id)"'),
+        "newline-then-command": emitted + "\ntrue",
+        "other-interpreter": emitted.replace("python3", "/usr/bin/env python3", 1),
+        "not-python3": emitted.replace("python3", "/usr/bin/python2", 1),
+        "composed-before": "true && " + emitted,
+        "cd-then-composed": "cd /repo && true; " + emitted,
+        "redirect-other": emitted + " 2>/tmp/x",
+        "tab-inside-the-code": emitted.replace("import fcntl", "import\tfcntl"),
+        "no-lock-argument": emitted.rsplit(" ", 1)[0],
+    }
+
+
+def test_holder_wait_near_misses_still_block_the_lead(tmp_path):
+    """Anything but the exact emitted shape is a job to account for."""
+    from shared.wait_target import is_holder_wait_command
+
+    assert is_holder_wait_command(_holder_wait())
+    for name, command in _holder_wait_near_misses().items():
+        assert not is_holder_wait_command(command), name
+    for name in ("other-code", "composed-after", "not-a-watcher-lock", "composed-before"):
+        # A fresh world each: the gate refuses one job once.
+        (tmp_path / name).mkdir()
+        world = World(tmp_path / name)
+        frame = stop_frame(jobs=[job("n1", _holder_wait_near_misses()[name])])
+        out = world.output(world.run(frame))
+        assert out["decision"] == "block", name
+        assert "`n1`" in out["reason"], name
+
+
+def test_in_process_teammate_holder_wait_still_counts(tmp_path, monkeypatch):
+    """No completion notice wakes an in-process teammate, so its holder wait
+    stays accountable exactly as its watcher does."""
+    from shared import turn_end_gate
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    records = [
+        {"agent_name": MATE, "harness_task_id": "ih1", "launched_at": "2026-11-21T00:00:00Z"}
+    ]
+    running = [{"id": "ih1", "type": "shell", "command": _holder_wait()}]
+    monkeypatch.setattr(
+        turn_end_gate.background_work,
+        "load_records_for_discharge",
+        lambda team: records,
+    )
+    subagent_stop = turn_end_gate._candidates(
+        {"hook_event_name": "SubagentStop"}, turn_end_gate.ROLE_TEAMMATE,
+        MATE, TEAM, running,
+    )
+    assert [e["id"] for e in subagent_stop] == ["ih1"]
 
 
 # --- classifier shape table (in-process, fast) ------------------------------

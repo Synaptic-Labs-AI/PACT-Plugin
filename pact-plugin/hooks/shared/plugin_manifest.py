@@ -79,7 +79,7 @@ def _read_manifest(plugin_root: str) -> Optional[dict]:
         return None
     try:
         data = json.loads(text)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         return None
     if not isinstance(data, dict):
         return None

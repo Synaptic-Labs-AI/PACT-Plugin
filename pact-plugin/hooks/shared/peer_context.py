@@ -157,7 +157,7 @@ def get_peer_context(
 
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, IOError):
+    except (json.JSONDecodeError, IOError, RecursionError):
         return None
 
     members = config.get("members", [])

@@ -1641,7 +1641,7 @@ def _retire_exact_text_token(
             try:
                 with open(path, "r") as f:
                     token_data = json.load(f)
-            except (OSError, json.JSONDecodeError):
+            except (OSError, json.JSONDecodeError, RecursionError):
                 continue
             ctx = token_data.get("context") if isinstance(token_data, dict) else None
             if not isinstance(ctx, dict):
@@ -1819,7 +1819,7 @@ def _retire_token_for_command(
         try:
             with open(path, "r") as f:
                 token_data = json.load(f)
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError, RecursionError):
             continue
         ctx = token_data.get("context", {})
         if not isinstance(ctx, dict):
@@ -2083,7 +2083,7 @@ def main():
     try:
         try:
             input_data = json.load(sys.stdin)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             print(_SUPPRESS_OUTPUT)
             sys.exit(0)
 

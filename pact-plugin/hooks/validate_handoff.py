@@ -340,7 +340,7 @@ def main():
         # Read input from stdin
         try:
             input_data = json.load(sys.stdin)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             # No input or invalid JSON - can't validate
             print(_SUPPRESS_OUTPUT)
             sys.exit(0)

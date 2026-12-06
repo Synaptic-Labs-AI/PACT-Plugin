@@ -351,7 +351,7 @@ def _name_is_team_member(name: str, team: str) -> bool:
             if isinstance(m, dict) and isinstance(m.get("name"), str)
         }
         return _sanitize_agent_name(name) in member_names
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return False
 
 
@@ -415,7 +415,7 @@ def _read_lead_session_id(team: str) -> str:
             return ""
         lead_session_id = config.get("leadSessionId")
         return lead_session_id if isinstance(lead_session_id, str) else ""
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return ""
 
 

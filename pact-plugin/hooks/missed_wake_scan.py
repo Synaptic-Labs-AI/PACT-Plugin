@@ -709,7 +709,7 @@ def main() -> None:
     try:
         try:
             input_data = json.load(sys.stdin)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             print(_SUPPRESS_OUTPUT)
             sys.exit(0)
         # A non-dict stdin payload would crash is_lead/.get(...) calls and

@@ -273,7 +273,7 @@ def read_idle_counts(idle_counts_path: str, root: Path | None = None) -> dict:
     path = Path(idle_counts_path)
     try:
         return json.loads(state_file.read_text(path, _state_root(path, root)))
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, RecursionError):
         return {}
 
 
@@ -322,7 +322,7 @@ def _atomic_update_idle_counts(
     def _apply(content: str):
         try:
             counts = json.loads(content) if content.strip() else {}
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             counts = {}
         counts = mutator(counts)
         return json.dumps(counts), True, counts
@@ -586,7 +586,7 @@ def main():
     try:
         try:
             input_data = json.load(sys.stdin)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             print(_SUPPRESS_OUTPUT)
             sys.exit(0)
 

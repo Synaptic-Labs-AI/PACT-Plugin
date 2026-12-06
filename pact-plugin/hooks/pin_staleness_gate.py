@@ -779,7 +779,7 @@ def _check_tool_allowed(input_data: dict) -> str | None:
 def main():
     try:
         input_data = json.load(sys.stdin)
-    except (json.JSONDecodeError, ValueError):
+    except (json.JSONDecodeError, ValueError, RecursionError):
         print(_SUPPRESS_OUTPUT)
         sys.exit(0)
 

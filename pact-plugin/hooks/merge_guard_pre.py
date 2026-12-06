@@ -252,7 +252,7 @@ def find_valid_token(token_dir: Path | None = None) -> tuple[dict, str] | tuple[
             # Valid token found
             found = (token_data, token_path)
 
-        except (json.JSONDecodeError, OSError, KeyError, AttributeError, TypeError):
+        except (json.JSONDecodeError, OSError, KeyError, AttributeError, TypeError, RecursionError):
             # Corrupted or malformed token — clean up
             _safe_remove(token_path)
 
@@ -324,7 +324,7 @@ def _consume_token(token_path: str, max_uses_default: int = 1) -> bool:
                 max_uses = field_value
                 if max_uses > 1:
                     n_use_token = True
-    except (json.JSONDecodeError, OSError, KeyError, AttributeError, TypeError):
+    except (json.JSONDecodeError, OSError, KeyError, AttributeError, TypeError, RecursionError):
         # Read failure (corrupt JSON OR token already renamed to .consumed
         # after a prior slot-claim flow). If we can see any .use-N markers
         # on disk, this is an N-use token whose budget is being inspected
@@ -543,7 +543,7 @@ def main():
     try:
         try:
             input_data = json.load(sys.stdin)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             print(_SUPPRESS_OUTPUT)
             sys.exit(0)
 

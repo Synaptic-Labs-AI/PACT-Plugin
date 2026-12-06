@@ -49,6 +49,9 @@ Public surface:
   moment).
 - validate_reasoning_reconstruction(rr) — pure validator returning None
   on well-formed input or a reason-enum string on rejection.
+- validate_variety_acknowledgment(ack) and validate_teachback_submit(teachback)
+  — the shared five-field and acknowledgment validators used by lifecycle
+  completion and acceptance-stall pending selection.
 - resolve_variety_total(variety, metadata=None) — pure resolver returning
   the per-dispatch variety total as an in-range int, or None when no
   candidate resolves. Ordered precedence: variety["total"] →
@@ -111,6 +114,63 @@ TEACHBACK_REASONING_RECONSTRUCTION_REQUIRED_MIN: int = PLAN_MODE_MIN
 # gate's band mapping references a constant instead of hard-coding 7, while
 # keeping the gate's reach to variety_scorer strictly 2-hop via this module.
 TEACHBACK_RECOMMENDED_BAND_MIN: int = COMPACT_MAX + 1
+
+
+def validate_variety_acknowledgment(ack: object) -> str | None:
+    """Return the canonical validation error for a variety acknowledgment."""
+    if not isinstance(ack, dict):
+        return f"must be object, got {type(ack).__name__}"
+    value = ack.get("rationale_articulates_this_dispatch")
+    if value not in TEACHBACK_VARIETY_ACK_VALID_VALUES:
+        return (
+            f"rationale_articulates_this_dispatch must be one of "
+            f"{TEACHBACK_VARIETY_ACK_VALID_VALUES}, got {value!r}"
+        )
+    if value != "yes":
+        concern = ack.get("concern")
+        if not isinstance(concern, str) or not concern.strip():
+            return (
+                "concern field required (non-empty string) when "
+                "rationale_articulates_this_dispatch != 'yes'"
+            )
+    return None
+
+
+def validate_teachback_submit(teachback: object) -> str | None:
+    """Validate the five-field submission without applying the variety band."""
+    if not isinstance(teachback, dict):
+        return (
+            f"metadata.teachback_submit must be object, "
+            f"got {type(teachback).__name__}"
+        )
+    missing = [f for f in TEACHBACK_REQUIRED_FIELDS if f not in teachback]
+    if missing:
+        return (
+            f"metadata.teachback_submit missing required fields: "
+            f"{', '.join(missing)}"
+        )
+    string_fields = tuple(
+        f for f in TEACHBACK_REQUIRED_FIELDS if f not in TEACHBACK_OBJECT_FIELDS
+    )
+    empty = [
+        f for f in string_fields
+        if not isinstance(teachback.get(f), str) or not teachback[f].strip()
+    ]
+    if empty:
+        return (
+            f"metadata.teachback_submit fields empty/non-string: "
+            f"{', '.join(empty)}"
+        )
+    ack_problem = validate_variety_acknowledgment(
+        teachback.get("variety_acknowledgment")
+    )
+    if ack_problem:
+        return (
+            f"metadata.teachback_submit.variety_acknowledgment "
+            f"{ack_problem}"
+        )
+    return None
+
 
 # Human-readable echo of the full canonical teachback_submit schema. The
 # enumerated field names and the field count are derived from

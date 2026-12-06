@@ -27,7 +27,10 @@ intentional_wait coverage path. Classified by an anchored command shape
 (`is_wait_watcher_command`, defined beside the arm-command builder in
 shared/wait_target.py): a lookalike that merely mentions the watcher name,
 a partial invocation missing the arm flags, or a command composed onto the
-watcher still counts as a job to account for.
+watcher still counts as a job to account for. The holder wait a DUPLICATE
+line hands a reader who did not arm the running watcher (it returns when
+that watcher exits) is the same kind of scheduled wake and gets the same
+exemption for the same roles, classified by `is_holder_wait_command`.
 """
 
 from __future__ import annotations
@@ -48,7 +51,7 @@ from .session_journal import append_event_checked, make_event
 from .task_utils import iter_team_task_jsons
 # Re-exported: the watcher command shape lives beside the arm-command
 # builder, so the producer and this consumer cannot drift apart.
-from .wait_target import is_wait_watcher_command  # noqa: F401
+from .wait_target import is_holder_wait_command, is_wait_watcher_command  # noqa: F401
 
 TURN_END_EVENTS = ("Stop", "SubagentStop")
 TRACE_EVENT = "background_stop_gate"
@@ -320,6 +323,12 @@ def _is_text(value: Any) -> bool:
 # --------------------------------------------------------------------------
 
 
+def _is_own_wake(command: Any) -> bool:
+    """A running job whose completion is the wake its launcher scheduled: a
+    pact-wait watcher, or the holder wait a DUPLICATE line hands out."""
+    return is_wait_watcher_command(command) or is_holder_wait_command(command)
+
+
 def _candidates(input_data: dict, role: str, name: str, team: str, running: list) -> list:
     """The running jobs this role must account for before ending the turn."""
     records = background_work.load_records_for_discharge(team)
@@ -347,7 +356,7 @@ def _candidates(input_data: dict, role: str, name: str, team: str, running: list
         return [
             e for e in running
             if e["id"] not in teammate_jobs
-            and not is_wait_watcher_command(e.get("command"))
+            and not _is_own_wake(e.get("command"))
         ]
     if input_data.get("hook_event_name") == "SubagentStop":
         # The lead process's whole list: only this teammate's recorded jobs count.
@@ -402,7 +411,7 @@ def _candidates(input_data: dict, role: str, name: str, team: str, running: list
     waiting = _tasks_with_valid_wait(team, name)
     return [
         e for e in running
-        if not (watcher_is_wake and is_wait_watcher_command(e.get("command")))
+        if not (watcher_is_wake and _is_own_wake(e.get("command")))
         and not _covered(waiting, by_job.get(e["id"]))
     ]
 
@@ -458,7 +467,7 @@ def _sessions_root() -> Path:
 def _parse_told(text: str) -> list:
     try:
         data = json.loads(text) if text.strip() else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         return []
     ids = data.get("ids") if isinstance(data, dict) else None
     return [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []

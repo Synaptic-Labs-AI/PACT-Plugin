@@ -49,6 +49,7 @@ MUST_BE_SYNC = {
     "agent_handoff_emitter.py",  # Writes agent_handoff journal event on TaskCompleted
     "git_commit_check.py",  # Checks git commit conventions
     "wait_filler_gate.py",  # Denies bare true/sleep filler commands
+    "acceptance_stall_gate.py",  # Stops acceptance-blocked non-resolution turns
     "track_files.py",     # Tracks file edits (PostToolUse, non-async)
     "precompact_state_reminder.py",  # Emits state snapshot before compaction
     "postcompact_archive.py",  # Archives compact_summary to disk for session_init + secretary
@@ -120,6 +121,22 @@ class TestHooksJsonStructure:
                         assert "command" in hook, (
                             f"Command hook under {event_type} missing 'command' field"
                         )
+
+
+class TestAcceptanceStallRegistration:
+    def test_gate_is_an_all_tool_pretooluse_entry_with_a_time_bound(self, hooks_config):
+        """Matching hooks run in parallel, so position carries no meaning; the
+        entry must match every tool and must not run unbounded."""
+        registered = [
+            (entry, hook)
+            for entry in hooks_config["hooks"]["PreToolUse"]
+            for hook in entry["hooks"]
+            if hook.get("command", "").endswith('/hooks/acceptance_stall_gate.py"')
+        ]
+        assert len(registered) == 1, registered
+        entry, hook = registered[0]
+        assert "matcher" not in entry
+        assert hook.get("timeout") == 15
 
 
 class TestReferencedScriptsExist:

@@ -87,7 +87,7 @@ def track_edit(
     def _apply(content: str):
         try:
             entries = json.loads(content) if content.strip() else []
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             entries = []
         entries.append(new_entry)
         return json.dumps(entries), True, None
@@ -126,7 +126,7 @@ def check_conflict(
         entries = json.loads(
             state_file.read_text(tracking_file, _state_root(tracking_file, root))
         )
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, RecursionError):
         return None
 
     self_key = (agent_name, session_id)
@@ -183,7 +183,7 @@ def get_environment_delta(
         entries = json.loads(
             state_file.read_text(tracking_file, _state_root(tracking_file, root))
         )
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, RecursionError):
         return {}
 
     delta: dict[str, str] = {}
@@ -201,7 +201,7 @@ def get_environment_delta(
 def main():
     try:
         input_data = json.load(sys.stdin)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         print(_SUPPRESS_OUTPUT)
         sys.exit(0)
 

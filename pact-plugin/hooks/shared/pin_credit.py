@@ -197,7 +197,7 @@ def _parsed(text: str) -> dict:
     """The record in `text`, or an empty dict when it is not a JSON object."""
     try:
         data = json.loads(text) if text else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 

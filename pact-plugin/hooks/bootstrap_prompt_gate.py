@@ -526,7 +526,7 @@ def _record_unrecorded_lead(input_data: dict, session_dir: str) -> str:
 def main():
     try:
         input_data = json.load(sys.stdin)
-    except (json.JSONDecodeError, ValueError):
+    except (json.JSONDecodeError, ValueError, RecursionError):
         # Malformed stdin → fail-open
         print(_SUPPRESS_OUTPUT)
         sys.exit(0)

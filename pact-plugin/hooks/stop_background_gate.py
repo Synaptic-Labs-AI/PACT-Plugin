@@ -45,7 +45,7 @@ def _job_filter():
 def main() -> None:
     try:
         input_data = json.load(sys.stdin)
-    except (ValueError, OSError):
+    except (ValueError, OSError, RecursionError):
         return
     if not isinstance(input_data, dict) or input_data.get("hook_event_name") != "Stop":
         return

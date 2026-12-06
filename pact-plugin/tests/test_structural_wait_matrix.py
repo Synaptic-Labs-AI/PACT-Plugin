@@ -40,7 +40,7 @@ from pathlib import Path
 import pytest
 
 import pact_wait  # noqa: E402
-from test_pact_wait import _step_file_between_polls  # noqa: E402
+from test_pact_wait import _drive_clock, _step_file_between_polls  # noqa: E402
 import task_lifecycle_gate as tlg  # noqa: E402
 import wait_filler_gate  # noqa: E402
 from shared import wait_target  # noqa: E402
@@ -190,13 +190,20 @@ def test_every_emitted_predicate_names_a_live_registry_entry():
     )
 
 
-def _drive_lifecycle_arm(tmp_path, monkeypatch, pact_context, payload, seed=None):
+def _drive_lifecycle_arm(
+    tmp_path, monkeypatch, pact_context, payload, seed=None, completed_blocker=False
+):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     pact_context(team_name="test-team", session_id="test-session")
     if seed is not None:
         _seed_task(
             tmp_path, "test-team", seed[0],
             subject=seed[1], status=seed[2], owner=seed[3],
+        )
+    if completed_blocker:
+        _seed_task(
+            tmp_path, "test-team", "A",
+            subject="blocker", status="completed", owner="backend-coder",
         )
     monkeypatch.setattr(tlg, "is_pact_specialist_owner", lambda *_a, **_k: True)
     advisories = tlg.evaluate_lifecycle(payload)
@@ -246,10 +253,30 @@ def test_wiring_shape_emits_a_live_predicate(tmp_path, monkeypatch, pact_context
     arms = _drive_lifecycle_arm(
         tmp_path, monkeypatch, pact_context, payload,
         seed=("B", "implement hook core", "pending", "backend-coder"),
+        completed_blocker=True,
     )
     assert len(arms) == 1, f"expected one arm advisory, got: {arms}"
     for token in re.findall(r"--predicate\s+(\S+)", arms[0]):
         assert token in wait_target.PREDICATES, token
+
+
+def test_wiring_with_an_added_missing_blocker_does_not_arm(
+    tmp_path, monkeypatch, pact_context
+):
+    payload = {
+        "tool_name": "TaskUpdate",
+        "tool_input": {
+            "taskId": "B",
+            "owner": "backend-coder",
+            "addBlockedBy": ["A"],
+        },
+        "tool_response": {},
+    }
+    arms = _drive_lifecycle_arm(
+        tmp_path, monkeypatch, pact_context, payload,
+        seed=("B", "implement hook core", "pending", "backend-coder"),
+    )
+    assert arms == []
 
 
 def test_dispatch_shape_emits_a_live_predicate(tmp_path, monkeypatch, pact_context):
@@ -322,8 +349,14 @@ def test_advisory_message_pinned_verbatim():
         "--task 12 --predicate handoff --deadline 1800\n"
         "Its completion notification re-invokes you: exit 0 deliverable "
         "landed, 3 deadline expired with it absent, 4 could not watch at "
-        "all. A duplicate arm whose deliverable is already present exits "
-        "0 immediately — re-arming is safe. When the user may be away, also "
+        "all. An already-delivered target exits 0 immediately. A second arm "
+        "while a watcher for the target is live exits 4 with DUPLICATE, "
+        "its covered revision and, when readable, the holder's pid: if you "
+        "armed that watcher, do not retry, its exit notifies you; if you "
+        "did not, run the command that line ends with as one tracked "
+        "background task and re-arm when it completes. An absent "
+        "HANDOFF exits 4 on the second read when a blocker is open or its "
+        "record is unreadable. When the user may be away, also "
         "schedule a recurring `CronCreate` check keyed on the deliverable, "
         "not on whether a message arrived, and delete it when the wait "
         "resolves."
@@ -472,11 +505,14 @@ def test_watch_armed_after_a_rejection_fires_only_on_the_revision(
     rejected = {"metadata": {key: deliverable, rejection_key: {"revision_number": 1}}}
     task_file.write_text(json.dumps(rejected), encoding="utf-8")
 
-    # Not fired: the stale original alone runs the watch to EXPIRED.
+    # Not fired: the stale original alone runs the watch to EXPIRED, after
+    # the four polls its deadline holds (counted on a driven clock).
+    expired_sleeps = _drive_clock(monkeypatch)
     assert pact_wait.wait_for_deliverable(
         "team-x", "12", predicate, deadline=0.2,
         tasks_base_dir=str(tmp_path), poll_interval=0.05,
     ) == pact_wait.EXIT_EXPIRED
+    assert len(expired_sleeps) == 4
 
     # Fired: the revision lands between the first and second poll.
     revised = {"metadata": {**rejected["metadata"], "revision_number": 2}}

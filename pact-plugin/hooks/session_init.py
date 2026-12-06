@@ -727,7 +727,7 @@ def _read_transcript_entrypoint(transcript_path: object) -> str:
                     break
                 try:
                     record = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if not isinstance(record, dict):
                     continue
@@ -1342,7 +1342,7 @@ def check_settings_well_formed() -> Optional[str]:
             return None
         try:
             json.loads(settings_path.read_text(encoding="utf-8"))
-        except (ValueError, OSError):
+        except (ValueError, OSError, RecursionError):
             return (
                 f"PACT: {settings_path} is not valid JSON — Claude Code "
                 "silently ignores a malformed settings.json (including its `env` "
@@ -1454,7 +1454,7 @@ def main():
     try:
         try:
             input_data = json.load(sys.stdin)
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, RecursionError) as exc:
             input_data = {}
             stdin_json_error = str(exc)
 

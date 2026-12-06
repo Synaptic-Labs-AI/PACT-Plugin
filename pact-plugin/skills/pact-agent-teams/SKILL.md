@@ -441,6 +441,24 @@ with `expected_resolver` naming the lead and ends the turn. An Agent-tool
 subagent does not arm a watcher; it puts what the lead needs in its final
 report.
 
+A `DUPLICATE` exit means a live watcher from this session or one of its
+in-process agents already watches the same task and predicate; when its
+record can be read, the line names its pid and the time it took the lock. If
+you armed that watcher, do not arm another: its exit notifies you. If you did
+not, its exit does not notify you. As a separate-process teammate, run the
+command the line ends with, exactly as printed, as one tracked background
+task, end your turn, and re-arm when it completes. As an in-process teammate,
+do not run that command: SET `intentional_wait` with `expected_resolver`
+naming the lead, `SendMessage` the team-lead that the target is already
+watched, and end the turn. Do not
+stop the other watcher. A watcher another session armed on the same
+target does not refuse yours. A `LOCK UNAVAILABLE` line means the watch is running without
+duplicate protection. An absent HANDOFF exits 4 on the second consecutive
+read that finds a blocker open, or on the second consecutive read that cannot
+read a blocker record;
+arm a fresh watcher only after unblock. In-process teammates keep the
+no-watcher rule above.
+
 Silence is uninformative in both directions, and narrating a wait is noise in
 both. Do not emit "still running" or "waiting on the gate" turns while your own
 work runs, and do not reply to a turn that carries no actionable content. That

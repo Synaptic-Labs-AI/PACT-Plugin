@@ -372,7 +372,7 @@ def _sanitize_record(raw: Any) -> dict | None:
 def _parse_records_text(text: str, now: datetime) -> list[dict]:
     try:
         raw = json.loads(text) if text.strip() else {}
-    except (json.JSONDecodeError, TypeError, ValueError):
+    except (json.JSONDecodeError, TypeError, ValueError, RecursionError):
         return []
     items = raw.get("records") if isinstance(raw, dict) else raw
     if not isinstance(items, list):
@@ -995,7 +995,7 @@ def lead_stale(
 def _parse_idle_counts_text(text: str) -> dict:
     try:
         data = json.loads(text) if text.strip() else {}
-    except (json.JSONDecodeError, TypeError, ValueError):
+    except (json.JSONDecodeError, TypeError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
