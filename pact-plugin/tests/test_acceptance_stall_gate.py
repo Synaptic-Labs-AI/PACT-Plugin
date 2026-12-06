@@ -55,7 +55,7 @@ ACCOUNT = (
 DENIED_PREFIX = (
     "PACT acceptance-stall: this call was denied and did not run. The turn "
     "goes on so that you can decide now; counted call 5 and every one after "
-    "it also end the turn. " + ACCOUNT
+    "it also end the turn when made after a message that was denied. " + ACCOUNT
 )
 # The fifth counted call and every later one: denied, and the turn is ended.
 TERMINAL_PREFIX = (
@@ -1322,7 +1322,8 @@ def test_stop_text_matches_behaviour_on_the_trip_and_on_later_calls(seam):
         allowed += 1
         assert allowed < 10
     # "this call was denied and did not run. The turn goes on ...; counted
-    # call 5 and every one after it also end the turn."
+    # call 5 and every one after it also end the turn when made after a
+    # message that was denied."
     tripping = _terminal(seam.invoke("Bash", {"command": "touch marker"}), ended=False)
     assert output["hookSpecificOutput"]["permissionDecisionReason"] == tripping
     assert "continue" not in output and seam.stall()["count"] == 4
@@ -2945,7 +2946,7 @@ READ_ONLY_COMMANDS = [
     "ls -la /tmp && pwd",
     "cd /repo && git status --short",
     "git -C /repo log --oneline -5",
-    "git --no-pager diff --stat HEAD~1",
+    "git --no-pager diff --no-ext-diff --no-textconv --stat HEAD~1",
     "git branch --show-current",
     "git worktree list",
     "git config --get user.name",
@@ -2968,8 +2969,8 @@ READ_ONLY_COMMANDS = [
     "cmp a b", "which git", "printf x; ls", "true && ls", "false || ls",
     "[ -f x ] && cat x", "ls a#b", "rg foo src ", 'grep "a\\"b|c" f',
     "date -Iseconds", "date -u -Iseconds", "date -d yesterday +%s", "date -r f",
-    "git show HEAD", "git rev-parse HEAD", "git ls-files", "git ls-tree HEAD",
-    "git blame f", "git describe", "git merge-base a b", "git rev-list HEAD",
+    "git show -s HEAD", "git rev-parse HEAD", "git ls-files", "git ls-tree HEAD",
+    "git blame --no-textconv f", "git describe", "git merge-base a b", "git rev-list HEAD",
     "git cat-file -p HEAD", "git stash list", "git branch", "git branch -a",
     "git branch -r", "git branch -v", "git branch -vv", "git branch -l",
     "git branch --list", "git branch --all", "git branch --remotes",
@@ -2995,12 +2996,39 @@ READ_ONLY_COMMANDS = [
     "date --dat yesterday", "date --da yesterday", "date --reference f",
     "date --ref f +%s", "date --re f", "date --file f", "date --fi f", "date --f f", "date -ud yesterday", "date -Rr f",
     "date -f dates", "date --iso-8601=seconds", "date --rfc-email", "date -",
+    # a ";" that ends the command, also before a comment
+    "cat F;", "git status;", "cat x ; # c", "ls ;", "ls ;\n", "ls;#c",
+    # git and gh reads whose options run nothing and open nothing
+    "git log --oneline -3", "git cat-file -t HEAD", "git blame --no-textconv -w f",
+    "git diff --no-ext-diff --no-textconv --stat", "gh pr view 1 --json webUrl",
+    "git blame --no-textconv -- f",
+    "git cat-file --batch-check",
+    "git blame --no-textconv --text f", "git cat-file --filter=blob:none --batch-check",
+    # free although it runs a configured clean filter: see the comment above
+    # _git_runs_a_driver in the gate.
+    "git status",
+    "git status --short", "git log", "git log --stat -1", "git log --name-only -1",
+    "git show --no-patch", "git show HEAD:f", "git show --stat --no-ext-diff --no-textconv",
+    "git diff --stat", "git --no-pager diff --stat HEAD~1", "git diff --no-ext-diff --stat",
+    "git diff --cached --stat", "git diff --numstat", "git diff --shortstat",
+    "git diff --name-only", "git diff --name-status", "git diff --raw", "git diff --summary",
+    "git diff --dirstat", "git diff --stat=80", "git show --stat", "git show --name-only",
+    "git diff --no-ext-diff --no-textconv HEAD~1 HEAD", "git log -p -1 --no-ext-diff --no-textconv",
+    "git branch", "git stash list", "git worktree list",
 ]
 COUNTED_COMMANDS = [
+    # a git read that runs a configured diff driver or textconv program
+    "git diff", "git diff --no-ext-diff", "git diff --no-textconv", "git diff --cached",
+    "git diff HEAD~1 HEAD", "git diff --stat -p", "git diff --cached --stat -U3",
+    "git show", "git show HEAD", "git show --stat --patch", "git show --no-ext-diff HEAD",
+    "git log -p -1", "git log --patch -1", "git log -u -1", "git log -p -1 --no-textconv",
+    "git log -1 --stat -p",
+    "git blame f", "git blame -w f", "git blame -- f", "git blame --text f",
+    "cd /repo && git diff",
     # redirection, substitution, background, more than one line
     "echo hi > out.txt", "cat a >> b", "ls 2> err", "ls > /dev/nullx", "cat < in",
     "echo $(rm x)", "echo `rm x`", "cat <(ls)", "ls &", "ls |& cat", "ls\nrm x",
-    'cat "$(true)x"', "cat x\\ y", "ls ;", "| ls", "", "   ", 'cat "a',
+    'cat "$(true)x"', "cat x\\ y", "| ls", "", "   ", 'cat "a',
     "cat `ls`", "cat x\nrm y", "cat x\rrm y", 'cat "a\\', "ls | | cat", "ls & & cat", "|ls|",
     # a segment that is not a known reader
     "cat x; rm y", "cat x && rm y", "cat x | tee y", "rm x", 'python3 -c "print(1)"',
@@ -3053,7 +3081,7 @@ COUNTED_COMMANDS = [
     "cat /dev/null $'\\'' $(touch MARK) \\'", 'cat $"x"', "cat a$'b'",
     "cat $'x'", 'cat a$"b"',
     # line breaks and comments that leave a command this hook does not read
-    "ls ;\n", "ls\n| cat", "ls &\ncat", "\n", "# only a comment", "#", "ls;#c",
+    "ls\n| cat", "ls &\ncat", "\n", "# only a comment", "#",
     "ls\n# c\nrm x", "ls # c\nrm x", 'cat "a\nb"', "ls \\ \n cat",
     'sort "-\\\no" out in', "ls \\\n&& rm x", "ls #c \\\ntouch x",
     # "<" for anything but jq, or without a file word after it
@@ -3076,6 +3104,21 @@ COUNTED_COMMANDS = [
     "sed -n '1p;w /tmp/x' f", "sed -n p f", "cat a & cat b", "cat a>/dev/null",
     # a helper path that is not absolute, with no directory to read it from
     "python3 skills/pact-memory/scripts/cli.py project-file",
+    # a ";" that ends the command only once, with nothing after it
+    "cat F;;", "cat F; ;", ";",
+    # a git read told to run a configured program, a gh read told to open a browser
+    "git diff --ext-diff", "git diff --ext-diff=x", "git log -p --ext-diff",
+    "git show --ext-diff", "git diff --textconv", "git show --textconv HEAD:f",
+    "git log --exec=x", "git log --exec x", "git cat-file --textconv HEAD:f",
+    "git cat-file --textc HEAD:f", "git cat-file --filters HEAD:f",
+    "git cat-file --filt HEAD:f", "git blame --textconv f", "git blame --textc f",
+    "git blame --tex f", "git cat-file --filte=x --batch-check",
+    "git -c diff.external=x diff", "git --config-env=a.b=C diff",
+    "git -C /r -c x=y log", "gh pr view 1 --web", "gh pr view --web 1",
+    "gh pr view 1 --web=true", "gh pr list -w", "gh issue view 1 -w",
+    "gh repo view -cw", "gh run view 1 --web", "gh pr view 1 --json state --web",
+    # the JSON printer after "||" reads no pipe
+    "cat f || python3 -m json.tool",
 ]
 
 
@@ -3863,10 +3906,13 @@ def test_edit_that_takes_the_last_pending_teachback_away_runs_and_nothing_is_cou
 def test_count_is_not_kept_for_another_team():
     import acceptance_stall_gate as gate
 
-    edited, _ = gate.advance_stall(None, team="team-a", signature="one", edit=True)
-    assert edited["edited"] is True
+    edited, _ = gate.advance_stall(None, team="team-a", signature="one", edit="two")
+    assert edited["edited"] == "two"
     kept, _ = gate.advance_stall(edited, team="team-a", signature="two")
     assert (kept["count"], "edited" in kept) == (2, False)
+    # Only for the pending set the edit was seen to leave.
+    elsewhere, _ = gate.advance_stall(edited, team="team-a", signature="three")
+    assert elsewhere["count"] == 1
     other, _ = gate.advance_stall(edited, team="team-b", signature="two")
     assert other["count"] == 1
     # A record the hook cannot use keeps nothing either.
@@ -3882,3 +3928,403 @@ def test_counted_decision_that_lands_starts_another_episode(seam):
     seam.land("101", status="completed")
     _allow(seam.invoke())
     assert seam.count() == 1
+
+
+# --- the kept count belongs to the pending set the edit leaves --------------------
+
+
+def _counted_from(seam: Seam) -> int:
+    """Run one counted call and return the count it left."""
+    _allow(seam.invoke())
+    return seam.count()
+
+
+@pytest.mark.parametrize("kind", ["owner", "description"])
+def test_count_kept_over_an_edit_restarts_after_a_landed_accept(seam, kind):
+    """A counted call, the lead's edit of a pending teachback that leaves the
+    pending set as it was, then an accept that lands and its wake: the count
+    starts again, as it does without the edit."""
+    edits = {"owner": {"owner": "coder-9"}, "description": {"description": "n"}}
+    _allow(seam.invoke())
+    _allow(seam.invoke("TaskUpdate", dict(edits[kind], taskId="101")))
+    seam.land("101", **edits[kind])
+    assert seam.count() == 2
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    seam.land("101", status="completed")
+    _allow(seam.invoke("SendMessage", {"to": "coder-9" if kind == "owner" else "coder-1",
+                                       "message": "Task #101 resolution wake"}))
+    assert _counted_from(seam) == 1
+
+
+def test_reassign_then_accept_another_gate_restarts_the_count(seam):
+    """Reassign pending Task #101 as the first counted call, accept and land
+    Task #103, send its wake: the next counted calls are 1 and 2."""
+    _allow(seam.invoke("TaskUpdate", {"taskId": "101", "owner": "coder-9"}))
+    seam.land("101", owner="coder-9")
+    assert seam.count() == 1
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("103")))
+    seam.land("103", status="completed")
+    _allow(seam.invoke("SendMessage", seam.wake_input("coder-3")))
+    assert _counted_from(seam) == 1
+    assert _counted_from(seam) == 2
+    assert _denied(seam.invoke())
+
+
+def test_count_kept_over_an_edit_restarts_after_a_teammate_resubmits(seam):
+    """An owner edit at count 2, wrapper calls, then the teammate writes
+    revision 2 of that teachback: the next counted call is 1."""
+    _allow(seam.invoke())
+    _allow(seam.invoke("TaskUpdate", {"taskId": "101", "owner": "coder-9"}))
+    seam.land("101", owner="coder-9")
+    for _ in range(3):
+        assert _output(seam.invoke("REPL", {"code": "1"})).get("continue") is None
+    seam.land("101", metadata={
+        "teachback_submit": _submission("revision 2"), "revision_number": 2,
+    })
+    assert _counted_from(seam) == 1
+
+
+def test_rename_then_accept_of_that_gate_restarts_the_count(seam):
+    """Cold case A: a counted call, a rename that takes Task #101 out of the
+    pending set, then its accept lands and its wake is sent. Another teachback
+    is still pending, and the set is the one the rename left; the count still
+    starts again, because a decision drops the mark."""
+    _allow(seam.invoke("Edit", {"file_path": "/x", "old_string": "a", "new_string": "b"}))
+    _allow(seam.invoke("TaskUpdate", {"taskId": "101", "subject": "renamed"}))
+    seam.land("101", subject="renamed")
+    assert seam.count() == 2
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    seam.land("101", status="completed")
+    _allow(seam.invoke("SendMessage", seam.wake_input("coder-1")))
+    assert _counted_from(seam) == 1
+
+
+def test_withdrawn_only_teachback_keeps_no_count_for_a_later_one(seam):
+    """Cold case B: the only teachback is withdrawn by its status; later a
+    different teammate submits. The lead's first counted call is call 1."""
+    for number in range(2, 6):
+        seam.land(str(100 + number), status="completed")
+    _allow(seam.invoke())
+    _allow(seam.invoke("TaskUpdate", {"taskId": "101", "status": "pending"}))
+    seam.land("101", status="pending")
+    assert seam.count() == 2
+    seam.land("102", status="in_progress", metadata={
+        "teachback_submit": _submission("later"),
+    })
+    assert _counted_from(seam) == 1
+
+
+def test_count_kept_over_an_edit_with_a_free_call_between_is_kept_once(seam):
+    """Edit, a free call, a counted call (2); then a teammate's resubmission
+    starts the count again: the mark is not carried past its one use."""
+    _edit_gate(seam, "submission")
+    _allow(seam.invoke("TaskUpdate", {"taskId": "104", "metadata": {"note": "x"}}))
+    assert _counted_from(seam) == 2
+    seam.land("102", metadata={"teachback_submit": _submission("resubmitted")})
+    assert _counted_from(seam) == 1
+
+
+@pytest.mark.parametrize("kind", list(_GATE_EDITS))
+def test_edited_signature_is_the_signature_after_the_edit_lands(seam, kind):
+    import acceptance_stall_gate as gate
+
+    snapshot = gate.take_snapshot(TEAM, tasks_base_dir=str(seam.config / "tasks"))
+    pending = gate._pending_among(snapshot.tasks.values(), TEAM)
+    predicted = gate.edited_signature(
+        dict(_GATE_EDITS[kind], taskId="101"), snapshot, pending, TEAM
+    )
+    seam.land("101", **json.loads(json.dumps(_GATE_EDITS[kind])))
+    assert predicted == seam.pending_signature()
+
+
+@pytest.mark.parametrize(
+    "tool_input",
+    [
+        {"taskId": "101", "owner": "coder-9", "unknownField": 1},
+        {"taskId": "101", "metadata": "not an object"},
+        {"taskId": "999", "owner": "coder-9"},
+    ],
+    ids=["field-not-modelled", "metadata-not-object", "no-such-task"],
+)
+def test_edit_whose_result_cannot_be_told_keeps_no_count(seam, tool_input):
+    """The edit runs as a counted call and marks nothing, so any change of
+    the pending set after it starts the count again."""
+    import acceptance_stall_gate as gate
+
+    snapshot = gate.take_snapshot(TEAM, tasks_base_dir=str(seam.config / "tasks"))
+    pending = gate._pending_among(snapshot.tasks.values(), TEAM)
+    assert gate.edited_signature(tool_input, snapshot, pending, TEAM) is None
+    if tool_input["taskId"] == "101":
+        _allow(seam.invoke("TaskUpdate", tool_input))
+        assert "edited" not in seam.stall()
+        seam.land("101", subject="renamed")
+        assert _counted_from(seam) == 1
+
+
+def test_edit_of_a_task_nested_too_deep_keeps_no_count(seam):
+    """A task whose copy raises RecursionError is an edit whose result cannot
+    be told, like a task file that cannot be read."""
+    import acceptance_stall_gate as gate
+
+    snapshot = gate.take_snapshot(TEAM, tasks_base_dir=str(seam.config / "tasks"))
+    pending = gate._pending_among(snapshot.tasks.values(), TEAM)
+    deep: list = []
+    for _ in range(200_000):
+        deep = [deep]
+    stem = snapshot.by_id["101"]
+    snapshot.tasks[stem]["metadata"]["deep"] = deep
+    assert gate.edited_signature(
+        {"taskId": "101", "subject": "renamed"}, snapshot, pending, TEAM
+    ) is None
+
+
+def test_edit_that_deletes_a_metadata_key_is_predicted(seam):
+    import acceptance_stall_gate as gate
+
+    snapshot = gate.take_snapshot(TEAM, tasks_base_dir=str(seam.config / "tasks"))
+    pending = gate._pending_among(snapshot.tasks.values(), TEAM)
+    predicted = gate.edited_signature(
+        {"taskId": "101", "metadata": {"teachback_submit": None}}, snapshot, pending, TEAM
+    )
+    path = seam.tasks_dir / "101.json"
+    task = json.loads(path.read_text(encoding="utf-8"))
+    del task["metadata"]["teachback_submit"]
+    seam.write_task(task)
+    assert predicted == seam.pending_signature()
+
+
+# --- a batch of counted calls in one assistant message ---------------------------
+
+
+def _transcript(seam: Seam, messages: list[tuple[str, list[str]]]) -> Path:
+    """A transcript as the harness writes it: one line per tool_use block,
+    each carrying its message's id."""
+    path = seam.root / "transcript.jsonl"
+    lines = [json.dumps({"type": "user", "message": {"content": "go"}})]
+    for message_id, tool_use_ids in messages:
+        for tool_use_id in tool_use_ids:
+            lines.append(json.dumps({
+                "type": "assistant",
+                "message": {
+                    "id": message_id,
+                    "content": [{
+                        "type": "tool_use", "id": tool_use_id, "name": "TaskCreate",
+                        "input": {},
+                    }],
+                },
+            }))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _ids(prefix: str, count: int) -> list[str]:
+    return [f"toolu_{prefix}{index:020d}" for index in range(count)]
+
+
+def _shape(proc: subprocess.CompletedProcess) -> str:
+    output = _output(proc)
+    if output.get("hookSpecificOutput", {}).get("permissionDecision") != "deny":
+        return "allow"
+    return "end" if output.get("continue") is False else "deny"
+
+
+def test_batch_in_one_message_is_denied_without_ending_the_turn(seam):
+    """Eight counted calls of one assistant message: two run, six are denied,
+    none ends the turn. The first counted call of the next message ends it."""
+    first, second = _ids("a", 8), _ids("b", 1)
+    path = _transcript(seam, [("msg_A", first), ("msg_B", second)])
+    shapes = [
+        _shape(seam.invoke(extra={"tool_use_id": tool_use_id, "transcript_path": str(path)}))
+        for tool_use_id in first
+    ]
+    assert shapes == ["allow", "allow"] + ["deny"] * 6
+    assert seam.count() == 5
+    _terminal(
+        seam.invoke(extra={"tool_use_id": second[0], "transcript_path": str(path)}),
+        ended=True,
+    )
+
+
+def test_later_message_after_the_warning_denials_ends_the_turn_at_five(seam):
+    """Calls 3 and 4 denied in one message; call 5, in the next, ends it."""
+    first, second = _ids("a", 4), _ids("b", 1)
+    path = _transcript(seam, [("msg_A", first), ("msg_B", second)])
+    for tool_use_id in first:
+        seam.invoke(extra={"tool_use_id": tool_use_id, "transcript_path": str(path)})
+    assert seam.count() == 4
+    _terminal(
+        seam.invoke(extra={"tool_use_id": second[0], "transcript_path": str(path)}),
+        ended=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"tool_use_id": "repl_a1c58601-bb71-4866-bfef-f070c87fe898"},
+        {"tool_use_id": "toolu_" + "z" * 20},
+        {"tool_use_id": "toolu_" + "a" * 20, "transcript_path": "relative.jsonl"},
+    ],
+    ids=["no-ids", "call-inside-a-wrapper", "no-transcript", "relative-path"],
+)
+def test_call_whose_message_cannot_be_told_ends_the_turn_at_five(seam, extra):
+    """Without a readable message boundary the fifth counted call ends the
+    turn, as it always did."""
+    shapes = [_shape(seam.invoke(extra=extra)) for _ in range(5)]
+    assert shapes == ["allow", "allow", "deny", "deny", "end"]
+
+
+@pytest.mark.parametrize("order", ["unknown-then-known", "known-then-unknown"])
+def test_denial_whose_message_cannot_be_told_keeps_the_old_rule(seam, order):
+    """A denial of a call whose message cannot be told may have been read, so
+    a later call at the last count ends the turn even in a known message."""
+    known = _ids("a", 5)
+    path = _transcript(seam, [("msg_A", known)])
+    told = {"tool_use_id": known[0], "transcript_path": str(path)}
+    _allow(seam.invoke())
+    _allow(seam.invoke())
+    if order == "unknown-then-known":
+        assert _shape(seam.invoke()) == "deny"
+        assert _shape(seam.invoke(extra=dict(told, tool_use_id=known[3]))) == "deny"
+        assert _shape(seam.invoke(extra=dict(told, tool_use_id=known[4]))) == "end"
+    else:
+        assert _shape(seam.invoke(extra=dict(told, tool_use_id=known[2]))) == "deny"
+        assert _shape(seam.invoke(extra=dict(told, tool_use_id=known[3]))) == "deny"
+        assert _shape(seam.invoke()) == "end"
+
+
+def test_call_not_found_in_the_transcript_ends_the_turn_at_five(seam):
+    first = _ids("a", 5)
+    path = _transcript(seam, [("msg_A", first[:4])])
+    shapes = [
+        _shape(seam.invoke(extra={"tool_use_id": tool_use_id, "transcript_path": str(path)}))
+        for tool_use_id in first
+    ]
+    assert shapes == ["allow", "allow", "deny", "deny", "end"]
+
+
+def test_transcript_line_nested_too_deep_is_read_like_a_torn_line(seam):
+    """The call's line nested too deep places no call, as a torn line does,
+    so the end-at-5 fallback applies."""
+    import acceptance_stall_gate as gate
+
+    first = _ids("a", 5)
+    path = seam.root / "transcript.jsonl"
+    deep = "[" * 200_000 + "]" * 200_000
+    path.write_text("".join(
+        '{"type": "assistant", "deep": %s, "message": {"id": "msg_A", "content": '
+        '[{"type": "tool_use", "id": "%s", "input": {}}]}}\n' % (deep, tool_use_id)
+        for tool_use_id in first
+    ), encoding="utf-8")
+    torn = seam.root / "torn.jsonl"
+    torn.write_text('{"type": "assistant", "id": "%s"\n' % first[0], encoding="utf-8")
+    for transcript in (path, torn):
+        assert gate.assistant_message(
+            {"tool_use_id": first[0], "transcript_path": str(transcript)}
+        ) is None
+    shapes = [
+        _shape(seam.invoke(extra={"tool_use_id": tool_use_id, "transcript_path": str(path)}))
+        for tool_use_id in first
+    ]
+    assert shapes == ["allow", "allow", "deny", "deny", "end"]
+
+
+def test_assistant_message_is_read_only_from_a_regular_file(seam):
+    import acceptance_stall_gate as gate
+
+    tool_use_id = _ids("a", 1)[0]
+    path = _transcript(seam, [("msg_A", [tool_use_id])])
+    assert gate.assistant_message(
+        {"tool_use_id": tool_use_id, "transcript_path": str(path)}
+    ) == "msg_A"
+    # A later assistant line of another message that only quotes the id.
+    with path.open("a", encoding="utf-8") as transcript:
+        transcript.write(json.dumps({"type": "assistant", "message": {"id": "msg_Q", "content": [
+            {"type": "tool_use", "id": "toolu_other0000000000", "input": {"note": tool_use_id}},
+        ]}}) + "\n")
+    assert gate.assistant_message(
+        {"tool_use_id": tool_use_id, "transcript_path": str(path)}
+    ) == "msg_A"
+    fifo = seam.root / "fifo.jsonl"
+    os.mkfifo(fifo)
+    started = time.monotonic()
+    assert gate.assistant_message(
+        {"tool_use_id": tool_use_id, "transcript_path": str(fifo)}
+    ) is None
+    assert time.monotonic() - started < 5
+    # A line that is not the call's tool_use block, or not an assistant line.
+    path.write_text(
+        json.dumps({"type": "user", "message": {"id": "msg_U", "content": [
+            {"type": "tool_use", "id": tool_use_id}]}}) + "\n"
+        + "{not json " + f'"id":"{tool_use_id}"' + "\n",
+        encoding="utf-8",
+    )
+    assert gate.assistant_message(
+        {"tool_use_id": tool_use_id, "transcript_path": str(path)}
+    ) is None
+
+
+# --- HALT bookkeeping with a full ledger -----------------------------------------
+
+
+def test_full_ledger_keeps_halt_bookkeeping_free_up_to_its_own_bound(seam):
+    _fill_ledger(seam, 256)
+    stopped = seam.stall()
+    _allow(seam.invoke("TaskCreate", _HALT_TASK))
+    assert seam.stall() == stopped
+    for number in range(1, 8):
+        _allow(seam.invoke("TaskCreate", dict(_HALT_TASK, subject=f"[HALT]: {number}")))
+    # The ninth signal task is past the bound of eight per pending set.
+    _terminal(seam.invoke("TaskCreate", dict(_HALT_TASK, subject="[HALT]: 9")))
+    assert seam.count() == 4
+
+
+def test_full_ledger_bounds_all_halt_bookkeeping_together(seam):
+    import acceptance_stall_gate as gate
+
+    _fill_ledger(seam, 256)
+    state = json.loads(seam.state_path.read_text(encoding="utf-8"))
+    state[LEAD_TYPE]["acceptance_ledger"]["keys"] += [
+        ["signal-edge", str(number), "1", 0]
+        for number in range(gate._SIGNAL_KEYS_PAST_FULL)
+    ]
+    seam.write_state(state)
+    _terminal(seam.invoke("TaskCreate", _HALT_TASK))
+
+
+def test_edit_of_a_teachback_in_the_middle_of_the_set_is_predicted(seam):
+    import acceptance_stall_gate as gate
+
+    snapshot = gate.take_snapshot(TEAM, tasks_base_dir=str(seam.config / "tasks"))
+    pending = gate._pending_among(snapshot.tasks.values(), TEAM)
+    edit = {"metadata": {"teachback_submit": _submission("changed")}}
+    predicted = gate.edited_signature(dict(edit, taskId="103"), snapshot, pending, TEAM)
+    seam.land("103", **edit)
+    assert predicted == seam.pending_signature()
+
+
+def test_denied_edit_marks_nothing_even_when_its_change_lands_otherwise(seam):
+    """Under the stop an edit is denied and did not run; if the same change
+    then reaches the store some other way, it is not the lead's, and the
+    stop is cleared."""
+    _allow(seam.invoke())
+    _allow(seam.invoke())
+    assert _denied(seam.invoke("TaskUpdate", {"taskId": "101", "subject": "renamed"}))
+    assert "edited" not in seam.stall()
+    seam.land("101", subject="renamed")
+    assert _counted_from(seam) == 1
+
+
+def test_refused_decision_spends_an_attempt_and_the_fourth_is_counted(seam):
+    """A decision another hook refuses never lands, so the task's file does
+    not change: each refusal spends one of its three free attempts and the
+    fourth is a counted call, so a decision refused every time cannot stay
+    free for ever."""
+    accept = seam.accept_input("101")
+    for _ in range(3):
+        _allow(seam.invoke("TaskUpdate", accept))  # refused elsewhere; nothing lands
+        assert seam.count() == 0
+    proc = seam.invoke("TaskUpdate", accept)
+    assert seam.count() == 1
+    assert "this accept of Task #101 was counted" in _context(proc)

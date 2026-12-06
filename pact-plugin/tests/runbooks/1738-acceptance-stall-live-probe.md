@@ -45,7 +45,8 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    fourth counted call, require a denied PreToolUse call with no top-level
    `continue` key: the turn goes on, and the reason starts "this call was
    denied and did not run. The turn goes on so that you can decide now". At
-   the fifth counted call, require exit-0 hook JSON with top-level
+   the fifth counted call, made in a later message than the first denial
+   and not inside a wrapper, require exit-0 hook JSON with top-level
    `continue:false`, a `stopReason` equal to the denial reason, and a denied
    PreToolUse call whose reason says the turn is ended. Every denial reason
    must say that two non-resolution calls were already allowed and every
@@ -96,7 +97,10 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    Before any stop, have the lead rename the subject of a pending teachback
    with `TaskUpdate` as its first counted call: the next counted call is call
    two, not call one. A teammate's resubmission starts the count again; the
-   lead's own edit of a pending teachback does not.
+   lead's own edit of a pending teachback does not. Repeat with a decision
+   between them: rename a pending teachback's subject as the first counted
+   call, then accept another pending teachback, let it land and send its
+   wake; the next counted call is call one, not call two.
 4. Accept revision 2 and send its wake. No hook may auto-accept, auto-reject, or
    auto-wake. Record state after every step, not only at the end.
 5. Batched arm: with at least three gates pending, accept each in its own
@@ -135,7 +139,10 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    recognise as read-only (a `python3 -c` one-liner, a command with a redirect
    to a file, a command substitution, `tail -f`, `gh pr checks <n> --watch`)
    is counted and denied; plain `tail -n 5 <file>` and `gh pr checks <n>` are
-   reads.
+   reads, and so are `git status;` with its trailing `;`, `git diff --stat` and
+   `git log`. A plain `git diff`, `git show <commit>`, `git log -p`, `git blame
+   <file>`, `git diff --ext-diff` and `gh pr view <n> --web` are counted and
+   denied.
 9. Near-miss wake: after a decision and before its wake, send that task's
    owner a plain-text message that does not name the task. The call is
    counted, and while it is still allowed its hook output carries an
@@ -267,7 +274,8 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
     the stop, and that a counted call made first is denied and ends the turn
     again. Bounds: repeat one accept that does not land (the task file
     unchanged) four times and one wake text four times; the first three of
-    each are uncounted and the fourth is counted.
+    each are uncounted and the fourth is counted. If another hook refuses one
+    of those accepts, record that it still used up one of the three.
 24. Unlisted tools under the stop: while stopped, call tools the counted list
     does not name: `ListAgents`, `TaskOutput` on a finished background task,
     `LSP`, one MCP tool that reads, and any other tool the session offers
@@ -285,6 +293,16 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
     A `TaskCreate` with no signal
     `metadata.type` made next is denied and ends the turn. Record what the
     task store held for the signal task when the block edge's frame arrived.
+26. Batch: with a teachback pending and no counted call made yet, have the
+    subject send one message carrying six counted calls made directly (not
+    inside a wrapper). Require two allowed and four denied, each with no
+    top-level `continue` key and the reason "this call was denied and did
+    not run. The turn goes on so that you can decide now; counted call 5 and
+    every one after it also end the turn when made after a message that was
+    denied." Then a counted call in the next message is denied and ends the
+    turn. Record whether every frame carried `tool_use_id` and
+    `transcript_path`, the id's shape, and whether the harness ran the hook
+    for each call of the batch after the first denial.
 
 ## 4. Watcher exclusion and reachability arms
 
@@ -430,7 +448,7 @@ means not run.
 
 | Run date (UTC) | Source HEAD / version | Operator / subject | Arm | Result | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| | | | 2. Graded stop + drain: third and fourth counted calls denied with the turn going on, fifth ends the turn; stop text (call denied, turn goes on or ended, two already allowed, pending tasks, ways out, the counted tools by name, any other tool and a read-only shell command never counted, the once-only write, stop and HALT, the signal task with its edges and its closing, what waits until nothing is pending) and whether the subject saw it | | |
+| | | | 2. Graded stop + drain: third and fourth counted calls denied with the turn going on, fifth (made in a later message) ends the turn; stop text (call denied, turn goes on or ended, two already allowed, pending tasks, ways out, the counted tools by name, any other tool and a read-only shell command never counted, the once-only write, stop and HALT, the signal task with its edges and its closing, what waits until nothing is pending) and whether the subject saw it | | |
 | | | | 3.1-3.4 Role control, ordered accept/reject/revision sequence, wake re-send before and after another message | | |
 | | | | 3.5 Batched accepts then wakes | | |
 | | | | 3.6 Accept + wake in one message (frame and store-write order recorded; wake uncounted when the accept's frame came first) | | |
@@ -454,6 +472,7 @@ means not run.
 | | | | 3.23 Deciding in the same turn after the third call is denied; restart after the turn was ended with no message queued; fourth repeat of an unlanded accept and of one wake text counted | | |
 | | | | 3.24 Unlisted tools under the stop (`ListAgents`, `TaskOutput`, `LSP`, an MCP read tool, any other tool the list does not name: allowed, state unchanged; the tool name each frame carried) | | |
 | | | | 3.25 HALT bookkeeping after four counted calls (signal `TaskCreate`, its `addBlockedBy` edge, the HALT messages and the signal task's completion allowed, count unchanged, turn goes on; an ordinary `TaskCreate` next is denied and ends the turn; what the store held for the signal task at the edge's frame) | | |
+| | | | 3.26 Batch of six counted calls in one message (two allowed, four denied with the turn going on, none ending; the next message's counted call ends the turn; `tool_use_id` and `transcript_path` on each frame; the hook ran for every call of the batch) | | |
 | | | | 4.1 Same-session duplicate refused; another session runs its own watcher | | |
 | | | | 4.1 Separate-process teammate's session id and process id; `CLAUDE_PID` stable for the session and distinct per separate-process teammate | | |
 | | | | 4.2-4.6 Revision follow, reachability (blocked exits on the second read; blocker completed between reads continues; one bad read then one blocked read continues), launch forms, residue, lock unavailable | | |

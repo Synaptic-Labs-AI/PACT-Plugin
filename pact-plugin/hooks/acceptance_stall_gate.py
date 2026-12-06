@@ -22,19 +22,23 @@ pending, each bounded by keys in one ledger kept for the pending set:
   that never lands does not stay free; one further metadata change per task
   is free once, unless it would change a pending teachback's submission,
   revision, owner, subject or status. That write is counted: as one of the
-  first two counted calls it runs, and the count goes on from there, also
-  when the write makes the pending set another one (an owner change does
-  not; a removed owner, a subject, status, submission or revision change
-  does); from the third counted call it is denied, so it cannot clear a stop
-  that is in force. A pending set that changes with no such write before it
-  starts the count again. Of a task whose file cannot be read, one write and
-  one delete of a pending teachback are free. A full ledger never counts a
-  decision.
+  first two counted calls it runs, and at the next counted call the count
+  goes on from there, once, if the pending set is then exactly the one this
+  hook worked out the write leaves (an owner change leaves it as it was; a
+  removed owner, a subject, status, submission or revision change makes it
+  another one). A decision drawn in between, or any other change of the
+  pending set, starts the count again, and so does a write whose result
+  this hook cannot work out (a field it does not model, metadata that is no
+  object). From the third counted call the write is denied, so it cannot
+  clear a stop that is in force. A pending set that changes with no such
+  write before it starts the count again. Of a task whose file cannot be
+  read, one write and one delete of a pending teachback are free. A full
+  ledger never counts a decision.
 - HALT and blocker bookkeeping: a TaskCreate of a signal task (metadata.type
   "algedonic" or "blocker"), eight per pending set; a TaskUpdate that
   completes a signal task, once per task; and a TaskUpdate that only adds
   blockedBy or blocks edges to or from a signal task, once per task and edge
-  list.
+  list. A full ledger still takes these, up to 24 of them in all.
 - SendMessage: the wake for decided tasks of its recipient that it names, at
   most three sends per decision and within an hour of it; a HALT, once per
   teammate, and once per other recipient for at most eight of them (a HALT
@@ -43,8 +47,14 @@ pending, each bounded by keys in one ledger kept for the pending set:
 Every other call of a listed tool is counted. The third and fourth counted
 calls are denied and the turn goes on, so a lead that already holds the
 payload can decide in the same turn; the fifth and every later one are denied
-and end the turn. Nothing in this hook starts the next turn: a
-turn that ended with no teammate message queued waits for the user.
+and end the turn, once a denial was returned in an earlier assistant message.
+Calls of the message that made the first denial (several calls sent together)
+are denied and leave the turn running. A call is placed in its message by its
+tool_use_id in the transcript; a call made inside a wrapper, or one not found
+there, cannot be placed, and it, or any call after such a call's denial, ends
+the turn from the fifth counted call as before. Nothing in this hook starts
+the next turn: a turn that ended with no teammate message queued waits for the
+user.
 
 Each task file is read once per call, into one snapshot every rule uses, so a
 file cannot be unreadable for one check and readable for the next. A pending
@@ -67,6 +77,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import time
 from typing import NamedTuple
@@ -77,6 +88,11 @@ _MAX_NON_RESOLUTION = 3
 _END_TURN_AT = 5
 # How often one decision on an unchanged task file, and one decision's wake,
 # are free: the call itself and two retries after a failure no hook frame shows.
+# A decision another hook or the user refuses uses one up too, and the fourth
+# is counted: handoff_ordering_gate refuses an accept that also carries a
+# specialist owner and addBlockedBy, and bootstrap_gate refuses every call when
+# it fails to load. A refund would keep a decision refused every time free for
+# ever.
 _MAX_ATTEMPTS = 3
 # Free HALTs to recipients that resolve to no teammate, per pending set.
 _MAX_OTHER_HALTS = 8
@@ -108,6 +124,14 @@ _COUNTED_TOOL_NAMES = (
 _COUNTED_TOOLS = frozenset(_COUNTED_TOOL_NAMES)
 # Free signal tasks (HALT, blocker) per pending set.
 _MAX_SIGNAL_TASKS = 8
+# HALT and blocker bookkeeping keys a full ledger still takes: eight creates,
+# eight closes and eight edge lists.
+_SIGNAL_KEYS_PAST_FULL = 3 * _MAX_SIGNAL_TASKS
+# Assistant messages that made a denial, kept per episode.
+_MAX_DENIAL_MESSAGES = 4
+# How much of the end of the transcript is searched for a call's message.
+_TRANSCRIPT_TAIL_BYTES = 4 * 1024 * 1024
+_TOP_LEVEL_TOOL_USE_ID = re.compile(r"toolu_[A-Za-z0-9]{8,80}")
 # Wrappers, never counted and never denied: each tool call made inside one
 # fires its own frame and is judged there, the harness adds Poll calls the lead
 # did not choose, and a lead that reaches every tool through a wrapper could
@@ -362,7 +386,9 @@ def _git_reads(args: list) -> bool:
         return False
     verb, rest = args[0], args[1:]
     if verb in _GIT_READS:
-        return True
+        return not _git_runs_a_driver(verb, rest) and not any(
+            _git_runs_a_program(verb, arg) for arg in rest
+        )
     if verb in ("worktree", "stash"):
         return rest == ["list"]
     if verb == "config":
@@ -375,7 +401,74 @@ def _git_reads(args: list) -> bool:
     return flags is not None and all(arg in flags for arg in rest)
 
 
+# Options that make git print a patch, which runs the drivers below, and
+# options that print only names or counts, which run neither.
+_GIT_PATCH_OPTIONS = re.compile(
+    r"-[pumc]|-U\d*|--patch.*|--cc|--word-diff.*|--color-words.*|--unified.*"
+)
+_GIT_NO_PATCH_OPTIONS = re.compile(
+    r"--(?:stat|dirstat)(?:=.*)?|--numstat|--shortstat|--name-only|--name-status"
+    r"|--raw|--summary"
+)
+
+
+def _git_prints_a_patch(rest: list, default: bool) -> bool:
+    if any(_GIT_PATCH_OPTIONS.fullmatch(arg) for arg in rest):
+        return True
+    if any(_GIT_NO_PATCH_OPTIONS.fullmatch(arg) for arg in rest):
+        return False
+    return default
+
+
+# git status, and every diff against the working tree, run a clean filter the
+# repository configures; that is not counted (lead ruling). Planting one takes a
+# filter driver plus an attribute in the repository, and the clean filters
+# honest repositories use only write to git's own store.
+def _git_runs_a_driver(verb: str, rest: list) -> bool:
+    """True for a read that prints a patch or blames a file, so that git runs
+    the external diff program or textconv filter the repository may configure:
+    diff and show unless only names or counts are asked for, log with a patch,
+    and blame. --no-ext-diff and --no-textconv together stop both for diff,
+    show and log; --no-textconv alone for blame. A clean filter is not
+    counted; see the comment above."""
+    stopped = "--no-ext-diff" in rest and "--no-textconv" in rest
+    if verb == "diff":
+        return not stopped and _git_prints_a_patch(rest, True)
+    if verb == "blame":
+        return "--no-textconv" not in rest
+    if verb == "show":
+        # -s and --no-patch print no diff; REV:path names a blob, shown as is.
+        words = [arg for arg in rest if not arg.startswith("-")]
+        return not (
+            stopped
+            or "-s" in rest
+            or "--no-patch" in rest
+            or (words and all(":" in word for word in words))
+        ) and _git_prints_a_patch(rest, True)
+    if verb == "log":
+        return not stopped and _git_prints_a_patch(rest, False)
+    return False
+
+
+def _git_runs_a_program(verb: str, arg: str) -> bool:
+    """True for an option that asks a read to run a configured program: an
+    external diff driver, a textconv filter, or a command to execute. blame
+    and cat-file complete a prefix of a long option."""
+    name = arg.split("=", 1)[0]
+    if name in ("--ext-diff", "--textconv") or name.startswith("--exec"):
+        return True
+    # git takes an option's exact name over an abbreviation of a longer one.
+    if name in ("--text", "--filter"):
+        return False
+    return verb in ("blame", "cat-file") and len(name) >= 4 and (
+        "--textconv".startswith(name) or "--filters".startswith(name)
+    )
+
+
 def _gh_reads(args: list) -> bool:
+    # --web opens a browser, as -w does alone or among other short flags.
+    if any(arg.split("=", 1)[0] == "--web" or re.fullmatch(r"-[A-Za-z]*w[A-Za-z]*", arg) for arg in args):
+        return False
     if args[:1] == ["api"]:
         # A method or a field makes the request something other than a GET.
         return len(args) > 1 and not any(
@@ -490,6 +583,9 @@ def read_only_command(command: object, cwd: object = None) -> bool:
     if not isinstance(command, str):
         return False
     tokens = _shell_words(_NULL_REDIRECT.sub(" ", command))
+    # A ";" that ends the command ends the list and runs nothing after it.
+    if tokens and tokens[-1] == (";", True):
+        tokens.pop()
     if not tokens:
         return False
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
@@ -824,13 +920,19 @@ def _current_stall(value: object, team: str, signature: str) -> bool:
 
 def _stall_for(current: object, team: str, signature: str, owners: dict | None) -> dict:
     """The record of this pending set. A missing or invalid record, another
-    team's, or another pending set's starts a new episode; after the lead's
-    own edit of a pending teachback the new episode keeps the count, once, so
-    that the edit does not buy further counted calls."""
+    team's, or another pending set's starts a new episode. After the lead's own
+    edit of a pending teachback the new episode keeps the count, once, but only
+    for the pending set that edit was seen to leave, so that the edit does not
+    buy further counted calls and a change anyone else makes still starts the
+    count again."""
     if _current_stall(current, team, signature):
         return current
     new = _new_stall(team, signature, owners)
-    if _valid_stall(current) and current["team"] == team and current.get("edited") is True:
+    if (
+        _valid_stall(current)
+        and current["team"] == team
+        and current.get("edited") == signature
+    ):
         new["count"] = current["count"]
     return new
 
@@ -841,22 +943,52 @@ def advance_stall(
     team: str,
     signature: str,
     owners: dict | None = None,
-    edit: bool = False,
+    edit: str | None = None,
 ) -> tuple[dict, bool]:
     """Advance one counted call, returning the new state and whether the call
-    is denied. A record at the last count stays there. edit marks the lead's
-    own edit of a pending teachback for the next call; a call that is denied
-    did not run and leaves no mark, so a stop is still cleared by any change
-    of the pending set.
+    is denied. A record at the last count stays there. edit is the signature
+    of the pending set the lead's own edit of a pending teachback leaves, and
+    marks it for the next call; a call that is denied did not run and leaves
+    no mark, so a stop is still cleared by any change of the pending set.
     """
     current = _stall_for(current, team, signature, owners)
     new = dict(current)
     new["count"] = min(_END_TURN_AT, current["count"] + 1)
     new["stopped"] = new["count"] >= _MAX_NON_RESOLUTION
     new.pop("edited", None)
-    if edit and not new["stopped"]:
-        new["edited"] = True
+    if edit is not None and not new["stopped"]:
+        new["edited"] = edit
     return new, new["stopped"]
+
+
+def ends_turn(stall: dict, message: str | None) -> bool:
+    """True when this counted call, at the last count, also ends the turn:
+    when a denial was already returned in an earlier assistant message, so
+    the lead has read one. Calls of the message that made the first denial
+    are denied and leave the turn running. A call whose message cannot be
+    told (message None), or after a denial whose message could not be told,
+    ends the turn as soon as the count reaches the last one."""
+    if stall["count"] < _END_TURN_AT:
+        return False
+    denied_in = stall.get("denied_in")
+    if message is None or not isinstance(denied_in, list):
+        return True
+    return any(earlier != message for earlier in denied_in)
+
+
+def note_denial(stall: dict, message: str | None) -> dict:
+    """The record with this denied call's assistant message noted, keeping
+    the last few distinct ones; None stands for a message that could not be
+    told. With no list, every denial so far is of such a message: a record
+    never told a message stays as it is."""
+    denied_in = stall.get("denied_in")
+    if isinstance(denied_in, list):
+        held = [earlier for earlier in denied_in if earlier != message]
+    elif message is None:
+        return stall
+    else:
+        held = [] if stall["count"] == _MAX_NON_RESOLUTION else [None]
+    return dict(stall, denied_in=(held + [message])[-_MAX_DENIAL_MESSAGES:])
 
 
 def _fail_open(stage: str, error: object) -> None:
@@ -919,13 +1051,17 @@ def _draw(
     limit: int = 1,
     group_limit: int = 0,
     capped: bool = True,
+    decision: bool = False,
 ) -> bool:
     """Take a key from the ledger of this pending set, at most limit times.
     False when the key is used up, the ledger is full (for a capped key), or
     group_limit keys with the same first item were already taken: the call is
-    then counted like any other. Another pending set starts an empty ledger.
-    The pending set is recorded with the first key, so a pending file that
-    turns unreadable afterwards is still the same set and keeps this ledger."""
+    then counted like any other. A full ledger still takes HALT and blocker
+    bookkeeping keys, up to their own bound. Another pending set starts an
+    empty ledger. The pending set is recorded with the first key, so a pending
+    file that turns unreadable afterwards is still the same set and keeps this
+    ledger. A decision drops the mark of the lead's own edit: the count is
+    not kept across a decision."""
     signature = _signature(pending)
 
     def apply(data: dict, section: dict, agent_key: str):
@@ -938,16 +1074,22 @@ def _draw(
             None,
         )
         group = sum(1 for held in keys if isinstance(held, list) and held[:1] == key[:1])
-        if (
-            slot is None
-            or (capped and len(keys) >= _MAX_LEDGER_KEYS)
-            or (group_limit and group >= group_limit)
-        ):
+        signals = sum(
+            1 for held in keys
+            if isinstance(held, list) and str(held[:1] and held[0]).startswith("signal-")
+        )
+        full = capped and len(keys) >= _MAX_LEDGER_KEYS and not (
+            str(key[0]).startswith("signal-") and signals < _SIGNAL_KEYS_PAST_FULL
+        )
+        if slot is None or full or (group_limit and group >= group_limit):
             return json.dumps(data), False, False
         new_section = dict(section)
         new_section[_LEDGER_FIELD] = {"signature": signature, "keys": keys + [slot]}
+        current = section.get("acceptance_stall")
+        if decision and isinstance(current, dict) and "edited" in current:
+            current = {name: value for name, value in current.items() if name != "edited"}
         new_section["acceptance_stall"] = _stall_for(
-            section.get("acceptance_stall"),
+            current,
             team,
             signature,
             {entry.task_id: entry.owner for entry in pending},
@@ -1226,18 +1368,127 @@ def _with_kept(
     return sorted(pending + kept)
 
 
+# What a TaskUpdate sets on a task, as the store applies it. Edges change no
+# pending set.
+_EDIT_FIELDS = ("owner", "subject", "status", "description", "activeForm")
+_EDIT_IGNORED = frozenset({"taskId", "addBlocks", "addBlockedBy"})
+
+
+def edited_signature(
+    tool_input: dict,
+    snapshot: Snapshot,
+    pending: list[PendingTeachback],
+    member_team: str,
+) -> str | None:
+    """The signature of the pending set the lead's TaskUpdate of a pending
+    teachback leaves once it lands, or None when it cannot be told: a field
+    this hook does not model, metadata that is not an object, or a task file
+    that cannot be read. None keeps no count."""
+    from shared import task_utils
+
+    task_id = task_utils.normalize_task_id(tool_input.get("taskId"))
+    stem = snapshot.by_id.get(task_id)
+    metadata = tool_input.get("metadata", {})
+    if (
+        stem is None
+        or not set(tool_input) <= _EDIT_IGNORED.union(_EDIT_FIELDS, {"metadata"})
+        or not isinstance(metadata, dict)
+    ):
+        return None
+    try:
+        task = json.loads(json.dumps(snapshot.tasks[stem]))
+    except (ValueError, RecursionError):
+        return None
+    for field in _EDIT_FIELDS:
+        if field in tool_input:
+            task[field] = tool_input[field]
+    held = task.get("metadata")
+    held = dict(held) if isinstance(held, dict) else {}
+    for key, value in metadata.items():
+        if value is None:
+            held.pop(key, None)
+        else:
+            held[key] = value
+    task["metadata"] = held
+    after = [] if task.get("status") == "deleted" else _pending_among([task], member_team)
+    return _signature(sorted(
+        [entry for entry in pending if entry.task_id != task_id] + after
+    ))
+
+
+def assistant_message(frame: dict) -> str | None:
+    """The id of the assistant message that made this call, read from the
+    end of the transcript, or None when it cannot be told: a call made inside
+    a wrapper (its id is not the model's), no readable transcript, or a call
+    not found near its end."""
+    tool_use_id = frame.get("tool_use_id")
+    path = frame.get("transcript_path")
+    if (
+        not isinstance(tool_use_id, str)
+        or not _TOP_LEVEL_TOOL_USE_ID.fullmatch(tool_use_id)
+        or not isinstance(path, str)
+        or not os.path.isabs(path)
+    ):
+        return None
+    try:
+        # Opened without blocking, and read only when it is a regular file:
+        # a FIFO in its place would hold the call open.
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(descriptor, "rb") as transcript:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return None
+            transcript.seek(0, os.SEEK_END)
+            transcript.seek(max(0, transcript.tell() - _TRANSCRIPT_TAIL_BYTES))
+            tail = transcript.read(_TRANSCRIPT_TAIL_BYTES)
+    except OSError:
+        return None
+    needle = f'"{tool_use_id}"'.encode()
+    end = len(tail)
+    while True:
+        found = tail.rfind(needle, 0, end)
+        if found < 0:
+            return None
+        start = tail.rfind(b"\n", 0, found) + 1
+        stop = tail.find(b"\n", found)
+        line = tail[start: None if stop < 0 else stop]
+        end = start
+        try:
+            entry = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        body = entry.get("message")
+        if (
+            entry.get("type") == "assistant"
+            and isinstance(body, dict)
+            and isinstance(body.get("id"), str)
+            and body["id"]
+            and isinstance(body.get("content"), list)
+            and any(
+                isinstance(block, dict)
+                and block.get("type") == "tool_use"
+                and block.get("id") == tool_use_id
+                for block in body["content"]
+            )
+        ):
+            return body["id"]
+
+
 def _advance_persisted(
     frame: dict,
     team: str,
     pending: list[PendingTeachback],
     snapshot: Snapshot,
     wake_input: dict | None = None,
-    edit: bool = False,
+    edit: str | None = None,
+    message=lambda: None,
 ) -> tuple[str, list[str]]:
     """Count this call unless it is a credited wake. Returns "" for a call
     that runs, "deny" for one that is denied and "end" for one that also ends
     the turn, and for a counted message the recipient's decided tasks whose
-    wake is still unsent."""
+    wake is still unsent. message gives the id of the assistant message that
+    made this call, or None; it is asked only for a denied call."""
     signature = _signature(pending)
 
     def apply(data: dict, section: dict, agent_key: str):
@@ -1272,9 +1523,11 @@ def _advance_persisted(
             owners={entry.task_id: entry.owner for entry in pending},
             edit=edit,
         )
-        terminal = (
-            "end" if new["count"] >= _END_TURN_AT else "deny" if denied else ""
-        )
+        terminal = ""
+        if denied:
+            made_in = message()
+            terminal = "end" if ends_turn(new, made_in) else "deny"
+            new = note_denial(new, made_in)
         new_section = dict(section, acceptance_stall=new)
         if wake_input is not None:
             # A denied message was never sent, so it retires nothing.
@@ -1375,7 +1628,8 @@ def terminal_reason(pending: list[PendingTeachback], ended: bool = True) -> str:
         head = (
             "this call was denied and did not run. The turn goes on so that "
             f"you can decide now; counted call {_END_TURN_AT} and every one "
-            "after it also end the turn. "
+            "after it also end the turn when made after a message that was "
+            "denied. "
         )
     return "PACT acceptance-stall: " + head + _stop_account(pending)
 
@@ -1510,7 +1764,13 @@ def _free(frame: dict, team: str, pending, snapshot, tool_name, tool_input) -> b
     write = authority_write(tool_name, tool_input, snapshot, pending)
     # A full ledger never makes a decision a counted call: the decision is
     # what changes the pending set.
-    if write is not None and once(write.key, write.limit, capped=not write.decision):
+    if write is not None and (
+        not pending
+        or _draw(
+            frame, team, pending, write.key, write.limit,
+            capped=not write.decision, decision=bool(write.decision),
+        )
+    ):
         if write.credited:
             _record_decision(frame, team, write)
         return True
@@ -1636,14 +1896,17 @@ def main() -> int:
         # a task is the lead's to do.
         from shared import task_utils
 
-        edit = (
+        edit = None
+        if (
             tool_name == "TaskUpdate"
             and write is None
             and task_utils.normalize_task_id(tool_input.get("taskId"))
             in {entry.task_id for entry in pending}
-        )
+        ):
+            edit = edited_signature(tool_input, snapshot, pending, identity.member_team)
         terminal, unsent = _advance_persisted(
-            frame, team, pending, snapshot, wake_input=wake_input, edit=edit
+            frame, team, pending, snapshot, wake_input=wake_input, edit=edit,
+            message=lambda: assistant_message(frame),
         )
         notice = near_miss_notice(wake_input.get("to"), unsent) if unsent else ""
         if write is not None and write.decision:
