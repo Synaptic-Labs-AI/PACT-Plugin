@@ -16,14 +16,16 @@ Used by: the lead's arm command (supplied ready-to-run by
          hooks/wait_filler_gate.py tier-3 outlet); hooks/shared/wait_target.py
          (predicate registry + one-pass evaluation); tests/test_pact_wait.py.
 
-Exit contract (loud by design; the watch outcomes are 0, 3 and 4 — 2 and 1
-belong to argument parsing and crashes):
+Exit contract (loud by design; the watch outcomes are 0, 3, 4 and 5 — 2
+and 1 belong to argument parsing and crashes):
     0  FIRED — the deliverable is present (checked before the first sleep,
-       so a watcher armed after delivery fast-exits here)
+       so a watcher armed after delivery fast-exits here, and before the
+       DUPLICATE answer, so a re-arm on a delivered target exits 0 even
+       while another watcher still holds it)
     3  EXPIRED — the watch RAN to completion and the deadline passed with
        the deliverable absent
     4  TERMINAL — the watch cannot do its job at all: an unknown
-       predicate, an unusable team/task target, a live duplicate, an absent
+       predicate, an unusable team/task target, an absent
        blocked or reachability-unknown HANDOFF, or a task file that is absent,
        unreadable or unparseable on two consecutive reads. A blocked or
        reachability-unknown HANDOFF (a blocker that is open, or whose
@@ -31,6 +33,8 @@ belong to argument parsing and crashes):
        file itself: a blocker's completion may still be landing on disk
        when the watcher is armed. Blocked reads are counted on their own:
        a bad read followed by one blocked read does not end the watch
+    5  DUPLICATE — a live watcher from the same launching session already
+       holds the target; no polling started and the holder is untouched
     2  usage error — missing/invalid CLI arguments (argparse; caller bug,
        surfaces before any watching starts)
     1  unexpected runtime error — an uncaught exception escapes with its
@@ -145,6 +149,7 @@ _HOLDER_TIME_SHAPE = re.compile(r"[0-9T:.+-]{1,40}\Z")
 EXIT_FIRED = 0
 EXIT_EXPIRED = 3
 EXIT_TERMINAL = 4
+EXIT_DUPLICATE = 5
 
 
 def _positive_float(text: str) -> float:
@@ -181,7 +186,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pact_wait.py",
         description="Watch a task file for a deliverable; exit 0 when it "
-        "arrives, 3 on deadline expiry, 4 when the watch cannot run.",
+        "arrives, 3 on deadline expiry, 4 when the watch cannot run, 5 when "
+        "a live watcher already holds the target (DUPLICATE).",
         epilog=examples,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -305,6 +311,14 @@ def _reachability_details(evaluation, task_id) -> str:
     return details
 
 
+def _fired(team_name: str, task_id: str, predicate_name: str) -> int:
+    print(
+        f"pact-wait FIRED: predicate '{predicate_name}' satisfied "
+        f"for task {task_id} (team {team_name})"
+    )
+    return EXIT_FIRED
+
+
 def _poll_deliverable(
     team_name: str,
     task_id: str,
@@ -325,11 +339,7 @@ def _poll_deliverable(
             tasks_base_dir=tasks_base_dir, seen=seen,
         )
         if outcome == wait_target.EVAL_PRESENT:
-            print(
-                f"pact-wait FIRED: predicate '{predicate_name}' satisfied "
-                f"for task {task_id} (team {team_name})"
-            )
-            return EXIT_FIRED
+            return _fired(team_name, task_id, predicate_name)
         if outcome in _FIXED_FAILURES:
             print(
                 f"pact-wait TERMINAL: cannot watch task {task_id} "
@@ -549,6 +559,10 @@ def wait_for_deliverable(
                 held.append(path)
         # AlreadyLocked is itself an OSError: it must be matched first.
         except state_file.AlreadyLocked:
+            if wait_target.evaluate_target(
+                team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
+            ) == wait_target.EVAL_PRESENT:
+                return _fired(team_name, task_id, predicate_name)
             covered = wait_target.covered_revision_for_target(
                 team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
             )
@@ -571,7 +585,7 @@ def wait_for_deliverable(
                 f"{wait_target.holder_wait_command(path)}",
                 file=sys.stderr,
             )
-            return EXIT_TERMINAL
+            return EXIT_DUPLICATE
         except (OSError, RuntimeError) as fault:
             print(
                 f"pact-wait LOCK UNAVAILABLE: watching task {sanitized} "

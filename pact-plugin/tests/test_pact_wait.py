@@ -75,7 +75,11 @@ def test_exit_class_numbers_are_pinned():
     assert pact_wait.EXIT_TERMINAL == 4
     # 1 and 2 are owned by crash / usage and must never alias a watch outcome.
     assert pact_wait.EXIT_FIRED != 1 and pact_wait.EXIT_FIRED != 2
-    assert len({pact_wait.EXIT_FIRED, pact_wait.EXIT_EXPIRED, pact_wait.EXIT_TERMINAL}) == 3
+    assert pact_wait.EXIT_DUPLICATE == 5
+    assert len({
+        pact_wait.EXIT_FIRED, pact_wait.EXIT_EXPIRED,
+        pact_wait.EXIT_TERMINAL, pact_wait.EXIT_DUPLICATE,
+    }) == 4
 
 
 # --- predicate registry ----------------------------------------------------
@@ -1388,7 +1392,7 @@ def test_same_identity_contender_rejects_before_polling_and_revision_two_fires(
             command + ["--deadline", "1"],
             capture_output=True, text=True, env=env, timeout=120, check=False,
         )
-        assert contender.returncode == pact_wait.EXIT_TERMINAL
+        assert contender.returncode == pact_wait.EXIT_DUPLICATE
         diagnostic = contender.stderr
         assert "DUPLICATE" in diagnostic
         assert "team-a" in diagnostic
@@ -1426,7 +1430,8 @@ def test_composite_lock_paths_are_deduplicated(tmp_path, monkeypatch):
 def test_second_lock_contention_releases_the_first_lock(tmp_path, monkeypatch):
     config = tmp_path / "config"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
-    _write_task(tmp_path, "team-a", "7", _handoff_task("delivered"))
+    # Undelivered: a delivered target fires before the duplicate answer.
+    _write_task(tmp_path, "team-a", "7", {"metadata": {}})
     paths = pact_wait._watcher_lock_paths(
         "team-a", "7", "handoff", tasks_base_dir=str(tmp_path)
     )
@@ -1435,7 +1440,7 @@ def test_second_lock_contention_releases_the_first_lock(tmp_path, monkeypatch):
     with state_file.hold_lock_nonblocking(paths[1], config):
         assert pact_wait.wait_for_deliverable(
             "team-a", "7", "handoff", 1, tasks_base_dir=str(tmp_path)
-        ) == pact_wait.EXIT_TERMINAL
+        ) == pact_wait.EXIT_DUPLICATE
 
     with state_file.hold_lock_nonblocking(paths[0], config):
         pass
@@ -1479,7 +1484,7 @@ def test_replacement_directory_contender_rejects_before_polling(tmp_path, monkey
             command + ["--deadline", "1"],
             capture_output=True, text=True, env=env, timeout=120, check=False,
         )
-        assert contender.returncode == pact_wait.EXIT_TERMINAL, contender.stderr
+        assert contender.returncode == pact_wait.EXIT_DUPLICATE, contender.stderr
         assert "DUPLICATE" in contender.stderr
     finally:
         if incumbent.poll() is None:
@@ -1492,7 +1497,9 @@ def test_exception_releases_the_identity_for_a_consecutive_wait(
 ):
     _lock_world(tmp_path, monkeypatch)
     tasks_base = str(tmp_path / "tasks")
-    _write_task(tmp_path / "tasks", "team-a", "7", _handoff_task("next wait"))
+    # Undelivered while held, so the nested arm is a DUPLICATE and not a
+    # delivered re-arm; the handoff lands before the crash.
+    _write_task(tmp_path / "tasks", "team-a", "7", {"metadata": {}})
     real_evaluate = wait_target.evaluate_target
     while_held = []
 
@@ -1504,6 +1511,7 @@ def test_exception_releases_the_identity_for_a_consecutive_wait(
             while_held.append(pact_wait.wait_for_deliverable(
                 "team-a", "7", "handoff", 1, tasks_base_dir=tasks_base
             ))
+        _write_task(tmp_path / "tasks", "team-a", "7", _handoff_task("next wait"))
         raise RuntimeError("watcher crash")
 
     # Scoped to the crashing wait only; the config redirect above stays.
@@ -1513,7 +1521,7 @@ def test_exception_releases_the_identity_for_a_consecutive_wait(
             pact_wait.wait_for_deliverable(
                 "team-a", "7", "handoff", 1, tasks_base_dir=tasks_base
             )
-    assert while_held == [pact_wait.EXIT_TERMINAL]
+    assert while_held == [pact_wait.EXIT_DUPLICATE]
     assert pact_wait.wait_for_deliverable(
         "team-a", "7", "handoff", 1, tasks_base_dir=tasks_base
     ) == pact_wait.EXIT_FIRED
@@ -1810,10 +1818,13 @@ def test_different_identities_remain_independent_while_one_is_held(
     release = threading.Event()
     real_evaluate = wait_target.evaluate_target
 
+    holder_thread: list = []
+
     def controlled(team, task, predicate, **kwargs):
-        # Only the held watcher parks; every other identity reads its real file,
-        # under the same config root, so all of them compete for real locks.
-        if (team, task, predicate) != held:
+        # Only the held watcher's own thread parks; every other read, the
+        # refused contender's included, reads the real file under the same
+        # config root, so all of them compete for real locks.
+        if (team, task, predicate) != held or threading.current_thread() not in holder_thread:
             return real_evaluate(team, task, predicate, **kwargs)
         entered.set()
         assert release.wait(timeout=60)
@@ -1824,6 +1835,7 @@ def test_different_identities_remain_independent_while_one_is_held(
     first = threading.Thread(target=lambda: pact_wait.wait_for_deliverable(
         *held, 0.1, tasks_base_dir=str(tasks), poll_interval=0.01,
     ))
+    holder_thread.append(first)
     first.start()
     try:
         assert entered.wait(timeout=60)
@@ -1831,7 +1843,7 @@ def test_different_identities_remain_independent_while_one_is_held(
         # passes below are independence and not an absent lock.
         assert pact_wait.wait_for_deliverable(
             *held, 1, tasks_base_dir=str(tasks)
-        ) == pact_wait.EXIT_TERMINAL
+        ) == pact_wait.EXIT_DUPLICATE
         assert "pact-wait DUPLICATE" in capsys.readouterr().err
         for team, task, predicate in (
             ("team-a", "8", "handoff"),
@@ -1999,7 +2011,7 @@ def test_duplicate_tells_an_in_process_teammate_not_to_run_the_wait(
     with pact_wait._hold_watcher_lock(path, config):
         assert pact_wait.wait_for_deliverable(
             "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
-        ) == pact_wait.EXIT_TERMINAL
+        ) == pact_wait.EXIT_DUPLICATE
     diagnostic = capsys.readouterr().err
     flat = " ".join(diagnostic.split())
     assert (
@@ -2015,6 +2027,32 @@ def test_duplicate_tells_an_in_process_teammate_not_to_run_the_wait(
     assert wait_target.is_holder_wait_command(diagnostic.rstrip("\n").rsplit("\n", 1)[-1])
 
 
+def test_a_rearm_on_a_delivered_target_fires_while_another_watcher_holds_it(
+    tmp_path, monkeypatch, capsys
+):
+    """The deliverable is read before the DUPLICATE answer: with the lock
+    held and the handoff landed, a re-arm exits 0 and gets its own wake.
+    Matched control: the same held lock on an undelivered target is a
+    DUPLICATE, exit 5."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    with pact_wait._hold_watcher_lock(path, config):
+        assert pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
+        ) == pact_wait.EXIT_DUPLICATE == 5
+        assert "pact-wait DUPLICATE" in capsys.readouterr().err
+        _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
+        assert pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
+        ) == pact_wait.EXIT_FIRED
+    captured = capsys.readouterr()
+    assert "pact-wait FIRED" in captured.out
+    assert "DUPLICATE" not in captured.err
+
+
 def test_duplicate_names_the_holder_pid_and_lock_time(tmp_path, monkeypatch, capsys):
     """The holder record is written on acquire and echoed to a contender."""
     config, tasks_base = _lock_world(tmp_path, monkeypatch)
@@ -2027,7 +2065,7 @@ def test_duplicate_names_the_holder_pid_and_lock_time(tmp_path, monkeypatch, cap
         assert record["pid"] == os.getpid()
         assert pact_wait.wait_for_deliverable(
             "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
-        ) == pact_wait.EXIT_TERMINAL
+        ) == pact_wait.EXIT_DUPLICATE
     diagnostic = capsys.readouterr().err
     assert "DUPLICATE" in diagnostic
     assert f"holder pid {os.getpid()}, lock taken {record['locked_at']}" in diagnostic
@@ -2059,7 +2097,7 @@ def test_malformed_holder_record_reads_as_unknown(
         path.write_text(content, encoding="utf-8")
         assert pact_wait.wait_for_deliverable(
             "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
-        ) == pact_wait.EXIT_TERMINAL
+        ) == pact_wait.EXIT_DUPLICATE
     diagnostic = capsys.readouterr().err
     assert "(holder unknown)" in diagnostic
     assert "pwned" not in diagnostic and "`id`" not in diagnostic
@@ -2353,7 +2391,7 @@ def test_holder_still_present_after_the_pause_is_a_duplicate(
     """Matched control: a holder that keeps the lock through the one pause
     is a duplicate, refused after exactly that pause and no polling."""
     config, tasks_base = _lock_world(tmp_path, monkeypatch)
-    _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
     path = pact_wait._watcher_lock_path(
         "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
     )
@@ -2361,7 +2399,7 @@ def test_holder_still_present_after_the_pause_is_a_duplicate(
     with holder:
         assert pact_wait.wait_for_deliverable(
             "team-a", "7", "handoff", 5, tasks_base_dir=str(tasks_base)
-        ) == pact_wait.EXIT_TERMINAL
+        ) == pact_wait.EXIT_DUPLICATE
     assert pauses == [pact_wait._CONTENDED_RETRY_PAUSE_SECONDS]
     assert pact_wait._CONTENDED_RETRY_PAUSE_SECONDS <= 0.5
     assert "pact-wait DUPLICATE" in capsys.readouterr().err
@@ -2424,6 +2462,7 @@ def test_shared_holders_that_never_leave_are_refused_after_a_bounded_wait(
     """The wait for shared holders is bounded: a lock held shared through
     every pause is refused, after exactly the limit and no polling."""
     _config, tasks_base, path = _lock_arm(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
     fds = _shared_holders(path, 1)
     pauses = []
 
@@ -2435,7 +2474,7 @@ def test_shared_holders_that_never_leave_are_refused_after_a_bounded_wait(
     try:
         assert pact_wait.wait_for_deliverable(
             "team-a", "7", "handoff", 5, tasks_base_dir=str(tasks_base)
-        ) == pact_wait.EXIT_TERMINAL
+        ) == pact_wait.EXIT_DUPLICATE
     finally:
         os.close(fds.pop())
     limit = pact_wait._SHARED_HOLDER_PAUSE_LIMIT
@@ -2453,6 +2492,7 @@ def test_a_watcher_arriving_behind_shared_holders_is_still_a_duplicate(
     from contextlib import ExitStack
 
     config, tasks_base, path = _lock_arm(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
     fds = _shared_holders(path, 1)
     pauses = []
     other = ExitStack()
@@ -2467,7 +2507,7 @@ def test_a_watcher_arriving_behind_shared_holders_is_still_a_duplicate(
     with other:
         assert pact_wait.wait_for_deliverable(
             "team-a", "7", "handoff", 5, tasks_base_dir=str(tasks_base)
-        ) == pact_wait.EXIT_TERMINAL
+        ) == pact_wait.EXIT_DUPLICATE
     assert pauses == [pact_wait._CONTENDED_RETRY_PAUSE_SECONDS] * 2
     assert "pact-wait DUPLICATE" in capsys.readouterr().err
 
@@ -2585,7 +2625,7 @@ def _await_incumbent_lock(monkeypatch, config, tasks_base, session, pid, *, proc
 @pytest.mark.parametrize(
     "contender,expected,phrase",
     [
-        (("session-one", "101"), pact_wait.EXIT_TERMINAL, "if you armed it, do not arm another"),
+        (("session-one", "101"), pact_wait.EXIT_DUPLICATE, "if you armed it, do not arm another"),
         (("session-two", "202"), pact_wait.EXIT_FIRED, "pact-wait FIRED"),
         (("session-one", "303"), pact_wait.EXIT_FIRED, "pact-wait FIRED"),
     ],
@@ -2599,7 +2639,7 @@ def test_duplicate_exclusion_is_per_launching_session(
     watch beside the incumbent, and the one delivery fires both."""
     config, tasks_base = tmp_path / "config", tmp_path / "tasks"
     _write_task(tasks_base, "team-a", "7", {"metadata": {}})
-    duplicate = expected == pact_wait.EXIT_TERMINAL
+    duplicate = expected == pact_wait.EXIT_DUPLICATE
     incumbent = _watch(
         tasks_base, _launcher_env(config, "session-one", "101"), _NO_EXPIRY, wait=False
     )
@@ -2645,7 +2685,7 @@ def test_unidentified_launchers_share_one_key(tmp_path, monkeypatch):
             monkeypatch, config, tasks_base, None, None, proc=incumbent
         )
         second = _watch(tasks_base, env, 0.5)
-        assert second.returncode == pact_wait.EXIT_TERMINAL, second.stderr
+        assert second.returncode == pact_wait.EXIT_DUPLICATE, second.stderr
         assert "DUPLICATE" in second.stderr
         assert "holder pid " in second.stderr
         assert "Its exit notifies only the agent that armed it" in second.stderr
@@ -2671,7 +2711,7 @@ def test_duplicate_line_ends_with_a_wait_that_returns_when_the_holder_exits(
             monkeypatch, config, tasks_base, "session-one", "101", proc=incumbent
         )
         second = _watch(tasks_base, env, 0.5)
-        assert second.returncode == pact_wait.EXIT_TERMINAL, second.stderr
+        assert second.returncode == pact_wait.EXIT_DUPLICATE, second.stderr
         command = second.stderr.rstrip("\n").rsplit("\n", 1)[-1]
         assert wait_target.is_holder_wait_command(command), second.stderr
         waiter = subprocess.Popen(

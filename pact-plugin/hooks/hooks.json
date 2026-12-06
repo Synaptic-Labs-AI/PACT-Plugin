@@ -78,7 +78,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/acceptance_stall_gate.py\"",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/acceptance_stall_launcher.py\"",
             "timeout": 15
           }
         ]

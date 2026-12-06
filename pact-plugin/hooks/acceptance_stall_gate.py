@@ -2,7 +2,8 @@
 """Contain lead turns that make no progress on valid pending teachbacks.
 
 Location: pact-plugin/hooks/acceptance_stall_gate.py
-Used by: hooks.json as an all-tool PreToolUse entry; the state shares
+Used by: acceptance_stall_launcher.py, the all-tool PreToolUse entry in
+hooks.json, which imports this module and calls main(); the state shares
 wait_filler_gate.py's locked per-session file. Acceptance and rejection remain
 lead actions; this hook only counts non-resolution calls and stops the turn.
 
@@ -76,14 +77,13 @@ module on its path needs.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
 import stat
 import sys
 import time
-from typing import NamedTuple
+from collections import namedtuple
 
 _ALLOW_OUTPUT = json.dumps({"suppressOutput": True})
 _MAX_NON_RESOLUTION = 3
@@ -211,18 +211,18 @@ _ORDERING = (
 )
 
 
-class PendingTeachback(NamedTuple):
-    task_id: str
-    revision: int
-    content_sha256: str
-    owner: str
+# namedtuple, not typing.NamedTuple: collections is loaded already by json,
+# and typing would add its import to every call this hook sees.
+class PendingTeachback(namedtuple("PendingTeachback", "task_id revision content_sha256 owner")):
+    __slots__ = ()
 
 
-class Snapshot(NamedTuple):
-    """Every task file of the team, as one pass over the directory read it."""
-    raw: dict    # file stem -> the file's bytes, or None when it could not be read
-    tasks: dict  # file stem -> the task object, for each file that parses
-    by_id: dict  # task id -> file stem, for each file that parses
+class Snapshot(namedtuple("Snapshot", "raw tasks by_id")):
+    """Every task file of the team, as one pass over the directory read it.
+    raw: file stem -> the file's bytes, or None when it could not be read;
+    tasks: file stem -> the task object, for each file that parses;
+    by_id: task id -> file stem, for each file that parses."""
+    __slots__ = ()
 
     def unreadable(self, stem: object) -> bool:
         """True for a file that is there and is not a task right now: a write
@@ -230,26 +230,26 @@ class Snapshot(NamedTuple):
         return stem in self.raw and stem not in self.tasks
 
 
-class TaskRecord(NamedTuple):
+class TaskRecord(namedtuple("TaskRecord", "owner revision status metadata")):
     """A task a teammate owns, as the snapshot shows it."""
-    owner: str
-    revision: int
-    status: object
-    metadata: dict
+    __slots__ = ()
 
 
-class AuthorityWrite(NamedTuple):
+class AuthorityWrite(namedtuple(
+    "AuthorityWrite", "task_id owner revision decision credited key limit"
+)):
     """A lead write to a teammate's task. owner is "" when the task's file
     could not be read. decision is "" for a write that decides nothing (an
     audit note). credited: it leaves a wake credit. key and limit: the ledger
     key the write draws while something is pending, and how many times."""
-    task_id: str
-    owner: str
-    revision: int
-    decision: str
-    credited: bool
-    key: list
-    limit: int
+    __slots__ = ()
+
+
+def _sha256(data: bytes) -> str:
+    # Imported here: a call that exits early hashes nothing.
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
 
 
 def _config_root() -> str:
@@ -577,7 +577,7 @@ def read_only_command(command: object, cwd: object = None) -> bool:
 
 def _content_hash(submission: dict) -> str:
     canonical = json.dumps(submission, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return _sha256(canonical.encode("utf-8"))
 
 
 def take_snapshot(team: str, *, tasks_base_dir: str | None = None) -> Snapshot:
@@ -745,7 +745,7 @@ def authority_write(
     def decided(decision: str, credit: bool) -> AuthorityWrite:
         # Keyed on the file's bytes: a decision that landed changed them, so
         # only one that did not land draws the same key again.
-        state = hashlib.sha256(snapshot.raw[stem]).hexdigest()
+        state = _sha256(snapshot.raw[stem])
         return AuthorityWrite(
             task_id, record.owner, record.revision, decision, credit,
             ["decide", task_id, decision, state], _MAX_ATTEMPTS,
@@ -1225,7 +1225,7 @@ def _settle_wakes(
     if not isinstance(recipient, str) or not isinstance(message, str):
         return None
     recipient = recipient.strip()
-    digest = hashlib.sha256(message.encode("utf-8")).hexdigest()
+    digest = _sha256(message.encode("utf-8"))
     woken = {}
     for task_id, credit in credits.items():
         owner = _wake_owner(task_id, credit, team, recipient, message, digest, snapshot)
@@ -1569,33 +1569,39 @@ def _advance_persisted(
     return _update_state(frame, apply)
 
 
-def _wrapper_call(frame: dict, team: str, pending: list[PendingTeachback]) -> str:
-    """What a wrapper call is told: "stopped" while the stop is in force,
-    "undecided" from the third wrapper call under one pending set, else "".
-    The tally of wrapper calls feeds only this notice, never the stop: it is
-    written for the first two calls and nothing is written after that."""
+def _wrapper_call(
+    frame: dict, team: str, pending: list[PendingTeachback]
+) -> tuple[str, bool]:
+    """What a wrapper call is told, and whether it was told so before: "stopped"
+    while the stop is in force, "undecided" from the third wrapper call under
+    one pending set, else "". The full notice of each kind is given once per
+    pending set; the tally records which kind was given. It feeds only this
+    notice, never the stop."""
     signature = _signature(pending)
 
     def apply(data: dict, section: dict, agent_key: str):
+        seen = section.get(_WRAPPER_FIELD)
+        if not isinstance(seen, dict) or seen.get("signature") != signature:
+            seen = {}
+        count = seen.get("count")
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            count = 0
         stall = section.get("acceptance_stall")
         if _current_stall(stall, team, signature) and stall["stopped"]:
-            return json.dumps(data), False, "stopped"
-        seen = section.get(_WRAPPER_FIELD)
-        count = seen.get("count") if isinstance(seen, dict) else None
-        if (
-            not isinstance(count, int)
-            or isinstance(count, bool)
-            or count < 0
-            or seen.get("signature") != signature
-        ):
-            count = 0
-        if count >= _SILENT_WRAPPER_CALLS:
-            return json.dumps(data), False, "undecided"
-        seen = {"signature": signature, "count": count + 1}
+            kind = "stopped"
+        elif count >= _SILENT_WRAPPER_CALLS:
+            kind = "undecided"
+        else:
+            kind = ""
+        if kind and seen.get("told") == kind:
+            return json.dumps(data), False, (kind, True)
+        new = {"signature": signature, "count": count if kind else count + 1}
+        if kind:
+            new["told"] = kind
         return (
-            _with_section_key(data, section, agent_key, _WRAPPER_FIELD, seen),
+            _with_section_key(data, section, agent_key, _WRAPPER_FIELD, new),
             True,
-            "",
+            (kind, False),
         )
 
     return _update_state(frame, apply)
@@ -1666,6 +1672,22 @@ def wrapper_notice(pending: list[PendingTeachback], stopped: bool) -> str:
         + _pending_account(pending)
         + " "
         + _ORDERING
+    )
+
+
+def wrapper_reminder(pending: list[PendingTeachback], stopped: bool) -> str:
+    """What a wrapper call is told after the full notice of the same kind was
+    given under the same pending set: one line naming the pending tasks."""
+    named = ", ".join(f"Task #{entry.task_id[:40]}" for entry in pending[:_MAX_NAMED_PENDING])
+    more = len(pending) - _MAX_NAMED_PENDING
+    if more > 0:
+        named += f", and {more} more"
+    return (
+        "PACT acceptance-stall: this wrapper call is allowed and not counted"
+        + (", and the stop is in force" if stopped else "")
+        + f". Still pending: {named}. The full notice was given on an earlier "
+        "wrapper call and shows again when the pending set changes"
+        + ("." if stopped else " or the stop takes effect.")
     )
 
 
@@ -1742,7 +1764,7 @@ def signal_bookkeeping(tool_name: object, tool_input: dict, snapshot: Snapshot) 
         if not is_signal_task(tool_input.get("metadata")):
             return None
         canonical = json.dumps(tool_input, sort_keys=True, separators=(",", ":"))
-        return ["signal-create", hashlib.sha256(canonical.encode("utf-8")).hexdigest()]
+        return ["signal-create", _sha256(canonical.encode("utf-8"))]
     if tool_name != "TaskUpdate":
         return None
 
@@ -1892,8 +1914,10 @@ def main() -> int:
             snapshot,
         )
         if wrapper:
-            told = _wrapper_call(frame, team, pending) if pending else ""
-            if told:
+            told, repeat = _wrapper_call(frame, team, pending) if pending else ("", False)
+            if repeat:
+                _allow_with_context(wrapper_reminder(pending, told == "stopped"))
+            elif told:
                 _allow_with_context(wrapper_notice(pending, told == "stopped"))
             else:
                 print(_ALLOW_OUTPUT)
@@ -1944,18 +1968,3 @@ def main() -> int:
         _fail_open("containment", error)
         return 0
 
-
-if __name__ == "__main__":
-    # Importing a module of the shared package runs the package's own
-    # imports first, which load modules this hook never uses. A bare package
-    # object in their place skips them. Only here, in the hook's own process:
-    # a process that imports this module keeps the real package.
-    if "shared" not in sys.modules:
-        import types
-
-        _package = types.ModuleType("shared")
-        _package.__path__ = [
-            os.path.join(os.path.dirname(os.path.abspath(__file__)), "shared")
-        ]
-        sys.modules["shared"] = _package
-    sys.exit(main())

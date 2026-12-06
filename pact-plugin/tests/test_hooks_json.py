@@ -49,7 +49,7 @@ MUST_BE_SYNC = {
     "agent_handoff_emitter.py",  # Writes agent_handoff journal event on TaskCompleted
     "git_commit_check.py",  # Checks git commit conventions
     "wait_filler_gate.py",  # Denies bare true/sleep filler commands
-    "acceptance_stall_gate.py",  # Stops acceptance-blocked non-resolution turns
+    "acceptance_stall_launcher.py",  # Stops acceptance-blocked non-resolution turns
     "track_files.py",     # Tracks file edits (PostToolUse, non-async)
     "precompact_state_reminder.py",  # Emits state snapshot before compaction
     "postcompact_archive.py",  # Archives compact_summary to disk for session_init + secretary
@@ -131,7 +131,7 @@ class TestAcceptanceStallRegistration:
             (entry, hook)
             for entry in hooks_config["hooks"]["PreToolUse"]
             for hook in entry["hooks"]
-            if hook.get("command", "").endswith('/hooks/acceptance_stall_gate.py"')
+            if hook.get("command", "").endswith('/hooks/acceptance_stall_launcher.py"')
         ]
         assert len(registered) == 1, registered
         entry, hook = registered[0]

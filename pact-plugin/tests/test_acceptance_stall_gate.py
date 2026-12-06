@@ -42,7 +42,8 @@ import pytest
 from shared.pact_context import project_slug
 from helpers import CHILD_PYTHON
 
-HOOK = Path(__file__).resolve().parents[1] / "hooks" / "acceptance_stall_gate.py"
+# The entry hooks.json runs: it imports acceptance_stall_gate and calls main().
+HOOK = Path(__file__).resolve().parents[1] / "hooks" / "acceptance_stall_launcher.py"
 TEAM = "session-acceptance-stall"
 LEAD_SESSION = "aaaaaaaa-0000-4000-8000-000000000101"
 LEAD_TYPE = "PACT:pact-orchestrator"
@@ -1170,17 +1171,20 @@ def test_wrapper_only_stall_is_told_from_the_third_call_and_never_denied(
 ):
     """A lead that only polls, or runs scripts that call no tool, makes no
     counted call at all. Two wrapper calls pass in silence, as two counted
-    calls do; each later one is allowed with the pending gates named."""
+    calls do; the third is allowed with the pending gates named, and each
+    later one with a one-line reminder."""
     for _ in range(2):
         _allow(seam.invoke(tool_name, {"code": "anything"}, role=role))
-    settled = seam.state_path.read_bytes()
     assert "acceptance_stall" not in _wrapper_section(seam, role)
-    for _ in range(4):
+    text = _context(seam.invoke(tool_name, {"code": "anything"}, role=role))
+    assert text == (
+        WRAPPER_UNDECIDED_PREFIX + _named(1, 2, 3, 4, 5) + WRAPPER_UNDECIDED_SUFFIX
+    )
+    settled = seam.state_path.read_bytes()
+    for _ in range(3):
         text = _context(seam.invoke(tool_name, {"code": "anything"}, role=role))
-        assert text == (
-            WRAPPER_UNDECIDED_PREFIX + _named(1, 2, 3, 4, 5) + WRAPPER_UNDECIDED_SUFFIX
-        )
-    assert seam.state_path.read_bytes() == settled  # the notice writes nothing
+        assert text == _reminder(1, 2, 3, 4, 5, stopped=False)
+    assert seam.state_path.read_bytes() == settled  # the reminder writes nothing
     # The wrapper tally never feeds the stop: two counted calls are still free.
     for _ in range(2):
         _allow(seam.invoke(role=role))
@@ -1201,22 +1205,92 @@ def test_wrapper_call_while_stopped_is_allowed_with_the_stop_account(
     seam, tool_name, role
 ):
     """Not before the stop, and in the stop text's own words once it is in
-    force; the call leaves the state byte-identical."""
+    force; each later wrapper call gets the one-line reminder and leaves the
+    state byte-identical."""
     _allow(seam.invoke(tool_name, {"code": "anything"}, role=role))
     for _ in range(2):
         _allow(seam.invoke(role=role))
     reason = _terminal(seam.invoke(role=role))
+    text = _context(seam.invoke(tool_name, {"code": "anything"}, role=role))
+    assert text == WRAPPER_STOPPED_PREFIX + _named(1, 2, 3, 4, 5) + TERMINAL_SUFFIX
+    assert text.split("stop is in force. ")[1] == reason[len(DENIED_PREFIX) - len(ACCOUNT):]
     stopped = seam.state_path.read_bytes()
-    for _ in range(4):
+    for _ in range(3):
         text = _context(seam.invoke(tool_name, {"code": "anything"}, role=role))
-        assert text == WRAPPER_STOPPED_PREFIX + _named(1, 2, 3, 4, 5) + TERMINAL_SUFFIX
-        assert text.split("stop is in force. ")[1] == reason[len(DENIED_PREFIX) - len(ACCOUNT):]
+        assert text == _reminder(1, 2, 3, 4, 5, stopped=True)
     assert seam.state_path.read_bytes() == stopped
     _terminal(seam.invoke(role=role))  # the stop is still in force
     # A stop for another pending set is not in force for this one.
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101"), role=role))
     seam.land("101", status="completed")
     _allow(seam.invoke(tool_name, {"code": "anything"}, role=role))
+
+
+def _reminder(*numbers: int, stopped: bool) -> str:
+    named = ", ".join(f"Task #{100 + number}" for number in numbers)
+    if stopped:
+        return (
+            "PACT acceptance-stall: this wrapper call is allowed and not counted, "
+            f"and the stop is in force. Still pending: {named}. The full notice was "
+            "given on an earlier wrapper call and shows again when the pending set "
+            "changes."
+        )
+    return (
+        "PACT acceptance-stall: this wrapper call is allowed and not counted. "
+        f"Still pending: {named}. The full notice was given on an earlier wrapper "
+        "call and shows again when the pending set changes or the stop takes effect."
+    )
+
+
+def test_the_stop_taking_effect_shows_its_full_account_once(seam):
+    """Under one pending set: the undecided notice once, then its reminder;
+    the stop taking effect gives the stop's full account once, then its
+    reminder."""
+    for _ in range(2):
+        _allow(seam.invoke("Poll", {}))
+    assert _context(seam.invoke("Poll", {})).startswith(WRAPPER_UNDECIDED_PREFIX)
+    assert _context(seam.invoke("REPL", {})) == _reminder(1, 2, 3, 4, 5, stopped=False)
+    for _ in range(2):
+        _allow(seam.invoke())
+    _terminal(seam.invoke())
+    assert _context(seam.invoke("REPL", {})) == (
+        WRAPPER_STOPPED_PREFIX + _named(1, 2, 3, 4, 5) + TERMINAL_SUFFIX
+    )
+    assert _context(seam.invoke("Poll", {})) == _reminder(1, 2, 3, 4, 5, stopped=True)
+
+
+def test_a_changed_pending_set_shows_the_full_notice_again(seam):
+    seam.seed_stopped()
+    assert _context(seam.invoke("REPL", {})).startswith(WRAPPER_STOPPED_PREFIX)
+    assert _context(seam.invoke("REPL", {})) == _reminder(1, 2, 3, 4, 5, stopped=True)
+    seam.land("101", status="completed")
+    # The stop is not in force for the new set; its wrapper tally starts over.
+    for _ in range(2):
+        _allow(seam.invoke("Poll", {}))
+    assert _context(seam.invoke("Poll", {})) == (
+        WRAPPER_UNDECIDED_PREFIX + _named(2, 3, 4, 5) + WRAPPER_UNDECIDED_SUFFIX
+    )
+    assert _context(seam.invoke("Poll", {})) == _reminder(2, 3, 4, 5, stopped=False)
+
+
+def test_the_reminder_names_the_first_tasks_and_counts_the_rest():
+    import acceptance_stall_gate as gate
+
+    pending = [gate.PendingTeachback(str(n), 1, "hash", "owner") for n in range(100, 111)]
+    text = gate.wrapper_reminder(pending, stopped=False)
+    assert "\n" not in text
+    assert "Still pending: Task #100, " in text and "Task #107, and 3 more. " in text
+    assert "Task #108" not in text
+
+
+@pytest.mark.parametrize("told", ["undecided", "garbage", 7, None])
+def test_a_recorded_notice_of_another_kind_gives_the_full_stop_account(seam, told):
+    seam.seed_stopped()
+    seam.write_state({LEAD_TYPE: dict(seam.section(), acceptance_wrappers={
+        "signature": seam.pending_signature(), "count": 2, "told": told,
+    })})
+    assert _context(seam.invoke("REPL", {})).startswith(WRAPPER_STOPPED_PREFIX)
+    assert seam.section()["acceptance_wrappers"]["told"] == "stopped"
 
 
 def test_wrapper_notice_follows_the_pending_set(seam):
@@ -1235,6 +1309,19 @@ def test_wrapper_notice_follows_the_pending_set(seam):
         seam.land(str(100 + number), status="completed")
     for _ in range(4):
         _allow(seam.invoke("Poll", {}))
+
+
+def test_the_registered_entry_runs_the_gate(seam):
+    """hooks.json runs the launcher, and the launcher must call the gate's
+    main(): with either link broken every call would pass unchecked."""
+    hooks = json.loads((HOOK.parent / "hooks.json").read_text(encoding="utf-8"))
+    commands = [
+        hook["command"] for entry in hooks["hooks"]["PreToolUse"]
+        for hook in entry["hooks"] if "acceptance_stall" in hook.get("command", "")
+    ]
+    assert commands == ['python3 "${CLAUDE_PLUGIN_ROOT}/hooks/' + HOOK.name + '"']
+    seam.seed_stopped()
+    _terminal(seam.invoke())
 
 
 def test_wrapper_frames_of_teammates_and_plain_sessions_say_nothing(seam):
@@ -4391,6 +4478,9 @@ _NOT_A_PROMPT = {
     "queued prompt with no uuid": _queued_line(""),
     "queued prompt in a sidechain": _queued_line("n-15", isSidechain=True),
     "queued prompt as hook context": _queued_line("n-16", isMeta=True),
+    "queued prompt with only a top-level origin": json.dumps({"type": "attachment", "uuid": "n-20",
+        "isSidechain": False, "origin": {"kind": "human"}, "attachment": {"type": "queued_command",
+        "prompt": "human", "commandMode": "prompt"}}),
     "task notification with a structural human": json.dumps({"type": "user", "uuid": "n-17",
         "origin": {"kind": "task-notification"}, "toolUseResult": {"role": "human"},
         "message": {"content": "<task-notification> done"}}),
@@ -4458,6 +4548,20 @@ def test_a_prompt_after_the_leads_kept_edit_starts_the_count_again(seam, between
     _append(path, _prompt_line("p-2"))
     _allow(seam.invoke(extra=extra))
     assert (seam.count(), seam.stall()["prompt"]) == (1, "p-2")
+
+
+def test_a_prompt_after_a_kept_edit_under_a_tail_with_none_starts_the_count_again(seam):
+    """The kept record carries the stored "" (no prompt in the tail) as it
+    carries a prompt, so the first prompt typed after the edit starts over."""
+    path = _write_transcript(seam, [json.dumps({"type": "assistant", "uuid": "a-1"})])
+    extra = {"transcript_path": str(path)}
+    _allow(seam.invoke(extra=extra))
+    _allow(seam.invoke("TaskUpdate", {"taskId": "101", "subject": "renamed"}, extra=extra))
+    seam.land("101", subject="renamed")
+    assert (seam.count(), seam.stall()["prompt"]) == (2, "")
+    _append(path, _prompt_line("p-1"))
+    _allow(seam.invoke(extra=extra))
+    assert (seam.count(), seam.stall()["prompt"]) == (1, "p-1")
 
 
 def test_the_leads_kept_edit_keeps_the_count_under_one_prompt(seam):

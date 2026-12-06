@@ -1393,8 +1393,9 @@ def _wait_arm_advisory(
         f"{command}\n"
         "Its completion notification re-invokes you: exit 0 deliverable "
         "landed, 3 deadline expired with it absent, 4 could not watch at "
-        "all. An already-delivered target exits 0 immediately. A second arm "
-        "while a watcher for the target is live exits 4 with DUPLICATE, "
+        "all, 5 DUPLICATE. An already-delivered target exits 0 immediately, "
+        "even while another watcher holds it. A second arm "
+        "while a watcher for the target is live exits 5 with DUPLICATE, "
         "its covered revision and, when readable, the holder's pid: if you "
         "armed that watcher, do not retry, its exit notifies you; if you "
         "did not, run the command that line ends with as one tracked "
@@ -1778,7 +1779,7 @@ def arm_candidates(
     Adding a blocker (addBlockedBy alone) can only make a task not ready;
     an addBlockedBy carried by an E1 or E2 write counts as open for it.
     A repeated arm line is safe: a second watcher from the same session
-    exits 4 with DUPLICATE and leaves the first running, and a watcher
+    exits 5 with DUPLICATE and leaves the first running, and a watcher
     fast-exits when the deliverable is present and holds a rejected one
     until its revision. Both teams come
     from shared/wait_target.wait_identity: tasks are read from store_team,

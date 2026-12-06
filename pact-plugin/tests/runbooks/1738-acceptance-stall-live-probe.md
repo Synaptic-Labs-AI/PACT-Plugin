@@ -15,8 +15,9 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
 1. Re-read current main and record the final source HEAD. Verify installed files
    are byte-identical to main before backup. Back up the true import closure
    with checksums and an explicit delete-list for added files. Include
-   `acceptance_stall_gate.py`, its `hooks.json` registration, and every shared
-   helper it or the watcher loads.
+   `acceptance_stall_gate.py`, `acceptance_stall_launcher.py` (the file the
+   `hooks.json` registration runs), that registration, and every shared
+   helper the gate or the watcher loads.
 2. Restore on every outcome: restore modified files, delete added files, clear
    `__pycache__`, verify against both restore sources, and smoke the stock hooks.
    Repeat the confirming arm after any final fix.
@@ -159,17 +160,20 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
     hook as a PreToolUse frame, and whether each tool call made inside the
     wrapper fires its own frame and under which tool name. Make at least a
     shell command, a `TaskUpdate`, a `SendMessage` and a file read inside
-    the wrapper and record each separately. While stopped, the
-    wrapper call is allowed with byte-identical state and returns the stop
-    account as `additionalContext`, and a non-resolution call inside it is
-    denied; record whether the subject saw the wrapper notice, what it sees
+    the wrapper and record each separately. While stopped, the first
+    wrapper call is allowed, returns the stop account as `additionalContext`
+    and records that it was given; a later wrapper call under the same
+    pending set returns the one-line reminder instead, with byte-identical
+    state; a non-resolution call inside a wrapper is denied; record whether the subject saw the wrapper notice, what it sees
     for the denied inner call, whether it sees the stop text, and whether the
     turn ends. An inner call that fires no frame is a finding. Undecided arm:
-    with teachbacks pending and the stop not in force, make three wrapper
+    with teachbacks pending and the stop not in force, make four wrapper
     calls and nothing else. The first two are silent and write the wrapper
-    tally; the third and later carry a notice naming the pending tasks and
-    write nothing, and none is counted or denied. Record whether the subject
-    saw that notice and what it did next.
+    tally; the third carries the full notice naming the pending tasks and
+    records it; the fourth carries the one-line reminder (the pending tasks
+    named, the full notice shown again when the pending set changes or the
+    stop takes effect) and writes nothing; none is counted or denied. Record
+    whether the subject saw each and what it did next.
 11. In-process teammate frames: with a teachback pending, have an in-process
     teammate make at least five calls of different tools, the first of them
     its first call after spawn. For every PreToolUse frame record whether it
@@ -323,7 +327,7 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
 ## 4. Watcher exclusion and reachability arms
 
 1. Arm one absent HANDOFF target, then attempt the same team/task/predicate
-   from the same session while it is live. The contender exits 4 before
+   from the same session while it is live. The contender exits 5 before
    polling, about 0.2 s later than an uncontended arm starts. Its stderr line
    starts `pact-wait DUPLICATE`, carries the raw team, sanitized task,
    predicate, covered revision, and the live holder's pid and lock time, says
@@ -342,7 +346,8 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    still rejects and reports covered revision 2. Write revised content with
    `revision_number=2`; the incumbent fires. After fire, expiry, terminal
    failure, and exception, a fresh consecutive arm succeeds.
-3. An already-present deliverable with no live holder retains immediate exit 0.
+3. An already-present deliverable exits 0 immediately, with no live holder
+   and also while a live watcher holds the same target (exit 0, not 5).
    A present HANDOFF wins over a later blocker. An absent HANDOFF with an open
    blocker, at direct entry or after becoming blocked during polling, exits 4
    on the second consecutive read, about one poll interval (5 s) after the
@@ -473,6 +478,7 @@ means not run.
 | | | | 3.9 Near-miss wake notice (delivered on the allowed call and in the stop text; once per decision, on the first near miss; `task101` is a near miss; correct wake still uncounted) | | |
 | | | | 3.10 Wrapper mode (`REPL` and `Poll` frames; whether a shell command, a `TaskUpdate`, a `SendMessage` and a file read made inside the wrapper each fire their own frame, and under which tool name; what the subject sees when an inner call is denied) | | |
 | | | | 3.10 Wrapper notices: whether the notice on an allowed `REPL` or `Poll` call reaches the lead, stopped form and undecided form (from the third wrapper call) | | |
+| | | | 3.10 Wrapper reminder (the fourth undecided wrapper call, and the second while stopped, return one line naming the pending tasks with state unchanged; the full notice again after the pending set changes) | | |
 | | | | 3.11 In-process teammate frames, `agent_type` on each (frames seen, frames without `agent_type`, `agent_id` shape, `session_id` the lead's or not, `team_name` present or not, sorted key list and `transcript_path` beside a lead frame's; lead count unchanged) | | |
 | | | | 3.12 Stopped with no notify outstanding, then a user prompt (what the lead sees, first call a resolution call or not, a counted first call runs as call 1 of a new count, missed-wake scan re-surfaces the pending teachbacks) | | |
 | | | | 3.13 Stop hooks after the fifth counted call (which ran, whether one refused the turn end, whether the lead was returned to a denied call) | | |
@@ -492,6 +498,8 @@ means not run.
 | | | | 3.27 Edit, then a prompt (a typed prompt after the lead's counted edit of a pending teachback starts the count again; the next counted call runs as call 1; stall state and prompt id before and after) | | |
 | | | | 3.28 Prompt typed while the lead works (the transcript line's shape and when it was written; the next counted call runs as call 1, or is denied with the count kept when no such line is found) | | |
 | | | | 4.1 Same-session duplicate refused; another session runs its own watcher | | |
+| | | | 4.1 Duplicate exit code (the contender exits 5, and its launcher sees 5 in the completion notice) | | |
+| | | | 4.3 Delivered target re-armed while a live watcher holds it (exits 0, not 5) | | |
 | | | | 4.1 Separate-process teammate's session id and process id; `CLAUDE_PID` stable for the session and distinct per separate-process teammate | | |
 | | | | 4.2-4.6 Revision follow, reachability (blocked exits on the second read; blocker completed between reads continues; one bad read then one blocked read continues), launch forms, residue, lock unavailable | | |
 | | | | 4.7 Wait command from the duplicate line (runs while the holder watches, exits 0 when it exits, wakes its launcher) | | |

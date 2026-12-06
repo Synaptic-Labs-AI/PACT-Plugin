@@ -165,9 +165,9 @@ WAIT_CONDITIONS = {
 # branch.
 ARM_THEN = (
     "the watcher exits 0 when the deliverable lands, 3 when the deadline "
-    "passes without it, 4 when it cannot watch at all; a DUPLICATE exit "
-    "means a live watcher already covers the target, and that line names "
-    "its pid when it can be read: if you armed that watcher, do not arm "
+    "passes without it, 4 when it cannot watch at all, 5 on DUPLICATE; a "
+    "DUPLICATE exit means a live watcher already covers the target, and that "
+    "line names its pid when it can be read: if you armed that watcher, do not arm "
     "another, its exit notifies you; if you did not, run the command that "
     "line ends with as one tracked background task and re-arm when it "
     "completes"
