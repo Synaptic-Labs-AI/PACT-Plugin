@@ -14,6 +14,8 @@ Design decisions:
 - Installation targets the user site-packages (--user) to avoid permission issues
 """
 
+from __future__ import annotations
+
 import importlib
 import os
 import subprocess

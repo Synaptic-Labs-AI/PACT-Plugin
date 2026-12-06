@@ -2450,6 +2450,22 @@ _CP_PROVENANCE_SHAPES = {
         "cwd=tmp_path)\n"),
 }
 
+# Shapes where the two models deliberately diverge. The guard's binding-form
+# walk is FILE-WIDE (documented conservatism): a parameter named
+# CHILD_PYTHON in an unrelated function disproves the name for the whole
+# file. The selector resolves the spelling at the USE SITE: that parameter
+# cannot shadow the launch in another function, so the launch stays proven.
+# The measured verdict pair is pinned, so a change in either model reddens.
+_CP_PROVENANCE_DIVERGENT_SHAPES = {
+    "unrelated_function_parameter": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "def helper(CHILD_PYTHON):\n"
+        "    return CHILD_PYTHON\n"
+        "def test_x(tmp_path):\n"
+        "    subprocess.run([CHILD_PYTHON, '-m', 'pytest'], cwd=tmp_path)\n"),
+}
+
 
 def _guard_module():
     """Load the interpreter-launch guard's module for the parity comparison."""
@@ -2555,14 +2571,20 @@ class TestChildPythonIsAnInterpreter:
         sites = _classify(core, tmp_path, source)
         assert any("unproven argv" in site for site in sites), sites
 
-    def test_the_two_child_python_provenance_models_agree(
+    def test_the_two_child_python_provenance_models_agree_on_the_shared_corpus(
             self, core, tmp_path):
         """The selector and the guard decide CHILD_PYTHON provenance with
         independent models: the guard's AST allow-list plus file-wide binding
         forms, and the selector's canonical-name scope chain plus file-wide
-        rebinding. This pin feeds one corpus to both and compares the verdict
-        shape by shape, so a drift in either direction reddens the shape that
-        moved instead of silently skipping a test's read analysis."""
+        rebinding. This pin feeds the shared corpus to both and compares the
+        verdict shape by shape, so a drift in either direction reddens the
+        shape that moved instead of silently skipping a test's read analysis.
+
+        The models are not identical outside this corpus: the guard's
+        binding-form walk is file-wide, so an unrelated function's parameter
+        named CHILD_PYTHON refuses the whole file, while the selector proves
+        the use site. That measured asymmetry is pinned by
+        `_CP_PROVENANCE_DIVERGENT_SHAPES` below, not asserted away here."""
         guard = _guard_module()
         extra = {"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"}
         verdicts = {}
@@ -2581,6 +2603,17 @@ class TestChildPythonIsAnInterpreter:
                 )
         assert set(verdicts.values()) == {True, False}, verdicts
         assert not disagreements, disagreements
+
+        divergent = {}
+        for name, source in _CP_PROVENANCE_DIVERGENT_SHAPES.items():
+            selector_sites = _classify(core, tmp_path, source, extra=extra)
+            plugin = tmp_path / "repo" / "pact-plugin"
+            violations = guard._violations_in_file(
+                plugin / "tests" / "test_probe.py", source, plugin)
+            divergent[name] = (not selector_sites, not violations)
+        assert divergent == {
+            "unrelated_function_parameter": (True, False),
+        }, divergent
 
     def test_the_monkeypatched_sys_executable_value_stays_proven(
             self, core, tmp_path):

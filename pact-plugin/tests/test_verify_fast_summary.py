@@ -1353,8 +1353,10 @@ def test_a_recorded_large_file_is_refused_as_a_named_mismatch_within_the_timeout
 
 
 def test_content_identity_of_a_non_string_is_none():
-    """``_content_identity`` documents "no input raises": a non-string path
-    makes ``os.path.realpath`` raise TypeError, which must map to None."""
+    """``_content_identity`` documents "no input raises": its
+    ``isinstance(executable, str)`` guard returns None for a non-string value
+    before any realpath or stat call, so the malformed input never reaches
+    the filesystem."""
     identity_module = _identity_module()
     assert identity_module._content_identity(123) is None
 
