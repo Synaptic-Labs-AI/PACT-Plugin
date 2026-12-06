@@ -325,6 +325,13 @@ DOCUMENTED BLIND SPOTS (accepted, not closed):
     same-file helper returning a raw derivation) is not followed and scans
     clean; a child mapping's ``.setdefault`` value follows the same
     static-binding rule
+  - the relative-derivation rule is PROGRAM-POSITION only. A relative PATH
+    entry or shebang text derived from the accepted constant is not judged:
+    ``subprocess.run(['x'], env={'PATH':
+    os.path.relpath(os.path.dirname(CHILD_PYTHON))})`` and
+    ``open('s', 'w').write(f'#!{os.path.basename(CHILD_PYTHON)}\\n')`` are
+    both clean, and a future test that does so after a chdir would fail at
+    launch with the guard green
   - helper-argument flow follows direct Name calls to a same-file function
     whose launch program is a parameter or one local rebinding from one, and
     whose ``env=`` value is a parameter or reaches an env ``.update``/``|=``

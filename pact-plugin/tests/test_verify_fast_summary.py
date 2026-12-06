@@ -1381,6 +1381,23 @@ def test_interpreter_identity_of_a_malformed_path_is_the_malformed_pair(value):
     assert identity_module._interpreter_identity(value) == ("<malformed>", None)
 
 
+def test_interpreter_identity_of_a_raising_realpath_is_the_malformed_pair(
+        monkeypatch):
+    """The ``except (OSError, ValueError, TypeError)`` tuple is live: a str
+    path whose resolution raises is refused as the malformed pair rather than
+    escaping. This is the arm that pins the TypeError catch; the parameterized
+    arm above pins the isinstance guard, which returns before the try."""
+    identity_module = _identity_module()
+
+    def raise_type_error(path):
+        raise TypeError("boom")
+
+    monkeypatch.setattr(
+        identity_module.os.path, "realpath", raise_type_error)
+    assert identity_module._interpreter_identity("/tmp/x") == (
+        "<malformed>", None)
+
+
 def test_absolute_and_slash_relative_paths_keep_identities(
         tmp_path, monkeypatch):
     """Only values with no directory part are malformed; a real path keeps
@@ -1400,8 +1417,9 @@ def test_a_recorded_non_string_argv0_is_refused_named_not_with_a_traceback(
         tmp_path, rig):
     """A JSON argv[0] need not be a string. ``_require_commands`` refuses a
     non-string command element before any identity call, so this arm pins the
-    named-failure contract; the direct ``_interpreter_identity(123)`` arm pins
-    the TypeError catch that identity callers rely on."""
+    named-failure contract; the parameterized ``_interpreter_identity`` arm
+    pins the isinstance guard, and the raising-realpath arm pins the TypeError
+    catch that identity callers rely on."""
     root, plugin, manifest = rig
     summary, canary, base_sha = _artifacts(root, plugin, manifest)
     _mutate(canary,

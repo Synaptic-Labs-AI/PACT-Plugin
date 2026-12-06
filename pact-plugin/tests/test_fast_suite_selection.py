@@ -3305,8 +3305,10 @@ class TestChildPythonIsAnInterpreter:
 
     def test_a_popen_result_bound_from_the_constant_is_confined(
             self, core, tmp_path):
-        """The constant nested in a launch argv keeps the derived process
-        handle confined, so a later os.kill(done.pid, 0) is proven."""
+        """The launch runs the proven interpreter with only an option operand
+        (`--version`), so it reads nothing relative to the cwd and is proven.
+        There is no Popen-result provenance rule; the process handle and the
+        later os.kill in this arm are incidental."""
         source = (
             "import os, subprocess\n"
             "from helpers import CHILD_PYTHON\n"

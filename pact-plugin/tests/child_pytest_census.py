@@ -73,9 +73,14 @@ refused whether or not it does:
   that resolves to the same physical file as the process interpreter (the
   absolute path captured at import is accepted even under a relative
   `sys.executable` spelling, and a symlink or hardlink name for that file is
-  accepted; a byte-identical copy is refused because only a same-file name is
-  provably the interpreter, and a copy outside the interpreter's directory
-  computes a different prefix from its location). Its short and long options
+  accepted). The NAME clause runs before this same-file check, so a
+  byte-identical copy whose basename matches an interpreter name is still
+  accepted by name. Program identity, not environment identity, is the
+  census's classification criterion: a same-file symlink in another directory
+  computes a different `sys.prefix` from its location (a symlink to the venv
+  python placed in /tmp runs with sys.prefix=/usr), and environment
+  equivalence is `verify_fast_summary`'s separate boundary. Its short and
+  long options
   before `-m` are stepped over,
   including the values of `-W`, `-X` and `--check-hash-based-pycs`, and the
   launcher's `-3`, `-3.12`, `-3.12-arm64` and `-V:<tag>` (`-V:3.12`,
