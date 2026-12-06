@@ -37,6 +37,7 @@ from pathlib import Path
 import pytest
 
 import pact_wait
+from fixtures.watcher_clock import DrivenWatcherClock
 from shared import state_file, wait_target
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
@@ -318,26 +319,18 @@ _NO_EXPIRY = 600.0
 
 
 def _drive_clock(monkeypatch, on_sleep=None) -> list:
-    """Replace the watcher's sleep AND its clock: time passes only when the
-    watcher sleeps, by exactly the seconds it asked for. A deadline is then
-    reached after a fixed number of polls on any machine load, and never
-    because the machine stalled between two reads. `on_sleep` runs inside
-    each sleep (the place to change files between reads). Returns the list
-    of sleeps taken."""
-    now = [0.0]
-    sleeps: list = []
-
-    def _sleep(seconds):
-        sleeps.append(seconds)
-        # A sleep that does not move this clock would poll for ever.
-        assert seconds > 0, f"the watcher slept {seconds!r}s: its clock cannot advance"
-        now[0] += seconds
-        if on_sleep is not None:
-            on_sleep(seconds)
-
-    monkeypatch.setattr(pact_wait.time, "sleep", _sleep)
-    monkeypatch.setattr(pact_wait.time, "monotonic", lambda: now[0])
-    return sleeps
+    """Start a fresh record on the driven clock conftest installs for every
+    test: time passes only when the watcher sleeps, by exactly the seconds
+    it asked for, so a deadline is reached after a fixed number of polls on
+    any machine load. `on_sleep` runs inside each sleep (the place to change
+    files between reads). Returns the list of sleeps taken from here on."""
+    clock = pact_wait.time
+    assert isinstance(clock, DrivenWatcherClock), (
+        "conftest's _watcher_clock fixture is not installed"
+    )
+    clock.on_sleep = on_sleep
+    clock.sleeps = []
+    return clock.sleeps
 
 
 def _record_sleeps(monkeypatch) -> list:
@@ -384,6 +377,68 @@ def test_drive_clock_fails_a_sleep_that_does_not_advance_it(monkeypatch):
             pact_wait.time.sleep(stuck)
     assert sleeps == [0.5, 0, -1]
     assert pact_wait.time.monotonic() == 0.5
+    # The faults were provoked on purpose; conftest fails a test that leaves any.
+    assert len(pact_wait.time.faults) == 2
+    pact_wait.time.faults.clear()
+
+
+def test_a_poll_loop_that_never_sleeps_fails_instead_of_hanging(tmp_path, monkeypatch):
+    """With the watcher's sleep doing nothing, as when the call is removed,
+    the loop reads its clock without end: the clock fails the test."""
+    _write_task(tmp_path, "team-a", "7", {"metadata": {}})
+    clock = pact_wait.time
+    skipped = []
+
+    def _no_sleep(seconds):
+        skipped.append(seconds)
+        assert len(skipped) <= 5000, "the watcher never read its clock"
+
+    monkeypatch.setattr(clock, "sleep", _no_sleep)
+    with pytest.raises(AssertionError, match="a loop that never sleeps"):
+        pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", deadline=30,
+            tasks_base_dir=str(tmp_path), poll_interval=0.1,
+        )
+    assert len(clock.faults) == 1
+    clock.faults.clear()
+
+
+def test_a_poll_loop_that_never_reaches_its_deadline_fails_instead_of_hanging(
+    tmp_path, monkeypatch
+):
+    """With the watcher's clock stuck, the loop sleeps without end: the
+    clock fails the test at its sleep limit."""
+    _write_task(tmp_path, "team-a", "7", {"metadata": {}})
+    clock = pact_wait.time
+    monkeypatch.setattr(clock, "MAX_SLEEPS", 50)
+    reads = []
+
+    def _stuck():
+        reads.append(0)
+        assert len(reads) <= 1000, "the watcher never slept on a stuck clock"
+        return 0.0
+
+    monkeypatch.setattr(clock, "monotonic", _stuck)
+    with pytest.raises(AssertionError, match="a loop that never ends"):
+        pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", deadline=30,
+            tasks_base_dir=str(tmp_path), poll_interval=0.1,
+        )
+    assert len(clock.sleeps) == 51
+    clock.faults.clear()
+
+
+def test_a_clock_fault_the_watcher_swallows_still_fails_the_test():
+    """A fault raised inside code that catches AssertionError is kept on
+    the clock, and the check conftest runs at teardown raises on it."""
+    clock = DrivenWatcherClock()
+    clock.assert_no_fault()
+    try:
+        clock.sleep(0)
+    except AssertionError:
+        pass
+    with pytest.raises(AssertionError, match="the watcher's clock faulted"):
+        clock.assert_no_fault()
 
 
 def test_expires_loud_at_deadline(tmp_path, capsys, monkeypatch):
@@ -1670,6 +1725,7 @@ def test_blocked_on_two_reads_is_terminal_and_unblock_rearm_succeeds(
     [
         (["7"], "['7']", True),
         ([7, "1"], "['7', '1']", True),
+        ([" 7 "], "['7']", True),
         (["1"], "['1']", False),
     ],
 )
@@ -1689,6 +1745,24 @@ def test_a_task_blocked_by_itself_is_reported_blocked_and_the_line_says_so(
     assert f"open_ids={open_ids}" in err
     assert ("task 7 lists itself in blockedBy" in err) is says_self
     assert ("remove the self-reference" in err) is says_self
+
+
+def test_a_blocker_in_another_file_is_not_called_a_self_reference(
+    tmp_path, capsys, monkeypatch
+):
+    """The watched task is the file its --task value names. A padded value
+    names a different file from the blocker it lists, so that blocker is an
+    ordinary open one and the line does not call it a self-reference."""
+    _write_task(tmp_path, "team-a", "7", {"status": "in_progress"})
+    _write_task(tmp_path, "team-a", " 7", {"blockedBy": ["7"], "metadata": {}})
+    _drive_clock(monkeypatch)
+    assert pact_wait.wait_for_deliverable(
+        "team-a", " 7", "handoff", 60, tasks_base_dir=str(tmp_path)
+    ) == pact_wait.EXIT_TERMINAL
+    err = capsys.readouterr().err
+    assert "target_blocked on 2 consecutive reads" in err
+    assert "open_ids=['7']" in err
+    assert "lists itself in blockedBy" not in err
 
 
 def test_direct_cli_blocked_target_names_the_open_blocker(tmp_path):
@@ -2208,6 +2282,111 @@ def test_holder_still_present_after_the_pause_is_a_duplicate(
         ) == pact_wait.EXIT_TERMINAL
     assert pauses == [pact_wait._CONTENDED_RETRY_PAUSE_SECONDS]
     assert pact_wait._CONTENDED_RETRY_PAUSE_SECONDS <= 0.5
+    assert "pact-wait DUPLICATE" in capsys.readouterr().err
+
+
+# --- holder waits released together are not a watcher ------------------------
+
+
+def _shared_holders(path, count):
+    """Hold `path` shared `count` times, each on its own open file, the way
+    holder waits released by one watcher's exit hold it for a moment."""
+    import fcntl
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+    fds = []
+    for _ in range(count):
+        fd = os.open(str(path), os.O_RDONLY)
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        fds.append(fd)
+    return fds
+
+
+def _lock_arm(tmp_path, monkeypatch):
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    return config, tasks_base, path
+
+
+@pytest.mark.parametrize("holders", [1, 2, 5])
+def test_shared_holders_leaving_one_per_pause_do_not_refuse_the_watch(
+    tmp_path, monkeypatch, capsys, holders
+):
+    """No watcher holds the lock, only holder waits that each let go a pause
+    apart: a re-arm waits them out and watches, where one pause alone would
+    have read the second holder as a live watcher."""
+    _config, tasks_base, path = _lock_arm(tmp_path, monkeypatch)
+    fds = _shared_holders(path, holders)
+    pauses = []
+
+    def _pause(seconds):
+        pauses.append(seconds)
+        os.close(fds.pop())
+
+    monkeypatch.setattr(pact_wait.time, "sleep", _pause)
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 5, tasks_base_dir=str(tasks_base)
+    ) == pact_wait.EXIT_FIRED
+    assert pauses == [pact_wait._CONTENDED_RETRY_PAUSE_SECONDS] * holders
+    assert "DUPLICATE" not in capsys.readouterr().err
+    assert json.loads(path.read_text(encoding="utf-8"))["pid"] == os.getpid()
+
+
+def test_shared_holders_that_never_leave_are_refused_after_a_bounded_wait(
+    tmp_path, monkeypatch, capsys
+):
+    """The wait for shared holders is bounded: a lock held shared through
+    every pause is refused, after exactly the limit and no polling."""
+    _config, tasks_base, path = _lock_arm(tmp_path, monkeypatch)
+    fds = _shared_holders(path, 1)
+    pauses = []
+
+    def _pause(seconds):
+        pauses.append(seconds)
+        assert len(pauses) <= 100, "the watcher keeps retrying a lock held shared"
+
+    monkeypatch.setattr(pact_wait.time, "sleep", _pause)
+    try:
+        assert pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", 5, tasks_base_dir=str(tasks_base)
+        ) == pact_wait.EXIT_TERMINAL
+    finally:
+        os.close(fds.pop())
+    limit = pact_wait._SHARED_HOLDER_PAUSE_LIMIT
+    assert pauses == [pact_wait._CONTENDED_RETRY_PAUSE_SECONDS] * limit
+    assert 2 <= limit and limit * pact_wait._CONTENDED_RETRY_PAUSE_SECONDS <= 5
+    assert "pact-wait DUPLICATE" in capsys.readouterr().err
+
+
+def test_a_watcher_arriving_behind_shared_holders_is_still_a_duplicate(
+    tmp_path, monkeypatch, capsys
+):
+    """The shared holder leaves during the first pause and another watcher
+    takes the lock at once: that holder is exclusive, so it gets the one
+    pause an exclusive holder gets and is then reported as a duplicate."""
+    from contextlib import ExitStack
+
+    config, tasks_base, path = _lock_arm(tmp_path, monkeypatch)
+    fds = _shared_holders(path, 1)
+    pauses = []
+    other = ExitStack()
+
+    def _pause(seconds):
+        pauses.append(seconds)
+        if fds:
+            os.close(fds.pop())
+            other.enter_context(state_file.hold_lock_nonblocking(path, config))
+
+    monkeypatch.setattr(pact_wait.time, "sleep", _pause)
+    with other:
+        assert pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", 5, tasks_base_dir=str(tasks_base)
+        ) == pact_wait.EXIT_TERMINAL
+    assert pauses == [pact_wait._CONTENDED_RETRY_PAUSE_SECONDS] * 2
     assert "pact-wait DUPLICATE" in capsys.readouterr().err
 
 

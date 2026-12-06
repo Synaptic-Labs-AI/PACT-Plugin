@@ -438,7 +438,7 @@ def get_pact_context() -> dict:
     except FileNotFoundError:
         _cache = dict(_EMPTY_CONTEXT)
         return _cache
-    except (OSError, json.JSONDecodeError, ValueError, TypeError, AttributeError) as e:
+    except (OSError, json.JSONDecodeError, ValueError, TypeError, AttributeError, RecursionError) as e:
         print(
             f"pact_context: could not read context file: {e}",
             file=sys.stderr,
@@ -648,7 +648,7 @@ def _lifecycle_event(line: bytes) -> dict | None:
         return None
     try:
         event = json.loads(line.decode("utf-8", "replace"))
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if isinstance(event, dict) and event.get("type") in (
         "session_start", "session_end"
@@ -2031,7 +2031,7 @@ def _read_lead_session_id(team_name: str, teams_dir: str | None = None) -> str:
     try:
         data = json.loads(config_path.read_text(encoding="utf-8"))
         lead_session_id = data.get("leadSessionId")
-    except (OSError, json.JSONDecodeError, ValueError, AttributeError, TypeError):
+    except (OSError, json.JSONDecodeError, ValueError, AttributeError, TypeError, RecursionError):
         return ""
     return lead_session_id if isinstance(lead_session_id, str) else ""
 
@@ -2177,7 +2177,7 @@ def iter_team_members(
     try:
         data = json.loads(config_path.read_text(encoding="utf-8"))
         members = data.get("members")
-    except (OSError, json.JSONDecodeError, ValueError, AttributeError, TypeError):
+    except (OSError, json.JSONDecodeError, ValueError, AttributeError, TypeError, RecursionError):
         return []
     if not isinstance(members, list):
         return []
@@ -2228,7 +2228,7 @@ def _read_recorded_context(target: Path, session_id: str) -> dict:
     dict, or written for another session. Never raises."""
     try:
         recorded = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return {}
     if not isinstance(recorded, dict) or recorded.get("session_id") != session_id:
         return {}

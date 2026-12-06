@@ -93,7 +93,7 @@ def load_tracked_files() -> dict:
         return default
     try:
         return json.loads(content) if content.strip() else default
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         return default
 
 
@@ -157,7 +157,7 @@ def track_file(file_path: str, tool_name: str):
     def _apply(content: str):
         try:
             data = json.loads(content) if content.strip() else None
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             data = None
         if data is None:
             data = {"files": [], "session_id": session_id}

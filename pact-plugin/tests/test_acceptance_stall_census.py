@@ -1,23 +1,33 @@
-"""One arm per row of the census of calls the protocols tell the lead to make.
+"""One arm per row of the census of calls the lead files tell the lead to make.
 
-Each entry of CENSUS is one call from a cited line of
-protocols/pact-completion-authority.md (CA) or agents/pact-orchestrator.md
-(OR), with the verdict the acceptance-stall hook gives it while a teachback is
-pending. The real hook runs as a subprocess against real task and state files.
+Each entry of CENSUS is one call that protocols/pact-completion-authority.md
+(CA) or agents/pact-orchestrator.md (OR) tells the lead to make, with the
+verdict the acceptance-stall hook gives it while a teachback is pending. The
+real hook runs as a subprocess against real task and state files.
 
-Every entry has a pending arm (a free call leaves the count alone, a counted
-one adds one) and a stopped arm (a free call is allowed and leaves the stop as
-it was, a counted one ends the turn). Every entry whose freedom is bounded has
-a bound arm: the repeat that the bound makes an ordinary call.
+The rule under test: the hook counts only calls that change something or
+message someone. A read is never counted: Read, Grep, Glob, TaskList, TaskGet
+and a shell command made only of read-only commands.
 
-The line anchors tie each entry to its protocol line: when a protocol edit
-moves or rewrites a cited line, test_census_lines_are_where_the_table_says
-names every entry to revisit. test_every_tool_line_is_in_the_census fails when
-the protocol gains a line naming a tool that no entry and no exclusion covers.
+Every entry has a pending arm (an uncounted call leaves the count alone, a
+counted one adds one) and a stopped arm (an uncounted call is allowed and
+leaves the stop as it was; a counted one is denied, the first two times with
+the turn left running and from then on with the turn ended). Every entry
+whose freedom is bounded has a bound arm: the repeat that the bound makes an
+ordinary call.
+
+Entries are tied to their sentence by a phrase of it, not by a line number.
+test_census_phrases_are_in_the_lead_files names every entry whose phrase is
+gone. test_every_line_naming_a_countable_tool_is_covered fails when either
+file gains a line that names a tool the hook can count and that no entry and
+no COVERED phrase accounts for; a line that names only never-counted tools
+needs no entry, because the rule covers it.
 """
 
 from __future__ import annotations
 
+import collections
+import hashlib
 import json
 import os
 import re
@@ -37,6 +47,7 @@ DOCS = {
     "OR": PLUGIN / "agents" / "pact-orchestrator.md",
 }
 REJECTION = dict(base._REJECTION)
+RECONSTRUCT = dict(REJECTION, reason="missing_reasoning_reconstruction")
 HALT = {
     "message": (
         "[team-lead→coder-3] ⚠️ HALT: SECURITY. Stop all work immediately. "
@@ -54,176 +65,279 @@ def _message(text: object, to: str = "coder-5") -> dict:
     return {"to": to, "message": text}
 
 
+def _read(task_id: str) -> dict:
+    return {"file_path": f"TASKS/{task_id}.json"}
+
+
 ACCEPT_205 = ("call", "TaskUpdate", {"taskId": "205", "status": "completed"})
 REJECT_205 = ("call", "TaskUpdate", {"taskId": "205", "metadata": {"handoff_rejection": REJECTION}})
+REJECT_101 = ("call", "TaskUpdate", {"taskId": "101", "metadata": {"teachback_rejection": RECONSTRUCT}})
 WAKE_205 = _message("[team-lead→coder-5] Task #205 accepted. Work complete.")
+FORCED = {"status": "completed", "metadata": {"terminated": True, "reason": "unrecoverable"}}
 
-# kind: "free" (a decision, bounded by the store showing it), "wake", "once"
-# (one key of the ledger), "read" (once per state of the file), "counted",
-# "uncounted" (never counted, never denied) or "wrapper".
-# Fields: row, document, line, text on that line, kind, tool, input, then
-# optional setup steps (free calls and store writes made first) and, for a
-# decision, the store change that shows it landed.
+# kind: "free" (a decision: uncounted three times per state of the task's
+# file), "wake" (uncounted for three sends of one text), "once" (one key of
+# the ledger), "counted", "uncounted" (never counted, never denied) or
+# "wrapper".
+# Fields: row, document, a phrase of the sentence, kind, tool, input, then
+# optional setup steps (uncounted calls and store writes made first) and, for
+# a decision, the store change that shows it landed.
 CENSUS = [
-    ("CA-15", "CA", 15, "**Load deferred tools.**", "uncounted", "ToolSearch",
+    ("CA-15", "CA", "**Load deferred tools.**", "uncounted", "ToolSearch",
      {"query": "select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage"}),
-    ("CA-17/respawn", "CA", 16, "**Check the lead session.**", "counted", "Agent",
+    ("CA-17/respawn", "CA", "**Check the lead session.**", "counted", "Agent",
      {"subagent_type": "pact-backend-coder", "name": "coder-6", "prompt": "the dispatch again"}),
-    ("CA-17/shell", "CA", 16, "**Check the lead session.**", "counted", "Bash",
+    ("CA-17/shell", "CA", "**Check the lead session.**", "counted", "Bash",
      {"command": "claude --version"}),
-    ("CA-22", "CA", 22, "**Relay residual structured content.**", "once", "TaskUpdate",
+    ("CA-22", "CA", "**Relay residual structured content.**", "once", "TaskUpdate",
      {"taskId": "205", "metadata": {"handoff": {"produced": "relayed by message"}}}),
-    ("CA-27", "CA", 27, '`TaskUpdate(taskId, status="completed")`', "free", "TaskUpdate",
+    ("CA-27", "CA", '`TaskUpdate(taskId, status="completed")` — status flip', "free", "TaskUpdate",
      {"taskId": "205", "status": "completed"}, [], ("205", {"status": "completed"})),
-    ("CA-28", "CA", 28, "accepted. Work complete.", "wake", "SendMessage", WAKE_205,
+    ("CA-28", "CA", "accepted. Work complete.", "wake", "SendMessage", WAKE_205,
      [ACCEPT_205]),
-    ("CA-30", "CA", 30, "retry the send", "wake", "SendMessage", WAKE_205,
+    ("CA-30", "CA", "retry the send", "wake", "SendMessage", WAKE_205,
      [ACCEPT_205, ("call", "SendMessage", WAKE_205)]),
-    ("CA-36", "CA", 36, '"handoff_rejection": {...}', "free", "TaskUpdate",
+    ("CA-36", "CA", '"handoff_rejection": {...}', "free", "TaskUpdate",
      {"taskId": "205", "metadata": {"handoff_rejection": REJECTION}}, [],
      ("205", {"metadata": {"handoff_rejection": REJECTION}})),
-    ("CA-37", "CA", 37, "REJECTION-PAYLOAD-BEGIN", "wake", "SendMessage",
+    ("CA-36s", "CA", "write the current UTC time to the second", "uncounted", "Bash",
+     {"command": "date -u +%Y-%m-%dT%H:%M:%S+00:00"}),
+    ("CA-37", "CA", "REJECTION-PAYLOAD-BEGIN", "wake", "SendMessage",
      _message(
          "[team-lead→coder-5] Rejected on Task #205. REJECTION-PAYLOAD-BEGIN "
          "reason: revise corrections: [correct the omission] REJECTION-PAYLOAD-END"
      ), [REJECT_205]),
-    ("CA-56a", "CA", 56, "imPACT termination", "once", "TaskStop", {"task_id": "coder-5"}),
-    ("CA-56b", "CA", 56, "imPACT termination", "free", "TaskUpdate",
-     {"taskId": "205", "status": "completed",
-      "metadata": {"terminated": True, "reason": "unrecoverable"}}, [],
-     ("205", {"status": "completed",
-              "metadata": {"terminated": True, "reason": "unrecoverable"}})),
-    ("CA-61/cat", "CA", 58, "metadata-blindness reminder", "read", "Bash",
+    # The teammate that is stopped and force-completed has nothing pending.
+    ("CA-56a", "CA", "imPACT termination", "once", "TaskStop", {"task_id": "coder-9"}),
+    ("CA-56b", "CA", "imPACT termination", "free", "TaskUpdate",
+     dict(FORCED, taskId="409"), [], ("409", FORCED)),
+    ("CA-61/cat", "CA", "metadata-blindness reminder", "uncounted", "Bash",
      _cat("205", ".metadata.handoff")),
-    ("CA-61/read", "CA", 58, "metadata-blindness reminder", "read", "Read",
-     {"file_path": "TASKS/205.json"}),
-    ("CA-64a", "CA", 64, "DEFERRED audit", "read", "Read",
-     {"file_path": "TASKS/205.json"}, [ACCEPT_205, ("call", "SendMessage", WAKE_205)]),
-    ("CA-64b", "CA", 64, "DEFERRED audit", "once", "TaskUpdate",
+    ("CA-61/documented", "CA", "metadata-blindness reminder", "uncounted", "Bash",
+     base._documented("205")),
+    ("CA-61/read", "CA", "metadata-blindness reminder", "uncounted", "Read", _read("205")),
+    ("CA-64a", "CA", "DEFERRED audit", "uncounted", "Read", _read("205"),
+     [ACCEPT_205, ("call", "SendMessage", WAKE_205)]),
+    ("CA-64b", "CA", "DEFERRED audit", "once", "TaskUpdate",
      {"taskId": "205", "metadata": {
          "integrity_finding": "disk differs from the message",
          "handoff": {"produced": "as the message carried it"},
      }}),
-    ("CA-90", "CA", 90, "one durable read settles it", "read", "Read",
-     {"file_path": "TASKS/204.json"}),
-    ("CA-111", "CA", 112, "If the durable read shows the wait resolved", "counted",
+    ("CA-90", "CA", "one durable read settles it", "uncounted", "Read", _read("204")),
+    ("CA-111", "CA", "If the durable read shows the wait resolved", "counted",
      "SendMessage", _message("Task #205 is completed in the store; confirm you saw it."),
      [ACCEPT_205, ("call", "SendMessage", WAKE_205)]),
-    ("CA-117", "CA", 118, "Further idle ticks are NOT stalls", "counted", "Bash",
+    ("CA-117", "CA", "Further idle ticks are NOT stalls", "uncounted", "Bash",
      {"command": "stat -c %Y TASKS/205.json"}),
-    ("CA-150/create", "CA", 151, "**Task A**", "counted", "TaskCreate",
+    ("CA-150/create", "CA", "**Task A**", "counted", "TaskCreate",
      {"subject": "coder-6: TEACHBACK for the feature", "description": "Submit TEACHBACK"}),
-    ("CA-150/wire", "CA", 151, "**Task A**", "counted", "TaskUpdate",
+    ("CA-150/wire", "CA", "**Task A**", "counted", "TaskUpdate",
      {"taskId": "401", "owner": "coder-6", "addBlocks": ["402"]}),
-    ("CA-150/spawn", "CA", 151, "**Task A**", "counted", "Agent",
+    ("CA-150/spawn", "CA", "**Task A**", "counted", "Agent",
      {"subagent_type": "pact-backend-coder", "name": "coder-6", "prompt": "the dispatch"}),
-    ("CA-160/cat", "CA", 158, "payload the teammate's notify", "read", "Bash",
+    ("CA-160/cat", "CA", "payload the teammate's notify", "uncounted", "Bash",
      _cat("101", ".metadata.teachback_submit")),
-    ("CA-160/read", "CA", 158, "payload the teammate's notify", "read", "Read",
-     {"file_path": "TASKS/101.json"}),
-    ("CA-169", "CA", 170, "Mitigation for residual race", "read", "Read",
-     {"file_path": "TASKS/102.json"}),
-    ("CA-176", "CA", 177, "Compare against the dispatched task description", "read", "Read",
-     {"file_path": "TASKS/201.json"}),
-    ("CA-181", "CA", 179, "`teachback_resolution` record", "once", "TaskUpdate",
+    ("CA-160/read", "CA", "payload the teammate's notify", "uncounted", "Read", _read("101")),
+    # The read again, of a file that did not change in between.
+    ("CA-169", "CA", "Mitigation for residual race", "uncounted", "Read", _read("102"),
+     [("call", "Read", _read("102"))]),
+    ("CA-176", "CA", "Compare against the dispatched task description", "uncounted",
+     "Read", _read("201")),
+    ("CA-181", "CA", "`teachback_resolution` record", "once", "TaskUpdate",
      {"taskId": "101", "metadata": {"teachback_resolution": {"conditions_met": True}}}),
-    ("CA-211", "CA", 212, "compare it against the task as you dispatched it", "free",
+    ("CA-211", "CA", "compare it against the task as you dispatched it", "free",
      "TaskUpdate", {"taskId": "101", "metadata": {"teachback_rejection": REJECTION}}, [],
      ("101", {"metadata": {"teachback_rejection": REJECTION}})),
-    ("CA-224/write", "CA", 225, "Track outstanding mid-turn directives", "once", "TaskUpdate",
+    ("CA-224/write", "CA", "Track outstanding mid-turn directives", "once", "TaskUpdate",
      {"taskId": "205", "metadata": {"note": "directive outstanding: rebase first"}}),
-    ("CA-224/message", "CA", 225, "Track outstanding mid-turn directives", "counted",
+    ("CA-224/message", "CA", "Track outstanding mid-turn directives", "counted",
      "SendMessage", _message("Rebase onto main before you continue.")),
-    ("CA-229", "CA", 230, "staged-work-to-commit boundary", "counted", "Bash",
+    ("CA-229", "CA", "staged-work-to-commit boundary", "uncounted", "Bash",
      {"command": "git diff --cached --stat"}),
-    ("CA-312", "CA", 307, "Recovery flow on rejection", "free", "TaskUpdate",
+    ("CA-312", "CA", "Recovery flow on rejection", "free", "TaskUpdate",
      {"taskId": "205", "metadata": {"handoff_rejection": dict(REJECTION, revision_number=2)}},
      [("land", "205", {"metadata": {"handoff_rejection": REJECTION, "revision_number": 2}})],
      ("205", {"metadata": {"handoff_rejection": dict(REJECTION, revision_number=2)}})),
-    ("CA-314", "CA", 315, "Cycle limit", "counted", "Skill", {"skill": "PACT:imPACT"}),
-    ("OR-85", "OR", 85, "Use `AskUserQuestion` for merge", "uncounted", "AskUserQuestion",
+    ("CA-314", "CA", "Cycle limit", "uncounted", "Skill", {"skill": "PACT:imPACT"}),
+    ("OR-53", "OR", "project-file`", "uncounted", "Bash",
+     {"command": 'python3 "PLUGIN/skills/pact-memory/scripts/cli.py" project-file'}),
+    ("OR-85", "OR", "Use `AskUserQuestion` for merge", "uncounted", "AskUserQuestion",
      {"questions": []}),
-    ("OR-145/shell", "OR", 145, "The filler-call compulsion", "counted", "Bash",
+    ("OR-145/shell", "OR", "The filler-call compulsion", "counted", "Bash",
      {"command": "true"}),
-    ("OR-145/poll", "OR", 145, "The filler-call compulsion", "counted", "TaskList", {}),
-    ("OR-wrap/REPL", "OR", 149, "awaits your acceptance", "wrapper", "REPL", {}),
-    ("OR-wrap/Poll", "OR", 149, "awaits your acceptance", "wrapper", "Poll", {}),
-    ("OR-151/arm", "OR", 151, "Instrument the wait", "counted", "Bash",
+    ("OR-145/sleep", "OR", "The filler-call compulsion", "counted", "Bash",
+     {"command": "sleep 30"}),
+    ("OR-145/poll", "OR", "The filler-call compulsion", "uncounted", "TaskList", {}),
+    ("OR-wrap/REPL", "OR", "awaits your acceptance", "wrapper", "REPL", {}),
+    ("OR-wrap/Poll", "OR", "awaits your acceptance", "wrapper", "Poll", {}),
+    ("OR-151/arm", "OR", "Instrument the wait", "counted", "Bash",
      {"command": "python3 pact_wait.py --task 205", "run_in_background": True}),
-    ("OR-151/cron", "OR", 151, "Instrument the wait", "counted", "CronCreate",
+    ("OR-151/cron", "OR", "Instrument the wait", "counted", "CronCreate",
      {"cron": "*/5 * * * *", "prompt": "check the run"}),
-    ("OR-151/push", "OR", 151, "Instrument the wait", "counted", "PushNotification",
+    ("OR-151/push", "OR", "Instrument the wait", "counted", "PushNotification",
      {"message": "waiting"}),
-    ("OR-151/retire", "OR", 151, "Instrument the wait", "counted", "TaskStop",
+    ("OR-151/retire", "OR", "Instrument the wait", "counted", "TaskStop",
      {"task_id": "b1234567"}),
-    ("OR-191/list", "OR", 191, "holds this session's work", "counted", "TaskList", {}),
-    ("OR-191/get", "OR", 191, "holds this session's work", "counted", "TaskGet",
+    ("OR-189/worktrees", "OR", "identify active feature work", "uncounted", "Bash",
+     {"command": "git worktree list"}),
+    ("OR-189/journal", "OR", "Read session journal", "uncounted", "Read",
+     {"file_path": "TASKS/session-journal.jsonl"}),
+    ("OR-189/list", "OR", "holds this session's work", "uncounted", "TaskList", {}),
+    ("OR-189/get", "OR", "on priority tasks for status and blocking", "uncounted", "TaskGet",
      {"taskId": "205"}),
-    ("OR-191/file", "OR", 191, "holds this session's work", "read", "Bash",
+    ("OR-189/file", "OR", "on priority tasks for status and blocking", "uncounted", "Bash",
      _cat("204", ".metadata.handoff")),
-    ("OR-214/read", "OR", 214, "Verify before dispatching a course-correction", "read",
-     "Read", {"file_path": "TASKS/205.json"}),
-    ("OR-214/message", "OR", 214, "Verify before dispatching a course-correction",
+    ("OR-214/read", "OR", "Verify before dispatching a course-correction", "uncounted",
+     "Read", _read("205")),
+    ("OR-214/message", "OR", "Verify before dispatching a course-correction",
      "counted", "SendMessage", _message("Change direction: drop the cache.")),
-    ("OR-466", "OR", 466, "`SendMessage` to reassign", "counted", "SendMessage",
+    ("OR-296/write", "OR", "Before using `Edit` or `Write` on any file", "counted", "Write",
+     {"file_path": "TASKS/notes.md", "content": "x"}),
+    ("OR-296/edit", "OR", "Before using `Edit` or `Write` on any file", "counted", "Edit",
+     {"file_path": "TASKS/notes.md", "old_string": "x", "new_string": "y"}),
+    ("OR-466", "OR", "`SendMessage` to reassign", "counted", "SendMessage",
      _message("Next for you: the retry path.")),
-    ("OR-489a", "OR", 489, "To stop all in-progress teammates", "counted", "TaskList", {}),
-    ("OR-489b", "OR", 495, "HALT: {category}", "once", "SendMessage", dict(HALT, to="coder-3")),
-    ("OR-503", "OR", 503, "iterate-by-name pattern", "once", "SendMessage",
+    ("OR-489a", "OR", "To stop all in-progress teammates", "uncounted", "TaskList", {}),
+    ("OR-489b", "OR", "HALT: {category}", "once", "SendMessage", dict(HALT, to="coder-3")),
+    ("OR-503", "OR", "iterate-by-name pattern", "once", "SendMessage",
      _message({"type": "shutdown_request", "reason": "the user asked"})),
-    ("OR-503b/plan", "OR", 503, "iterate-by-name pattern", "counted", "SendMessage",
+    ("OR-503b/plan", "OR", "iterate-by-name pattern", "counted", "SendMessage",
      _message({"type": "plan_approval_request", "request_id": "1"})),
-    ("OR-503b/announce", "OR", 503, "iterate-by-name pattern", "counted", "SendMessage",
+    ("OR-503b/announce", "OR", "iterate-by-name pattern", "counted", "SendMessage",
      _message("Announcement: the branch was rebased.")),
-    ("OR-519/create", "OR", 519, "Agent reports blocker", "counted", "TaskCreate",
+    ("OR-519/create", "OR", "Agent reports blocker", "counted", "TaskCreate",
      {"subject": "BLOCKER: no access", "metadata": {"type": "blocker"}}),
-    ("OR-519/block", "OR", 519, "Agent reports blocker", "counted", "TaskUpdate",
+    ("OR-519/block", "OR", "Agent reports blocker", "counted", "TaskUpdate",
      {"taskId": "205", "addBlockedBy": ["900"]}),
-    ("OR-520/create", "OR", 520, "Agent reports algedonic signal", "counted", "TaskCreate",
+    ("OR-520/create", "OR", "Agent reports algedonic signal", "counted", "TaskCreate",
      {"subject": "[HALT]: SECURITY", "metadata": {"type": "algedonic", "level": "halt"}}),
-    ("OR-520/block", "OR", 520, "Agent reports algedonic signal", "counted", "TaskUpdate",
+    ("OR-520/block", "OR", "Agent reports algedonic signal", "counted", "TaskUpdate",
      {"taskId": "301", "addBlockedBy": ["302"]}),
-    ("OR-520/close", "OR", 520, "Agent reports algedonic signal", "counted", "TaskUpdate",
+    ("OR-520/close", "OR", "Agent reports algedonic signal", "counted", "TaskUpdate",
      {"taskId": "302", "status": "completed"}),
-    ("OR-577/write", "OR", 577, "flagged a smell in your variety scoring", "once",
+    ("OR-564", "OR", 'You MUST `Read(file_path="../protocols/pact-completion-authority.md")`',
+     "uncounted", "Read", {"file_path": "PLUGIN/protocols/pact-completion-authority.md"}),
+    ("OR-577/write", "OR", "flagged a smell in your variety scoring", "once",
      "TaskUpdate", {"taskId": "201", "metadata": {"variety": {"novelty": 3}}}),
-    ("OR-577/read", "OR", 577, "flagged a smell in your variety scoring", "read", "Read",
-     {"file_path": "TASKS/201.json"},
-     [("call", "Read", {"file_path": "TASKS/201.json"}),
-      ("call", "TaskUpdate", {"taskId": "201", "metadata": {"variety": {"novelty": 3}}}),
+    ("OR-577/keys", "OR", "enumerate the keys of `metadata.variety`", "uncounted", "Bash",
+     _cat("201", "'.metadata.variety|keys'"),
+     [("call", "TaskUpdate", {"taskId": "201", "metadata": {"variety": {"novelty": 3}}}),
       ("land", "201", {"metadata": {"variety": {"novelty": 3}}})]),
-    ("OR-592", "OR", 592, "requesting reconstruction on follow-up", "counted",
+    ("OR-592", "OR", "requesting reconstruction on follow-up", "counted",
      "SendMessage", _message("Send your reasoning reconstruction.")),
-    ("OR-610", "OR", 610, "contingency clause", "counted", "SendMessage",
-     _message("Correction: the assumption is false; use the alternative.")),
-    ("OR-637", "OR", 637, "**Nudge first.**", "counted", "SendMessage",
+    ("OR-610/reject", "OR", "contingency clause", "free", "TaskUpdate", REJECT_101[2], [],
+     ("101", {"metadata": {"teachback_rejection": RECONSTRUCT}})),
+    ("OR-610/wake", "OR", "contingency clause", "wake", "SendMessage",
+     _message(
+         "[team-lead→coder-1] Rejected on Task #101. REJECTION-PAYLOAD-BEGIN reason: "
+         "missing_reasoning_reconstruction REJECTION-PAYLOAD-END", "coder-1",
+     ), [REJECT_101]),
+    ("OR-637", "OR", "**Nudge first.**", "counted", "SendMessage",
      _message("Are you still running?")),
-    ("OR-647", "OR", 648, "**Reading the flag**", "read", "Bash",
+    ("OR-647", "OR", "**Reading the flag**", "uncounted", "Bash",
      _cat("205", ".metadata.intentional_wait")),
 ]
 
-# Lines of the completion-authority protocol that name a tool and tell the lead
-# to make no call: the teammate's side, what the platform does, or a reason.
-NOT_A_LEAD_CALL = {3, 7, 9, 23, 25, 32, 34, 48, 68, 76, 126, 142, 166, 168, 175, 190,
-                   252, 254, 280, 305, 312}
-# The lines of that protocol the census rows cite beyond their anchor line.
-ALSO_CITED = {17, 18, 19, 20, 21, 30, 39, 59, 60, 61, 62, 91, 92, 93, 94, 96, 97, 98,
-              99, 100, 108, 109, 110, 111, 113, 114, 115, 116, 117, 119, 120, 121, 122,
-              123, 152, 153, 154, 159, 160, 161, 162, 169, 171, 173, 180, 181, 182, 183,
-              184, 185, 186, 187, 188, 193, 194, 195, 196, 197, 198, 199, 200, 201, 204,
-              226, 231, 232, 243, 244, 245, 246}
-ALSO_CITED |= set(range(257, 303)) | set(range(308, 316))
+# The other lines of the two files that name a tool the hook can count, by a
+# phrase of the line. The value is the census row whose call the line restates,
+# or None when the line tells the lead to make no call: the teammate's side,
+# what the platform or the hook does, or a reason.
+COVERED = {
+    "CA": {
+        "**Purpose**: Lead-only completion": "CA-27",
+        "are the **only** actor who marks teammate-owned tasks": "CA-27",
+        "is pull-only at the platform level": "CA-28",
+        "**Stop on messaging failure.**": None,
+        "### Acceptance — two-call atomic pair": "CA-27",
+        "An acceptance-stall stop never accepts": None,
+        "### Rejection — two-call atomic pair": "CA-36",
+        "the ordering matches Acceptance": "CA-37",
+        "The canonical predicate": None,
+        "races the teammate's turn-end idle notification": None,
+        "AND no inbound `SendMessage` from the teammate": "CA-111",
+        "synchronous hook on the lead's send path": None,
+        "Before the raw JSON read above is load-bearing": None,
+        "is the load-bearing content-arrival signal": None,
+        "**Raw read MUST follow": None,
+        "**Deferred audit — disk vs message.**": "CA-64b",
+        "The symmetric rule applies to HANDOFF inspection": None,
+        "**rejection-receipt path**": None,
+        "**Approving the TEACHBACK": "CA-27",
+        "The status flip is the load-bearing approval action": "CA-28",
+        "Reject with **dual-channel delivery**": "CA-36",
+        "**Teachback rejection** (": "CA-211",
+        "**HANDOFF rejection** (": "CA-36",
+        "**Why dual-channel**": None,
+        "Teammate raises `metadata.revision_number`": None,
+    },
+    "OR": {
+        "Addressee is **team-lead or teammate**": "OR-466",
+        "Addressee is **both**": "OR-466",
+        "**Format-cue hijack.**": "OR-466",
+        "A status update to the user that resolves an outstanding teammate question": "OR-466",
+        "**Secretary spawn**": "CA-150/spawn",
+        "**Placeholder substitution semantics**": None,
+        "**Checkpoint**: Reaching for `Agent(subagent_type=...)`": "CA-150/spawn",
+        "Include multiple `Agent` tool calls": "CA-150/spawn",
+        "Specialists are spawned as teammates via": "CA-150/spawn",
+        "**NEVER** use plain `Agent(subagent_type=...)`": "CA-150/spawn",
+        "the peer-review cold reviewer is not a specialist dispatch": "CA-150/spawn",
+        "Every specialist dispatch is a Task A (TEACHBACK) + Task B (primary work": "CA-150/spawn",
+        '`TaskCreate(subject="{name}: TEACHBACK for {topic}"': "CA-150/create",
+        '`TaskCreate(subject="{name}: {primary work subject}"': "CA-150/create",
+        '`TaskUpdate(A_id, owner="{name}", addBlocks=[B_id])`': "CA-150/wire",
+        '`TaskUpdate(B_id, owner="{name}", addBlockedBy=[A_id])`': "CA-150/wire",
+        '`Agent(name="{name}", team_name="{team_name}", subagent_type="pact-{type}"': "CA-150/spawn",
+        "After your first specialist spawn in a session": None,
+        "**Compare the call with the live Agent schema.**": None,
+        "**Relay residual structured content.**": "CA-22",
+        "**Stop on messaging failure.**": None,
+        '`TaskStop("{teammate_name}")` is the termination primitive': "CA-56a",
+        "**Inter-teammate messages always go individually by name.**": "OR-466",
+        "Each message lands at the teammate's next idle boundary": None,
+        "**AGENTS MUST HAVE TANDEM TRACKING TASKS**": "CA-150/create",
+        "| Before dispatching agent |": "CA-150/create",
+        "| After dispatching agent |": None,
+        "| Teachback submitted (Task A) |": "CA-27",
+        "| HANDOFF submitted (Task B) |": "CA-27",
+        "**Key principle**: Under Agent Teams": None,
+        "When an agent reports a blocker or algedonic signal via": None,
+        "are the **only** actor who marks teammate-owned tasks": "CA-28",
+        "**Acceptance — two-call atomic pair": "CA-27",
+        '1. `TaskUpdate(taskId, status="completed")`': "CA-27",
+        "Task #<id> accepted...": "CA-28",
+        "Both calls are required, in this order.": "CA-30",
+        "**Rejection — two-call atomic pair": "CA-36",
+        'OR `metadata={"handoff_rejection": {...}}`': "CA-36",
+        "Rejected on Task #<id>. REJECTION-PAYLOAD-BEGIN": "CA-37",
+        "metadata-blindness reminder": "CA-27",
+        "Each specialist dispatch is a Task A (TEACHBACK) + Task B (work) pair": None,
+        "compare it against the task as you dispatched it": "CA-211",
+        "RE-SEND THE FULL `variety` OBJECT": "OR-577/write",
+        "| 11–14 | `ROUTE_PLAN_MODE` |": "CA-211",
+        "**Rejection path** reuses the existing two-call atomic pair": "CA-211",
+        "delivers a structured HANDOFF": None,
+        "**Queryable knowledge for on-demand retrieval by any agent?**": "OR-466",
+        "You keep a persistent agent-memory index of your own": "OR-296/edit",
+        "The secretary returns relevant memory entries with IDs": None,
+        "For ad-hoc work outside defined PACT workflows": "OR-466",
+        "Standard for all dispatches: tell specialists": None,
+    },
+}
 _TOOL = re.compile(
-    "`(?:TaskUpdate|SendMessage|TaskStop|TaskGet|TaskList|TaskCreate|ToolSearch"
-    r"|AskUserQuestion|Agent|Read|Bash|Skill|REPL|Poll)\b"
+    "`(TaskUpdate|SendMessage|TaskStop|TaskGet|TaskList|TaskCreate|ToolSearch"
+    "|AskUserQuestion|Agent|Read|Bash|Skill|REPL|Poll|Grep|Glob|Write|Edit"
+    r"|WebFetch|WebSearch)\b"
 )
-BOUNDED = ("free", "wake", "once", "read")
+BOUNDED = ("free", "wake", "once")
+# The entries per kind. Every "free", "wake" and "once" entry has a bound arm.
+KINDS = {"free": 6, "wake": 4, "once": 8, "counted": 26, "uncounted": 27, "wrapper": 2}
 
 
 def _entry(entry: tuple) -> dict:
-    row, document, line, text, kind, tool, tool_input, *rest = entry
+    row, document, text, kind, tool, tool_input, *rest = entry
     return {
-        "row": row, "document": document, "line": line, "text": text, "kind": kind,
+        "row": row, "document": document, "text": text, "kind": kind,
         "tool": tool, "input": tool_input,
         "setup": rest[0] if rest else [],
         "landing": rest[1] if len(rest) > 1 else None,
@@ -231,7 +345,7 @@ def _entry(entry: tuple) -> dict:
 
 
 ENTRIES = [_entry(entry) for entry in CENSUS]
-IDS = [f"{entry['row']}[{entry['document']}:{entry['line']}]" for entry in ENTRIES]
+IDS = [entry["row"] for entry in ENTRIES]
 BOUNDED_ENTRIES = [
     pytest.param(entry, id=name)
     for entry, name in zip(ENTRIES, IDS) if entry["kind"] in BOUNDED
@@ -241,11 +355,16 @@ BOUNDED_ENTRIES = [
 @pytest.fixture
 def seam(tmp_path: Path) -> base.Seam:
     """Five pending teachbacks (101-105), their blocked work tasks (201-204),
-    coder-5's work task with its HANDOFF in (205), and two lead-owned tasks."""
+    coder-5's work task with its HANDOFF in (205), a teammate with nothing
+    pending (coder-9, task 409) and two lead-owned tasks."""
     world = base.Seam(tmp_path)
     for number in range(1, 6):
         world.add_gate(number)
     base._work_delivered(world, 5)
+    world.write_task({
+        "id": "409", "subject": "coder-9: implement", "status": "in_progress",
+        "owner": "coder-9", "metadata": {},
+    })
     for task_id in ("301", "302"):
         world.write_task({
             "id": task_id, "subject": "feature task", "status": "in_progress",
@@ -255,8 +374,10 @@ def seam(tmp_path: Path) -> base.Seam:
 
 
 def _placed(seam: base.Seam, value: object) -> object:
-    """The input with the task directory in place of its placeholder."""
-    return json.loads(json.dumps(value).replace("TASKS", str(seam.tasks_dir)))
+    """The input with the task directory and the plugin root in place of
+    their placeholders."""
+    text = json.dumps(value).replace("TASKS", str(seam.tasks_dir))
+    return json.loads(text.replace("PLUGIN", str(PLUGIN)))
 
 
 def _invoke(seam: base.Seam, entry: dict) -> subprocess.CompletedProcess:
@@ -276,119 +397,260 @@ def _land(seam: base.Seam, entry: dict) -> None:
     seam.land(task_id, **json.loads(json.dumps(changes)))
 
 
-def _stall(seam: base.Seam) -> object:
-    return seam.section().get("acceptance_stall") if seam.state_path.exists() else None
+def _stop(seam: base.Seam) -> tuple:
+    """The stop as the record holds it: the pending set and the count."""
+    stall = seam.stall()
+    return stall["signature"], stall["count"], stall["stopped"]
 
 
-def _counted(seam: base.Seam, proc: subprocess.CompletedProcess, before: object) -> None:
-    """The call was an ordinary one: denied under the stop, or one more on the
-    count (the first of a new pending set when the decision changed the set)."""
-    if "continue" in base._output(proc):
-        base._terminal(proc)
-        assert _stall(seam) == before
+def _denied(seam: base.Seam, proc: subprocess.CompletedProcess, before: tuple) -> None:
+    """The call was denied as counted call before+1: the fourth leaves the
+    turn running, the fifth and each later one end it; the count stops at 5."""
+    signature, count, _ = before
+    base._terminal(proc, ended=count >= 4)
+    assert _stop(seam) == (signature, min(count + 1, 5), True)
+
+
+def _counted(seam: base.Seam, proc: subprocess.CompletedProcess, before: tuple) -> None:
+    """The call was an ordinary one: denied under the stop, or the first call
+    of a new pending set when the decision before it changed the set."""
+    if base._output(proc).get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
+        _denied(seam, proc, before)
         return
-    after = _stall(seam)
-    same_set = isinstance(before, dict) and before["signature"] == after["signature"]
-    assert after["count"] == (before["count"] + 1 if same_set else 1)
+    base._allow(proc)
+    assert _stop(seam)[0] != before[0] and seam.count() == 1
 
 
-def test_census_lines_are_where_the_table_says():
-    moved = []
-    for name, entry in zip(IDS, ENTRIES):
-        lines = DOCS[entry["document"]].read_text(encoding="utf-8").splitlines()
-        if entry["text"] not in lines[entry["line"] - 1]:
-            found = [n for n, line in enumerate(lines, 1) if entry["text"] in line]
-            moved.append(f"{name}: {entry['text']!r} is now on {found or 'no line'}")
-    assert not moved, "\n".join(moved)
+def _countable(line: str) -> bool:
+    return bool(set(_TOOL.findall(line)) - set(base.UNCOUNTED))
 
 
-def test_every_tool_line_is_in_the_census():
-    lines = DOCS["CA"].read_text(encoding="utf-8").splitlines()
-    anchors = {entry["line"] for entry in ENTRIES if entry["document"] == "CA"}
-    assert not anchors & NOT_A_LEAD_CALL
-    uncovered = [
-        f"{number}: {line[:100]}"
-        for number, line in enumerate(lines, 1)
-        if _TOOL.search(line) and number not in anchors | ALSO_CITED | NOT_A_LEAD_CALL
+def test_census_phrases_are_in_the_lead_files():
+    texts = {name: path.read_text(encoding="utf-8") for name, path in DOCS.items()}
+    gone = [
+        f"{entry['row']}: {entry['text']!r} is in no line of {DOCS[entry['document']].name}"
+        for entry in ENTRIES if entry["text"] not in texts[entry["document"]]
     ]
+    assert not gone, "\n".join(gone)
+
+
+@pytest.mark.parametrize("document", list(DOCS))
+def test_every_line_naming_a_countable_tool_is_covered(document):
+    lines = [
+        line for line in DOCS[document].read_text(encoding="utf-8").splitlines()
+        if _countable(line)
+    ]
+    assert lines
+    rows = {entry["text"] for entry in ENTRIES if entry["document"] == document}
+    phrases = rows | set(COVERED[document])
+    uncovered = [line[:120] for line in lines if not any(p in line for p in phrases)]
     assert not uncovered, "\n".join(uncovered)
-    assert max(ALSO_CITED | NOT_A_LEAD_CALL) <= len(lines)
+    # A phrase that is on no such line any more is a stale entry.
+    stale = [
+        phrase for phrase in COVERED[document]
+        if not any(phrase in line for line in lines)
+    ]
+    assert not stale, "\n".join(stale)
+    unknown = {row for row in COVERED[document].values() if row is not None} - set(IDS)
+    assert not unknown
+
+
+def test_line_naming_only_never_counted_tools_needs_no_entry():
+    assert not _countable("run `TaskList`, then `Read(file_path=...)` and `Skill(\"x\")`")
+    assert _countable("run `TaskList`, then `TaskUpdate(taskId)`")
+    assert _countable("a `Bash` call")
+
+
+# Every shell command the two files show, as written there, with what the hook
+# makes of it once its placeholders are filled in: "read" (recognised as
+# read-only, so never counted) or "counted". A code span, or a fenced block
+# by its first line, is taken for a shell command when its first word is one
+# of PROGRAMS, and so is every block fenced as shell; a command of a program
+# that is not listed there, outside such a block, is not seen.
+PROGRAMS = frozenset({
+    "awk", "bash", "cat", "cd", "chmod", "claude", "cmp", "cp", "curl", "cut",
+    "date", "diff", "echo", "env", "find", "gh", "git", "grep", "head", "jq",
+    "kill", "ls", "mkdir", "mv", "npm", "pgrep", "pkill", "printf", "ps",
+    "pytest", "python", "python3", "readlink", "realpath", "rg", "rm", "sed",
+    "sh", "sleep", "sort", "stat", "tail", "tee", "test", "tmux", "touch", "tr",
+    "true", "uv", "wc", "which", "xargs",
+})
+_TASK_FILE = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/'
+SHELL_COMMANDS = {
+    "CA": {
+        "date -u +%Y-%m-%dT%H:%M:%S+00:00": "read",
+        "cat " + _TASK_FILE + '{team_name}/{taskId}.json" | jq .metadata.handoff': "read",
+        "cat " + _TASK_FILE + '{team_name}/{A_id}.json" | jq .metadata.teachback_submit': "read",
+        "cat ... | jq .metadata.handoff": "read",
+        "git diff --cached --stat": "read",
+    },
+    "OR": {
+        "claude --agent PACT:pact-orchestrator": "counted",
+        'python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" project-file': "read",
+        "claude --resume": "counted",
+        "git branch -d": "counted",
+        "SHA=<head>": "counted",  # first line of the watcher loop, armed in the background
+        "git worktree list": "read",
+        "cat " + _TASK_FILE + '{team_name}/{taskId}.json" | jq .metadata.<key>': "read",
+        "gh pr list": "read",
+        "gh issue create": "counted",
+        "git push": "counted",
+        "git tag": "read",  # as written it lists tags; creating one names it
+        "git checkout -- <file>": "counted",
+        "cat " + _TASK_FILE + '{team_name}/{taskId}.json" \\| jq .metadata.handoff': "read",
+        "date -u +%Y-%m-%dT%H:%M:%S+00:00": "read",
+        "cat " + _TASK_FILE + '{team}/{taskId}.json" | jq .metadata.intentional_wait': "read",
+    },
+}
+_FILLED = {
+    "{plugin_root}": str(PLUGIN), "{team_name}": TEAM, "{team}": TEAM, "{taskId}": "205",
+    "{A_id}": "101", "<key>": "handoff", "<file>": "notes.md", "\\|": "|",
+}
+_SPAN = re.compile("(?<!`)`([^`\n]+)`(?!`)")
+
+
+def _shell_commands(document: str) -> list:
+    """The shell commands the file shows: code spans and the first line of
+    fenced blocks whose first word is a program, and the first line of every
+    block fenced as shell."""
+    found, fenced, shell, first = [], False, False, False
+    for line in DOCS[document].read_text(encoding="utf-8").splitlines():
+        if line.lstrip().startswith("```"):
+            fenced, first = not fenced, True
+            shell = fenced and line.strip("` \t") in ("bash", "sh", "shell", "zsh", "console")
+            continue
+        spans = [line.strip()] if fenced and first else [] if fenced else _SPAN.findall(line)
+        first = False
+        for span in spans:
+            words = span.split()
+            if shell or (words and words[0] in PROGRAMS and (len(words) > 1 or fenced)):
+                found.append(span)
+    return found
+
+
+def _filled(command: str) -> str:
+    for placeholder, value in _FILLED.items():
+        command = command.replace(placeholder, value)
+    return command
+
+
+@pytest.mark.parametrize("document", list(DOCS))
+def test_every_shell_command_the_lead_files_show_has_a_verdict(document):
+    shown = _shell_commands(document)
+    assert shown
+    listed = SHELL_COMMANDS[document]
+    assert sorted(set(shown) - set(listed)) == [], "a command no verdict covers"
+    assert sorted(set(listed) - set(shown)) == [], "a verdict for a command that is gone"
+
+
+@pytest.mark.parametrize(
+    "document, command",
+    [(document, command) for document in SHELL_COMMANDS for command in SHELL_COMMANDS[document]],
+)
+def test_read_only_command_the_lead_files_show_is_never_counted(seam, document, command):
+    from acceptance_stall_gate import read_only_command
+
+    reads = SHELL_COMMANDS[document][command] == "read"
+    assert read_only_command(_filled(command)) is reads
+    # Through the hook itself, pending and under the stop.
+    base._allow(seam.invoke("Bash", {"command": _filled(command)}))
+    assert seam.count() == (0 if reads else 1)
+    seam.seed_stopped()
+    proc = seam.invoke("Bash", {"command": _filled(command)})
+    if reads:
+        base._allow(proc)
+    else:
+        base._terminal(proc, ended=False)
+
+
+def test_shell_command_extraction_sees_spans_and_fenced_blocks(tmp_path, monkeypatch):
+    sample = tmp_path / "sample.md"
+    sample.write_text(
+        "Run `git status`, not `metadata.handoff` or `status=\"done\"`; `git` alone names a tool.\n"
+        "```bash\nN=<count>\nfor i in 1 2; do\n  sleep 1\ndone\n```\n"
+        "```\nTaskUpdate(taskId)\n```\n"
+        "```\ncat x | jq .\n```\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(DOCS, "sample", sample)
+    assert _shell_commands("sample") == ["git status", "N=<count>", "cat x | jq ."]
 
 
 def test_census_names_every_row_once_per_call():
     assert len(IDS) == len(set(IDS))
-    assert {entry["kind"] for entry in ENTRIES} == {*BOUNDED, "counted", "uncounted", "wrapper"}
+    kinds = collections.Counter(entry["kind"] for entry in ENTRIES)
+    assert set(kinds) == set(KINDS)
     for entry in ENTRIES:
         assert (entry["landing"] is not None) == (entry["kind"] == "free"), entry["row"]
+    # The measured number of entries, and of bound arms among them.
+    assert dict(kinds) == KINDS
+    assert len(BOUNDED_ENTRIES) == sum(KINDS[kind] for kind in BOUNDED)
 
 
 @pytest.mark.parametrize("entry", ENTRIES, ids=IDS)
 def test_census_row_while_pending(seam, entry):
     _set_up(seam, entry)
-    assert _stall(seam) is None
+    assert seam.count() == 0
     proc = _invoke(seam, entry)
     base._allow(proc)
-    if entry["kind"] == "counted":
-        assert _stall(seam)["count"] == 1
-    else:
-        assert _stall(seam) is None
+    assert seam.count() == (1 if entry["kind"] == "counted" else 0)
 
 
 @pytest.mark.parametrize("entry", ENTRIES, ids=IDS)
 def test_census_row_while_stopped(seam, entry):
     seam.seed_stopped()
     _set_up(seam, entry)
-    stopped = seam.stall()
+    stopped = _stop(seam)
     proc = _invoke(seam, entry)
     if entry["kind"] == "counted":
-        base._terminal(proc)
-    elif entry["kind"] == "wrapper":
+        _denied(seam, proc, stopped)
+        for _ in range(2):
+            before = _stop(seam)
+            _denied(seam, _invoke(seam, entry), before)
+        return
+    if entry["kind"] == "wrapper":
         assert base._context(proc).startswith(base.WRAPPER_STOPPED_PREFIX)
     else:
         base._allow(proc)
-    assert seam.stall() == stopped
+    assert _stop(seam) == stopped
 
 
 @pytest.mark.parametrize("entry", BOUNDED_ENTRIES)
 def test_census_row_is_bounded(seam, entry):
     if entry["kind"] == "wake":
-        # A denied message is never sent and retires nothing, so the bound of
-        # a wake is shown before the stop: its text is free until another
-        # message goes to that owner, and an ordinary message after that.
+        # A denied message is never sent, so the bound of a wake is shown
+        # before the stop: one text is uncounted for three sends in all.
         _set_up(seam, entry)
-        for _ in range(2):
+        sent = sum(1 for step in entry["setup"] if step[1] == "SendMessage")
+        for _ in range(3 - sent):
             base._allow(_invoke(seam, entry))
-        assert _stall(seam) is None
-        base._allow(seam.invoke("SendMessage", _message("something else")))
-        assert seam.stall()["count"] == 1
+        assert seam.count() == 0
         base._allow(_invoke(seam, entry))
-        assert seam.stall()["count"] == 2
+        assert seam.count() == 1
         return
     seam.seed_stopped()
     _set_up(seam, entry)
-    base._allow(_invoke(seam, entry))
-    if entry["kind"] == "free":
-        _land(seam, entry)
-        before = _stall(seam)
-        _counted(seam, _invoke(seam, entry), before)
-        return
-    stopped = seam.stall()
-    base._terminal(_invoke(seam, entry))
-    if entry["kind"] == "read":
-        # Once per state of the file: a change to it frees one more read.
-        task_id = re.search(r"(\d+)\.json", json.dumps(entry["input"])).group(1)
-        seam.land(task_id, metadata={"census_note": "changed"})
+    stopped = _stop(seam)
+    if entry["kind"] == "once":
         base._allow(_invoke(seam, entry))
-        base._terminal(_invoke(seam, entry))
-    assert seam.stall() == stopped
+        assert _stop(seam) == stopped
+        _denied(seam, _invoke(seam, entry), stopped)
+        return
+    # A decision that does not land is uncounted three times per state of the
+    # task's file; once it landed, the same call decides nothing.
+    for _ in range(3):
+        base._allow(_invoke(seam, entry))
+    assert _stop(seam) == stopped
+    _denied(seam, _invoke(seam, entry), stopped)
+    _land(seam, entry)
+    before = _stop(seam)
+    _counted(seam, _invoke(seam, entry), before)
 
 
 # --- arms outside the table ---------------------------------------------------
 
 
 def _sha(text: str) -> str:
-    import hashlib
-
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
@@ -396,8 +658,10 @@ def _wakes(seam: base.Seam) -> dict:
     return seam.section().get("acceptance_wakes", {})
 
 
-def _ledger_keys(seam: base.Seam) -> list:
-    return seam.section()["acceptance_ledger"]["keys"]
+def _ledger_keys(seam: base.Seam, kind: str = "") -> list:
+    """The keys drawn so far (those of one kind), each with its attempt index."""
+    keys = seam.section()["acceptance_ledger"]["keys"]
+    return [key for key in keys if not kind or key[0] == kind]
 
 
 def test_one_message_settles_every_decided_task_it_names(seam):
@@ -406,7 +670,7 @@ def test_one_message_settles_every_decided_task_it_names(seam):
     both = _message("Task #105 and Task #205 accepted.")
     for _ in range(2):  # the wake, then its identical retry
         base._allow(seam.invoke("SendMessage", both))
-    assert _stall(seam) is None
+    assert seam.count() == 0
     credits = _wakes(seam)
     assert credits["105"]["message_sha256"] == _sha(both["message"])
     assert credits["205"]["message_sha256"] == _sha(both["message"])
@@ -421,7 +685,7 @@ def test_message_naming_a_sent_and_an_unsent_wake_settles_the_unsent_one(seam):
     base._allow(seam.invoke("TaskUpdate", seam.accept_input("205")))
     mixed = _message("Task #105 and Task #205: both accepted.")
     base._allow(seam.invoke("SendMessage", mixed))
-    assert _stall(seam) is None
+    assert seam.count() == 0
     credits = _wakes(seam)
     # It is another message than the one Task #105 was woken with, so that
     # sent credit is retired; Task #205 records this text.
@@ -437,7 +701,7 @@ def test_second_rejection_of_one_revision_is_the_one_further_write(seam):
     again = dict(REJECTION, reason="revise again")
     base._allow(seam.invoke("TaskUpdate", {"taskId": "205", "metadata": {"handoff_rejection": again}}))
     assert _wakes(seam)["205"] == credit
-    assert _ledger_keys(seam) == [["write", "205"]]
+    assert _ledger_keys(seam, "write") == [["write", "205", 0]]
     seam.land("205", metadata={"handoff_rejection": again})
     third = dict(REJECTION, reason="a third time")
     base._terminal(seam.invoke("TaskUpdate", {"taskId": "205", "metadata": {"handoff_rejection": third}}))
@@ -455,14 +719,32 @@ def test_metadata_change_with_another_field_is_still_the_one_free_write(seam, ri
     base._allow(seam.invoke("TaskUpdate", update))
     assert _wakes(seam) == {}
     base._terminal(seam.invoke("TaskUpdate", dict(update, metadata={"note": "second"})))
-    assert _ledger_keys(seam) == [["write", "204"]]
+    assert _ledger_keys(seam) == [["write", "204", 0]]
+
+
+def test_another_decision_on_the_task_replaces_its_credit(seam):
+    base._allow(seam.invoke(*REJECT_205[1:]))
+    rejection = _message("Rejected on Task #205.")
+    base._allow(seam.invoke("SendMessage", rejection))
+    held = _wakes(seam)["205"]
+    assert (held["decision"], held["sends"]) == ("rejected", 1)
+    # The same decision again keeps the credit and the send drawn from it.
+    base._allow(seam.invoke(*REJECT_205[1:]))
+    assert _wakes(seam)["205"] == held
+    # Another decision is another credit: its own wake, with its own sends.
+    base._allow(seam.invoke(*ACCEPT_205[1:]))
+    credit = _wakes(seam)["205"]
+    assert credit["decision"] == "accepted"
+    assert "sends" not in credit and "message_sha256" not in credit
+    base._allow(seam.invoke("SendMessage", WAKE_205))
+    assert seam.count() == 0
 
 
 def test_forced_completion_leaves_no_wake_credit(seam):
     base._allow(seam.invoke("TaskStop", {"task_id": "coder-5"}))
     forced = {"taskId": "205", "status": "completed", "metadata": {"terminated": True}}
     base._allow(seam.invoke("TaskUpdate", forced))
-    assert _wakes(seam) == {} and _stall(seam) is None
+    assert _wakes(seam) == {} and seam.count() == 0
     # So a later message to the stopped teammate draws no unsent-wake notice.
     base._allow(seam.invoke("SendMessage", _message("closing your task")))
     assert seam.stall()["count"] == 1
@@ -470,31 +752,34 @@ def test_forced_completion_leaves_no_wake_credit(seam):
 
 def test_unreadable_decided_file_does_not_contradict_the_decision(seam):
     seam.seed_stopped()
-    stopped = seam.stall()
+    stopped = _stop(seam)
     base._allow(seam.invoke(*ACCEPT_205[1:]))
     (seam.tasks_dir / "205.json").write_bytes(b"{")
     base._allow(seam.invoke("SendMessage", WAKE_205))
-    assert seam.stall() == stopped
+    assert _stop(seam) == stopped
 
 
 def test_decided_task_whose_file_is_gone_has_no_wake_unless_it_was_deleted(seam):
     seam.seed_stopped()
-    stopped = seam.stall()
+    stopped = _stop(seam)
     base._allow(seam.invoke(*ACCEPT_205[1:]))
     (seam.tasks_dir / "205.json").unlink()
-    base._terminal(seam.invoke("SendMessage", WAKE_205))
+    _denied(seam, seam.invoke("SendMessage", WAKE_205), stopped)
+    denied = _stop(seam)
     base._allow(seam.invoke("TaskUpdate", seam.delete_input("101")))
     (seam.tasks_dir / "101.json").unlink()
     base._allow(seam.invoke("SendMessage", _message("Task #101 deleted.", "coder-1")))
-    assert seam.stall() == stopped
+    assert _stop(seam) == denied
 
 
 @pytest.mark.parametrize(
     "restored_owner, recipient, free",
-    [(None, "coder-5", True), (None, "coder-4", True), ("coder-5", "coder-5", True),
+    [(None, "coder-5", False), (None, "coder-4", False), (None, " ", False),
+     ("coder-5", "coder-5", True),
      ("coder-5", "coder-4", False), ("team-lead", "team-lead", False),
      ("", "coder-5", False)],
-    ids=["still-unreadable", "still-unreadable-any-recipient", "reads-as-the-owners",
+    ids=["still-unreadable", "still-unreadable-any-recipient",
+         "still-unreadable-no-recipient", "reads-as-the-owners",
          "reads-as-anothers", "reads-as-the-leads", "reads-as-nobodys"],
 )
 def test_decision_on_an_unreadable_file_takes_its_owner_from_the_store_at_the_wake(
@@ -511,12 +796,26 @@ def test_decision_on_an_unreadable_file_takes_its_owner_from_the_store_at_the_wa
     if restored_owner is not None:
         seam.write_task(dict(whole, owner=restored_owner))
     wake = _message("Task #205 accepted.", recipient)
-    if free:
-        base._allow(seam.invoke("SendMessage", wake))
-        assert _wakes(seam)["205"]["owner"] == recipient
-    else:
-        base._terminal(seam.invoke("SendMessage", wake))
+    if not free:
+        # A wake whose owner nobody can name is a counted message to whoever
+        # it goes to, and it draws nothing from the credit.
+        denial = base._output(seam.invoke("SendMessage", wake))
+        assert denial["hookSpecificOutput"]["permissionDecision"] == "deny"
         assert _wakes(seam)["205"]["owner"] == ""
+        assert "sends" not in _wakes(seam)["205"]
+        if restored_owner is None:
+            # The owner's own wake is still uncounted when the file reads again.
+            seam.write_task(whole)
+            base._allow(seam.invoke("SendMessage", _message("Task #205 accepted.")))
+            assert _wakes(seam)["205"]["owner"] == "coder-5"
+            base._terminal(
+                seam.invoke("SendMessage", _message("Task #205 accepted.", "coder-4"))
+            )
+        return
+    base._allow(seam.invoke("SendMessage", wake))
+    credit = _wakes(seam)["205"]
+    assert (credit["owner"], credit["sends"]) == (restored_owner, 1)
+    assert "message_sha256" in credit
 
 
 def test_rejection_of_an_unreadable_file_is_credited_as_a_rejection(seam):
@@ -527,7 +826,7 @@ def test_rejection_of_an_unreadable_file_is_credited_as_a_rejection(seam):
     (seam.tasks_dir / "204.json").write_bytes(b"")
     base._allow(seam.invoke("TaskUpdate", {"taskId": "204", "metadata": {"note": "x"}}))
     base._allow(seam.invoke("TaskUpdate", {"taskId": "203", "metadata": {"note": "x"}}))
-    assert list(_wakes(seam)) == ["205"] and _stall(seam) is None
+    assert list(_wakes(seam)) == ["205"] and seam.count() == 0
 
 
 def test_task_file_without_an_id_is_no_task_a_call_can_name(seam):
@@ -544,7 +843,7 @@ def test_forced_completion_of_an_unreadable_file_leaves_no_credit(seam):
     (seam.tasks_dir / "205.json").write_bytes(b"{")
     forced = {"taskId": "205", "status": "completed", "metadata": {"terminated": True}}
     base._allow(seam.invoke("TaskUpdate", forced))
-    assert _wakes(seam) == {} and _stall(seam) is None
+    assert _wakes(seam) == {} and seam.count() == 0
 
 
 def test_teammate_for_a_stop_owns_a_task_or_is_a_listed_member_and_is_never_the_lead(seam):
@@ -565,9 +864,22 @@ def test_teammate_for_a_stop_owns_a_task_or_is_a_listed_member_and_is_never_the_
     base._allow(seam.invoke("TaskStop", {"task_id": "secretary"}))  # listed, owns no task
 
 
+def test_call_that_names_nobody_is_no_stop_of_a_member_without_an_agent_id(seam):
+    config = seam.config / "teams" / TEAM / "config.json"
+    listed = json.loads(config.read_text(encoding="utf-8"))
+    listed["members"].append({"name": "ghost", "agentId": "", "agentType": "pact-backend-coder"})
+    config.write_text(json.dumps(listed), encoding="utf-8")
+    seam.seed_stopped()
+    base._terminal(seam.invoke("TaskCreate", {"subject": "x"}))
+    base._terminal(seam.invoke("TaskStop", {}))
+    base._terminal(seam.invoke("TaskStop", {"task_id": ""}))
+    assert not seam.section().get("acceptance_ledger", {}).get("keys")
+    base._allow(seam.invoke("TaskStop", {"task_id": "ghost"}))
+
+
 def test_teammate_is_stopped_free_once_whatever_the_spelling(seam):
     seam.seed_stopped()
-    stopped = seam.stall()
+    signature = _stop(seam)[0]
     shutdown = {"type": "shutdown_request"}
     base._allow(seam.invoke("TaskStop", {"task_id": "coder-5"}))
     base._terminal(seam.invoke("TaskStop", {"task_id": f"coder-5@{TEAM}"}))
@@ -578,8 +890,10 @@ def test_teammate_is_stopped_free_once_whatever_the_spelling(seam):
     base._terminal(seam.invoke("TaskStop", {"task_id": "coder-4"}))
     base._allow(seam.invoke("TaskStop", {"task_id": f"coder-3@{TEAM}"}))
     base._terminal(seam.invoke("SendMessage", _message(shutdown, "coder-3")))
-    assert _ledger_keys(seam) == [["stop", "coder-5"], ["stop", "coder-4"], ["stop", "coder-3"]]
-    assert seam.stall() == stopped
+    assert _ledger_keys(seam) == [
+        ["stop", "coder-5", 0], ["stop", "coder-4", 0], ["stop", "coder-3", 0],
+    ]
+    assert _stop(seam) == (signature, 5, True)
 
 
 def test_owner_of_an_unreadable_pending_gate_can_be_stopped(seam):
@@ -597,30 +911,75 @@ def test_gate_kept_without_a_recorded_owner_names_nobody(seam):
     base._terminal(seam.invoke("TaskStop", {"task_id": "a-0123456789abcdef"}))
 
 
-def test_damaged_pending_gate_is_read_once_per_state_of_its_bytes(seam):
+def test_damaged_task_file_is_read_as_often_as_the_lead_likes(seam):
+    stopped = base._stop_by_calls(seam)
+    for task_id in ("101", "205"):
+        path = seam.tasks_dir / f"{task_id}.json"
+        path.write_bytes(b"{")
+        for _ in range(3):
+            base._allow(seam.invoke("Read", {"file_path": str(path)}))
+            base._allow(seam.invoke("Bash", {"command": f'cat "{path}" | jq .metadata'}))
+    assert seam.stall() == stopped
+
+
+def test_damaged_pending_gate_can_be_written_once_and_deleted_once(seam):
     base._stop_by_calls(seam)
-    path = seam.tasks_dir / "101.json"
-    read = {"file_path": str(path)}
-    for damage in (b"{", b"{{"):
-        path.write_bytes(damage)
-        base._allow(seam.invoke("Read", read))
-        base._terminal(seam.invoke("Read", read))
-    # A damaged file that is no recorded gate has no known owner.
+    (seam.tasks_dir / "101.json").write_bytes(b"{")
+    note = {"taskId": "101", "metadata": {"note": "x"}}
+    base._allow(seam.invoke("TaskUpdate", note))
+    base._terminal(seam.invoke("TaskUpdate", note))
+    # The delete is not the write: a lead that used the one write can still
+    # remove the damaged gate.
+    base._allow(seam.invoke("TaskUpdate", seam.delete_input("101")))
+    base._terminal(seam.invoke("TaskUpdate", seam.delete_input("101")))
+    assert _ledger_keys(seam) == [["write", "101", 0], ["delete", "101", 0]]
+
+
+def test_delete_of_a_damaged_file_that_is_no_pending_gate_is_its_one_write(seam):
+    base._stop_by_calls(seam)
     (seam.tasks_dir / "205.json").write_bytes(b"{")
-    base._terminal(seam.invoke("Read", {"file_path": str(seam.tasks_dir / "205.json")}))
+    base._allow(seam.invoke("TaskUpdate", seam.delete_input("205")))
+    assert _wakes(seam) == {}
+    base._terminal(seam.invoke("TaskUpdate", {"taskId": "205", "metadata": {"note": "x"}}))
+    assert _ledger_keys(seam) == [["write", "205", 0]]
 
 
-def test_halt_is_free_once_for_each_recipient(seam):
+def test_halt_is_free_once_for_each_teammate(seam):
     seam.seed_stopped()
-    stopped = seam.stall()
+    stopped = _stop(seam)
     for recipient in ("coder-1", "coder-3", "cold-reviewer"):
         base._allow(seam.invoke("SendMessage", dict(HALT, to=recipient)))
+    assert _stop(seam) == stopped
     base._terminal(seam.invoke("SendMessage", dict(HALT, to="coder-3")))
     base._terminal(seam.invoke("SendMessage", dict(HALT, to=f"coder-3@{TEAM}")))
-    assert seam.stall() == stopped
+    base._terminal(seam.invoke("SendMessage", dict(HALT, to="cold-reviewer")))
     assert _ledger_keys(seam) == [
-        ["halt", "coder-1"], ["halt", "coder-3"], ["halt", "cold-reviewer"],
+        ["halt", "coder-1", 0], ["halt", "coder-3", 0], ["halt-other", "cold-reviewer", 0],
     ]
+
+
+@pytest.mark.parametrize("recipient", ["team-lead", "main", f"team-lead@{TEAM}", "", "  "])
+def test_halt_to_the_lead_or_to_nobody_is_an_ordinary_message(seam, recipient):
+    base._allow(seam.invoke("SendMessage", dict(HALT, to=recipient)))
+    assert seam.count() == 1
+    assert not seam.section().get("acceptance_ledger", {}).get("keys")
+
+
+def test_halt_to_a_recipient_that_is_no_teammate_is_free_eight_times_per_pending_set(seam):
+    names = [f"guest-{number}" for number in range(9)]
+    # Keys of another kind are no part of the eight.
+    base._allow(seam.invoke("TaskStop", {"task_id": "coder-5"}))
+    base._allow(seam.invoke("SendMessage", dict(HALT, to="coder-3")))
+    for name in names[:8]:
+        base._allow(seam.invoke("SendMessage", dict(HALT, to=name)))
+    assert seam.count() == 0
+    # The ninth is counted, and so is every one after it; a teammate's own
+    # HALT is no part of that number.
+    base._allow(seam.invoke("SendMessage", dict(HALT, to=names[8])))
+    assert seam.count() == 1
+    base._allow(seam.invoke("SendMessage", dict(HALT, to="coder-2")))
+    assert seam.count() == 1
+    assert len(_ledger_keys(seam, "halt-other")) == 8
 
 
 @pytest.mark.parametrize(
@@ -655,7 +1014,7 @@ def test_only_the_documented_halt_forms_are_a_halt(seam, fields, free):
 
 def test_message_fields_on_another_tool_are_not_a_message(seam):
     base._allow(seam.invoke(*ACCEPT_205[1:]))
-    base._allow(seam.invoke("TaskGet", dict(WAKE_205, taskId="205")))
+    base._allow(seam.invoke("TaskCreate", dict(WAKE_205, subject="x")))
     assert seam.stall()["count"] == 1
     assert "message_sha256" not in _wakes(seam)["205"]
     base._allow(seam.invoke("Bash", dict(HALT, to="coder-3", command="true")))
@@ -671,28 +1030,38 @@ def test_wrapper_call_with_no_input_object_is_still_told(seam, tool_input):
 
 @pytest.mark.parametrize("taken, free", [(255, True), (256, False)])
 def test_full_ledger_counts_the_call_and_frees_no_earlier_key(seam, taken, free):
-    keys = [["read", str(number), "0" * 64] for number in range(taken)]
+    keys = [["write", str(number), 0] for number in range(taken)]
     seam.write_state({base.LEAD_TYPE: {"acceptance_ledger": {
         "signature": seam.pending_signature(), "keys": keys,
     }}})
-    base._allow(seam.invoke("Read", {"file_path": str(seam.tasks_dir / "205.json")}))
+    base._allow(seam.invoke("TaskStop", {"task_id": "coder-5"}))
     if free:
-        assert _stall(seam) is None
+        assert seam.count() == 0
         assert _ledger_keys(seam)[:-1] == keys and len(_ledger_keys(seam)) == 256
     else:
         assert seam.stall()["count"] == 1
         assert _ledger_keys(seam) == keys
 
 
+@pytest.mark.parametrize("damaged", [7, "halt-other", None, {"halt-other": 1}, []])
+def test_ledger_entry_that_is_no_key_is_kept_and_counts_for_nothing(seam, damaged):
+    seam.write_state({base.LEAD_TYPE: {"acceptance_ledger": {
+        "signature": seam.pending_signature(), "keys": [damaged],
+    }}})
+    base._allow(seam.invoke("SendMessage", dict(HALT, to="guest")))
+    assert _ledger_keys(seam) == [damaged, ["halt-other", "guest", 0]]
+    assert seam.count() == 0
+
+
 def test_ledger_of_another_pending_set_is_emptied(seam):
     seam.write_state({base.LEAD_TYPE: {"acceptance_ledger": {
-        "signature": "[]", "keys": [["stop", "coder-5"]],
+        "signature": "[]", "keys": [["stop", "coder-5", 0]],
     }}})
     base._allow(seam.invoke("TaskStop", {"task_id": "coder-5"}))
     assert seam.section()["acceptance_ledger"] == {
-        "signature": seam.pending_signature(), "keys": [["stop", "coder-5"]],
+        "signature": seam.pending_signature(), "keys": [["stop", "coder-5", 0]],
     }
-    assert _stall(seam) is None
+    assert seam.count() == 0
 
 
 def test_with_nothing_pending_nothing_is_counted_and_no_key_is_drawn(tmp_path):
@@ -707,7 +1076,8 @@ def test_with_nothing_pending_nothing_is_counted_and_no_key_is_drawn(tmp_path):
         ("TaskUpdate", {"taskId": "205", "metadata": {"note": "x"}}),
         ("SendMessage", dict(HALT, to="coder-5")),
         ("SendMessage", _message({"type": "shutdown_request"})),
-        ("TaskGet", {"taskId": "205"}),
+        ("TaskCreate", {"subject": "unrelated work"}),
+        ("Bash", {"command": "touch marker"}),
     ]
     for tool_name, tool_input in calls * 2:
         base._allow(world.invoke(tool_name, tool_input))
@@ -732,13 +1102,13 @@ _NAMED = {"team_name": TEAM, "teammate_name": "coder-1"}
 
 
 def _frame_without(seam: base.Seam, key: str) -> dict:
-    frame = seam.frame("TaskGet", {"taskId": "101"}, extra=dict(_NAMED))
+    frame = seam.frame("TaskCreate", {"subject": "x"}, extra=dict(_NAMED))
     del frame[key]
     return frame
 
 
 def _frame_of_session(seam: base.Seam, session_id: object) -> dict:
-    return seam.frame("TaskGet", {}, extra=dict(_NAMED, session_id=session_id))
+    return seam.frame("TaskCreate", {}, extra=dict(_NAMED, session_id=session_id))
 
 
 _UNUSABLE = {
@@ -748,10 +1118,12 @@ _UNUSABLE = {
     "a-list": lambda seam: b"[]",
     "a-number": lambda seam: b"7",
     "nested-too-deep": lambda seam: b"[" * 100_000,
-    "tool-input-null": lambda seam: seam.frame("TaskGet", None),
+    "tool-input-null": lambda seam: seam.frame("TaskCreate", None),
     "tool-input-missing": lambda seam: _frame_without(seam, "tool_input"),
     "tool-input-a-list": lambda seam: seam.frame("TaskStop", ["coder-1"]),
     "tool-input-text": lambda seam: seam.frame("SendMessage", "Task #101 accepted"),
+    "shell-input-text": lambda seam: seam.frame("Bash", "ls"),
+    "shell-input-null": lambda seam: seam.frame("Bash", None),
     "session-id-missing": lambda seam: _frame_without(seam, "session_id"),
     "session-id-empty": lambda seam: _frame_of_session(seam, ""),
     "session-id-unsafe": lambda seam: _frame_of_session(seam, "a/b"),
@@ -816,7 +1188,7 @@ def test_hook_run_as_a_script_loads_only_the_shared_modules_it_uses(seam):
     env = dict(_env(seam), PYTHONPROFILEIMPORTTIME="1")
     proc = subprocess.run(
         [sys.executable, str(HOOK)],
-        input=json.dumps(seam.frame("TaskGet", {"taskId": "101"})),
+        input=json.dumps(seam.frame("TaskCreate", {"subject": "x"})),
         capture_output=True, text=True, env=env, timeout=60, check=False,
     )
     assert json.loads(proc.stdout) == {"suppressOutput": True}
@@ -831,18 +1203,19 @@ def test_hook_run_as_a_script_loads_only_the_shared_modules_it_uses(seam):
 
 
 def test_importing_the_hook_and_calling_main_keeps_the_real_shared_package(seam):
+    # Run from the hooks directory: -c puts the working directory first on
+    # the import path, so the probe needs no path line of its own.
     probe = (
         "import io, sys\n"
-        "sys.path.insert(0, sys.argv[1])\n"
         "import acceptance_stall_gate as gate\n"
-        "sys.stdin = io.StringIO(sys.argv[2])\n"
+        "sys.stdin = io.StringIO(sys.argv[1])\n"
         "gate.main()\n"
         "import shared\n"
         "print(getattr(shared, '__file__', None), file=sys.stderr)\n"
     )
-    frame = json.dumps(seam.frame("TaskGet", {"taskId": "101"}))
+    frame = json.dumps(seam.frame("TaskCreate", {"subject": "x"}))
     proc = subprocess.run(
-        [sys.executable, "-c", probe, str(HOOK.parent), frame],
+        [sys.executable, "-c", probe, frame], cwd=str(HOOK.parent),
         capture_output=True, text=True, env=_env(seam), timeout=60, check=False,
     )
     assert json.loads(proc.stdout) == {"suppressOutput": True}
@@ -872,18 +1245,6 @@ def test_task_reference_needs_a_word_start_and_a_separator(seam, text):
     assert "is not the paired wake" in base._context(proc)
     assert seam.stall()["count"] == 1
     assert "message_sha256" not in _wakes(seam)["101"]
-
-
-@pytest.mark.parametrize("name", ["con$fig", 'con"fig', "con\\fig", "con" + chr(96) + "fig"])
-def test_config_root_that_needs_escaping_is_never_a_literal_cat(tmp_path, name):
-    world = base.Seam(tmp_path, config_name=name)
-    for number in range(1, 6):
-        world.add_gate(number)
-    base._work_delivered(world, 5)
-    world.seed_stopped()
-    literal = {"command": f'cat "{world.tasks_dir}/205.json" | jq .metadata.handoff'}
-    base._terminal(world.invoke("Bash", literal))
-    base._allow(world.invoke("Bash", base._documented("205")))
 
 
 def test_untyped_frame_resolves_no_team_without_a_sessions_directory(tmp_path, monkeypatch):

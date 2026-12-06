@@ -1819,7 +1819,7 @@ def _retire_token_for_command(
         try:
             with open(path, "r") as f:
                 token_data = json.load(f)
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError, RecursionError):
             continue
         ctx = token_data.get("context", {})
         if not isinstance(ctx, dict):

@@ -137,7 +137,7 @@ def rest_json(path: str, timeout: int = 5, cwd: str | None = None) -> object:
         return None
     try:
         return json.loads(result.stdout)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return None
 
 

@@ -76,6 +76,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
 import hashlib
 import json
 import math
@@ -89,7 +90,7 @@ from contextlib import ExitStack, contextmanager, suppress
 
 from shared import state_file, wait_target
 from shared.paths import get_claude_config_dir
-from shared.task_utils import normalize_task_id, sanitize_task_id, task_dir_for
+from shared.task_utils import sanitize_task_id, task_dir_for
 
 # Poll cadence. The bounded internal poll is the ONE permitted sleep loop in
 # the wait discipline: it runs inside this subprocess, invisible to the
@@ -130,6 +131,12 @@ _TRANSIENT_FAILURES = (
 # flock for the instant it takes to unlink it; a watcher holds its lock for
 # the whole watch, so it is still there after the pause and the reaper is not.
 _CONTENDED_RETRY_PAUSE_SECONDS = 0.2
+
+# A holder wait takes the lock shared for a moment when the watcher it waited
+# on exits, and several released together can each still hold it one pause
+# later. No watcher holds its lock shared, so a lock held only shared is
+# retried up to this many pauses before the arm is refused.
+_SHARED_HOLDER_PAUSE_LIMIT = 10
 
 # Bound on the holder record read back for the DUPLICATE diagnostic.
 _HOLDER_RECORD_MAX_BYTES = 256
@@ -290,10 +297,9 @@ def _reachability_details(evaluation, task_id) -> str:
         f"open_ids={list(evaluation.open_ids)}; "
         f"unknown_ids={list(evaluation.unknown_ids)}"
     )
-    own = normalize_task_id(task_id)
-    if own and own in evaluation.open_ids:
+    if task_id in evaluation.open_ids:
         details += (
-            f"; task {own} lists itself in blockedBy, which no other task's "
+            f"; task {task_id} lists itself in blockedBy, which no other task's "
             "completion clears — remove the self-reference"
         )
     return details
@@ -426,15 +432,35 @@ def _holder_text(path) -> str:
     return f"holder pid {pid}, lock taken {locked_at}"
 
 
+def _held_exclusively(path) -> bool:
+    """True unless a shared lock on `path` can be taken right now, which
+    shows that nothing holds it exclusively: its holders are holder waits,
+    not a watcher. A file that cannot be opened reads as held exclusively."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
 def _take_watcher_lock(path, root) -> ExitStack:
     """Take one watcher lock and return the stack that releases it.
 
-    A lock found held is tried once more after
-    _CONTENDED_RETRY_PAUSE_SECONDS; state_file.AlreadyLocked is raised only
-    when it is held both times. A lock taken on a file whose name was
-    unlinked or re-created between the open and the lock is dropped and the
-    open repeated once; a second mismatch raises OSError."""
-    paused = replaced = False
+    A lock found held is tried again after _CONTENDED_RETRY_PAUSE_SECONDS:
+    once when it is held exclusively (a watcher, or the reaper for an
+    instant), and up to _SHARED_HOLDER_PAUSE_LIMIT times when it is held
+    only shared (holder waits letting go). state_file.AlreadyLocked is
+    raised when it is still held after that. A lock taken on a file whose
+    name was unlinked or re-created between the open and the lock is dropped
+    and the open repeated once; a second mismatch raises OSError."""
+    exclusive_pauses = shared_pauses = 0
+    replaced = False
     while True:
         held = ExitStack()
         try:
@@ -445,9 +471,14 @@ def _take_watcher_lock(path, root) -> ExitStack:
                 _record_holder(lock_fd)
                 return held
         except state_file.AlreadyLocked:
-            if paused:
-                raise
-            paused = True
+            if _held_exclusively(path):
+                if exclusive_pauses >= 1:
+                    raise
+                exclusive_pauses += 1
+            else:
+                if shared_pauses >= _SHARED_HOLDER_PAUSE_LIMIT:
+                    raise
+                shared_pauses += 1
             time.sleep(_CONTENDED_RETRY_PAUSE_SECONDS)
             continue
         except BaseException:

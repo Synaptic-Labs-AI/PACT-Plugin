@@ -341,7 +341,7 @@ def read_json(path: Path) -> Dict[str, Any]:
         raise BacklogUnreadableError(path, f"could not be read ({exc})") from exc
     try:
         data = json.loads(text)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise BacklogFileError(path, f"unparseable ({exc})") from exc
     # Valid JSON is not necessarily an object. Without this, a top-level list,
     # number or string reaches `.get()` in the scan and raises AttributeError,

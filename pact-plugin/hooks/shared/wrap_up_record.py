@@ -181,7 +181,7 @@ def _map(result) -> dict:
         return pr
     try:
         data = json.loads(result.stdout)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return pr
     if not isinstance(data, dict):
         return pr

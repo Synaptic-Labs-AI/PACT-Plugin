@@ -561,7 +561,7 @@ def main() -> None:
     # suppresses + exits 0 (never blocks the tool call).
     try:
         stdin = json.loads(sys.stdin.read(_STDIN_READ_MAX))
-    except (json.JSONDecodeError, ValueError):
+    except (json.JSONDecodeError, ValueError, RecursionError):
         print(_SUPPRESS_OUTPUT)
         sys.exit(0)
 

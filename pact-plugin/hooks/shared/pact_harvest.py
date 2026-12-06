@@ -92,7 +92,7 @@ def _resolve_session_dir(context_file: str) -> int:
 
     try:
         ctx = json.loads(raw)
-    except (json.JSONDecodeError, ValueError) as exc:
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
         print(
             f"pact_harvest: invalid JSON in context file {context_file!r}: "
             f"{exc}",

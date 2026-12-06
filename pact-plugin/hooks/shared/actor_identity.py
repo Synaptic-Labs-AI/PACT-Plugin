@@ -514,7 +514,7 @@ def _is_plugin_definition(path: Path) -> bool:
         manifest = target_dir.parent / ".claude-plugin" / "plugin.json"
         data = json.loads(_read_regular(manifest, _MANIFEST_MAX_BYTES))
         return isinstance(data, dict) and data.get("name") == "PACT"
-    except (OSError, ValueError, _NotRegularFile):
+    except (OSError, ValueError, _NotRegularFile, RecursionError):
         return False  # a non-regular manifest proves nothing: not plugin-owned
 
 

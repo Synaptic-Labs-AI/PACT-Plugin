@@ -1,11 +1,17 @@
 """Real-store contract tests for the lead acceptance-stall PreToolUse hook.
 
-The hook runs as a subprocess against real team, task and state files. Each
-guard in the hook has an arm here or in test_acceptance_stall_census.py that
-fails when it is removed, in this sense: every if and while test forced false, each ternary forced each way,
-each operand of an and/or dropped, and each comprehension filter dropped.
-Comparison operators, constants, patterns and except clauses are not covered
-by that statement.
+The hook runs as a subprocess against real team, task and state files. A
+guard has an arm here or in test_acceptance_stall_census.py that fails when it
+is removed, in this sense: every if and while test forced false, each ternary
+forced each way, each operand of an and/or dropped, and each comprehension
+filter dropped. That holds for the read-only shell classifier
+(read_only_command and what it calls, where each member of its lists has an
+arm too) and for main, authority_write, _free, _draw, _record_decision,
+_credits, _credit_shape, _sends, _wake_owner, _settle_wakes, _with_kept,
+_valid_stall, _current_stall, advance_stall, _advance_persisted,
+_wrapper_call, _deny and the stop texts. The remaining helpers are not held
+to it by this module. Comparison operators, constants, patterns and except
+clauses are not covered by that statement.
 
 REVERT-CARDINALITY NON-VACUITY: reverting the non-lead agent_type exit in an
 isolated copy fails these arms and no others, of this module and of
@@ -15,7 +21,8 @@ in-process arms of test_teammate_and_subagent_frames_are_never_the_lead, which
 catch the teammate-shaped call writing the previously byte-identical stopped
 state; test_wrapper_frames_of_teammates_and_plain_sessions_say_nothing and
 test_agent_type_that_is_not_text_is_not_the_lead; and the teammate and
-subagent arms of the shared-import probe.
+subagent arms of
+test_non_lead_agent_types_and_uncounted_tools_exit_before_the_shared_import.
 """
 
 from __future__ import annotations
@@ -26,6 +33,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -36,26 +44,36 @@ HOOK = Path(__file__).resolve().parents[1] / "hooks" / "acceptance_stall_gate.py
 TEAM = "session-acceptance-stall"
 LEAD_SESSION = "aaaaaaaa-0000-4000-8000-000000000101"
 LEAD_TYPE = "PACT:pact-orchestrator"
+ACCOUNT = (
+    "2 non-resolution calls were already allowed while these valid "
+    "teachbacks await acceptance, and every further one is denied until the "
+    "pending set changes. "
+    "Pending: "
+)
+# The third and fourth counted calls: denied, and the turn goes on.
+DENIED_PREFIX = (
+    "PACT acceptance-stall: this call was denied and did not run. The turn "
+    "goes on so that you can decide now; counted call 5 and every one after "
+    "it also end the turn. " + ACCOUNT
+)
+# The fifth counted call and every later one: denied, and the turn is ended.
 TERMINAL_PREFIX = (
     "PACT acceptance-stall: this call was denied and did not run, and this "
-    "turn is ended. 2 non-resolution calls were already allowed while these "
-    "valid teachbacks await acceptance, and every further one is denied until "
-    "the pending set changes. "
-    "Pending: "
+    "turn is ended. " + ACCOUNT
 )
 TERMINAL_SUFFIX = (
     ". Accept or reject each pending teachback and send its paired wake, "
-    "or delete the task. Asking the user is allowed. A teammate task file "
-    'may be read once per change to it (Read, or cat "<file>" | jq with one '
-    "key path such as .metadata.teachback_submit or .metadata.handoff); a "
-    "repeat read of an unchanged file is denied. One metadata write per "
-    "teammate task, one shutdown request or TaskStop per teammate, and one "
-    "HALT message per recipient are allowed and do not clear this stop. "
-    "Audit reads, confirms, nudges, dispatch and watcher arming wait until "
-    "nothing is pending."
+    "or delete the task. Reading is never counted or denied (Read, Grep, "
+    "Glob, TaskList, TaskGet, a shell command made only of read-only "
+    "commands), and asking the user is allowed. One metadata write per "
+    "teammate task that leaves a pending teachback's submission, revision, "
+    "owner, subject and status as they are, one shutdown request or TaskStop "
+    "per teammate, and one HALT message per teammate are allowed and do not "
+    "clear this stop. "
+    "Confirms, nudges, dispatch and watcher arming wait until nothing is "
+    "pending."
 )
-ORDERING = TERMINAL_SUFFIX[TERMINAL_SUFFIX.index("Audit reads"):]
-ACCOUNT = TERMINAL_PREFIX.split("turn is ended. ")[1]
+ORDERING = TERMINAL_SUFFIX[TERMINAL_SUFFIX.index("Confirms, nudges"):]
 WRAPPER_STOPPED_PREFIX = (
     "PACT acceptance-stall: this wrapper call is allowed and not counted, "
     "and the stop is in force. " + ACCOUNT
@@ -65,7 +83,7 @@ WRAPPER_UNDECIDED_PREFIX = (
     "Valid teachbacks await acceptance and the pending set did not change "
     "over the last 2 wrapper calls. Pending: "
 )
-WRAPPER_UNDECIDED_SUFFIX = TERMINAL_SUFFIX.split(" Asking the user")[0] + " " + ORDERING
+WRAPPER_UNDECIDED_SUFFIX = TERMINAL_SUFFIX.split(" Reading is never")[0] + " " + ORDERING
 NOTICE_SUFFIX = (
     " and was counted as a non-resolution call. A wake is a SendMessage whose "
     "recipient is the task owner's name and whose message is plain text "
@@ -215,6 +233,12 @@ class Seam:
     def write_state(self, value: object) -> None:
         _write_json(self.state_path, value)
 
+    def count(self) -> int:
+        """The counted calls of the current episode; 0 with no record."""
+        if not self.state_path.exists():
+            return 0
+        return self.section().get("acceptance_stall", {}).get("count", 0)
+
     def stall(self) -> dict:
         return json.loads(self.state_path.read_text(encoding="utf-8"))[
             LEAD_TYPE
@@ -230,6 +254,7 @@ class Seam:
             "owner": "coder-1",
             "revision": 1,
             "decision": "accepted",
+            "at": int(time.time()),
         }
         credit.update(fields)
         self.write_state({LEAD_TYPE: {"acceptance_wakes": {task_id: credit}}})
@@ -259,15 +284,17 @@ class Seam:
 
     def invoke(
         self,
-        tool_name: str = "TaskGet",
+        tool_name: str = "TaskCreate",
         tool_input: object = None,
         *,
         role: str = "lead",
         session_id: str | None = None,
         extra: dict | None = None,
     ) -> subprocess.CompletedProcess:
+        """Run the hook on one frame. The default is a counted call: it
+        changes something and is no decision, wake, stop or HALT."""
         if tool_input is None:
-            tool_input = {"taskId": "101"}
+            tool_input = {"subject": "unrelated work"}
         env = os.environ.copy()
         env.update({
             "HOME": str(self.root),
@@ -340,19 +367,31 @@ def _allow(proc: subprocess.CompletedProcess) -> None:
     assert _output(proc) == {"suppressOutput": True}
 
 
-def _terminal(proc: subprocess.CompletedProcess, notice: str = "") -> str:
+def _terminal(
+    proc: subprocess.CompletedProcess, notice: str = "", *, ended: bool | None = None
+) -> str:
+    """A denied call, in the one shape its text announces: a denial that ends
+    the turn carries continue:false and the stop reason, a denial that leaves
+    the turn running carries neither. ended pins which of the two it is;
+    test_denials_leave_the_turn_running_twice_then_end_it pins the order."""
     output = _output(proc)
-    reason = output.get("stopReason")
-    assert output == {
-        "continue": False,
-        "stopReason": reason,
+    reason = output["hookSpecificOutput"]["permissionDecisionReason"]
+    deny = {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": reason,
         },
     }
-    assert reason.startswith(TERMINAL_PREFIX)
+    turn_ended = "continue" in output
+    if ended is not None:
+        assert turn_ended is ended
+    if turn_ended:
+        assert output == {"continue": False, "stopReason": reason, **deny}
+        assert reason.startswith(TERMINAL_PREFIX)
+    else:
+        assert output == deny
+        assert reason.startswith(DENIED_PREFIX)
     assert reason.endswith(TERMINAL_SUFFIX + notice)
     return reason
 
@@ -405,12 +444,16 @@ def test_advance_stall_counts_latches_and_resets():
     assert (second["count"], second["stopped"], terminal) == (2, False, False)
     third, terminal = advance_stall(second, team=TEAM, signature="s1")
     assert (third["count"], third["stopped"], terminal) == (3, True, True)
-    assert advance_stall(third, team=TEAM, signature="s1") == (third, True)
-    fresh, terminal = advance_stall(third, team=TEAM, signature="s2")
+    fourth, terminal = advance_stall(third, team=TEAM, signature="s1")
+    assert (fourth["count"], fourth["stopped"], terminal) == (4, True, True)
+    fifth, terminal = advance_stall(fourth, team=TEAM, signature="s1")
+    assert (fifth["count"], fifth["stopped"], terminal) == (5, True, True)
+    assert advance_stall(fifth, team=TEAM, signature="s1") == (fifth, True)
+    fresh, terminal = advance_stall(fifth, team=TEAM, signature="s2")
     assert (fresh["count"], fresh["stopped"], terminal) == (1, False, False)
     unlatched = dict(third, stopped=False)
     repaired, terminal = advance_stall(unlatched, team=TEAM, signature="s1")
-    assert (repaired["count"], repaired["stopped"], terminal) == (3, True, True)
+    assert (repaired["count"], repaired["stopped"], terminal) == (4, True, True)
 
 
 def _owned(**records):
@@ -526,26 +569,33 @@ def test_pending_selection_validates_and_hashes_content(seam, monkeypatch):
     assert [entry.task_id for entry in pending] == ["103", "104", "105"]
 
 
-def test_third_non_resolution_call_is_terminal_and_latched(seam):
+def test_third_counted_call_is_denied_and_the_fifth_latches(seam):
     _allow(seam.invoke(tool_name="Bash", tool_input={"command": "python3 -c 'print(1)'"}))
     assert seam.stall()["count"] == 1
     _allow(seam.invoke(tool_name="ListAgents", tool_input={}))
     assert seam.stall()["count"] == 2
     before = seam.state_path.read_bytes()
-    _terminal(seam.invoke(tool_name="TaskList", tool_input={}))
-    stopped = seam.state_path.read_bytes()
+    _terminal(seam.invoke(tool_name="Agent", tool_input={"prompt": "unrelated"}), ended=False)
     assert seam.stall()["count"] == 3
     assert seam.stall()["stopped"] is True
-    assert stopped != before
-    _terminal(seam.invoke(tool_name="TaskGet", tool_input={"taskId": "101"}))
-    assert seam.state_path.read_bytes() == stopped
+    assert seam.state_path.read_bytes() != before
+    _terminal(
+        seam.invoke(tool_name="Write", tool_input={"file_path": "/tmp/x", "content": ""}),
+        ended=False,
+    )
+    assert seam.stall()["count"] == 4
+    _terminal(seam.invoke(), ended=True)
+    latched = seam.state_path.read_bytes()
+    assert seam.stall()["count"] == 5
+    _terminal(seam.invoke(), ended=True)
+    assert seam.state_path.read_bytes() == latched
 
 
 def test_unrelated_and_alternating_messages_reach_terminal(seam):
     unrelated = {"to": "coder-1", "message": "unrelated status"}
     _allow(seam.invoke("SendMessage", unrelated))
     assert seam.stall()["count"] == 1
-    _allow(seam.invoke("TaskList", {}))
+    _allow(seam.invoke())
     assert seam.stall()["count"] == 2
     _terminal(seam.invoke("SendMessage", unrelated))
     assert seam.stall()["stopped"] is True
@@ -571,7 +621,7 @@ def test_wake_follows_its_decision_and_supports_identical_retry(seam):
     different = {"to": "coder-1", "message": "different"}
     _allow(seam.invoke("SendMessage", different))
     assert seam.stall()["count"] == 2
-    _terminal(seam.invoke("TaskList", {}))
+    _terminal(seam.invoke())
 
 
 def test_wake_is_bound_to_the_decision_task_across_two_pending_gates(seam):
@@ -667,11 +717,12 @@ def test_stale_rejection_neither_resolves_nor_suppresses_pending(seam, monkeypat
     # metadata write on that task, so it leaves no wake credit and the gate
     # stays pending.
     _allow(seam.invoke("TaskUpdate", update))
-    assert seam.section() == {
-        "acceptance_ledger": {
-            "signature": seam.pending_signature(), "keys": [["write", "101"]],
-        },
+    section = seam.section()
+    assert set(section) == {"acceptance_ledger", "acceptance_stall"}
+    assert section["acceptance_ledger"] == {
+        "signature": seam.pending_signature(), "keys": [["write", "101", 0]],
     }
+    assert seam.count() == 0
 
     seam.land("101", metadata={"teachback_rejection": stale})
     _allow(seam.invoke("TaskUpdate", update))
@@ -690,7 +741,10 @@ def test_stopped_role_control_precedes_acceptance_and_preserves_state(seam):
     _allow(seam.invoke(role="teammate"))
     assert seam.state_path.read_bytes() == before
     _terminal(seam.invoke())
-    assert seam.state_path.read_bytes() == before
+    after = json.loads(seam.state_path.read_text(encoding="utf-8"))
+    expected = json.loads(before)
+    expected[LEAD_TYPE]["acceptance_stall"]["count"] = 4
+    assert after == expected
 
 
 @pytest.mark.parametrize("decision", ["accept_input", "reject_input", "delete_input"])
@@ -706,7 +760,7 @@ def test_decision_frame_keeps_the_latch_and_frees_the_wake_before_it_lands(
     _allow(seam.invoke("SendMessage", seam.wake_input()))
     assert seam.stall() == before
     _terminal(seam.invoke())
-    assert seam.stall() == before
+    assert seam.stall() == dict(before, count=4)
 
 
 def test_wake_is_free_at_the_bound_after_the_decision_landed(seam):
@@ -727,28 +781,34 @@ def test_full_accept_reject_wake_and_revision_sequence(seam):
     seam.seed_stopped(extra=True)
     original = seam.stall()
 
+    # A decision or a wake adds nothing to the count. The first key drawn
+    # under a pending set that a landed decision changed starts that set's
+    # episode at zero.
+    counts = []
     for task_id in ("101", "102", "103", "104"):
         _allow(seam.invoke("TaskUpdate", seam.accept_input(task_id)))
-        assert seam.stall() == original
+        counts.append(seam.count())
         gate = json.loads((seam.tasks_dir / f"{task_id}.json").read_text())
         gate["status"] = "completed"
         seam.write_task(gate)
         _allow(seam.invoke("SendMessage", seam.wake_input(f"coder-{int(task_id) - 100}")))
-        assert seam.stall() == original
+        counts.append(seam.count())
 
         if task_id == "101":
+            assert seam.stall() == original
             _allow(seam.invoke())
             assert seam.stall()["count"] == 1
             assert seam.stall()["stopped"] is False
-            original = seam.stall()
 
+    assert counts == [3, 3, 1, 1, 0, 0, 0, 0]
     _allow(seam.invoke("TaskUpdate", seam.reject_input("105")))
-    assert seam.stall() == original
+    assert seam.count() == 0
     rejected = json.loads((seam.tasks_dir / "105.json").read_text())
     rejected["metadata"]["teachback_rejection"] = seam.reject_input("105")["metadata"]["teachback_rejection"]
     seam.write_task(rejected)
     _allow(seam.invoke("SendMessage", seam.wake_input("coder-5")))
-    assert seam.stall() == original
+    assert seam.count() == 0
+    assert seam.section()["future_key"] == {"keep": True}
 
     rejected["metadata"]["teachback_submit"] = _submission("revision two")
     rejected["metadata"]["revision_number"] = 2
@@ -829,7 +889,7 @@ def test_third_call_state_fault_fails_open_without_a_terminal_claim(
     monkeypatch.setattr(
         sys,
         "stdin",
-        io.StringIO(json.dumps(seam.frame("TaskGet", {"taskId": "101"}))),
+        io.StringIO(json.dumps(seam.frame("TaskCreate", {"subject": "unrelated work"}))),
     )
     assert acceptance_stall_gate.main() == 0
     captured = capsys.readouterr()
@@ -1007,8 +1067,10 @@ def test_gate_contains_with_the_config_variable_unset(tmp_path):
 
 def test_stop_reason_names_each_pending_task_and_owner(seam):
     seam.seed_stopped()
-    reason = _terminal(seam.invoke())
     named = ", ".join(f"Task #{100 + n} (coder-{n})" for n in range(1, 6))
+    reason = _terminal(seam.invoke(), ended=False)
+    assert reason == DENIED_PREFIX + named + TERMINAL_SUFFIX
+    reason = _terminal(seam.invoke(), ended=True)
     assert reason == TERMINAL_PREFIX + named + TERMINAL_SUFFIX
 
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
@@ -1032,7 +1094,10 @@ def test_stop_reason_bounds_the_named_list():
     assert ", and 3 more" in reason
 
 
-UNCOUNTED = ["AskUserQuestion", "ToolSearch"]
+UNCOUNTED = [
+    "AskUserQuestion", "ToolSearch", "Read", "Grep", "Glob", "TaskList",
+    "TaskGet", "WebFetch", "WebSearch", "Skill",
+]
 WRAPPERS = ["REPL", "Poll"]
 
 
@@ -1055,7 +1120,7 @@ def test_escalation_and_tool_loading_are_never_counted_or_denied(
     for _ in range(4):
         _allow(seam.invoke(tool_name, {"query": "anything"}, role=role))
     assert seam.state_path.read_bytes() == before
-    _terminal(seam.invoke("TaskList", {}))  # the stop itself is still in force
+    _terminal(seam.invoke())  # the stop itself is still in force
 
 
 # --- wrapper calls --------------------------------------------------------------
@@ -1086,8 +1151,8 @@ def test_wrapper_only_stall_is_told_from_the_third_call_and_never_denied(
     assert seam.state_path.read_bytes() == settled  # the notice writes nothing
     # The wrapper tally never feeds the stop: two counted calls are still free.
     for _ in range(2):
-        _allow(seam.invoke("TaskList", {}, role=role))
-    _terminal(seam.invoke("TaskList", {}, role=role))
+        _allow(seam.invoke(role=role))
+    _terminal(seam.invoke(role=role))
 
 
 @pytest.mark.parametrize("tool_name", WRAPPERS)
@@ -1107,15 +1172,15 @@ def test_wrapper_call_while_stopped_is_allowed_with_the_stop_account(
     force; the call leaves the state byte-identical."""
     _allow(seam.invoke(tool_name, {"code": "anything"}, role=role))
     for _ in range(2):
-        _allow(seam.invoke("TaskList", {}, role=role))
-    reason = _terminal(seam.invoke("TaskList", {}, role=role))
+        _allow(seam.invoke(role=role))
+    reason = _terminal(seam.invoke(role=role))
     stopped = seam.state_path.read_bytes()
     for _ in range(4):
         text = _context(seam.invoke(tool_name, {"code": "anything"}, role=role))
         assert text == WRAPPER_STOPPED_PREFIX + _named(1, 2, 3, 4, 5) + TERMINAL_SUFFIX
-        assert text.split("stop is in force. ")[1] == reason.split("turn is ended. ")[1]
+        assert text.split("stop is in force. ")[1] == reason[len(DENIED_PREFIX) - len(ACCOUNT):]
     assert seam.state_path.read_bytes() == stopped
-    _terminal(seam.invoke("TaskList", {}, role=role))  # the stop is still in force
+    _terminal(seam.invoke(role=role))  # the stop is still in force
     # A stop for another pending set is not in force for this one.
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101"), role=role))
     seam.land("101", status="completed")
@@ -1210,66 +1275,114 @@ def test_paired_wake_is_allowed_while_stopped_in_each_accepted_form(seam):
     assert all(
         credit.get("message_sha256") for credit in seam.section()["acceptance_wakes"].values()
     )
-    _terminal(seam.invoke("TaskList", {}))
+    _terminal(seam.invoke())
 
 
 def test_stop_text_matches_behaviour_on_the_trip_and_on_later_calls(seam):
     """Each factual claim in the stop text, beside what the hook does: on the
-    call that trips the stop, on a later call of that turn, and on the first
-    call of a later turn. The hook keeps no turn state, so the last two are
-    the same input to it; both are made."""
+    call that trips the stop, on the next one, and from the call that ends
+    the turn. The hook keeps no turn state, so a later call of that turn and
+    the first call of a later turn are the same input to it."""
     import re as regex
 
     allowed = 0
-    while "continue" not in (output := _output(seam.invoke("TaskList", {}))):
+    while "hookSpecificOutput" not in (output := _output(seam.invoke())):
         assert output == {"suppressOutput": True}
         allowed += 1
-    tripping = output["stopReason"]
+        assert allowed < 10
+    # "this call was denied and did not run. The turn goes on ...; counted
+    # call 5 and every one after it also end the turn."
+    tripping = _terminal(seam.invoke("Bash", {"command": "touch marker"}), ended=False)
+    assert output["hookSpecificOutput"]["permissionDecisionReason"] == tripping
+    assert "continue" not in output and seam.stall()["count"] == 4
+    ending = _terminal(
+        seam.invoke("Write", {"file_path": "/tmp/x", "content": ""}), ended=True
+    )
+    assert seam.stall()["count"] == 5
     stopped = seam.state_path.read_bytes()
-    later_same_turn = _terminal(seam.invoke("Bash", {"command": "true"}))
-    next_turn = _terminal(seam.invoke("TaskGet", {"taskId": "102"}))
-    assert tripping == later_same_turn == next_turn
+    assert _terminal(seam.invoke(), ended=True) == ending
     assert seam.state_path.read_bytes() == stopped  # nothing further is counted
+    assert tripping[len(DENIED_PREFIX):] == ending[len(TERMINAL_PREFIX):]
 
-    # "this call was denied ..., and this turn is ended" is the output shape
-    # _terminal asserts. "N non-resolution calls were already allowed":
+    # "N non-resolution calls were already allowed":
     claimed = regex.search(r"(\d+) non-resolution calls were already allowed", tripping)
     assert int(claimed.group(1)) == allowed
     assert "3 non-resolution calls" not in tripping
-    # "Asking the user is allowed."
-    assert "Asking the user is allowed." in tripping
-    _allow(seam.invoke("AskUserQuestion", {"questions": []}))
-    # "A teammate task file may be read once per change to it ...; a repeat
-    # read of an unchanged file is denied."
-    assert "may be read once per change to it" in tripping
-    assert "a repeat read of an unchanged file is denied" in tripping
+    # "Reading is never counted or denied (Read, Grep, Glob, TaskList, TaskGet,
+    # a shell command made only of read-only commands), and asking the user is
+    # allowed."
+    assert "Reading is never counted or denied" in tripping
     path = str(seam.tasks_dir / "101.json")
-    _allow(seam.invoke("Read", {"file_path": path}))
-    _terminal(seam.invoke("Read", {"file_path": path}))
-    _terminal(seam.invoke("Bash", _cat(path)))
-    _allow(seam.invoke("Bash", _cat(str(seam.tasks_dir / "102.json"))))
-    # "One metadata write per teammate task, one shutdown request or TaskStop
-    # per teammate, and one HALT message per recipient are allowed and do not
-    # clear this stop."
+    for _ in range(2):
+        _allow(seam.invoke("Read", {"file_path": path}))
+        _allow(seam.invoke("Grep", {"pattern": "x", "path": path}))
+        _allow(seam.invoke("Glob", {"pattern": "*.json"}))
+        _allow(seam.invoke("TaskList", {}))
+        _allow(seam.invoke("TaskGet", {"taskId": "101"}))
+        _allow(seam.invoke("Bash", _cat(path)))
+        _allow(seam.invoke("AskUserQuestion", {"questions": []}))
+    assert seam.state_path.read_bytes() == stopped
+    # "One metadata write per teammate task that leaves a pending teachback's
+    # submission, revision, owner, subject and status as they are, one
+    # shutdown request or TaskStop per teammate, and one HALT message per
+    # teammate are allowed and do not clear this stop."
     assert "do not clear this stop" in tripping
     note = {"taskId": "104", "metadata": {"note": "seen"}}
     _allow(seam.invoke("TaskUpdate", note))
     _terminal(seam.invoke("TaskUpdate", dict(note, metadata={"note": "again"})))
+    repair = {"taskId": "105", "metadata": {"teachback_submit": _submission("repaired")}}
+    _terminal(seam.invoke("TaskUpdate", repair))
     halt = {"to": "coder-2", "message": "HALT: SECURITY. Stop work.", "summary": "HALT: SECURITY"}
     _allow(seam.invoke("SendMessage", halt))
     _terminal(seam.invoke("SendMessage", halt))
     _allow(seam.invoke("TaskStop", {"task_id": "coder-1"}))
     _terminal(seam.invoke("TaskStop", {"task_id": "coder-1"}))
-    assert _terminal(seam.invoke()) == tripping
+    assert _terminal(seam.invoke()) == ending
+    assert seam.stall() == json.loads(stopped)[LEAD_TYPE]["acceptance_stall"]
     # "Accept or reject ... and send its paired wake, or delete the task", and
     # "every further one is denied until the pending set changes".
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
     _allow(seam.invoke("SendMessage", seam.wake_input("coder-1")))
-    assert _terminal(seam.invoke()) == tripping  # the store does not show it yet
+    assert _terminal(seam.invoke()) == ending  # the store does not show it yet
     seam.land("101", status="completed")
     _allow(seam.invoke())  # the pending set changed
     _allow(seam.invoke("TaskUpdate", seam.reject_input("102")))
     _allow(seam.invoke("TaskUpdate", seam.delete_input("103")))
+
+
+def test_denials_leave_the_turn_running_twice_then_end_it(seam):
+    """Counted calls one and two run. Three and four are denied with the
+    whole stop text and nothing that ends the turn, so a lead that already
+    holds the payload can decide in the same turn. Five and every later one
+    are denied and carry continue:false."""
+    shapes = []
+    for _ in range(7):
+        output = _output(seam.invoke())
+        shapes.append((
+            output.get("hookSpecificOutput", {}).get("permissionDecision"),
+            output.get("continue"),
+            "stopReason" in output,
+            seam.stall()["count"],
+            seam.stall()["stopped"],
+        ))
+    assert shapes == [
+        (None, None, False, 1, False),
+        (None, None, False, 2, False),
+        ("deny", None, False, 3, True),
+        ("deny", None, False, 4, True),
+        ("deny", False, True, 5, True),
+        ("deny", False, True, 5, True),
+        ("deny", False, True, 5, True),
+    ]
+    # Deciding between the two denials is possible and clears the stop.
+    seam.write_state({})
+    for _ in range(3):
+        seam.invoke()
+    _terminal(seam.invoke(), ended=False)
+    for number in range(1, 6):
+        _allow(seam.invoke("TaskUpdate", seam.accept_input(str(100 + number))))
+        seam.land(str(100 + number), status="completed")
+    _allow(seam.invoke())
 
 
 # --- near-miss wakes ------------------------------------------------------------
@@ -1304,16 +1417,18 @@ def test_near_miss_denied_at_the_bound_is_told_once_in_the_stop_text(seam):
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
     near_miss = {"to": "coder-1", "message": "accepted, carry on"}
     _terminal(seam.invoke("SendMessage", near_miss), " " + _notice("coder-1", "101"))
+    _terminal(seam.invoke("SendMessage", near_miss), ended=True)
     told = seam.state_path.read_bytes()
-    _terminal(seam.invoke("SendMessage", near_miss))
+    _terminal(seam.invoke("SendMessage", near_miss), ended=True)
     assert seam.state_path.read_bytes() == told
     assert "message_sha256" not in seam.section()["acceptance_wakes"]["101"]
     _allow(seam.invoke("SendMessage", seam.wake_input("coder-1")))  # still free
 
 
 def test_notice_is_per_decision_not_per_owner(seam):
-    """A later decision for the same owner, or the same decision made again,
-    is a new exchange and is told once more; an old one is not repeated."""
+    """A later decision for the same owner is a new exchange and is told once
+    more; an old one is not repeated, and neither is the same decision made
+    again, which keeps the credit it has."""
     seam.add_gate(6)
     seam.land("106", owner="coder-1")
     unrelated = {"to": "coder-1", "message": "unrelated status"}
@@ -1323,7 +1438,7 @@ def test_notice_is_per_decision_not_per_owner(seam):
     _noticed(seam.invoke("SendMessage", unrelated), _notice("coder-1", "106"))
     _terminal(seam.invoke("SendMessage", unrelated))
     _allow(seam.invoke("TaskUpdate", seam.accept_input("106")))
-    _terminal(seam.invoke("SendMessage", unrelated), " " + _notice("coder-1", "106"))
+    _terminal(seam.invoke("SendMessage", unrelated))
     for wake in ("Task #101 accepted", "Task #106 accepted"):
         _allow(seam.invoke("SendMessage", {"to": "coder-1", "message": wake}))
 
@@ -1434,7 +1549,7 @@ def test_sent_wake_stops_being_free_after_another_message_to_that_owner(seam):
     seam.land("101", status="completed")
     for _ in range(2):
         _allow(seam.invoke("SendMessage", seam.wake_input()))
-    assert "acceptance_stall" not in json.loads(seam.state_path.read_text())[LEAD_TYPE]
+    assert seam.count() == 0
     _allow(seam.invoke("SendMessage", {"to": "coder-1", "message": "unrelated note"}))
     assert seam.stall()["count"] == 1
     _allow(seam.invoke("SendMessage", seam.wake_input()))
@@ -1486,15 +1601,18 @@ def test_sent_wake_is_retired_with_no_teachback_pending(seam):
 
 
 def test_batched_accepts_then_batched_wakes_are_all_free(seam):
-    before = seam.seed_stopped()
+    seam.seed_stopped()
     stopped = seam.stall()
     for task_id in ("101", "102", "103", "104"):
         _allow(seam.invoke("TaskUpdate", seam.accept_input(task_id)))
+        # Only the first accept is under the stopped set; each later one is
+        # the first key of a new pending set, whose episode starts at zero.
+        assert seam.stall() == stopped if task_id == "101" else seam.count() == 0
         seam.land(task_id, status="completed")
     for number in (1, 2, 3, 4):
         _allow(seam.invoke("SendMessage", seam.wake_input(f"coder-{number}")))
-        assert seam.stall() == stopped
-    assert seam.state_path.read_bytes() != before  # the wakes were recorded
+        assert seam.count() == 0
+        assert seam.section()["acceptance_wakes"][str(100 + number)]["sends"] == 1
     _allow(seam.invoke())  # only 105 is pending now: a new episode
     assert seam.stall()["count"] == 1
 
@@ -1510,8 +1628,7 @@ def test_teachback_arriving_between_accept_and_wake_keeps_the_wake_free(seam):
         "metadata": {"teachback_submit": _submission("arrived in between")},
     })
     _allow(seam.invoke("SendMessage", seam.wake_input()))
-    state = json.loads(seam.state_path.read_text(encoding="utf-8"))
-    assert "acceptance_stall" not in state[LEAD_TYPE]
+    assert seam.count() == 0
 
 
 def test_wake_reference_is_case_insensitive_but_bound_to_the_exact_id(seam):
@@ -1531,7 +1648,7 @@ def test_wake_reference_forms_with_a_separator_are_free(seam, message):
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
     seam.land("101", status="completed")
     _allow(seam.invoke("SendMessage", {"to": "coder-1", "message": message}))
-    assert "acceptance_stall" not in json.loads(seam.state_path.read_text())[LEAD_TYPE]
+    assert seam.count() == 0
 
 
 @pytest.mark.parametrize("message", ["accepted task101", "see task101.json"])
@@ -1634,7 +1751,7 @@ print(any(name.startswith("shared.") for name in sys.modules), file=sys.stderr)
 def test_non_lead_agent_types_and_uncounted_tools_exit_before_the_shared_import(
     seam, frame_kwargs, loads_shared
 ):
-    kwargs = {"tool_name": "TaskGet", "tool_input": {"taskId": "101"}, **frame_kwargs}
+    kwargs = {"tool_name": "TaskCreate", "tool_input": {"subject": "x"}, **frame_kwargs}
     frame = seam.frame(kwargs.pop("tool_name"), kwargs.pop("tool_input"), **kwargs)
     env = os.environ.copy()
     env.update({
@@ -1729,7 +1846,7 @@ def test_advance_stall_starts_over_from_a_record_it_cannot_use(record):
 
 
 def test_wake_credits_are_capped_and_drop_the_oldest(seam):
-    credit = {"team": TEAM, "owner": "coder-9", "revision": 1, "decision": "accepted"}
+    credit = dict(_GOOD_CREDIT, owner="coder-9")
     seam.write_state({
         LEAD_TYPE: {"acceptance_wakes": {f"old-{n}": credit for n in range(64)}}
     })
@@ -1780,7 +1897,7 @@ def test_second_different_message_naming_the_decided_task_is_counted(seam):
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
     seam.land("101", status="completed")
     _allow(seam.invoke("SendMessage", seam.wake_input()))
-    assert "acceptance_stall" not in seam.section()
+    assert seam.count() == 0
     follow_up = {"to": "coder-1", "message": "Task #101: one more thing"}
     _allow(seam.invoke("SendMessage", follow_up))
     assert seam.stall()["count"] == 1
@@ -1800,7 +1917,7 @@ def test_wake_follows_a_delete_whose_task_file_is_gone(seam):
     _allow(seam.invoke("TaskUpdate", seam.delete_input("101")))
     (seam.tasks_dir / "101.json").unlink()
     _allow(seam.invoke("SendMessage", seam.wake_input()))
-    assert "acceptance_stall" not in seam.section()
+    assert seam.count() == 0
 
 
 def test_wake_for_an_accept_whose_task_file_is_gone_is_counted(seam):
@@ -1932,88 +2049,6 @@ def _cat(path: str, jq: str = ".metadata.teachback_submit") -> dict:
     return {"command": f'cat "{path}" | jq {jq}'}
 
 
-def test_one_read_of_each_pending_task_file_is_allowed_while_stopped(seam):
-    seam.seed_stopped()
-    before = seam.stall()
-    own = str(seam.tasks_dir / "101.json")
-    _allow(seam.invoke("Read", {"file_path": own}))
-    assert seam.stall() == before
-    _terminal(seam.invoke("Read", {"file_path": own}))
-    _allow(seam.invoke("Read", {"file_path": str(seam.tasks_dir / "102.json")}))
-    documented = "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" + f"/tasks/{TEAM}/103.json"
-    _allow(seam.invoke("Bash", _cat(documented)))
-    _terminal(seam.invoke("Bash", _cat(documented)))
-    _allow(seam.invoke(
-        "Bash", _cat(str(seam.tasks_dir / "104.json"), "'.metadata.teachback_submit'")
-    ))
-    assert seam.stall() == before
-    _terminal(seam.invoke())
-
-
-def test_free_read_is_not_counted_before_the_stop(seam):
-    _allow(seam.invoke("Read", {"file_path": str(seam.tasks_dir / "101.json")}))
-    assert "acceptance_stall" not in seam.section()
-    _allow(seam.invoke("Read", {"file_path": str(seam.tasks_dir / "101.json")}))
-    assert seam.stall()["count"] == 1
-
-
-def test_resubmitted_teachback_can_be_read_once_more(seam):
-    own = {"file_path": str(seam.tasks_dir / "101.json")}
-    _allow(seam.invoke("Read", own))
-    gate = seam.pending_gates()[0]
-    gate["metadata"]["teachback_submit"] = _submission("revised")
-    seam.write_task(gate)
-    _allow(seam.invoke("Read", own))
-    assert "acceptance_stall" not in seam.section()
-    # The new submission is a new pending set, which starts an empty ledger.
-    ledger = seam.section()["acceptance_ledger"]
-    assert ledger["signature"] == seam.pending_signature()
-    assert [key[:2] for key in ledger["keys"]] == [["read", "101"]]
-    _allow(seam.invoke("Read", own))
-    assert seam.stall()["count"] == 1
-
-
-@pytest.mark.parametrize(
-    "tool_name, tool_input",
-    [
-        ("Read", {"file_path": "TASKS/999.json"}),
-        ("Read", {"file_path": "TASKS/../config.json"}),
-        ("Read", {"file_path": 5}),
-        ("Grep", {"path": "TASKS/101.json", "pattern": "x"}),
-        ("Bash", {"command": 'cat "TASKS/101.json"'}),
-        ("Bash", {"command": 'cat "TASKS/101.json" | jq .'}),
-        ("Bash", {"command": 'cat "TASKS/101.json" | jq .metadata[0]'}),
-        ("Bash", {"command": 'cat "TASKS/101.json" | jq .metadata,.owner'}),
-        ("Bash", {"command": 'cat "TASKS/101.json" | jq -r .metadata'}),
-        ("Bash", {"command": 'cat "TASKS/101.json" | jq '}),
-        ("Bash", {"command": "cat \"TASKS/101.json\" | jq ''"}),
-        ("Bash", {"command": "cat \"TASKS/101.json\" | jq '.metadata"}),
-        ("Bash", {"command": "cat \"TASKS/101.json\" | jq .metadata'"}),
-        ("Bash", {"command": 'cat "TASKS/101.json" | jq .metadata.teachback_submit; true'}),
-        ("Bash", {"command": 'cat "TASKS/101.json" "TASKS/102.json" | jq .metadata.teachback_submit'}),
-        ("Bash", {"command": 'cat TASKS/101.json | jq .metadata.teachback_submit'}),
-        ("Bash", {"command": 'cat "$(true)TASKS/101.json" | jq .metadata.teachback_submit'}),
-    ],
-    ids=[
-        "no-such-task", "other-file", "path-not-a-string", "another-tool",
-        "cat-alone", "whole-file-filter", "index-step", "two-paths", "jq-option",
-        "no-path", "empty-quoted-path",
-        "quote-opened-only", "quote-closed-only", "trailing-command", "two-files",
-        "unquoted", "substitution",
-    ],
-)
-def test_reads_that_are_not_the_one_task_file_read_stay_contained(
-    seam, tool_name, tool_input
-):
-    seam.seed_stopped()
-    tool_input = {
-        key: value.replace("TASKS", str(seam.tasks_dir))
-        if isinstance(value, str) else value
-        for key, value in tool_input.items()
-    }
-    _terminal(seam.invoke(tool_name, tool_input))
-
-
 def test_owner_stop_text_and_behaviour_agree(seam):
     """The stop text says an owner stop does not clear the stop; it does not."""
     seam.seed_stopped()
@@ -2028,30 +2063,13 @@ def test_owner_stop_text_and_behaviour_agree(seam):
 def test_message_retires_only_the_credits_of_its_own_team(seam):
     """One session can hold sent-wake credits for the same owner name on two
     teams; a message on this team leaves the other team's credit alone."""
-    sent = {
-        "owner": "coder-1", "revision": 1, "decision": "accepted",
-        "message_sha256": "a" * 64,
-    }
+    sent = dict(_GOOD_CREDIT, message_sha256="a" * 64)
     seam.write_state({LEAD_TYPE: {"acceptance_wakes": {
         "101": dict(sent, team=TEAM),
         "901": dict(sent, team="another-team"),
     }}})
     _allow(seam.invoke("SendMessage", {"to": "coder-1", "message": "status"}))
     assert list(seam.section()["acceptance_wakes"]) == ["901"]
-
-
-def test_one_read_is_bound_on_the_default_config_root(tmp_path):
-    """With CLAUDE_CONFIG_DIR unset the store is under ~/.claude: the documented
-    shell spelling and the resolved path are both the bound read."""
-    world = Seam(tmp_path, config_name=".claude", export_config=False)
-    for number in (1, 2):
-        world.add_gate(number)
-    world.seed_stopped()
-    documented = "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" + f"/tasks/{TEAM}/101.json"
-    _allow(world.invoke("Bash", _cat(documented)))
-    _terminal(world.invoke("Bash", _cat(documented)))
-    _allow(world.invoke("Bash", _cat(str(world.tasks_dir / "102.json"))))
-    _terminal(world.invoke("Bash", _cat(str(world.tasks_dir / "102.json"))))
 
 
 # --- completion-authority work on any teammate's task is never counted --------
@@ -2181,7 +2199,7 @@ def test_another_teammates_accept_pair_is_never_split(seam):
     _allow(seam.invoke("TaskUpdate", seam.accept_input(task_id)))
     seam.land(task_id, status="completed")
     _allow(seam.invoke("SendMessage", {"to": "coder-5", "message": "Task #205 accepted"}))
-    assert "acceptance_stall" not in seam.section()
+    assert seam.count() == 0
     _allow(seam.invoke())
     _allow(seam.invoke())
     _terminal(seam.invoke())
@@ -2195,9 +2213,8 @@ def test_another_teammates_accept_pair_is_never_split(seam):
          {"metadata": {"handoff_rejection": _REJECTION}}),
         ("TaskUpdate", {"taskId": "205", "metadata": {"integrity_finding": "x"}},
          {"metadata": {"integrity_finding": "x"}}),
-        ("Read", {"file_path": "TASKS/205.json"}, None),
     ],
-    ids=["accept", "rejection", "audit-note", "read"],
+    ids=["accept", "rejection", "audit-note"],
 )
 def test_authority_call_repeated_after_it_landed_is_an_ordinary_call(
     seam, tool_name, tool_input, landing
@@ -2253,93 +2270,6 @@ def test_task_updates_outside_completion_authority_stay_contained(seam, tool_inp
         })
     seam.seed_stopped()
     _terminal(seam.invoke("TaskUpdate", tool_input))
-
-
-@pytest.mark.parametrize(
-    "tool_name, tool_input",
-    [
-        ("Read", {"file_path": "TASKS/204.json"}),
-        ("Read", {"file_path": "TASKS/204.json", "offset": 1, "limit": 20}),
-        ("Bash", {"command": 'cat "TASKS/204.json" | jq .metadata.handoff'}),
-        ("Bash", {"command": 'cat "TASKS/205.json" | jq .metadata.intentional_wait'}),
-        ("Bash", {"command": 'cat "TASKS/205.json" | jq .metadata.handoff.produced'}),
-        ("Bash", {"command": 'cat "TASKS/205.json" | jq .metadata'}),
-        ("Bash", {"command": "cat \"TASKS/205.json\" | jq '.description'"}),
-    ],
-    ids=[
-        "no-deliverable-yet", "read-a-slice", "cat-no-deliverable-yet",
-        "another-field", "a-deeper-path", "a-shorter-path", "quoted-path",
-    ],
-)
-def test_one_read_of_a_teammate_task_file_is_free_per_state_of_it(
-    seam, tool_name, tool_input
-):
-    """Any teammate's task file, delivered or not, by Read or by the cat with
-    one key path: free once, counted again while the file is unchanged, free
-    once more after the file changes."""
-    _work_delivered(seam)
-    seam.seed_stopped()
-    stopped = seam.stall()
-    tool_input = {
-        key: value.replace("TASKS", str(seam.tasks_dir))
-        if isinstance(value, str) else value
-        for key, value in tool_input.items()
-    }
-    task_id = "204" if "204" in json.dumps(tool_input) else "205"
-    _allow(seam.invoke(tool_name, tool_input))
-    assert seam.stall() == stopped
-    _terminal(seam.invoke(tool_name, tool_input))
-    seam.land(task_id, metadata={"note": "changed"})
-    _allow(seam.invoke(tool_name, tool_input))
-    _terminal(seam.invoke(tool_name, tool_input))
-
-
-@pytest.mark.parametrize(
-    "tool_name, tool_input",
-    [
-        ("Read", {"file_path": "TASKS/301.json"}),
-        ("Read", {"file_path": "TASKS/303.json"}),
-        ("Read", {"file_path": "TASKS/205.txt"}),
-        ("Read", {"file_path": "TASKS/sub/205.json"}),
-        ("Bash", {"command": 'cat "TASKS/301.json" | jq .metadata.handoff'}),
-    ],
-    ids=["lead-owned", "unowned", "another-suffix", "a-copy-elsewhere", "cat-lead-owned"],
-)
-def test_reads_of_files_that_are_not_a_teammates_task_stay_contained(
-    seam, tool_name, tool_input
-):
-    """A task the lead owns or nobody owns is not a teammate's deliverable,
-    and a file elsewhere or of another suffix is not a task file."""
-    seam.write_task({
-        "id": "303", "subject": "unowned task", "status": "pending",
-        "owner": "", "metadata": {},
-    })
-    _work_delivered(seam)
-    seam.write_task({
-        "id": "301", "subject": "feature task", "status": "in_progress",
-        "owner": "team-lead", "metadata": {"handoff": dict(_HANDOFF)},
-    })
-    (seam.tasks_dir / "sub").mkdir()
-    (seam.tasks_dir / "sub" / "205.json").write_text("{}", encoding="utf-8")
-    (seam.tasks_dir / "205.txt").write_text("{}", encoding="utf-8")
-    seam.seed_stopped()
-    tool_input = {
-        key: value.replace("TASKS", str(seam.tasks_dir)) for key, value in tool_input.items()
-    }
-    _terminal(seam.invoke(tool_name, tool_input))
-
-
-def test_task_id_that_needs_quoting_is_never_a_free_cat(seam):
-    """An id the shell would expand inside the double quotes cannot be the
-    documented read, although a task file of that name exists and delivers."""
-    seam.write_task({
-        "id": "$(id)", "subject": "coder-5: implement", "status": "in_progress",
-        "owner": "coder-5", "metadata": {"handoff": dict(_HANDOFF)},
-    })
-    seam.seed_stopped()
-    _terminal(seam.invoke("Bash", _documented("$(id)")))
-    _terminal(seam.invoke("Bash", _cat(str(seam.tasks_dir / "$(id).json"), ".metadata.handoff")))
-    assert seam.stall()["count"] == 3
 
 
 def test_decision_with_nothing_pending_still_frees_its_wake(seam):
@@ -2401,12 +2331,13 @@ def test_unreadable_pending_file_keeps_the_stop_and_its_restore_gives_no_calls(
     whole = path.read_bytes()
     before = seam.state_path.read_bytes()
     path.write_bytes(damage.encode("latin-1"))
-    reason = _terminal(seam.invoke())
+    reason = _terminal(seam.invoke(), ended=False)
     assert _named(1, 2, 3, 4, 5) in reason
     assert _context(seam.invoke("REPL", {})).startswith(WRAPPER_STOPPED_PREFIX)
     path.write_bytes(whole)
-    _terminal(seam.invoke())
-    assert seam.state_path.read_bytes() == before
+    _terminal(seam.invoke(), ended=True)
+    assert seam.stall() == dict(stopped, count=5)
+    assert seam.state_path.read_bytes() != before
 
 
 def test_unreadable_pending_file_does_not_reset_the_count(seam):
@@ -2421,9 +2352,9 @@ def test_unreadable_pending_file_does_not_reset_the_count(seam):
 
 
 def test_unreadable_pending_gate_can_still_be_decided(seam):
-    """The lead is not locked in by a damaged file: one decision on that gate
-    is free, its deletion is free, and so is a read of any other pending gate.
-    Nothing shows what a second write would change, so it is counted."""
+    """The lead is not locked in by a damaged file: one write to that gate is
+    free, and so is one deletion of it, whatever came before. Nothing shows
+    what a second write would change, so it is counted."""
     _stop_by_calls(seam)
     (seam.tasks_dir / "101.json").write_bytes(b"")
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
@@ -2431,8 +2362,11 @@ def test_unreadable_pending_gate_can_still_be_decided(seam):
     _terminal(seam.invoke("TaskUpdate", seam.reject_input("101")))
     _allow(seam.invoke("SendMessage", seam.wake_input("coder-1")))
     _allow(seam.invoke("TaskUpdate", seam.delete_input("101")))
-    _allow(seam.invoke("Read", {"file_path": str(seam.tasks_dir / "102.json")}))
-    _terminal(seam.invoke())
+    # The deletion that did not land is free once, not for ever.
+    _terminal(seam.invoke("TaskUpdate", seam.delete_input("101")))
+    assert seam.section()["acceptance_ledger"]["keys"] == [
+        ["write", "101", 0], ["delete", "101", 0],
+    ]
 
 
 def test_pending_file_that_is_gone_or_changed_is_a_change(seam):
@@ -2523,11 +2457,10 @@ def test_task_id_is_read_as_the_shared_normaliser_reads_it(seam, task_id):
         ("SendMessage", {"to": 5, "message": "HALT: stop"}),
         ("SendMessage", {"to": 5, "message": {"type": "shutdown_request"}}),
         ("Bash", {"command": 7}),
-        ("Read", {"file_path": 7}),
     ],
     ids=[
         "stop-number", "to-number", "to-list", "halt-to-number",
-        "shutdown-to-number", "command-number", "path-number",
+        "shutdown-to-number", "command-number",
     ],
 )
 def test_malformed_tool_input_field_is_counted_and_not_failed_open(
@@ -2540,8 +2473,8 @@ def test_malformed_tool_input_field_is_counted_and_not_failed_open(
     assert seam.stall()["count"] == 1
 
 
-@pytest.mark.parametrize("tool_name", ["Grep", "Monitor", "TaskGet"])
-def test_documented_read_under_another_tool_name_is_an_ordinary_call(seam, tool_name):
+@pytest.mark.parametrize("tool_name", ["Monitor", "BashOutput", "NotebookEdit"])
+def test_read_only_command_under_another_tool_name_is_an_ordinary_call(seam, tool_name):
     seam.seed_stopped()
     _terminal(seam.invoke(tool_name, _documented("101", "teachback_submit")))
     _allow(seam.invoke("Bash", _documented("101", "teachback_submit")))
@@ -2603,9 +2536,9 @@ def test_snapshot_reads_each_task_file_once(seam, monkeypatch):
         ("TaskUpdate", seam.accept_input("101")),
         ("TaskUpdate", seam.accept_input("102")),
         ("SendMessage", seam.wake_input("coder-1")),
-        ("Read", {"file_path": str(seam.tasks_dir / "205.json")}),
+        ("TaskUpdate", {"taskId": "205", "metadata": {"note": "audited"}}),
         ("TaskStop", {"task_id": "coder-3"}),
-        ("TaskGet", {"taskId": "101"}),
+        ("TaskCreate", {"subject": "unrelated work"}),
     ]
     for tool_name, tool_input in calls:
         opened.clear()
@@ -2625,7 +2558,10 @@ def test_snapshot_reads_each_task_file_once(seam, monkeypatch):
 
 
 _GOOD_STALL = {"version": 1, "team": TEAM, "signature": "[]", "count": 3, "stopped": True}
-_GOOD_CREDIT = {"team": TEAM, "owner": "coder-1", "revision": 1, "decision": "accepted"}
+_GOOD_CREDIT = {
+    "team": TEAM, "owner": "coder-1", "revision": 1, "decision": "accepted",
+    "at": int(time.time()),
+}
 
 
 @pytest.mark.parametrize(
@@ -2633,7 +2569,7 @@ _GOOD_CREDIT = {"team": TEAM, "owner": "coder-1", "revision": 1, "decision": "ac
     [
         {"version": 2}, {"team": 7}, {"team": ""}, {"signature": 7}, {"signature": ""},
         {"count": "3"}, {"count": True, "stopped": False}, {"count": -1, "stopped": False},
-        {"count": 4, "stopped": False}, {"stopped": 1}, {"count": 2},
+        {"count": 6}, {"count": 6, "stopped": False}, {"stopped": 1}, {"count": 2},
     ],
     ids=lambda damage: ",".join(f"{key}={value!r}" for key, value in damage.items()),
 )
@@ -2642,6 +2578,8 @@ def test_stall_record_with_one_wrong_field_is_not_a_record(damage):
 
     assert _valid_stall(dict(_GOOD_STALL)) is True
     assert _valid_stall(dict(_GOOD_STALL, count=0, stopped=False)) is True
+    assert _valid_stall(dict(_GOOD_STALL, count=5)) is True
+    assert _valid_stall(dict(_GOOD_STALL, count=4, stopped=False)) is True
     assert _valid_stall(dict(_GOOD_STALL, **damage)) is False
     assert _valid_stall([_GOOD_STALL]) is False
 
@@ -2652,6 +2590,9 @@ def test_stall_record_with_one_wrong_field_is_not_a_record(damage):
         {"decision": "maybe"}, {"team": 7}, {"team": ""}, {"owner": 7}, {"owner": None},
         {"revision": True}, {"revision": "1"}, {"revision": 0},
         {"message_sha256": 7}, {"message_sha256": "abc"},
+        {"sends": True}, {"sends": -1}, {"sends": 4}, {"sends": "1"},
+        {"at": None}, {"at": True}, {"at": -5}, {"at": "now"},
+        {"age": 3700}, {"age": -3700},
     ],
     ids=lambda damage: ",".join(f"{key}={value!r}" for key, value in damage.items()),
 )
@@ -2660,8 +2601,15 @@ def test_wake_credit_with_one_wrong_field_is_not_a_credit(damage):
 
     assert _credit_shape(dict(_GOOD_CREDIT)) is True
     assert _credit_shape(dict(_GOOD_CREDIT, message_sha256="a" * 64)) is True
+    assert _credit_shape(dict(_GOOD_CREDIT, sends=3, at=int(time.time()) - 3500)) is True
+    if "age" in damage:  # older than the credit lasts, or from the future
+        damage = {"at": int(time.time()) - damage["age"]}
     assert _credit_shape(dict(_GOOD_CREDIT, **damage)) is False
     assert _credit_shape([_GOOD_CREDIT]) is False
+    # Only sends may be left out: a credit that never drew one.
+    for field in ("at", "revision", "owner", "team", "decision"):
+        assert _credit_shape({k: v for k, v in _GOOD_CREDIT.items() if k != field}) is False
+    assert "sends" not in _GOOD_CREDIT
 
 
 _NO_TEAM_SESSION = "eeeeeeee-0000-4000-8000-000000000105"
@@ -2703,15 +2651,15 @@ def _written(seam) -> tuple[int, int]:
 
 
 def test_call_that_changes_no_state_writes_no_state(seam):
-    """A repeated decision and a denied call leave the state file untouched."""
-    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
-    before = _written(seam)
-    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
-    assert _written(seam) == before
+    """A read, and a call denied at the last count, leave the state file
+    untouched."""
     seam.seed_stopped()
+    for _ in range(2):
+        _terminal(seam.invoke())
     before = _written(seam)
-    _terminal(seam.invoke())
-    _terminal(seam.invoke("SendMessage", {"to": "coder-2", "message": "status?"}))
+    _terminal(seam.invoke(), ended=True)
+    _terminal(seam.invoke("SendMessage", {"to": "coder-2", "message": "status?"}), ended=True)
+    _allow(seam.invoke("Read", {"file_path": str(seam.tasks_dir / "101.json")}))
     assert _written(seam) == before
 
 
@@ -2750,15 +2698,6 @@ def test_teammate_record_is_only_a_task_a_teammate_owns():
         "id": 6, "owner": "coder-6", "status": "in_progress",
         "metadata": {"handoff": {"produced": "x"}, "revision_number": 2},
     }) == ("coder-6", 2, "in_progress", {"handoff": {"produced": "x"}, "revision_number": 2})
-
-
-def test_read_of_a_file_that_is_not_a_task_file_is_an_ordinary_call(seam):
-    """A sibling whose name only starts with a task id is not that task."""
-    seam.seed_stopped()
-    sibling = seam.tasks_dir / "101abcde"
-    sibling.write_text("{}", encoding="utf-8")
-    _terminal(seam.invoke("Read", {"file_path": str(sibling)}))
-    _allow(seam.invoke("Read", {"file_path": str(seam.tasks_dir / "101.json")}))
 
 
 @pytest.mark.parametrize("count", [True, -1, "2", None])
@@ -2813,10 +2752,11 @@ def test_typed_lead_is_judged_even_when_the_cheap_team_check_says_no(
 
     monkeypatch.setattr(acceptance_stall_gate, "may_resolve_a_team", lambda frame: False)
     monkeypatch.setattr(
-        sys, "stdin", io.StringIO(json.dumps(seam.frame("TaskGet", {"taskId": "101"})))
+        sys, "stdin", io.StringIO(json.dumps(seam.frame("TaskCreate", {"subject": "unrelated work"})))
     )
     assert acceptance_stall_gate.main() == 0
-    assert json.loads(capsys.readouterr().out)["continue"] is False
+    output = json.loads(capsys.readouterr().out)
+    assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 def test_team_member_whose_name_is_not_text_is_no_owner(seam):
@@ -2828,13 +2768,57 @@ def test_team_member_whose_name_is_not_text_is_no_owner(seam):
     assert seam.stall()["count"] == 1
 
 
-def test_identical_wake_sent_again_writes_no_state(seam):
+def test_identical_wake_is_free_three_times_then_counted(seam):
     wake = {"to": "coder-1", "message": "Task #101 accepted"}
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    for sends in (1, 2, 3):
+        _allow(seam.invoke("SendMessage", wake))
+        assert seam.section()["acceptance_wakes"]["101"]["sends"] == sends
+        assert seam.count() == 0
     _allow(seam.invoke("SendMessage", wake))
-    before = _written(seam)
+    assert seam.count() == 1
+
+
+def test_decision_made_again_buys_no_further_wakes(seam):
+    """A decision that does not land leaves a credit; making it again keeps
+    that credit with the sends already drawn from it."""
+    wake = {"to": "coder-1", "message": "Task #101 accepted"}
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    for _ in range(2):
+        _allow(seam.invoke("SendMessage", wake))
+    credit = seam.section()["acceptance_wakes"]["101"]
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    assert seam.section()["acceptance_wakes"]["101"] == credit
     _allow(seam.invoke("SendMessage", wake))
-    assert _written(seam) == before
+    assert seam.count() == 0
+    _allow(seam.invoke("SendMessage", wake))
+    assert seam.count() == 1
+
+
+def test_decision_that_does_not_land_is_free_three_times_per_state_of_the_file(seam):
+    """The store still shows the accept is to be made, so nothing but the
+    ledger bounds it: three attempts, then a counted call, and three more
+    once the task's file has changed."""
+    accept = seam.accept_input("101")
+    for attempt in range(3):
+        _allow(seam.invoke("TaskUpdate", accept))
+        assert seam.count() == 0
+        assert seam.section()["acceptance_ledger"]["keys"][-1][-1] == attempt
+    _allow(seam.invoke("TaskUpdate", accept))
+    assert seam.count() == 1
+    _allow(seam.invoke("TaskUpdate", accept))
+    assert seam.count() == 2
+    _terminal(seam.invoke("TaskUpdate", accept), ended=False)
+    # Another decision on that task has its own three attempts.
+    for _ in range(3):
+        _allow(seam.invoke("TaskUpdate", seam.reject_input("101")))
+    _terminal(seam.invoke("TaskUpdate", seam.reject_input("101")))
+    # A change to the task's file that leaves the pending set as it was (a
+    # note) is a new state: three more.
+    seam.land("101", metadata={"note": "changed"})
+    for _ in range(3):
+        _allow(seam.invoke("TaskUpdate", accept))
+    _terminal(seam.invoke("TaskUpdate", accept), ended=True)
 
 
 def test_recorded_gate_is_kept_only_while_its_file_is_there_and_unreadable(
@@ -2883,3 +2867,266 @@ def test_near_miss_notice_marks_only_the_recipients_decisions(seam):
         seam.invoke("SendMessage", {"to": "coder-2", "message": "status?"}),
         _notice("coder-2", "102"),
     )
+
+
+# --- reading is never counted, and what a shell command has to be to read ------
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+READ_ONLY_COMMANDS = [
+    'cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/t/101.json" | jq .metadata.handoff',
+    "cat /a/b.json | jq '.metadata.teachback_submit | keys'",
+    "date -u +%Y-%m-%dT%H:%M:%S+00:00",
+    "tail -n 5 log", "tail -c 100 log", "tail -q a b", "gh pr checks 12",
+    "cat -f | tail -n 1",
+    "ls -la /tmp && pwd",
+    "cd /repo && git status --short",
+    "git -C /repo log --oneline -5",
+    "git --no-pager diff --stat HEAD~1",
+    "git branch --show-current",
+    "git worktree list",
+    "git config --get user.name",
+    "gh pr view 12 --json state --jq .state",
+    "gh pr checks 12",
+    "gh api repos/o/r/commits/abc/check-runs --jq '.check_runs[]|select(.name|test(\"bugbot\";\"i\"))'",
+    'grep -rn "a|b" src 2>/dev/null | head -5',
+    'find . -name "*.py" -newer x',
+    "sed -n 10,20p file.py",
+    "sed -n '$p' file.py",
+    "rg -n foo src; echo done",
+    "test -f x || ls",
+    "wc -l a b 2>&1",
+    "stat -c %Y x >/dev/null",
+    "jq -r '.a\n| .b' f.json",
+    "sort -u names.txt | head",
+    # every command on the list, and the punctuation the tokenizer keeps
+    "tail -5 f", "egrep a f", "fgrep a f", "cut -d: -f1 f", "tr a b",
+    "basename /a/b", "dirname /a/b", "realpath x", "readlink x", "diff a b",
+    "cmp a b", "which git", "printf x; ls", "true && ls", "false || ls",
+    "[ -f x ] && cat x", "ls a#b", "rg foo src ", 'grep "a\\"b|c" f',
+    "date -Iseconds", "date -u -Iseconds", "date -d yesterday +%s", "date -r f",
+    "git show HEAD", "git rev-parse HEAD", "git ls-files", "git ls-tree HEAD",
+    "git blame f", "git describe", "git merge-base a b", "git rev-list HEAD",
+    "git cat-file -p HEAD", "git stash list", "git branch", "git branch -a",
+    "git branch -r", "git branch -v", "git branch -vv", "git branch -l",
+    "git branch --list", "git branch --all", "git branch --remotes",
+    "git remote", "git remote -v", "git tag", "git tag -l", "git tag --list",
+    "git config --get-all a.b", "git config --list", "git config -l",
+    "gh pr list", "gh pr diff 1", "gh pr status", "gh issue view 1",
+    "gh issue list", "gh issue status", "gh run view 1", "gh run list",
+    "gh release view v1", "gh release list", "gh repo view", "gh auth status",
+    # the plugin's own helper the lead files document, by its real path
+    f'python3 "{PLUGIN_ROOT}/skills/pact-memory/scripts/cli.py" project-file',
+    f"python3 {PLUGIN_ROOT}/hooks/../skills/pact-memory/scripts/cli.py project-file",
+]
+COUNTED_COMMANDS = [
+    # redirection, substitution, background, more than one line
+    "echo hi > out.txt", "cat a >> b", "ls 2> err", "ls > /dev/nullx", "cat < in",
+    "echo $(rm x)", "echo `rm x`", "cat <(ls)", "ls &", "ls |& cat", "ls\nrm x",
+    'cat "$(true)x"', "cat x\\ y", "ls # c", "ls ;", "| ls", "", "   ", 'cat "a',
+    "cat `ls`", "cat x\nrm y", "cat x\rrm y", 'cat "a\\', "ls | | cat", "ls & & cat", "|ls|",
+    # a segment that is not a known reader
+    "cat x; rm y", "cat x && rm y", "cat x | tee y", "rm x", 'python3 -c "print(1)"',
+    "FOO=1 cat x", "env cat x", "xargs cat", "awk 1 f", "sleep 1", "bash -c ls",
+    "/bin/cat x", "file -C -m x", "uniq in out",
+    # a read that never returns holds the turn open
+    "tail -f log", "tail -F log", "tail -n 5 -f log", "tail -fn5 log",
+    "tail -5f log", "tail --follow log", "tail --follow=name log",
+    "tail --f log", "cat x | tail -f", "gh pr checks 12 --watch",
+    "gh pr checks --watch --interval 5", "gh run view 5 --watch",
+    "gh pr checks 12 --watch=true", "ls --watch",
+    # nothing in it reads: the no-op a stalled lead fills a turn with
+    "true", "echo waiting", "printf x; true", "cd /repo && echo ok", "test -f x",
+    "false", "[ -f x ]",
+    # a reader with an argument that writes or runs something
+    "find . -name x -delete", "find . -exec rm {} ;", 'find . ";" cat -delete',
+    "find . -exec rm {} +", "find . -execdir rm {} +", "find . -ok rm {} +",
+    "find . -okdir rm {} +", "find . -fprint out", "find . -fprint0 out",
+    "find . -fprintf out %p", "find . -fls out",
+    "sed", "sed -n", "sed -e 1p f", "sed -s 2p f",
+    "sed 10,20p f", "sed -i s/a/b/ f", "sed -n w/out f", "sed -n 1p -i f",
+    "sed -n -e 1p f", "sort -o out in", "sort --output=out in", "sort --out=o in",
+    "sort -uo out in", "sort --compress-program=x in", "date -s now",
+    "date --set=now", "date -us now", "date -Rus now", "date --s=now",
+    "rg --pre cat x", "rg --hostname-bin x y",
+    # git and gh subcommands that write
+    "git commit -m x", "git push", "git branch -D x", "git branch new",
+    "git diff --output=x", "git diff --outp=x", "git -c core.pager=x log",
+    "git stash", "git stash pop", "git tag v1", "git config a.b c",
+    "git config --get a --unset", "git checkout .", "git worktree add x",
+    "git remote add o u", "git", "git -C /repo", "git config",
+    'git diff --ou"tput=x"', "hub pr view 1", "glab api x",
+    # python3 is no reader: only the documented helper, verb and path together
+    "python3", "python3 -m this", "python3 cli.py project-file",
+    "python3 /tmp/skills/pact-memory/scripts/cli.py project-file",
+    f"python3 {PLUGIN_ROOT}/skills/pact-memory/scripts/cli.py",
+    f"python3 {PLUGIN_ROOT}/skills/pact-memory/scripts/cli.py status",
+    f"python3 {PLUGIN_ROOT}/skills/pact-memory/scripts/cli.py project-file x",
+    f"python3 {PLUGIN_ROOT}/skills/pact-memory/scripts/cli.py save project-file",
+    f"python3 -I {PLUGIN_ROOT}/skills/pact-memory/scripts/cli.py project-file",
+    f"python3 {PLUGIN_ROOT}/hooks/acceptance_stall_gate.py project-file",
+    f"python {PLUGIN_ROOT}/skills/pact-memory/scripts/cli.py project-file",
+    f"python3.12 {PLUGIN_ROOT}/skills/pact-memory/scripts/cli.py project-file",
+    "gh pr merge 1", "gh pr comment 1 -b x", "gh issue close 1", "gh pr",
+    "gh api -X POST repos/o/r/issues", "gh api repos/o/r/issues -f title=x",
+    "gh api graphql -f query=x", "gh api x --input f", "gh api -iF a=b x",
+    "gh api x --method=DELETE", "gh api", "gh workflow run x",
+]
+
+
+@pytest.mark.parametrize("command", READ_ONLY_COMMANDS)
+def test_command_that_only_reads_is_recognised(command):
+    from acceptance_stall_gate import read_only_command
+
+    assert read_only_command(command) is True
+
+
+@pytest.mark.parametrize("command", COUNTED_COMMANDS)
+def test_command_not_known_to_only_read_is_not_recognised(command):
+    from acceptance_stall_gate import read_only_command
+
+    assert read_only_command(command) is False
+
+
+@pytest.mark.parametrize("command", [None, 7, ["ls"], {"command": "ls"}, b"ls"])
+def test_command_that_is_not_text_is_not_recognised(command):
+    from acceptance_stall_gate import read_only_command
+
+    assert read_only_command(command) is False
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["pending", "stopped"])
+def test_reads_are_never_counted_or_denied(seam, stopped):
+    """Any number of them, of any file, by a read tool or by a shell command
+    that only reads: nothing is written to the state either way."""
+    seam.write_task({
+        "id": "301", "subject": "feature task", "status": "in_progress",
+        "owner": "team-lead", "metadata": {},
+    })
+    before = seam.seed_stopped() if stopped else None
+    documented = "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" + f"/tasks/{TEAM}/101.json"
+    reads = [
+        ("Read", {"file_path": str(seam.tasks_dir / "101.json")}),
+        ("Read", {"file_path": str(seam.tasks_dir / "301.json")}),
+        ("Read", {"file_path": "/nowhere/else.md", "offset": 1, "limit": 20}),
+        ("Read", {"file_path": 7}),
+        ("Grep", {"pattern": "x", "path": str(seam.tasks_dir)}),
+        ("Glob", {"pattern": "**/*.json"}),
+        ("TaskList", {}),
+        ("TaskGet", {"taskId": "101"}),
+        ("Bash", _cat(documented)),
+        ("Bash", _cat(str(seam.tasks_dir / "301.json"), "'.metadata | keys'")),
+        ("Bash", {"command": "date -u +%Y-%m-%dT%H:%M:%S+00:00"}),
+        ("Bash", {"command": "git status --short", "run_in_background": False}),
+    ]
+    for _ in range(3):
+        for tool_name, tool_input in reads:
+            _allow(seam.invoke(tool_name, tool_input))
+    if stopped:
+        assert seam.state_path.read_bytes() == before
+    else:
+        assert not seam.state_path.exists()
+
+
+def test_shell_command_that_is_not_a_read_is_counted(seam):
+    _allow(seam.invoke("Bash", {"command": "echo x > out.txt"}))
+    assert seam.count() == 1
+    # A background shell is a spawn, whatever it runs.
+    _allow(seam.invoke("Bash", {"command": "cat x", "run_in_background": True}))
+    assert seam.count() == 2
+    _terminal(seam.invoke("Bash", {"command": "true"}), ended=False)
+
+
+# --- bounds on the free calls ---------------------------------------------------
+
+
+def test_pending_file_turning_unreadable_keeps_the_ledger(seam):
+    """Before any call was counted: the first key drawn records the pending
+    set, so the damaged gate is kept and the key stays taken."""
+    _allow(seam.invoke("TaskStop", {"task_id": "coder-1"}))
+    record = seam.stall()
+    assert (record["count"], record["stopped"]) == (0, False)
+    assert record["owners"]["101"] == "coder-1"
+    (seam.tasks_dir / "101.json").write_bytes(b"{")
+    _allow(seam.invoke("TaskStop", {"task_id": "coder-1"}))
+    assert seam.count() == 1
+    assert seam.stall()["signature"] == record["signature"]
+    assert seam.section()["acceptance_ledger"]["keys"] == [["stop", "coder-1", 0]]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"metadata": {"teachback_submit": _submission("repaired")}},
+        {"metadata": {"teachback_submit": None}},
+        {"metadata": {"revision_number": 2, "note": "x"}},
+        {"owner": "coder-2", "metadata": {"note": "x"}},
+        {"subject": "coder-1: renamed", "metadata": {"note": "x"}},
+        {"status": "pending", "metadata": {"note": "x"}},
+    ],
+    ids=["submission", "submission-removed", "revision", "owner", "subject", "status"],
+)
+def test_write_that_would_change_a_pending_teachback_is_counted(seam, change):
+    """The stop text says the one free metadata write does not clear the
+    stop. A write that would change what the stop is keyed on is therefore
+    never that write."""
+    seam.seed_stopped()
+    _terminal(seam.invoke("TaskUpdate", dict(change, taskId="101")))
+    assert "acceptance_ledger" not in seam.section()
+    assert seam.stall()["count"] == 4
+
+
+def test_write_that_restates_a_pending_teachback_is_the_one_further_write(seam):
+    seam.seed_stopped()
+    gate = seam.pending_gates()[0]
+    same = {
+        "taskId": "101", "owner": gate["owner"], "subject": gate["subject"],
+        "status": gate["status"],
+        "metadata": {"teachback_submit": gate["metadata"]["teachback_submit"], "note": "x"},
+    }
+    _allow(seam.invoke("TaskUpdate", same))
+    assert seam.section()["acceptance_ledger"]["keys"] == [["write", "101", 0]]
+    assert seam.stall()["count"] == 3
+
+
+def test_repair_of_a_submission_is_counted_and_starts_a_new_episode_when_it_lands(seam):
+    repair = {"taskId": "101", "metadata": {"teachback_submit": _submission("repaired")}}
+    _allow(seam.invoke("TaskUpdate", repair))
+    assert seam.count() == 1
+    seam.land("101", metadata=repair["metadata"])
+    _allow(seam.invoke())
+    assert seam.count() == 1
+
+
+def test_wake_credit_expires(seam):
+    """A credit an hour old is for a decision long settled: it frees nothing,
+    draws no notice, and the next write drops it."""
+    seam.seed_credit("101", at=int(time.time()) - 3700)
+    _allow(seam.invoke("SendMessage", {"to": "coder-1", "message": "status?"}))
+    assert seam.count() == 1
+    assert seam.section().get("acceptance_wakes", {}) == {}
+    seam.seed_credit("101", at=int(time.time()) - 3700)
+    _allow(seam.invoke("SendMessage", seam.wake_input()))
+    assert seam.count() == 1
+    seam.seed_credit("101", at=int(time.time()) - 3000)
+    _allow(seam.invoke("SendMessage", seam.wake_input()))
+    assert seam.count() == 0
+
+
+@pytest.mark.parametrize("at", [None, "now", True, -1, 1.5, "future"])
+def test_wake_credit_without_a_usable_time_is_not_a_credit(seam, at):
+    seam.seed_credit("101", at=int(time.time()) + 7200 if at == "future" else at)
+    _allow(seam.invoke("SendMessage", seam.wake_input()))
+    assert seam.count() == 1
+
+
+def test_rejection_value_that_is_no_object_on_an_unreadable_file_is_no_decision(seam):
+    seam.write_task({
+        "id": "205", "subject": "coder-5: implement", "status": "in_progress",
+        "owner": "coder-5", "metadata": {},
+    })
+    (seam.tasks_dir / "205.json").write_bytes(b"{")
+    update = {"taskId": "205", "metadata": {"handoff_rejection": "revise"}}
+    _allow(seam.invoke("TaskUpdate", update))  # the one further write
+    assert seam.section().get("acceptance_wakes", {}) == {}
+    assert seam.section()["acceptance_ledger"]["keys"] == [["write", "205", 0]]
+

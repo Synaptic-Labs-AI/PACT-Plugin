@@ -727,7 +727,7 @@ def _read_transcript_entrypoint(transcript_path: object) -> str:
                     break
                 try:
                     record = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if not isinstance(record, dict):
                     continue

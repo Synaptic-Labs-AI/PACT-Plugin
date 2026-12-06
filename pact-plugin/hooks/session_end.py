@@ -404,7 +404,7 @@ def _journal_carries_unharvested_handoffs(session_dir: str) -> bool | None:
                 # PARSED `type` field and on nothing else.
                 try:
                     event = json.loads(line)
-                except (json.JSONDecodeError, ValueError):
+                except (json.JSONDecodeError, ValueError, RecursionError):
                     # A torn line is NOT an absent event. The writer takes
                     # an exclusive lock and does no fsync, so a crash mid
                     # write leaves a partial line, and that is the crashed

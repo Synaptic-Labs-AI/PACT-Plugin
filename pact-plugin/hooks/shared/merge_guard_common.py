@@ -1455,7 +1455,7 @@ def _graphql_input_query(command: str) -> str | None:
         return None
     try:
         body = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return text
     return body.get("query") if isinstance(body, dict) and isinstance(body.get("query"), str) else None
 
@@ -11108,7 +11108,7 @@ def _one_document_scalar(text: str, path: str) -> bool:
             break
         try:
             doc, i = decoder.raw_decode(text, i)
-        except ValueError:
+        except (ValueError, RecursionError):
             return False
         docs.append(doc)
     if len(docs) != 1:

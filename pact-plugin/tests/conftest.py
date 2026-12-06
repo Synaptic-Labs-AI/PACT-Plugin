@@ -153,6 +153,7 @@ from fixtures.hf_cache import hf_cache_env  # noqa: E402
 from fixtures.root_guard import MARKER as _NON_ROOT_MARKER  # noqa: E402
 from fixtures.root_guard import non_root_skip_reason  # noqa: E402
 from fixtures.session_marker import remove_importer_markers  # noqa: E402
+from fixtures.watcher_clock import DrivenWatcherClock  # noqa: E402
 
 # These copy names from shared modules at first import; loading them here keeps a test patch from being copied.
 # tests/test_conftest_import_guard.py derives which modules need a line here.
@@ -206,6 +207,24 @@ def _no_real_grace_sleep(monkeypatch):
     )
     yield slept
     assert not slept, f"a test reached the real grace sleep: {slept}"
+
+
+@pytest.fixture(autouse=True)
+def _watcher_clock(monkeypatch):
+    """Run every in-process watcher on a clock only its own sleeps move.
+
+    pact_wait's `time` name is replaced for each test, so no in-process
+    watcher reads the real clock or really sleeps, and a poll loop that never
+    sleeps or never ends fails the test instead of hanging the run. The
+    teardown assertion reports a fault the code under test swallowed. A
+    watcher run as a subprocess is out of reach by design.
+    """
+    import pact_wait
+
+    clock = DrivenWatcherClock()
+    monkeypatch.setattr(pact_wait, "time", clock)
+    yield clock
+    clock.assert_no_fault()
 
 
 # Name of the environment variable that relocates the PACT memory store.

@@ -676,7 +676,7 @@ def is_marker_set(session_dir: "Path | None") -> bool:
             plugin_version = json.loads(
                 plugin_json_path.read_text(encoding="utf-8")
             ).get("version", "")
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return False
         if not plugin_version:
             return False
@@ -686,7 +686,7 @@ def is_marker_set(session_dir: "Path | None") -> bool:
         if not hmac.compare_digest(parsed["sig"], expected):
             return False
         return True
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return False
 
 
@@ -780,7 +780,7 @@ def _settle_before_summary_read(input_data: dict) -> None:
 def main():
     try:
         input_data = json.loads(sys.stdin.read(_STDIN_READ_MAX))
-    except (json.JSONDecodeError, ValueError):
+    except (json.JSONDecodeError, ValueError, RecursionError):
         # Malformed stdin → fail-OPEN (input-side failure is harness's domain).
         # Cannot evaluate without input; cannot DENY meaningfully.
         print(_SUPPRESS_OUTPUT)

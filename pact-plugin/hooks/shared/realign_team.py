@@ -80,7 +80,7 @@ def refusal_reason(team_name: str) -> str:
         )
         lead_agent_id = str(config.get("leadAgentId", ""))
         members = config.get("members") or []
-    except (OSError, ValueError, AttributeError, TypeError):
+    except (OSError, ValueError, AttributeError, TypeError, RecursionError):
         return "no config for team"
     if not isinstance(members, list):
         return "team config has no lead member for this team"

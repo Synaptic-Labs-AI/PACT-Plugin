@@ -1669,7 +1669,9 @@ class TestClosedByDefaultReach:
         "_scrub_claude_env_file_env", "_scrub_session_id_from_test_env",
         "_isolate_claude_md_target", "_isolate_merge_token_dir_to_tmp",
         "_refuse_claude_md_writes_outside_tmp", "_isolate_memory_store_to_tmp",
-        "_confine_agent_definition_scan")
+        "_confine_agent_definition_scan",
+        # Swaps the watcher's clock for a driven one; it hands a test no path.
+        "_watcher_clock")
 
     def test_the_conftest_isolation_fixtures_stay_autouse(self):
         """C5: confinement trusts these to redirect HOME, the config root,
