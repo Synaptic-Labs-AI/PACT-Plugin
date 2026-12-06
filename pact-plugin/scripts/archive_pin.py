@@ -20,7 +20,9 @@ the destructive act remains visible to the curator and to the pin_caps_gate
 PreToolUse hook. This script measures; it does not decide.
 
     The SCRIPT never refuses -- it measures and reports -- with ONE exception:
-    at import, a non-string, empty, bare-name or NUL-containing sys.executable is refused by raising,
+    at import, a non-string, empty, bare-name or NUL-containing sys.executable,
+    a relative spelling whose resolved path does not exist, or an OSError
+    during resolution is refused by raising,
     before any verdict, because no absolute interpreter path can be formed
     and the working directory is not a substitute. That is a broken
     interpreter, not a pin verdict. Every invocation that produces a verdict

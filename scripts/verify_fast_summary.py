@@ -435,10 +435,12 @@ def _interpreter_identity(executable: str) -> tuple[str, str | None]:
     The DIRECTORY is the environment boundary: a venv and the system python
     resolve to different directories even though the venv's ``python3``
     symlinks to the base binary (so a file-only comparison would read them as
-    the same program). The FILE IDENTITY is the program boundary: the sha256
-    of its bytes when readable, so a symlink or hardlink name for one file, or
-    a byte-identical copy in the same directory, unifies, while another
-    program (``pytest``, a modified copy) is refused. An execute-only
+    the same program). The FILE IDENTITY is the program boundary: within the
+    SAME physical directory, the sha256 of its bytes when readable, so a
+    symlink or hardlink name for one file, or a byte-identical copy, unifies,
+    while another program (``pytest``, a modified copy) is refused; the same
+    file identity under a different physical directory is a different
+    environment and is refused. An execute-only
     interpreter cannot be read, so a stat identity (device, inode, size,
     mtime) identifies the file instead: symlink and hardlink names still
     unify, but a byte-identical copy does not, because copy unification is

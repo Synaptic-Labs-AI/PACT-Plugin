@@ -174,7 +174,8 @@ The script exits 0 on every successful run and reports its verdict inside the
 JSON payload. A non-zero exit yields no verdict and is treated as
 `UNEVALUABLE` — a usage error or a crash, not a verdict. One such case is the
 import-time interpreter refusal (a non-string, empty, bare-name or
-NUL-containing `sys.executable`), not the only one. On a successful run the script writes the
+NUL-containing `sys.executable`, a relative spelling whose resolved path does
+not exist, or an OSError during resolution), not the only one. On a successful run the script writes the
 pin block to pact-memory, re-fetches it by the returned `memory_id`, and
 confirms the block is present byte-for-byte:
 
