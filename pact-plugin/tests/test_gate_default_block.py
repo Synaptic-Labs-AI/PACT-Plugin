@@ -28,7 +28,7 @@ from _pytest.config.findpaths import locate_config
 import child_pytest_census
 import randomly_seed_gate
 from fixtures.tracked_files import tracked_files
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 _REPO_ROOT = _PLUGIN_ROOT.parent
@@ -230,7 +230,7 @@ def _gate_run(tmp_path, cwd, args, plugin_args, launch=("-m", "pytest")):
     env = _with_pythonpath(env_without_pytest_vars(), tmp_path)
     env.update(PYTHONDONTWRITEBYTECODE="1")
     run = subprocess.run(
-        [sys.executable, *launch, "-p", "no:cacheprovider", *plugin_args, "-q", *args],
+        [CHILD_PYTHON, *launch, "-p", "no:cacheprovider", *plugin_args, "-q", *args],
         cwd=cwd, env=env, capture_output=True, text=True, timeout=300)
     return run.returncode, run.stdout + run.stderr
 
@@ -483,7 +483,7 @@ class TestSeedGate:
         env = _with_pythonpath(env_without_pytest_vars(), tmp_path)
         env.update(PYTHONDONTWRITEBYTECODE="1")
         run = subprocess.run(
-            [sys.executable, "-m", "pytest", "-p", "no:randomly", "-p", "no:cacheprovider",
+            [CHILD_PYTHON, "-m", "pytest", "-p", "no:randomly", "-p", "no:cacheprovider",
              *plugin, "--co", "-q", str(skills_test)],
             cwd=_PLUGIN_ROOT, env=env, capture_output=True, text=True, timeout=120)
         output = run.stdout + run.stderr

@@ -42,11 +42,11 @@ RELATED
 import json
 import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 import pytest
+from helpers import CHILD_PYTHON
 
 CLI_SCRIPT = (
     Path(__file__).resolve().parent.parent
@@ -149,7 +149,7 @@ def _env_with_hook(hook_dir, extra=None):
 def _run_cli(args, hook_dir, extra_env=None):
     """Run cli.py as a real subprocess, the way the CLI tests do."""
     return subprocess.run(
-        [sys.executable, str(CLI_SCRIPT), *args],
+        [CHILD_PYTHON, str(CLI_SCRIPT), *args],
         capture_output=True, text=True, timeout=60,
         env=_env_with_hook(hook_dir, extra_env),
     )
@@ -186,7 +186,7 @@ class TestTheAdverseConditionIsReal:
         """The fixture raises ImportError rather than silently doing nothing."""
         hook_dir = _make_hook_dir(tmp_path, "block")
         proc = subprocess.run(
-            [sys.executable, "-c", f"import {BLOCKED_IMPORTS[0]}"],
+            [CHILD_PYTHON, "-c", f"import {BLOCKED_IMPORTS[0]}"],
             capture_output=True, text=True, timeout=60,
             env=_env_with_hook(hook_dir),
         )
@@ -206,7 +206,7 @@ class TestTheAdverseConditionIsReal:
     def test_the_blocker_is_the_cause_not_a_bare_environment(self):
         """The same import SUCCEEDS without the hook, so the hook is the cause."""
         proc = subprocess.run(
-            [sys.executable, "-c", f"import {BLOCKED_IMPORTS[0]}"],
+            [CHILD_PYTHON, "-c", f"import {BLOCKED_IMPORTS[0]}"],
             capture_output=True, text=True, timeout=60,
             env=_env_with_hook(None),
         )

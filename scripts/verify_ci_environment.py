@@ -201,7 +201,10 @@ class Verdict:
             out.append(f"  python3 on PATH: {which}")
             out.append(f"  sys.executable:  {exe}")
             remedies.append(
-                "an interpreter mismatch: run children through sys.executable, or fix PATH")
+                "an interpreter mismatch: fix PATH, and launch children "
+                "through the absolute interpreter captured at import "
+                "(CHILD_PYTHON in tests); do not launch a child through a "
+                "raw sys.executable")
         out.append("Remedies:")
         out += [f"  - {r}" for r in remedies]
         return "\n".join(out)
@@ -234,6 +237,55 @@ def _bin_dir(executable: str) -> str:
     and the system python3 as the same interpreter.
     """
     return os.path.realpath(os.path.dirname(os.path.abspath(executable)))
+
+
+def _captured_interpreter(executable):
+    """The process interpreter, absolute, using the six mirrors' derivation.
+
+    An already-absolute spelling is kept byte-identical; a relative spelling
+    resolves its DIRECTORY physically (the kernel follows a symlink before
+    ``..``) and keeps the basename. The mirrors' malformed classes (a
+    non-string, empty, bare-name or NUL-containing value) yield ``None``: a
+    raw empty value has ``os.path.dirname('') == ''``, so ``_bin_dir('')``
+    names the cwd's PARENT and ``_bin_dir('python3')`` names the cwd -- a
+    directory the process does not occupy. Keeping such a value raw would
+    make a `python3` found in that fabricated directory compare EQUAL, so the
+    comparison must fail closed. The raw value is retained separately for the
+    mismatch report. An OSError during physical resolution also yields None.
+    """
+    if (not isinstance(executable, str) or not executable
+            or not os.path.dirname(executable)
+            or "\x00" in executable):
+        return None
+    if os.path.isabs(executable):
+        return executable
+    try:
+        return os.path.join(
+            os.path.realpath(os.path.dirname(executable)),
+            os.path.basename(executable),
+        )
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+# The process interpreter's physical bin directory, captured AT IMPORT.
+# `sys.executable` is fixed at process start: a relative spelling (the
+# process was found through a relative PATH entry) is valid only against the
+# START directory, so resolving it at check time made a chdir name the wrong
+# directory and the comparison report a mismatch for one interpreter or
+# equality across two. `found` stays call-time: `shutil.which` has just
+# searched THIS cwd, so its relative result must be resolved against the
+# same cwd. A broken capture yields None, and the comparison refuses it,
+# reporting the raw value the process carried.
+_RAW_INTERPRETER = sys.executable
+_ABSOLUTE_INTERPRETER = _captured_interpreter(_RAW_INTERPRETER)
+try:
+    _INTERPRETER_BIN_DIR = (
+        _bin_dir(_ABSOLUTE_INTERPRETER)
+        if _ABSOLUTE_INTERPRETER is not None
+        else None)
+except (OSError, ValueError, TypeError):
+    _INTERPRETER_BIN_DIR = None
 
 
 def _effective_distributions(path: Sequence[str]):
@@ -309,9 +361,14 @@ def check_environment(
     mismatch = None
     if check_interpreter:
         found = shutil.which("python3")
-        if found is None or _bin_dir(found) != _bin_dir(sys.executable):
+        if (found is None or _INTERPRETER_BIN_DIR is None
+                or _bin_dir(found) != _INTERPRETER_BIN_DIR):
+            reported_interpreter = (
+                _ABSOLUTE_INTERPRETER
+                if isinstance(_ABSOLUTE_INTERPRETER, str)
+                else repr(_RAW_INTERPRETER))
             mismatch = (os.path.abspath(found) if found else _NO_PYTHON3,
-                        os.path.abspath(sys.executable))
+                        reported_interpreter)
     return Verdict(
         wrong_version=wrong_version,
         missing=tuple(sorted(missing)),

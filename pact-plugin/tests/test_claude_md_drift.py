@@ -34,6 +34,7 @@ from shared.claude_md_manager import (
     MEMORY_END_MARKER,
     MEMORY_START_MARKER,
 )
+from helpers import CHILD_PYTHON
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 TRACK = HOOKS / "track_files.py"
@@ -119,7 +120,7 @@ def _sh(w, command):
 def _hook(w, script, frame, env=None):
     """Run a hook on `frame`; a key set to None is left out of the frame."""
     frame = {key: value for key, value in frame.items() if value is not None}
-    result = subprocess.run([sys.executable, str(script)], input=json.dumps(frame),
+    result = subprocess.run([CHILD_PYTHON, str(script)], input=json.dumps(frame),
                             capture_output=True, text=True, timeout=600,
                             env=carry_clock_shift(dict(env or w.env)), cwd=w.repo)
     assert result.returncode == 0, result.stderr
@@ -562,7 +563,7 @@ class TestNoWriteAndIsolation:
     def test_a_read_only_file_under_a_held_lock_is_only_read(self, world):
         lock = world.repo / ".CLAUDE.md.lock"
         holder = subprocess.Popen(
-            [sys.executable, "-c",
+            [CHILD_PYTHON, "-c",
              "import fcntl, sys\nf = open(sys.argv[1], 'w')\n"
              "fcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\nsys.stdin.read()\n",
              str(lock)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -932,7 +933,7 @@ def test_the_report_jobs_add_one_read_and_one_hash_when_nothing_changed(world):
     env = carry_clock_shift(dict(world.env, PYTHONPATH=str(HOOKS)))
 
     def run():
-        return subprocess.run([sys.executable, "-c", probe, frame], capture_output=True,
+        return subprocess.run([CHILD_PYTHON, "-c", probe, frame], capture_output=True,
                               text=True, env=env, cwd=world.repo, timeout=600)
 
     first = run()
@@ -962,7 +963,7 @@ def test_the_prompt_check_on_an_unchanged_file_reads_and_hashes_only(world):
     )
     frame = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": SID, "agent_type": LEAD,
                         "prompt": "hello"})
-    result = subprocess.run([sys.executable, "-c", probe, frame], capture_output=True, text=True,
+    result = subprocess.run([CHILD_PYTHON, "-c", probe, frame], capture_output=True, text=True,
                             env=carry_clock_shift(dict(world.env, PYTHONPATH=str(HOOKS))),
                             cwd=world.repo, timeout=600)
     assert result.stdout.split("\n")[:2] == ["None", "[]"], result.stderr
@@ -976,7 +977,7 @@ def test_the_hosts_load_nothing_heavy_at_module_level(module, tmp_path):
              "'shared.pin_growth', 'difflib') if m in sys.modules))")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path),
            "CLAUDE_CONFIG_DIR": str(tmp_path), "PYTHONPATH": str(HOOKS)}
-    result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True,
+    result = subprocess.run([CHILD_PYTHON, "-c", probe], capture_output=True, text=True,
                             env=env, timeout=600)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "[]"

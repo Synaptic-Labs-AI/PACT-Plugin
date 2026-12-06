@@ -18,7 +18,6 @@ ledger section, processes nothing.
 
 import json
 import subprocess
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -28,6 +27,7 @@ from shared import handoff_merge
 from shared.handoff_merge import disk_identity, handoff_content_key
 from shared.session_journal import make_event
 from shared.task_utils import read_task_json, task_dir_for
+from helpers import CHILD_PYTHON
 
 _PLUGIN = Path(__file__).resolve().parents[1]
 
@@ -129,7 +129,7 @@ def world(tmp_path, monkeypatch):
 def _read_journal(session_dir):
     """Step 1 source 1, run as the skill writes it: one read, no type filter."""
     proc = subprocess.run(
-        [sys.executable, str(_PLUGIN / "hooks" / "shared" / "session_journal.py"),
+        [CHILD_PYTHON, str(_PLUGIN / "hooks" / "shared" / "session_journal.py"),
          "read", "--session-dir", str(session_dir)],
         capture_output=True, text=True, timeout=60,
         env={"HOME": str(session_dir.parent), "PYTHONDONTWRITEBYTECODE": "1"},

@@ -34,7 +34,6 @@ delete-the-fix counter-tests. See the docstring on TestOccupantKeyedDedup.
 import hashlib
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -54,6 +53,7 @@ from shared.handoff_merge import (
     PARTITION_THIS,
     partition_destination,
 )
+from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 
@@ -114,7 +114,7 @@ class TestOccupantHash:
         for seed in ("0", "1", "12345"):
             out = subprocess.run(
                 [
-                    sys.executable,
+                    CHILD_PYTHON,
                     "-c",
                     (
                         "import sys; sys.path.insert(0, sys.argv[1]); "
@@ -149,7 +149,7 @@ class TestOccupantHash:
         for seed in ("1", "2", "3", "4", "5"):
             out = subprocess.run(
                 [
-                    sys.executable,
+                    CHILD_PYTHON,
                     "-c",
                     'print(hash("occupant-agent\\x00a representative task subject"))',
                 ],

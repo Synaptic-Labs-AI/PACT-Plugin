@@ -14,7 +14,6 @@ import os
 import re
 import shlex
 import subprocess
-import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from fixtures.tracked_files import tracked_files as _shared_tracked_files
-from helpers import parse_frontmatter
+from helpers import parse_frontmatter, CHILD_PYTHON
 from shared.intentional_wait import KNOWN_RESOLVERS
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -3310,7 +3309,7 @@ def _run_readback(script, session_dir, env_overrides=None):
 def _real_journal_write(session_dir, event_type, payload):
     result = subprocess.run(
         [
-            sys.executable,
+            CHILD_PYTHON,
             str(COMMANDS_DIR.parent / "hooks" / "shared" / "session_journal.py"),
             "write",
             "--type",

@@ -11,6 +11,7 @@ same module tests/conftest.py installs. The shift is ten years, far outside the
 day a sweep puts on this process's own clock.
 """
 import ast
+import importlib.util
 import os
 import re
 import subprocess
@@ -23,6 +24,7 @@ import pytest
 
 from clock_shift import clock_shift_census
 from fixtures.tracked_files import tracked_files as _tracked_files
+from helpers import CHILD_PYTHON
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 
@@ -117,7 +119,7 @@ import sys
 
 
 def test_launch():
-    subprocess.run([sys.executable, "-c", "pass"], check=True)
+    subprocess.run([{python}, "-c", "pass"], check=True)
 '''
 
 NODE = "test_synthetic.py::test_launch"
@@ -285,6 +287,103 @@ def _launch(argv, site=None):
     return LAUNCH.format(argv=argv, site=site)
 
 
+_CLOCK_SHIFT_ARGV_FUNCTIONS = (
+    "_run_xdist",
+    "test_under_xdist_a_worker_child_that_skips_the_shim_fails_the_run",
+    "test_under_xdist_a_crashed_workers_ledger_line_is_not_a_childs",
+    "test_under_xdist_a_crash_alone_does_not_fail_check_2",
+)
+
+
+def _interpreter_argv_f_strings(
+        function: ast.FunctionDef) -> list[ast.JoinedStr]:
+    """F-strings in ``function`` that interpolate ``str(CHILD_PYTHON)`` with
+    ``!r``: the generated rigs' argv expressions."""
+    found: list[ast.JoinedStr] = []
+    for node in ast.walk(function):
+        if not isinstance(node, ast.JoinedStr):
+            continue
+        if any(
+            isinstance(value, ast.FormattedValue)
+            and value.conversion == ord("r")
+            and isinstance(value.value, ast.Call)
+            and isinstance(value.value.func, ast.Name)
+            and value.value.func.id == "str"
+            and len(value.value.args) == 1
+            and isinstance(value.value.args[0], ast.Name)
+            and value.value.args[0].id == "CHILD_PYTHON"
+            for value in node.values
+        ):
+            found.append(node)
+    return found
+
+
+def _rendered_pinned_argv(node: ast.JoinedStr) -> str:
+    """Render an f-string built only from literal text and
+    ``str(CHILD_PYTHON)!r``.
+
+    Any other interpolation returns a marker instead, so the pin fails rather
+    than silently accepting an expression it cannot read.
+    """
+    parts: list[str] = []
+    for value in node.values:
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            parts.append(value.value)
+            continue
+        if (
+            isinstance(value, ast.FormattedValue)
+            and value.conversion == ord("r")
+            and isinstance(value.value, ast.Call)
+            and isinstance(value.value.func, ast.Name)
+            and value.value.func.id == "str"
+            and len(value.value.args) == 1
+            and isinstance(value.value.args[0], ast.Name)
+            and value.value.args[0].id == "CHILD_PYTHON"
+        ):
+            parts.append(repr(str(CHILD_PYTHON)))
+            continue
+        return "<unsupported interpolation>"
+    return "".join(parts)
+
+
+def test_generated_rigs_launch_by_the_passed_interpreter() -> None:
+    """The generated child suites embed the absolute interpreter the parent
+    passes instead of a raw sys.executable spelling.
+
+    The clock-shift rigs build argv in four places: the ``_run_xdist``
+    default and three call sites. Each is pinned at its own function, so a
+    revert to a raw spelling reddens here and not only in a behavioural arm.
+    """
+    python = repr(str(CHILD_PYTHON))
+    rendered = INHERITED.format(python=python)
+    assert python in rendered and "sys.executable" not in rendered
+    rendered_xdist = XDIST_LAUNCH.format(
+        argv=f"[{str(CHILD_PYTHON)!r}, '-c', 'pass']", env="None")
+    assert str(CHILD_PYTHON) in rendered_xdist
+    assert "sys.executable" not in rendered_xdist
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    functions = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+    }
+    for name in _CLOCK_SHIFT_ARGV_FUNCTIONS:
+        function = functions.get(name)
+        assert function is not None, name
+        expressions = _interpreter_argv_f_strings(function)
+        assert len(expressions) == 1, (name, len(expressions))
+        expression = expressions[0]
+        assert not any(
+            isinstance(child, ast.Name) and child.id == "sys"
+            for child in ast.walk(expression)
+        ), (name, ast.unparse(expression))
+        rendered_argv = _rendered_pinned_argv(expression)
+        assert "unsupported interpolation" not in rendered_argv, (
+            name, ast.unparse(expression))
+        assert str(CHILD_PYTHON) in rendered_argv, (name, rendered_argv)
+        assert "sys.executable" not in rendered_argv, (name, rendered_argv)
+
+
 def _child_environ():
     """This process's environment without the clock-shift variables, PYTHONPATH
     or any PYTEST_* name, so a child pytest takes no PYTEST_ADDOPTS,
@@ -309,7 +408,7 @@ def _run_child(tmp_path, source, shift=TEN_YEARS, shim_on_path=True):
     expected = time.time() + (shift or 0)
     env["CLOCK_LOW"], env["CLOCK_HIGH"] = str(expected - SLACK), str(expected + SLACK)
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider",
          "-p", "no:randomly",
          "-o", "pythonpath=%s" % SHIM_DIR, "test_synthetic.py"],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=180,
@@ -348,7 +447,9 @@ def test_the_census_fails_a_child_whose_env_drops_the_shim(tmp_path):
 def test_the_census_fails_when_children_never_loaded_the_shim(tmp_path):
     """MUTANT: the ledger check is removed. The PYTHONPATH miss still fails the run,
     but the ledger line is absent."""
-    rc, out = _run_child(tmp_path, INHERITED, shim_on_path=False)
+    rc, out = _run_child(
+        tmp_path, INHERITED.format(python=repr(str(CHILD_PYTHON))),
+        shim_on_path=False)
     assert (rc != 0, "the shim did not load in children" in out) == (True, True), out
 
 
@@ -497,7 +598,9 @@ def test_plain():
 DROPS_SHIFT = '{k: v for k, v in os.environ.items() if k != "PACT_TEST_CLOCK_SHIFT_SECONDS"}'
 
 
-def _run_xdist(tmp_path, argv="[sys.executable, '-c', 'pass']", env="None"):
+def _run_xdist(tmp_path, argv=None, env="None"):
+    if argv is None:
+        argv = f"[{str(CHILD_PYTHON)!r}, '-c', 'pass']"
     (tmp_path / "conftest.py").write_text(XDIST_CONFTEST)
     (tmp_path / "test_synthetic.py").write_text(XDIST_LAUNCH.format(argv=argv, env=env))
     child_env = _child_environ()
@@ -505,7 +608,7 @@ def _run_xdist(tmp_path, argv="[sys.executable, '-c', 'pass']", env="None"):
     child_env["PACT_TEST_CLOCK_SHIFT_SECONDS"] = str(TEN_YEARS)
     child_env["PYTHONPATH"] = str(SHIM_DIR)
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly",
          "-n", "2", "-o", "pythonpath=%s" % SHIM_DIR, "test_synthetic.py"],
         cwd=tmp_path, env=child_env, capture_output=True, text=True, timeout=300,
     )
@@ -534,7 +637,8 @@ def test_under_xdist_a_worker_child_that_skips_the_shim_fails_the_run(tmp_path):
     """MUTANT: check 2 counts the controller's or the workers' own ledger lines as
     a child's. `-S` skips sitecustomize, so the child writes no ledger line while
     its PYTHONPATH is right, and only the sibling processes' lines remain."""
-    rc, out = _run_xdist(tmp_path, argv="[sys.executable, '-S', '-c', 'pass']")
+    rc, out = _run_xdist(
+        tmp_path, argv=f"[{str(CHILD_PYTHON)!r}, '-S', '-c', 'pass']")
     assert ("2 passed" in out, rc, "the shim did not load in children: 1 " in out) == (True, 1, True), out
 
 
@@ -562,7 +666,7 @@ def _run_xdist_after_a_crash(tmp_path, argv):
     child_env["PACT_TEST_CLOCK_SHIFT_SECONDS"] = str(TEN_YEARS)
     child_env["PYTHONPATH"] = str(SHIM_DIR)
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly",
+        [CHILD_PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly",
          "-n", "1", "--max-worker-restart", "1", "-o", "pythonpath=%s" % SHIM_DIR,
          "test_synthetic.py"],
         cwd=tmp_path, env=child_env, capture_output=True, text=True, timeout=300,
@@ -574,7 +678,8 @@ def test_under_xdist_a_crashed_workers_ledger_line_is_not_a_childs(tmp_path):
     """MUTANT: the controller excludes only the pids workers handed over. The
     crashed worker hands nothing over, so its own ledger line stands in for the
     child that skipped the shim, and check 2 passes."""
-    rc, out = _run_xdist_after_a_crash(tmp_path, "[sys.executable, '-S', '-c', 'pass']")
+    rc, out = _run_xdist_after_a_crash(
+        tmp_path, f"[{str(CHILD_PYTHON)!r}, '-S', '-c', 'pass']")
     assert "crashed" in out and "1 passed" in out, out
     assert "the shim did not load in children: 1 " in out, out
 
@@ -582,7 +687,8 @@ def test_under_xdist_a_crashed_workers_ledger_line_is_not_a_childs(tmp_path):
 def test_under_xdist_a_crash_alone_does_not_fail_check_2(tmp_path):
     """GUARD for the arm above: the same run with a child that loads the shim
     reports only the crash."""
-    rc, out = _run_xdist_after_a_crash(tmp_path, "[sys.executable, '-c', 'pass']")
+    rc, out = _run_xdist_after_a_crash(
+        tmp_path, f"[{str(CHILD_PYTHON)!r}, '-c', 'pass']")
     assert "crashed" in out and "1 passed" in out, out
     assert "clock-shift census" not in out, out
 
@@ -840,3 +946,150 @@ def test_a_change_to_the_census_selects_this_module_in_the_fast_suite(tmp_path):
         sys.modules.pop(spec.name, None)
     assert (status, changed) == ("ok", ["pact-plugin/tests/clock_shift/clock_shift_census.py"])
     assert "tests/test_clock_shift_instrument.py" in selection.included, selection
+
+
+def _missing_shift_environment():
+    """An explicit env that drops the shift, with the ledger value mirrored so
+    only the shift condition fires."""
+    environment = {"X": "1"}
+    ledger = os.environ.get(clock_shift_census.LEDGER_ENV)
+    if ledger is not None:
+        environment[clock_shift_census.LEDGER_ENV] = ledger
+    return environment
+
+
+def _clock_census_fresh(name):
+    """A fresh clock census module, for import-time state."""
+    spec = importlib.util.spec_from_file_location(name, clock_shift_census.__file__)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop(spec.name, None)
+    return module
+
+
+def test_an_absolute_nonstandard_interpreter_name_is_recognised(tmp_path):
+    """A renamed interpreter path that IS the process interpreter is
+    recognized by physical identity; its launch counts and records the miss."""
+    link = tmp_path / "weird-interp"
+    link.symlink_to(clock_shift_census._PROCESS_INTERPRETER)
+    misses = len(clock_shift_census._state["misses"])
+    children = clock_shift_census._state["python_children"]
+    try:
+        clock_shift_census._check(
+            str(link), [str(link), "-c", "x"], None, _missing_shift_environment())
+        assert len(clock_shift_census._state["misses"]) == misses + 1
+        assert clock_shift_census._state["python_children"] == children + 1
+    finally:
+        del clock_shift_census._state["misses"][misses:]
+        clock_shift_census._state["python_children"] = children
+
+
+def test_a_different_program_with_the_same_basename_is_not_recognised(tmp_path):
+    """A different program with the same non-standard basename is not the
+    process interpreter and stays unclassified."""
+    other = tmp_path / "weird-interp"
+    other.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    other.chmod(0o755)
+    misses = len(clock_shift_census._state["misses"])
+    children = clock_shift_census._state["python_children"]
+    try:
+        clock_shift_census._check(
+            str(other), [str(other), "-c", "x"], None, _missing_shift_environment())
+        assert len(clock_shift_census._state["misses"]) == misses
+        assert clock_shift_census._state["python_children"] == children
+    finally:
+        del clock_shift_census._state["misses"][misses:]
+        clock_shift_census._state["python_children"] = children
+
+
+def test_a_relative_process_spelling_recognises_the_absolute_physical_path(
+        tmp_path, monkeypatch):
+    """The capture is import-time state: a fresh census loaded under a
+    relative sys.executable still recognizes the absolute physical path."""
+    link = tmp_path / "weird-interp"
+    link.symlink_to(clock_shift_census._PROCESS_INTERPRETER)
+    monkeypatch.setattr(
+        sys, "executable",
+        os.path.relpath(clock_shift_census._PROCESS_INTERPRETER))
+    fresh = _clock_census_fresh("_clock_census_relative_probe")
+    try:
+        assert os.path.isabs(fresh._PROCESS_INTERPRETER)
+        assert os.path.samefile(
+            fresh._PROCESS_INTERPRETER, clock_shift_census._PROCESS_INTERPRETER)
+        fresh._check(
+            str(link), [str(link), "-c", "x"], None, _missing_shift_environment())
+        assert len(fresh._state["misses"]) == 1
+        assert fresh._state["python_children"] == 1
+    finally:
+        sys.modules.pop("_clock_census_relative_probe", None)
+
+
+def test_a_bare_name_process_spelling_captures_none(monkeypatch):
+    """A bare name has no directory component, so ``realpath("")`` would
+    fabricate ``<cwd>/<name>``; the capture refuses it. The launch still
+    classifies by the python-prefixed basename and by spelling equality."""
+    monkeypatch.setattr(sys, "executable", "python3")
+    fresh = _clock_census_fresh("_clock_census_bare_probe")
+    try:
+        assert fresh._PROCESS_INTERPRETER is None
+        fresh._check(
+            "python3", ["python3", "-c", "x"], None, _missing_shift_environment())
+        assert len(fresh._state["misses"]) == 1
+        assert fresh._state["python_children"] == 1
+    finally:
+        sys.modules.pop("_clock_census_bare_probe", None)
+
+
+def test_a_missing_resolved_directory_captures_none(monkeypatch, tmp_path):
+    """realpath(strict=False) returns a dead path on POSIX; the explicit
+    existence check must leave the capture None rather than storing it. The
+    spelling-equality clause in _same_file_as_process_interpreter is separate
+    and unchanged."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "executable", "missing-r67/python3")
+    assert clock_shift_census._capture_process_interpreter() is None
+
+
+def test_a_relative_symlink_name_resolves_against_the_launch_cwd(tmp_path):
+    """The audit event's cwd is the launch cwd: a relative symlink name for
+    the process interpreter is a python child there even when the census
+    process runs in another directory."""
+    childdir = tmp_path / "child"
+    childdir.mkdir()
+    (childdir / "weird-python").symlink_to(
+        clock_shift_census._PROCESS_INTERPRETER)
+    misses = len(clock_shift_census._state["misses"])
+    children = clock_shift_census._state["python_children"]
+    try:
+        clock_shift_census._check(
+            "./weird-python", ["./weird-python", "-c", "x"], childdir,
+            _missing_shift_environment())
+        assert len(clock_shift_census._state["misses"]) == misses + 1
+        assert clock_shift_census._state["python_children"] == children + 1
+    finally:
+        del clock_shift_census._state["misses"][misses:]
+        clock_shift_census._state["python_children"] = children
+
+
+def test_a_resolution_oserror_captures_none(monkeypatch):
+    """The wrapped resolution yields None for a genuine OSError: a relative
+    spelling whose directory was removed must not escape as a bare
+    exception. A NUL never reaches this branch because the component check
+    refuses it first."""
+    original = os.path.realpath
+
+    def _missing(path, *args, **kwargs):
+        if str(path).endswith("gone"):
+            raise OSError("the directory was removed")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", _missing)
+    monkeypatch.setattr(sys, "executable", "gone/python3")
+    fresh = _clock_census_fresh("_clock_census_oserror_probe")
+    try:
+        assert fresh._PROCESS_INTERPRETER is None
+    finally:
+        sys.modules.pop("_clock_census_oserror_probe", None)

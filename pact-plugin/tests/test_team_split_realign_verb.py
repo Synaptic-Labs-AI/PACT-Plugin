@@ -35,7 +35,6 @@ successor rule -> 1 failed (the keyless-sibling refusal).
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -58,6 +57,7 @@ from fixtures.team_split import (
     write_context_file,
     write_journal,
 )
+from helpers import CHILD_PYTHON
 
 _HOOKS = Path(__file__).resolve().parent.parent / "hooks"
 
@@ -71,7 +71,7 @@ def _realign(world, team, *, session_id=OLD_SID, cwd=None):
         CLAUDE_CODE_SESSION_ID=session_id,
     )
     return subprocess.run(
-        [sys.executable, "-m", "shared.realign_team", "--team", team],
+        [CHILD_PYTHON, "-m", "shared.realign_team", "--team", team],
         cwd=str(_HOOKS), env=env, capture_output=True, text=True, timeout=60,
     )
 
@@ -269,7 +269,7 @@ def test_a_usage_error_exits_2_and_a_refusal_exits_3(tmp_path, monkeypatch):
                CLAUDE_PROJECT_DIR=str(world.project_dir),
                CLAUDE_CODE_SESSION_ID=OLD_SID)
     usage = subprocess.run(
-        [sys.executable, "-m", "shared.realign_team"],
+        [CHILD_PYTHON, "-m", "shared.realign_team"],
         cwd=str(_HOOKS), env=env, capture_output=True, text=True, timeout=60,
     )
     assert usage.returncode == 2, usage.stderr
@@ -281,7 +281,7 @@ def test_the_help_text_says_lead_only(tmp_path, monkeypatch):
     world = _undecided(tmp_path, monkeypatch)
     env = dict(os.environ, HOME=str(world.tmp), CLAUDE_CONFIG_DIR=str(world.root))
     result = subprocess.run(
-        [sys.executable, "-m", "shared.realign_team", "--help"],
+        [CHILD_PYTHON, "-m", "shared.realign_team", "--help"],
         cwd=str(_HOOKS), env=env, capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stderr

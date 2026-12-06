@@ -46,12 +46,12 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 from tests.test_bootstrap_gate import _BREAKAGE_VECTORS
+from helpers import CHILD_PYTHON
 
 
 # =============================================================================
@@ -97,7 +97,7 @@ def _run_degraded_subprocess(tmp_path, stdin_text,
     )
     _BREAKAGE_VECTORS[vector][0](scaffold)
     return subprocess.run(
-        [sys.executable, str(scaffold / "task_lifecycle_gate.py")],
+        [CHILD_PYTHON, str(scaffold / "task_lifecycle_gate.py")],
         input=stdin_text,
         capture_output=True,
         text=True,
@@ -127,7 +127,7 @@ def _run_healthy_subprocess(tmp_path, stdin_text):
         encoding="utf-8",
     )
     return subprocess.run(
-        [sys.executable, str(scaffold / "task_lifecycle_gate.py")],
+        [CHILD_PYTHON, str(scaffold / "task_lifecycle_gate.py")],
         input=stdin_text,
         capture_output=True,
         text=True,
@@ -290,7 +290,7 @@ def _build_partial_breakage_scaffold(tmp_path):
     (scaffold / "shared" / "agent_handoff_marker.py").unlink()
 
     premise = subprocess.run(
-        [sys.executable, "-c",
+        [CHILD_PYTHON, "-c",
          "import shared.pact_context, shared.session_journal"],
         capture_output=True,
         text=True,
@@ -344,7 +344,7 @@ class TestImportStageJournalSuccess:
             _build_partial_breakage_scaffold(tmp_path)
         )
         result = subprocess.run(
-            [sys.executable, str(scaffold / "task_lifecycle_gate.py")],
+            [CHILD_PYTHON, str(scaffold / "task_lifecycle_gate.py")],
             input=json.dumps(_make_gate_input(session_id=session_id)),
             capture_output=True,
             text=True,
@@ -411,7 +411,7 @@ class TestImportStageJournalSuccess:
         # not malformed input — is what breaks the parse.
         frame["pad"] = "a" * (9 * 1024 * 1024)
         result = subprocess.run(
-            [sys.executable, str(scaffold / "task_lifecycle_gate.py")],
+            [CHILD_PYTHON, str(scaffold / "task_lifecycle_gate.py")],
             input=json.dumps(frame),
             capture_output=True,
             text=True,
@@ -483,7 +483,7 @@ def _run_with_breaker(tmp_path, stdin_text, breaker):
     )
     breaker(scaffold)
     return subprocess.run(
-        [sys.executable, str(scaffold / "task_lifecycle_gate.py")],
+        [CHILD_PYTHON, str(scaffold / "task_lifecycle_gate.py")],
         input=stdin_text,
         capture_output=True,
         text=True,

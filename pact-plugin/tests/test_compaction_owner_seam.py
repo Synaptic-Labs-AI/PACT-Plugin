@@ -19,7 +19,6 @@ the lead arm passes (1 failed each).
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 from fixtures.role_frames import (
@@ -30,6 +29,7 @@ from fixtures.role_frames import (
 )
 from shared.compaction_owner import _summary_bodies
 from shared.pact_context import project_slug
+from helpers import CHILD_PYTHON
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 SID = "4ec31948-bbe5-4ef4-841c-631d1ef31e61"
@@ -81,7 +81,7 @@ class Session:
         env.update(HOME=str(self.home), CLAUDE_CONFIG_DIR=str(self.config),
                    CLAUDE_PROJECT_DIR=str(self.project), CLAUDE_PLUGIN_ROOT=str(HOOKS.parent))
         frame = {**frame, "transcript_path": str(self.lead), "cwd": str(self.project)}
-        proc = subprocess.run([sys.executable, str(HOOKS / hook)], input=json.dumps(frame),
+        proc = subprocess.run([CHILD_PYTHON, str(HOOKS / hook)], input=json.dumps(frame),
                               capture_output=True, text=True, env=env, timeout=60)
         assert proc.returncode == 0, proc.stderr
         return json.loads(proc.stdout)

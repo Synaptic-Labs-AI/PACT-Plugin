@@ -25,7 +25,6 @@ Counter-tests, measured by source-only mutation in a scratch copy
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 from fixtures.role_frames import (
@@ -44,6 +43,7 @@ from fixtures.team_split import (
     team_line,
     write_task,
 )
+from helpers import CHILD_PYTHON
 
 HOOKS = Path(__file__).resolve().parent.parent / "hooks"
 _SEARCH = "has no metadata.handoff yet"
@@ -57,7 +57,7 @@ def _run(world, hook, frame):
                CLAUDE_PROJECT_DIR=str(world.project_dir),
                CLAUDE_PLUGIN_ROOT=str(HOOKS.parent))
     frame = {**frame, "cwd": str(world.project_dir)}
-    proc = subprocess.run([sys.executable, str(HOOKS / f"{hook}.py")],
+    proc = subprocess.run([CHILD_PYTHON, str(HOOKS / f"{hook}.py")],
                           input=json.dumps(frame), capture_output=True,
                           text=True, env=env, cwd=str(world.project_dir),
                           timeout=120)

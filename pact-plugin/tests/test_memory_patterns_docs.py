@@ -170,6 +170,8 @@ from pathlib import Path
 
 import pytest
 
+from helpers import CHILD_PYTHON
+
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 
 PATTERNS_MD = PLUGIN_DIR / "skills" / "pact-memory" / "references" / "memory-patterns.md"
@@ -291,8 +293,15 @@ def run_python_block(body: str, skill_dir: Path) -> subprocess.CompletedProcess:
     """Run one python block with the CLI path pointed at `skill_dir`."""
     environment = dict(os.environ)
     environment[SKILL_DIR_VAR] = str(skill_dir)
+    # The page's own `python3` grandchild must resolve to the interpreter
+    # that runs the tests, not whichever `python3` the caller's PATH finds.
+    environment["PATH"] = (
+        os.path.dirname(CHILD_PYTHON)
+        + os.pathsep
+        + environment.get("PATH", "")
+    )
     return subprocess.run(
-        ["python3", "-c", body],
+        [CHILD_PYTHON, "-c", body],
         capture_output=True,
         text=True,
         env=environment,

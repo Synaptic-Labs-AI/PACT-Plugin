@@ -60,8 +60,8 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
+from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 
@@ -136,7 +136,7 @@ def _run_hook(hook_filename: str, stdin_obj: dict, home: Path,
     # and every journal write silently defers.
     env["CLAUDE_PROJECT_DIR"] = f"/tmp/{SLUG}"
     return subprocess.run(
-        [sys.executable, str(hook_path)],
+        [CHILD_PYTHON, str(hook_path)],
         input=json.dumps(stdin_obj),
         capture_output=True,
         text=True,
@@ -208,7 +208,7 @@ def _cli_read_snapshots(session_dir: Path, home: Path) -> list[dict]:
     env = os.environ.copy()
     env["HOME"] = str(home)
     result = subprocess.run(
-        [sys.executable,
+        [CHILD_PYTHON,
          str(HOOKS_DIR / "shared" / "session_journal.py"),
          "read", "--session-dir", str(session_dir),
          "--type", "task_metadata_snapshot"],

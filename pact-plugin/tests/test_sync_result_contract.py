@@ -25,13 +25,13 @@ Used by: pytest.
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 
 from scripts.working_memory import SyncResult
+from helpers import CHILD_PYTHON
 
 
 # THE ALPHABET IS SPELLED OUT, NOT READ OFF `SyncResult`, AND THAT IS THE WHOLE
@@ -265,7 +265,7 @@ class TestTheReasonSurvivesTheProcessBoundary:
             env["PYTEST_CURRENT_TEST"] = pytest_marker
 
         proc = subprocess.run(
-            [sys.executable, "-c", child], capture_output=True, text=True,
+            [CHILD_PYTHON, "-c", child], capture_output=True, text=True,
             timeout=180, env=env,
         )
         assert proc.returncode == 0, f"child failed: {proc.stderr[:400]}"

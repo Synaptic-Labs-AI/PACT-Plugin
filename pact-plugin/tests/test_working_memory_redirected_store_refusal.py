@@ -49,6 +49,7 @@ from scripts.working_memory import (  # noqa: E402
 )
 from clock_shift.clock_shift_env import carry_clock_shift
 from fixtures.hf_cache import hf_cache_env
+from helpers import CHILD_PYTHON
 
 _CLI = (
     Path(__file__).resolve().parent.parent
@@ -135,7 +136,7 @@ def _run_cli(env: dict, cwd: Path, *args: str) -> subprocess.CompletedProcess:
         "would refuse and this arm would measure the wrong mechanism"
     )
     return subprocess.run(
-        [sys.executable, str(_CLI), *args],
+        [CHILD_PYTHON, str(_CLI), *args],
         env=carry_clock_shift(env),
         cwd=str(cwd),
         capture_output=True,

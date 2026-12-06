@@ -11,13 +11,13 @@ tests live in commit G's test files; this file is the module's own unit suite.)
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 from shared import session_registry
 from shared.session_registry import register, resolve
+from helpers import CHILD_PYTHON
 
 
 @pytest.fixture
@@ -349,7 +349,7 @@ class TestRegistryTeachExamples:
 
     def test_top_level_help_lists_the_example_line(self):
         r = subprocess.run(
-            [sys.executable, _SR_SCRIPT, "--help"],
+            [CHILD_PYTHON, _SR_SCRIPT, "--help"],
             capture_output=True, text=True,
         )
         assert r.returncode == 0
@@ -357,7 +357,7 @@ class TestRegistryTeachExamples:
 
     def test_register_help_carries_the_example_line(self):
         r = subprocess.run(
-            [sys.executable, _SR_SCRIPT, "register", "--help"],
+            [CHILD_PYTHON, _SR_SCRIPT, "register", "--help"],
             capture_output=True, text=True,
         )
         assert r.returncode == 0
@@ -365,7 +365,7 @@ class TestRegistryTeachExamples:
 
     def test_missing_name_exits_2_with_example(self):
         r = subprocess.run(
-            [sys.executable, _SR_SCRIPT, "register"],
+            [CHILD_PYTHON, _SR_SCRIPT, "register"],
             capture_output=True, text=True,
         )
         assert r.returncode == 2
@@ -376,7 +376,7 @@ class TestRegistryTeachExamples:
 
     def test_bare_invocation_is_usage_error_with_one_example(self):
         r = subprocess.run(
-            [sys.executable, _SR_SCRIPT],
+            [CHILD_PYTHON, _SR_SCRIPT],
             capture_output=True, text=True,
         )
         assert r.returncode == 2
@@ -386,7 +386,7 @@ class TestRegistryTeachExamples:
 
     def test_unknown_top_level_flag_is_usage_error_with_one_example(self):
         r = subprocess.run(
-            [sys.executable, _SR_SCRIPT, "--nope"],
+            [CHILD_PYTHON, _SR_SCRIPT, "--nope"],
             capture_output=True, text=True,
         )
         assert r.returncode == 2

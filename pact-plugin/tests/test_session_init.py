@@ -3771,7 +3771,7 @@ def _run_session_init_compact(
 
 
 from contextlib import ExitStack
-from helpers import doc_at  # noqa: E402
+from helpers import doc_at, CHILD_PYTHON  # noqa: E402
 
 
 def _nested(*context_managers):
@@ -7571,7 +7571,6 @@ class TestCompactionSeats:
         nothing written outside tmp_path; returns the additionalContext."""
         import os
         import subprocess
-        import sys
 
         from clock_shift.clock_shift_env import carry_clock_shift
 
@@ -7592,7 +7591,7 @@ class TestCompactionSeats:
             "transcript_path": str(tmp_path / "absent.jsonl"), "agent_type": self.LEAD,
         }
         run = subprocess.run(
-            [sys.executable, "-c", self._AUDITED_HOOK, str(hooks / "session_init.py")],
+            [CHILD_PYTHON, "-c", self._AUDITED_HOOK, str(hooks / "session_init.py")],
             input=json.dumps(frame), capture_output=True, text=True, env=carry_clock_shift(env),
             cwd=str(project), timeout=60,
         )

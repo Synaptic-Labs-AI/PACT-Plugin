@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from fixtures.tracked_files import tracked_files as _shared_tracked_files  # noqa: E402
-from helpers import make_claude_md_with_pins, make_pin_entry  # noqa: E402
+from helpers import make_claude_md_with_pins, make_pin_entry, CHILD_PYTHON  # noqa: E402
 
 # The corpus this module's census rows walk. Tracked-only: an untracked
 # scratch .md must not join (see _tracked_corpus_files and its arms).
@@ -1215,7 +1215,7 @@ class TestPinStalenessGate_FailOpenIsReported:
             "print(loading, sum(Path(p).name.casefold() == 'claude.md' for p in opened[count:]))\n"
         )
         result = subprocess.run(
-            [sys.executable, "-c", script], capture_output=True, text=True, cwd=tmp_path, timeout=600,
+            [CHILD_PYTHON, "-c", script], capture_output=True, text=True, cwd=tmp_path, timeout=600,
             env={**os.environ, "CLAUDE_PROJECT_DIR": str(tmp_path),
                  "PYTHONPATH": str(Path(pin_staleness_gate.__file__).parent)},
         )

@@ -22,7 +22,6 @@ import io
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -43,6 +42,7 @@ from fixtures.team_split import (
     write_journal,
     write_session_block,
 )
+from helpers import CHILD_PYTHON
 
 # The session before the /clear, and the platform team it is on.
 PREV_SID = "5578b689-676f-4823-b1c5-a5a4c0a7f300"
@@ -133,7 +133,7 @@ def _run_hook(world, hook, frame, **env):
         else:
             child_env[name] = value
     proc = subprocess.run(
-        [sys.executable, str(HOOKS_DIR / f"{hook}.py")],
+        [CHILD_PYTHON, str(HOOKS_DIR / f"{hook}.py")],
         input=json.dumps(frame), capture_output=True, text=True,
         env=child_env, cwd=str(world.project), timeout=120,
     )
@@ -467,7 +467,7 @@ def test_a_realign_after_a_clear_is_never_reverted_by_the_carry_over(
     env.update(HOME=str(world.tmp), CLAUDE_PROJECT_DIR=str(world.project),
                CLAUDE_CODE_SESSION_ID=CLEAR_SID)
     proc = subprocess.run(
-        [sys.executable, "-m", "shared.realign_team", "--team", REALIGNED_TEAM],
+        [CHILD_PYTHON, "-m", "shared.realign_team", "--team", REALIGNED_TEAM],
         capture_output=True, text=True, env=env, cwd=str(HOOKS_DIR), timeout=60,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr

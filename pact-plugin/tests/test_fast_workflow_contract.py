@@ -25,7 +25,7 @@ import pytest
 
 import ci_contract
 import ci_full_run_record
-from helpers import env_without_pytest_vars
+from helpers import env_without_pytest_vars, CHILD_PYTHON
 
 
 def _child_environ():
@@ -648,7 +648,7 @@ class TestHashCheckedInstall:
         if below_floor:
             code = re.sub(r"\(3, \d+\)", "(99, 0)", code)
             assert "(99, 0)" in code, code
-        proc = subprocess.run([sys.executable, "-c", code],
+        proc = subprocess.run([CHILD_PYTHON, "-c", code],
                               env=dict(os.environ, PYTHONOPTIMIZE="1"),
                               capture_output=True, text=True, timeout=30)
         if below_floor:
@@ -681,7 +681,7 @@ sys.exit(2)
 
     def _remedy_stub(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"#!{sys.executable}\n{self._REMEDY_STUB}", encoding="utf-8")
+        path.write_text(f"#!{CHILD_PYTHON}\n{self._REMEDY_STUB}", encoding="utf-8")
         path.chmod(0o755)
 
     @pytest.mark.parametrize("venv", ["absent", "existing"])
@@ -716,7 +716,7 @@ sys.exit(2)
             [shutil.which("bash"), "-c", block], cwd=rig, capture_output=True, text=True,
             env={"PATH": f"{tmp_path / 'bin'}{os.pathsep}/usr/bin{os.pathsep}/bin",
                  "HOME": str(tmp_path), "TMPDIR": str(temp_dir), "REMEDY_LOG": str(log),
-                 "REMEDY_REAL_PYTHON": sys.executable, "REMEDY_PIP_READ": str(pip_read)},
+                 "REMEDY_REAL_PYTHON": CHILD_PYTHON, "REMEDY_PIP_READ": str(pip_read)},
             timeout=60)
         calls = log.read_text(encoding="utf-8").splitlines()
         pip_calls = [call for call in calls if call.startswith("-m pip ")]
@@ -1412,7 +1412,7 @@ class TestRemovability:
                 f"the full guard must remain independent of the lane it guards"
             )
         proc = subprocess.run(
-            [sys.executable, str(guard)], cwd=str(rig),
+            [CHILD_PYTHON, str(guard)], cwd=str(rig),
             capture_output=True, text=True, timeout=300, env=_child_environ())
         assert proc.returncode == 0, (
             f"the full-collection guard failed in a rig with no fast files "
@@ -1420,7 +1420,7 @@ class TestRemovability:
         )
         # EXECUTE the fast-dependent arms; they must skip loudly.
         arms = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-rA",
+            [CHILD_PYTHON, "-m", "pytest", "-q", "-rA",
              "-p", "no:cacheprovider", "-p", "no:randomly",
              *self._FAST_DEPENDENT_NODE_IDS],
             cwd=str(rig / "pact-plugin"), capture_output=True, text=True,
@@ -1444,7 +1444,7 @@ class TestRemovability:
         partial.write_text(
             "name: fast-tests\non: [pull_request]\n", encoding="utf-8")
         arms = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-rA",
+            [CHILD_PYTHON, "-m", "pytest", "-q", "-rA",
              "-p", "no:cacheprovider", "-p", "no:randomly",
              *self._FAST_DEPENDENT_NODE_IDS],
             cwd=str(rig / "pact-plugin"), capture_output=True, text=True,
