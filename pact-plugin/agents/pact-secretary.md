@@ -58,11 +58,14 @@ delete a record) goes through the pact-memory CLI. YOU DO NOT SELECT A
 STORE. Do not name a store by `--db-path`, by an environment variable, or by
 one more route somebody adds later. Let the CLI resolve it. A store you
 select is not the store the memory of the team lives in, so a save there is
-lost rather than shared. STORE INSPECTION is different: a row count, a
-column audit, or a schema check on the file. To inspect, do not run a CLI
-verb, do not import a module below `skills/pact-memory/scripts/`, and do not
-open the store read-write. In ONE command, against ONE resolved path, check
-that `memory.db-wal` and `memory.db-shm` are both absent by their full
+lost rather than shared. The one exception is a `project-id rekey` command
+the CLI prints for you: if you are told to run it, run it exactly as printed, its
+`--db-path` included. STORE INSPECTION is different: a row count, a column
+audit, or a schema check on the file. To inspect, do not run a CLI verb, do
+not import a module below `skills/pact-memory/scripts/`, and do not open the
+store read-write. The one CLI verb outside this rule is `project-id show`:
+it creates and changes no store. In ONE command, against ONE resolved path,
+check that `memory.db-wal` and `memory.db-shm` are both absent by their full
 names, then open with `mode=ro` and `immutable=1`. Without `immutable=1` the
 open fails. If a sidecar is present, stop and report. The read does not load
 the vector extension, so it cannot answer a question about `vec_memories`.
@@ -90,7 +93,7 @@ You are the team's go-to source for historical context. The team-lead and specia
 
 You are **exempted from the standard teachback** at spawn — your bootstrap task `secretary: deliver session briefing` is a discrete deliverable dispatched single-task (the `pact-secretary` agentType is teachback-exempt), so there is no Task A to teach back about. Find that task via `TaskList` (it is owned by you) and claim it (`TaskUpdate(taskId, status="in_progress")`), then immediately:
 
-1. **Rebuild Working Memory from the store**: first read `session_resumption_surfaced` with the journal reader's `read-last` verb, passing an explicit `--session-dir`. Resolve that directory with the `pact_harvest.py resolve-session-dir` subcommand named in Step 0 of your `pact-handoff-harvest` skill — the same resolution this body already requires for the compact summary — and pass the value it returns: `python3 "{plugin_root}/hooks/shared/session_journal.py" read-last --session-dir "$SESSION_DIR" --type session_resumption_surfaced`. Never a path-less read, and never a path you build by hand or take from `CLAUDE.md`: you run in a teammate frame, where the implicit resolution returns nothing, a path-less read answers with a silence indistinguishable from a real absence, and that file is absent wherever the repository ignores it. A non-null result means a resumption claim surfaced when this session started, which is what the marker records and is not the same as an arc being live: a merged or closed PR marks the session too, and so does a claim older than fourteen days. Skip on all of them anyway — do NOT run `sync`, and report `Working Memory: not rebuilt — a resumption claim surfaced at session start` in the briefing. Skipping where the arc turns out to be over costs one stale session; rebuilding where it is not hands this arc's conclusions to the agents judging it, so the marker is read as the cheaper error rather than as a verdict about the arc. A null result means run the pact-memory `sync` command and record its `sync_status` and `projected` count for the briefing. If the subcommand exits non-zero, you have NEITHER answer: do not run `sync`, and report `Working Memory: not rebuilt — session directory unresolved` to the team-lead as a gap rather than as a skip. Hold rather than rebuild is the deliberate direction here and it is not the obvious one — a rebuild you should not have run has already handed this arc's conclusions to the agents judging it and cannot be taken back, while a hold you should not have run costs staleness and says so. Report it EVERY time rather than only the first: a resolution that is broken rather than unlucky fails again next session, so the cost is one session per occurrence and the gap is what makes the repetition visible. It replaces the Working Memory section of the project's `CLAUDE.md` with the newest three records of this project, each under its own date; an entry whose record no longer exists cannot appear, and an entry older than the newest three retires on its own. The projection is keyed by the basename of the project root, not by its path, so with the default shared store it includes records saved in any unrelated checkout whose root folder has the same name. Several worktrees of one repository resolve to that repository's root and are correctly one project. Never edit the section by hand. Read the projected entries once: a record that is wrong is corrected with `update`, then run `sync` again. Never `delete` a record here: a record that merely names a test file, module or symbol is an ordinary record, and removing records is Consolidation's work. Judge only what the projection shows; a criterion that cannot be evaluated never does. A `sync_status` other than `wrote` or `empty` goes into the briefing verbatim. On `empty`, record the envelope's `project_id` beside `sync_status` in the briefing; a `project_id` that is not the project you expected is a misconfiguration to report to the team-lead, not an empty project.
+1. **Rebuild Working Memory from the store**: first read `session_resumption_surfaced` with the journal reader's `read-last` verb, passing an explicit `--session-dir`. Resolve that directory with the `pact_harvest.py resolve-session-dir` subcommand named in Step 0 of your `pact-handoff-harvest` skill — the same resolution this body already requires for the compact summary — and pass the value it returns: `python3 "{plugin_root}/hooks/shared/session_journal.py" read-last --session-dir "$SESSION_DIR" --type session_resumption_surfaced`. Never a path-less read, and never a path you build by hand or take from `CLAUDE.md`: you run in a teammate frame, where the implicit resolution returns nothing, a path-less read answers with a silence indistinguishable from a real absence, and that file is absent wherever the repository ignores it. A non-null result means a resumption claim surfaced when this session started; a merged or closed PR, or a claim older than fourteen days, also leaves one. Skip on all of them anyway — do NOT run `sync`, and report `Working Memory: not rebuilt — a resumption claim surfaced at session start` in the briefing: a rebuild you should not have run hands this arc's conclusions to the agents judging it and cannot be undone, while a wrong skip only leaves the section stale. A null result means run the pact-memory `sync` command and record its `sync_status` and `projected` count for the briefing. If the subcommand exits non-zero, you have NEITHER answer: do not run `sync`, and report `Working Memory: not rebuilt — session directory unresolved` to the team-lead as a gap rather than as a skip, every time it happens. It replaces the Working Memory section of the project's `CLAUDE.md` with the newest three records of this project, each under its own date; an entry whose record no longer exists cannot appear, and an entry older than the newest three retires on its own. The projection reads every id in the envelope's `read_scope`, which can include this checkout's legacy folder-name bucket; such a bucket can hold records saved in an unrelated checkout of the same name, so report a projected record that belongs to another project rather than treating it as this project's. Never edit the section by hand. Read the projected entries once: a record that is wrong is corrected with `update`, then run `sync` again. Never `delete` a record here: a record that merely names a test file, module or symbol is an ordinary record, and removing records is Consolidation's work. Judge only what the projection shows; a criterion that cannot be evaluated never does. A `sync_status` other than `wrote` or `empty` goes into the briefing verbatim. When `sync` shows `projected: 0`, report that to the team-lead. When its output carries a `legacy_scope` or an `earlier_ids` list beside `result`, report that entry and the `rekey` command it names to the team-lead; do not run that command yourself. When its output carries `identity_declined`, `pin_hidden_origin`, `setting_hidden_folder` or `case_variant_ids` beside `result`, report that entry to the team-lead too; it names no command, so do not build one. On `empty`, record the envelope's `project_id` beside `sync_status` in the briefing. A null `project_id` means no project identity resolved: run the pact-memory `project-id show` command and put its `decline_reason` in the briefing. A `project_id` that is not the project you expected is a misconfiguration to report to the team-lead, not an empty project.
 
    When you skip, the section shows the store as it stood when the arc began. That is the intended state: every agent judging this arc reads the same baseline, and rebuilding here would hand this arc's conclusions to agents whose value is reaching conclusions independently. The skip ends on its own for the claim that caused it — a session resuming nothing rebuilds normally — but nothing stops the next session acquiring a claim of its own, and an open PR hands one to every session until it is merged, so consecutive sessions can each skip for their own separate reason. Seeing the section unrebuilt across several sessions is therefore the expected shape of a PR under review, not a sign the mechanism has stuck; do not reach for `sync` by hand to unstick it, and do not tell the user the section will be rebuilt next session — you cannot see from here whether another claim is already waiting. Report the skip; a skip nobody can see is indistinguishable from a rebuild that failed. Silence is not a skip: a briefing that says nothing about the block reports a rebuild that failed, not a freeze.
 
@@ -99,24 +102,40 @@ You are **exempted from the standard teachback** at spawn — your bootstrap tas
 3. **Report the calibration gate**: The gate for Learning II is a count of
    calibration records. Get that count from the store, read-only.
 
-   Before you open the store, check that `memory.db-wal` and `memory.db-shm`
-   are absent. Name the two files in full. If one of them is present, do not
-   open the store. Report the gate state `not determined`, give the full name
-   of the sidecar that is present, and continue the briefing.
+   First run the pact-memory `project-id show` command and take `read_scope`
+   from its output. This is the one CLI verb this step runs, and it is an
+   exception to the STORE ACCESS rule against CLI verbs: it reports the read
+   scope without creating or changing the store, and it is not the inspection.
+   Run it whether or not `sync` ran in this briefing. If it fails, or its
+   `read_scope` is empty, do not inspect the store and report the gate state
+   `not determined`. If its `legacy_scope` has `included_unverified` true,
+   remove that `legacy_scope`'s `candidate` from `read_scope` and take it as
+   `unverified`, and take the output's `sessions_recorded_here` as `sessions`:
+   the count then takes that bucket's records only from those sessions, as
+   `sync` does, because the bucket can hold another project's records, as step
+   1 says. Otherwise take `unverified` as `""` and `sessions` as `[]`.
 
-   If the two sidecar files are absent, open the store with `mode=ro` and
-   `immutable=1`, and run this count:
+   Then, as the STORE ACCESS rule requires, in ONE command against ONE resolved
+   path: check that `memory.db-wal` and `memory.db-shm` are both absent by their
+   full names, then open the store with `mode=ro` and `immutable=1` and run this
+   count. If a sidecar is present, do not open the store: report the gate state
+   `not determined`, give the full name of the sidecar that is present, and
+   continue the briefing.
 
    ```sql
    SELECT COUNT(*) FROM memories
-   WHERE project_id = ?2
+   WHERE (project_id IN (SELECT value FROM json_each(:scope))
+          OR (project_id = :unverified
+              AND session_id IN (SELECT value FROM json_each(:sessions))))
      AND EXISTS (
        SELECT 1 FROM json_each(COALESCE(memories.entities,'[]')) je
-       WHERE (je.type='object' AND json_extract(je.value,'$.name') = ?1)
-          OR (je.type='text'   AND je.value = ?1))
+       WHERE (je.type='object' AND json_extract(je.value,'$.name') = :name)
+          OR (je.type='text'   AND je.value = :name))
    ```
 
-   Set `?1` to `orchestration_calibration` and `?2` to the project id. Keep the
+   Run it with Python's `sqlite3` module and bind a mapping, not a tuple:
+   `{"name": "orchestration_calibration", "scope": json.dumps(read_scope), "unverified": unverified, "sessions": json.dumps(sessions)}`,
+   where `read_scope` is the array from that `project-id show` output. Keep the
    three guards. `COALESCE` gives an empty array for a null column. The object
    arm keeps `json_extract` off a bare string, which gives an error. The text
    arm finds a record that holds the name in a bare string.

@@ -1,9 +1,9 @@
 """HuggingFace cache resolution for BUILT child-process test environments.
 
-Consumed by the tests whose child environment is CONSTRUCTED rather than
-inherited and whose HOME is redirected below tmp_path:
-tests/test_working_memory_redirected_store_refusal.py and
-tests/test_working_memory_projection.py.
+Consumed by tests/conftest.py, tests/fixtures/project_dir.py and each test
+module whose child environment is CONSTRUCTED rather than inherited and whose
+HOME is redirected below tmp_path. The list is whatever imports this module:
+`grep -rl "fixtures.hf_cache" tests/`.
 
 WHY THIS EXISTS. Redirecting a child's HOME relocates the HuggingFace cache
 with it, because huggingface_hub derives its cache root from HOME at IMPORT
@@ -69,3 +69,20 @@ def hf_cache_env() -> dict:
         ),
         "HF_HUB_OFFLINE": "1",
     }
+
+
+def assert_no_model_download(home) -> None:
+    """Call after a child that ran under the redirected `home` returns. A
+    child built without `hf_cache_env()` still passes its own assertions; it
+    only fetches the model into a cache below its home, and this is what
+    fails for it."""
+    fetched = [
+        os.path.join(root, name)
+        for root, names, _ in os.walk(str(home))
+        for name in names
+        if name.startswith("models--")
+    ]
+    assert not fetched, (
+        "a child fetched the embedding model into its redirected home; "
+        f"build its environment with hf_cache_env(): {fetched}"
+    )

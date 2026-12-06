@@ -51,8 +51,11 @@ def db_conn(tmp_path):
 
 def _insert_memory(conn, memory_id, context="test", project_id=None):
     """Insert a memory row directly for test setup."""
+    # `created_at` and `updated_at` are given: the store's own schema has no
+    # default for them.
     conn.execute(
-        "INSERT INTO memories (id, context, project_id) VALUES (?, ?, ?)",
+        "INSERT INTO memories (id, context, project_id, created_at, updated_at) "
+        "VALUES (?, ?, ?, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
         (memory_id, context, project_id),
     )
     conn.commit()
@@ -121,6 +124,45 @@ class TestTrackFile:
         id1 = track_file(db_conn, "/src/app.py", project_id=None)
         id2 = track_file(db_conn, "/src/app.py", project_id=None)
         assert id1 == id2
+
+    def test_a_nul_path_is_refused_before_any_write(self, db_conn):
+        """SQLite stores an embedded NUL in TEXT, but no platform accepts it
+        as a path, so a stored row could never be resolved by the identity
+        gate (`realpath` raises) or opened. The write seam must refuse it.
+
+        RED WHEN: `track_file` drops the NUL check — this call returns an id
+        and inserts a row that the gate can only ever treat as unreadable.
+        """
+        from scripts.graph import track_file
+
+        with pytest.raises(ValueError, match="NUL"):
+            track_file(db_conn, "/tmp/x\x00y.py")
+
+        assert db_conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 0, (
+            "a refused path still reached the store"
+        )
+
+    def test_a_path_object_carrying_a_nul_is_refused(self, db_conn):
+        """The guard tested `isinstance(path, str)`, so a `pathlib.Path`
+        carrying the NUL passed it and reached the INSERT. The check now runs
+        on the normalised spelling, which every accepted input type produces.
+
+        RED WHEN: the guard type-tests the argument again — this call returns
+        an id and stores an unresolvable row.
+        """
+        from pathlib import Path
+
+        from scripts.graph import track_file
+
+        assert "\x00" in str(Path("/tmp/x\x00y.py")), (
+            "fixture control: the Path spelling must carry the NUL"
+        )
+        with pytest.raises(ValueError, match="NUL"):
+            track_file(db_conn, Path("/tmp/x\x00y.py"))
+
+        assert db_conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 0, (
+            "a Path-object path reached the store"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -338,6 +380,29 @@ class TestGetMemoriesForFiles:
         mems = get_memories_for_files(db_conn, ["/src/a.py", "/src/b.py"])
         assert mems == ["mem-1"]
 
+    def test_ids_are_sorted_not_set_ordered(self, db_conn):
+        """The ids accumulate in a set, so returning `list(set)` made the
+        order change with the process hash seed. A caller that truncates then
+        keeps a different subset per run.
+
+        RED WHEN: the return is `list(memory_ids)` — the ids here would have
+        to come out in ascending hash order for this to pass.
+        """
+        from scripts.graph import track_file, link_memory_to_file, get_memories_for_files
+        memory_ids = (
+            "m-delta", "m-alpha", "m-foxtrot", "m-charlie", "m-bravo", "m-echo",
+        )
+        for memory_id in memory_ids:
+            _insert_memory(db_conn, memory_id)
+        file_id = track_file(db_conn, "/src/a.py")
+        for memory_id in memory_ids:
+            link_memory_to_file(db_conn, memory_id, file_id)
+        mems = get_memories_for_files(db_conn, ["/src/a.py"])
+        assert mems == sorted(mems), f"set-ordered result: {mems}"
+        assert mems == [
+            "m-alpha", "m-bravo", "m-charlie", "m-delta", "m-echo", "m-foxtrot",
+        ]
+
 
 # ---------------------------------------------------------------------------
 # add_file_relation
@@ -442,6 +507,25 @@ class TestGetRelatedFiles:
         result = get_related_files(db_conn, "/b.py", max_depth=1)
         assert "/a.py" in result
 
+    def test_paths_are_sorted_not_visit_ordered(self, db_conn):
+        """The BFS walks sets, so visit order changed with the process hash
+        seed and a truncating caller kept a different subset per run.
+
+        RED WHEN: the result is returned as accumulated rather than sorted.
+        """
+        from scripts.graph import add_file_relation, get_related_files
+        # Eight neighbours, added in reverse order, so an unsorted result is
+        # sorted by chance far more rarely than with the four it had.
+        neighbours = [f"/n{index}.py" for index in range(8)]
+        for neighbour in reversed(neighbours):
+            add_file_relation(db_conn, "/a.py", neighbour, "imports")
+        add_file_relation(db_conn, "/n3.py", "/c.py", "imports")
+        result = get_related_files(db_conn, "/a.py", max_depth=2)
+        assert sorted(result) == sorted(neighbours + ["/c.py"]), (
+            f"the traversal did not reach the expected neighbours: {result}"
+        )
+        assert result == sorted(result), f"visit-ordered result: {result}"
+
 
 # ---------------------------------------------------------------------------
 # get_related_files_via_memories
@@ -465,10 +549,68 @@ class TestGetRelatedFilesViaMemories:
         from scripts.graph import get_related_files_via_memories
         assert get_related_files_via_memories(db_conn, "/nonexistent.py") == []
 
+    def test_an_orphan_link_relates_nothing_even_unscoped(self, db_conn):
+        """A link whose memory is gone (an older store) joins no memory, so it
+        relates no file, with or without a scope, as the docstring says."""
+        from scripts.graph import (
+            track_file, link_memory_to_file, get_related_files_via_memories,
+        )
+        id1 = track_file(db_conn, "/src/a.py")
+        id2 = track_file(db_conn, "/src/b.py")
+        db_conn.execute("PRAGMA foreign_keys=OFF")
+        link_memory_to_file(db_conn, "gone", id1)
+        link_memory_to_file(db_conn, "gone", id2)
+        db_conn.execute("PRAGMA foreign_keys=ON")
+        assert get_related_files_via_memories(db_conn, "/src/a.py") == []
+
     def test_no_shared_memory_returns_empty(self, db_conn):
         from scripts.graph import track_file, get_related_files_via_memories
         track_file(db_conn, "/src/a.py")
         assert get_related_files_via_memories(db_conn, "/src/a.py") == []
+
+    def test_a_foreign_shared_memory_does_not_link_in_scope_files(self, db_conn):
+        """Confirming the RETURNED file is not enough: the memory that joins
+        the two files is another project's, so the caller cannot read it, and
+        calling the pair "memory-related" invents a relation from a row the
+        scope excludes. A path tracked under both buckets makes the returned
+        file in-scope, which is normal inside a union.
+
+        RED WHEN: the JOIN does not confirm m.project_id — the first assertion
+        then returns ['/src/b.py'].
+        """
+        from scripts.graph import (
+            track_file, link_memory_to_file, get_related_files_via_memories,
+        )
+        _insert_memory(db_conn, "m-scope", project_id="ours")
+        _insert_memory(db_conn, "m-foreign", project_id="theirs")
+        start = track_file(db_conn, "/src/a.py", "ours")
+        other = track_file(db_conn, "/src/b.py", "ours")
+        # The ONLY link between the two in-scope files is a foreign memory.
+        link_memory_to_file(db_conn, "m-foreign", start)
+        link_memory_to_file(db_conn, "m-foreign", other)
+        assert get_related_files_via_memories(
+            db_conn, "/src/a.py", "ours"
+        ) == [], "a memory outside the scope linked two in-scope files"
+        # POSITIVE CONTROL: the same pair, now joined by an in-scope memory.
+        link_memory_to_file(db_conn, "m-scope", start)
+        link_memory_to_file(db_conn, "m-scope", other)
+        assert get_related_files_via_memories(
+            db_conn, "/src/a.py", "ours"
+        ) == ["/src/b.py"], "the in-scope memory's pair disappeared"
+        # `None` is the module's unscoped seam, by design: at the START it
+        # keeps `get_file_ids`' meaning (the NULL-project row), and the join
+        # takes no scope clause, so every file the same memory links anywhere
+        # in the store is returned, including another bucket's. PACTMemory
+        # never calls with None (it passes its read scopes), and
+        # test_memory_database's test_an_unscoped_call_still_returns_the_whole_store
+        # pins that breadth for the read seams.
+        null_start = track_file(db_conn, "/src/c.py", None)
+        null_other = track_file(db_conn, "/src/d.py", None)
+        link_memory_to_file(db_conn, "m-scope", null_start)
+        link_memory_to_file(db_conn, "m-scope", null_other)
+        assert get_related_files_via_memories(
+            db_conn, "/src/c.py"
+        ) == ["/src/a.py", "/src/b.py", "/src/d.py"]
 
 
 # ---------------------------------------------------------------------------
@@ -603,3 +745,43 @@ class TestDuplicateWritesOnTheProductionConnection:
             "a duplicate file relation raised instead of returning False on "
             "the production connection class"
         )
+
+
+@pytest.fixture(scope="module")
+def _copy_probe_seen_by_a_module_fixture():
+    from fixtures.sqlite_copy_probe import ACTIVE
+
+    return ACTIVE.get("test_memory_graph.py")
+
+
+def test_a_module_fixture_runs_under_the_copy_probe(_copy_probe_seen_by_a_module_fixture):
+    """This module is ALLOWED, so the standard-sqlite3 probe must already be
+    installed when one of its module-scoped fixtures runs: a connection such a
+    fixture opens is probed too. RED WHEN the probe is installed per test
+    only (tests/conftest.py `_sqlite_copy_probe_for_module`)."""
+    assert _copy_probe_seen_by_a_module_fixture is not None
+
+
+def test_related_files_name_each_path_once_under_a_union_scope(tmp_path):
+    """One path can carry a file row per bucket (a partial rekey copies a
+    shared row); under a scope holding both buckets the related files name
+    that path once. RED WHEN each row's path is returned."""
+    from scripts.database import db_connection, ensure_initialized
+    from scripts.graph import get_related_files
+
+    with db_connection(tmp_path / "m.db") as conn:
+        ensure_initialized(conn)
+        _related_rows(conn)
+        assert get_related_files(conn, "a.py", ["old", "new"]) == ["b.py"]
+
+
+def _related_rows(conn):
+    conn.executemany(
+        "INSERT INTO files (id, path, project_id) VALUES (?, ?, ?)",
+        [("a1", "a.py", "old"), ("a2", "a.py", "new"), ("b1", "b.py", "old"), ("b2", "b.py", "new")],
+    )
+    conn.executemany(
+        "INSERT INTO file_relations (source_file, target_file, relationship) VALUES (?, ?, 'imports')",
+        [("a1", "b1"), ("a2", "b2")],
+    )
+    conn.commit()

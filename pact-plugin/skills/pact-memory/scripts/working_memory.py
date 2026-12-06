@@ -26,7 +26,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # THE STORE ORIGIN IS ASKED FOR, NEVER RE-DERIVED. `_refuse_ambient_sync_from_a_
 # redirected_store` must know if the row it is about to project went to the
@@ -71,6 +71,7 @@ except ImportError:
 # production entry `cli.py` puts only the skill root on sys.path, and
 # pact_session's bootstrap is what adds hooks/.
 from shared.claude_md_markers import Document, Located, State, parse, uncertainty_added
+from shared.git_helpers import loopfree_resolve
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -121,7 +122,7 @@ _WORKING_MEMORY_TERMINATOR = re.compile(r"#\s|##\s(?!Working Memory)|---")
 # one converts a consistent statement into a disagreement.
 # `hooks/shared/session_resume.py` IMPORTS the name and must not be given a
 # definition of its own; the mirror gate names it the importer for that reason.
-WORKING_MEMORY_COMMENT = "<!-- Auto-managed by pact-memory skill. Full history searchable via pact-memory skill. Keyed by folder name, so another checkout with the same name shares this section. -->"
+WORKING_MEMORY_COMMENT = "<!-- Auto-managed by pact-memory skill. Full history searchable via pact-memory skill. The memory skill's `project-id show` reports this section's key. When the identity declines, nothing is written to this section. -->"
 MAX_WORKING_MEMORIES = 3
 
 # Constants for retrieved context section (searched/retrieved memories)
@@ -383,7 +384,7 @@ def file_lock(target_file: Path):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    # S8 (security-engineer-review): emit a stderr
+                    # Emit a stderr
                     # warning before raising. Callers fail-open on
                     # TimeoutError (skip the cleanup pass), so without
                     # this warning a stuck holder would silently defer
@@ -441,7 +442,7 @@ def file_lock(target_file: Path):
 
 
 class ContainmentError(OSError):
-    """A CLAUDE.md write target escaped its project containment boundary (#1247).
+    """A CLAUDE.md write target escaped its project containment boundary.
 
     Subclasses OSError so a caller that does not name it explicitly still
     catches it via `except OSError`. Callers convert it to an OPAQUE skip
@@ -553,7 +554,7 @@ def _restore_line_ending(content: str, line_ending: str) -> str:
 
 def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
     """Replace `target`'s contents with `content` atomically, iff the directory
-    the write will bind into is contained within `project_root` (#1247).
+    the write will bind into is contained within `project_root`.
 
     `Path.write_text` truncates the file and THEN writes, so a crash, a full
     disk, or a kill between those two steps leaves a TRUNCATED CLAUDE.md. That
@@ -629,7 +630,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
     check and the act agree, which it does, on the WRONG side, by making the
     write follow the leaf; (2) replacing temp-plus-rename with an open/truncate
     on the target. MEASURED, so the guarantee is stated at its real strength:
-    with either rewrite spliced in, `TestR6InProjectRedirectResidualDocumented`
+    with either rewrite spliced in, the in-project redirect residual test
     turns RED on its victim-untouched assertion, so the in-project half of this
     coupling IS pinned by an executing test today. The out-of-project half is
     pinned separately, and could not be pinned at all before this predicate,
@@ -657,7 +658,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
     drift-gated by
     TestAtomicWriteTwinCopyDrift: the
     containment CHECK is a security invariant that must not silently diverge
-    between the hook and skill copies (#1118-class hazard). That gate compares
+    between the hook and skill copies (a twin-copy drift hazard). That gate compares
     only THIS function's body, which is why the check is inlined here rather
     than extracted -- a named helper would have to be twinned too, and would
     sit outside every drift gate in the repo.
@@ -691,7 +692,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
             "refusing write: no containment anchor was supplied"
         )
 
-    # #1247 CONTAINMENT, fail-CLOSED, BEFORE anything is created: kernel object
+    # CONTAINMENT, fail-CLOSED, BEFORE anything is created: kernel object
     # ancestry on a pinned directory descriptor. No Path.resolve(), no
     # os.path.realpath, no string comparison takes part in this decision.
     try:
@@ -700,7 +701,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
         # FOLLOWS symlinks, deliberately: this is exactly how the kernel will
         # traverse the parent chain for the write. O_NOFOLLOW here would refuse
         # any symlinked final component of the parent path -- including a benign
-        # in-project `.claude` -> `<project>/config/claude`, which the pre-#1247
+        # in-project `.claude` -> `<project>/config/claude`, which the earlier
         # code allowed -- a NEW over-block on an axis that is not containment.
         # It would also add nothing: the ancestry test below runs ON this
         # descriptor, so there is no check-then-open gap for it to close.
@@ -916,7 +917,7 @@ def _resolve_write_scope(doc: Document) -> tuple[int, int] | None:
     markers is an example, not a marker, so it neither anchors a window nor
     blocks one.
 
-    🔴 R3: ALL THREE STEPS SHARE ONE BLIND SPOT, AND STEP 1 IS NOT THE SAFE
+    🔴 ALL THREE STEPS SHARE ONE BLIND SPOT, AND STEP 1 IS NOT THE SAFE
     CASE. The bound defends against a forgery ABOVE the memory region and NOT
     against one INSIDE it, because the marker pair BOUNDS that region and
     cannot exclude what it bounds. Read the step-1 window as `the smallest
@@ -946,7 +947,7 @@ def _resolve_write_scope(doc: Document) -> tuple[int, int] | None:
 
     # STEP 2, AND ITS CAUSE IS AVAILABILITY RATHER THAN SECURITY.
     #
-    # 🔴 R1: THE GRANTED SECURITY CAUSE OF THIS STEP IS DEAD. An effective
+    # 🔴 THE GRANTED SECURITY CAUSE OF THIS STEP IS DEAD. An effective
     # forgery must sit in [0, genuine title), the session-block end SPLITS
     # that interval, and the two memory-entry formatters write BELOW the
     # split, WHERE THIS WINDOW INCLUDES THE FORGERY. This step excludes only
@@ -961,7 +962,7 @@ def _resolve_write_scope(doc: Document) -> tuple[int, int] | None:
     # That population is ordinary users with a document not fully migrated or
     # hand-edited, and not attackers.
     #
-    # 🔴 R2: A CONSUMED SESSION-END MARKER MAKES THIS STEP UNAVAILABLE, SO
+    # 🔴 A CONSUMED SESSION-END MARKER MAKES THIS STEP UNAVAILABLE, SO
     # CONTROL PASSES TO THE DECLINE AND THE WRITE DECLINES. It does NOT fall
     # back to the wide window. A consumed session-end marker is EVIDENCE that
     # a forged title has run against this document, so a widening there
@@ -981,7 +982,7 @@ def _resolve_display_claude_md_with_base(
     """
     Resolve the display CLAUDE.md AND the trusted base directory it was found
     under, so a write caller can containment-check the target against the base
-    the resolver actually used (#1247).
+    the resolver actually used.
 
     The document is the session's managed document
     (`claude_md_manager.resolve_managed_document` on the session's
@@ -996,7 +997,7 @@ def _resolve_display_claude_md_with_base(
 
     `base` is the directory the document was found under (the root or the
     enclosing checkout), captured before descending into `.claude`: the
-    trusted pre-resolve anchor that makes the #1247 containment check
+    trusted pre-resolve anchor that makes the containment check
     non-vacuous.
 
     This never CREATES a CLAUDE.md (the orchestrator manages the file's
@@ -1030,7 +1031,7 @@ def _resolve_display_claude_md_path() -> Optional[Path]:
     """
     Resolve the CLAUDE.md the CURRENT SESSION displays (path only).
 
-    Thin wrapper over `_resolve_display_claude_md_with_base` (added for #1247);
+    Thin wrapper over `_resolve_display_claude_md_with_base`;
     read-only callers and the resolver-parity lint use this Path-only name,
     while the 2 write callers use the with-base variant to get the containment
     anchor. See that function for the full resolution order and the base
@@ -1830,6 +1831,7 @@ class SyncResult:
     MISSING = "missing"          # resolved a path that does not exist
     FAILED = "failed"            # the write itself raised
     EMPTY = "empty"              # nothing to write; caller passed no entries
+    KEPT = "kept"                # no entries passed, and `clear_if` kept the section as it was
     # A NEW REASON RATHER THAN `REFUSED`, AND THE CAUSE IS THE SIGNAL AND NOT
     # THE ENUM SIZE. A new CLASS of document stops being written here, and a
     # reader must be able to see WHICH class. `REFUSED` is the ambient-target
@@ -2064,9 +2066,9 @@ def _target_is_inside_the_declared_project_dir(resolved_target: Path) -> bool:
     if not declared:
         return False
     try:
-        Path(resolved_target).resolve().relative_to(Path(declared).resolve())
+        loopfree_resolve(resolved_target).relative_to(loopfree_resolve(declared))
     except (ValueError, OSError, RuntimeError):
-        # RuntimeError: a symlink loop, on Pythons before 3.13.
+        # RuntimeError: a symlink loop (`loopfree_resolve`).
         return False
     return True
 
@@ -2173,6 +2175,7 @@ def sync_to_claude_md(
     claude_md_root: Optional[Path] = None,
     *,
     entries: Optional[List[str]] = None,
+    clear_if: Optional[Callable[[List[str]], bool]] = None,
 ) -> "SyncResult":
     """
     Sync a memory entry to the Working Memory section of CLAUDE.md.
@@ -2277,6 +2280,9 @@ def sync_to_claude_md(
             for today's behaviour, where the anchor comes from the resolution.
             Supplying it also exempts the ambient-sync refusal, because a
             checked boundary is a stronger warrant than the unchecked `target`.
+        clear_if: With `entries=[]`, called under the lock with the
+            section's existing entries; the section is emptied only when it
+            returns True.
 
     Returns:
         A `SyncResult`. It is TRUTHY exactly when the write happened, so a
@@ -2447,7 +2453,16 @@ def sync_to_claude_md(
                 new_entry = _format_memory_entry(memory, files, memory_id)
                 all_entries = [new_entry] + existing_entries
             else:
-                # REPLACE: the file's entries are not consulted
+                # REPLACE: the file's entries are not consulted, except that
+                # an empty replacement writes nothing for a section that holds
+                # no entry (it would only add or rewrite a bare section), or
+                # whose entries `clear_if` does not accept.
+                if not entries and not existing_entries:
+                    return SyncResult(SyncResult.EMPTY)
+                if not entries and clear_if is not None and not clear_if(existing_entries):
+                    # The section holds entries this rewrite may not clear: it
+                    # is kept, which is not the same answer as "nothing to write".
+                    return SyncResult(SyncResult.KEPT)
                 all_entries = list(entries)
             trimmed_entries = all_entries[:MAX_WORKING_MEMORIES]
 
@@ -2476,7 +2491,9 @@ def sync_to_claude_md(
             # after.
             if section_header or after_section:
                 written_at = len(before_section)
-                new_content = before_section + section_text + after_section
+                # A blank line before whatever follows the section.
+                gap = "\n" if after_section and not after_section.startswith("\n") else ""
+                new_content = before_section + section_text + gap + after_section
             else:
                 # No managed block and no section: append at end
                 body = content if content.endswith("\n") else content + "\n"
@@ -2630,6 +2647,14 @@ def _format_retrieved_entry(
             lines.append(f"{_MEMORY_ID_LABEL}: {cleaned_id}")
 
     return "\n".join(lines)
+
+
+def entry_memory_id(entry: str) -> Optional[str]:
+    """The id a Working Memory entry's `**Memory ID**` line names, or None."""
+    line = _memory_id_line(entry)
+    if line is None or not line.startswith(_MEMORY_ID_LABEL + ":"):
+        return None
+    return line[len(_MEMORY_ID_LABEL) + 1:].strip() or None
 
 
 def _memory_id_line(entry: str) -> Optional[str]:
