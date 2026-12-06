@@ -152,25 +152,49 @@ class TestTheCensusBuildsNoPathPerSlugPerSession:
     is built only for a slug that holds the session or a prune ledger. Each
     slug folder still costs the one join that lists it.
 
+    A join is counted in each spelling the plugin's code uses: the `/`
+    operator, `joinpath` and `os.path.join`, when the caller is a file under
+    the plugin's `hooks/` or `skills/` (the standard library builds one
+    spelling out of another, which would count a join twice). NOT COUNTED: a
+    path built as text (an f-string, `+`), or taken ready-made from
+    `os.scandir`. The floor is what notices the listing moving to one of
+    those: the count then falls below the number of slug folders.
+
     Catches the census joining `<root>/<slug>/<id>` and the ledger path for
     every slug for every session, which cost about 0.5 s per command at the
     3,665 slug folders one real config root holds."""
 
     def test_unrelated_slug_folders_build_no_paths(self, tmp_path, monkeypatch):
+        """RED WHEN the census builds a path per session per slug (the count
+        passes 301), or lists the slug folders through a spelling the
+        counter does not see (the count falls below 201)."""
         import pathlib
+        import sys
 
         repo, store, slug_dir = _rig(tmp_path)
         seed_session_evidence(tmp_path / "home" / ".claude", repo, SESSION)
         for index in range(200):
             (slug_dir.parent / f"filler-{index:03d}" / "other-session").mkdir(parents=True)
+        plugin = Path(memory_api.__file__).resolve().parents[3]
+        plugin_code = (f"{plugin / 'hooks'}{os.sep}", f"{plugin / 'skills'}{os.sep}")
         joins = []
-        real = pathlib.PurePath.__truediv__
 
-        def counting(self, key):
-            joins.append(key)
-            return real(self, key)
+        def counted(spelling, real):
+            def counting(*args, **kwargs):
+                if sys._getframe(1).f_code.co_filename.startswith(plugin_code):
+                    joins.append(spelling)
+                return real(*args, **kwargs)
 
-        monkeypatch.setattr(pathlib.PurePath, "__truediv__", counting)
-        assert _evidence(store, repo) is True  # control: the census ran and found the session
+            return counting
+
+        monkeypatch.setattr(pathlib.PurePath, "__truediv__", counted("/", pathlib.PurePath.__truediv__))
+        monkeypatch.setattr(pathlib.PurePath, "joinpath", counted("joinpath", pathlib.PurePath.joinpath))
+        monkeypatch.setattr(os.path, "join", counted("os.path.join", os.path.join))
+        found = _evidence(store, repo)
+        monkeypatch.undo()
+        assert found is True  # control: the census ran and found the session
         # One join per slug folder lists it; anything per session per slug is extra.
-        assert len(joins) < 201 + 100, f"{len(joins)} path joins for 201 slug folders"
+        assert 201 <= len(joins) < 201 + 100, (
+            f"{len(joins)} path joins by plugin code for 201 slug folders: "
+            f"{ {spelling: joins.count(spelling) for spelling in sorted(set(joins))} }"
+        )

@@ -17,9 +17,13 @@ line alike.
 
 These arms pin the writer's guarantees: a line on reap and the reap itself, no
 line when the record cannot be trusted, a symlinked or non-regular ledger
-refused, and a failure that never keeps a folder alive. Every refusal arm also
-reaps a trustworthy sibling and requires ITS line, so no arm can pass against a
-writer that writes nothing. The end-to-end arm runs the real context writer and
+refused, and a failure that never keeps a folder alive. Each arm for a record
+that cannot be trusted or a ledger that is refused also reaps a trustworthy
+sibling and requires ITS line, so it cannot pass against a writer that writes
+nothing. Two arms reap no sibling: the one that plants a FIFO after the lstat
+calls the append alone and reads its answer and its fault, and the fault-record
+arm whose folder has no evidence line stands beside a control arm that writes
+one. The end-to-end arm runs the real context writer and
 the real reaper over the per-test sandbox config root, with nothing mocked.
 """
 
@@ -559,11 +563,12 @@ class TestTheContextFileGainsNoField:
 
 class TestOneLedgerName:
     def test_the_writer_and_the_reader_name_the_ledger_through_the_constant(self):
-        """Catches two spellings of one file name. RED WHEN session_end or the
-        memory store's reader spells the name as a literal."""
+        """Catches two spellings of one file name. RED WHEN session_end,
+        session_init or the memory store's reader spells the name as a
+        literal."""
         hooks = Path(session_end.__file__).parent
         scripts = hooks.parent / "skills" / "pact-memory" / "scripts"
-        for source in (hooks / "session_end.py", scripts / "memory_api.py"):
+        for source in (hooks / "session_end.py", hooks / "session_init.py", scripts / "memory_api.py"):
             text = source.read_text(encoding="utf-8")
             assert "PRUNE_LEDGER_NAME" in text, f"{source.name} does not use the constant"
             for quote in ('"', "'"):
@@ -737,7 +742,7 @@ def test_a_failed_write_keeps_the_folder_and_writes_no_line(tmp_path, monkeypatc
 # functions that look a literal up in Python source).
 _KEPT_TEXT_PINS = {
     "TestOneLedgerName.test_the_writer_and_the_reader_name_the_ledger_through_the_constant": (
-        "the hook and the memory store's reader cannot import one another's module at test time "
+        "the hooks and the memory store's reader cannot import one another's module at test time "
         "to compare a value, and the defect is a second spelling of the file name: only the source "
         "shows a literal that happens to equal the constant today"
     ),

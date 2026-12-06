@@ -102,7 +102,7 @@ def test_a_row_recorded_at_another_checkout_keeps_an_unverified_bucket_out(check
     }, state
     assert len(notices) == 1, notices
     assert (
-        "1 of its memories were written by sessions recorded at another "
+        "1 of its memories was written by sessions recorded at another "
         "existing folder (2 by sessions recorded here)"
     ) in notices[0], notices
     assert "project-id rekey" in notices[0], notices

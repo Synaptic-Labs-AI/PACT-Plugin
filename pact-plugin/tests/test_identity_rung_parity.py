@@ -800,8 +800,11 @@ class TestTheMatrixCoversTheCode:
         """Each decline reason `_root_guard` can return is the answer of some
         cell. A cell's answer does not say which code declined it, and
         `gitfile_redirect` and `broken_git_marker` are also produced outside
-        the guard, so a dead guard arm for either is not caught here; the
-        guard's own arms are measured in the resolver tests."""
+        the guard, so a dead guard arm for either is not caught here. The
+        guard's own arms are measured where the guard itself is called on a
+        layout built for each arm and its reason compared:
+        `test_both_root_guard_readers_take_the_same_arm_for_every_cause` in
+        tests/test_backlog.py."""
         cells, _sites, _fired, _executed = matrix
         reasons, unresolved = _guard_reason_forms()
         assert unresolved == [], f"a guard decline the census cannot read: {unresolved}"
@@ -1711,8 +1714,9 @@ def _return_kind(function, defined: "dict | None" = None, seen: frozenset = froz
 # detector to replace with a check of the behaviour it states.
 _KEPT_TEXT_PINS = {
     "NAMED_LAYOUT_FORMS": (
-        "each row lists, with its count, a form the layout walk cannot read, so a new form fails "
-        "until someone adds its row. The reason column is no judgement: it restates the code at the "
+        "each row names a form the layout walk cannot read, so a new form fails until someone adds "
+        "its row, and a row whose form is gone fails until it is removed. "
+        "The reason column is no judgement: it restates the code at the "
         "site, is derived again from the live site and compared by equality, and is kept so a reader "
         "of the table sees what each form is without opening the code. Rows are keyed by the "
         "function a form calls (`_layout_form_key`), not by its text, and each reason follows what "
@@ -1762,53 +1766,49 @@ def _layout_form_key(function: str, kind: str, form: str) -> tuple:
     return (function, kind, form)
 
 
-def _named_layout_forms() -> collections.Counter:
-    """The forms the layout walk does not read (`_layout_predicate_forms`),
-    counted by their NAMED_LAYOUT_FORMS key (`_layout_form_key`)."""
-    counted = collections.Counter()
-    for (function, kind, form), count in _layout_predicate_forms()[1].items():
-        counted[_layout_form_key(function, kind, form)] += count
-    return counted
+def _named_layout_forms() -> set:
+    """The NAMED_LAYOUT_FORMS keys (`_layout_form_key`) of the forms the
+    layout walk does not read (`_layout_predicate_forms`)."""
+    return {_layout_form_key(*site) for site in _layout_predicate_forms()[1]}
 
 
 # Every form the layout walk does not read, on the tree as it is, keyed by
-# what it calls (`_layout_form_key`), with how many times it occurs and what
-# the code at the site is: the project_identity function it calls (or the
-# module-level name it reaches) and the function the site is in, each with
-# what `_return_kind` reads it as (a predicate, a refusal or not a
-# predicate), so respelling an annotation the walk reads the same way
-# changes no row.
+# what it calls (`_layout_form_key`), with what the code at the site is: the
+# project_identity function it calls (or the module-level name it reaches)
+# and the function the site is in, each with what `_return_kind` reads it
+# as (a predicate, a refusal or not a predicate), so respelling an
+# annotation the walk reads the same way changes no row.
 # `test_each_named_layout_reason_states_the_code_at_its_site` derives each
 # reason's text from the code at each site and requires the reason to equal
 # it; a new form, or a form that calls another function, fails the census arm.
 # KNOWN LIMIT: a refactor that moves or respells these forms with no change in
 # behaviour fails the arm too; the table is then rewritten to the new code.
 NAMED_LAYOUT_FORMS = {
-    ('_git_names_toplevel', 'binds', 'a call to one_git_answer'): (1, 'assigns a call to `one_git_answer` (not a predicate) to a local in `_git_names_toplevel` (predicate)'),
-    ('git_dir_answer', 'binds', 'a call to _git_dir_result'): (1, 'assigns a call to `_git_dir_result` (not a predicate) to a local in `git_dir_answer` (not a predicate)'),
-    ('_admin_dir_refusal', 'uses', 'an `if` or `elif` test: a call to _git_names_toplevel'): (1, 'uses a call to `_git_names_toplevel` (predicate) in an `if` or `elif` test in `_admin_dir_refusal` (refusal)'),
-    ('_admin_dir_refusal', 'binds', 'a call to one_git_answer'): (1, 'assigns a call to `one_git_answer` (not a predicate) to a local in `_admin_dir_refusal` (refusal)'),
-    ('_marker_target', 'binds', 'a call to loopfree_resolve'): (2, 'assigns a call to `loopfree_resolve` (not a predicate) to a local in `_marker_target` (not a predicate)'),
-    ('find_git_marker', 'binds', 'a call to loopfree_resolve'): (1, 'assigns a call to `loopfree_resolve` (not a predicate) to a local in `find_git_marker` (not a predicate)'),
-    ('_submodule_checkout', 'binds', 'a call to loopfree_resolve'): (1, 'assigns a call to `loopfree_resolve` (not a predicate) to a local in `_submodule_checkout` (predicate)'),
-    ('_admin_dir_refusal', 'binds', 'a call to loopfree_resolve'): (2, 'assigns a call to `loopfree_resolve` (not a predicate) to a local in `_admin_dir_refusal` (refusal)'),
-    ('_marker_target', 'binds', 'a call to gitfile_target'): (1, 'assigns a call to `gitfile_target` (not a predicate) to a local in `_marker_target` (not a predicate)'),
-    ('git_dir_answer', 'binds', 'a call to one_git_answer'): (1, 'assigns a call to `one_git_answer` (not a predicate) to a local in `git_dir_answer` (not a predicate)'),
-    ('_gitfile_redirect_detail', 'binds', 'a call to _marker_target'): (1, 'assigns a call to `_marker_target` (not a predicate) to a local in `_gitfile_redirect_detail` (refusal)'),
-    ('_marker_names_submodule_git_dir', 'binds', 'a call to _marker_target'): (1, 'assigns a call to `_marker_target` (not a predicate) to a local in `_marker_names_submodule_git_dir` (predicate)'),
-    ('_marker_names_external_git_dir', 'binds', 'a call to loopfree_resolve'): (1, 'assigns a call to `loopfree_resolve` (not a predicate) to a local in `_marker_names_external_git_dir` (predicate)'),
-    ('_marker_names_external_git_dir', 'binds', 'a call to _marker_target'): (1, 'assigns a call to `_marker_target` (not a predicate) to a local in `_marker_names_external_git_dir` (predicate)'),
-    ('_marker_names_external_git_dir', 'returns', 'not a call to _submodule_admin_dir'): (1, 'returns `not` applied to a call to `_submodule_admin_dir` (predicate) in `_marker_names_external_git_dir` (predicate)'),
-    ('_marker_target', 'binds', 'a call to read_git_file'): (1, 'assigns a call to `read_git_file` (not a predicate) to a local in `_marker_target` (not a predicate)'),
-    ('_marker_target', 'binds', 'a call to find_git_marker'): (1, 'assigns a call to `find_git_marker` (not a predicate) to a local in `_marker_target` (not a predicate)'),
-    ('_resolved_git_dir', 'binds', 'a call to git_dir_answer'): (1, 'assigns a call to `git_dir_answer` (not a predicate) to a local in `_resolved_git_dir` (not a predicate)'),
-    ('_submodule_checkout', 'binds', 'a call to _resolved_git_dir'): (1, 'assigns a call to `_resolved_git_dir` (not a predicate) to a local in `_submodule_checkout` (predicate)'),
-    ('find_git_marker', 'binds', 'a call to _git_ceiling_directories'): (1, 'assigns a call to `_git_ceiling_directories` (not a predicate) to a local in `find_git_marker` (not a predicate)'),
-    ('find_git_marker', 'binds', 'a call to _git_env_bool'): (1, 'assigns a call to `_git_env_bool` (predicate) to a local in `find_git_marker` (not a predicate)'),
-    ('find_git_marker', 'uses', 'an `if` or `elif` test: a call to _is_git_directory'): (2, 'uses a call to `_is_git_directory` (predicate) in an `if` or `elif` test in `find_git_marker` (not a predicate)'),
-    ('git_dir_answer', 'calls', 'DETECTION_GIT_DIRS.get'): (1, 'calls a method on `DETECTION_GIT_DIRS`, a module-level assignment of a `contextvars.ContextVar(...)` call, in `git_dir_answer` (not a predicate)'),
-    ('_redirect_target_refusal', 'uses', 'an `if` or `elif` test: a call to _submodule_admin_dir'): (1, 'uses a call to `_submodule_admin_dir` (predicate) in an `if` or `elif` test in `_redirect_target_refusal` (refusal)'),
-    ('_submodule_checkout', 'uses', 'an `if` or `elif` test: a call to _submodule_admin_dir'): (1, 'uses a call to `_submodule_admin_dir` (predicate) in an `if` or `elif` test in `_submodule_checkout` (predicate)'),
+    ('_git_names_toplevel', 'binds', 'a call to one_git_answer'): 'assigns a call to `one_git_answer` (not a predicate) to a local in `_git_names_toplevel` (predicate)',
+    ('git_dir_answer', 'binds', 'a call to _git_dir_result'): 'assigns a call to `_git_dir_result` (not a predicate) to a local in `git_dir_answer` (not a predicate)',
+    ('_admin_dir_refusal', 'uses', 'an `if` or `elif` test: a call to _git_names_toplevel'): 'uses a call to `_git_names_toplevel` (predicate) in an `if` or `elif` test in `_admin_dir_refusal` (refusal)',
+    ('_admin_dir_refusal', 'binds', 'a call to one_git_answer'): 'assigns a call to `one_git_answer` (not a predicate) to a local in `_admin_dir_refusal` (refusal)',
+    ('_marker_target', 'binds', 'a call to loopfree_resolve'): 'assigns a call to `loopfree_resolve` (not a predicate) to a local in `_marker_target` (not a predicate)',
+    ('find_git_marker', 'binds', 'a call to loopfree_resolve'): 'assigns a call to `loopfree_resolve` (not a predicate) to a local in `find_git_marker` (not a predicate)',
+    ('_submodule_checkout', 'binds', 'a call to loopfree_resolve'): 'assigns a call to `loopfree_resolve` (not a predicate) to a local in `_submodule_checkout` (predicate)',
+    ('_admin_dir_refusal', 'binds', 'a call to loopfree_resolve'): 'assigns a call to `loopfree_resolve` (not a predicate) to a local in `_admin_dir_refusal` (refusal)',
+    ('_marker_target', 'binds', 'a call to gitfile_target'): 'assigns a call to `gitfile_target` (not a predicate) to a local in `_marker_target` (not a predicate)',
+    ('git_dir_answer', 'binds', 'a call to one_git_answer'): 'assigns a call to `one_git_answer` (not a predicate) to a local in `git_dir_answer` (not a predicate)',
+    ('_gitfile_redirect_detail', 'binds', 'a call to _marker_target'): 'assigns a call to `_marker_target` (not a predicate) to a local in `_gitfile_redirect_detail` (refusal)',
+    ('_marker_names_submodule_git_dir', 'binds', 'a call to _marker_target'): 'assigns a call to `_marker_target` (not a predicate) to a local in `_marker_names_submodule_git_dir` (predicate)',
+    ('_marker_names_external_git_dir', 'binds', 'a call to loopfree_resolve'): 'assigns a call to `loopfree_resolve` (not a predicate) to a local in `_marker_names_external_git_dir` (predicate)',
+    ('_marker_names_external_git_dir', 'binds', 'a call to _marker_target'): 'assigns a call to `_marker_target` (not a predicate) to a local in `_marker_names_external_git_dir` (predicate)',
+    ('_marker_names_external_git_dir', 'returns', 'not a call to _submodule_admin_dir'): 'returns `not` applied to a call to `_submodule_admin_dir` (predicate) in `_marker_names_external_git_dir` (predicate)',
+    ('_marker_target', 'binds', 'a call to read_git_file'): 'assigns a call to `read_git_file` (not a predicate) to a local in `_marker_target` (not a predicate)',
+    ('_marker_target', 'binds', 'a call to find_git_marker'): 'assigns a call to `find_git_marker` (not a predicate) to a local in `_marker_target` (not a predicate)',
+    ('_resolved_git_dir', 'binds', 'a call to git_dir_answer'): 'assigns a call to `git_dir_answer` (not a predicate) to a local in `_resolved_git_dir` (not a predicate)',
+    ('_submodule_checkout', 'binds', 'a call to _resolved_git_dir'): 'assigns a call to `_resolved_git_dir` (not a predicate) to a local in `_submodule_checkout` (predicate)',
+    ('find_git_marker', 'binds', 'a call to _git_ceiling_directories'): 'assigns a call to `_git_ceiling_directories` (not a predicate) to a local in `find_git_marker` (not a predicate)',
+    ('find_git_marker', 'binds', 'a call to _git_env_bool'): 'assigns a call to `_git_env_bool` (predicate) to a local in `find_git_marker` (not a predicate)',
+    ('find_git_marker', 'uses', 'an `if` or `elif` test: a call to _is_git_directory'): 'uses a call to `_is_git_directory` (predicate) in an `if` or `elif` test in `find_git_marker` (not a predicate)',
+    ('git_dir_answer', 'calls', 'DETECTION_GIT_DIRS.get'): 'calls a method on `DETECTION_GIT_DIRS`, a module-level assignment of a `contextvars.ContextVar(...)` call, in `git_dir_answer` (not a predicate)',
+    ('_redirect_target_refusal', 'uses', 'an `if` or `elif` test: a call to _submodule_admin_dir'): 'uses a call to `_submodule_admin_dir` (predicate) in an `if` or `elif` test in `_redirect_target_refusal` (refusal)',
+    ('_submodule_checkout', 'uses', 'an `if` or `elif` test: a call to _submodule_admin_dir'): 'uses a call to `_submodule_admin_dir` (predicate) in an `if` or `elif` test in `_submodule_checkout` (predicate)',
 }
 
 
@@ -1958,8 +1958,8 @@ def _layout_predicate_forms() -> tuple:
     the `return` or direct argument above it would otherwise read it; and a
     call that only a read form would cover, in the body of a nested def or
     lambda. The census arm
-    compares the Counter with NAMED_LAYOUT_FORMS exactly, so a new form fails
-    it.
+    compares the keys of the Counter with NAMED_LAYOUT_FORMS' by name, so a
+    new form fails it and the failure names the form.
 
     The walk reads project_identity's text and, through `_resolved`, the
     values its module globals hold, so it runs once per process for each
@@ -2358,9 +2358,12 @@ def _old_git_retries(calls) -> int:
 
 def _refused_like_an_old_git(argv, kwargs):
     """`worktree list -z` answered as a git older than 2.36 answers it. THE
-    SHAPE IS ASSUMED, NOT MEASURED: exit 129 and "unknown switch `z'" is
-    git's usage error for an option it does not know, and no such git ran
-    here. `test_only_a_git_without_worktree_list_z_retries` is the arm that
+    SHAPE IS MEASURED ON ANOTHER SWITCH, NOT ON AN OLD GIT: git 2.56.1,
+    given a switch it does not know (`git worktree list -Q`), exits 129
+    with nothing on stdout and "error: unknown switch `Q'" then its usage
+    text on stderr. No git older than 2.36 ran here, so what one prints for
+    `-z` is untested; the code under test reads the exit code alone.
+    `test_only_a_git_without_worktree_list_z_retries` is the arm that
     measures a real old git, and only when the installed git is one."""
     text = kwargs.get("text") or kwargs.get("universal_newlines")
     stderr = "error: unknown switch `z'\n"
@@ -2611,12 +2614,15 @@ class TestTheMeasuredGitCallCounts:
         _measured, reached = git_calls
         predicates, _unresolved = _layout_predicate_forms()
         unresolved = _named_layout_forms()
-        named = {key: count for key, (count, _reason) in NAMED_LAYOUT_FORMS.items()}
-        assert all(reason for _count, reason in NAMED_LAYOUT_FORMS.values())
-        new = {key: count for key, count in unresolved.items() if named.get(key) != count}
-        gone = {key: count for key, count in named.items() if unresolved.get(key) != count}
-        assert new == {} and gone == {}, (
-            f"layout-walk forms not named, or named and gone: new={new} gone={gone}"
+        assert all(NAMED_LAYOUT_FORMS.values())
+        # BY NAME, NOT BY COUNT: a form is its key, and every site of a key
+        # is held to the key's reason by
+        # `test_each_named_layout_reason_states_the_code_at_its_site`, so a
+        # second site of a named form needs no new row.
+        new = sorted(unresolved - set(NAMED_LAYOUT_FORMS))
+        gone = sorted(set(NAMED_LAYOUT_FORMS) - unresolved)
+        assert new == [] and gone == [], (
+            f"layout-walk forms with no NAMED_LAYOUT_FORMS row: {new}; rows whose form is gone: {gone}"
         )
         assert {"_marker_names_external_git_dir", "_submodule_checkout"} <= predicates  # control
         assert set(NOT_A_FLOOR_LAYOUT) <= predicates, set(NOT_A_FLOOR_LAYOUT) - predicates
@@ -2821,7 +2827,7 @@ class TestTheMeasuredGitCallCounts:
             for function, kind, form in sites
             # A form with no row gets a reason no derivation gives, so it is
             # wrong here whatever its shape, not passed for a matching None.
-            for _count, reason in [NAMED_LAYOUT_FORMS.get(_layout_form_key(function, kind, form), (0, "<no row>"))]
+            for reason in [NAMED_LAYOUT_FORMS.get(_layout_form_key(function, kind, form), "<no row>")]
             if reason != derived(function, kind, form)
         }
         # control: every named key has a site
@@ -2963,13 +2969,14 @@ def pinned_answers(tmp_path_factory):
     layout's common dir, on every route, the user-setting route included."""
     answers = {}
     for layout, shape in FLOOR_LAYOUTS.items():
+        # One build per layout, read by every route (see `matrix`).
+        base = tmp_path_factory.mktemp("pinned")
+        assert_outside_repository(base)
+        target = SHAPES[shape](base)
+        assert plant_unusable_pin(target, PIN_ID + "\n") is not None, layout
+        elsewhere = base / "elsewhere"
+        elsewhere.mkdir()
         for route, (run, _sources) in ROUTES.items():
-            base = tmp_path_factory.mktemp("pinned")
-            assert_outside_repository(base)
-            target = SHAPES[shape](base)
-            assert plant_unusable_pin(target, PIN_ID + "\n") is not None, (layout, route)
-            elsewhere = base / "elsewhere"
-            elsewhere.mkdir()
             with pytest.MonkeyPatch.context() as cell_patch:
                 _clear(cell_patch)
                 answers[(layout, route)] = _answer(run(cell_patch, target, elsewhere))

@@ -10,17 +10,21 @@ the arm measures the code beside it.
 Markdown heading lines are dropped, backticks are removed and whitespace is
 collapsed before any search, so a heading cannot satisfy its own clause and a
 re-wrap does not red an arm. A `#` line inside a code fence is a shell
-comment and is kept.
+comment and is kept. `_table_row` alone reads raw lines: it returns one line
+that starts with `|`, which no heading does.
 """
 
 from __future__ import annotations
 
+import ast
+import json
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from tests.test_memory_skill_prose_agreement import _body_lines
+from tests.test_memory_skill_prose_agreement import _body_lines, _text_body_lines
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SKILL_DIR = PLUGIN_ROOT / "skills" / "pact-memory"
@@ -38,9 +42,30 @@ def _body(path: Path) -> str:
 
 
 def _between(path: Path, start: str, end: str) -> str:
+    """The text between two anchors, which may themselves be headings, with
+    the heading lines inside it dropped. Both anchors sit outside a code
+    fence, so the region opens outside one."""
     text = path.read_text(encoding="utf-8")
     assert start in text and end in text, (start, end)
-    return _flatten(text.split(start, 1)[1].split(end, 1)[0])
+    return _flatten("\n".join(_text_body_lines(text.split(start, 1)[1].split(end, 1)[0])))
+
+
+def _sets_key(script: str, key: str, source: str | None = None) -> bool:
+    """Whether the memory script `script` (or `source`, when given) sets
+    `key`: a dict literal holds it as a key, or a statement assigns to
+    `<name>["<key>"]`. The key inside a string, a comment or a docstring does
+    not count, and neither does a read of it."""
+    if source is None:
+        source = (SKILL_DIR / "scripts" / script).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict) and any(
+                isinstance(k, ast.Constant) and k.value == key for k in node.keys):
+            return True
+        if (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
+                and isinstance(node.slice, ast.Constant) and node.slice.value == key):
+            return True
+    return False
 
 
 def _table_row(path: Path, first_cell: str) -> str:
@@ -65,7 +90,30 @@ def _release_section(text: str | None = None) -> str:
     sections = re.split(r"(?m)^(?=## v\d+\.\d+\.\d+)", text)
     own = [part for part in sections if re.match(rf"## v{re.escape(RELEASE)}(?!\d)", part)]
     assert len(own) == 1, f"expected one v{RELEASE} section, found {len(own)}"
-    return _flatten(own[0].split("\n", 1)[1])
+    return _flatten("\n".join(_text_body_lines(own[0].split("\n", 1)[1])))
+
+
+def test_no_region_reader_returns_a_heading(tmp_path):
+    """RED WHEN a heading line inside the release section, inside a
+    `_between` region or inside the store bar reaches a search, where it
+    could satisfy the clause it names, or `_sets_key` takes a mention or a
+    read of a key for setting it. The control: the body line beside each
+    heading is returned, and each of the two ways of setting a key is read."""
+    assert _release_section(
+        f"## v{RELEASE}: title\n### The clause\nThe body.\n## v0.0.1\nOlder.\n"
+    ) == "The body."
+    page = tmp_path / "page.md"
+    begin, end = "<!-- PACT_STORE_BAR_" + "BEGIN -->", "<!-- PACT_STORE_BAR_" + "END -->"
+    page.write_text(
+        f"Start:\n## The clause\nBetween.\nStop.\n{begin}\n### The clause\nBar.\n{end}\n",
+        encoding="utf-8",
+    )
+    assert _between(page, "Start:", "Stop.") == "Between."
+    assert _between(page, "Start:\n## The clause", "Stop.") == "Between."
+    assert _store_bar(page) == "Bar."
+    assert _sets_key("", "k", source='result = {"k": 1}\n')
+    assert _sets_key("", "k", source='result["k"] = 1\n')
+    assert not _sets_key("", "k", source='"""The "k" key."""\n# "k"\nvalue = result["k"]\ntext = \'"k"\'\n')
 
 
 def test_the_release_section_is_chosen_by_version():
@@ -199,15 +247,14 @@ class TestVectorsLeftBehindByARekeyAreDocumented:
     def test_the_rekey_rules_name_the_counter_and_what_not_to_do(self):
         """RED WHEN the rekey result carries a pending-vector count the skill
         does not explain: a reader re-runs the move, which changes nothing."""
-        source = (SKILL_DIR / "scripts" / "database.py").read_text(encoding="utf-8")
-        assert '"vectors_pending"' in source
+        assert _sets_key("database.py", "vectors_pending")
         rules = _between(SKILL, "`project-id rekey` rules:", "Decline remedies.")
         assert (
             "vectors_pending counts the moved memories whose search vector "
             "stayed under the old id"
         ) in rules
         assert "Do not run the rekey again for it" in rules
-        assert '"vectors_unread"' in source
+        assert _sets_key("database.py", "vectors_unread")
         assert (
             "When vectors_unread is true the vector table could not be opened "
             "and the count is an upper bound"
@@ -308,8 +355,7 @@ class TestADeclinedIdentityIsReportedOnStdout:
     def test_the_skill_names_the_key_each_verb_carries(self):
         """RED WHEN an empty result from a session with no project id carries
         a record the skill does not tell the reader to look for."""
-        source = (SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8")
-        assert '"identity_declined"' in source
+        assert _sets_key("cli.py", "identity_declined")
         body = _body(SKILL)
         assert (
             "list, search and sync then carry identity_declined on stdout beside "
@@ -320,16 +366,32 @@ class TestADeclinedIdentityIsReportedOnStdout:
     def test_the_skill_says_when_the_folder_bucket_is_null(self, tmp_path):
         """RED WHEN the report's bucket can be null and the skill describes it
         only as a bucket name."""
+        from scripts.database import db_connection, ensure_initialized
         from scripts.memory_api import PACTMemory
 
+        # A real store with one memory filed under the folder name `widget`.
+        store = tmp_path / "memory.db"
+        with db_connection(store) as conn:
+            ensure_initialized(conn)
+            conn.execute(
+                "INSERT INTO memories (context, project_id, created_at, updated_at) "
+                "VALUES ('c', 'widget', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+            )
+            conn.commit()
+        pin = {"override_path": str(tmp_path / "pact-project-id")}
         memory = object.__new__(PACTMemory)
+        memory._db_path = store
         memory._legacy_project_basename = "widget"
-        memory._db_path = tmp_path / "memory.db"
-        # No pin remedies the decline.
+        # The control: a pin would remedy the decline and the bucket holds a
+        # memory, so the bucket is named.
+        memory._decline_reason = pin
+        assert memory._declined_bucket_census()[0] == "widget"
+        # No pin remedies the decline: null, though the bucket holds a memory.
         memory._decline_reason = {"override_path": None}
         assert memory._declined_bucket_census()[0] is None
-        # A pin would remedy it, and the bucket holds no memories.
-        memory._decline_reason = {"override_path": str(tmp_path / "pact-project-id")}
+        # A pin would remedy it, and the folder's bucket holds no memories.
+        memory._decline_reason = pin
+        memory._legacy_project_basename = "gadget"
         assert memory._declined_bucket_census()[0] is None
         source = (SKILL_DIR / "scripts" / "memory_api.py").read_text(encoding="utf-8")
         assert '"memory_count": census.get(bucket, 0) if bucket else 0' in source
@@ -370,8 +432,9 @@ class TestADeclinedIdentityIsReportedOnStdout:
         ) in rules
 
     def test_the_rekey_rules_name_the_warnings_list(self):
-        source = (SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8")
-        assert '"warnings"' in source
+        """RED WHEN the rekey result stops setting a `warnings` key and the
+        skill still sends the reader to it."""
+        assert _sets_key("cli.py", "warnings")
         rules = _between(SKILL, "`project-id rekey` rules:", "Decline remedies.")
         assert "the result's warnings list" in rules
 
@@ -405,7 +468,7 @@ HARVEST = PLUGIN_ROOT / "skills" / "pact-handoff-harvest" / "SKILL.md"
 
 
 def _store_bar(path: Path) -> str:
-    text = path.read_text(encoding="utf-8")
+    text = "\n".join(_body_lines(path))
     # Split, so this module does not itself hold a marker and read as a copy.
     begin, end = "<!-- PACT_STORE_BAR_" + "BEGIN -->", "<!-- PACT_STORE_BAR_" + "END -->"
     assert text.count(begin) == 1 and text.count(end) == 1, path.name
@@ -464,9 +527,9 @@ class TestTheHarvestSyncStepsReportWhatTheBriefingReports:
         assert harvest.count(self.NULL_ID) == 2
 
     COMMANDLESS = (
-        "When its output carries identity_declined, pin_hidden_origin or "
-        "case_variant_ids beside result, report that entry to the team-lead "
-        "too; it names no command, so do not build one."
+        "When its output carries identity_declined, pin_hidden_origin, "
+        "setting_hidden_folder or case_variant_ids beside result, report that "
+        "entry to the team-lead too; it names no command, so do not build one."
     )
 
     def test_every_sync_step_reports_each_record_a_sync_can_carry(self):
@@ -482,6 +545,7 @@ class TestTheHarvestSyncStepsReportWhatTheBriefingReports:
             "earlier_ids",
             "identity_declined",
             "pin_hidden_origin",
+            "setting_hidden_folder",
             "case_variant_ids",
         }
         assert _body(SECRETARY).count(self.COMMANDLESS) == 1
@@ -595,6 +659,34 @@ class TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo:
             "checkout is judged by the .git above it."
         ) in _release_section()
 
+    def test_a_bare_repository_has_no_claude_md_root_unless_it_is_a_folders_git(self, tmp_path):
+        """RED WHEN a start inside a bare repository is given a project
+        CLAUDE.md root, or the one kept at `<folder>/.git` stops answering
+        `<folder>`. Real repositories, real git."""
+        from shared import project_scope
+
+        def git(*args):
+            subprocess.run(
+                ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                check=True, capture_output=True, env=project_scope.git_env_without_location(),
+            )
+
+        source = tmp_path / "source"
+        git("init", "-q", str(source))
+        git("-C", str(source), "commit", "-q", "--allow-empty", "-m", "first")
+        bare = tmp_path / "bare.git"
+        git("clone", "-q", "--bare", str(source), str(bare))
+        folder = tmp_path / "folder"
+        folder.mkdir()
+        git("clone", "-q", "--bare", str(source), str(folder / ".git"))
+        assert project_scope.memory_root_of(bare) == (None, "unverified")
+        assert project_scope.memory_root_of(folder / ".git") == (folder, None)
+        assert (
+            "A session started inside a bare repository, which has no working "
+            "tree, gets no project CLAUDE.md root and reports unverified, except "
+            "in a bare repository kept at <folder>/.git, where the root is <folder>."
+        ) in _release_section()
+
     def test_only_a_first_start_dates_a_session(self):
         """RED WHEN a session start written at a resume or a compaction dates
         a session and the notes still call such a session evidence."""
@@ -669,6 +761,49 @@ class TestTheNotesStateTheRemoteWriteAndStoreEdges:
     is measured by the test module of the code that makes it true."""
 
     SENTENCES = (
+        "On an ssh remote a ~ path is the login's home and keeps the login "
+        "(alice@box:~/proj gives box/~alice/proj). The login is then part of the "
+        "id and is shown wherever the id is shown; a pin gives the checkout "
+        "another id.",
+        "A host alias, an insteadOf alias or a non-default port on a host other "
+        "than GitHub's also stays in the id, and project-id show names the pin "
+        "that joins them, in a session too:",
+        "A GitHub remote on a port GitHub serves nothing on binds no id of its "
+        "own such as github.com:81/o/r; a pin written with such a port keeps "
+        "its id.",
+        "An empty remote.origin.url in an included config file is skipped, as "
+        "every included value is; an empty url in the repository's own config "
+        "declines.",
+        "A user-scope project_id setting with no visible character (only "
+        "whitespace, or invisible format characters such as a byte-order mark "
+        "or a zero-width space) is refused and reported with the reason empty; "
+        "a folder name that also holds such a character, or has spaces round "
+        "it, is kept as written.",
+        "A user-scope project_id setting that is a folder name other than the "
+        "folder's own name leaves the folder's own bucket out of reads; when "
+        "that bucket holds memories a read names it once on stderr with its "
+        "count, and list, search and sync carry it on stdout as "
+        "setting_hidden_folder (id, memory_count), with no rekey command.",
+        "A folder whose .git file names another checkout's .git directory is "
+        "declined by the memory store and accepted by the backlog, on purpose: "
+        "the backlog file holds no memory rows, and its key is the folder "
+        "holding the git dir, so that folder and the checkout it names share "
+        "one backlog file, as a git init --separate-git-dir pair does.",
+        "A worktree of a bare repository with no usable remote is filed under "
+        "the name of the folder that holds the bare directory (proj for "
+        "proj/.bare with worktrees proj/main and proj/feature), the same for "
+        "every worktree and the same name as before this release, so its "
+        "existing memories stay in view; bare directories kept side by side in "
+        "one folder share that name unless pinned.",
+        "A GitHub id written with a second : before its path "
+        "(github.com:22:22/o/r) is refused as naming no GitHub repository.",
+        "So is one whose port is not a number (github.com:22a/o/r, or a "
+        "userless scp-style remote typed as an id, github.com:Own/Repo), by "
+        "save, update and project-id rekey, where it used to be written under "
+        "that text.",
+        "The session-start test of the ledger removes a leftover "
+        ".prune-ledger-trial.* file that an earlier process left in the "
+        "project's session folder when it was killed mid-test.",
         "A bracketed scp host that is not closed, or has text after the closing "
         "bracket (git@[github.comX:owner/repo), gives no id: it is refused as a "
         "host that is not a valid host name.",
@@ -693,6 +828,24 @@ class TestTheNotesStateTheRemoteWriteAndStoreEdges:
         "to be named as an IPv6 literal.",
         "The shared-bucket warning uses a singular verb for one row (1 of its "
         "file rows lies in another checkout).",
+        "So does the recorded-elsewhere clause (1 of its memories was written "
+        "by sessions recorded at another existing folder).",
+        "Sessions recorded at the checkout place it there, whatever its name, "
+        "and it is then named as the id this checkout's own origin names, "
+        "which the pin overrides, with its project-id rekey command; it is "
+        "not called an earlier id or an earlier name of this repository.",
+        "An excluded bucket that holds a memory placed in this checkout (one "
+        "linked only to file rows here that are filed under another bucket) "
+        "has its placed-only preview command (--only-placed-here) on stderr "
+        "as well as in legacy_scope.rekey, and its warning then says No "
+        "whole-bucket rekey command is printed.",
+        "In a folder git names no repository for (a canonical user-scope "
+        "setting in a plain folder), the notice and the rekey refusal for a "
+        "bucket that is not read speak of this folder, where they used to "
+        "speak of this repository, its clone and its linked worktrees; where "
+        "sessions recorded there wrote the bucket, they say that no session "
+        "can be dated there.",
+        "sync --help describes the kept status.",
         "An update that carries a row's own stored folder-name project_id, or "
         "its own stored session_id, is accepted as no change, so a row read "
         "and written back whole is accepted.",
@@ -710,6 +863,10 @@ class TestTheNotesStateTheRemoteWriteAndStoreEdges:
         "An applied rekey that leaves vectors behind clears the session's "
         "catch-up marker, so the next memory command in the same session moves "
         "them.",
+        "When the marker cannot be removed the rekey still exits 0, and its "
+        "warning, on stderr and in warnings, says that the first memory "
+        "command of the next session moves them, that no memory command in "
+        "this session does, and why the marker could not be removed.",
         "The move runs no model, so it runs on a low-RAM machine too; it is "
         "skipped for a store that fails its integrity check.",
         "An scp-style remote given as a project id "
@@ -744,8 +901,40 @@ class TestTheNotesStateTheRemoteWriteAndStoreEdges:
             identity.normalize_remote_url("git@host:x~/repo")
             == identity.normalize_remote_url("git@host:~/repo")
         )
+        assert identity.normalize_remote_url("alice@box:~/proj") == "box/~alice/proj"
+        from scripts import database
+
+        for url in ("https://github.com:81/o/r", "ssh://git@github.com:2222/o/r"):
+            assert identity.normalize_remote_url(url) is None, url
+            assert identity.unrepresentable_detail(url).startswith(
+                "GitHub serves nothing on that transport and port"), url
+        assert identity.normalize_remote_url("https://example.com:8443/o/r") == "example.com:8443/o/r"
+        assert database.pin_file_value(b"github.com:81/o/r") == ("github.com:81/o/r", None)
+        with pytest.raises(ValueError, match="names no GitHub repository: it holds a second ':'"):
+            database.folded_github_id("github.com:22:22/o/r", "project_id")
+        for unnumbered in ("github.com:22a/o/r", "github.com:Own/Repo"):
+            with pytest.raises(ValueError, match="is not a port number"):
+                database.folded_github_id(unnumbered, "project_id")
         assert identity.normalize_remote_url("git@host:a~b/repo") == "host/~b/repo"
         assert identity.normalize_remote_url("ssh://git@host/a~b/repo") == "host/a~b/repo"
+
+    def test_a_user_setting_with_no_visible_character_is_refused_as_empty(self, tmp_path):
+        """RED WHEN a setting of only whitespace or format characters is used
+        as an id, or a name that holds a visible character is trimmed or
+        refused."""
+        from scripts import project_identity
+
+        config = tmp_path / "config.json"
+        for blank in ("   ", "\ufeff", "\u200b", " \u200b\u00a0"):
+            config.write_text(json.dumps({"project_id": blank}), encoding="utf-8")
+            ignored = []
+            assert project_identity.read_user_setting(config, ignored) is None, repr(blank)
+            assert [entry["reason"] for entry in ignored] == ["empty"], (blank, ignored)
+        for name in (" proj ", "\u200bproj"):
+            config.write_text(json.dumps({"project_id": name}), encoding="utf-8")
+            ignored = []
+            assert project_identity.read_user_setting(config, ignored) == name
+            assert ignored == []
 
 
 class TestTheNotesStateTheLaterRefusalsAndReports:
@@ -812,6 +1001,16 @@ class TestTheNotesStateTheLaterRefusalsAndReports:
         cli = (scripts / "cli.py").read_text(encoding="utf-8")
         assert '_exit_store_fault(exc, store, "REKEY_FAILED")' in cli
         assert "entries; only this report of it failed." in cli
+        assert '"section holds an entry the sync may not clear and was kept as it was; "' in cli
+        assert '"Memory section as it was; only this report of it failed."' in cli
+        assert 'mover = "the first memory command of the next session"' in cli
+        assert '" No memory command in this session moves "' in cli
+        assert "hidden bucket holds), sync reports 'kept' and leaves the file \"" in cli
+        api = (scripts / "memory_api.py").read_text(encoding="utf-8")
+        assert '"whole-bucket " if placed_command else "",' in api
+        assert '"{elsewhere} of its memories {were} written by sessions recorded at "' in api
+        assert "f\"It is the id this checkout's own origin names, and the pin gives \"" in api
+        assert '"git names no repository for this folder, so no session can be dated "' in api
         assert 'sorted(_sessions_here_or_fail(memory, state["candidate"], "SYSTEM_ERROR"))' in cli
         catchup = (scripts / "embedding_catchup.py").read_text(encoding="utf-8")
         assert 'QUERY_FAILED = "query_failed"' in catchup
@@ -831,9 +1030,11 @@ class TestTheNotesStateTheLaterRefusalsAndReports:
                 "REKEY_FAILED (exit 3), like its other store faults."
             ),
             (
-                "When sync has written the section and then cannot read the records "
-                "for its report, it exits 3 and the message says the section was "
-                "written and with how many entries. project-id show, status and "
+                "When sync has finished and then meets a store fault while reading "
+                "the records for its report, it exits 3 and the message says what the "
+                "sync did to the section: written, with how many entries; kept as it "
+                "was, because it holds an entry the sync may not clear; or left as it "
+                "was. project-id show, status and "
                 "project-id rekey --only-placed-here exit 3 with the reason when "
                 "the session records cannot be read, where they used to answer as "
                 "if no session were recorded."
@@ -897,9 +1098,7 @@ _KEPT_TEXT_PINS = dict.fromkeys((
     "TestABucketThatDiffersOnlyByLetterCase.test_the_skill_and_the_notes_name_the_record_and_the_remedy",
     "TestADeclinedIdentityIsReportedOnStdout.test_a_bucket_read_on_session_evidence_is_named_on_stdout",
     "TestADeclinedIdentityIsReportedOnStdout.test_the_rekey_rules_name_the_no_recorded_session_warning",
-    "TestADeclinedIdentityIsReportedOnStdout.test_the_rekey_rules_name_the_warnings_list",
     "TestADeclinedIdentityIsReportedOnStdout.test_the_rekey_rules_say_the_warnings_list_can_be_absent",
-    "TestADeclinedIdentityIsReportedOnStdout.test_the_skill_names_the_key_each_verb_carries",
     "TestADeclinedIdentityIsReportedOnStdout.test_the_skill_says_when_the_folder_bucket_is_null",
     "TestAPinThatHidesTheOriginNamedBucket.test_a_core_worktree_redirect_is_named_where_the_pin_is_not_read",
     "TestAPinThatHidesTheOriginNamedBucket.test_the_skill_says_the_bucket_is_named_and_how_it_moves",
@@ -913,7 +1112,6 @@ _KEPT_TEXT_PINS = dict.fromkeys((
     "TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo.test_only_a_first_start_dates_a_session",
     "TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo.test_the_catch_up_limit_and_its_unknown_answer",
     "TestTheNotesStateWhatTheResolverTheStoreAndTheHooksDo.test_the_telegram_check_names_the_variables_it_ignores",
-    "TestVectorsLeftBehindByARekeyAreDocumented.test_the_rekey_rules_name_the_counter_and_what_not_to_do",
     "TestWhatAReadDoesToSearchVectors.test_the_texts_name_every_vector_change_a_read_makes",
 ), _TIED_TO_CODE)
 

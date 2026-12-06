@@ -544,16 +544,36 @@ def test_the_schema_these_arms_run_on_is_the_stores(tmp_path):
 
 def test_the_vector_table_these_arms_build_is_the_stores(tmp_path, monkeypatch):
     """The vector arms create `vec_memories` from `TEST_VEC_DDL`. RED WHEN
-    production's table differs from it in a column's name, type or key role;
-    the dimension is given to production as 3, so the two statements must
-    then be the same text."""
+    production's table, as the store first creates it or as the embedding
+    migration recreates it after a dimension change, differs from it in a
+    column's name, type or key role; the dimension is given to production as
+    3, so each statement must then be the same text."""
     pytest.importorskip("sqlite_vec")
+    pytest.importorskip("pysqlite3")
     if not db.SQLITE_EXTENSIONS_ENABLED:
         pytest.skip("this sqlite3 build cannot load extensions")
     import re
     from types import SimpleNamespace
 
-    from scripts import embeddings
+    from scripts import embeddings, memory_init
+    from scripts.config import store_scope
+
+    def table(path):
+        conn = db.get_connection(path)
+        try:
+            return conn.execute("SELECT sql FROM sqlite_master WHERE name = 'vec_memories'").fetchone()[0]
+        finally:
+            conn.close()
+
+    # A store whose table has another dimension, for the migration to recreate.
+    monkeypatch.setattr(embeddings, "get_embedding_service", lambda: SimpleNamespace(embedding_dimension=5))
+    old = db.get_connection(tmp_path / "migrated.db")
+    try:
+        db.ensure_initialized(old)
+    finally:
+        old.close()
+    assert "float[5]" in table(tmp_path / "migrated.db")  # control: the dimension differs
+    monkeypatch.setattr(embeddings, "EMBEDDING_DIM", 3)
 
     monkeypatch.setattr(embeddings, "get_embedding_service", lambda: SimpleNamespace(embedding_dimension=3))
     real = db.get_connection(tmp_path / "real.db")
@@ -568,3 +588,8 @@ def test_the_vector_table_these_arms_build_is_the_stores(tmp_path, monkeypatch):
         return re.sub(r"\s*([(),])\s*", r"\1", text)
 
     assert spelled(made) == spelled(TEST_VEC_DDL)
+    with store_scope(tmp_path / "migrated.db"):
+        migrated = memory_init.maybe_migrate_embeddings()
+    # Control: the migration took its recreate branch.
+    assert migrated == {"status": "ok", "message": "Migrated 0/0 embeddings to 3-dim"}, migrated
+    assert spelled(table(tmp_path / "migrated.db")) == spelled(TEST_VEC_DDL)

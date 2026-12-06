@@ -1814,20 +1814,12 @@ def _plan_migration(content: str) -> tuple[str | None, str | None]:
         pieces = memory_sections[heading]
         comment = heading_comments.get(heading)
         parts.append(f"\n{heading}\n" if index else f"{heading}\n")
-        # ADD THE COMMENT ONLY WHEN THE SECTION ARRIVES WITHOUT ONE, and test
-        # for it on EVERY ROW OF THE BODY rather than at the start.
-        #
-        # A PREFIX TEST GIVES A DUPLICATE ON THREE SHAPES A DOCUMENT REALLY
-        # HAS: the comment after a blank line, the comment indented, and a
-        # different comment first. Each one reads as absent to `startswith`,
-        # so each one gains a second copy.
-        #
-        # A row that holds only the comment counts. A quote of it inside a
-        # fence, in inline code or mid-line does not, so that body gains the
-        # comment.
-        if comment and not any(
-                rows.find_marker(comment, (section_line.row, section_line.row)).state is State.FOUND
-                for section_lines, _ in pieces for section_line in section_lines):
+        # THE SECTION ARRIVES WITHOUT ITS OWN COMMENT: every row of it that
+        # was one, of this or an earlier release, was dropped above
+        # (`_legacy_line_spans`), wherever it sat in the body. So the comment
+        # is written here once, with no test for a copy. A quote of it inside
+        # a fence or sharing its line is the user's text and stays in the body.
+        if comment:
             parts.append(f"{comment}\n")
         for number, (lines, text) in enumerate(pieces):
             if number:

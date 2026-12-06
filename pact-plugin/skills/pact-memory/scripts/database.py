@@ -2011,7 +2011,10 @@ def own_folder_name(directory: str, cache: Optional[Dict[Any, Any]] = None) -> A
     """The folder-name id a checkout at `directory` with no portable origin
     files under after this change: its git dir's own name when that git dir
     is not `<directory>/.git` and the repository is not bare
-    (`git_dir_own_name`, `core_bare_answer`), else the folder's name. An
+    (`git_dir_own_name`, `core_bare_answer`); for a worktree of a bare
+    repository, the name of the folder holding the bare directory
+    (`common_dir_parent_name`), or the worktree's own name when that folder
+    has none; else the folder's name. An
     unreadable `core.bare` takes the git dir's name, which the rival check
     adds to the folder's name rather than replacing it.
     UNKNOWN_NAME when its `.git` cannot be read. Read from files, cached in
@@ -2025,9 +2028,11 @@ def own_folder_name(directory: str, cache: Optional[Dict[Any, Any]] = None) -> A
     elif common is None or os.path.dirname(os.path.realpath(common)) == os.path.realpath(directory):
         name = os.path.basename(directory)
     elif core_bare_answer(os.path.realpath(common)) is True:
-        # A bare hub's worktree files under its own folder's name, as
-        # `project_identity.repository_folder_name` gives it.
-        name = os.path.basename(directory)
+        # A worktree of a bare repository files under the name of the folder
+        # that holds the bare directory, as
+        # `project_identity.repository_folder_name` gives it (its own name
+        # when that folder has none).
+        name = common_dir_parent_name(os.path.realpath(common)) or os.path.basename(directory)
     else:
         name = git_dir_own_name(os.path.realpath(common))
     if cache is not None:
@@ -2310,7 +2315,15 @@ def folded_github_id(value: Any, what: str) -> Any:
     character and the part before it returned as the id. Raises ValueError naming `what` and `GITHUB_ID_RULE` for a port-less
     github.com value no pin may hold (`github.com/Acme`,
     `github.com/o/r.git.git`): no GitHub remote gives such an id, so rows
-    filed under it are rows no session reads."""
+    filed under it are rows no session reads. Raises ValueError naming `what`
+    for a GitHub-host value with a second `:` before its path
+    (`github.com:22:22/o/r`, `github.com:22:/o/r`): a host takes one port,
+    so the value names no endpoint a remote could give. Raises ValueError
+    naming `what` for a GitHub-host value whose port is not ASCII digits
+    (`github.com:22a/o/r`, and `github.com:Own/Repo`, a userless scp-style
+    remote typed as an id): rows filed under it are rows no session reads.
+    A GitHub-host value on another numeric port that is no canonical id
+    (`github.com:81/`) is returned as written, as any other host's is."""
     if not isinstance(value, str):
         return value
     if not value.strip(" "):
@@ -2331,6 +2344,16 @@ def folded_github_id(value: Any, what: str) -> Any:
             f"{what} holds a control character or a lone surrogate, so it "
             "names no bucket."
         )
+    if ":" in port:
+        raise ValueError(
+            f"{what} names no GitHub repository: it holds a second ':' before "
+            "its path, and a host takes one port."
+        )
+    if port and not (port.isascii() and port.isdigit()):
+        raise ValueError(
+            f"{what} names no GitHub repository: the text after its ':' is "
+            "not a port number. A GitHub id is spelled github.com/owner/repo."
+        )
     if github_default_port(host.lower(), colon, port):
         # An empty port (`github.com:/o/r`) is no canonical id, so it is
         # dropped before the pin's reader sees it; the rule is the pin's.
@@ -2340,6 +2363,9 @@ def folded_github_id(value: Any, what: str) -> Any:
         return pin_spelled
     if not colon or github_default_port(host.lower(), colon, port):
         raise ValueError(f"{what} names no GitHub repository: {GITHUB_ID_RULE}")
+    # A GitHub host on another port is another endpoint, so a value there that
+    # is no canonical id (`github.com:81/`) is returned as written, as any
+    # other host's value is.
     return value
 
 

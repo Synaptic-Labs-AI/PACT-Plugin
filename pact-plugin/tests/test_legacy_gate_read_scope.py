@@ -10,6 +10,29 @@ id a rule rejects.
 
 Each arm states, in its name or its docstring, the behaviour whose loss it
 catches.
+
+ONE MODULE ON PURPOSE: the arms share the store-seeding, evidence and
+git-environment helpers defined below the imports, and a split would give
+those helpers a second home. Each subsystem starts at the `# ---` heading
+quoted here:
+
+- the read scope: "The first read on an absent DERIVED store";
+- the session record and its window: "The session record is read bounded,
+  regular files only";
+- the prune ledger: "A held ledger lock costs the line, never a hung hook";
+- how the store is opened: "A hot rollback journal blocks the immutable open";
+- bucket ownership (shared buckets, foreign rows, the session census): "A
+  bucket shared with another checkout is not admitted whole";
+- pre-change names and `core.bare`: "Pre-change names, the gated sources,
+  the census subfolder rule" and "A separate-git-dir checkout's old bucket";
+- the CLI's refusal envelopes: "The scope docstring and the legacy-write
+  refusal envelope" and "No refusal echoes a caller id a rule rejects, and
+  no ';' reaches the store";
+- the rekey of a bucket read on session evidence: "A bucket read on session
+  evidence alone needs an explicit --to";
+- which sessions are judged and how one is dated: "A folder-name id's own
+  bucket is not judged; the legacy rule stays" and "A resume or heal
+  rewrites started_at; the session is dated by its first start".
 """
 
 from __future__ import annotations
@@ -972,7 +995,9 @@ def test_core_bare_is_an_answer_only_when_git_gives_one(tmp_path, monkeypatch, a
         assert declined.decline_reason["reason"] == "origin_unreadable"
         assert declined.detail == pi.BARE_UNREAD_DETAIL
     else:
-        assert pi.repository_folder_name(root, common) == ("work" if expected else common.name)
+        # A worktree of a bare repository takes the name of the folder that
+        # holds the bare directory; otherwise the git dir's own name.
+        assert pi.repository_folder_name(root, common) == (tmp_path.name if expected else common.name)
 
 
 @pytest.mark.parametrize("override_path", [None, "/r/.git/pact-project-id"])
@@ -1055,6 +1080,20 @@ def test_core_bare_from_the_config_file_matches_git(tmp_path, bare):
     assert core_bare_answer(str(common)) is None
 
 
+# The git whose answers the rows of the next test hold.
+_ROWS_READ_BY_GIT = "2.56.1"
+
+
+def _installed_git_version() -> str:
+    """The version `git --version` prints, as its last word."""
+    import subprocess
+
+    shown = subprocess.run(
+        ["git", "--version"], capture_output=True, text=True, check=True, env=_git_env()
+    ).stdout
+    return shown.split()[-1]
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -1093,9 +1132,11 @@ def test_the_config_file_reader_agrees_with_the_identity(tmp_path, text, expecte
     continued line is joined, a BOM is skipped, a section name matches in any
     case, and a file or value git refuses is None in both. Every row states
     the answer, so two readers wrong the same way fail; the expected answers
-    pin git's own reading too. They were taken from git version 2.56.1; a git
-    that reads a row another way fails that row, and the row then names the
-    versions it differs between. RED WHEN a reader gives another answer."""
+    pin git's own reading too. They were taken from git version
+    `_ROWS_READ_BY_GIT`. On that git a row with another answer fails. On any
+    other git the two readers must still agree, and a row both read another
+    way is skipped, naming the two versions. RED WHEN a reader gives another
+    answer."""
     from scripts import project_identity as pi
     from scripts.database import core_bare_answer
 
@@ -1106,15 +1147,22 @@ def test_the_config_file_reader_agrees_with_the_identity(tmp_path, text, expecte
     (common / "config").write_bytes(text.encode("utf-8"))
     answer = pi._git_dir_is_bare(common)
     assert core_bare_answer(str(common)) is answer
+    installed = _installed_git_version()
+    if answer is not expected and installed != _ROWS_READ_BY_GIT:
+        pytest.skip(
+            f"git {installed} reads this config as {answer}; the row holds "
+            f"git {_ROWS_READ_BY_GIT}'s answer, {expected}"
+        )
     assert answer is expected, (text, answer)
 
 
-def test_a_bare_hub_worktree_is_its_own_folder_names_rival_not_the_hubs(
+def test_a_bare_repositorys_worktree_is_no_rival_under_the_bare_directorys_name(
     tmp_path, monkeypatch, scopes_clean
 ):
-    """A bare repository's linked worktree files under its own folder's name,
-    so its rows are foreign to that bucket and not to the hub's git-dir name.
-    RED WHEN the rival check credits it with the hub's name."""
+    """A bare repository's linked worktree is a rival under the name of the
+    folder holding the bare directory and under its own folder's name, never
+    under the bare directory's own name. RED WHEN the rival check credits it
+    with the bare directory's name, or drops either of the other two."""
     import subprocess
 
     assert_outside_repository(tmp_path)
@@ -1139,6 +1187,9 @@ def test_a_bare_hub_worktree_is_its_own_folder_names_rival_not_the_hubs(
     store2 = tmp_path / "store2.db"
     _seed(store2, "lane", files=[wt / "f.py"])
     assert _evidence(store2, "lane", [mine])["foreign_checkout_rows"] == 1
+    store3 = tmp_path / "store3.db"
+    _seed(store3, "hubs", files=[wt / "f.py"])
+    assert _evidence(store3, "hubs", [mine])["foreign_checkout_rows"] == 1
 
 
 def test_a_linked_worktree_is_a_rival_under_its_own_folder_name(

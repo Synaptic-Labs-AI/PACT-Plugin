@@ -13,13 +13,16 @@ Used by/with:
   the three files that write it. That gate covers TEXT. This file covers
   BEHAVIOUR and the SPELLING COUNT inside one module, which that gate cannot see.
 
-WHY THE ADD IS CONDITIONAL AND WHAT IT COSTS. The emit tests for the comment
-ANYWHERE IN THE SECTION BODY rather than at its start. A prefix test gives a
-DUPLICATE on three shapes a document really has: the comment after a blank
-line, the comment indented, and a different comment first. The wider test
-trades that for a suppressed add on a document that quotes the comment deep
-inside an entry, and that trade is deliberate: a duplicate cannot be undone by
-a later pass, and a missing comment is what the next writer supplies.
+WHY NO SECTION GAINS A SECOND COMMENT. The migration drops every row of a
+memory section that is the section's own comment, of this or an earlier
+release, wherever it sits in the body: at the start, after a blank line,
+indented, or below another comment. It then writes the current comment once,
+below the heading, with no test for a copy. A copy in a fence or sharing its
+line is the user's text: it stays, beside the one written.
+
+EVERY ARM MIGRATES THROUGH `_migrated`, which fails when the document it is
+handed is already migrated or comes back unchanged, so no arm passes on a
+migration that did nothing.
 
 WHY IDEMPOTENCY IS ARMED HERE. Migration returns byte-identical on a second
 pass, because the marker guard sits above every emit. NOTHING NAMED THAT
@@ -45,6 +48,15 @@ from fixtures.migration_helpers import _build_migrated_content  # noqa: E402
 _MANAGER_SOURCE = _PLUGIN_ROOT / "hooks" / "shared" / "claude_md_manager.py"
 
 
+def _migrated(source: str) -> str:
+    """`source` after a migration that ran: `source` is not yet migrated, and
+    the result differs from it and holds the managed region."""
+    assert MANAGED_START_MARKER not in source, "the document is already migrated"
+    out = _build_migrated_content(source)
+    assert out != source and MANAGED_START_MARKER in out, "the migration changed nothing"
+    return out
+
+
 def _old_format(rc_lead: str = "", wm_lead: str = "") -> str:
     """An old-format document, with each memory section optionally led by text."""
     return (
@@ -63,11 +75,21 @@ class TestTheInstrumentReachesItsSubject:
         source = _old_format()
         assert MANAGED_START_MARKER not in source, (
             "the fixture already carries the managed marker, so the "
-            "idempotency guard returns it unchanged and every arm below "
-            "measures a no-op"
+            "idempotency guard returns it unchanged"
         )
         out = _build_migrated_content(source)
         assert MANAGED_START_MARKER in out, "migration produced no managed region"
+
+    def test_the_migrating_helper_refuses_a_migration_that_did_nothing(self, monkeypatch):
+        """`_migrated` fails for a document that is already migrated, and for
+        one the migration hands back unchanged (here a planner that refuses)."""
+        import fixtures.migration_helpers as helpers
+
+        with pytest.raises(AssertionError, match="already migrated"):
+            _migrated(_build_migrated_content(_old_format()))
+        monkeypatch.setattr(helpers, "_plan_migration", lambda content: (None, "refused"))
+        with pytest.raises(AssertionError, match="changed nothing"):
+            _migrated(_old_format())
 
     def test_the_two_comment_constants_are_non_empty(self):
         for name, value in (
@@ -81,7 +103,7 @@ class TestMigrationSuppliesTheMissingComment:
     """The defect: the loop emitted a heading and no comment."""
 
     def test_a_section_arriving_without_a_comment_gains_one(self):
-        out = _build_migrated_content(_old_format())
+        out = _migrated(_old_format())
         assert RETRIEVED_CONTEXT_COMMENT in out, (
             "migration produced `## Retrieved Context` with no auto-managed "
             "comment. A document through this path comes out in a shape the "
@@ -93,7 +115,7 @@ class TestMigrationSuppliesTheMissingComment:
         )
 
     def test_the_comment_lands_directly_below_its_heading(self):
-        out = _build_migrated_content(_old_format())
+        out = _migrated(_old_format())
         assert f"## Retrieved Context\n{RETRIEVED_CONTEXT_COMMENT}" in out, (
             "the retrieved-context comment is present but not on the line "
             "below its heading, which is not the template shape"
@@ -105,7 +127,7 @@ class TestMigrationSuppliesTheMissingComment:
 
     def test_pinned_context_gets_no_comment(self):
         """The creation template gives Pinned Context none, so neither does this."""
-        out = _build_migrated_content(_old_format())
+        out = _migrated(_old_format())
         head, _, tail = out.partition("## Pinned Context\n")
         assert tail, "the fixture produced no Pinned Context section"
         first_line = tail.split("\n", 1)[0]
@@ -134,12 +156,12 @@ class TestNoSectionEverGainsASecondComment:
             lead.format(c=RETRIEVED_CONTEXT_COMMENT),
             lead.format(c=WORKING_MEMORY_COMMENT),
         )
-        out = _build_migrated_content(source)
+        out = _migrated(source)
         assert out.count(RETRIEVED_CONTEXT_COMMENT) == 1, (
             f"shape {label!r} produced "
             f"{out.count(RETRIEVED_CONTEXT_COMMENT)} copies of the "
-            f"retrieved-context comment. A prefix test rather than a "
-            f"containment test is the usual cause."
+            f"retrieved-context comment. A row that is the section's own "
+            f"comment was not dropped before the current one was written."
         )
         assert out.count(WORKING_MEMORY_COMMENT) == 1, (
             f"shape {label!r} produced {out.count(WORKING_MEMORY_COMMENT)} "
@@ -149,8 +171,8 @@ class TestNoSectionEverGainsASecondComment:
 
 class TestAnEarlierReleasesCommentIsReplaced:
     """A section carrying an earlier release's wording of the comment comes
-    out with the current comment only. The add-when-absent test reads the old
-    wording as absent, so without the drop the two sat side by side."""
+    out with the current comment only. Without the drop the two sat side by
+    side."""
 
     EARLIER = (
         "<!-- Auto-managed by pact-memory skill. Full history searchable via "
@@ -181,7 +203,7 @@ class TestAnEarlierReleasesCommentIsReplaced:
     @pytest.mark.parametrize("lead", ["{c}\n", "\n{c}\n", "   {c}\n"])
     def test_only_the_current_comment_remains(self, earlier, lead):
         assert earlier != WORKING_MEMORY_COMMENT
-        out = _build_migrated_content(_old_format(wm_lead=lead.format(c=earlier)))
+        out = _migrated(_old_format(wm_lead=lead.format(c=earlier)))
         assert earlier not in out
         assert out.count(WORKING_MEMORY_COMMENT) == 1
         assert f"## Working Memory\n{WORKING_MEMORY_COMMENT}\n" in out
@@ -194,7 +216,7 @@ class TestAnEarlierReleasesCommentIsReplaced:
         pin = "<!-- Auto-managed by pact-memory skill. My own reminder. -->"
         source = _old_format().replace("## Pinned Context\n", f"## Pinned Context\n{pin}\n")
         assert source.count(pin) == 1
-        out = _build_migrated_content(source)
+        out = _migrated(source)
         assert out.count(pin) == 1, out
 
     def test_a_quoted_copy_is_the_users_text_and_stays(self):
@@ -202,7 +224,7 @@ class TestAnEarlierReleasesCommentIsReplaced:
         sharing its line with other text are left alone."""
         earlier = self.EARLIER[1]
         lead = f"```\n{earlier}\n```\nnote: {earlier}\n"
-        out = _build_migrated_content(_old_format(wm_lead=lead))
+        out = _migrated(_old_format(wm_lead=lead))
         assert out.count(earlier) == 2
         assert out.count(WORKING_MEMORY_COMMENT) == 1
 
@@ -212,7 +234,7 @@ class TestMigrationStaysIdempotent:
     to an emit change, because losing it reddens nothing else."""
 
     def test_a_second_pass_returns_byte_identical_content(self):
-        once = _build_migrated_content(_old_format())
+        once = _migrated(_old_format())
         twice = _build_migrated_content(once)
         assert twice == once, (
             "migration is no longer idempotent. A second pass changed the "
@@ -220,7 +242,7 @@ class TestMigrationStaysIdempotent:
         )
 
     def test_a_document_already_in_managed_shape_is_returned_unchanged(self):
-        once = _build_migrated_content(_old_format())
+        once = _migrated(_old_format())
         assert _build_migrated_content(once) is not None
         assert MANAGED_START_MARKER in once
         assert _build_migrated_content(once) == once
@@ -261,12 +283,12 @@ class TestOnlyTheMemorySectionsOwnCommentsAreDropped:
 
     def test_a_copy_in_a_user_section_survives(self):
         source = _old_format() + "\n## My Notes\n" + self.USER_COPY + "\nkeep me\n"
-        out = _build_migrated_content(source)
+        out = _migrated(source)
         assert self.USER_COPY in out, out
         assert "keep me" in out
 
     def test_an_old_comment_in_a_memory_section_is_still_replaced(self):
         old = "<!-- Auto-managed by pact-memory skill. Keyed by folder name, an old wording. -->\n"
-        out = _build_migrated_content(_old_format(wm_lead=old))
+        out = _migrated(_old_format(wm_lead=old))
         assert "an old wording" not in out, out
         assert WORKING_MEMORY_COMMENT in out

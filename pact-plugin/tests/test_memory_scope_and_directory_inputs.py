@@ -122,14 +122,39 @@ def test_a_hook_stays_alive_with_an_unusable_memory_directory(tmp_path, hook):
 
 
 def _hook_imports(path: Path, source: str | None = None) -> set[Path]:
-    """The hook-tree files one hook file imports, function-level imports
-    included. An absolute name is looked up from the hook tree's root; a
-    relative one (`from . import backlog`, `from .backlog import x`,
-    `from ..shared import y`) from the importing file's folder, one folder up
-    for each dot after the first. A package named on the way brings its
-    `__init__.py`. `source` stands in for the file's text."""
+    """The hook-tree files one hook file imports or loads by path,
+    function-level imports included. An absolute name is looked up from the
+    hook tree's root; a relative one (`from . import backlog`,
+    `from .backlog import x`, `from ..shared import y`) from the importing
+    file's folder, one folder up for each dot after the first. A package
+    named on the way brings its `__init__.py`. A file loaded by path
+    (`importlib.util.spec_from_file_location`) is named by the `.py` strings
+    of the function that loads it: every hook-tree file of such a name is
+    taken, which can only widen the answer. A load whose function names no
+    hook-tree file fails here, since what it loads cannot be read off.
+    `source` stands in for the file's text."""
     found = set()
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8") if source is None else source)):
+    tree = ast.parse(path.read_text(encoding="utf-8") if source is None else source)
+    loads = [
+        node for node in ast.walk(tree) if isinstance(node, ast.Call)
+        and getattr(node.func, "attr", getattr(node.func, "id", None)) == "spec_from_file_location"
+    ]
+    functions = [
+        node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ] if loads else []
+    for load in loads:
+        # The innermost function that holds the load, or the module.
+        holders = [list(ast.walk(function)) for function in functions]
+        scope = min((nodes for nodes in holders if load in nodes), key=len, default=list(ast.walk(tree)))
+        named = {
+            candidate
+            for node in scope if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and node.value.endswith(".py")
+            for candidate in _HOOKS.rglob(Path(node.value).name)
+        }
+        assert named, f"{path.name}:{load.lineno} loads a file by path that this walk cannot name"
+        found |= named
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             base, names = _HOOKS, [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
@@ -168,10 +193,29 @@ def test_the_hook_import_walk_follows_each_import_form(line, imported):
     assert _HOOKS / imported in found, sorted(found)
 
 
+def test_the_hook_import_walk_follows_a_file_loaded_by_path():
+    """Control for `_hook_imports`: a file a function loads with
+    `spec_from_file_location` is seen, the real loader in
+    `stop_background_gate.py` among them, and a load that names no hook-tree
+    file fails the walk. RED WHEN a path load is not followed, so a hook
+    could reach the memory scripts through one unseen."""
+    load = (
+        "import os\n\ndef _load():\n    import importlib.util\n"
+        "    path = os.path.join(os.path.dirname(__file__), 'shared', {name!r})\n"
+        "    return importlib.util.spec_from_file_location('_loaded', path)\n"
+    )
+    found = _hook_imports(_HOOKS / "importer.py", source=load.format(name="backlog.py"))
+    assert found == {_HOOKS / "shared" / "backlog.py"}, sorted(found)
+    assert _HOOKS / "shared" / "turn_end_jobs.py" in _hook_imports(_HOOKS / "stop_background_gate.py")
+    with pytest.raises(AssertionError, match="importer.py:6 loads a file by path"):
+        _hook_imports(_HOOKS / "importer.py", source=load.format(name="no_such_hook_file.py"))
+
+
 def test_no_registered_hook_can_reach_the_memory_scripts():
     """The memory scripts raise for an unusable directory variable, so a hook
     that loaded them could die on it. None does: the one hook-tree file that
-    imports them is the backlog command, and no registered hook imports it."""
+    imports them is the backlog command, and no registered hook imports it or
+    loads it by path."""
     registry = (_HOOKS / "hooks.json").read_text(encoding="utf-8")
     json.loads(registry)
     registered = {_HOOKS / name for name in re.findall(r"hooks/(\w+\.py)", registry)}

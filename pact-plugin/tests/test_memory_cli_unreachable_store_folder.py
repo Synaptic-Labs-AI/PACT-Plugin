@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -28,12 +29,10 @@ from fixtures.identity_git import assert_outside_repository, make_repo
 CLI = Path(__file__).resolve().parent.parent / "skills" / "pact-memory" / "scripts" / "cli.py"
 
 pytestmark = [
-    pytest.mark.skipif(
-        hasattr(os, "geteuid") and os.geteuid() == 0,
-        reason="the superuser searches a folder whatever its permission bits",
-    ),
-    # The rig saves one memory through the real CLI, which loads the
-    # embedding model.
+    # The superuser searches a folder whatever its permission bits.
+    pytest.mark.requires_non_root,
+    # The stores are built by saving one memory through the real CLI, which
+    # loads the embedding model.
     pytest.mark.requires_embedding_backend,
 ]
 
@@ -63,21 +62,39 @@ def _cli(repo: Path, home: Path, argv: list) -> subprocess.CompletedProcess:
     return result
 
 
-@pytest.fixture
-def rig(tmp_path):
-    """(repository, home, default store, caller store), each store holding one
-    memory, and a way to clear a store folder's permission bits for the test."""
-    assert_outside_repository(tmp_path)
-    repo = make_repo(tmp_path / "widget", remote="https://example.com/acme/widget.git")
-    home = tmp_path / "home"
+@pytest.fixture(scope="module")
+def built_stores(tmp_path_factory):
+    """A folder holding a home with the default store and an `elsewhere`
+    folder with a caller's store, each set up and given one memory by the
+    real CLI. Built once for the module (four CLI children, each loading the
+    embedding model); `rig` hands every test its own copy."""
+    built = tmp_path_factory.mktemp("built-stores")
+    assert_outside_repository(built)
+    repo = make_repo(built / "widget", remote="https://example.com/acme/widget.git")
+    home = built / "home"
     home.mkdir()
-    default_store = home / ".claude" / "pact-memory" / "memory.db"
-    caller_store = tmp_path / "elsewhere" / "memory.db"
+    caller_store = built / "elsewhere" / "memory.db"
     caller_store.parent.mkdir()
     for flag in ([], ["--db-path", str(caller_store)]):
         assert _cli(repo, home, ["setup", *flag]).returncode == 0
         saved = _cli(repo, home, ["save", *flag, "--no-sync", '{"context": "one"}'])
         assert saved.returncode == 0, saved.stderr
+    return built
+
+
+@pytest.fixture
+def rig(tmp_path, built_stores):
+    """(repository, home, default store, caller store), each store holding one
+    memory, and a way to clear a store folder's permission bits for the test.
+    The repository is this test's own; the home and the caller's store folder
+    are copies of the module's built ones."""
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote="https://example.com/acme/widget.git")
+    home = tmp_path / "home"
+    default_store = home / ".claude" / "pact-memory" / "memory.db"
+    caller_store = tmp_path / "elsewhere" / "memory.db"
+    shutil.copytree(built_stores / "home", home, symlinks=True)
+    shutil.copytree(built_stores / "elsewhere", caller_store.parent, symlinks=True)
     assert default_store.is_file() and caller_store.is_file()
     locked = []
 

@@ -7,10 +7,15 @@ shapes lose one silently, and the module still runs green without it:
 - a test method in a class pytest does not collect: one whose name does not
   start with `Test` and that is no `unittest.TestCase` (a dropped class line
   under a helper class hands its methods to that class), or one pytest
-  skips for its `__init__` or its `__test__ = False`. A class a collected
-  class of the same module inherits from is a mixin: its tests run there;
-- a test defined twice in one scope, where the second hides the first. The
-  lint legs select F401 and F821 only, not F811, so nothing else sees it.
+  skips for its `__init__` or its `__test__ = False`, and a test class
+  nested in such a class. A class a collected class of the same module
+  inherits from is a mixin: its tests run there;
+- a test defined twice in one scope, where the second hides the first, or
+  hidden by a later assignment to its name. A scope's `if`, `try`, `with`,
+  loop and `match` blocks are read as part of it; the two sides of an `if`,
+  a `try` and its handlers, and the cases of a `match` are alternatives, so
+  one name in two of them hides nothing. The lint legs select F401 and F821
+  only, not F811, so nothing else sees it.
 
 NOT COVERED: a base class is followed only inside its own module, by its
 bare name. A mixin whose only collected subclass is in another module is
@@ -19,7 +24,11 @@ name is not recognised, and an `__init__` or `__test__` inherited from an
 imported base is not seen. A `python_classes` or `python_functions` setting
 other than pytest's default is not read. Only files named `test_*.py` are
 read: a test written in a `conftest.py` or a fixtures module is not seen
-(by convention neither holds tests).
+(by convention neither holds tests). A test name rebound by anything but a
+`def`, a `class` or a plain assignment is not seen as hidden: an import of
+that name, a `del`, a loop or `with` target, or a `global` assignment in a
+function. An assignment whose value reads the name (`test_a = mark(test_a)`)
+wraps the test and is not reported.
 Used by: the test suite; no production code imports it.
 """
 
@@ -121,10 +130,10 @@ def _nested_tests(tree) -> list:
 
 
 def _tests_in_helper_classes(tree) -> list:
-    """(line, name) of each test method in a class pytest does not collect
-    (`_collected_class`), outside any function. A class that a collected
-    class of the module inherits from is left out: its methods run in the
-    subclass."""
+    """(line, name) of each test method, and each test class, directly in a
+    class pytest does not collect (`_collected_class`), outside any
+    function. A class that a collected class of the module inherits from is
+    left out: its methods run in the subclass."""
     found = []
     classes = _classes(tree)
     mixins = {
@@ -138,8 +147,9 @@ def _tests_in_helper_classes(tree) -> list:
                 continue
             if isinstance(child, ast.ClassDef) and id(child) not in mixins and not _collected_class(child, classes):
                 found.extend(
-                    (method.lineno, f"{child.name}.{method.name}") for method in child.body
-                    if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and _collected_name(method)
+                    (item.lineno, f"{child.name}.{item.name}") for item in child.body
+                    if (isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and _collected_name(item))
+                    or (isinstance(item, ast.ClassDef) and _collected_class(item, classes))
                 )
             visit(child)
 
@@ -147,16 +157,54 @@ def _tests_in_helper_classes(tree) -> list:
     return found
 
 
+def _alternatives(node) -> list:
+    """The blocks of a compound statement, as lists of statements of which
+    one runs: both sides of an `if`, a `try` (with its `else`) and each
+    handler, each `match` case, and the one block of a `with` or a loop
+    (with its `else`). Empty for any other statement. A `finally` block is
+    not here: it always runs, after whichever of these did."""
+    if isinstance(node, ast.If):
+        return [node.body, node.orelse]
+    if isinstance(node, (ast.Try, ast.TryStar)):
+        return [node.body + node.orelse, *(handler.body for handler in node.handlers)]
+    if isinstance(node, ast.Match):
+        return [case.body for case in node.cases]
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        return [node.body]
+    if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+        return [node.body + node.orelse]
+    return []
+
+
 def _shadowed_tests(tree) -> list:
     """(line, name) of each test defined again in the same module or class
-    body, where the later one hides it."""
+    body, or assigned to there, where the later binding hides it. The blocks
+    of a compound statement belong to the body that holds it
+    (`_alternatives`)."""
     found = []
 
-    def scan(body, owner):
-        seen = {}
+    def scan(body, owner, seen):
         for node in body:
+            blocks = _alternatives(node)
+            if blocks:
+                after = dict(seen)
+                for block in blocks:
+                    inside = dict(seen)
+                    scan(block, owner, inside)
+                    after.update(inside)
+                seen.clear()
+                seen.update(after)
+                scan(getattr(node, "finalbody", []), owner, seen)
+                continue
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                read = {name.id for name in ast.walk(node.value) if isinstance(name, ast.Name)}
+                for target in targets:
+                    if isinstance(target, ast.Name) and target.id in seen and target.id not in read:
+                        found.append((seen.pop(target.id), f"{owner}{target.id}"))
+                continue
             if isinstance(node, ast.ClassDef):
-                scan(node.body, f"{owner}{node.name}.")
+                scan(node.body, f"{owner}{node.name}.", {})
             # At module level pytest also collects a `test*` function that
             # takes no `self` (`def testfoo():`).
             module_test = not owner and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
@@ -166,8 +214,8 @@ def _shadowed_tests(tree) -> list:
                     found.append((seen[node.name], f"{owner}{node.name}"))
                 seen[node.name] = node.lineno
 
-    scan(tree.body, "")
-    return found
+    scan(tree.body, "", {})
+    return sorted(found)
 
 
 def _unreached_tests(tree) -> dict:
@@ -263,6 +311,45 @@ def test_the_scan_sees_a_test_defined_twice():
         "def testfoo():\n    pass\n\ndef testfoo():\n    pass\n"
     )
     assert _shadowed_tests(ast.parse(source)) == [(1, "test_a"), (8, "TestOne.test_b"), (16, "testfoo")]
+
+
+def test_the_scan_sees_a_test_class_nested_in_a_helper_class():
+    """Control: a `Test*` class directly in a class pytest does not collect
+    is found, beside that class's own lost method; a `Test*` class nested in
+    a collected class, which pytest does collect, is not."""
+    source = (
+        "class _Rig:\n    def test_lost(self):\n        pass\n"
+        "    class TestInner:\n        def test_inner(self):\n            pass\n\n"
+        "class TestOuter:\n    class TestNested:\n        def test_kept(self):\n            pass\n"
+    )
+    assert _tests_in_helper_classes(ast.parse(source)) == [(2, "_Rig.test_lost"), (4, "_Rig.TestInner")]
+
+
+def test_the_scan_sees_a_test_hidden_under_a_block_or_by_an_assignment():
+    """Control: a test defined twice in one block of an `if`, a `try`, a
+    `with` or a loop, one defined before a block and again inside it, one
+    defined in a block and again after it, one defined again in a `finally`,
+    and one a later assignment rebinds are found at their hidden first line.
+    One name on the two sides of an `if`, in a `try` and its handler, or
+    rebound to a value that reads it, is not."""
+    source = (
+        "import sys\n"                                                        # 1
+        "if sys.platform:\n    def test_a():\n        pass\n    def test_a():\n        pass\n"  # 2-6
+        "try:\n    def test_b():\n        pass\n    def test_b():\n        pass\nexcept ImportError:\n    pass\n"  # 7-13
+        "with open(__file__):\n    def test_c():\n        pass\n    def test_c():\n        pass\n"  # 14-18
+        "def test_d():\n    pass\ntest_d = None\n"                             # 19-21
+        "def test_e():\n    pass\nif sys.platform:\n    def test_e():\n        pass\n"  # 22-26
+        "for _ in ():\n    def test_f():\n        pass\ndef test_f():\n    pass\n"  # 27-31
+        "try:\n    def test_g():\n        pass\nfinally:\n    def test_g():\n        pass\n"  # 32-37
+        "if sys.platform:\n    def test_h():\n        pass\nelse:\n    def test_h():\n        pass\n"  # 38-43
+        "try:\n    def test_i():\n        pass\nexcept ImportError:\n    def test_i():\n        pass\n"  # 44-49
+        "def test_j():\n    pass\ntest_j = mark(test_j)\n"                     # 50-52
+        "class TestK:\n    def test_k(self):\n        pass\n    test_k = None\n"  # 53-56
+    )
+    assert _shadowed_tests(ast.parse(source)) == [
+        (3, "test_a"), (8, "test_b"), (15, "test_c"), (19, "test_d"), (22, "test_e"),
+        (28, "test_f"), (33, "test_g"), (54, "TestK.test_k"),
+    ]
 
 
 def test_the_guard_runs_every_scan():

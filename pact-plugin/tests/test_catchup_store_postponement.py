@@ -10,6 +10,8 @@ scripts.embedding_catchup._store_integrity_fault.
 
 from __future__ import annotations
 
+import pytest
+
 from scripts import embedding_catchup, memory_init
 from scripts.config import read_only_scope, resolve_db_path, store_scope
 
@@ -117,6 +119,34 @@ def test_a_postponed_catch_up_is_what_a_status_reader_sees(tmp_path, monkeypatch
     with store_scope(tmp_path / "m.db"), read_only_scope():
         memory_init.ensure_memory_ready()
     assert memory_init.get_embedding_catchup_status() == {"status": "deferred", "message": None}
+
+
+@pytest.mark.parametrize("earlier, swept, kept", [
+    ({"status": "ok", "message": "an earlier sweep"}, {"status": "skipped", "message": None}, "earlier"),
+    ({"status": "degraded", "message": "could not look"}, {"status": "skipped", "message": None}, "earlier"),
+    ({"status": "ok", "message": "an earlier sweep"}, {"status": "ok", "message": "this sweep"}, "swept"),
+    ({"status": "deferred", "message": None}, {"status": "skipped", "message": None}, "swept"),
+    (None, {"status": "skipped", "message": None}, "swept"),
+], ids=["a skip after an outcome", "a skip after a sweep that could not look", "an outcome after an outcome",
+        "a skip after a postponement", "a skip after nothing"])
+def test_a_postponed_sweep_that_skips_keeps_an_earlier_outcome(tmp_path, monkeypatch, earlier, swept, kept):
+    """The store-wide sweep a read left due runs on the next call outside a
+    read. When it skips, a status reader keeps what an earlier sweep found;
+    a postponement, or no outcome at all, is replaced by the skip, and a
+    sweep that looked always replaces. The call itself returns its own
+    result. RED WHEN the postponed sweep's skip overwrites an earlier
+    outcome, or a postponement outlives the sweep that took it up."""
+    _postponing_reads(monkeypatch)
+    store = tmp_path / "m.db"
+    monkeypatch.setattr(memory_init, "_initialized", True)
+    monkeypatch.setattr(memory_init, "_last_catchup_result", earlier)
+    monkeypatch.setattr(memory_init, "maybe_embed_pending", lambda: swept)
+    with store_scope(store):
+        memory_init._catchup_deferred.add(memory_init._store_key())
+        ran = memory_init.ensure_memory_ready()
+    assert ran == {"already_initialized": True, "embedding": swept}
+    assert memory_init.get_embedding_catchup_status() == (earlier if kept == "earlier" else swept)
+    assert not store_key_deferred(store)  # control: the postponed sweep was taken up
 
 
 def test_a_postponed_catch_up_runs_with_no_migration_postponed(tmp_path, monkeypatch):

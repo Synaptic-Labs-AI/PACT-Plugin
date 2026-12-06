@@ -24,12 +24,16 @@ flag that changes what it reads (setup; save with `--claude-md-root`, with
 and with `--claude-md-root`; list; get; status; update and `update
 --replace`; sync with `--claude-md-root` and with its default root;
 project-file; `project-id show`; rekey with `--candidates`, with `--apply`,
-with `--dry-run`, with an explicit `--to` and no mode flag, with `--from`
+with `--dry-run`, with an explicit `--to` and no mode flag, with
+`--only-placed-here`, with `--apply --into-another-repository` on a bucket
+seeded for it, with `--from`
 alone on another repository's canonical bucket, which refuses, and with
 `--from` on the checkout's own legacy bucket with its `--to` named, as a
 bucket read on session evidence alone requires;
-delete). Positional JSON input and `--limit` are not run separately: they
-change only how a value arrives, or how many rows come back.
+delete). Positional JSON input is not run separately, and `search --limit`
+is not run (`FLAGS_NOT_RUN`): they change only how a value arrives, or how
+many rows come back. The flags are read from the live parser, so a flag the
+rig does not run reds `test_the_rig_runs_every_flag_of_the_parser`.
 
 The project's CLAUDE.md is seeded, so each save and sync writes the marked
 rows into it and that write runs under the check too.
@@ -92,6 +96,9 @@ ROW = {
 ROW_MARKS = [_marked(field) for field in (*ROW, "rationale", "notes")]
 FILE_ROW = f"{MARK}-file-row/notes.txt"
 OTHER_BUCKET = f"{MARK}-bucket"
+# A bucket seeded to be moved out, into another repository's id.
+AWAY_BUCKET = f"{MARK}-bucket-away"
+ANOTHER_REPOSITORY = "example.com/o/other"
 CURRENT_SESSION = f"{MARK}-current-session"
 LEGACY_LIVE = f"{MARK}-legacy-live"
 LEGACY_LIVE_ELSEWHERE = f"{MARK}-legacy-live-elsewhere"
@@ -109,15 +116,19 @@ ROUTES = (
     "setup", "save", "save --no-sync", "rekey --apply", "search", "search --current-file",
     "search --claude-md-root", "list", "get", "status", "update", "update --replace", "sync",
     "sync, default root", "save, default root", "project-file", "project-id show",
-    "rekey --candidates", "rekey", "rekey --dry-run", "rekey --from (canonical, refused)", "delete",
+    "rekey --candidates", "rekey", "rekey --dry-run", "rekey --into-another-repository",
+    "rekey --from (canonical, refused)", "delete",
     "save, disagreeing record", "update, disagreeing record", "delete, disagreeing record",
     "sync, disagreeing record", "list, legacy bucket vouched for",
-    "rekey --from (legacy, explicit --to)",
+    "rekey --from (legacy, explicit --to)", "rekey --only-placed-here",
 )
 # The legacy bucket's rows, read only once a session record vouches for it.
 LEGACY_ROWS = tuple(f"{MARK}-row-{row_id}" for row_id in ("l1", "l2", "l3"))
 # The routes whose output carries store rows, so each must print a marked one.
 ROUTES_THAT_PRINT_ROWS = ("search", "search --current-file", "search --claude-md-root", "list", "get")
+# The flags of the parser no route passes. `--limit` changes only how many
+# rows come back, and `list` runs it.
+FLAGS_NOT_RUN = {(("search",), "--limit")}
 # What the disagreement check asks git about the recorded directory, in order.
 RECORDED_DIR_QUESTIONS = (("rev-parse", "--show-toplevel"), ("rev-parse", "--git-common-dir"))
 
@@ -256,14 +267,15 @@ def rig(tmp_path_factory):
         CLAUDE_PROJECT_DIR=str(repo), CLAUDE_CODE_SESSION_ID=CURRENT_SESSION,
         PYTHONPATH=str(sitedir), Q76_READ_LOG=str(read_log), Q76_READ_ROOT=str(config),
     )
-    runs, commands = [], []
+    runs, flags = [], {}
 
     def run(label, *argv, stdin=None, session=CURRENT_SESSION):
-        commands.append(tuple(map(str, argv[:2])) if argv[0] == "project-id" else (str(argv[0]),))
+        command = tuple(map(str, argv[:2])) if argv[0] == "project-id" else (str(argv[0]),)
+        argv = [*map(str, argv), *(() if argv[0] == "project-file" else ("--db-path", str(db)))]
+        flags.setdefault(command, set()).update(word for word in argv if word.startswith("--"))
         git_log.unlink(missing_ok=True)
         done = subprocess.run(
-            [sys.executable, str(CLI), *map(str, argv),
-             *(() if argv[0] == "project-file" else ("--db-path", str(db)))],
+            [sys.executable, str(CLI), *argv],
             cwd=str(repo), env=(given := {**env, "CLAUDE_CODE_SESSION_ID": session}),
             input=stdin, capture_output=True, text=True, timeout=120, check=False,
         )
@@ -293,6 +305,7 @@ def rig(tmp_path_factory):
         for row_id, bucket, session_id in (
             ("l1", "proj", LEGACY_LIVE), ("l2", "proj", LEGACY_LIVE_ELSEWHERE),
             ("l3", "proj", LEGACY_PRUNED), ("o1", OTHER_BUCKET, CURRENT_SESSION),
+            ("a1", AWAY_BUCKET, CURRENT_SESSION),
         ):
             conn.execute(
                 "INSERT INTO memories (id, context, project_id, session_id, created_at, updated_at) "
@@ -320,9 +333,11 @@ def rig(tmp_path_factory):
     run("rekey --candidates", "project-id", "rekey", "--candidates")
     run("rekey", "project-id", "rekey", "--from", "proj", "--to", canonical)
     run("rekey --dry-run", "project-id", "rekey", "--from", "proj", "--to", canonical, "--dry-run")
+    run("rekey --into-another-repository", "project-id", "rekey", "--from", AWAY_BUCKET,
+        "--to", ANOTHER_REPOSITORY, "--apply", "--into-another-repository")
     # Another repository's canonical bucket: a defaulted --to here is this
     # checkout's identity, so --from equal to it would be a no-op success.
-    run("rekey --from (canonical, refused)", "project-id", "rekey", "--from", "example.com/o/other")
+    run("rekey --from (canonical, refused)", "project-id", "rekey", "--from", ANOTHER_REPOSITORY)
     run("delete", "delete", second)
     for label, argv, stdin in (
         ("save", ("save", "--stdin", "--claude-md-root", repo), json.dumps({"context": "x"})),
@@ -352,8 +367,12 @@ def rig(tmp_path_factory):
     # scope it reads is the same.
     run("rekey --from (legacy, explicit --to)", "project-id", "rekey", "--from", "proj",
         "--to", canonical)
+    # Here too, so the bucket's rows are placed in this checkout and the
+    # partial move has rows to plan.
+    run("rekey --only-placed-here", "project-id", "rekey", "--from", "proj", "--to", canonical,
+        "--only-placed-here")
     return {
-        "runs": runs, "commands": commands, "recorded": recorded, "read_log": read_log, "base": base,
+        "runs": runs, "flags": flags, "recorded": recorded, "read_log": read_log, "base": base,
         "documents": documents, "claude_md": claude_md,
         "records": {"legacy live session record": legacy_live,
                     "legacy session record naming another directory": legacy_elsewhere,
@@ -361,9 +380,10 @@ def rig(tmp_path_factory):
     }
 
 
-def _parser_commands() -> set:
+def _parser_flags() -> dict:
     """Every command of the memory CLI's parser, as the words that select
-    it: `("save",)`, `("project-id", "rekey")`."""
+    it (`("save",)`, `("project-id", "rekey")`), with the `--` flags it
+    takes."""
     import argparse
 
     from scripts import cli
@@ -374,21 +394,36 @@ def _parser_commands() -> set:
             if isinstance(action, argparse._SubParsersAction)
         )
 
-    found = set()
+    def flags(parser):
+        return {word for action in parser._actions for word in action.option_strings
+                if word.startswith("--")}
+
+    found = {}
     for name, sub in choices(cli.build_parser()).items():
         try:
-            found |= {(name, inner) for inner in choices(sub)}
+            found.update({(name, inner): flags(leaf) for inner, leaf in choices(sub).items()})
         except StopIteration:
-            found.add((name,))
+            found[(name,)] = flags(sub)
     return found
 
 
 def test_the_rig_runs_every_command_of_the_parser(rig):
     """`ROUTES` is written by hand. RED WHEN the parser gains a command the
     rig does not run, so the leak check never sees it."""
-    commands = _parser_commands()
+    commands = set(_parser_flags())
     assert ("save",) in commands and ("project-id", "rekey") in commands  # the reader finds both levels
-    assert set(rig["commands"]) == commands
+    assert set(rig["flags"]) == commands
+
+
+def test_the_rig_runs_every_flag_of_the_parser(rig):
+    """The flags a route passes are written by hand. RED WHEN a command of the
+    parser takes a flag no route passes and `FLAGS_NOT_RUN` does not name,
+    so the leak check never sees what that flag reads."""
+    known = _parser_flags()
+    assert "--only-placed-here" in known[("project-id", "rekey")]  # the reader finds a leaf's flags
+    not_run = {(command, flag) for command, takes in known.items()
+               for flag in takes - rig["flags"][command] if flag != "--help"}
+    assert not_run == FLAGS_NOT_RUN
 
 
 def test_no_memory_script_starts_work_that_outlives_its_command():
@@ -436,6 +471,13 @@ def test_no_store_work_value_reaches_a_git_command(rig):
 
     # Controls: each marked value was read in this run, and each route that
     # prints rows printed a marked one.
+    # Controls: the applied move moved its row, and the partial move planned
+    # the legacy rows, so each flag's read ran on rows.
+    moved = {label: json.loads(done.stdout)["result"]["memories"] for label, done, _asked in runs
+             if label in ("rekey --into-another-repository", "rekey --only-placed-here")}
+    assert moved == {"rekey --into-another-repository": 1,
+                     "rekey --only-placed-here": len(LEGACY_ROWS)}, moved
+
     silent = [label for label, done, _asked in runs
               if label in ROUTES_THAT_PRINT_ROWS and ROW["context"] not in done.stdout]
     assert silent == [], f"these routes printed no marked row: {silent}"
@@ -443,7 +485,7 @@ def test_no_store_work_value_reaches_a_git_command(rig):
     # The values `update` writes are inputs to that write, not reads, so
     # they are checked for leaks but need no read evidence. The other
     # bucket's mark is its id, which the rekey commands read and print.
-    unread = [value for value in (*ROW_MARKS, *LEGACY_ROWS, FILE_ROW, OTHER_BUCKET)
+    unread = [value for value in (*ROW_MARKS, *LEGACY_ROWS, FILE_ROW, OTHER_BUCKET, AWAY_BUCKET)
               if value not in printed]
     opened = rig["read_log"].read_text(encoding="utf-8") if rig["read_log"].exists() else ""
     unread += [name for name, path in rig["records"].items() if str(path) not in opened]

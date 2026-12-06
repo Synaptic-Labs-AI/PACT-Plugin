@@ -351,6 +351,9 @@ _SUBMODULE_SUPPRESSED: set = set()
 _UNPROVEN_WARNED: set = set()
 # Folder-name buckets of a declined identity already disclosed, (store, bucket).
 _DECLINED_BUCKET_WARNED: set = set()
+# A folder's own bucket that the user-scope setting leaves out, already
+# disclosed: (store, bucket, the setting's id).
+_SETTING_HIDDEN_WARNED: set = set()
 
 
 LEGACY_SCOPE_KEYS = frozenset({
@@ -916,14 +919,20 @@ def _recorded_project_dirs() -> set:
 
 
 def _warn_legacy_excluded(
-    store: str, candidate: str, memories: int, file_paths: int, cause: str
+    store: str, candidate: str, memories: int, file_paths: int, cause: str,
+    target: Optional[str] = None, placed_command: Optional[str] = None,
 ) -> None:
     """Disclose an EXCLUDED legacy bucket, once per process per bucket.
 
-    NO COMMAND IS RENDERED: an excluded bucket has positive evidence of
-    another owner and none of this repository (`decide_bucket`), so a printed
-    move into this id would file that owner's rows here. `cause` is
-    `_unproven_cause`'s clause for the verdict's reason.
+    NO WHOLE-BUCKET COMMAND IS RENDERED: an excluded bucket's own file rows or
+    sessions are evidence of another owner and none of this repository
+    (`decide_bucket`), so a printed move of the bucket into this id would
+    file that owner's rows here. `placed_command`, when given, is the move of
+    only the memories placed here into `target`
+    (`database.placed_memory_split`: such a memory links only file rows in
+    this checkout, filed under another bucket), and is printed as the
+    shared-bucket warning prints it. `cause` is `_unproven_cause`'s clause
+    for the verdict's reason.
     """
     if _LEGACY_NOTICES_QUIET.get():
         return
@@ -934,14 +943,19 @@ def _warn_legacy_excluded(
     logger.warning(
         "legacy project bucket %r holds %d memor%s and %d file path%s, but "
         "%s, and nothing places it here, so it is NOT in this read scope. No "
-        "rekey command is printed: its rows belong where that evidence "
-        "points, and the `project-id show` verb run there can move them.",
+        "%srekey command is printed: its rows belong where that evidence "
+        "points, and the `project-id show` verb run there can move them.%s",
         candidate,
         memories,
         "y" if memories == 1 else "ies",
         file_paths,
         "" if file_paths == 1 else "s",
         cause,
+        "whole-bucket " if placed_command else "",
+        _preview_clause(
+            f"To move only {PLACED_MEMORIES}, preview it with:",
+            candidate, target, placed_command,
+        ) if placed_command else "",
     )
 
 
@@ -987,7 +1001,7 @@ _UNPROVEN_CAUSES = {
     # Rendered by `_foreign_rows_clause`, which names each kind of rival.
     "foreign_rows": "{foreign_rows} of its file rows lie in another checkout",
     "recorded_elsewhere": (
-        "{elsewhere} of its memories were written by sessions recorded at "
+        "{elsewhere} of its memories {were} written by sessions recorded at "
         "another existing folder ({here} by sessions recorded here)"
     ),
     "subfolder_launch": (
@@ -1010,6 +1024,35 @@ _UNPROVEN_CAUSES = {
     "no_session": (
         "no file row places it and no session launched at the root of this "
         "repository or of one of its linked worktrees wrote it"
+    ),
+}
+
+# The clauses that differ when git names no repository for the session's
+# folder (the count `no_repository`, set by `PACTMemory._bucket_verdict`: a
+# canonical user setting or supplied id in a plain folder). Such a folder has
+# no linked worktree and no `description` file, so no session can be dated
+# there and only a file row places a bucket.
+_NO_REPOSITORY_LIMIT = (
+    "git names no repository for this folder, so no session can be dated "
+    "here and only a file row places a bucket"
+)
+_UNPROVEN_CAUSES_NO_REPOSITORY = {
+    "subfolder_launch": (
+        "no file row places it, and the sessions recorded as writing it were "
+        "launched in a subfolder of this folder; " + _NO_REPOSITORY_LIMIT
+    ),
+    "description_newer": (
+        "no file row places it, and the sessions recorded in this folder that "
+        "wrote it do not place it: " + _NO_REPOSITORY_LIMIT
+    ),
+    "undated": (
+        "no file row places it, and the sessions recorded in this folder that "
+        "wrote it have no confirmed start (their journal has no readable "
+        "first event); " + _NO_REPOSITORY_LIMIT
+    ),
+    "no_session": (
+        "no file row places it and no session recorded in this folder or "
+        "below it wrote it"
     ),
 }
 
@@ -1046,21 +1089,26 @@ def _unproven_cause(
     both print it, so they cannot disagree. A
     shared bucket (`foreign_rows` with rows here too) says so in
     parentheses, never with a "so" that the templates' own "so" would
-    double."""
+    double. A true `no_repository` count words the clause for a folder git
+    names no repository for (`_UNPROVEN_CAUSES_NO_REPOSITORY`)."""
     values: Dict[str, Any] = {
         **dict.fromkeys(_SESSION_CENSUS_KEYS, 0),
         **dict.fromkeys(BUCKET_EVIDENCE_KEYS, 0),
         **(counts or {}),
     }
-    clause = (
-        _foreign_rows_clause(values, bucket)
-        if reason == "foreign_rows"
-        else _UNPROVEN_CAUSES[reason].format(**values)
-    )
+    values["were"] = "was" if values["elsewhere"] == 1 else "were"
+    no_repository = bool(values.get("no_repository"))
+    if no_repository and reason in _UNPROVEN_CAUSES_NO_REPOSITORY:
+        # These clauses carry no count, so there is nothing to fill.
+        clause = _UNPROVEN_CAUSES_NO_REPOSITORY[reason]
+    elif reason == "foreign_rows":
+        clause = _foreign_rows_clause(values, bucket)
+    else:
+        clause = _UNPROVEN_CAUSES[reason].format(**values)
     if reason == "foreign_rows" and values["contained_rows"]:
         clause += (
-            f" ({values['contained_rows']} under this repository: the bucket "
-            "is shared)"
+            f" ({values['contained_rows']} under this "
+            f"{'folder' if no_repository else 'repository'}: the bucket is shared)"
         )
     return clause
 
@@ -1156,6 +1204,13 @@ def decide_bucket(
     )
 
 
+def census_is_skipped(evidence: Dict[str, int]) -> bool:
+    """Whether the session census is skipped for a bucket with this file-row
+    evidence (`bucket_evidence`): rows that already show another owner
+    decide the verdict, so `decide_bucket` is given no census (None)."""
+    return bool(evidence["foreign_rows"])
+
+
 def _census_part(verdict: BucketVerdict) -> Optional[Dict[str, int]]:
     """The session census counts of a verdict, or None when it was skipped."""
     if not verdict.sessions_counted:
@@ -1190,13 +1245,17 @@ def _warn_legacy_unproven(
     shared: bool = False,
     placed_command: Optional[str] = None,
     unattributed: int = 0,
+    repository: bool = True,
 ) -> None:
     """Disclose an UNPROVEN legacy bucket, once per process per bucket, with
     the reason it was not read (`_unproven_cause`). A `shared` bucket
-    (`SHARED_BUCKET_REASONS`) gets no runnable command: a move takes every
-    row, the other checkout's too. `unattributed` counts its memories no
-    recorded session wrote, which another checkout with the same folder
-    name may have written."""
+    (`SHARED_BUCKET_REASONS`) gets no whole-bucket command: that move takes
+    every row, the other checkout's too; it gets `placed_command`, the move
+    of only the memories placed here, when there is one. `unattributed`
+    counts its memories no recorded session wrote, which another checkout
+    with the same folder name may have written. `repository` False (git
+    names no repository for the session's folder) says "this folder's"
+    where the text says "this repository's"."""
     if _LEGACY_NOTICES_QUIET.get():
         return
     key = (store, candidate)
@@ -1206,20 +1265,22 @@ def _warn_legacy_unproven(
     if unattributed and not shared:
         # This warning states the count, so a rekey run's note does not again.
         _UNPROVEN_WARNED.add((store, candidate, "unproven_unattributed"))
+    whose = "this repository's" if repository else "this folder's"
     logger.warning(
         "legacy project bucket %r holds %d memor%s and %d file path%s, but "
         "%s, so it is NOT in this read scope: its folder name alone does not "
-        "show that the rows are this repository's.%s",
+        "show that the rows are %s.%s",
         candidate,
         memories,
         "y" if memories == 1 else "ies",
         file_paths,
         "" if file_paths == 1 else "s",
         cause,
+        whose,
         (
             " Its rows include another checkout's, and a move takes the whole "
             "bucket, that checkout's rows with it: move it only with the "
-            "user's approval that every row is this repository's, passing "
+            f"user's approval that every row is {whose}, passing "
             "--from-another-repository to `project-id rekey`."
             + (
                 _preview_clause(
@@ -1235,7 +1296,7 @@ def _warn_legacy_unproven(
                 "and may have been written by a different checkout with the same "
                 "folder name: "
                 "a move takes them with the bucket, so move it only with the "
-                "user's approval that every row is this repository's."
+                f"user's approval that every row is {whose}."
                 if unattributed
                 else ""
             ) + _preview_clause(
@@ -1347,7 +1408,7 @@ def _note_case_variant_id(store: str, bucket: str, scope: str, memories: int) ->
 def _note_earlier_canonical(
     store: str, bucket: str, scope: str, memories: int, linked: int,
     command: Optional[str], in_submodules: int = 0, by_sessions: int = 0,
-    unattributed: int = 0, origin_named: bool = False,
+    unattributed: int = 0, origin_named: bool = False, pinned_over: bool = False,
 ) -> None:
     """Name, once per process, a canonical bucket that may be this repository
     under an earlier id (`PACTMemory._earlier_canonical_buckets`), with the
@@ -1359,8 +1420,10 @@ def _note_earlier_canonical(
     recorded at this checkout, and `unattributed` those no recorded session
     wrote. `origin_named` is for the bucket this checkout's own origin names
     while a pin gives the checkout another id and nothing places its rows
-    here: it is named with no command. A bucket with no memories is
-    not named."""
+    here: it is named with no command. `pinned_over` is for that same
+    origin-named bucket when file rows or sessions do place it here: it is
+    named as the id the pin overrides, with its command, never as an earlier
+    name. A bucket with no memories is not named."""
     if _LEGACY_NOTICES_QUIET.get() or not memories:
         return
     key = (store, bucket, scope)
@@ -1382,6 +1445,12 @@ def _note_earlier_canonical(
             scope,
         )
         return
+    # WHAT THE BUCKET IS TO THIS CHECKOUT: the id its own origin names, which
+    # the pin overrides, or else a possible earlier id.
+    pinned = (
+        f"It is the id this checkout's own origin names, and the pin gives "
+        f"this checkout the id {scope!r} instead"
+    )
     if in_submodules:
         logger.warning(
             "project bucket %r holds %d memor%s, %d linked to files in this "
@@ -1389,25 +1458,24 @@ def _note_earlier_canonical(
             "checkout was cloned). %d of its file rows %s in a submodule of "
             "this checkout, so it may be that submodule's bucket, and a "
             "whole-bucket rekey would move those rows too, so no rekey command "
-            "is offered. It may be this repository under an earlier id, but it "
-            "is not this checkout's id %r, so it is NOT in this read scope.",
+            "is offered. %s, so it is NOT in this read scope.",
             bucket,
             memories,
             "y" if memories == 1 else "ies",
             linked,
             in_submodules,
             "lies" if in_submodules == 1 else "lie",
-            scope,
+            pinned if pinned_over else (
+                "It may be this repository under an earlier id, but it is not "
+                f"this checkout's id {scope!r}"
+            ),
         )
         return
     if by_sessions and not linked:
         logger.warning(
             "project bucket %r holds %d memor%s, %d written by sessions recorded "
-            "at this checkout and none by sessions recorded at another%s, and its "
-            "name shares this checkout's host and its owner or repository name. "
-            "It may be an earlier name of this repository (a rename or "
-            "transfer), but it is not this checkout's id %r, so it is NOT in "
-            "this read scope.%s",
+            "at this checkout and none by sessions recorded at another%s%s, so "
+            "it is NOT in this read scope.%s",
             bucket,
             memories,
             "y" if memories == 1 else "ies",
@@ -1417,7 +1485,11 @@ def _note_earlier_canonical(
                 "so nothing shows they are this repository's"
                 if unattributed else ""
             ),
-            scope,
+            ". " + pinned if pinned_over else (
+                ", and its name shares this checkout's host and its owner or "
+                "repository name. It may be an earlier name of this repository "
+                f"(a rename or transfer), but it is not this checkout's id {scope!r}"
+            ),
             _preview_clause(
                 "If its rows are this repository's, preview the move with:",
                 bucket, scope, command,
@@ -1427,14 +1499,16 @@ def _note_earlier_canonical(
     logger.warning(
         "project bucket %r holds %d memor%s, %d linked to files in this "
         "checkout (at least one saved after this checkout was cloned), and "
-        "none of its file rows names an existing file outside it. It may be this repository under "
-        "an earlier id, but it is not this checkout's id %r, so it is NOT in "
-        "this read scope.%s",
+        "none of its file rows names an existing file outside it. %s, so it "
+        "is NOT in this read scope.%s",
         bucket,
         memories,
         "y" if memories == 1 else "ies",
         linked,
-        scope,
+        pinned if pinned_over else (
+            "It may be this repository under an earlier id, but it is not "
+            f"this checkout's id {scope!r}"
+        ),
         _preview_clause(
             "If its rows are this repository's, preview the move with:",
             bucket, scope, command,
@@ -1561,8 +1635,7 @@ _REDIRECT_WORK_TREE_REMEDY = (
 def _folded_payload_project(payload_id: Any) -> Any:
     """A caller's `project_id` through `database.folded_github_id`, the fold
     a rekey target takes too. Raises PayloadIdRefusedError for a value it
-    refuses: a `/` and a `;` anywhere (any host), or a port-less github.com
-    value that is not owner/repo; and for a url typed as an id
+    refuses (see its docstring), and for a url typed as an id
     (`validate_project_id_for_write`). Both are refused here, before the
     folder-name bucket guard, so a url is bad input in every checkout and
     never reads as a refused write into a folder-name bucket."""
@@ -2442,7 +2515,7 @@ def _notice_registries() -> tuple:
     return (
         _EXCLUSION_WARNED, _REMOTE_HELPER_WARNED, _EARLIER_CANONICAL_WARNED,
         _CASE_VARIANT_WARNED, _SUBMODULE_SUPPRESSED, _UNPROVEN_WARNED,
-        _DECLINED_BUCKET_WARNED,
+        _DECLINED_BUCKET_WARNED, _SETTING_HIDDEN_WARNED,
     )
 
 
@@ -3628,9 +3701,8 @@ class LegacyBucketWriteRefusedError(ValueError):
 
 class PayloadIdRefusedError(ValueError):
     """A save or update payload's `project_id` that the payload fold refuses
-    (`_folded_payload_project`): an id holding a `/` and a `;` anywhere, on
-    any host, or a port-less github.com id that is not owner/repo of GitHub
-    names. Invalid input: the CLI reports it as `INVALID_INPUT`, exit 2, with
+    (`_folded_payload_project`; `database.folded_github_id` lists what it
+    refuses). Invalid input: the CLI reports it as `INVALID_INPUT`, exit 2, with
     no field list, and the message names the rule, never the value."""
 
 
@@ -3711,9 +3783,8 @@ class PACTMemory:
             ValueError: If a SUPPLIED `project_id` or `session_id` is not a
                 non-empty string free of control characters and lone
                 surrogates, or a supplied `project_id` is one the payload
-                fold refuses (`database.folded_github_id`): a `/` and a `;`
-                anywhere in it, or a port-less github.com id that is not
-                owner/repo (`github.com/Acme`). A supplied github.com id is
+                fold refuses (`database.folded_github_id` lists what it
+                refuses, `github.com/Acme` among them). A supplied github.com id is
                 folded as a pin is (`github.com/Acme/Widget` becomes
                 `github.com/acme/widget`). A falsy supplied value still means "auto-detect"
                 — the guard sits INSIDE the truthy branch, so
@@ -4542,10 +4613,13 @@ class PACTMemory:
                         override_ignored=ignored_setting, identity_root=None,
                     )
                 if user_setting is not None:
-                    # THE PRE-CHANGE VALUE IS STILL COMPUTABLE, so it must be
-                    # carried. Dropping it would silently strand every row
-                    # filed under the folder name (the union has no legacy
-                    # candidate to widen to) and would make
+                    # THE PRE-CHANGE VALUE IS STILL COMPUTABLE, so it is
+                    # carried. It names the rows filed under the folder name:
+                    # a canonical setting judges that bucket as its legacy
+                    # candidate, and a folder-name setting other than the
+                    # folder's own name leaves it out of every read and names
+                    # it once with its row count
+                    # (`_setting_hidden_bucket`). Dropping it would also make
                     # `detect_project_basename()` return None, which makes the
                     # backlog writer refuse to write at all.
                     # `_find_project_root` falls back to the cwd itself, which
@@ -4712,10 +4786,13 @@ class PACTMemory:
 
         A store that exists is only read, so the initialization runs inside
         the read scope: no schema DDL, no column migration and no embedding
-        migration. The one write it may make is the embedding catch-up adding
-        vector rows for memories not yet embedded, and only into a vector
-        table that already exists at the current dimension; otherwise the
-        catch-up is postponed to the first call outside the scope. An absent
+        migration. The only writes it may make are the embedding catch-up's
+        three, each for the projects this read covers and only into a vector
+        table that already exists at the current dimension: it adds vector
+        rows for memories not yet embedded, moves a vector a rekey left under
+        its memory's old project id to the new one, and removes vectors whose
+        memory is gone. Otherwise the catch-up is postponed to the first call
+        outside the scope. An absent
         store reaches a read verb only on
         the derived route (see `_schema_present`), where the first memory
         operation creates the store and its schema, so that call runs outside
@@ -4806,9 +4883,13 @@ class PACTMemory:
         here: set = set()
         sessions = (
             None
-            if evidence["foreign_rows"]
+            if census_is_skipped(evidence)
             else _legacy_session_census(connection, bucket, roots, common, own, here_sessions=here)
         )
+        # NO COMMON DIR means git names no repository for the identity root:
+        # the count words the notices for a folder (`_unproven_cause`). It is
+        # in no stdout record (`_evidence_part` and `_census_part` pick keys).
+        evidence["no_repository"] = int(common is None)
         verdict = decide_bucket(evidence, sessions)
         self._verdict_here = (bucket, frozenset(here))
         if in_pass:
@@ -4888,6 +4969,56 @@ class PACTMemory:
         return {"id": unplaced[0], "memory_count": unplaced[1]}
 
     @_with_store_scope
+    def setting_hidden_folder_bucket(self) -> Optional[Dict[str, Any]]:
+        """`{"id", "memory_count"}` for this folder's own folder-name bucket
+        when the user-scope `project_id` setting gives the folder another
+        folder-name id, as the last read found it (`_setting_hidden_bucket`);
+        else None. That bucket is not read and has no rekey command."""
+        hidden = getattr(self, "_setting_hidden_folder", None)
+        if not hidden:
+            return None
+        return {"id": hidden[0], "memory_count": hidden[1]}
+
+    def _setting_hidden_bucket(self, legacy: str, scope: str) -> Optional[Tuple[str, int]]:
+        """`(bucket, memory count)` for `legacy`, this folder's own
+        folder-name bucket, when it holds memories, else None; the caller
+        asks only when the user-scope `project_id` setting gives the folder
+        the different folder-name id `scope`. The bucket is not judged and
+        never read (`_folder_name_gated`), so it is named once per process
+        with its count and with no rekey command. An absent store answers
+        None; a store that is present and cannot be read raises
+        `StoreFaultError`; any other failure answers None."""
+        store = str(self._db_path or resolve_db_path())
+        if _store_stat_key(store) is None:
+            return None
+        try:
+            census = _pass_bucket_census(store)
+        except StoreFaultError:
+            # A store that is present and unreadable is a fault, not "no bucket".
+            raise
+        except Exception:  # noqa: BLE001 — a disclosure never fails the read
+            return None
+        count = census.get(legacy, 0)
+        if not count:
+            return None
+        key = (store, legacy, scope)
+        if key not in _SETTING_HIDDEN_WARNED and not _LEGACY_NOTICES_QUIET.get():
+            _SETTING_HIDDEN_WARNED.add(key)
+            logger.warning(
+                "this folder's own folder-name bucket %r holds %d memor%s, but "
+                "the user-scope `project_id` setting gives this folder the id "
+                "%r instead, so that bucket is NOT in this read scope. No rekey "
+                "command is offered: a folder-name bucket is shared by every "
+                "folder of that name, and a read under this setting does not "
+                "judge which folder its rows belong to.",
+                legacy,
+                count,
+                "y" if count == 1 else "ies",
+                scope,
+            )
+        return legacy, count
+
+    @_with_store_scope
     def identity_decline_report(self) -> Optional[Dict[str, Any]]:
         """Why this session's reads return nothing, for a caller's stdout:
         None when a project id resolved, else `{decline_reason, folder_bucket,
@@ -4962,7 +5093,8 @@ class PACTMemory:
         that moves it into `scope`. Two more buckets are named the same
         way: one sessions recorded at this checkout alone wrote
         (`_may_be_earlier_name`), and the one this checkout's own origin names
-        while a pin gives it another id, each unless
+        while a pin gives it another id (named as the id the pin overrides,
+        not as an earlier one), each unless
         an existing file row outside this checkout rules it out. Every other
         bucket stays silent. A store that
         cannot be read (`sqlite3.Error`, `OSError`, `StoreFaultError`) answers
@@ -5003,6 +5135,8 @@ class PACTMemory:
         counts: Dict[str, Tuple[int, int, int]] = {}
         by_sessions: Dict[str, Tuple[int, int]] = {}
         origin_named: Optional[Tuple[str, int]] = None
+        # The id this checkout's own origin names while a pin overrides it.
+        overridden: Optional[str] = None
         try:
             with _legacy_probe_context(store, conn) as (connection, _reason):
                 if connection is not None:
@@ -5139,7 +5273,6 @@ class PACTMemory:
                     # THE ID THIS CHECKOUT'S OWN ORIGIN NAMES, UNDER A PIN: rows
                     # saved before the pin sit there. It is judged by the same
                     # session evidence whatever its name.
-                    overridden = None
                     if self._project_id_source == "override file":
                         if roots is None:
                             roots, common = self._legacy_gate_roots(root)
@@ -5216,7 +5349,7 @@ class PACTMemory:
             sessions_here, unattributed = by_sessions.get(bucket, (0, 0))
             _note_earlier_canonical(
                 store, bucket, scope, memories, linked, command, in_submodules,
-                sessions_here, unattributed,
+                sessions_here, unattributed, pinned_over=bucket == overridden,
             )
         if origin_named is not None:
             _note_earlier_canonical(
@@ -5264,7 +5397,9 @@ class PACTMemory:
         judged and may be moved into it. Not for the sources the user chose and
         no repository controls: a supplied id, the user-scope `project_id`
         setting, and a HOME landing. A folder-name id's own bucket is never
-        judged.
+        judged. Under the user setting the pre-change bucket is left out of
+        every read and named once with its row count
+        (`_setting_hidden_bucket`); the other two sources get no such notice.
         """
         return (
             self._project_id_source not in ("supplied", "user setting")
@@ -5419,6 +5554,7 @@ class PACTMemory:
         self._legacy_verdict = None
         self._earlier_canonical = {}
         self._unplaced_origin = None
+        self._setting_hidden_folder = None
         self._case_variants = {}
         self._read_gate_roots = None
         self._declined_legacy = None
@@ -5443,6 +5579,12 @@ class PACTMemory:
             # into as before this change, shared with any same-name folder.
             legacy = self._legacy_project_basename
             if not legacy or legacy == scope or not self._folder_name_gated():
+                # UNDER THE USER SETTING the folder's own old bucket (its
+                # pre-change name, when the setting names another id) is not
+                # judged, so it is named once with its row count. The scope
+                # is the setting's id alone either way.
+                if legacy and legacy != scope and self._project_id_source == "user setting":
+                    self._setting_hidden_folder = self._setting_hidden_bucket(legacy, scope)
                 return (scope,)
             # A FOLDER-NAME ID WITH A DIFFERENT PRE-CHANGE NAME (a
             # `--separate-git-dir` checkout: the old resolver named it after
@@ -5636,8 +5778,9 @@ class PACTMemory:
                     # DISTINCT PATHS, not rows: one path can carry a row in
                     # each bucket of a union.
                     file_paths=file_paths,
-                    # An EXCLUDED bucket has another owner, so it gets no
-                    # runnable command anywhere.
+                    # A bucket holding another checkout's rows gets no
+                    # whole-bucket command on any surface: its command is the
+                    # placed-only move, or None when no memory is placed here.
                     rekey=(
                         placed_command
                         if foreign_held
@@ -5664,6 +5807,7 @@ class PACTMemory:
                     _warn_legacy_excluded(
                         store, candidate, memory_count, file_paths or 0,
                         _unproven_cause(verdict.reason, verdict.counts, candidate),
+                        target=scope, placed_command=placed_command,
                     )
                 elif state_name == "unproven":
                     _warn_legacy_unproven(
@@ -5673,6 +5817,7 @@ class PACTMemory:
                         placed_command=placed_command,
                         unattributed=verdict.counts.get("unattributed", 0)
                         if verdict.sessions_counted else 0,
+                        repository=not verdict.counts.get("no_repository"),
                     )
                 elif state_name == "included_unverified" and verdict.counts["unattributed"]:
                     _warn_legacy_unattributed(store, candidate, scope, verdict.counts)
@@ -5955,13 +6100,16 @@ class PACTMemory:
         One of `SyncResult`'s reasons: `wrote`, `refused`, `suppressed`,
         `unresolved`, `missing`, `failed`, `no_window` or `uncertain`, plus
         `empty` on the sync() path (this project has no records; the file was
+        not touched), `kept` on the sync() path (this project has no records
+        and the section holds an entry the sync may not clear; the file was
         not touched) and `root_unknown` when a retrieved-context sync could
         not identify the project's memory root.
         None means no such write has run yet on this instance, or the most
         recent search did not sync (no results, or `sync_to_claude=False`).
 
-        THIS LIST IS THE REACHABLE SET AND NOT THE FULL ENUM. `empty` never
-        arrives from a save, and `suppressed` never arrives from a sync. A
+        THIS LIST IS THE REACHABLE SET AND NOT THE FULL ENUM. `empty` and
+        `kept` never arrive from a save, and `suppressed` never arrives from
+        a sync. A
         reader who takes this list for the enum will look for a case that
         cannot arrive on the path they are reading.
 
@@ -7864,7 +8012,9 @@ class PACTMemory:
         ambiguous match or a submodule's suppressed name, or an earlier
         canonical id), a section whose every entry's Memory ID names a row of
         a hidden bucket is rewritten with no entries (`wrote`), so it never
-        shows what reads no longer return.
+        shows what reads no longer return; a section holding an entry this
+        sync may not clear (one with no Memory ID, or the id of a row no
+        hidden bucket holds) is left untouched and reported as `kept`.
 
         Refuses (raises ProjectScopeDisagreementError, status `refused`) when
         CLAUDE_PROJECT_DIR and the session record disagree — UNLESS the caller
@@ -7950,10 +8100,11 @@ class PACTMemory:
             # NO ROWS, AND THIS READ HIDES A BUCKET OF THIS CHECKOUT (`hidden`):
             # a section whose every entry's Memory ID names a row of a bucket
             # this read hides shows what reads no longer return, so it is
-            # rewritten with none. Any other section (no entry, an entry with
-            # no id or another bucket's id, as in a committed CLAUDE.md on a
-            # new clone), and a refused or failed rewrite, leave the file as
-            # it is: `empty`.
+            # rewritten with none (`wrote`). A section holding an entry with
+            # no id or another bucket's id (as in a committed CLAUDE.md on a
+            # new clone) is left as it is and reported as `kept`. A file with
+            # no section or no entry, and a refused or failed rewrite, leave
+            # the file as it is too: `empty`.
             store = str(self._db_path or resolve_db_path())
 
             def entries_from_hidden_bucket(existing: List[str]) -> bool:
@@ -8086,12 +8237,14 @@ class PACTMemory:
         # NO IDENTITY MEANS NO STATUS QUERY. Both the memory count and the graph
         # stats report WHOLE-STORE numbers when the id is None, so an unguarded
         # report would present every project's counts as this session's. The
-        # guard sits AFTER _ensure_ready() (capabilities and the catch-up
-        # report are process facts and stay meaningful) and BEFORE
+        # guard sits AFTER _ensure_ready_for_read() (capabilities and the
+        # catch-up report are process facts and stay meaningful) and BEFORE
         # db_connection(), so THIS METHOD performs no status query and opens
-        # no store connection. It is NOT "no store work": _ensure_ready() runs
-        # first and may do store work itself, including a whole-store
-        # embedding catch-up on the process's first memory surface.
+        # no store connection. It is NOT "no store work":
+        # _ensure_ready_for_read() runs first and may do store work itself:
+        # on a store that exists, the embedding catch-up for the projects
+        # this read covers; on the derived route with no store yet, the
+        # store's creation.
         #
         # WHAT ZERO HERE GUARANTEES: every counter in `graph_stats`.
         # All five are project-scoped — `files`, `file_paths`, `memories`,

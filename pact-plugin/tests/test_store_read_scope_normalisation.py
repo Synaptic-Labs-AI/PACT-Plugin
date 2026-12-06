@@ -188,7 +188,7 @@ def _gate(store, bucket, roots, **kwargs):
 
     with db_connection(store) as conn:
         evidence = bucket_evidence(conn, bucket, roots, **kwargs)
-    sessions = None if evidence["foreign_rows"] else {}
+    sessions = None if memory_api.census_is_skipped(evidence) else {}
     return memory_api.decide_bucket(evidence, sessions).state, evidence
 
 
@@ -396,3 +396,38 @@ class TestALinkedWorktreesSubmoduleIsItsOwn:
         store = _gate_store(outside_repo, "super", stray / "x.py")
         outcome, detail = _gate(store, "super", [superproject], root_common=common)
         assert outcome == "unproven" and detail["contained_rows"] == 0, detail
+
+
+@pytest.mark.parametrize(("row_in", "skipped"), [
+    ("another-checkout", True),
+    ("this-root", False),
+    ("nested-checkout", False),
+])
+def test_the_session_census_is_skipped_only_when_file_rows_show_another_owner(
+    outside_repo, monkeypatch, row_in, skipped
+):
+    """`_gate` gives `decide_bucket` no census exactly when a read does
+    (`memory_api.census_is_skipped`). another-checkout: the bucket's row
+    lies in a different checkout of the same folder name, a rival owner by
+    file rows, so the census is skipped and the read reports no session
+    counts. this-root and nested-checkout (a row in a checkout nested in
+    the root is no rival owner): the census runs. RED WHEN the rule runs the census for a bucket
+    with a foreign row, or skips it for one with none."""
+    from fixtures.identity_git import make_repo
+    from scripts import memory_api
+    from scripts.database import bucket_evidence, db_connection
+
+    root = make_repo(outside_repo / "proj", remote="https://github.com/o/proj.git")
+    where = {
+        # A rival owner is a checkout with the bucket's own folder name.
+        "another-checkout": lambda: make_repo(outside_repo / "elsewhere" / "proj") / "x.py",
+        "this-root": lambda: root / "x.py",
+        "nested-checkout": lambda: make_repo(root / "vendor" / "other") / "x.py",
+    }[row_in]()
+    store = _gate_store(outside_repo, "proj", where)
+    with db_connection(store) as conn:
+        evidence = bucket_evidence(conn, "proj", [root])
+    assert bool(evidence["foreign_rows"]) is (row_in == "another-checkout"), evidence  # control: the shape
+    assert memory_api.census_is_skipped(evidence) is skipped
+    _scopes, state = _read_scope(monkeypatch, root, store)
+    assert (state["sessions"] is None) is skipped, state

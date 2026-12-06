@@ -18,10 +18,11 @@ from pathlib import Path
 
 import pytest
 
-# The one logging git the backlog tests share, and their repeated-question
-# reader. `_logging_git` below is this module's own: it puts the wrapper on a
-# child process's PATH, where test_backlog's sets this process's.
-from test_backlog import _git_wrapper, _repeated
+# The logging git and the repeated-question reader the backlog tests share.
+# `_logging_git` below is this module's own: it puts the wrapper on a child
+# process's PATH, where test_backlog's sets this process's.
+from helpers import logging_git_wrapper as _git_wrapper
+from helpers import repeated_questions as _repeated
 
 BACKLOG = Path(__file__).resolve().parent.parent / "hooks" / "shared" / "backlog.py"
 

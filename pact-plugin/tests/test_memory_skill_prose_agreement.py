@@ -43,14 +43,20 @@ def _flatten(text: str) -> str:
 
 
 def _body_lines(path: Path) -> list:
-    """The file's lines with every markdown heading line removed. A heading
+    """The file's lines with every markdown heading line removed
+    (`_text_body_lines`)."""
+    return _text_body_lines(path.read_text(encoding="utf-8"))
+
+
+def _text_body_lines(text: str) -> list:
+    """The lines of `text` with every markdown heading line removed. A heading
     is a `#` run indented by at most three spaces: deeper is an indented code
     line. A line inside a code fence (``` or ~~~) is kept whatever it starts
     with: a `#` there is a shell comment, not a heading. A fence closes only
     on a line of its own marker with nothing after it: the other marker, or
     its own marker followed by a word, is fence content."""
     lines, fence = [], None
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         stripped = line.lstrip()
         marker = next((m for m in ("```", "~~~") if stripped.startswith(m)), None)
         if fence is None and marker is not None:
@@ -1038,8 +1044,10 @@ class TestRekeyRemediesNameTheirTarget:
         row = _table_row(SKILL, _flatten(
             "project-id rekey --from=<id> [--to=<canonical>] [--dry-run] [--apply] [--into-another-repository] "
             "[--from-another-repository] [--only-placed-here], or project-id rekey --candidates alone"))
-        example = row[row.index('{"from":'):]
-        documented = set(re.findall(r'"([a-z_]+)":', example[:example.index("}")]))
+        # To the row's LAST brace: the example is the row's last cell, and a
+        # cut at the first one would drop every key after a nested object.
+        example = row[row.index('{"from":'):row.rindex("}")]
+        documented = set(re.findall(r'"([a-z_]+)":', example))
         assert {"from", "vectors_moved", "legacy_verdict"} <= documented, documented  # control
         assert documented <= set(present), sorted(documented - set(present))
 

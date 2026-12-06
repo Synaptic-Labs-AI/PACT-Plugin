@@ -413,6 +413,14 @@ class TestExtensionLoadingIsTurnedBackOff:
         # and that call's load would turn loading off again and hide a leak
         # at the first site, so it is replaced here.
         api = memory_api.PACTMemory
+        loads = []
+        real_load = memory_api.load_sqlite_vec
+
+        def _spy(connection):
+            loads.append(connection)
+            real_load(connection)
+
+        monkeypatch.setattr(memory_api, "load_sqlite_vec", _spy)
         if path == "drop-vector":
             api._drop_existing_vector(conn, "m1", commit=False)
         elif path == "partition-check":
@@ -420,8 +428,13 @@ class TestExtensionLoadingIsTurnedBackOff:
         else:
             monkeypatch.setattr(api, "_drop_existing_vector",
                                 staticmethod(lambda *a, **k: True))
+            # `db_path=None` resolves the store from the working directory.
+            monkeypatch.chdir(tmp_path)
             api(db_path=None)._store_embedding(
                 conn, "m1", {"id": "m1", "context": "x", "project_id": "proj"})
+        # Control: the path loaded sqlite-vec on this connection, so loading
+        # being off afterwards is a measurement of that load.
+        assert loads == [conn]
         assert not _extension_loading_enabled(conn)
 
     def test_the_embedding_migration_leaves_loading_disabled(

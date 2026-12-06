@@ -696,8 +696,9 @@ def test_an_earlier_name_written_by_sessions_here_is_named(tmp_path, monkeypatch
     assert len(notes) == 1 and repr(old) in notes[0] and "project-id rekey" in notes[0], notes
     assert old in memory._earlier_canonical, memory._earlier_canonical
     _fresh(monkeypatch, repo)
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as listed:
         main(["list", "--db-path", str(store)])
+    assert listed.value.code == 0
     envelope = json.loads(capfd.readouterr().out)
     assert [entry["id"] for entry in envelope["earlier_ids"]] == [old], envelope
     _fresh(monkeypatch, repo)
@@ -844,3 +845,69 @@ def test_the_earlier_name_notice_counts_memories_no_session_wrote(tmp_path, monk
         "20 of its memories came from no recorded session, so nothing shows "
         "they are this repository's"
     ) in notes[0], notes
+
+
+# ---------------------------------------------------------------------------
+# The bucket this checkout's own origin names, when a pin gives another id
+# ---------------------------------------------------------------------------
+
+PINNED = "example.org/team/pinned"
+OLDER = "github.com/acme/older"
+
+
+@pytest.mark.parametrize(("placed_by", "bucket", "origin_named"), [
+    ("sessions", OLD, True),
+    ("file", OLD, True),
+    ("file", OLDER, False),
+], ids=["origin-id-by-sessions", "origin-id-by-file", "another-id-by-file"])
+def test_the_origin_named_bucket_a_pin_overrides_is_not_called_an_earlier_name(
+    tmp_path, monkeypatch, caplog, capfd, placed_by, bucket, origin_named
+):
+    """A pin gives this checkout an id other than the one its origin names,
+    and the origin-named bucket's rows are placed here (by sessions recorded
+    here, or by a file row linked after the clone). The read names it once
+    as the id the origin names, which the pin overrides, with its rekey
+    command, and list carries it in earlier_ids. another-id-by-file: a
+    different canonical bucket placed the same way under the same pin keeps
+    the earlier-id wording. RED WHEN the origin-named bucket is called an
+    earlier id or name of this repository (nothing was renamed), when the
+    other bucket takes the pin wording, or when either loses its notice,
+    its command or its earlier_ids entry."""
+    from fixtures.identity_git import seed_session_evidence, write_common_dir_override
+    from scripts.cli import main
+
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote=f"https://{OLD}.git")
+    write_common_dir_override(repo, PINNED)
+    (repo / "a.py").write_text("x\n", encoding="utf-8")
+    if placed_by == "sessions":
+        record = seed_session_evidence(tmp_path / "home" / ".claude", repo, "s-here")
+        started = datetime.fromisoformat(json.loads(record.read_text(encoding="utf-8"))["started_at"])
+        store = _session_store(
+            tmp_path, [("m1", bucket, "s-here")], stamp=(started + timedelta(seconds=1)).isoformat()
+        )
+    else:
+        store = tmp_path / "m.db"
+        with db_connection(store) as conn:
+            ensure_initialized(conn)
+            _memory(conn, "m1", bucket, _later(), repo / "a.py")
+            conn.commit()
+    _fresh(monkeypatch, repo)
+    with caplog.at_level(logging.WARNING):
+        memory = PACTMemory(session_id="s", db_path=store)
+        assert memory._read_project_scopes() == (PINNED,)
+    (note,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith(f"project bucket {bucket!r}")]
+    pin_wording = (
+        "It is the id this checkout's own origin names, and the pin gives this checkout the id "
+        f"{PINNED!r} instead, so it is NOT in this read scope."
+    )
+    assert (pin_wording in note) is origin_named, note
+    assert ("earlier" in note) is not origin_named, note
+    assert "rename" not in note, note
+    assert f"project-id rekey --from={bucket} --to={PINNED}" in note, note
+    _fresh(monkeypatch, repo)
+    with pytest.raises(SystemExit) as listed:
+        main(["list", "--db-path", str(store)])
+    assert listed.value.code == 0
+    envelope = json.loads(capfd.readouterr().out)
+    assert [entry["id"] for entry in envelope["earlier_ids"]] == [bucket], envelope

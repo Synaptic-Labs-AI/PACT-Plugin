@@ -19,12 +19,14 @@ there; the suite's conftest then runs that module's tests under
 """
 
 import ast
+import functools
 from pathlib import Path
 
 from fixtures.sqlite_copy_probe import ALLOWED, STDLIB_SQLITE3, CopyProbe, allowed_module
 
 TESTS = Path(__file__).resolve().parent
 SCRIPTS = TESTS.parent / "skills" / "pact-memory" / "scripts"
+HOOKS = TESTS.parent / "hooks"
 MEMORY_MODULES = frozenset(path.stem for path in SCRIPTS.glob("*.py")) - {"__init__"}
 # Memory scripts some tests import by their bare name (the scripts directory is
 # on sys.path); the generic names (`config`, `cli`, `search`) are left out,
@@ -90,29 +92,56 @@ def _store_helpers(directory=None):
     return found
 
 
-def _reads_the_store(tree, store_fixtures=None, store_helpers=None):
+def _imports_the_memory_scripts(module, name):
+    parts = module.split(".")
+    return parts[0] == "scripts" and (
+        (len(parts) > 1 and parts[1] in MEMORY_MODULES) or name in MEMORY_MODULES
+    )
+
+
+@functools.lru_cache(maxsize=None)
+def _store_hooks(directory=None):
+    """The hook modules that import the memory scripts anywhere, a function
+    body included (`shared.backlog` imports `scripts.memory_api` where it
+    writes), each named as a test imports it: its dotted path below
+    `directory`, the plugin's `hooks/` by default."""
+    directory = HOOKS if directory is None else directory
+    found = set()
+    for path in directory.rglob("*.py"):
+        if "__pycache__" in path.parts:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        if any(_imports_the_memory_scripts(module, name) for module, name in _imports(tree)):
+            found.add(".".join(path.relative_to(directory).with_suffix("").parts))
+    return frozenset(found)
+
+
+def _reads_the_store(tree, store_fixtures=None, store_helpers=None, store_hooks=None):
     """A module reads the store when it imports the memory scripts, a
-    fixtures module that does, or a name of a support module that does
-    (`_store_helpers`; the whole module imported counts). NOT COVERED,
-    kept as a stated limit: a store reached only through a conftest fixture
-    argument. This reader follows imports, and a fixture argument is not
-    one."""
+    fixtures module that does, a name of a support module that does
+    (`_store_helpers`; the whole module imported counts), or a hook module
+    that does (`_store_hooks`). NOT COVERED, kept as stated limits: a store
+    reached only through a conftest fixture argument (this reader follows
+    imports, and a fixture argument is not one), and a store reached through
+    a hook module that imports no memory script itself and gets there through
+    another hook module."""
     if store_fixtures is None:
         store_fixtures = _store_fixtures()
     if store_helpers is None:
         store_helpers = _store_helpers()
+    if store_hooks is None:
+        store_hooks = _store_hooks()
     if _imports_a_store_fixture(tree, store_fixtures):
         return True
     for module, name in _imports(tree):
+        if module in store_hooks or (name is not None and f"{module}.{name}" in store_hooks):
+            return True
         reaching = store_helpers.get(module)
         if reaching and (name is None or "*" in reaching or name in reaching):
             return True
-        parts = module.split(".")
-        if parts[0] == "scripts" and (
-            (len(parts) > 1 and parts[1] in MEMORY_MODULES) or name in MEMORY_MODULES
-        ):
+        if _imports_the_memory_scripts(module, name):
             return True
-        if len(parts) == 1 and module in BARE_MEMORY_MODULES:
+        if "." not in module and module in BARE_MEMORY_MODULES:
             return True
     return False
 
@@ -231,6 +260,38 @@ def test_the_guard_sees_a_store_reached_through_a_support_module(tmp_path):
     for source, offends in cases.items():
         tree = ast.parse(source)
         assert (_reads_the_store(tree, frozenset(), helpers) and _imports_stdlib_sqlite3(tree)) is offends, source
+
+
+def test_the_guard_sees_a_store_reached_through_a_hook_module(tmp_path):
+    """RED WHEN a module that imports a hook module that imports the memory
+    scripts (in any import shape, the hook's import inside a function
+    included) and the standard `sqlite3` escapes, or a hook module that
+    never imports them is counted."""
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "writer.py").write_text(
+        "def save():\n    from scripts import memory_api\n    return memory_api\n"
+    )
+    (tmp_path / "shared" / "reader.py").write_text("import json\n")
+    (tmp_path / "top_hook.py").write_text("from scripts.database import db_connection\n")
+    hooks = _store_hooks(tmp_path)
+    assert hooks == {"shared.writer", "top_hook"}
+    cases = {
+        "import sqlite3\nfrom shared import writer\n": True,
+        "import sqlite3\nfrom shared.writer import save\n": True,
+        "import sqlite3\nimport shared.writer\n": True,
+        "import sqlite3\nimport top_hook\n": True,
+        "import sqlite3\nfrom shared import reader\n": False,
+        "import sqlite3\nfrom shared.reader import load\n": False,
+    }
+    for source, offends in cases.items():
+        tree = ast.parse(source)
+        assert (_reads_the_store(tree, frozenset(), {}, hooks) and _imports_stdlib_sqlite3(tree)) is offends, source
+
+
+def test_the_real_backlog_hook_is_a_store_hook():
+    """Control on the real hooks: `shared.backlog` imports the memory API
+    where it writes. RED WHEN the scan does not find it."""
+    assert "shared.backlog" in _store_hooks()
 
 
 def test_a_file_name_is_a_uri_only_when_the_open_says_so(tmp_path, monkeypatch):

@@ -503,6 +503,13 @@ absent when there is none. No rekey command is offered for it; do not build
 one. Tell the user: when the two ids are one repository, the user pins every
 checkout to one id, or approves a move with `--from-another-repository`.
 
+A user-scope `project_id` setting that is a folder name other than this
+folder's own name gives the folder that id, and the folder's own folder-name
+bucket is not read. When that bucket holds memories, a read names it once on
+stderr, and `list`, `search` and `sync` carry it on stdout as
+`setting_hidden_folder`: `{id, memory_count}`. No rekey command is offered
+for it; do not build one. Tell the user.
+
 On `update`, an omitted `project_id` leaves the row's project unchanged and an explicit `null` is refused; on `save`, `null` or omission auto-detects. A valid non-empty `project_id` re-keys the row: the memory's file links are re-pointed to a `(path, new project)` file row created on demand, and its vector is re-stored under the new project. A file link whose recorded path cannot be re-tracked stays on the old project, is counted in the `update` envelope's `last_cascade_skipped`, and does not stop the rest of the re-key. The old file row, its `file_relations` included, stays with the old project and still counts in its file total. A `session_id` value changes the row's session only, moving no links or vectors. Supplied identifiers on either verb must satisfy the rule stated under `save` in Memory Structure.
 
 ### A Short Search Is Not an Empty Project

@@ -2,7 +2,9 @@
 Location: pact-plugin/tests/test_slashless_id_fold.py
 Summary: A supplied id with no '/' is a folder name, never a GitHub id, so the
          GitHub fold returns it unchanged even when it spells a GitHub host.
-         A GitHub id holding a control character is refused, never cut at it.
+         A GitHub id holding a control character is refused, never cut at it,
+         and one with a second ':' before its path, or a port that is not a
+         number, is refused.
 Used by: pytest; no files, no network.
 """
 
@@ -44,6 +46,76 @@ def test_a_github_id_holding_a_control_character_is_refused_not_cut(value):
     message = str(refused.value)
     assert message.startswith("--to ") and "control character" in message, message
     assert value not in message
+
+
+@pytest.mark.parametrize("value", [
+    "github.com:22:22/a/b", "github.com:22:/a/b", "github.com::22/a/b", "github.com::/a/b",
+    "www.github.com:443:443/a/b", "ssh.github.com:443:22/a/b", "GitHub.com:81:81/a/b", " github.com:22:22/a/b ",
+])
+def test_a_github_id_with_a_second_port_colon_is_refused(value):
+    """A GitHub-host id takes one port. RED WHEN a value with a second `:`
+    before its path is returned as an id, folded or as written."""
+    with pytest.raises(ValueError) as refused:
+        folded_github_id(value, "--to")
+    message = str(refused.value)
+    assert message.startswith("--to names no GitHub repository") and "second ':'" in message, message
+    assert value.strip() not in message
+
+
+@pytest.mark.parametrize("value", [
+    "github.com:22a/a/b", "github.com:a/a/b", "github.com:Own/Repo", "GitHub.com:a/b",
+    "www.github.com:x/a/b", "ssh.github.com:22a/a/b", "github.com: 22/a/b", "github.com:22 /a/b",
+    "github.com:\uff12\uff12/a/b", "github.com:-1/a/b", " github.com:Own/Repo ",
+])
+def test_a_github_id_whose_port_is_not_a_number_is_refused(value):
+    """A GitHub-host id's port is ASCII digits; `github.com:Own/Repo` is a
+    userless scp-style remote typed as an id, and no session reads a bucket
+    of that name. RED WHEN such a value is returned as an id, folded or as
+    written."""
+    with pytest.raises(ValueError) as refused:
+        folded_github_id(value, "--to")
+    message = str(refused.value)
+    assert message.startswith("--to names no GitHub repository") and "not a port number" in message, message
+    assert value.strip() not in message
+
+
+@pytest.mark.parametrize("value, folded", [
+    ("github.com:22/a/b", "github.com/a/b"),
+    ("github.com:/a/b", "github.com/a/b"),
+    ("github.com:81/a/b", "github.com:81/a/b"),
+    ("github.com:81/", "github.com:81/"),
+    ("gitlab.com:22a/a/b", "gitlab.com:22a/a/b"),
+    ("gitlab.com:Own/Repo", "gitlab.com:Own/Repo"),
+    ("github.com:22a", "github.com:22a"),
+])
+def test_control_a_numeric_port_or_another_host_is_answered_as_before(value, folded):
+    """The neighbours of the refusal above: a numeric port (dropped when it
+    is a default, kept otherwise, a value that is no canonical id on a kept
+    port returned as written), a host that is not GitHub's, and a slash-less
+    folder name."""
+    assert folded_github_id(value, "--to") == folded
+
+
+@pytest.mark.parametrize("value, folded", [
+    ("github.com:22/a/b", "github.com/a/b"),
+    ("github.com:/a/b", "github.com/a/b"),
+    ("www.github.com:443/a/b", "github.com/a/b"),
+    ("github.com:81/a/b", "github.com:81/a/b"),
+    ("github.com/a/b:c", None),
+    ("gitlab.com:22:22/a/b", "gitlab.com:22:22/a/b"),
+    ("github.com.example:22:22/a/b", "github.com.example:22:22/a/b"),
+    ("github.com:22:22", "github.com:22:22"),
+])
+def test_control_one_port_or_another_host_is_answered_as_before(value, folded):
+    """The neighbours of the refusal above: one port (dropped when it is a
+    default, kept otherwise), a `:` in the path (judged by the id rule, not
+    as a port), a host that is not GitHub's, and a slash-less folder name."""
+    if folded is None:
+        with pytest.raises(ValueError) as refused:
+            folded_github_id(value, "--to")
+        assert GITHUB_ID_RULE in str(refused.value)
+    else:
+        assert folded_github_id(value, "--to") == folded
 
 
 def test_a_folder_name_keeps_its_spaces():

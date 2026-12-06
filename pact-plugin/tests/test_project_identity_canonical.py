@@ -32,11 +32,14 @@ DECLINE = pi.OUTCOME_DECLINE
 
 
 # ---------------------------------------------------------------------------
-# Normalization equivalence classes. Only ONE literal is pinned.
+# Normalization equivalence classes. Most arms compare outputs with each
+# other; `test_the_literal_format_is_pinned` and the home-path arms pin
+# literal ids.
 # ---------------------------------------------------------------------------
 
 class TestNormalizationEquivalence:
-    """Equivalence is asserted BETWEEN outputs, so a format change is one edit."""
+    """Equivalence is asserted between outputs where an arm compares
+    spellings; the arms that pin a literal id say which."""
 
     def test_one_endpoint_spelled_seven_ways_has_one_id(self):
         """Catches a parser that only handles one transport spelling.
@@ -687,18 +690,18 @@ class TestUserinfoNeverAppearsInLogs:
 # support, because narrowing either table is a silent behaviour change — an
 # accepted transport starts DECLINING, or one endpoint splits into two ids.
 
+_ACCEPTED_SCHEME_URLS = (
+    "https://host/owner/repo",
+    "http://host/owner/repo",
+    "ssh://git@host/owner/repo",
+    "git://host/owner/repo",
+    "git+ssh://git@host/owner/repo",
+    "ssh+git://git@host/owner/repo",
+)
+
+
 class TestEveryAcceptedSchemeIsPinned:
-    @pytest.mark.parametrize(
-        "url",
-        [
-            "https://host/owner/repo",
-            "http://host/owner/repo",
-            "ssh://git@host/owner/repo",
-            "git://host/owner/repo",
-            "git+ssh://git@host/owner/repo",
-            "ssh+git://git@host/owner/repo",
-        ],
-    )
+    @pytest.mark.parametrize("url", _ACCEPTED_SCHEME_URLS)
     def test_each_accepted_scheme_canonicalises(self, url):
         """One row per entry of `_ACCEPTED_SCHEMES` (the control below keeps
         the rows whole). RED WHEN its entry is removed from `_ACCEPTED_SCHEMES`.
@@ -709,7 +712,10 @@ class TestEveryAcceptedSchemeIsPinned:
         assert pi.normalize_remote_url(url) == "host/owner/repo"
 
     def test_control_every_accepted_scheme_has_a_row(self):
-        rows = {"https", "http", "ssh", "git", "git+ssh", "ssh+git"}
+        """The schemes of the rows the arm above runs, read from those rows,
+        are the production table's. RED WHEN `_ACCEPTED_SCHEMES` gains a
+        scheme with no row, or a row names a scheme the table lacks."""
+        rows = {url.partition("://")[0] for url in _ACCEPTED_SCHEME_URLS}
         assert rows == set(pi._ACCEPTED_SCHEMES), set(pi._ACCEPTED_SCHEMES) ^ rows
 
 

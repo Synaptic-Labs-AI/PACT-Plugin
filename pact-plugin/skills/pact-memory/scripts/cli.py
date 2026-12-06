@@ -820,7 +820,11 @@ def _hidden_bucket_scope(memory) -> dict:
     (`PACTMemory.identity_decline_report`), and
     `{"pin_hidden_origin": {id, memory_count}}` when a pin left out the
     bucket this checkout's origin names and no session places it here
-    (`PACTMemory.unplaced_origin_bucket`); else {}. The stderr notice says
+    (`PACTMemory.unplaced_origin_bucket`), and
+    `{"setting_hidden_folder": {id, memory_count}}` when the user-scope
+    `project_id` setting gives this folder a folder-name id other than its
+    own name and the folder's own bucket holds memories
+    (`PACTMemory.setting_hidden_folder_bucket`); else {}. The stderr notice says
     the same; this puts it on stdout too, beside `result`, so a caller
     reading only stdout sees why rows are missing.
 
@@ -853,6 +857,11 @@ def _hidden_bucket_scope(memory) -> dict:
     unplaced = memory.unplaced_origin_bucket()
     if isinstance(unplaced, dict):
         extra["pin_hidden_origin"] = unplaced
+    # THE FOLDER'S OWN BUCKET, WHICH A FOLDER-NAME USER SETTING LEAVES OUT:
+    # named with its count and no command.
+    setting_hidden = memory.setting_hidden_folder_bucket()
+    if isinstance(setting_hidden, dict):
+        extra["setting_hidden_folder"] = setting_hidden
     # A BUCKET WHOSE ID DIFFERS FROM THIS CHECKOUT'S ONLY BY LETTER CASE, on a
     # host not known to ignore case: named with its count and no command.
     variants = memory.case_variant_buckets()
@@ -1085,7 +1094,9 @@ def cmd_sync(args, db_path=None):
     records. The envelope is total: `sync_status` names the outcome in every
     case, and `projected` is 0 with `memory_ids` [] on every outcome but
     `wrote`. `empty` means project identity is unresolved or the project has
-    no records; the file was not touched. `project_id` is the id the records
+    no records; the file was not touched. `kept` means the project has no
+    records and the section holds an entry the sync may not clear; the file
+    was not touched either. `project_id` is the id the records
     were selected under, so an `empty` can be checked against the project the
     caller expected. A bucket the read left out is named beside `result`
     (`_hidden_bucket_scope`), as `list` and `search` name it, so a sync that
@@ -1101,10 +1112,11 @@ def cmd_sync(args, db_path=None):
     except ProjectScopeDisagreementError as exc:
         # Same deliberate refusal shape as cmd_save: both values + remedy.
         _scope_refusal(exc)
-    # THE REPORT'S OWN READS RUN AFTER THE SECTION IS WRITTEN, and a store
+    # THE REPORT'S OWN READS RUN AFTER THE SYNC HAS FINISHED, and a store
     # fault in them is still a failure (exit 3): a fault must not read as a
-    # clean result. The message says what the sync had already done, so the
-    # caller does not take the file for untouched.
+    # clean result. The message says what the sync had already done (written
+    # the section, kept it, or left it), so the caller takes the file for
+    # neither untouched nor rewritten when it is the other.
     from scripts.database import sqlite3 as db_sqlite3
 
     try:
@@ -1118,7 +1130,11 @@ def cmd_sync(args, db_path=None):
             done=(
                 f"The sync itself had finished before this fault: the Working Memory section "
                 f"was written with {len(memory_ids)} entries; only this report of it failed."
-                if memory.last_sync_status
+                if memory.last_sync_status == "wrote"
+                else "The sync itself had finished before this fault: the Working Memory "
+                "section holds an entry the sync may not clear and was kept as it was; "
+                "only this report of it failed."
+                if memory.last_sync_status == "kept"
                 else "The sync itself had finished before this fault and left the Working "
                 "Memory section as it was; only this report of it failed."
             ),
@@ -1328,28 +1344,40 @@ def _empty_from_bucket(from_id: str) -> str:
     )
 
 
-def _vectors_left_behind(pending: int, unread: bool) -> str:
+def _vectors_left_behind(pending: int, unread: bool, marker_fault: str = "") -> str:
     """The sentence for an applied move whose search vectors stayed under the
     old id. `unread` (the result's `vectors_unread`) means the vector table
     could not be opened, so `pending` counts the moved memories, an upper
-    bound; otherwise it is the exact count of vectors whose move failed."""
+    bound; otherwise it is the exact count of vectors whose move failed.
+    `marker_fault`, when not empty, is why this session's catch-up marker
+    could not be removed: the catch-up that moves the vectors then runs in
+    the next session, and the sentence says so."""
     one = pending == 1
     subject = (
         f"{pending} moved {'memory' if one else 'memories'} kept "
         f"{'its' if one else 'their'} search vector under the old project id"
     )
     unfound = f"Semantic search will not find {'it' if one else 'them'} until"
+    if marker_fault:
+        mover = "the first memory command of the next session"
+        stuck = (
+            " No memory command in this session moves "
+            f"{'it' if one else 'them'}: this session's catch-up marker could "
+            f"not be removed ({marker_fault})."
+        )
+    else:
+        mover, stuck = "", ""
     if unread:
         return (
             f"Up to {subject} because the vector table could not be opened in "
-            f"this process. {unfound} the next memory command that can open "
-            "the vector table, which moves the stored vectors without "
-            "re-embedding."
+            f"this process. {unfound} {mover or 'the next memory command'} that "
+            "can open the vector table, which moves the stored vectors without "
+            f"re-embedding.{stuck}"
         )
     return (
         f"{subject} because {'its' if one else 'their'} move failed. {unfound} "
-        "a later memory command moves the stored "
-        f"{'vector' if one else 'vectors'}, which needs no re-embedding."
+        f"{mover or 'a later memory command'} moves the stored "
+        f"{'vector' if one else 'vectors'}, which needs no re-embedding.{stuck}"
     )
 
 
@@ -1627,6 +1655,19 @@ def _own_folder_name_target(memory, from_id: str, to_id: str) -> bool:
         return memory._project_id_for_write() == to_id
     except (ProjectScopeDisagreementError, ValueError):
         return False
+
+
+def _verdict_counts(memory, state: dict) -> dict:
+    """The legacy verdict's counts as `_unproven_cause` takes them: the
+    session and file-row counts of the read's record (`state`), plus the
+    verdict's `no_repository` count (git names no repository for the
+    session's folder), which the record does not carry."""
+    verdict = getattr(memory, "_legacy_verdict", None)
+    return {
+        **(state.get("sessions") or {}),
+        **(state.get("detail") or {}),
+        "no_repository": (getattr(verdict, "counts", None) or {}).get("no_repository", 0),
+    }
 
 
 def _excluded_cause(state: dict, bucket: str) -> str:
@@ -1965,19 +2006,27 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             cause = (
                 _unproven_cause(
                     state["unproven_reason"],
-                    {**(sessions or {}), **(state.get("detail") or {})},
+                    _verdict_counts(memory, state),
                     from_id,
                 )
                 if state.get("unproven_reason")
                 else None
             )
+            # A FOLDER GIT NAMES NO REPOSITORY FOR has no `description` file to
+            # date a session by, and the census says so in its own words.
+            no_repository = _verdict_counts(memory, state)["no_repository"]
             census = (
                 f" Of its memories, {sessions['here']} came from sessions "
                 f"recorded here, {sessions['subfolder']} from sessions "
-                "launched in a subfolder of this repository, "
-                f"{sessions['description_newer']} from sessions that started "
-                "before its `description` file last changed, "
-                f"{sessions['undated']} from sessions recorded here with no "
+                f"launched in a subfolder of this {'folder' if no_repository else 'repository'}, "
+                f"{sessions['description_newer']} from sessions "
+                + (
+                    "recorded in this folder that cannot be dated (git names "
+                    "no repository for it), "
+                    if no_repository
+                    else "that started before its `description` file last changed, "
+                )
+                + f"{sessions['undated']} from sessions recorded here with no "
                 "confirmed start, "
                 f"{sessions['elsewhere']} from sessions recorded at another "
                 f"existing folder, and {sessions['unattributed']} from no "
@@ -2057,7 +2106,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 "holds rows placed in another checkout too ("
                 + _unproven_cause(
                     state["unproven_reason"],
-                    {**(state.get("sessions") or {}), **(state.get("detail") or {})},
+                    _verdict_counts(memory, state),
                     from_id,
                 )
                 + "), and a rekey moves the whole bucket, that checkout's rows "
@@ -2364,12 +2413,20 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         # VECTORS. That move runs in the once-per-session catch-up, so the
         # session's spent marker is cleared here for the next command to run
         # it again.
+        # THE ROWS HAVE COMMITTED, so a marker that cannot be removed does
+        # not fail the rekey (an exit 3 would invite a second run of a move
+        # that is done): the warning then names the next session instead.
         from scripts.memory_init import clear_embedding_marker
 
-        clear_embedding_marker()
+        marker_fault = ""
+        try:
+            clear_embedding_marker()
+        except OSError as exc:
+            marker_fault = f"{type(exc).__name__}: {exc.strerror or exc}"
         warnings.append(
             _vectors_left_behind(
-                counters["vectors_pending"], bool(counters.get("vectors_unread"))
+                counters["vectors_pending"], bool(counters.get("vectors_unread")),
+                marker_fault,
             )
         )
     for warning in warnings:
@@ -2736,7 +2793,10 @@ def build_parser():
             "and leaves the file untouched, except that a resolved project with "
             "no memories whose section's every entry names, by its Memory ID, a "
             "row of a bucket this read hides for this checkout has the section "
-            "rewritten with none ('wrote'). When the project has memories but "
+            "rewritten with none ('wrote'). If that section holds an entry "
+            "sync may not clear (one with no Memory ID, or one naming a row no "
+            "hidden bucket holds), sync reports 'kept' and leaves the file "
+            "untouched. When the project has memories but "
             "no CLAUDE.md resolves, sync reports 'unresolved' and writes "
             "nothing. An empty result is not proof the "
             "project has no memories: run `project-id show`. Only this "

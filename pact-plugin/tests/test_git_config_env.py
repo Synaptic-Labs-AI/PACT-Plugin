@@ -6,6 +6,11 @@ Summary: Every `git config --local` read the identity and the project-root
          drops it. Covers the core.bare reads in project_identity and
          project_scope and the submodule core.worktree read.
 Used by: pytest; real git, real files, no network.
+
+Where an arm compares an answer with git's (the git-directory HEAD rows), it
+asks the git installed where the suite runs. The rows were measured with git
+2.56.1; no other version was tried, and a git that judges a row another way
+fails that row.
 """
 
 from __future__ import annotations
@@ -56,21 +61,22 @@ def test_the_identity_bare_read_answers_with_git_config_set(tmp_path, git_config
     assert pi._git_dir_is_bare(tmp_path / "hub.git") is True
 
 
-def _git_version() -> tuple:
+@pytest.fixture(scope="module")
+def git_version() -> tuple:
+    """(major, minor) of the installed git, asked once for the module and
+    only when a test needs it."""
     out = subprocess.run(["git", "--version"], capture_output=True, text=True, check=True).stdout
     return tuple(int(part) for part in re.findall(r"\d+", out)[:2])
 
 
-@pytest.mark.skipif(
-    _git_version() < (2, 42),
-    reason="git worktree add --orphan needs git 2.42 or later; the installed git is older",
-)
-def test_the_root_check_takes_a_bare_repository_with_git_config_set(tmp_path, git_config_set):
+def test_the_root_check_takes_a_bare_repository_with_git_config_set(tmp_path, git_config_set, git_version):
     """A linked worktree of a bare repository is a real checkout: its common
     dir reads bare, asked directly and through the common dir git reports
     from the worktree. RED WHEN GIT_CONFIG reaches the `--local` read. The
     worktree's memory root is pinned too; it holds even then, because git
     lists the worktree and a listed one is its own root."""
+    if git_version < (2, 42):
+        pytest.skip("git worktree add --orphan needs git 2.42 or later; the installed git is older")
     hub = tmp_path / "hub.git"
     worktree = tmp_path / "wt"
     _git("init", "-q", "--bare", str(hub))

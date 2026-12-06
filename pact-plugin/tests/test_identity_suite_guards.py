@@ -35,13 +35,12 @@ import functools
 import logging
 import os
 import re
-from scripts.database import sqlite3
 from pathlib import Path
 
 import pytest
 from fixtures.identity_git import assert_outside_repository, make_repo
 from fixtures.pin_growth import size_rows
-from scripts.database import db_connection, ensure_initialized
+from scripts.database import db_connection, ensure_initialized, sqlite3
 from scripts.memory_api import PACTMemory
 from scripts.working_memory import (
     RETRIEVED_CONTEXT_COMMENT as SCRIPT_RETRIEVED_COMMENT,
@@ -772,6 +771,12 @@ class TestIdentityFilesCarryNoPlanningLabels:
         (re.compile(r"(?i)\b(?:at|commit|sha|the) (?=[0-9a-f]{0,11}\d)(?=[0-9a-f]{0,11}[a-f])[0-9a-f]{7,12}\b"),
          "commit id"),
         (re.compile(r"(?i)\bamendment[- ]?\d"), "plan amendment label"),
+        # A numbered section of a plan or design document, and a decision
+        # credited to the user: neither can be opened from the repository.
+        # A section of a published standard is named with its RFC, on
+        # either side, and is not one.
+        (re.compile(r"(?i)(?<!RFC \d{4} )\bsections? \d+(?:\.\d+)*\b(?! of RFC\b)"), "plan section number"),
+        (re.compile(r"(?i)\buser[- ]ruling\b"), "decision record"),
         # Who looked, and when: a review lane, a reviewer's role, a review
         # or audit event. None of them is the behaviour under test.
         (re.compile(r"(?i)\bcold[- ](?:review|probe|read)"), "review lane name"),
@@ -840,6 +845,10 @@ class TestIdentityFilesCarryNoPlanningLabels:
         ('"""The ' + "693a" + "df3d shape: a held connection", "commit id"),
         ("# fixed in commit " + "0f3c9a1" + " on the branch", "commit id"),
         ("# Amend" + "ment 2: pre-change names", "plan amendment label"),
+        ("# Sec" + "tion 10.2: elsewhere-only evidence", "plan section number"),
+        ('"""Sec' + "tions 3 and 10.5: a text states", "plan section number"),
+        ("names (sec" + "tion 7): a marked folder", "plan section number"),
+        ("is judged (user ru" + "ling): its column", "decision record"),
         ("in the co" + "ld review's probe shape", "review lane name"),
         ('"""The co' + "ld probe: one bucket, two checkouts", "review lane name"),
         ('"""Co' + "ld-read 2: a checkout with no origin", "review lane name"),
@@ -878,6 +887,9 @@ class TestIdentityFilesCarryNoPlanningLabels:
         "the arc of a circle, an archive, a search",
         "every agent judging this arc reads the same baseline",
         "an amendment to the row, the 2 amended rows",
+        "RFC 3986 section 3.2.2 and section 5 of RFC 2606",
+        "the [core] section, 3 keys in a section, sections of 2 files",
+        "an origin basenames by ruling; a ruling the user can change with a pin",
         'review tasks #3, #5, #7 and the colour "#708090"',
     )
 

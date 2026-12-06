@@ -40,6 +40,7 @@ import re
 import shlex
 import stat
 import subprocess
+import unicodedata
 from pathlib import Path
 from subprocess import CompletedProcess
 from typing import Any, List, NamedTuple, Optional, Tuple
@@ -135,10 +136,12 @@ class OriginRead(NamedTuple):
                     repository's own config file could not be read to look
                     for an include section (larger than the bounded reader
                     takes, or not a regular file).
-    `empty_entry` — the url list holds an empty value. Which url git then
-                    fetches depends on the git version, so no url in the
-                    list is the repository's identity. A whitespace-only
-                    value is an ordinary url, not an empty one.
+    `empty_entry` — the url list in the repository's own config file
+                    holds an empty value. Which url git then fetches
+                    depends on the git version, so no url in the list is
+                    the repository's identity. A whitespace-only value is
+                    an ordinary url, not an empty one, and an empty value
+                    in an included file is skipped with that file's others.
     `not_own_file` — no url comes from the repository's own config file:
                     a url from an included file can differ between its
                     worktrees and branches.
@@ -725,7 +728,14 @@ def _reserved_host(host: str) -> bool:
     tunnel, so two unrelated repositories reached that way would share an id,
     and a hand-written pin may use `.invalid` for an id no remote can derive
     (`local.invalid/...`). A remote naming one is no portable origin and takes
-    the folder-name id (`classify_remote_origin`); a pin is the remedy."""
+    the folder-name id (`classify_remote_origin`); a pin is the remedy.
+
+    A PRIVATE OR LINK-LOCAL ADDRESS IS NOT THIS MACHINE AND KEEPS ITS ID
+    (`10.0.0.5/git/repo`, `[fe80::1]/o/r`): it is usually an internal forge
+    a team shares, so the id is the same for everyone on that network, where
+    a loopback address is a different server on every machine. Two networks
+    that reuse one private address for different forges would share an id;
+    a pin is the remedy there too."""
     if host == "invalid" or host in _LOOPBACK_NAMES or host.endswith((".invalid", ".localhost")):
         return True
     import socket
@@ -1204,6 +1214,13 @@ def _name_the_home(segments: list, login: Optional[str]) -> Optional[list]:
     name another home. `~user/...` is kept as is (another user's home, and
     SourceHut's real path). A path with no `~` is not touched: on a forge
     it is virtual, so `git@host:o/r` keeps the https spelling's id.
+
+    THE LOGIN IS KEPT, NOT DROPPED: a `~` path resolves only in the login's
+    account home, so the login is an account name, and dropping it would
+    give two accounts' homes on one host one id. THE COST: a login that is
+    itself a secret, put in an ssh `~` url by mistake, is shown by
+    `project-id show` and stored as the bucket name. It is the same string
+    git's config already holds, and a pin is the remedy.
     """
     if not segments or segments[0] != "~" or not login:
         return segments
@@ -1361,9 +1378,8 @@ def normalize_remote_url(url: object) -> Optional[str]:
         )
         if sent_path is None:
             return None
-        github_unserved = _github_does_not_serve(sent_path) or _github_endpoint_unserved(
-            scheme, host, port
-        )
+        endpoint_unserved = _github_endpoint_unserved(scheme, host, port)
+        github_unserved = _github_does_not_serve(sent_path)
         path = _strip_path_suffixes(sent_path)
         segments = _split_path(path)
         if not segments:
@@ -1450,9 +1466,8 @@ def normalize_remote_url(url: object) -> Optional[str]:
             scp_path = _escape_sent_path(scp_path, keep_percent=True, keep="@?#")
         if scp_path is None:
             return None
-        github_unserved = _github_does_not_serve(scp_path) or _github_endpoint_unserved(
-            "ssh", host, port
-        )
+        endpoint_unserved = _github_endpoint_unserved("ssh", host, port)
+        github_unserved = _github_does_not_serve(scp_path)
         path = _strip_path_suffixes(scp_path)
         segments = _split_path(path)
         if not segments:
@@ -1477,6 +1492,11 @@ def normalize_remote_url(url: object) -> Optional[str]:
     # bind an id the remote does not reach.
     from .database import github_repo_path
 
+    # THE ENDPOINT IS JUDGED ON THE HOST AND PORT AS WRITTEN, before any port
+    # folds: `https://github.com:81/o/r` keeps its port in the id, so a test
+    # on the finished id would let it bind a bucket of its own.
+    if endpoint_unserved:
+        return None
     if identifier.startswith("github.com/"):
         # Exactly owner/repo, each name decoded as GitHub reads it: an escaped
         # `/` (`o/r%2Fx`), a `~` or any other character names nothing
@@ -2036,15 +2056,17 @@ def classify_remote_origin(url: Optional[str]) -> "tuple[str, Optional[str]]":
 
     - canonical: a network remote that parses under the canonical grammar.
     - no_portable_origin: no origin, an empty or whitespace-only string, a
-      local path or `file://`, a remote-helper or ftp transport
+      local path or `file://`, a malformed scheme (`a_b://host/o/r`, which
+      is no url to git), a remote-helper or ftp transport
       (`_is_unportable_transport`), a url git cannot use
       (`_git_cannot_use`), or a host that is this machine
       (`_is_loopback_origin`). The caller falls through to the basename.
-      (An empty value inside the url list never reaches this function:
+      (An empty value in the own file's url list never reaches this function:
       `read_origin` reports it as `empty_entry`, which declines. A
       whitespace-only value does reach it, as an ordinary first url.)
     - decline: a NETWORK remote that was present but cannot be a canonical id:
-      a malformed scheme;
+      a GitHub host on a transport and port GitHub serves nothing on
+      (`_github_endpoint_unserved`);
       a backslash or more than one `@`; a host that is not ASCII, holds a
       character outside `[a-z0-9._-]` (an `_` is accepted: an ssh config alias
       or a docker service name holds one), does not start and end with a letter
@@ -2112,9 +2134,16 @@ def read_origin(git_dir: Path, own_dir: Optional[Path] = None) -> OriginRead:
     is matched by real path. An unconditional `include.path` is skipped
     too.
 
-    A LIST HOLDING AN EMPTY VALUE IS `empty_entry`, AND THE CALLER DECLINES
-    IT, whatever the git version. A whitespace-only value is not empty: it
-    is an ordinary url, and the first url binds the id as usual. Git 2.46 reads an
+    AN EMPTY VALUE AMONG THE OWN FILE'S IS `empty_entry`, AND THE CALLER
+    DECLINES IT, whatever the git version. An empty value in an included file
+    is skipped like every included value: with no value from the own file the
+    read is `not_own_file`. A url key with no value (`url` and no `=`) reads
+    here as an empty value, so in an included file it is skipped the same
+    way and in the own file it is `empty_entry`. Git may then report no url
+    (an included empty value after the own one) or refuse remote commands (an
+    included key with no value), and the id still follows the own file. A
+    whitespace-only value is not empty: it is an ordinary url, and the first
+    url binds the id as usual. Git 2.46 reads an
     empty value as clearing the urls before it, and earlier versions do not
     (measured on 2.43: `[A, "", B]` fetches A, where 2.46 fetches B). Taking
     either reading would give one repository two ids on two machines.
@@ -2203,22 +2232,19 @@ def read_origin(git_dir: Path, own_dir: Optional[Path] = None) -> OriginRead:
     origins, values = pieces[0::2], pieces[1::2]
     if not values:
         return _absent_origin(own_dir or git_dir)
-    if any(not value for value in values):
-        return OriginRead(ORIGIN_EMPTY_ENTRY, None)
     own = os.path.realpath(os.path.join(own_dir or git_dir, "config"))
-    first_own = next(
-        (
-            value for origin, value in zip(origins, values)
-            if origin.startswith(b"file:")
-            and os.path.realpath(os.fsdecode(origin[len(b"file:"):])) == own
-        ),
-        None,
-    )
-    if first_own is None:
+    own_values = [
+        value for origin, value in zip(origins, values)
+        if origin.startswith(b"file:")
+        and os.path.realpath(os.fsdecode(origin[len(b"file:"):])) == own
+    ]
+    if not own_values:
         return OriginRead(ORIGIN_NOT_OWN_FILE, None)
+    if any(not value for value in own_values):
+        return OriginRead(ORIGIN_EMPTY_ENTRY, None)
     # os.fsdecode, never locale decoding: a URL may hold bytes invalid in
     # the locale, and UnicodeDecodeError must not escape this reader.
-    return OriginRead(ORIGIN_PRESENT, os.fsdecode(first_own))
+    return OriginRead(ORIGIN_PRESENT, os.fsdecode(own_values[0]))
 
 
 def read_override(common_dir: Path) -> OverrideRead:
@@ -2298,7 +2324,9 @@ def read_user_setting(config_path: Path, ignored: Optional[list] = None) -> Opti
     folded as a pin is, and one a pin would refuse is None, with `{path, reason}` (the pin's reason:
     `path_parameter`, `not_canonical`, ...) appended to `ignored` when a
     list is given, the disclosure an ignored pin gets. A
-    folder-name value is returned as written. Any value longer than an id
+    folder-name value is returned as written, its outer spaces included; a
+    value with no visible character (only whitespace and Unicode format
+    characters such as a BOM or a zero-width space) is `empty`. Any value longer than an id
     (`too_long`) or holding a control character or lone surrogate
     (`control_chars`), and a `config.json` that is a symlink or any other
     non-regular file (`not_regular`), is disclosed the same way. A file
@@ -2358,6 +2386,18 @@ def read_user_setting(config_path: Path, ignored: Optional[list] = None) -> Opti
         return None
     except ValueError:
         return refused("control_chars")
+    if all(char.isspace() or unicodedata.category(char) == "Cf" for char in value):
+        # NO VISIBLE CHARACTER is no name, as a whitespace-only origin is no
+        # origin: every character is whitespace (`str.isspace`: a space, a
+        # no-break space) or a format character (Unicode category Cf: a BOM,
+        # a zero-width space or joiner, a soft hyphen, a direction mark). A
+        # value that also holds a visible character binds as written, with
+        # any such character kept: a folder can be named that way, and
+        # trimming would name another bucket.
+        # shortcut: a blank that Unicode files as a letter or symbol (Hangul
+        # filler U+3164, braille blank U+2800) still binds; upgrade if one
+        # is ever seen in a real setting.
+        return refused("empty")
     if "/" not in value:
         return value
     from .database import pin_file_value
@@ -3408,26 +3448,43 @@ def repository_folder_name(root: Path, common_dir: Path) -> Optional[str]:
     checkout for such a git dir, so each checkout would otherwise name its
     own bucket. There the id is the git dir's own name without a trailing
     `.git` (its parent's name when the git dir is named `.git`), the same
-    for the main checkout and every linked worktree. None when git cannot
-    say whether the repository is bare (`_git_dir_is_bare`): the caller
-    declines rather than guess between two names. EMPTY for the root `/`,
-    which has no folder name: the caller declines, an empty id being no id.
-    Never raises.
+    for the main checkout and every linked worktree.
+
+    A WORKTREE OF A BARE REPOSITORY takes the name of the folder that holds
+    the bare directory (`proj` for `proj/.bare` or `proj/bare.git`, whatever
+    the worktree is called), the same for every worktree. One repository
+    has one id: under each worktree's own name, a memory saved from one
+    worktree would never be read from the others. A non-bare repository's
+    worktrees likewise all take its main checkout's folder name, and a
+    worktree's own name (`main`) is one many repositories share. It is also
+    the name such a worktree was filed under before ids were derived from
+    the repository. The worktree's own name when that folder has none (a
+    bare directory at the root `/`). KNOWN LIMIT: bare directories kept
+    side by side in one folder (`~/git/a.git`, `~/git/b.git`) share that
+    folder's name, as two unrelated folders of one name share a folder-name
+    id; a pin gives each its own id. The bare directory itself, asked as
+    the root, keeps its own name.
+
+    None when git cannot say whether the repository is bare
+    (`_git_dir_is_bare`): the caller declines rather than guess between two
+    names. EMPTY for the root `/`, which has no folder name: the caller
+    declines, an empty id being no id. Never raises.
     """
     name = Path(root).name
     try:
         common = loopfree_resolve(Path(common_dir))
-        if common.parent == loopfree_resolve(Path(root)):
+        asked = loopfree_resolve(Path(root))
+        if common.parent == asked:
             return name
     except (OSError, RuntimeError, ValueError):
         return name
     bare = _git_dir_is_bare(common)
     if bare is None:
         return None
-    if bare:
-        return name
-    from .database import git_dir_own_name
+    from .database import common_dir_parent_name, git_dir_own_name
 
+    if bare:
+        return name if asked == common else common_dir_parent_name(common) or name
     return git_dir_own_name(common) or name
 
 
@@ -3528,13 +3585,16 @@ def detect_id_for_root(
     - the asked directory's `.git` FILE redirects at another repository's git
       dir -> DECLINE (`gitfile_redirect`, no override path);
     - the origin is PRESENT and canonicalises -> the canonical id;
-    - the origin is PRESENT and cannot be represented, its url list holds
-      an empty value, or no url comes from the repository's own config file
+    - the origin is PRESENT and cannot be represented, the url list in the
+      repository's own config file holds an empty value, or no url comes
+      from that file
       -> DECLINE (`origin_unrepresentable`);
     - the origin is ABSENT (none configured, `file://`, a local path) ->
       the repository's folder name (`repository_folder_name`: the
       checkout's name, or the git dir's own name for a `--separate-git-dir`
-      repository, shared by its main checkout and every linked worktree),
+      repository, shared by its main checkout and every linked worktree, or
+      the name of the folder holding the bare directory for a worktree of a
+      bare repository),
       EXCEPT in a submodule: there
       the checkout path is chosen by the superproject's tracked `.gitmodules`,
       so a basename would let a repository name another project's bucket. A

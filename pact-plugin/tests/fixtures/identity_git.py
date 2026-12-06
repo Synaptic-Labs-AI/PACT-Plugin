@@ -1,7 +1,6 @@
 """Real-git fixtures for the repository-identity read contract.
 
-Consumed by the test_project_identity_* modules. These are direct-import
-helpers, not pytest fixtures (the thin-conftest rule).
+These are direct-import helpers, not pytest fixtures (the thin-conftest rule).
 
 Why real repositories: the failure modes under test are integration-shaped
 (what `git config` answers, what `rev-parse --git-common-dir` reports for a

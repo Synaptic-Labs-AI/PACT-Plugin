@@ -8,23 +8,12 @@ Used by: pytest; runs the CLI in process against a real repository and store.
 
 from __future__ import annotations
 
-import json
-from scripts.database import sqlite3
-
 import pytest
 from fixtures.identity_git import assert_outside_repository, make_repo
-from helpers import create_test_schema
+from helpers import cli_envelope, create_test_schema
+from scripts.database import sqlite3
 
 NOW = "2026-01-01T00:00:00+00:00"
-
-
-def _cli(argv, capfd):
-    from scripts.cli import main
-
-    with pytest.raises(SystemExit) as exit_info:
-        main(argv)
-    captured = capfd.readouterr()
-    return exit_info.value.code, json.loads(captured.out)
 
 
 @pytest.fixture
@@ -60,7 +49,7 @@ def test_a_hidden_bucket_is_named_on_stdout(repo_store, capfd, caplog, verb):
 
     _add_old_row(repo_store)
     with caplog.at_level(logging.WARNING):
-        code, envelope = _cli([*verb, "--db-path", str(repo_store)], capfd)
+        code, envelope = cli_envelope([*verb, "--db-path", str(repo_store)], capfd)
     assert any("'proj'" in record.getMessage() for record in caplog.records), caplog.text
     assert code == 0 and envelope["ok"] is True, envelope
     assert envelope["result"] == [], envelope
@@ -76,7 +65,7 @@ def test_the_first_sync_after_upgrade_names_the_hidden_bucket_on_stdout(repo_sto
     _add_old_row(repo_store)
     root = tmp_path / "doc-root"
     root.mkdir()
-    code, envelope = _cli(["sync", "--claude-md-root", str(root), "--db-path", str(repo_store)], capfd)
+    code, envelope = cli_envelope(["sync", "--claude-md-root", str(root), "--db-path", str(repo_store)], capfd)
     assert code == 0 and envelope["ok"] is True, envelope
     assert envelope["result"]["projected"] == 0, envelope
     scope = envelope["legacy_scope"]
@@ -87,11 +76,11 @@ def test_the_first_sync_after_upgrade_names_the_hidden_bucket_on_stdout(repo_sto
 def test_control_a_sync_with_no_hidden_bucket_adds_no_key(repo_store, tmp_path, capfd):
     root = tmp_path / "doc-root"
     root.mkdir()
-    code, envelope = _cli(["sync", "--claude-md-root", str(root), "--db-path", str(repo_store)], capfd)
+    code, envelope = cli_envelope(["sync", "--claude-md-root", str(root), "--db-path", str(repo_store)], capfd)
     assert code == 0 and "legacy_scope" not in envelope, envelope
 
 
 @pytest.mark.parametrize("verb", [["list"], ["search", "old"]])
 def test_control_no_hidden_bucket_adds_no_key(repo_store, capfd, verb):
-    code, envelope = _cli([*verb, "--db-path", str(repo_store)], capfd)
+    code, envelope = cli_envelope([*verb, "--db-path", str(repo_store)], capfd)
     assert code == 0 and "legacy_scope" not in envelope, envelope

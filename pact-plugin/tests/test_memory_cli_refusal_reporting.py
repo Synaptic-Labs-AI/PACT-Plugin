@@ -20,7 +20,6 @@ The arms drive `cli.main` in-process inside a throwaway repository.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -183,11 +182,11 @@ def test_setup_on_a_file_that_is_not_a_store_names_the_cause(checkout, capfd):
     assert "PACT memory store" in envelope["message"], envelope
 
 
+@pytest.mark.requires_non_root
 def test_setup_on_a_store_it_cannot_write_names_the_cause(checkout, capfd):
     """The file opens and reads as an empty database, so only the write that
-    setup makes meets the fault."""
-    if os.geteuid() == 0:
-        pytest.skip("root writes a read-only file, so the fault cannot be produced")
+    setup makes meets the fault. Root writes a read-only file, so the fault
+    cannot be produced under it."""
     _repo, store = checkout
     store.write_bytes(b"")
     store.chmod(0o444)

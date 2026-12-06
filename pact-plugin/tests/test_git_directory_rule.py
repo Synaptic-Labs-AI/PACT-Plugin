@@ -46,10 +46,10 @@ def test_a_worktree_admin_dir_is_a_git_directory_for_every_reader(tmp_path):
     assert git_helpers.is_git_directory(str(common)) is True
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root searches any directory")
+@pytest.mark.requires_non_root
 def test_objects_that_cannot_be_searched_refuse_for_every_reader(tmp_path):
-    """git checks objects and refs with access(X_OK). RED WHEN a reader takes
-    a folder that merely exists."""
+    """git checks objects and refs with access(X_OK), and root searches any
+    directory. RED WHEN a reader takes a folder that merely exists."""
     admin, common = _admin(tmp_path)
     os.chmod(common / "objects", 0o600)
     try:

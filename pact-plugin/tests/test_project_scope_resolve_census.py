@@ -13,7 +13,8 @@ body of a `try` that has a handler naming RuntimeError, and an
 `os.path.realpath` call, which never raises on a loop on any Python and
 returns the looped path, stands only where `REALPATH_SITES` says why a
 looped answer is harmless there. A new call of any kind outside the rule
-turns this red, and so does the function handed over uncalled
+turns this red, outside every function too (module level and a class body
+are counted as `<module>`), and so does the function handed over uncalled
 (`map(os.path.realpath, paths)`, `key=Path.resolve`): a bare reference to
 `resolve` counts as a bare call, one to `loopfree_resolve` is refused
 because where it runs cannot be read off, and one to `realpath` counts in
@@ -138,13 +139,17 @@ def _own_nodes(function):
 def _realpath_calls(tree) -> dict:
     """{function: uses of the name realpath in it, called or handed over
     uncalled, however imported or aliased}, a nested function's uses counted
-    for it alone."""
+    for it alone, and `<module>` for the uses outside every function: module
+    level and class bodies, a lambda there included."""
     found: dict = {}
-    for function in ast.walk(tree):
-        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            count = sum(_named(node, "realpath") for node in _own_nodes(function))
-            if count:
-                found[function.name] = count
+    scopes = [("<module>", tree)] + [
+        (function.name, function) for function in ast.walk(tree)
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    for name, scope in scopes:
+        count = sum(_named(node, "realpath") for node in _own_nodes(scope))
+        if count:
+            found[name] = found.get(name, 0) + count
     return found
 
 
@@ -161,6 +166,19 @@ def test_the_realpath_census_sees_a_call():
     """Control: a call by its full name, nested in a function, is counted."""
     tree = ast.parse("import os\ndef f(p):\n    return [os.path.realpath(p), os.path.realpath(p)]\n")
     assert _realpath_calls(tree) == {"f": 2}
+
+
+def test_the_realpath_census_sees_a_use_outside_every_function():
+    """Control: a call at module level, one in a class body and one in a
+    module-level lambda are counted as `<module>`, and a method's call stays
+    the method's. RED WHEN the census reads function bodies only."""
+    tree = ast.parse(
+        "import os\nROOT = os.path.realpath('.')\n"
+        "class Paths:\n    HOME = os.path.realpath('~')\n"
+        "    def real(self, p):\n        return os.path.realpath(p)\n"
+        "real = lambda p: os.path.realpath(p)\n"
+    )
+    assert _realpath_calls(tree) == {"<module>": 3, "real": 1}
 
 
 def test_a_nested_functions_realpath_is_counted_once():

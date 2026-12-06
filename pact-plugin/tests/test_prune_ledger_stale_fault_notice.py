@@ -4,6 +4,7 @@ Summary: SessionStart shows the recorded prune-ledger fault only while the
 ledger still cannot be written. Once the path is fixed the notice stops at the
 next session start and the stale record is removed, without waiting for a
 session end to land a line. The real session_init hook runs as a child process.
+The writability check also removes a trial file an earlier process left.
 Used by: the test suite; no production code imports it.
 """
 
@@ -128,6 +129,59 @@ def test_control_a_slug_folder_that_is_a_file_keeps_the_record(tmp_path):
     root.mkdir()
     (root / "slug").write_text("", encoding="utf-8")
     assert pact_context.prune_ledger_writable(root, "slug") is False
+
+
+def test_a_trial_file_an_earlier_process_left_is_removed(tmp_path):
+    """A process killed between writing its trial file and removing it leaves
+    the file. The next check removes it. RED WHEN such files pile up in the
+    slug folder, or the sweep takes a file that is not a stale trial: one
+    written since this process loaded the module, a symlink, a folder, or a
+    file of another name."""
+    root = tmp_path / "pact-sessions"
+    slug_dir = root / "slug"
+    slug_dir.mkdir(parents=True)
+    before = pact_context._LOADED_AT - 60
+    prefix = pact_context._PRUNE_LEDGER_TRIAL_PREFIX
+    stale = slug_dir / (prefix + "stale")
+    stale.write_text("", encoding="utf-8")
+    os.utime(stale, (before, before))
+    live = slug_dir / (prefix + "live")
+    live.write_text("", encoding="utf-8")
+    after = pact_context._LOADED_AT + 60
+    os.utime(live, (after, after))
+    target = tmp_path / "target"
+    target.write_text("kept", encoding="utf-8")
+    os.utime(target, (before, before))
+    link = slug_dir / (prefix + "link")
+    link.symlink_to(target)
+    os.utime(link, (before, before), follow_symlinks=False)
+    folder = slug_dir / (prefix + "folder")
+    folder.mkdir()
+    os.utime(folder, (before, before))
+    other = slug_dir / "prune-ledger-trial.other"
+    other.write_text("", encoding="utf-8")
+    os.utime(other, (before, before))
+
+    assert pact_context.prune_ledger_writable(root, "slug") is True
+    assert sorted(os.listdir(slug_dir)) == sorted([live.name, link.name, folder.name, other.name])
+    assert target.read_text(encoding="utf-8") == "kept"
+
+
+def test_a_trial_file_another_sweep_took_does_not_change_the_answer(tmp_path, monkeypatch):
+    """A second process's sweep can remove this process's trial file between
+    its write and its removal. RED WHEN the missing file turns a writable
+    ledger's answer to False."""
+    root = tmp_path / "pact-sessions"
+    (root / "slug").mkdir(parents=True)
+    real_close = os.close
+
+    def close_and_take(fd):
+        real_close(fd)
+        for name in os.listdir(root / "slug"):
+            os.unlink(root / "slug" / name)
+
+    monkeypatch.setattr(pact_context.os, "close", close_and_take)
+    assert pact_context.prune_ledger_writable(root, "slug") is True
 
 
 def test_a_fixed_ledger_that_exists_is_left_as_it_was(start):

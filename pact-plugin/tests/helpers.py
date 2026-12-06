@@ -889,3 +889,40 @@ def cli_envelope(argv, capfd):
     lines = [line for line in captured.err.splitlines() if line.strip()]
     assert lines, "the CLI failed with nothing on stderr"
     return exit_info.value.code, json.loads(lines[-1])
+
+
+def symlink_loop(folder):
+    """Make `folder` hold two symlinks that name each other, `loop-a` and
+    `loop-b`; return `folder/loop-a`, a path no resolve can finish."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "loop-a").symlink_to(folder / "loop-b")
+    (folder / "loop-b").symlink_to(folder / "loop-a")
+    return folder / "loop-a"
+
+
+def logging_git_wrapper(log, real_git: str, before_exec: str = "") -> str:
+    """The text of a `git` that appends each command it runs to `log` as its
+    question, one line each: the resolved directory git runs in (the working
+    directory with each leading `-C` applied, each resolved physically as git
+    does, so a `..` after a symlink leaves the link's target), a tab, and the rest of its
+    arguments joined by spaces. It then runs `before_exec`, where `$question`
+    holds that line, and then `real_git`. Two commands are one question
+    exactly when both parts are equal."""
+    return (
+        "#!/bin/sh\n"
+        "question=$(where=$(pwd -P)\n"
+        "  while [ $# -ge 2 ] && [ \"$1\" = -C ]; do\n"
+        "    case \"$2\" in /*) next=$2 ;; *) next=$where/$2 ;; esac\n"
+        "    where=$(cd -P \"$next\" 2>/dev/null && pwd -P || printf '%s' \"$next\")\n"
+        "    shift 2\n"
+        "  done\n"
+        "  printf '%s\\t%s' \"$where\" \"$*\")\n"
+        f'printf \'%s\\n\' "$question" >> "{log}"\n'
+        f"{before_exec}"
+        f'exec "{real_git}" "$@"\n'
+    )
+
+
+def repeated_questions(questions: list) -> list:
+    """The questions asked more than once."""
+    return sorted({q for q in questions if questions.count(q) > 1})

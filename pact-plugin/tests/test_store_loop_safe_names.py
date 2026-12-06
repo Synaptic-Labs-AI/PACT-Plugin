@@ -11,7 +11,7 @@ Used by: the test suite; no production code imports it.
 import pytest
 from fixtures.python_resolve import resolve_as_python_3_12 as _resolve_as_python_3_12
 from fixtures.python_resolve import resolve_as_python_3_13 as _resolve_as_python_3_13
-from test_hook_symlink_loop_sites import _loop
+from helpers import symlink_loop
 
 from scripts.database import common_dir_parent_name, submodule_admin_path
 
@@ -26,7 +26,7 @@ def _linked_loop(tmp_path, target):
     """`tmp_path/link/loop-a`: `link` names `target`, and `loop-a` is a loop
     inside it."""
     target.mkdir(parents=True)
-    _loop(target)
+    symlink_loop(target)
     (tmp_path / "link").symlink_to(target)
     return tmp_path / "link" / "loop-a"
 

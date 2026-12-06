@@ -572,10 +572,11 @@ class TestDeclaredRungDisclosesAnOperatorPin:
 class TestCwdRungDisclosesAnOperatorPin:
     """A pin that decides the CWD rung must disclose as `override file`.
 
-    The declared-rung arm above binds the disclosure at one of the two sites
-    the review named; this one binds the OTHER. Without it, reverting the
-    cwd-rung call to the literal `"cwd"` leaves the suite green — the
-    unbound-helper class that failed the earlier cycle.
+    The declared-rung arm above binds the disclosure for a declared folder;
+    this one binds it for the cwd. Both rungs take their label through one
+    call (`_disclosed_source` in `_detect_project_identity_with_legacy`).
+    RED WHEN that call passes the rung's own label (`"cwd"`) through for a
+    repository an override file pins.
     """
 
     def test_a_cwd_repo_pinned_by_override_reports_override_file(

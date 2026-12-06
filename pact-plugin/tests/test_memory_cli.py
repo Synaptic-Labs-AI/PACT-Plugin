@@ -5437,7 +5437,7 @@ class TestTheUnresolvedPrefixRefusalHasItsOwnEnvelope:
 
     MEASURED BEFORE THIS FIX: the refusal escaped `cmd_get` because it caught
     only `PrefixTooShortError` and `AmbiguousPrefixError`, so `main()`'s
-    generic handler reported `SYSTEM_ERROR` exit 2 — an internal-fault
+    generic handler reported `SYSTEM_ERROR` exit 3 — an internal-fault
     channel for a named, expected refusal. Every command reports an
     unresolved identity as `PROJECT_IDENTITY_UNRESOLVED` exit 1, as `save`
     does; `SCOPE_DISAGREEMENT` is only a real env/record disagreement.

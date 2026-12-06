@@ -14,13 +14,7 @@ from pathlib import Path
 import pytest
 from fixtures.python_resolve import resolve_as_python_3_12 as _resolve_as_python_3_12
 from fixtures.python_resolve import resolve_as_python_3_13 as _resolve_as_python_3_13
-
-
-def _loop(folder):
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "loop-a").symlink_to(folder / "loop-b")
-    (folder / "loop-b").symlink_to(folder / "loop-a")
-    return folder / "loop-a"
+from helpers import symlink_loop as _loop
 
 
 @pytest.fixture(params=["3.12", "3.13"])

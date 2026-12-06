@@ -293,7 +293,7 @@ class TestRekeyAtomicity:
         # the comparison is of the data the failed rekey touched.
         before = _rows(rekey_env.store)
         with db_connection(rekey_env.store) as conn, pytest.raises(
-            db_sqlite3.IntegrityError
+            db_sqlite3.IntegrityError, match="injected-mid-rekey"
         ):
             rekey_project(conn, LEGACY, CANONICAL, dry_run=False)
 
@@ -323,7 +323,9 @@ class TestRekeyAtomicity:
             )
             conn.commit()
         before = _rows(rekey_env.store)
-        with db_connection(rekey_env.store) as conn, pytest.raises(db_sqlite3.IntegrityError):
+        with db_connection(rekey_env.store) as conn, pytest.raises(
+            db_sqlite3.IntegrityError, match="injected-mid-subset"
+        ):
             rekey_project(conn, LEGACY, CANONICAL, dry_run=False, memory_ids=["m1"])
         assert _rows(rekey_env.store) == before, "a subset move committed part of itself"
 
@@ -338,11 +340,11 @@ class TestRekeyAtomicity:
         with db_connection(rekey_env.store) as conn:
             conn.execute(
                 "CREATE TRIGGER abort_file_update BEFORE UPDATE ON files "
-                "BEGIN SELECT RAISE(ABORT, 'injected'); END"
+                "BEGIN SELECT RAISE(ABORT, 'injected-before-retry'); END"
             )
             conn.commit()
         with db_connection(rekey_env.store) as conn, pytest.raises(
-            db_sqlite3.IntegrityError
+            db_sqlite3.IntegrityError, match="injected-before-retry"
         ):
             rekey_project(conn, LEGACY, CANONICAL, dry_run=False)
         with db_connection(rekey_env.store) as conn:

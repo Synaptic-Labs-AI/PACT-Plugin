@@ -672,8 +672,17 @@ def ensure_memory_ready() -> dict:
                 if store in _catchup_deferred:
                     # After the migration, which may have rebuilt the table.
                     _catchup_deferred.discard(store)
-                    _last_catchup_result = maybe_embed_pending()
-                    deferred["embedding"] = _last_catchup_result
+                    swept = maybe_embed_pending()
+                    # A SKIP IS NOT AN OUTCOME here either: a sweep that skips
+                    # looked at nothing, so it does not replace what an
+                    # earlier sweep found. It does replace a postponement
+                    # (what `_read_catchup` records), which this call has
+                    # now taken up.
+                    postponed = {"status": "deferred", "message": None}
+                    found_earlier = _last_catchup_result not in (None, postponed)
+                    if swept.get("status") != "skipped" or not found_earlier:
+                        _last_catchup_result = swept
+                    deferred["embedding"] = swept
                 return deferred
             if _read_catchup_due():
                 return {"already_initialized": True, "embedding": _read_catchup()}
@@ -785,7 +794,8 @@ def get_embedding_catchup_status() -> "dict | None":
 
     None means the catch-up has not run in this process yet; `deferred` means
     the last call postponed it (a read that could not do it). Otherwise the dict
-    `maybe_embed_pending()` returned, whose `status` distinguishes a sweep that
+    `maybe_embed_pending()` returned, kept while later catch-ups skip (a skip
+    looked at nothing), whose `status` distinguishes a sweep that
     LOOKED and found nothing (`ok`) from one that COULD NOT LOOK (`degraded`, or
     `error` when the query raised despite both dependencies being present).
 

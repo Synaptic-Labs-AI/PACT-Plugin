@@ -7,11 +7,12 @@ over the production code (`_store_work_taint_for`, one to four minutes by
 machine load). It is built once for each process, keyed on the source it
 reads, and every arm that needs it shares that build; the arm that runs
 first pays for it, so a per-test timing names that arm, not a slow test.
-Both arms that need it sit in this module, so a parallel run that splits
+The arms that need it sit in this module, so a parallel run that splits
 by file, as the suite's runs do, builds it in one worker. A run that splits
-by test builds it in each worker one of the two arms lands on (an
+by test builds it in each worker one of them lands on (an
 `xdist_group` mark does not keep them together here: measured, the two
 went to two workers under `--dist loadgroup`)."""
+import contextlib
 import functools
 
 import pytest
@@ -42,6 +43,7 @@ from fixtures.route_analyser import (
     _holds,
     _import_time_code,
     _imported_callable,
+    _own_bindings,
     _module_bindings,
     _one_runner_problems,
     _own_class_values,
@@ -694,6 +696,10 @@ _LIMIT_ROWS = {
 
 
 _NOT_COVERED_ROWS = {
+    "a function of the module": (
+        "def getter():\n    return 'x'\n\ndef helper():\n    return read_row()\n\n"
+        "def ask():\n    getter = helper\n    return run(['git', '-C', getter()])\n"
+    ),
     "import made inside another function": (
         "def safe():\n    return 'x'\n\ndef helper():\n    return read_row()\n\n"
         "def other():\n    from pkg.m import safe as getter\n    return getter()\n\n"
@@ -753,7 +759,7 @@ def test_the_trace_names_its_limits(tmp_path, monkeypatch):
         assert "read_row" not in sources and unresolved == [], (form, sources, unresolved)
 
 
-def test_no_production_call_builds_through_a_computed_callee():
+def test_no_production_call_builds_through_a_computed_callee(shared_store_work_taint):
     """The store-work value pin lists a field filled by position through a
     class reached by a table or `getattr` as adversarial-only. No production
     module the pin reads calls a subscript or a call result with positional
@@ -762,7 +768,7 @@ def test_no_production_call_builds_through_a_computed_callee():
     bound to a name, or of a lookup in a table of the module's own functions
     is not counted: the trace follows a parameter through its callers
     (`_callables`, `_arguments_for`), and a function table holds no class."""
-    _questions, _problems, _allowed, graph = _store_work_taint_for(_source_fingerprint())
+    _questions, _problems, _allowed, graph = shared_store_work_taint
     assert len(graph.defs) > 500, len(graph.defs)  # control: the pin's whole graph is loaded
     sites = _computed_callee_calls(graph)
     assert sites == [], (
@@ -1423,8 +1429,62 @@ def _store_work_taint_for(fingerprint: tuple) -> tuple:
     """`_store_work_git_taint` over the census's own NOT_A_ROUTE and
     `route_entry_conditions`, for the tree `fingerprint` names: computed
     once per source tree, so the tests that read it share one trace and one
-    graph."""
+    graph. Read it through the `shared_store_work_taint` fixture, which holds
+    each reader to leaving the graph as it found it."""
     return _store_work_git_taint(TestEveryRouteEntryConditionIsARoute.NOT_A_ROUTE, route_entry_conditions())
+
+
+def _table_sizes(graph) -> dict:
+    """{table: (entries, items its entries hold)} for each dict the graph
+    keeps: what a module loaded into it, or a row written into one of its
+    tables, changes."""
+    return {
+        name: (len(table), sum(len(held) for held in table.values() if hasattr(held, "__len__")))
+        for name, table in vars(graph).items() if isinstance(table, dict)
+    }
+
+
+@contextlib.contextmanager
+def _shared_store_work_taint():
+    """The shared trace, and on leaving a check that its graph's tables are
+    the size they were: the graph loads a module the first time a reader asks
+    for it, so a reader that grew it would change what the next test sees.
+    The readers share the graph instead of each taking a copy because its
+    tables are keyed by the identity of its nodes, which a copy's nodes do
+    not have: a trace read from a copy finds the wrong sources."""
+    trace = _store_work_taint_for(_source_fingerprint())
+    before = _table_sizes(trace[3])
+    yield trace
+    after = _table_sizes(trace[3])
+    assert after == before, (
+        "this test changed the graph the other readers of the shared trace use: "
+        f"{sorted(name for name in after if after[name] != before.get(name))}"
+    )
+
+
+@pytest.fixture
+def shared_store_work_taint():
+    with _shared_store_work_taint() as trace:
+        yield trace
+
+
+def test_a_reader_that_changes_the_shared_graph_is_caught(monkeypatch):
+    """RED WHEN a test that reads the shared trace can load a module into
+    its graph, or write a row into one of its tables, and still pass.
+    Control: a reader that changes nothing passes."""
+    import sys
+    import types
+
+    graph = types.SimpleNamespace(_files={"m": None}, unresolved={"m": set()}, size=1)
+    monkeypatch.setattr(sys.modules[__name__], "_store_work_taint_for", lambda fingerprint: ([], [], [], graph))
+    with _shared_store_work_taint() as (_questions, _problems, _allowed, shared):
+        assert shared is graph
+    with pytest.raises(AssertionError, match=r"changed the graph .*\['_files'\]"):
+        with _shared_store_work_taint():
+            graph._files["other"] = None
+    with pytest.raises(AssertionError, match=r"changed the graph .*\['unresolved'\]"):
+        with _shared_store_work_taint():
+            graph.unresolved["m"].add("name")
 
 
 # The exact-text pins this census keeps, each with why a behaviour check
@@ -2841,7 +2901,7 @@ class TestEveryRouteEntryConditionIsARoute:
                           if part.attr in identity and id(part) not in skip]
         assert elsewhere == [], elsewhere
 
-    def test_no_git_question_takes_a_store_work_value(self):
+    def test_no_git_question_takes_a_store_work_value(self, shared_store_work_taint):
         """The pin under the second half of `_AFTER_DETECTION`: no argument
         of a git command the memory CLI's command work runs (argv, cwd or
         env) is reached by a value a store-work condition reads, that is, by
@@ -2866,7 +2926,7 @@ class TestEveryRouteEntryConditionIsARoute:
         `_traced_sources`."""
         import ast
 
-        questions, problems, allowed, graph = _store_work_taint_for(_source_fingerprint())
+        questions, problems, allowed, graph = shared_store_work_taint
         assert problems == [], problems
         # Control: the allowed flow is the measured one, at each write path's
         # refusal, and each hands the value over from a PACTMemory method
@@ -3851,15 +3911,17 @@ def test_a_walrus_in_a_function_is_no_module_binding():
 
 
 def test_a_relative_import_above_its_package_names_no_callable():
-    """`_imported_callable` reads a relative import as `load` does: one that
-    climbs past the importing module's package names nothing it can follow.
-    RED WHEN it is read against the package instead."""
+    """`_imported_callable` reads a relative import against the importing
+    module's package: one that climbs past the top package names nothing it
+    can follow, and a package's `__init__` (named by the package) is the
+    package itself. RED WHEN a plain module's import is read against the
+    module's own name, or an `__init__`'s one level above its package."""
     import ast
     from pathlib import Path
 
     class Graph:
         def _path(self, module):
-            return Path("/any")
+            return Path("/any/pkg/__init__.py" if module == "pkg" else "/any/m.py")
 
         def follow(self, name):
             return ("pkg", name)
@@ -3868,6 +3930,9 @@ def test_a_relative_import_above_its_package_names_no_callable():
     assert _imported_callable(Graph(), "pkg.m", function, "helper") is None
     # control: an import inside the package is followed
     assert _imported_callable(Graph(), "pkg.m", function, "local") == [("pkg.m", function, ("pkg", "pkg.local"))]
+    # the package's `__init__`: `.` is the package, `..` is above the top
+    assert _imported_callable(Graph(), "pkg", function, "local") == [("pkg", function, ("pkg", "pkg.local"))]
+    assert _imported_callable(Graph(), "pkg", function, "helper") is None
 
 
 # The shared code readers (fixtures/code_readers.py) the analyser and the
@@ -4028,6 +4093,128 @@ def test_a_name_defined_again_under_a_condition_is_reported(tmp_path, monkeypatc
     assert inputs[("call", "<definition not read pkg.m: _pick is defined again under a condition>")] == [
         "pkg.m.py:8"], inputs
     assert [condition[1] for condition in inputs if condition[0] == "env"] == ["FIRST"], inputs
+
+
+_OWN_BINDINGS = {
+    "a parameter": ("def f(name): pass", True),
+    "a keyword-only parameter": ("def f(*, name): pass", True),
+    "a starred parameter": ("def f(*name): pass", True),
+    "a double-starred parameter": ("def f(**name): pass", True),
+    "a positional-only parameter": ("def f(name, /): pass", True),
+    "an assignment": ("def f():\n    name = 1", True),
+    "an unpacked assignment": ("def f():\n    other, (name, *rest) = 1, (2, 3)", True),
+    "a loop variable": ("def f():\n    for name in ():\n        pass", True),
+    "a with result": ("def f():\n    with open('x') as name:\n        pass", True),
+    "a caught exception": ("def f():\n    try:\n        pass\n    except OSError as name:\n        pass", True),
+    "a match capture": ("def f(x):\n    match x:\n        case [name]:\n            pass", True),
+    "a match star capture": ("def f(x):\n    match x:\n        case [*name]:\n            pass", True),
+    "a match mapping's rest": ("def f(x):\n    match x:\n        case {**name}:\n            pass", True),
+    "a nested def": ("def f():\n    def name():\n        pass", True),
+    "a nested class": ("def f():\n    class name:\n        pass", True),
+    "a walrus": ("def f():\n    if (name := 1):\n        pass", True),
+    "a walrus in a comprehension": ("def f():\n    return [(name := item) for item in ()]", True),
+    "a deletion": ("def f():\n    del name", True),
+    # Not this function's own local: the module's name is what a read finds.
+    "a comprehension's variable": ("def f():\n    return [name for name in ()]", False),
+    "a nested def's parameter": ("def f():\n    def inner(name):\n        pass", False),
+    "a lambda's parameter": ("def f():\n    return lambda name: name", False),
+    "a walrus in a lambda": ("def f():\n    return lambda: (name := 1)", False),
+    "a nested def's local": ("def f():\n    def inner():\n        name = 1", False),
+    "a class body's name": ("def f():\n    class C:\n        name = 1", False),
+    "declared global": ("def f():\n    global name\n    name = 1", False),
+    "declared nonlocal": ("def f():\n    nonlocal name\n    name = 1", False),
+    "declared global in a nested def": ("def f(name):\n    def inner():\n        global name\n        return name", False),
+    "an import": ("def f():\n    from m import name", False),
+    "only read": ("def f():\n    return name", False),
+}
+
+
+@pytest.mark.parametrize("form", sorted(_OWN_BINDINGS))
+def test_the_names_a_function_binds_are_its_own_scope_s(form):
+    """`_own_bindings` names what a function's own scope binds: a name it
+    hides from the module. RED WHEN a binding form is not read (a local is
+    then taken for the module's function), or when a nested scope's name, a
+    `global` or an import is (a use of the module's function is then
+    dropped in silence)."""
+    import ast
+
+    source, bound = _OWN_BINDINGS[form]
+    assert ("name" in _own_bindings(ast.parse(source).body[0])) is bound, form
+
+
+def test_a_local_used_as_a_value_is_not_the_module_s_function(tmp_path, monkeypatch):
+    """A parameter passed on by name (`keep(reader=reader)`) is the
+    parameter, not the module's function of that name, so the function is not
+    read from that use. RED WHEN the module's name is taken first: the read
+    of HIDDEN is then reported from a function nothing calls."""
+    envs = _env_conditions(tmp_path, monkeypatch, (
+        "import os\n\ndef reader():\n    return os.environ.get('HIDDEN')\n\n"
+        "def caller(reader=None):\n    return dict(reader=reader)\n"
+    ))
+    assert envs == [], envs
+
+
+def test_a_local_named_as_a_key_reader_is_not_that_reader_used_as_a_value(tmp_path, monkeypatch):
+    """A key reader the path calls with its key is read from that call. A
+    parameter of the same name passed on elsewhere is not the reader used as
+    a value, so no key of an unseen caller is reported. RED WHEN the
+    parameter is taken for the reader."""
+    envs = _env_conditions(tmp_path, monkeypatch, (
+        "import os\n\ndef reader(key):\n    return os.environ.get(key)\n\n"
+        "def keep(reader=None):\n    return dict(reader=reader)\n\n"
+        "def caller():\n    return keep(), reader('PACT_K')\n"
+    ))
+    assert envs == ["PACT_K"], envs
+
+
+@pytest.mark.parametrize("use, why", [
+    ("def caller():\n    return dict(reader=reader)\n", "a name the function does not bind is the module's function"),
+    ("_TABLE = {'k': reader}\n\ndef caller():\n    return 1\n",
+     "a module's own code names the module's function: its names are not locals"),
+    ("import pkg.m as helper\n\ndef caller(helper=None):\n    return dict(read=helper.reader)\n",
+     "an attribute of a local is read through the module's names: a local often holds a module"),
+    ("def caller():\n    return dict(items=[reader for reader in ()], reader=reader)\n",
+     "a comprehension's variable does not hide it"),
+    ("def caller(reader=None):\n    return reader()\n",
+     "a called local is still read as the module's function: the stated limit"),
+])
+def test_a_function_used_as_a_value_is_still_read(tmp_path, monkeypatch, use, why):
+    """Control for the local-first read of a value, and the pin for its
+    stated limit. RED WHEN a use of the module's function is dropped, or when
+    a called local comes to be read as the local: the NOT COVERED sentences
+    in `route_inputs` and `_traced_sources` then go."""
+    envs = _env_conditions(tmp_path, monkeypatch, (
+        "import os\n\ndef reader():\n    return os.environ.get('HIDDEN')\n\n" + use
+    ))
+    assert envs == ["HIDDEN"], (why, envs)
+
+
+_DEFINED_AGAIN = {
+    # A property's getter stays in use beside its setter.
+    "a property's getter and setter": (
+        "import os\n\nclass K:\n    @property\n    def root(self):\n        return os.environ.get('FIRST')\n\n"
+        "    @root.setter\n    def root(self, value):\n        self._root = os.environ.get('SECOND')\n\n"
+        "def caller():\n    return K.root()\n", ["FIRST", "SECOND"]),
+    "a decorated function and a plain one": (
+        "import os\nimport functools\n\n@functools.cache\ndef pick():\n    return os.environ.get('FIRST')\n\n"
+        "def pick():\n    return os.environ.get('SECOND')\n\n"
+        "def caller():\n    return pick()\n", ["FIRST", "SECOND"]),
+    # Control: with no decorator the later one replaces the first, as it does when the module runs.
+    "two plain functions": (
+        "import os\n\ndef pick():\n    return os.environ.get('FIRST')\n\n"
+        "def pick():\n    return os.environ.get('SECOND')\n\n"
+        "def caller():\n    return pick()\n", ["SECOND"]),
+}
+
+
+@pytest.mark.parametrize("form", sorted(_DEFINED_AGAIN))
+def test_a_name_defined_again_with_a_decorator_is_read_as_both(tmp_path, monkeypatch, form):
+    """A module or class body that defines a name twice, with a decorator on
+    either definition, has both read: a decorator can keep the first in use.
+    RED WHEN the later definition replaces the first there, so a property's
+    getter is never read; or when two plain definitions are both read."""
+    source, expected = _DEFINED_AGAIN[form]
+    assert _env_conditions(tmp_path, monkeypatch, source) == expected, form
 
 
 def test_control_a_name_defined_once_under_a_condition_reports_nothing(tmp_path, monkeypatch):

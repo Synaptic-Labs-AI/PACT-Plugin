@@ -19,7 +19,6 @@ import json
 import logging
 import os
 import threading
-from scripts.database import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -31,7 +30,7 @@ from fixtures.identity_git import (
     run_git,
     seed_session_evidence,
 )
-from scripts.database import db_connection, ensure_initialized
+from scripts.database import db_connection, ensure_initialized, sqlite3
 
 from scripts import memory_api
 
@@ -290,7 +289,7 @@ def row_16(tmp_path, canonical):
 
 def row_17(tmp_path, canonical):
     """A non-git folder named like the bucket that is marked as a project
-    (it holds `.claude`): a rival under rule (b)."""
+    (it holds `.claude`): a marked folder is a rival."""
     root = _repo(tmp_path / "work" / B, canonical)
     (tmp_path / "data" / B / ".claude").mkdir(parents=True)
     return Layout(root, tmp_path / "store.db", files=[_touch(tmp_path / "data" / B / "x.py")])
@@ -332,8 +331,9 @@ def row_22(tmp_path, canonical):
 
 def row_21n(tmp_path, canonical):
     """Row 21 with the other checkout NOT named like the bucket: a cross-
-    reference to another project, neutral (rule (a) needs the bucket's
-    pre-change name), so the row under the root still verifies."""
+    reference to another project, neutral (another checkout is a rival only
+    when its pre-change name is the bucket's), so the row under the root
+    still verifies."""
     root = _repo(tmp_path / "work" / B, canonical)
     other = make_repo(tmp_path / "rival" / "proj")
     return Layout(root, tmp_path / "store.db", files=[_touch(root / "src.py"), other])
@@ -355,13 +355,13 @@ def _separate_git_dir_rival(tmp_path):
     return _touch(rival / "src.py")
 
 
-def row_ns5(tmp_path, canonical):
+def row_separategitdir(tmp_path, canonical):
     """The separate-git-dir rival beside a row under this root."""
     root = _repo(tmp_path / "work" / B, canonical)
     return Layout(root, tmp_path / "store.db", files=[_touch(root / "src.py"), _separate_git_dir_rival(tmp_path)])
 
 
-def row_ns5b(tmp_path, canonical):
+def row_separategitdir_alone(tmp_path, canonical):
     """The separate-git-dir rival's row alone."""
     root = _repo(tmp_path / "work" / B, canonical)
     return Layout(root, tmp_path / "store.db", files=[_separate_git_dir_rival(tmp_path)])
@@ -436,7 +436,7 @@ def row_sibunread(tmp_path, canonical):
 
 
 # (row, canonical expectation, folder-name expectation). No folder-name id is
-# judged (user ruling): its column always reads and saves its own bucket. An expectation is
+# judged: its column always reads and saves its own bucket. An expectation is
 # (read, state, reason, rekey_or_save) where rekey_or_save is "ok" or
 # "refused"; None means the row has no expectation for that scope.
 VERIFIED = (True, "verified", None, "ok")
@@ -468,8 +468,8 @@ ROWS = [
     (row_22, (False, "excluded", "foreign_rows", "refused"), FOLDER_OK),
     (row_21n, VERIFIED, FOLDER_OK),
     (row_22n, NO_SESSION, FOLDER_OK),
-    (row_ns5, (False, "unproven", "foreign_rows", "refused"), FOLDER_OK),
-    (row_ns5b, (False, "excluded", "foreign_rows", "refused"), FOLDER_OK),
+    (row_separategitdir, (False, "unproven", "foreign_rows", "refused"), FOLDER_OK),
+    (row_separategitdir_alone, (False, "excluded", "foreign_rows", "refused"), FOLDER_OK),
     (row_dangling, (False, "excluded", "foreign_rows", "refused"), FOLDER_OK),
     (row_sib, VERIFIED, FOLDER_OK),
     (row_sibclaude, VERIFIED, FOLDER_OK),
@@ -482,7 +482,7 @@ ROWS = [
 
 def _cases():
     for builder, canonical, folder in ROWS:
-        number = builder.__name__.split("_")[1]
+        number = builder.__name__.removeprefix("row_")
         if canonical is not None:
             yield pytest.param(builder, True, canonical, id=f"{number}-canonical")
         if folder is not None:
@@ -523,14 +523,14 @@ def test_every_consumer_follows_the_row(builder, canonical, expect, tmp_path, mo
     _assert_texts(seen, reason, FOLDER_KIND.get(builder, "checkout"), layout.bucket)
 
 
-# The rival kind a foreign_rows row names (section 10.5): a rule-(b) folder
-# without `.git` is a "project folder"; every other rival is a "checkout".
+# The rival kind a foreign_rows row names: a marked folder without `.git`
+# is a "project folder"; every other rival is a "checkout".
 FOLDER_KIND: dict = {}
 
 
 def _assert_texts(seen: Observed, reason, kind: str = "checkout", bucket: str = B) -> None:
-    """Sections 3 and 10.5: a text states only what the evidence shows, with
-    its count, and names the rival's kind exactly."""
+    """A text states only what the evidence shows, with its count, and names
+    the rival's kind exactly."""
     texts = " ".join((seen.warnings + json.dumps(seen.save_envelope) + json.dumps(seen.rekey_envelope)).split())
     checkout = "1 of its file rows lies in another checkout"
     folder = f"1 of its file rows lies in another project folder named '{bucket}'"
@@ -541,9 +541,9 @@ def _assert_texts(seen: Observed, reason, kind: str = "checkout", bucket: str = 
     elif reason == "foreign_rows":
         assert f"1 of its file rows lies in another checkout and 1 lies in another project folder named '{bucket}'" in texts, texts
     else:
-        assert "lie in another checkout" not in texts and "another project folder" not in texts, texts
+        assert "in another checkout" not in texts and "another project folder" not in texts, texts
     if reason == "recorded_elsewhere":
-        assert "1 of its memories were written by sessions recorded at another existing folder" in texts, texts
+        assert "1 of its memories was written by sessions recorded at another existing folder" in texts, texts
 
 
 def test_row_16_an_empty_bucket_reads_empty_and_saves(tmp_path, monkeypatch, capfd, caplog):
@@ -692,7 +692,7 @@ def _script_trees() -> dict:
     ("memory_api", "PACTMemory._read_project_scopes"),
     ("cli", "_project_id_rekey"),
 ])
-def test_s1_every_consumer_takes_the_one_verdict(module, qualified):
+def test_every_consumer_takes_the_one_verdict(module, qualified):
     """Each consumer reaches decide_bucket through the modules' own functions
     and uses what it answers: the scope read stores the verdict, the rekey
     reads the stored one. None compares the retired gate's outcome string.
@@ -708,7 +708,7 @@ def test_s1_every_consumer_takes_the_one_verdict(module, qualified):
     assert _outcome_comparisons(function) == [], qualified
 
 
-def test_s1_a_route_is_followed_by_receiver_not_by_bare_name():
+def test_a_route_is_followed_by_receiver_not_by_bare_name():
     """Control for the reachability reader. RED WHEN a call on an unknown
     receiver (`rows.list()`) counts as a call of a method of that name, a
     same-named function of another module stands in for this module's, or a
@@ -742,7 +742,7 @@ def test_s1_a_route_is_followed_by_receiver_not_by_bare_name():
     assert _reads_the_kept_verdict(ast.parse("memory._legacy_verdict = None")) is False
 
 
-def test_s1_the_retired_gate_is_defined_and_named_nowhere():
+def test_the_retired_gate_is_defined_and_named_nowhere():
     """RED WHEN the retired gate comes back: its name as a definition, a
     call or an attribute anywhere in the memory scripts' code."""
     scripts = Path(memory_api.__file__).resolve().parent
@@ -779,7 +779,7 @@ def _outcome_comparisons(function) -> list:
     ]
 
 
-def test_s1_the_outcome_check_finds_a_comparison_however_it_is_quoted():
+def test_the_outcome_check_finds_a_comparison_however_it_is_quoted():
     """Control rows for `_outcome_comparisons`: a comparison of an outcome
     string is found in either quoting and either side; another string is not.
     RED WHEN the check reads text, which `ast.unparse` respells."""
@@ -792,7 +792,7 @@ def test_s1_the_outcome_check_finds_a_comparison_however_it_is_quoted():
         assert len(_outcome_comparisons(ast.parse(source).body[0])) == found, source
 
 
-def test_s2_the_census_runs_at_most_once_per_command(tmp_path, monkeypatch, capfd):
+def test_the_census_runs_at_most_once_per_command(tmp_path, monkeypatch, capfd):
     """Row 6 needs the session census; list and save each run it at most
     once, and the first command does run it. (Row 3, where a foreign file
     row decides first and the census never runs, is the next test.)"""
@@ -825,7 +825,7 @@ def test_s2_the_census_runs_at_most_once_per_command(tmp_path, monkeypatch, capf
 
 
 @pytest.mark.parametrize("row, listed", [(row_3, False), (row_6, True)], ids=["row-3", "control-row-6"])
-def test_s2_the_census_is_skipped_when_file_rows_decide_foreign(tmp_path, monkeypatch, capfd, row, listed):
+def test_the_census_is_skipped_when_file_rows_decide_foreign(tmp_path, monkeypatch, capfd, row, listed):
     """Row 3's foreign file row decides, so the session folders are never
     listed. Row 6 is the control: no file row decides there, so the same
     counter sees the census list them, and the zero on row 3 is not a blind
@@ -892,7 +892,7 @@ DECISIONS = [
     (_evidence(neutral_outside=1), _sessions(here=1, elsewhere=1), (False, False, "unproven", "recorded_elsewhere")),
     (_evidence(neutral_outside=1), _sessions(undated=1), (False, False, "unproven", "undated")),
     (_evidence(foreign=1), None, (False, False, "excluded", "foreign_rows")),
-    # Section 10.2: elsewhere-only evidence is excluded.
+    # Elsewhere-only evidence is excluded.
     (_evidence(relative=1), _sessions(elsewhere=1), (False, False, "excluded", "recorded_elsewhere")),
     (_evidence(neutral_outside=1), _sessions(), (False, False, "unproven", "no_session")),
     (_evidence(vanished=1), _sessions(subfolder=1), (False, False, "unproven", "subfolder_launch")),
@@ -901,13 +901,13 @@ DECISIONS = [
 
 
 @pytest.mark.parametrize("evidence, sessions, expected", DECISIONS)
-def test_s3_decide_bucket_follows_the_table(evidence, sessions, expected):
+def test_decide_bucket_follows_the_table(evidence, sessions, expected):
     verdict = memory_api.decide_bucket(evidence, sessions)
     got = (verdict.read, verdict.rekey_default, verdict.state, verdict.reason)
     assert got == expected, (evidence, sessions, verdict)
 
 
-def test_s3_decide_bucket_is_pure():
+def test_decide_bucket_is_pure():
     """The same inputs give the same verdict and the inputs are not changed."""
     evidence, sessions = _evidence(contained=1, foreign=1), None
     before = json.dumps(evidence, sort_keys=True)
@@ -917,9 +917,7 @@ def test_s3_decide_bucket_is_pure():
 
 
 # ===========================================================================
-# The rows added or changed later, and the arms that go with them. Rows 13
-# and 17 changed above. The new rows are numbered 21 to 30 here, because
-# this module's earlier rows already hold 21 and 22.
+# Rows named for their layout, and the arms that go with them.
 # ===========================================================================
 
 
@@ -932,7 +930,7 @@ def _marked(path: Path) -> Path:
 FOLDER_KIND[row_17] = "folder"
 
 
-def row_a21b(tmp_path, canonical):
+def row_subfolder_session_in_a_marked_folder(tmp_path, canonical):
     """A gated non-git cwd-marker folder B; the bucket's session was
     recorded at its own subfolder B/sub, a subfolder launch, never
     elsewhere. No canonical id exists here, so only the folder-name read and
@@ -943,8 +941,8 @@ def row_a21b(tmp_path, canonical):
     return Layout(root, tmp_path / "store.db", sessions={"subs": root / "sub"})
 
 
-def row_a23(tmp_path, canonical):
-    """As first measured: a marked non-git plain/victim holds the rows; the
+def row_same_named_marked_folders(tmp_path, canonical):
+    """A marked non-git plain/victim holds the rows; the
     session runs in a cwd-marker non-git other/victim. No canonical id
     exists here, so only the folder-name read and save are checked."""
     victim = _marked(tmp_path / "plain" / "victim")
@@ -952,7 +950,7 @@ def row_a23(tmp_path, canonical):
     return Layout(root, tmp_path / "store.db", files=[_touch(victim / "x.py")], bucket="victim")
 
 
-def row_a23b(tmp_path, canonical):
+def row_folder_marked_only_by_a_session_record(tmp_path, canonical):
     """c3/data/nv has no marker, but a session record names it; the bucket's
     own memory was written by an unrecorded session, so only the record
     marks the folder. A gated no-origin repository nv runs, which has no
@@ -965,7 +963,7 @@ def row_a23b(tmp_path, canonical):
                   memories=[(MEMORY_ID, "unrecorded")])
 
 
-def row_a23c(tmp_path, canonical):
+def row_unreadable_enclosing_worktree(tmp_path, canonical):
     """An enclosing linked worktree whose `.git` file cannot be read (a FIFO)
     encloses a repository named like the bucket, and holds the bucket's file
     row: its pre-change name is unknown. Canonical: the nested repository has
@@ -981,7 +979,7 @@ def row_a23c(tmp_path, canonical):
     return Layout(root, tmp_path / "store.db", files=files)
 
 
-def row_a23d(tmp_path, canonical):
+def row_readable_enclosing_worktree(tmp_path, canonical):
     """The control for the row above: the same layout with the enclosing
     worktree's `.git` file left readable. Its pre-change name is then known
     (`main`, not the bucket's), so the row is no other checkout's of this
@@ -993,20 +991,20 @@ def row_a23d(tmp_path, canonical):
     return Layout(root, tmp_path / "store.db", files=files)
 
 
-def row_a24(tmp_path, canonical):
+def row_home_config_folder(tmp_path, canonical):
     """A row under the root and a row under <home>/.config/B (no marker)."""
     root = _repo(tmp_path / "work" / B, canonical)
     return Layout(root, tmp_path / "store.db",
                   files=[_touch(root / "src.py"), _touch(Path.home() / ".config" / B / "x")])
 
 
-def row_a25(tmp_path, canonical):
+def row_file_named_like_the_bucket(tmp_path, canonical):
     """A row under the root and a tracked FILE named like the bucket."""
     root = _repo(tmp_path / "work" / B, canonical)
     return Layout(root, tmp_path / "store.db", files=[_touch(root / "src.py"), _touch(tmp_path / "notes" / B)])
 
 
-def row_a25b(tmp_path, canonical):
+def row_file_named_like_the_bucket_in_a_marked_parent(tmp_path, canonical):
     """A tracked FILE named like the bucket whose parent holds `.claude`: the
     marker is on a folder not named B."""
     root = _repo(tmp_path / "work" / B, canonical)
@@ -1014,7 +1012,7 @@ def row_a25b(tmp_path, canonical):
     return Layout(root, tmp_path / "store.db", files=[_touch(tmp_path / "notes" / B)])
 
 
-def row_a26(tmp_path, canonical):
+def row_unmarked_folder_named_like_the_bucket(tmp_path, canonical):
     """Rows under a non-git /data/B WITHOUT a marker: neutral."""
     root = _repo(tmp_path / "work" / B, canonical)
     return Layout(root, tmp_path / "store.db", files=[_touch(tmp_path / "data" / B / "x.py")])
@@ -1023,34 +1021,34 @@ def row_a26(tmp_path, canonical):
 PROJ_REMOTE = "https://github.com/o/proj.git"
 
 
-def _ns4(tmp_path):
+def _main_and_linked_worktree(tmp_path):
     main = make_repo(tmp_path / "proj", remote=PROJ_REMOTE)
     feature = make_worktree(main, tmp_path / "proj-feat")
     return main, feature
 
 
-def row_a27(tmp_path, canonical):
+def row_linked_worktree_rows(tmp_path, canonical):
     """The bucket `proj` holds rows in the linked worktree proj-feat,
     whose pre-change name is proj. Canonical: run from the main checkout.
     Folder-name: run from a no-origin repo at proj-feat/vendor/proj."""
-    main, feature = _ns4(tmp_path)
+    main, feature = _main_and_linked_worktree(tmp_path)
     files = [_touch(feature / "src.py")]
     root = main if canonical else make_repo(feature / "vendor" / "proj")
     return Layout(root, tmp_path / "store.db", files=files, bucket="proj", canonical_id="github.com/o/proj")
 
 
-def row_a28(tmp_path, canonical):
+def row_session_at_the_enclosing_worktree(tmp_path, canonical):
     """By session: no file rows; the bucket's session was recorded at
     proj-feat, a folder enclosing the nested repo whose pre-change name is
     proj. The nested repo has no origin and so no canonical id: only the
     folder-name read and save are checked."""
-    _main, feature = _ns4(tmp_path)
+    _main, feature = _main_and_linked_worktree(tmp_path)
     _session_at(tmp_path, feature, "feat")
     root = make_repo(feature / "vendor" / "proj")
     return Layout(root, tmp_path / "store.db", bucket="proj", sessions={"feat": feature})
 
 
-def row_a30(tmp_path, canonical):
+def row_enclosing_dotfiles_repository(tmp_path, canonical):
     """A $HOME-style dotfiles `.git` DIRECTORY (its name is not B) encloses the
     root; a row under its notes and a row under the root. The positive
     control for the pre-change-name carve-out: the notes row is neutral."""
@@ -1060,7 +1058,7 @@ def row_a30(tmp_path, canonical):
                   files=[_touch(user / "notes" / "n.md"), _touch(root / "src.py")])
 
 
-def row_t1_joined(tmp_path, canonical):
+def row_checkout_and_folder_rivals(tmp_path, canonical):
     """The joined form: one row in another checkout and one in a marked
     project folder of that name."""
     root = _repo(tmp_path / "work" / B, canonical)
@@ -1069,29 +1067,29 @@ def row_t1_joined(tmp_path, canonical):
                   files=[_other_checkout(tmp_path) / "src.py", _touch(folder / "x.py")])
 
 
-FOLDER_KIND.update({row_t1_joined: "joined"})
+FOLDER_KIND.update({row_checkout_and_folder_rivals: "joined"})
 
 EXCLUDED_FOREIGN = (False, "excluded", "foreign_rows", "refused")
-AMENDED_ROWS = [
-    (row_a21b, None, FOLDER_OK),
-    (row_a23, None, FOLDER_OK),
-    (row_a23b, None, FOLDER_OK),
-    (row_a23c, EXCLUDED_FOREIGN, FOLDER_OK),
-    (row_a23d, NO_SESSION, FOLDER_OK),
-    (row_a24, VERIFIED, FOLDER_OK),
-    (row_a25, VERIFIED, FOLDER_OK),
-    (row_a25b, NO_SESSION, FOLDER_OK),
-    (row_a26, NO_SESSION, FOLDER_OK),
-    (row_a27, VERIFIED, FOLDER_OK),
-    (row_a28, None, FOLDER_OK),
-    # Row 29 (a dotfiles repository not named B enclosing the root) is row 7.
-    (row_a30, VERIFIED, FOLDER_OK),
-    (row_t1_joined, EXCLUDED_FOREIGN, FOLDER_OK),
+NAMED_ROWS = [
+    (row_subfolder_session_in_a_marked_folder, None, FOLDER_OK),
+    (row_same_named_marked_folders, None, FOLDER_OK),
+    (row_folder_marked_only_by_a_session_record, None, FOLDER_OK),
+    (row_unreadable_enclosing_worktree, EXCLUDED_FOREIGN, FOLDER_OK),
+    (row_readable_enclosing_worktree, NO_SESSION, FOLDER_OK),
+    (row_home_config_folder, VERIFIED, FOLDER_OK),
+    (row_file_named_like_the_bucket, VERIFIED, FOLDER_OK),
+    (row_file_named_like_the_bucket_in_a_marked_parent, NO_SESSION, FOLDER_OK),
+    (row_unmarked_folder_named_like_the_bucket, NO_SESSION, FOLDER_OK),
+    (row_linked_worktree_rows, VERIFIED, FOLDER_OK),
+    (row_session_at_the_enclosing_worktree, None, FOLDER_OK),
+    # A dotfiles repository not named B that encloses the root is row 7.
+    (row_enclosing_dotfiles_repository, VERIFIED, FOLDER_OK),
+    (row_checkout_and_folder_rivals, EXCLUDED_FOREIGN, FOLDER_OK),
 ]
 
 
-def _amended_cases():
-    for builder, canonical, folder in AMENDED_ROWS:
+def _named_cases():
+    for builder, canonical, folder in NAMED_ROWS:
         name = builder.__name__.removeprefix("row_")
         if canonical is not None:
             yield pytest.param(builder, True, canonical, id=f"{name}-canonical")
@@ -1127,18 +1125,18 @@ def _within(seconds, fifo, run):
         raise errors[0]
 
 
-@pytest.mark.parametrize("builder, canonical, expect", list(_amended_cases()))
-def test_every_consumer_follows_the_amended_row(builder, canonical, expect, tmp_path, monkeypatch, capfd, caplog):
+@pytest.mark.parametrize("builder, canonical, expect", list(_named_cases()))
+def test_every_consumer_follows_the_named_row(builder, canonical, expect, tmp_path, monkeypatch, capfd, caplog):
     def run():
         test_every_consumer_follows_the_row(builder, canonical, expect, tmp_path, monkeypatch, capfd, caplog)
 
-    if builder is row_a23c:
+    if builder is row_unreadable_enclosing_worktree:
         # Its worktree's `.git` is a FIFO: an open that waits on it must fail
         # the row, not hang the run.
         _within(30, tmp_path / "wt" / "feat" / ".git", run)
     else:
         run()
-    if builder is row_a30 and canonical:
+    if builder is row_enclosing_dotfiles_repository and canonical:
         # The carve-out's positive control: the dotfiles row is neutral. (The
         # folder-name case has no old bucket to judge, so it has no control.)
         _fresh()
@@ -1147,7 +1145,7 @@ def test_every_consumer_follows_the_amended_row(builder, canonical, expect, tmp_
         assert memory._legacy_scope_state["detail"]["neutral_outside"] == 1, memory._legacy_scope_state
 
 
-def test_a21_a_home_landing_id_is_ungated(tmp_path, monkeypatch, capfd):
+def test_a_home_landing_id_is_ungated(tmp_path, monkeypatch, capfd):
     """A cwd of ~/scratch lands on $HOME (it holds .claude). The bucket is the
     home folder's name and a session recorded at ~/scratch wrote it. Read and
     two saves in a row go through: the user chose that id."""
@@ -1175,7 +1173,7 @@ def _user_setting(value: str) -> None:
     path.write_text(json.dumps({"project_id": value}), encoding="utf-8")
 
 
-def test_a22_a_user_setting_id_is_ungated(tmp_path, tmp_path_factory, monkeypatch, capfd):
+def test_a_user_setting_id_is_ungated(tmp_path, tmp_path_factory, monkeypatch, capfd):
     """The user setting names 'notes'; a row in that bucket was written by
     a session recorded at work/d1, and the read runs from work/d2. d1 lies
     outside the folder the cwd walk lands on (the test root carries a
@@ -1198,7 +1196,7 @@ def test_a22_a_user_setting_id_is_ungated(tmp_path, tmp_path_factory, monkeypatc
     assert code == 0, saved
 
 
-def _g1_home(tmp_path, outside):
+def _ungated_home(tmp_path, outside):
     home = Path.home()
     (home / ".claude").mkdir(parents=True, exist_ok=True)
     cwd = home / "scratch"
@@ -1207,7 +1205,7 @@ def _g1_home(tmp_path, outside):
     return cwd, home.name, [_touch(rival / "src.py")], {}
 
 
-def _g1_setting(tmp_path, outside):
+def _ungated_setting(tmp_path, outside):
     cwd = tmp_path / "work" / "d2"
     cwd.mkdir(parents=True)
     _user_setting("notes")
@@ -1215,7 +1213,7 @@ def _g1_setting(tmp_path, outside):
     return cwd, "notes", [_touch(rival / "src.py")], {}
 
 
-def _g1_supplied(tmp_path, outside):
+def _ungated_supplied(tmp_path, outside):
     # The supplied id is not the folder's name, so "a supplied id is not
     # refused" is told apart from "a folder-name id is not refused". The
     # foreign rows sit in the supplied bucket itself, where a gate on
@@ -1227,8 +1225,8 @@ def _g1_supplied(tmp_path, outside):
     return root, "supplied-elsewhere", [_touch(rival / "src.py")], {"project_id": "supplied-elsewhere"}
 
 
-@pytest.mark.parametrize("source", [_g1_home, _g1_setting, _g1_supplied], ids=["home-landing", "user-setting", "supplied"])
-def test_g1_an_ungated_source_is_never_refused(source, tmp_path, tmp_path_factory, monkeypatch, capfd):
+@pytest.mark.parametrize("source", [_ungated_home, _ungated_setting, _ungated_supplied], ids=["home-landing", "user-setting", "supplied"])
+def test_an_ungated_source_is_never_refused(source, tmp_path, tmp_path_factory, monkeypatch, capfd):
     """Each folder-name source keeps the pre-change behaviour even with
     foreign evidence present: no legacy_scope record, and the save succeeds.
     (A cwd-marker folder behaves the same: the test after this one.)"""
@@ -1248,8 +1246,8 @@ def test_g1_an_ungated_source_is_never_refused(source, tmp_path, tmp_path_factor
     assert code == 0, saved
 
 
-def test_g1_a_cwd_marker_folder_with_foreign_evidence_still_saves(tmp_path, tmp_path_factory, monkeypatch, capfd):
-    """No folder-name id is judged (user ruling): a non-git cwd-marker folder
+def test_a_cwd_marker_folder_with_foreign_evidence_still_saves(tmp_path, tmp_path_factory, monkeypatch, capfd):
+    """No folder-name id is judged: a non-git cwd-marker folder
     with a rival of the same name elsewhere still reads and saves its bucket,
     as before this change, and shows no legacy_scope record."""
     assert_outside_repository(tmp_path)
@@ -1269,7 +1267,7 @@ def test_g1_a_cwd_marker_folder_with_foreign_evidence_still_saves(tmp_path, tmp_
     assert code == 0, saved
 
 
-def test_c1_an_unmoved_store_runs_one_census_per_save(tmp_path, monkeypatch, capfd):
+def test_an_unmoved_store_runs_one_census_per_save(tmp_path, monkeypatch, capfd):
     """A save with an unmoved store decides the canonical legacy candidate
     once (the moved-store re-decision is pinned in test_legacy_gate_read_scope)."""
     assert_outside_repository(tmp_path)
@@ -1285,7 +1283,7 @@ def test_c1_an_unmoved_store_runs_one_census_per_save(tmp_path, monkeypatch, cap
     assert len(calls) == 1, len(calls)
 
 
-SR1_DECLINED = [
+INVALID_HOST_URLS = [
     "https://local.invalid/abc/x",
     "https://LOCAL.INVALID/abc/x",
     "https://local.invalid:2222/abc/x",
@@ -1295,9 +1293,9 @@ SR1_DECLINED = [
 ]
 
 
-@pytest.mark.parametrize("url", SR1_DECLINED)
-def test_sr1_an_invalid_host_derives_no_id(url):
-    """Section 10.7: no remote can derive a local.invalid/... id (RFC 2606)."""
+@pytest.mark.parametrize("url", INVALID_HOST_URLS)
+def test_an_invalid_host_derives_no_id(url):
+    """No remote can derive a local.invalid/... id (RFC 2606 reserves the name)."""
     from scripts import project_identity as pi
 
     assert pi.normalize_remote_url(url) is None
@@ -1309,13 +1307,13 @@ def test_sr1_an_invalid_host_derives_no_id(url):
     ("https://example.com/o/r", "example.com/o/r"),
     ("https://invalid-host.example/o/r", "invalid-host.example/o/r"),
 ])
-def test_sr1_control_other_hosts_still_canonicalise(url, expected):
+def test_other_hosts_still_canonicalise(url, expected):
     from scripts import project_identity as pi
 
     assert pi.normalize_remote_url(url) == expected
 
 
-def test_sr1_a_local_invalid_pin_is_still_accepted(tmp_path):
+def test_a_local_invalid_pin_is_still_accepted(tmp_path):
     from scripts import project_identity as pi
 
     common = tmp_path / "common"

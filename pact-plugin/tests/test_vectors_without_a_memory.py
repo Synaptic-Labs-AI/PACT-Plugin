@@ -18,8 +18,11 @@ from scripts.config import store_scope
 from scripts.database import db_connection, ensure_initialized, load_sqlite_vec
 from scripts.embeddings import EMBEDDING_DIM
 
+# The arms load the extension themselves (`load_sqlite_vec`), so they need
+# both an SQLite that loads extensions and the `sqlite_vec` package.
+pytest.importorskip("sqlite_vec", reason="needs the sqlite_vec package")
 pytestmark = pytest.mark.skipif(
-    not embedding_catchup.SQLITE_EXTENSIONS_ENABLED, reason="needs the vector extension"
+    not embedding_catchup.SQLITE_EXTENSIONS_ENABLED, reason="needs an SQLite that loads extensions"
 )
 
 STAMP = "2026-01-01T00:00:00+00:00"

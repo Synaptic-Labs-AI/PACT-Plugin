@@ -495,18 +495,11 @@ class TestSourceEquivalence:
         )
 
     def test_declared_dir_helper_carries_the_main_repo_rewrite(self):
-        """The extracted helper holds the worktree/main-repo rewrite both
-        declared-directory strategies (env, session record) share.
-
-        These markers moved out of _detect_project_id when Strategy 1's inline
-        derivation collapsed onto the declared-dir helper, so they are pinned
-        here rather than dropped — the same migration pattern as
-        test_main_repo_root_carries_the_git_derivation.
-
-        The helper is `_declared_dir_identity`; the old
-        `_project_name_for_declared_dir` façade was removed in this batch, so
-        the markers are pinned on the helper that now carries them.
-        """
+        """`_declared_dir_identity` holds the worktree/main-repo rewrite both
+        declared-directory strategies (env, session record) share, so its
+        markers are pinned on that helper, as
+        test_main_repo_root_carries_the_git_derivation pins the git
+        derivation's."""
         # Code only, so a docstring or comment naming a marker cannot stand in
         # for it (`_function_code`).
         helper_body = _function_code(_MEMORY_API_PATH, "_declared_dir_identity")

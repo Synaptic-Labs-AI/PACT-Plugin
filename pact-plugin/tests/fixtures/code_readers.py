@@ -9,12 +9,7 @@ string constants a module defines (`module_string_constants`), the forms
 that can reach a function by a computed name (`dynamic_access_forms`,
 `dynamic_reaches`, `named_anchor_strings`), the callees whose value is a
 call result (`call_result_callees`) and the strings a chooser can return
-(`chooser_elements`). Used by test_identity_rung_parity.py,
-test_identity_scanners.py, test_identity_resolver.py,
-test_identity_parser.py, test_memory_skill_prose_agreement.py,
-test_identity_suite_guards.py, test_route_analyser.py,
-test_dynamic_access_forms.py and fixtures/route_analyser.py. These are
-direct-import helpers, not pytest fixtures.
+(`chooser_elements`). These are direct-import helpers, not pytest fixtures.
 
 NOT COVERED, each pinned by `NOT_COVERED` below and
 test_identity_scanners.py, which checks that each form is still missed: a
@@ -50,6 +45,7 @@ import builtins
 import collections
 import functools
 import sys
+import threading
 from pathlib import Path
 
 from fixtures.identity_git import import_aliases
@@ -438,6 +434,10 @@ def dynamic_reaches(paths, forms, reaches_by_name, read_outright=lambda path, ca
     return sorted(set(found))
 
 
+# Held while `_resolver_walk` has its stand-in importer in place.
+_RESOLVER_WALK_LOCK = threading.Lock()
+
+
 def _resolver_walk(value) -> set:
     """Every module and attribute name a name resolver walks to resolve
     `value`: `pkgutil.resolve_name`, and `importlib.import_module` for a
@@ -448,11 +448,11 @@ def _resolver_walk(value) -> set:
     takes a whole string as one name, and every identifier `getattr` could
     take as an anchor is a name `pkgutil.resolve_name` already walks.
 
-    KNOWN LIMIT: the stand-in replaces `importlib._bootstrap._find_and_load`
-    for the whole process while it runs, so an import made on another thread
-    in that window gets a stand-in object. No lock serialises imports
-    against it (Python takes per-module locks there), so a caller with
-    threads importing at the same time can see a flaky failure."""
+    The stand-in replaces `importlib._bootstrap._find_and_load` while the
+    resolvers run and is put back after them. It answers only the thread
+    that walks: an import another thread makes in that window goes to the
+    real import system. One walk runs at a time (`_RESOLVER_WALK_LOCK`), so
+    two walks on two threads cannot each put the other's stand-in back."""
     import importlib
     import pkgutil
 
@@ -464,26 +464,30 @@ def _resolver_walk(value) -> set:
             return StandIn()
 
     def find_and_load(name, _import):
+        if threading.get_ident() != walker:
+            return real(name, _import)
         asked.append(name)
         return StandIn()
 
     pkgutil.resolve_name("os")  # the resolver builds its pattern on first use, with the real import system
     bootstrap = importlib._bootstrap
-    real = bootstrap._find_and_load
+    walker = threading.get_ident()
     level = len(value) - len(value.lstrip(".")) if isinstance(value, str) else 0
     package = ".".join(["<stand-in>"] * max(level, 1))
-    bootstrap._find_and_load = find_and_load
-    try:
-        dotted = isinstance(value, str) and all(part.isidentifier() for part in value.lstrip(".").split("."))
-        for resolve in (pkgutil.resolve_name, lambda name: importlib.import_module(name, package)):
-            if resolve is not pkgutil.resolve_name and not dotted:
-                continue  # a module name is identifiers joined by dots
-            try:
-                resolve(value)
-            except Exception:  # this resolver does not take `value` as a name
-                pass
-    finally:
-        bootstrap._find_and_load = real
+    dotted = isinstance(value, str) and all(part.isidentifier() for part in value.lstrip(".").split("."))
+    with _RESOLVER_WALK_LOCK:
+        real = bootstrap._find_and_load
+        bootstrap._find_and_load = find_and_load
+        try:
+            for resolve in (pkgutil.resolve_name, lambda name: importlib.import_module(name, package)):
+                if resolve is not pkgutil.resolve_name and not dotted:
+                    continue  # a module name is identifiers joined by dots
+                try:
+                    resolve(value)
+                except Exception:  # this resolver does not take `value` as a name
+                    pass
+        finally:
+            bootstrap._find_and_load = real
     for name in asked:
         while name:
             name, _dot, part = name.rpartition(".")

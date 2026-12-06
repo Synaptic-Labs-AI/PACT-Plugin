@@ -1592,6 +1592,11 @@ PRUNE_LEDGER_NAME = "pruned-sessions.jsonl"
 # and tells the user.
 PRUNE_LEDGER_FAULT_PREFIX = ".prune-ledger-fault-"
 _PRUNE_LEDGER_FAULT_MAX_BYTES = 1024
+# The name prefix of the file `prune_ledger_writable` writes and removes.
+_PRUNE_LEDGER_TRIAL_PREFIX = ".prune-ledger-trial."
+# When this module was loaded: a trial file last written before it was left
+# by an earlier process, since this one had not yet made any.
+_LOADED_AT = time.time()
 
 
 def prune_ledger_fault_path(sessions_root: Path, slug: str) -> Path:
@@ -1623,8 +1628,10 @@ def prune_ledger_writable(sessions_root: Path, slug: str) -> bool:
     regular file that opens for append, and its folder takes a new file and
     a write. A slug folder that is gone also answers True: it holds no
     session folder to keep, and the next session's own folder creates it
-    anew. The trial file is removed; the ledger itself is not created or
-    changed. False on any other doubt. Never raises."""
+    anew. The trial file is removed, and so is each trial file an earlier
+    process left when it died before removing its own (`_drop_stale_trials`);
+    the ledger itself is not created or changed. False on any other doubt.
+    Never raises."""
     slug_dir = Path(sessions_root) / slug
     ledger = slug_dir / PRUNE_LEDGER_NAME
     try:
@@ -1642,15 +1649,43 @@ def prune_ledger_writable(sessions_root: Path, slug: str) -> bool:
             ))
         except FileNotFoundError:
             pass
-        fd, trial = tempfile.mkstemp(dir=str(slug_dir), prefix=".prune-ledger-trial.")
+        _drop_stale_trials(slug_dir)
+        fd, trial = tempfile.mkstemp(dir=str(slug_dir), prefix=_PRUNE_LEDGER_TRIAL_PREFIX)
         try:
             # About one ledger line, so a full disk answers False.
             return os.write(fd, b"\n" * 512) == 512
         finally:
             os.close(fd)
-            os.unlink(trial)
+            try:
+                os.unlink(trial)
+            except FileNotFoundError:
+                # Another process's sweep took it; the write above stands.
+                pass
     except Exception:
         return False
+
+
+def _drop_stale_trials(slug_dir: Path) -> None:
+    """Remove each trial file in `slug_dir` that an earlier process left: a
+    regular file (not a symlink, not a folder) whose name starts with the
+    trial prefix and whose last write is older than this module's load. A
+    trial another process is writing now is newer than that, unless that
+    process started before this one and is between its write and its
+    removal; its own removal then finds the file gone and passes. A file
+    that cannot be read or removed is left. Never raises."""
+    try:
+        with os.scandir(slug_dir) as entries:
+            names = [entry.name for entry in entries if entry.name.startswith(_PRUNE_LEDGER_TRIAL_PREFIX)]
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(slug_dir, name)
+        try:
+            status = os.lstat(path)
+            if stat.S_ISREG(status.st_mode) and status.st_mtime < _LOADED_AT:
+                os.unlink(path)
+        except OSError:
+            pass
 
 
 # A session context file is a few hundred bytes; anything larger is not one.

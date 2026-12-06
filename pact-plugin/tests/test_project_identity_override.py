@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ from fixtures.identity_git import (
     write_common_dir_override,
 )
 from scripts.memory_api import PACTMemory, main_repo_common_dir
+from shared.project_scope import git_env_without_location
 
 from scripts import memory_api
 
@@ -152,8 +154,6 @@ class TestOverrideLocation:
         superproject = make_repo(identity_env / "super")
         write_common_dir_override(superproject, "super.example.com/pinned/super")
         # A local-path submodule needs the file protocol explicitly allowed.
-        import subprocess
-
         result = subprocess.run(
             [
                 "git",
@@ -170,6 +170,7 @@ class TestOverrideLocation:
             text=True,
             timeout=60,
             check=False,
+            env=git_env_without_location(),
         )
         assert result.returncode == 0, result.stderr
         submodule = superproject / "vendor" / "sub"
@@ -190,6 +191,7 @@ class TestOverrideLocation:
             capture_output=True,
             text=True,
             timeout=30,
+            env=git_env_without_location(),
         )
         return superproject, submodule
 
@@ -260,8 +262,6 @@ class TestOverrideLocation:
         repo = make_separate_git_dir_repo(
             identity_env / "checkout", identity_env / "gitdirs" / "external.git"
         )
-        import subprocess
-
         subprocess.run(
             ["git", "remote", "add", "origin", "https://github.com/o/sep.git"],
             cwd=str(repo),
@@ -269,6 +269,7 @@ class TestOverrideLocation:
             capture_output=True,
             text=True,
             timeout=30,
+            env=git_env_without_location(),
         )
         monkeypatch.chdir(repo)
         assert PACTMemory._detect_project_id_with_source() == (

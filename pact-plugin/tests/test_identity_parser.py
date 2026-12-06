@@ -33,6 +33,7 @@ from fixtures.identity_git import (
 )
 
 from scripts import project_identity as pi
+from shared.project_scope import git_env_without_location
 
 
 CANONICAL = pi.OUTCOME_CANONICAL
@@ -175,6 +176,100 @@ class TestTheOriginIsTheUrlGitFetches:
             "origin_unrepresentable", str(common_dir(repo) / "pact-project-id")
         )
         assert identity.detail == pi.EMPTY_URL_ENTRY_DETAIL
+
+    @staticmethod
+    def _repo_including(tmp_path, own_urls, included_urls):
+        """A repository whose own config holds `own_urls` and includes a
+        file holding `included_urls` (an empty string is `url =`)."""
+        assert_outside_repository(tmp_path)
+        repo = make_repo(tmp_path / "repo")
+        for url in own_urls:
+            _add_url(repo, url)
+        included = tmp_path / "included.cfg"
+        included.write_text(
+            '[remote "origin"]\n' + "".join(f"\turl = {url}\n" for url in included_urls),
+            encoding="utf-8",
+        )
+        run_git("config", "include.path", str(included), cwd=repo)
+        return repo
+
+    @pytest.mark.parametrize("included_urls", [[""], ["", "git@inc.example:o/inc.git"], ["git@inc.example:o/inc.git", ""]])
+    def test_an_empty_url_in_an_included_file_is_skipped_like_any_included_value(self, tmp_path, included_urls):
+        """No value from an included file decides the id (`read_origin`):
+        the own file's first url binds whether the included list holds an
+        empty value, a good one or both. RED WHEN an included empty value
+        declines a repository whose own config holds a good url."""
+        repo = self._repo_including(tmp_path, ["git@own.example:o/own.git"], included_urls)
+        assert pi.read_origin(repo / ".git") == pi.OriginRead(pi.ORIGIN_PRESENT, "git@own.example:o/own.git")
+        assert _origin_id(repo) == (CANONICAL, "own.example/o/own")
+
+    @pytest.mark.parametrize("own_urls, included_urls, state", [
+        ([""], ["git@inc.example:o/inc.git"], pi.ORIGIN_EMPTY_ENTRY),
+        ([""], [""], pi.ORIGIN_EMPTY_ENTRY),
+        (["git@own.example:o/own.git", ""], ["git@inc.example:o/inc.git"], pi.ORIGIN_EMPTY_ENTRY),
+        ([], [""], pi.ORIGIN_NOT_OWN_FILE),
+        ([], ["", "git@inc.example:o/inc.git"], pi.ORIGIN_NOT_OWN_FILE),
+    ])
+    def test_the_neighbours_of_an_included_empty_url_still_decline(self, tmp_path, own_urls, included_urls, state):
+        """Skipping an included empty value accepts nothing else: an empty
+        value in the own file declines as before, beside an included url or
+        an included empty value, and with no url of its own the repository
+        declines whatever the included file holds. RED WHEN an included
+        value, good or empty, stands in for or excuses the own file's."""
+        repo = self._repo_including(tmp_path, own_urls, included_urls)
+        assert pi.read_origin(repo / ".git") == pi.OriginRead(state, None)
+        identity = pi.detect_id_for_root(repo, common_dir(repo))
+        assert identity.project_id is None
+        assert identity.decline_reason == pi.decline_record(
+            "origin_unrepresentable", str(common_dir(repo) / "pact-project-id")
+        )
+
+    _OWN_URL_LINES = '[remote "origin"]\n\turl = git@own.example:o/own.git\n'
+
+    @staticmethod
+    def _repo_with_config_text(tmp_path, own_text, included_line=None):
+        """A repository whose own config ends with `own_text`, written as
+        text because `git config` cannot write a key with no value;
+        `{include}` in it becomes an include of a file whose origin section
+        holds `included_line`."""
+        assert_outside_repository(tmp_path)
+        repo = make_repo(tmp_path / "repo")
+        included = tmp_path / "included.cfg"
+        if included_line is not None:
+            included.write_text(f'[remote "origin"]\n\t{included_line}\n', encoding="utf-8")
+        with open(repo / ".git" / "config", "a", encoding="utf-8") as config:
+            config.write(own_text.replace("{include}", f"[include]\n\tpath = {included}\n"))
+        return repo
+
+    @pytest.mark.parametrize("included_line", ["url", "url ="])
+    @pytest.mark.parametrize(
+        "own_text", ["{include}" + _OWN_URL_LINES, _OWN_URL_LINES + "{include}"], ids=["include-first", "include-last"]
+    )
+    def test_an_included_url_key_with_no_value_or_an_empty_one_is_skipped_on_either_side(
+        self, tmp_path, own_text, included_line
+    ):
+        """An included `url` with no `=` reads as an empty value, and
+        either is skipped before or after the own url, though git then
+        refuses remote commands (no value) or reports no url (empty, after):
+        the id follows the own file. RED WHEN such an included line declines
+        a repository whose own config holds a good url."""
+        repo = self._repo_with_config_text(tmp_path, own_text, included_line)
+        assert pi.read_origin(repo / ".git") == pi.OriginRead(pi.ORIGIN_PRESENT, "git@own.example:o/own.git")
+        assert _origin_id(repo) == (CANONICAL, "own.example/o/own")
+
+    @pytest.mark.parametrize("own_text", [
+        '[remote "origin"]\n\turl\n',
+        _OWN_URL_LINES + '[remote "origin"]\n\turl\n',
+        '[remote "origin"]\n\turl\n' + _OWN_URL_LINES,
+        _OWN_URL_LINES + '[remote "origin"]\n\turl =\n',
+    ], ids=["no-value-alone", "url-then-no-value", "no-value-then-url", "url-then-empty"])
+    def test_control_a_url_key_with_no_value_in_the_own_file_declines_as_an_empty_one(self, tmp_path, own_text):
+        """The own file's `url` with no `=` is an empty value there, alone
+        or beside a good url, and declines as `url =` does. RED WHEN skipping
+        the included form reaches the own file's."""
+        repo = self._repo_with_config_text(tmp_path, own_text)
+        assert pi.read_origin(repo / ".git") == pi.OriginRead(pi.ORIGIN_EMPTY_ENTRY, None)
+        assert pi.detect_id_for_root(repo, common_dir(repo)).project_id is None
 
     @pytest.mark.parametrize(
         "urls, expected",
@@ -976,10 +1071,8 @@ class TestGitDiscoveryHonoursACeilingAsGitDoes:
         stripped, which accepts a leading space or a trailing tab or space
         that git keeps in the path."""
 
-        from shared.project_scope import git_env_without_location
-
         real = tmp_path / "real"
-        subprocess.run(["git", "init", "-q", str(real)], check=True)
+        subprocess.run(["git", "init", "-q", str(real)], check=True, env=git_env_without_location())
         probe = tmp_path / "probe"
         probe.mkdir()
         (probe / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
@@ -999,10 +1092,8 @@ class TestGitDiscoveryHonoursACeilingAsGitDoes:
         too. RED WHEN GIT_OBJECT_DIRECTORY survives into that environment, so
         git accepts a folder the walk passed."""
 
-        from shared.project_scope import git_env_without_location
-
         real = tmp_path / "real"
-        subprocess.run(["git", "init", "-q", str(real)], check=True)
+        subprocess.run(["git", "init", "-q", str(real)], check=True, env=git_env_without_location())
         probe = tmp_path / "probe"
         (probe / ".git" / "refs").mkdir(parents=True)
         (probe / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
@@ -1058,8 +1149,6 @@ class TestGitDiscoveryHonoursACeilingAsGitDoes:
     @staticmethod
     def _git_dir_git_finds(folder: Path, ceiling: Path):
         """(return code, the git dir git answers with) for `folder`."""
-        from shared.project_scope import git_env_without_location
-
         env = {**git_env_without_location(), "GIT_CEILING_DIRECTORIES": str(ceiling), "GIT_CONFIG_GLOBAL": os.devnull}
         answer = subprocess.run(
             ["git", "-C", str(folder), "rev-parse", "--absolute-git-dir"],
@@ -1074,7 +1163,7 @@ class TestGitDiscoveryHonoursACeilingAsGitDoes:
         link whose target is missing or is no git directory."""
         base = Path(os.path.realpath(tmp_path))
         proj = base / "proj"
-        subprocess.run(["git", "init", "-q", str(proj)], check=True)
+        subprocess.run(["git", "init", "-q", str(proj)], check=True, env=git_env_without_location())
         (proj / "sub").mkdir()
         self._odd_marker(proj / "sub" / ".git", shape, monkeypatch)
         monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(base))
@@ -1091,7 +1180,7 @@ class TestGitDiscoveryHonoursACeilingAsGitDoes:
         by it. RED WHEN the walk passes a `.git` git refuses to pass."""
         base = Path(os.path.realpath(tmp_path))
         proj = base / "proj"
-        subprocess.run(["git", "init", "-q", str(proj)], check=True)
+        subprocess.run(["git", "init", "-q", str(proj)], check=True, env=git_env_without_location())
         (proj / "sub").mkdir()
         self._odd_marker(proj / "sub" / ".git", shape, monkeypatch)
         monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(base))
@@ -1301,8 +1390,6 @@ class TestCeilingEntriesAreParsedAsGitParsesThem:
 
     @staticmethod
     def _git_finds_repo(start: Path) -> bool:
-
-        from shared.project_scope import git_env_without_location
 
         return subprocess.run(
             ["git", "-C", str(start), "rev-parse", "--git-dir"],
@@ -1573,8 +1660,7 @@ class TestAnEmptyOriginUrlValueAgainstRealGit:
             f'#!/bin/sh\necho "$@" >> {log}\nexit 1\n', encoding="utf-8"
         )
         fake_ssh.chmod(0o755)
-        env = dict(os.environ, GIT_SSH_COMMAND=str(fake_ssh))
-        env.pop("GIT_DIR", None)
+        env = {**git_env_without_location(), "GIT_SSH_COMMAND": str(fake_ssh)}
         subprocess.run(
             ["git", "-C", str(repo), "fetch", "-q", "origin"],
             capture_output=True, timeout=30, env=env,
@@ -1667,9 +1753,7 @@ class TestHomeRelativeSpellingsFollowGitsParse:
         fake_ssh = tmp_path / "fake-ssh"
         fake_ssh.write_text(f'#!/bin/sh\necho "$@" >> {log}\nexit 1\n', encoding="utf-8")
         fake_ssh.chmod(0o755)
-        env = dict(os.environ, GIT_SSH_COMMAND=str(fake_ssh))
-        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
-            env.pop(name, None)
+        env = {**git_env_without_location(), "GIT_SSH_COMMAND": str(fake_ssh)}
         sent = {}
         for url in TestHomeRelativeSpellingsFollowGitsParse.SPELLINGS:
             log.write_text("", encoding="utf-8")
@@ -1681,12 +1765,19 @@ class TestHomeRelativeSpellingsFollowGitsParse:
             sent[url] = text.split(marker, 1)[1].split("'", 1)[0]
         return sent
 
-    @staticmethod
-    def _home_key(sent_path: str) -> str:
-        # Every spelling logs in as `git`, so a sent `~/P` is `~git/P`.
-        if sent_path.startswith("~/"):
-            return "~git/" + sent_path[2:]
-        return sent_path.lstrip("/")
+    # The directory each path git sends names on a plain sshd, written out
+    # path by path (no rule is applied to a path, so a path git starts
+    # sending that is not listed fails with a KeyError). Every spelling logs
+    # in as `git`, so `~/` is that account's home; a relative and an
+    # absolute path are one id by ruling (`normalize_remote_url`).
+    DIRECTORY_SENT = {
+        "srv/repo": "srv/repo",
+        "/srv/repo": "srv/repo",
+        "~/srv/repo": "the home of git",
+        "~user/srv/repo": "the home of user",
+        "%7E/srv/repo": "a folder named %7E",
+        "/%7E/srv/repo": "a folder named %7E",
+    }
 
     def test_spellings_git_sends_to_one_directory_share_one_id(self, tmp_path):
         assert_outside_repository(tmp_path)
@@ -1696,7 +1787,7 @@ class TestHomeRelativeSpellingsFollowGitsParse:
 
         for left in self.SPELLINGS:
             for right in self.SPELLINGS:
-                same_directory = self._home_key(sent[left]) == self._home_key(sent[right])
+                same_directory = self.DIRECTORY_SENT[sent[left]] == self.DIRECTORY_SENT[sent[right]]
                 assert (ids[left] == ids[right]) is same_directory, (
                     left, sent[left], ids[left], right, sent[right], ids[right]
                 )
@@ -1707,8 +1798,8 @@ class TestHomeRelativeSpellingsFollowGitsParse:
         assert_outside_repository(tmp_path)
         sent = self._sent_paths(tmp_path)
 
-        keys = {self._home_key(path) for path in sent.values()}
-        assert keys == {"srv/repo", "~git/srv/repo", "~user/srv/repo", "%7E/srv/repo"}, sent
+        assert set(sent.values()) == set(self.DIRECTORY_SENT), sent  # every listed path is one git sent
+        assert len({self.DIRECTORY_SENT[path] for path in sent.values()}) == 4, sent
         assert sent["ssh://git@host/~%2Fsrv/repo"] == "~/srv/repo", sent
 
 
@@ -1735,9 +1826,7 @@ class TestPercentEscapesFollowGitsParse:
         fake_ssh = tmp_path / "fake-ssh"
         fake_ssh.write_text(f'#!/bin/sh\necho "$@" >> {log}\nexit 1\n', encoding="utf-8")
         fake_ssh.chmod(0o755)
-        env = dict(os.environ, GIT_SSH_COMMAND=str(fake_ssh))
-        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
-            env.pop(name, None)
+        env = {**git_env_without_location(), "GIT_SSH_COMMAND": str(fake_ssh)}
         sent = {}
         for url in self.SPELLINGS:
             log.write_text("", encoding="utf-8")
@@ -2017,7 +2106,8 @@ class TestAGitFileIsReadAsGitReadsIt:
         (checkout / ".git").write_text(text, encoding="utf-8", newline="")
         answer = subprocess.run(
             ["git", "-C", str(checkout), "rev-parse", "--absolute-git-dir"],
-            capture_output=True, text=True, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp_path)},
+            capture_output=True, text=True,
+            env={**git_env_without_location(), "GIT_CEILING_DIRECTORIES": str(tmp_path)},
         )
         target = pi.gitfile_target(text)
         if answer.returncode != 0:
@@ -2078,7 +2168,8 @@ class TestTheStoreReadsTheGitFileWhole:
         marker.write_text(f"gitdir: {store}" + "\n" * (1 << 20), encoding="utf-8")
         answer = subprocess.run(
             ["git", "-C", str(checkout), "rev-parse", "--git-dir"],
-            capture_output=True, text=True, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp_path)},
+            capture_output=True, text=True,
+            env={**git_env_without_location(), "GIT_CEILING_DIRECTORIES": str(tmp_path)},
         )
         assert answer.returncode != 0  # control: git refuses it
         assert database._gitfile_target(str(marker)) is None
@@ -2408,20 +2499,18 @@ def _in_child(code: str, *args: str) -> str:
 
 
 def _wait_until_waiting_in_open(proc):
-    """Return once `proc` waits in a FIFO open for a reader. Linux names that
-    wait `wait_for_partner` in /proc; where /proc is absent, wait a second.
-
-    KNOWN LIMIT: where /proc is absent or hides the wait channel, the second
-    is a guess, not a reading. A writer slower than that is still before its
-    open when this returns, and the caller's arm then passes without the
-    reader having met a waiting writer. Only the /proc reading proves the
-    wait."""
+    """Return once `proc` waits in a FIFO open for a reader, which Linux
+    names `wait_for_partner` in /proc. SKIPS THE TEST where that cannot be
+    read (no /proc, or a kernel that hides the wait channel and answers "0"
+    for good): only the reading shows the writer is waiting, and without it
+    the caller's arm would pass whether or not the reader met a waiting
+    writer."""
     import time
 
+    unreadable = "the writer's wait in its FIFO open cannot be read here (no /proc wait channel)"
     wchan = Path(f"/proc/{proc.pid}/wchan")
     if not wchan.exists():
-        time.sleep(1)
-        return
+        pytest.skip(unreadable)
     deadline = time.monotonic() + 30
     named = False
     while True:
@@ -2429,12 +2518,9 @@ def _wait_until_waiting_in_open(proc):
         state = wchan.read_text()
         if state == "wait_for_partner":
             return
-        # A kernel that hides the wait channel answers "0" for good: after
-        # two seconds of nothing else, wait as where /proc is absent.
         named = named or state != "0"
         if not named and time.monotonic() > deadline - 28:
-            time.sleep(1)
-            return
+            pytest.skip(unreadable)
         assert time.monotonic() < deadline, "the writer never waited in its open"
         time.sleep(0.01)
 
@@ -3303,14 +3389,48 @@ class TestAUserSettingThatIsSetAndRefusedIsDisclosed:
         ("a\x01b", "control_chars"),
         ("h.example/o/r\x01", "control_chars"),
         ("h.example/o/r;tok", "path_parameter"),
+        (" ", "empty"),
+        ("  ", "empty"),
+        ("\u00a0", "empty"),
+        (" \u2003 ", "empty"),
+        ("\ufeff", "empty"),
+        ("\u200b", "empty"),
+        ("\u200b\u200d\u00ad\u200e", "empty"),
+        (" \ufeff\u200b ", "empty"),
     ])
     def test_a_refused_value_leaves_one_entry(self, tmp_path, value, reason):
-        """RED WHEN an over-long value or one holding a control character
-        returns None with nothing appended."""
+        """RED WHEN an over-long value, one holding a control character or
+        one with no visible character (whitespace, a BOM, a zero-width space,
+        or a mix) returns None with nothing appended, or the blank binds as
+        an id."""
         path = self._config(tmp_path, value)
         ignored = []
         assert pi.read_user_setting(path, ignored) is None
         assert ignored == [{"path": str(path), "reason": reason}]
+
+    @pytest.mark.parametrize("value", [
+        " x ", "x ", "a b", " a b", "\u00a0x",
+        "\ufeffname", "name\ufeff", "na\u200bme", "\u200b x", "\u3164", "\u2800",
+    ])
+    def test_control_a_name_with_spaces_round_it_binds_as_written(self, tmp_path, value):
+        """Only a value with no visible character is refused: a folder name
+        keeps its spaces, outer ones included, and a BOM or zero-width space
+        beside or inside a visible name stays in the id, since a folder can
+        be named that way. A blank Unicode files as a letter or symbol
+        (U+3164, U+2800) is not a format character and binds. RED WHEN the
+        refusal reaches, or trims, a value that holds a name."""
+        ignored = []
+        assert pi.read_user_setting(self._config(tmp_path, value), ignored) == value
+        assert ignored == []
+
+    @pytest.mark.parametrize("value, entries", [("", []), ("\t", ["control_chars"]), (" \t ", ["control_chars"])])
+    def test_control_the_other_blank_values_keep_their_own_answer(self, tmp_path, value, entries):
+        """An empty string sets nothing and is not disclosed; a tab is a
+        control character and keeps that reason. RED WHEN the whitespace
+        refusal takes either over."""
+        ignored = []
+        assert pi.read_user_setting(self._config(tmp_path, value), ignored) is None
+        assert [entry["reason"] for entry in ignored] == entries
 
     def test_a_linked_config_file_leaves_one_entry(self, tmp_path):
         """The file is read only when it is a regular file; a link to a
@@ -3464,15 +3584,17 @@ def _scan_disagreement(repo, body):
     else:
         config.write_bytes((original + body).encode())
     try:
+        # `-z`: a key holds its subsection as written, spaces included, so
+        # the names are split on NUL, never on whitespace.
         listed = subprocess.run(
-            ["git", "config", "--file", str(config), "--list", "--name-only"],
-            capture_output=True, text=True,
+            ["git", "config", "--file", str(config), "--list", "--name-only", "-z"],
+            capture_output=True, text=True, env=git_env_without_location(),
         )
         if listed.returncode != 0:
             state = pi.read_origin(git_dir).state
             return None if state == pi.ORIGIN_UNAVAILABLE else ("refused", state)
         git_says = any(
-            name.split(".")[0] in ("include", "includeif") for name in listed.stdout.split()
+            name.split(".")[0] in ("include", "includeif") for name in listed.stdout.split("\0")
         )
         scan = pi._holds_include_section(pi.read_git_file(config))
         return None if scan == git_says else (git_says, scan)
@@ -3490,10 +3612,10 @@ def header_joints(tmp_path_factory):
     for code in range(1, 128):
         config.write_bytes(("[gc]" + chr(code) + "[include]\n\tpath = inc\n").encode())
         listed = subprocess.run(
-            ["git", "config", "--file", str(config), "--list", "--name-only"],
-            capture_output=True, text=True,
+            ["git", "config", "--file", str(config), "--list", "--name-only", "-z"],
+            capture_output=True, text=True, env=git_env_without_location(),
         )
-        if listed.returncode == 0 and "include.path" in listed.stdout.split():
+        if listed.returncode == 0 and "include.path" in listed.stdout.split("\0"):
             joints.append(chr(code))
     return joints
 
@@ -4046,12 +4168,12 @@ def test_git_drops_an_unquoted_trailing_space_and_ends_a_value_at_its_line_break
     holding a line break is not written."""
 
     repo = tmp_path / "r"
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=git_env_without_location())
     with open(repo / ".git" / "config", "a", encoding="utf-8") as config:
         config.write('[remote "origin"]\n\turl = https://h.example/a/b   \n')
     value = subprocess.run(
         ["git", "-C", str(repo), "config", "-z", "--get", "remote.origin.url"],
-        capture_output=True, text=True, check=True,
+        capture_output=True, text=True, check=True, env=git_env_without_location(),
     ).stdout
     assert value == "https://h.example/a/b\x00"
     assert pi.classify_remote_origin(value[:-1]) == (pi.OUTCOME_CANONICAL, "h.example/a/b")
@@ -4316,8 +4438,8 @@ def test_a_semicolon_login_on_a_home_path_declines():
     ("git://gitlab.example:9418/o/r", False),
     ("https://gitlab.example/o/r", False),
     ("git@gitlab.example:2222/o/r", False),
-    ("ssh://git@github.com:2222/o/r", True),
-    ("ssh://git@ssh.github.com:2222/o/r", True),
+    ("ssh://git@github.com:2222/o/r", False),
+    ("ssh://git@ssh.github.com:2222/o/r", False),
     ("ssh://git@[2001:db8::1]:2222/o/r", True),
     ("ssh://git@github.com:22/o/r", False),
     ("ssh://git@ssh.github.com:443/o/r", False),
@@ -4326,8 +4448,10 @@ def test_an_origin_whose_id_keeps_a_port_is_noted(url, noted):
     """The id keeps a port that is not its scheme's default, so a clone of
     the same repository over another transport gets another id: show notes
     it and names the pin. A scheme's default port folds away and an scp
-    path's digits are a path, so those get no note. RED WHEN a ported origin
-    of any scheme gets no note, or a port-less id gets one."""
+    path's digits are a path, so those get no note; a GitHub host on a port
+    GitHub serves nothing on has declined, so it has no id to note. RED WHEN
+    a ported origin that has an id gets no note, or an origin with a
+    port-less id or with no id gets one."""
     assert (pi.ssh_alias_detail(url) == pi.PORT_SPLIT_DETAIL) is noted, url
     if noted:
         assert ":2222/" in pi.classify_remote_origin(url)[1]
@@ -4409,7 +4533,7 @@ def test_a_timed_out_git_dir_answer_is_not_kept_for_the_pass(tmp_path, monkeypat
         return real_run(command, *args, **kwargs)
 
     repo = tmp_path / "r"
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=git_env_without_location())
     monkeypatch.setattr(pi.subprocess, "run", run)
     token = pi.DETECTION_GIT_DIRS.set({})
     try:
@@ -4434,7 +4558,7 @@ def test_a_failure_to_start_git_is_not_kept_by_the_git_dir_memo(tmp_path, monkey
         return real_run(command, *args, **kwargs)
 
     repo = tmp_path / "r"
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=git_env_without_location())
     monkeypatch.setattr(pi.subprocess, "run", run)
     token = pi.DETECTION_GIT_DIRS.set({})
     try:

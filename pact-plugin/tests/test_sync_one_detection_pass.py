@@ -19,8 +19,10 @@ from scripts import memory_api, project_identity
 
 
 def test_every_read_of_a_sync_runs_inside_one_pass(tmp_path, monkeypatch):
-    """RED WHEN a read of sync (a listing, a store connection or a git
-    question) runs outside the one detection pass."""
+    """RED WHEN a listing or a store connection of sync runs outside the
+    one detection pass. A child process is watched as well; this sync starts
+    none, so that route reds only once sync asks git a question outside the
+    pass."""
     assert_outside_repository(tmp_path)
     repo = make_repo(tmp_path / "widget", remote="https://github.com/acme/widget.git")
     store = tmp_path / "store.db"
@@ -42,9 +44,10 @@ def test_every_read_of_a_sync_runs_inside_one_pass(tmp_path, monkeypatch):
 
         monkeypatch.setattr(owner, name, watched)
 
-    # every route a read of sync can take: the method that lists, each store
-    # connection, and each git question (none is asked here, since the
-    # instance answered them when it was built; one asked later is watched)
+    # every route a read of sync can take: the method that lists and each
+    # store connection, which this sync uses (the control below), and a child
+    # process, which it does not (the instance answered its git questions
+    # when it was built; a question sync asks later is watched)
     watch(PACTMemory, "list", "list")
     watch(db_sqlite3, "connect", "store")
     watch(subprocess, "run", "git")

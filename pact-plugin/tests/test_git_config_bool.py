@@ -7,6 +7,10 @@ Used by: the test suite; no production code imports it.
 Each expected answer is git's, asked through `git config --type=bool`, the
 parser GIT_DISCOVERY_ACROSS_FILESYSTEM goes through (`git_env_bool` calls
 `git_config_bool`). A value git refuses answers None here.
+
+The git asked is the one installed where the suite runs. The values were
+measured with git 2.56.1; no other version was tried, and a git that parses a
+value another way fails that value.
 """
 
 import os

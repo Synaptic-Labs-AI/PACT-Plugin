@@ -2,11 +2,9 @@
 
 Each class names the behaviour it pins and the defect it would catch. The
 fixtures are REAL repositories built from a fresh `git init` with a fake
-origin URL, and most arms read what git answers about them. The arms that
-need an answer no real git on this machine gives replace one seam and say
-so where they do: a `git` wrapper first on PATH (`_git_on_path`), a
-patched `subprocess.run`, `project_identity.read_origin` or
-`memory_api._git_rev_parse`.
+origin URL, and most arms read what git answers about them. An arm that
+needs an answer no real git on this machine gives replaces one seam (a `git`
+wrapper first on PATH, or one patched function) and says so where it does.
 """
 
 from __future__ import annotations
@@ -38,6 +36,7 @@ from fixtures.identity_git import (
 from fixtures.python_resolve import resolve_as_python_3_12, resolve_as_python_3_13
 from scripts.memory_api import PACTMemory
 from shared import backlog
+from shared.project_scope import git_env_without_location
 
 from scripts import memory_api
 from scripts import project_identity
@@ -528,10 +527,10 @@ class TestALiveDeclinedDeclarationEndsResolution:
 def name_rig(tmp_path_factory):
     """One repository per rung, built once. Fresh `git init`, fake origins."""
     # THE FOLDER NAME IS FIXED: the bare-repository row expects "prechange",
-    # the name of this folder. `numbered=False` raises if the folder exists,
-    # which cannot happen here: the fixture is module-scoped, so it is set
-    # up once per run, in a base temp folder that run made.
-    root = tmp_path_factory.mktemp("prechange", numbered=False)
+    # the name of this folder. It sits in a numbered folder of its own, so a
+    # second set-up in one run (another worker, a rerun) cannot meet it.
+    root = tmp_path_factory.mktemp("name_rig") / "prechange"
+    root.mkdir()
     assert_outside_repository(root)
     rig = {"root": root}
     repo = make_repo(root / "repo", remote="https://github.com/o/Repo.git")
@@ -1340,8 +1339,6 @@ class TestTheReadScopeCacheEndsWithItsPass:
 
     @staticmethod
     def _config_root_moved(identity_env, repo, context):
-        import os
-
         # The test's monkeypatch set this variable, so its teardown restores it.
         other = identity_env / "other-config"
         other.mkdir()
@@ -1617,9 +1614,8 @@ class TestTheSubmoduleNoticeHasSomethingToSay:
 
 
 class TestNoticesQuoteWhatTheyLog:
-    """A path or command in a legacy notice cannot start a log line: a path
-    holding a control character is left out of the notice, and a command is
-    shell-quoted.
+    """A path in a legacy notice cannot start a log line: a path holding a
+    control character is left out of the notice.
 
     Catches a directory name carrying a newline forging a second log line:
     the notice is read by operators and agents as trusted output.
@@ -1721,8 +1717,6 @@ class TestOneDetectionAsksGitEachQuestionOnce:
 
     @staticmethod
     def _spy(monkeypatch):
-        import os
-
         calls = []
         real = subprocess.run
 
@@ -1755,7 +1749,7 @@ class TestOneDetectionAsksGitEachQuestionOnce:
         monkeypatch.chdir(tmp_path)
         calls = self._spy(monkeypatch)
         for spelled in (str(repo), str(repo) + "/."):
-            subprocess.run(["git", "-C", spelled, "rev-parse", "--git-dir"], capture_output=True, check=False)
+            subprocess.run(["git", "-C", spelled, "rev-parse", "--git-dir"], capture_output=True, check=False, env=git_env_without_location())
         assert len(self._repeats(calls)) == 1, calls
 
     def test_a_linked_worktree_detection(self, identity_env, monkeypatch):
@@ -2531,8 +2525,6 @@ class TestTheEvidenceCheckScansEachRootOnce:
         never zero (each session checked on its own) and never again for an
         unchanged store. The next pass does not list an unchanged folder
         again either (`memory_api._listing`); a changed one is listed."""
-        import os
-
         _repo, store, slug_dir, _ledger = self._rig(identity_env, monkeypatch)
         real = os.listdir
         root = slug_dir.parent
@@ -2766,8 +2758,6 @@ class TestOneConstructionAsksGitEachQuestionOnce:
         copy, so the caller's pass keeps every answer it held. The control
         shows the route, that the pass held the folder's answer, and that the
         legacy read ran."""
-        import os
-
         from scripts.database import create_memory, db_connection
 
         _fresh_scope_state()
@@ -2808,10 +2798,10 @@ class TestOneConstructionAsksGitEachQuestionOnce:
         victim = make_repo(identity_env / "victimlib", remote="https://github.com/victim/secret-lib")
         superproject = make_repo(identity_env / "super", remote="https://github.com/owner/super")
         subprocess.run(["git", "-C", str(superproject), "-c", "protocol.file.allow=always", "submodule", "add",
-                        "-q", str(victim), "submod"], check=True, capture_output=True)
+                        "-q", str(victim), "submod"], check=True, capture_output=True, env=git_env_without_location())
         submodule = (superproject / "submod").resolve()
         subprocess.run(["git", "-C", str(submodule), "remote", "set-url", "origin",
-                        "https://github.com/victim/secret-lib"], check=True, capture_output=True)
+                        "https://github.com/victim/secret-lib"], check=True, capture_output=True, env=git_env_without_location())
         forged = identity_env / "forged-sub"
         forged.mkdir()
         admin = superproject / ".git" / "modules" / "submod"
@@ -3418,8 +3408,6 @@ def _git_on_path(monkeypatch, folder: Path, mode: str) -> None:
     wrapper = folder / "git"
     wrapper.write_text(_GIT_WRAPPER.format(mode=mode, git=real), encoding="utf-8")
     wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
-    import os
-
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
 
 
@@ -3731,8 +3719,6 @@ def _asks_for_the_listing(source: str) -> bool:
     quoting, or one string constant that is the command line (`git`, its
     options, then the two words). A comment, a docstring or a message that only mentions the
     command is not code that asks."""
-    import ast
-
     tree = ast.parse(source)
     for node in ast.walk(tree):
         if isinstance(node, (ast.List, ast.Tuple)):
@@ -4609,7 +4595,7 @@ def _relocated_worktree(field: str, how: str):
         # newline, so the line form reads the same records on every git.
         listing = subprocess.run(
             ["git", "-C", str(main), "worktree", "list", "--porcelain"],
-            capture_output=True, check=True,
+            capture_output=True, check=True, env=git_env_without_location(),
         ).stdout.decode()
         records = [record.split("\n") for record in listing.split("\n\n") if record.strip()]
         entry = [r for r in records if r[0] == f"worktree {linked.resolve()}"]
@@ -5039,6 +5025,170 @@ def _git_dir_layouts(root: Path) -> dict:
         "a submodule's git dir": superproject / ".git" / "modules" / "sub",
         "a separate-git-dir linked worktree": root / "sepwt",
         "a .git file naming that worktree's admin dir": forged,
+    }
+
+
+@pytest.mark.parametrize("url, detail", [
+    ("https://localhost/o/r.git", "LOOPBACK_ORIGIN_DETAIL"),
+    ("ext::sh -c true", "REMOTE_HELPER_DETAIL"),
+])
+def test_a_disclosed_folder_name_origin_with_no_folder_name_declines(identity_env, monkeypatch, url, detail):
+    """A loopback or remote-helper origin takes the repository's folder name
+    and says why. Where the repository has no folder name
+    (`repository_folder_name` answers '', as it does for the root `/`),
+    there is no id: an empty id is no id. RED WHEN the empty name binds."""
+    repo = make_repo(identity_env / "repo", remote=url)
+    named = project_identity.detect_id_for_root(repo, repo / ".git")
+    # control: this origin reaches the disclosed folder-name branch
+    assert (named.project_id, named.detail) == ("repo", getattr(project_identity, detail))
+    monkeypatch.setattr(project_identity, "repository_folder_name", lambda root, common_dir: "")
+    assert project_identity.detect_id_for_root(repo, repo / ".git") == project_identity.RootIdentity(
+        None, None, "declined", None
+    )
+
+
+def _bare_repository_with_worktrees(folder: Path, bare_name: str, elsewhere: Path) -> tuple:
+    """(bare directory, its worktrees): a bare repository `folder/<bare_name>`
+    with no remote, two worktrees beside it and one under `elsewhere`."""
+    source = make_repo(folder.parent / "source")
+    folder.mkdir()
+    bare = folder / bare_name
+    run_git("clone", "-q", "--bare", str(source), str(bare), cwd=folder)
+    run_git("remote", "remove", "origin", cwd=bare)
+    worktrees = [folder / "main-tree", folder / "feature", elsewhere / "far"]
+    for index, worktree in enumerate(worktrees):
+        run_git("worktree", "add", "-q", str(worktree), "-b", f"w{index}", cwd=bare)
+    return bare, worktrees
+
+
+@pytest.mark.parametrize("bare_name", ["bare.git", ".bare", "proj.git"])
+def test_every_worktree_of_a_bare_repository_takes_the_name_of_the_folder_holding_it(identity_env, bare_name):
+    """A worktree of a bare repository with no usable remote is filed under
+    the name of the folder that holds the bare directory, whatever the
+    worktree and the bare directory are called and wherever the worktree
+    lies, so every worktree shares one bucket: the name such a worktree had
+    before ids were derived from the repository. RED WHEN a worktree takes
+    its own name or the bare directory's."""
+    bare, worktrees = _bare_repository_with_worktrees(identity_env / "proj-folder", bare_name, identity_env)
+    named = {
+        worktree.name: project_identity.detect_id_for_root(worktree, bare).project_id
+        for worktree in worktrees
+    }
+    assert named == {"main-tree": "proj-folder", "feature": "proj-folder", "far": "proj-folder"}
+
+
+def test_control_the_other_folder_names_are_as_before(identity_env, monkeypatch):
+    """The neighbours of a bare repository's worktree keep their names: the
+    bare directory asked as the root keeps its own, a non-bare repository's
+    linked worktree keeps the main checkout's, and a bare repository git
+    cannot read `core.bare` for still gives no name (the caller declines).
+    RED WHEN the folder-holding-the-bare-directory rule reaches one of them."""
+    bare, worktrees = _bare_repository_with_worktrees(identity_env / "proj-folder", "bare.git", identity_env)
+    assert project_identity.repository_folder_name(bare, bare) == "bare.git"
+    plain = make_repo(identity_env / "plain")
+    linked = make_worktree(plain, identity_env / "plain-wt")
+    assert project_identity.detect_id_for_root(linked, plain / ".git").project_id == "plain"
+    monkeypatch.setattr(project_identity, "_git_dir_is_bare", lambda common: None)
+    assert project_identity.repository_folder_name(worktrees[0], bare) is None
+
+
+def test_two_folders_each_holding_a_bare_directory_of_one_name_keep_two_names(identity_env):
+    """Two projects that each keep a `.bare` name their worktrees after
+    their own folders, so the shared directory name `.bare` joins nothing.
+    RED WHEN the bare directory's own name becomes the id."""
+    first, first_trees = _bare_repository_with_worktrees(identity_env / "a" / "first", ".bare", identity_env / "a")
+    second, second_trees = _bare_repository_with_worktrees(identity_env / "b" / "second", ".bare", identity_env / "b")
+    assert [
+        project_identity.detect_id_for_root(first_trees[0], first).project_id,
+        project_identity.detect_id_for_root(second_trees[0], second).project_id,
+    ] == ["first", "second"]
+
+
+def test_bare_directories_side_by_side_share_their_folders_name_until_one_is_pinned(identity_env):
+    """THE KNOWN LIMIT, pinned as ruled: two bare repositories kept in one
+    folder (`repos/a.git`, `repos/b.git`), with worktrees elsewhere, both
+    answer that folder's name, as two unrelated folders of one name share a
+    folder-name id; a pin gives one its own id and leaves the other's. RED
+    WHEN the two stop sharing the name without a pin (the limit is gone and
+    this arm with it), or a pin does not separate them."""
+    source = make_repo(identity_env / "source")
+    repos = identity_env / "repos"
+    repos.mkdir()
+    worktrees = {}
+    for name in ("a", "b"):
+        bare = repos / f"{name}.git"
+        run_git("clone", "-q", "--bare", str(source), str(bare), cwd=repos)
+        run_git("remote", "remove", "origin", cwd=bare)
+        worktrees[name] = identity_env / "elsewhere" / f"{name}-tree"
+        run_git("worktree", "add", "-q", str(worktrees[name]), "-b", f"w-{name}", cwd=bare)
+
+    def ids():
+        return [
+            project_identity.detect_id_for_root(worktrees[name], repos / f"{name}.git").project_id
+            for name in ("a", "b")
+        ]
+
+    assert ids() == ["repos", "repos"]
+    (repos / "b.git" / "pact-project-id").write_text("github.com/o/b\n", encoding="utf-8")
+    assert ids() == ["repos", "github.com/o/b"]
+
+
+def test_control_a_remote_or_a_pin_still_outranks_the_bare_folder_name(identity_env):
+    """A bare repository's worktree with a usable remote keeps the remote's
+    id, and one with a pin keeps the pin: the folder holding the bare
+    directory names only a repository with neither. RED WHEN the folder
+    name answers before either."""
+    bare, worktrees = _bare_repository_with_worktrees(identity_env / "proj-folder", "bare.git", identity_env)
+    run_git("remote", "add", "origin", "https://example.com/o/hub.git", cwd=bare)
+    assert project_identity.detect_id_for_root(worktrees[0], bare).project_id == "example.com/o/hub"
+    (bare / "pact-project-id").write_text("github.com/o/pinned\n", encoding="utf-8")
+    assert project_identity.detect_id_for_root(worktrees[0], bare).project_id == "github.com/o/pinned"
+
+
+def test_a_bare_directory_in_a_folder_with_no_name_gives_the_worktrees_own_name(identity_env, monkeypatch):
+    """A bare directory at the root `/` lies in a folder with no name, so
+    its worktree keeps its own: an empty id is no id. The nameless folder is
+    stood in for (no test may write to `/`). RED WHEN the empty name binds
+    or declines."""
+    from scripts import database
+
+    bare, worktrees = _bare_repository_with_worktrees(identity_env / "proj-folder", "bare.git", identity_env)
+    monkeypatch.setattr(database, "common_dir_parent_name", lambda common: "")
+    assert project_identity.repository_folder_name(worktrees[0], bare) == "main-tree"
+    assert database.own_folder_name(str(worktrees[0])) == "main-tree"
+
+
+def test_the_two_readers_of_a_folder_name_agree_on_every_layout(identity_env):
+    """`project_identity.repository_folder_name` (asks git) and
+    `database.own_folder_name` (reads files) give one name for every
+    checkout layout with no usable remote: a main checkout and its linked
+    worktree, a separate-git-dir checkout and its linked worktree, and a
+    bare repository's worktrees beside it and elsewhere. RED WHEN one copy
+    of the rule changes without the other."""
+    from fixtures.identity_git import common_dir
+    from scripts import database
+
+    plain = make_repo(identity_env / "plain")
+    separate = make_separate_git_dir_repo(identity_env / "sep", identity_env / "stores" / "sep-store.git")
+    run_git("commit", "-q", "--allow-empty", "-m", "i", cwd=separate)
+    _bare, bare_trees = _bare_repository_with_worktrees(identity_env / "proj-folder", ".bare", identity_env)
+    checkouts = [
+        plain, make_worktree(plain, identity_env / "plain-wt"),
+        separate, make_worktree(separate, identity_env / "sep-wt"),
+        *bare_trees,
+    ]
+    names = {
+        checkout.name: (
+            project_identity.repository_folder_name(checkout, common_dir(checkout)),
+            database.own_folder_name(str(checkout)),
+        )
+        for checkout in checkouts
+    }
+    assert names == {
+        "plain": ("plain", "plain"), "plain-wt": ("plain", "plain"),
+        "sep": ("sep-store", "sep-store"), "sep-wt": ("sep-store", "sep-store"),
+        "main-tree": ("proj-folder", "proj-folder"), "feature": ("proj-folder", "proj-folder"),
+        "far": ("proj-folder", "proj-folder"),
     }
 
 

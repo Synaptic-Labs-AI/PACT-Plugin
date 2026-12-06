@@ -1050,7 +1050,13 @@ def _confine_embedding_markers(tmp_path_factory, monkeypatch):
     except Exception:  # noqa: BLE001 — a broken import fails its own tests
         yield
         return
-    markers = tmp_path_factory.mktemp("markers")
+    # A folder of a random name inside one `markers` folder of the run's base
+    # temp directory, not `mktemp`: that lists the base temp directory to
+    # number its folder, which costs more the more tests have run, and a
+    # folder per test placed there would lengthen every other listing of it.
+    root = tmp_path_factory.getbasetemp() / "markers"
+    root.mkdir(exist_ok=True)
+    markers = Path(tempfile.mkdtemp(dir=root))
     # A child spawned by the test reads the variable at import.
     monkeypatch.setenv(_MARKER_DIR_ENV, str(markers))
     monkeypatch.setattr(memory_init, "_MARKER_DIR", markers)

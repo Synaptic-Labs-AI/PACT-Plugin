@@ -474,6 +474,40 @@ class TestEveryIdentityCallerIsCovered:
         assert _resolver_walk("calls os.O_NOFOLLOW") == set()
         assert _resolver_walk(b"bytes.name") == set()
 
+    def test_the_stand_in_importer_answers_only_the_walking_thread(self, monkeypatch):
+        """While a walk has its stand-in importer in place, an import made on
+        another thread gets the real module, and the walk's lock is held.
+        RED WHEN the other thread is handed a stand-in object, or two walks
+        could swap the importer at once."""
+        import pkgutil
+        import threading
+        import types
+
+        import fixtures.code_readers as readers
+
+        real_resolve = pkgutil.resolve_name
+        seen = {}
+
+        def resolve_while_another_thread_imports(name):
+            if name == "walked.name":
+                def other_thread():
+                    sys.modules.pop("colorsys", None)
+                    import colorsys
+
+                    seen["module"] = colorsys
+
+                worker = threading.Thread(target=other_thread)
+                worker.start()
+                worker.join(timeout=30)
+                seen["locked"] = readers._RESOLVER_WALK_LOCK.locked()
+            return real_resolve(name)
+
+        monkeypatch.setattr(pkgutil, "resolve_name", resolve_while_another_thread_imports)
+        assert {"walked", "name"} <= _resolver_walk("walked.name")  # control: the walk ran its resolvers
+        assert isinstance(seen["module"], types.ModuleType) and hasattr(seen["module"], "rgb_to_hsv"), seen
+        assert seen["locked"] is True
+        assert not readers._RESOLVER_WALK_LOCK.locked()
+
 
 def _compiler_classes() -> dict:
     """Every node class the compiler's own module (`_ast`) defines."""

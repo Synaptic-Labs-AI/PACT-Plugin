@@ -80,7 +80,13 @@ def test_a_worktree_with_a_relative_record_is_known_main(tmp_path, monkeypatch):
     assert _project_memory_root_cause(worktree) == (main.resolve(), ROOT_CAUSE_OK)
 
 
-def _padded_record_layout(tmp_path: Path) -> tuple[Path, Path, Path]:
+# Padding git's prune check does not trim, so git lists the entry prunable.
+BLANKS = b" \t\n\n"
+# Padding its prune check does trim (CR and LF), so the entry is listed whole.
+LINE_ENDS = b"\r\n\n"
+
+
+def _padded_record_layout(tmp_path: Path, padding: bytes = BLANKS) -> tuple[Path, Path, Path]:
     main = tmp_path / "main"
     main.mkdir()
     _git("init", "-q", ".", cwd=main)
@@ -88,7 +94,7 @@ def _padded_record_layout(tmp_path: Path) -> tuple[Path, Path, Path]:
     worktree = tmp_path / "wt"
     _git("worktree", "add", "-q", str(worktree), "-b", "wt", cwd=main)
     admin = main / ".git" / "worktrees" / "wt"
-    (admin / "gitdir").write_bytes(os.fsencode(str(worktree / ".git")) + b" \t\n\n")
+    (admin / "gitdir").write_bytes(os.fsencode(str(worktree / ".git")) + padding)
     return main.resolve(), worktree.resolve(), admin.resolve()
 
 
@@ -110,53 +116,63 @@ def _scope_checkout_of_git_dir(main, worktree, admin):
 def _identity_gate_roots(main, worktree, admin):
     from scripts import project_identity
 
-    # git marks this entry prunable (its prune check does not trim the
-    # record), and the gate drops a prunable entry before reading the record,
-    # so the listing is given without that line to reach the reader's trim.
-    listing = [[f"worktree {main}"], [f"worktree {worktree}"]]
-    return worktree in project_identity.verified_worktree_roots(main, main / ".git", listing)
+    # The gate asks git for its listing, and drops an entry git calls
+    # prunable before it reads the record.
+    return worktree in project_identity.verified_worktree_roots(main, main / ".git")
 
 
 def _api_moved_entry(main, worktree, admin):
-    from scripts import memory_api
+    from scripts import memory_api, project_identity
 
-    records = [[f"worktree {main}"], [f"worktree {worktree}", "prunable gitdir file points nowhere"]]
+    records = project_identity.worktree_records(["--git-dir", str(main / ".git")])
     return memory_api._entry_listed_as_moved(admin, records) is True
 
 
+# {reader: (the padding its row runs on, the check)}. The identity gate reads
+# the record only of an entry git does not call prunable, so its row pads
+# with line ends; the moved-entry reader answers only for a prunable one.
 READERS = {
-    "database._worktree_admin_of": _store_admin_check,
-    "project_scope._worktree_paths_from_admin_gitdirs": _scope_listing_fallback,
-    "project_scope._checkout_of_git_dir": _scope_checkout_of_git_dir,
-    "project_identity.verified_worktree_roots": _identity_gate_roots,
-    "memory_api._entry_listed_as_moved": _api_moved_entry,
+    "database._worktree_admin_of": (BLANKS, _store_admin_check),
+    "project_scope._worktree_paths_from_admin_gitdirs": (BLANKS, _scope_listing_fallback),
+    "project_scope._checkout_of_git_dir": (BLANKS, _scope_checkout_of_git_dir),
+    "project_identity.verified_worktree_roots": (LINE_ENDS, _identity_gate_roots),
+    "memory_api._entry_listed_as_moved": (BLANKS, _api_moved_entry),
 }
 
 
-def test_git_lists_a_worktree_whose_record_has_trailing_whitespace(tmp_path):
+@pytest.mark.parametrize(("padding", "prunable"), [(BLANKS, True), (LINE_ENDS, False)], ids=["blanks", "line-ends"])
+def test_git_lists_a_worktree_whose_record_has_trailing_whitespace(tmp_path, padding, prunable):
     """The control: git trims every trailing whitespace byte from an admin
     `gitdir` record (spaces, tabs and blank lines, not one newline), and
-    still lists the worktree. Its prune check does not trim, so it lists the
-    entry as prunable: the line `_identity_gate_roots` leaves out of its
-    hand-built listing. RED WHEN git stops marking the entry prunable, so
-    that listing no longer differs from git's by that one line."""
-    main, worktree, _admin = _padded_record_layout(tmp_path)
+    still lists the worktree. Its prune check trims CR and LF only, so it
+    lists an entry padded with a space or a tab as prunable and one padded
+    with line ends whole. RED WHEN git answers another way for either
+    padding, so the padding each reader's row runs on needs another look."""
+    main, worktree, _admin = _padded_record_layout(tmp_path, padding)
     listed = _git("worktree", "list", "--porcelain", cwd=main)
     blocks = [block.splitlines() for block in listed.split("\n\n") if block.strip()]
     entry = next(block for block in blocks if block[0] == f"worktree {worktree}")
-    assert any(line.startswith("prunable") for line in entry), listed
+    assert any(line.startswith("prunable") for line in entry) is prunable, listed
     # Control: the main checkout's own entry is not prunable.
     first = next(block for block in blocks if block[0] == f"worktree {main}")
     assert not any(line.startswith("prunable") for line in first), listed
 
 
+def test_the_gate_leaves_out_an_entry_git_calls_prunable(tmp_path):
+    """A record padded with a space and a tab is one git calls prunable, so
+    the identity gate does not take the worktree as a root, though its
+    record still names it. RED WHEN the gate reads past git's `prunable`."""
+    assert _identity_gate_roots(*_padded_record_layout(tmp_path, BLANKS)) is False
+
+
 @pytest.mark.parametrize("reader", sorted(READERS))
 def test_each_admin_record_reader_trims_as_git_does(reader, tmp_path):
     """Every reader of an admin `gitdir` record names the worktree from the
-    padded record. The two that compare the whole path with the worktree's
-    `.git` (database, project_identity) are RED WHEN they trim less (one
-    newline, say). The three that take the record's parent (both
-    project_scope readers, memory_api) drop the padded last part with it,
-    so a shorter trim cannot change their answer; their rows pin that they
-    still name the worktree."""
-    assert READERS[reader](*_padded_record_layout(tmp_path)), reader
+    padded record, each on git's own listing of that layout. The two that
+    compare the whole path with the worktree's `.git` (database,
+    project_identity) are RED WHEN they trim less (one newline, say). The
+    three that take the record's parent (both project_scope readers,
+    memory_api) drop the padded last part with it, so a shorter trim cannot
+    change their answer; their rows pin that they still name the worktree."""
+    padding, check = READERS[reader]
+    assert check(*_padded_record_layout(tmp_path, padding)), reader

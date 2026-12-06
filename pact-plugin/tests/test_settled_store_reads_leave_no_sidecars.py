@@ -11,13 +11,12 @@ Used by: the test suite; no production code imports it.
 from __future__ import annotations
 
 import hashlib
-import json
-from scripts.database import sqlite3
 from pathlib import Path
 
 import pytest
 from fixtures.identity_git import assert_outside_repository, make_repo
-from helpers import create_test_schema
+from helpers import cli_envelope, create_test_schema
+from scripts.database import sqlite3
 
 REMOTE = "https://github.com/o/proj.git"
 CANONICAL = "github.com/o/proj"
@@ -59,14 +58,11 @@ def _digest(store: Path) -> str:
     return hashlib.sha256(store.read_bytes()).hexdigest()
 
 
-def _cli(argv, capfd):
-    from scripts.cli import main
-
-    with pytest.raises(SystemExit) as exit_info:
-        main(argv)
-    captured = capfd.readouterr()
-    assert exit_info.value.code == 0, (captured.out, captured.err)
-    return json.loads(captured.out)["result"]
+def _result(argv, capfd):
+    """The `result` of a CLI call that must succeed."""
+    code, envelope = cli_envelope(argv, capfd)
+    assert code == 0, envelope
+    return envelope["result"]
 
 
 def test_show_leaves_no_sidecar_and_counts_every_row(settled, capfd):
@@ -74,7 +70,7 @@ def test_show_leaves_no_sidecar_and_counts_every_row(settled, capfd):
     immutable: SQLite then leaves a 32 KiB `-shm` and an empty `-wal`."""
     _repo, store = settled
     before = _digest(store)
-    result = _cli(["project-id", "show", "--db-path", str(store)], capfd)
+    result = _result(["project-id", "show", "--db-path", str(store)], capfd)
     assert _sidecars(store) == [], _sidecars(store)
     assert _digest(store) == before
     assert result["legacy_scope"]["canonical_count"] == 2, result
@@ -85,7 +81,7 @@ def test_sync_leaves_no_sidecar_and_projects_every_row(settled, capfd):
     """RED WHEN sync's read of a store with no `-wal` is not immutable."""
     repo, store = settled
     before = _digest(store)
-    result = _cli(["sync", "--claude-md-root", str(repo), "--db-path", str(store)], capfd)
+    result = _result(["sync", "--claude-md-root", str(repo), "--db-path", str(store)], capfd)
     assert _sidecars(store) == [], _sidecars(store)
     assert _digest(store) == before
     assert result["sync_status"] == "wrote", result
@@ -108,7 +104,7 @@ def test_a_store_with_a_wal_is_read_with_locking(settled, capfd):
         )
         writer.commit()
         assert Path(str(store) + "-wal").stat().st_size > 0
-        result = _cli(["project-id", "show", "--db-path", str(store)], capfd)
+        result = _result(["project-id", "show", "--db-path", str(store)], capfd)
         assert result["legacy_scope"]["canonical_count"] == 3, result
     finally:
         writer.close()
@@ -134,7 +130,7 @@ def test_a_symlinked_store_reads_the_journal_beside_its_target(settled, tmp_path
         writer.commit()
         # PRECONDITION, not the subject: the journal is beside the target only.
         assert Path(str(store) + "-wal").exists() and not Path(str(link) + "-wal").exists()
-        result = _cli(["project-id", "show", "--db-path", str(link)], capfd)
+        result = _result(["project-id", "show", "--db-path", str(link)], capfd)
         assert result["legacy_scope"]["canonical_count"] == 3, result
     finally:
         writer.close()

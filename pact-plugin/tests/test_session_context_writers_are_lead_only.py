@@ -14,10 +14,10 @@ lead-gated:
   an assignment, through an import alias too); references to
   build_context_cache, _get_context_file_path and pact_session's
   _context_file_path, each of which returns a path a writer could use without
-  naming the file; code strings naming the file; uses of the context module's
-  path global, as an attribute outside that module and as a bare name inside
-  it; direct write calls (write_text, write_bytes, touch, a write-mode open,
-  os.open) in any function the other scans place at the file, so a write
+  naming the file; code strings and bytes literals naming the file; uses of
+  the context module's path global, as an attribute outside that module and
+  as a bare name inside it; direct write calls (write_text, write_bytes,
+  touch, a write-mode open, os.open) in any function the other scans place at the file, so a write
   through a variable that already holds the path is seen; and relocation or
   link calls (os.symlink, os.link, Path.symlink_to, Path.hardlink_to: the
   recovery check's is_file() follows a link), through a module alias or a
@@ -392,12 +392,14 @@ class _Census(ast.NodeVisitor):
             self.module_path_uses[(self.rel, self._where())] += 1
 
     def visit_Constant(self, node):
-        if not isinstance(node.value, str):
+        # A bytes literal names a file as a string does (`os.open(b"...")`).
+        value = node.value.decode("utf-8", "replace") if isinstance(node.value, bytes) else node.value
+        if not isinstance(value, str):
             return
-        if _names_the_file(node.value):
+        if _names_the_file(value):
             self.name_sites[(self.rel, self._where())] += 1
-        elif _unreadable_name(node.value):
-            self.unreadable_names.append(f"{self.rel}:{node.lineno}: {node.value[:60]!r}")
+        elif _unreadable_name(value):
+            self.unreadable_names.append(f"{self.rel}:{node.lineno}: {value[:60]!r}")
 
     def visit_Attribute(self, node):
         if isinstance(node.ctx, ast.Load) and node.attr in self.aliases:
@@ -776,6 +778,24 @@ class TestCensus:
         found = _python_census(tmp_path)
         assert found["name_sites"] == Counter({("hooks/seeded.py", "f"): 2})
         assert found["direct_writes"] == Counter()
+
+    def test_a_bytes_literal_naming_the_file_is_a_name_site(self, tmp_path):
+        """A path given as bytes is read as one given as a string. RED WHEN
+        the name scan reads `str` constants only, so a writer that spells the
+        file as bytes has no name site."""
+        hooks = tmp_path / "hooks"
+        hooks.mkdir()
+        (hooks / "seeded.py").write_text(
+            "def f(session_dir):\n"
+            "    return session_dir + b'/pact-session-context.json'\n"
+            "def g(session_dir):\n"
+            "    return session_dir + b'/pact-session-ctx'\n"
+            "def h():\n"
+            "    return b'\\xff other bytes', 7\n"
+        )
+        found = _python_census(tmp_path)
+        assert found["name_sites"] == Counter({("hooks/seeded.py", "f"): 1})
+        assert found["unreadable_names"] == ["hooks/seeded.py:4: '/pact-session-ctx'"]
 
     def test_a_checkout_under_a_directory_named_tests_is_scanned(self, tmp_path):
         """The tests/ exclusion reads the path below the scan root."""

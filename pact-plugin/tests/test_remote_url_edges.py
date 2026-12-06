@@ -15,6 +15,7 @@ Used by: the test suite; no production code imports it.
 import pytest
 
 from scripts import project_identity as pi
+from shared.project_scope import git_env_without_location
 
 
 @pytest.mark.parametrize(
@@ -259,13 +260,27 @@ def test_githubs_ssh_over_443_host_is_github(url):
     "ssh://git@www.github.com:443/Acme/Widget",
     "git://github.com/Acme/Widget",
     "git://github.com:9418/Acme/Widget",
+    # A port no scheme takes as its default, which stays in an id unfolded.
+    "https://github.com:81/Acme/Widget",
+    "https://github.com:081/Acme/Widget",
+    "https://GitHub.com:8443/Acme/Widget",
+    "http://www.github.com:8080/Acme/Widget",
+    "https://ssh.github.com:8443/Acme/Widget",
+    "git://github.com:1234/Acme/Widget",
+    "ssh://git@github.com:2222/Acme/Widget",
+    "ssh://git@www.github.com:2222/Acme/Widget",
+    "ssh://git@ssh.github.com:2222/Acme/Widget",
+    "git+ssh://git@ssh.github.com:2222/Acme/Widget",
+    "git@[github.com:2222]:Acme/Widget",
+    "git@[ssh.github.com:2222]:Acme/Widget",
 ])
 def test_a_github_endpoint_that_serves_nothing_declines(url):
     """GitHub serves https and http on github.com and www.github.com at their
     default port, ssh on 22 on all three hosts and on 443 on ssh.github.com,
     and git:// nowhere (measured). A remote naming another transport and port
     reaches nothing, so it declines, as a .git.git path does, and gives no
-    backlog slug. RED WHEN it folds onto github.com's id."""
+    backlog slug. RED WHEN it folds onto github.com's id, or keeps its port
+    and binds an id of its own (`github.com:81/acme/widget`)."""
     from shared import backlog
 
     assert pi.normalize_remote_url(url) is None
@@ -274,10 +289,18 @@ def test_a_github_endpoint_that_serves_nothing_declines(url):
     assert backlog._slug_from_remote_url(url) is None
 
 
-@pytest.mark.parametrize("url", ["https://www.github.com/Acme/Widget.git", "http://www.github.com/acme/widget"])
+@pytest.mark.parametrize("url", [
+    "https://www.github.com/Acme/Widget.git",
+    "http://www.github.com/acme/widget",
+    "ssh://git@www.github.com/Acme/Widget",
+    "git@www.github.com:Acme/Widget",
+])
 def test_githubs_www_host_is_github(url):
-    """GitHub redirects www.github.com to github.com: one repository, one id,
-    as the backlog's remote parser reads it."""
+    """GitHub redirects www.github.com to github.com, and ssh to it on port
+    22 is served (`_github_endpoint_unserved`): one repository, one id, in
+    the https, ssh and scp spellings,
+    as the backlog's remote parser reads it. RED WHEN www.github.com keeps
+    an id of its own in any spelling."""
     from shared import backlog
 
     assert pi.normalize_remote_url(url) == "github.com/acme/widget"
@@ -355,19 +378,6 @@ def test_a_repository_on_an_underscore_http_host_saves_under_its_id(tmp_path, mo
         assert [row[0] for row in conn.execute("SELECT project_id FROM memories")] == ["gitea_server:3000/o/r"]
 
 
-@pytest.mark.parametrize("url", [
-    "ssh://git@ssh.github.com:2222/Acme/Widget",
-    "git+ssh://git@ssh.github.com:2222/Acme/Widget",
-])
-def test_another_port_on_ssh_github_is_no_github_slug_either(url):
-    """The id keeps ssh.github.com:2222/...; the backlog's remote parser reads
-    no github.com slug from it, so the two agree."""
-    from shared import backlog
-
-    assert pi.normalize_remote_url(url) == "ssh.github.com:2222/Acme/Widget"
-    assert backlog._slug_from_remote_url(url) is None
-
-
 @pytest.mark.parametrize("url", ["ssh://git@ssh.github.com:22/Acme/Widget", "ssh://git@ssh.github.com:443/Acme/Widget"])
 def test_control_the_served_ports_keep_the_github_slug(url):
     from shared import backlog
@@ -382,21 +392,41 @@ def test_control_the_served_ports_keep_the_github_slug(url):
     ("https://www.github.com:8443/O/N", "www.github.com:8443/O/N", "www.github.com:8443/O/N"),
     ("ssh://git@www.github.com:2222/O/N", "www.github.com:2222/O/N", "www.github.com:2222/O/N"),
 ])
-def test_a_ported_github_remote_is_no_github_slug(url, written, expected):
-    """A GitHub host on a port no scheme takes as its default is another
-    server, and its id keeps the port. The case rule is keyed on the host
-    name, so `github.com:8443` still lower-cases its path; `www.github.com`
-    is github.com only with no port, so with one it is a host of its own and
-    its path stays as written. A pin of the same text takes the same id, and
-    the backlog reads no github.com slug from the remote, so the parsers
-    agree. RED WHEN such a remote takes github.com's id, or the remote and
-    the pin part."""
+def test_a_ported_github_remote_declines_and_its_pin_keeps_the_port(url, written, expected):
+    """GitHub serves nothing on a port no scheme takes as its default, so a
+    remote naming one takes no id and gives no backlog slug. A PIN OF THE
+    SAME TEXT KEEPS THE PORT, by its own rule: it names no scheme, so it is
+    read as a host of its own. The case rule is keyed on the host name, so
+    `github.com:8443` lower-cases its path and `www.github.com:8443` keeps
+    it as written. RED WHEN the remote takes an id, with or without the
+    port, or the pin loses its port."""
     from scripts.database import pin_file_value
     from shared import backlog
 
-    assert pi.classify_remote_origin(url) == (pi.OUTCOME_CANONICAL, expected)
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None)
     assert pin_file_value(written.encode()) == (expected, None)
     assert backlog._slug_from_remote_url(url) is None
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://github.com:443/O/N", "github.com/o/n"),
+    ("https://github.com:0443/O/N", "github.com/o/n"),
+    ("ssh://git@github.com:22/O/N", "github.com/o/n"),
+    ("ssh://git@ssh.github.com:443/O/N", "github.com/o/n"),
+    ("git@[github.com:22]:O/N", "github.com/o/n"),
+    ("https://xgithub.com:81/O/N", "xgithub.com:81/O/N"),
+    ("https://api.github.com:81/O/N", "api.github.com:81/O/N"),
+    ("https://github.com.example:81/O/N", "github.com.example:81/O/N"),
+    ("https://example.com:81/O/N", "example.com:81/O/N"),
+    ("ssh://git@example.com:2222/O/N", "example.com:2222/O/N"),
+    ("git://example.com:1234/O/N", "example.com:1234/O/N"),
+])
+def test_control_a_served_github_endpoint_and_a_port_on_another_host_keep_their_id(url, expected):
+    """The unserved-port decline is for the three GitHub hosts alone: an
+    endpoint GitHub serves keeps github.com's id, and a host that only
+    resembles one keeps its port in an id of its own. RED WHEN the decline
+    reaches a served endpoint or another host."""
+    assert pi.classify_remote_origin(url) == (pi.OUTCOME_CANONICAL, expected)
 
 
 @pytest.mark.parametrize("url, written", [
@@ -569,8 +599,8 @@ def test_a_remote_helper_separate_git_dir_names_the_id_it_uses(tmp_path, monkeyp
     assert_outside_repository(tmp_path)
     (tmp_path / "e2e").mkdir()
     work = tmp_path / "work"
-    subprocess.run(["git", "init", "-q", "--separate-git-dir", str(tmp_path / "e2e" / "store"), str(work)], check=True)
-    subprocess.run(["git", "-C", str(work), "remote", "add", "origin", "codecommit::us-east-1://myrepo"], check=True)
+    subprocess.run(["git", "init", "-q", "--separate-git-dir", str(tmp_path / "e2e" / "store"), str(work)], check=True, env=git_env_without_location())
+    subprocess.run(["git", "-C", str(work), "remote", "add", "origin", "codecommit::us-east-1://myrepo"], check=True, env=git_env_without_location())
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     monkeypatch.chdir(work)
     monkeypatch.setattr(memory_api, "_REMOTE_HELPER_WARNED", set())
@@ -880,7 +910,6 @@ def test_a_scheme_is_matched_case_sensitively_as_git_does(url):
     ("git@[example.com:022]:o/r", "ssh://git@example.com:022/o/r", "example.com/o/r"),
     ("git@[github.com:22]:Acme/Widget", "ssh://git@github.com:22/Acme/Widget", "github.com/acme/widget"),
     ("git@[ssh.github.com:443]:Acme/Widget", "ssh://git@ssh.github.com:443/Acme/Widget", "github.com/acme/widget"),
-    ("git@[github.com:2222]:O/N", "ssh://git@github.com:2222/O/N", "github.com:2222/o/n"),
 ])
 def test_a_bracketed_scp_host_name_takes_the_id_of_its_ssh_url(scp_url, ssh_url, expected):
     """git reads a bracketed scp host holding no colon as a host name and
@@ -918,9 +947,13 @@ def test_a_bracketed_scp_port_git_cannot_connect_to_is_an_unusable_origin(scp_ur
 
 
 def test_a_bracketed_scp_github_port_github_serves_nothing_on_declines():
-    """ssh to github.com:443 is closed, in either spelling, and the detail
-    names the transport and port, not the path."""
-    for url in ("git@[github.com:443]:O/N", "ssh://git@github.com:443/O/N"):
+    """ssh to github.com:443 is closed and nothing answers on :2222, in
+    either spelling, and the detail names the transport and port, not the
+    path."""
+    for url in (
+        "git@[github.com:443]:O/N", "ssh://git@github.com:443/O/N",
+        "git@[github.com:2222]:O/N", "ssh://git@github.com:2222/O/N",
+    ):
         assert pi.classify_remote_origin(url) == (pi.OUTCOME_DECLINE, None), url
         assert pi.unrepresentable_detail(url).startswith(
             "GitHub serves nothing on that transport and port"

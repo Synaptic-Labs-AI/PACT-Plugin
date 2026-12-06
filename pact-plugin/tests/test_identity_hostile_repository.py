@@ -21,6 +21,7 @@ import pytest
 
 import scripts.project_identity as pi
 from scripts.database import CANONICAL_ID_MAX_LENGTH
+from shared.project_scope import git_env_without_location
 
 NO_PORTABLE_ORIGIN = pi.OUTCOME_NO_PORTABLE_ORIGIN
 DECLINE = pi.OUTCOME_DECLINE
@@ -217,10 +218,22 @@ class TestOverrideContract:
         from scripts import database
 
         tree = ast.parse(inspect.getsource(pi.read_override).lstrip())
-        own = {
-            node.args[2].value for node in ast.walk(tree)
+        # The reason of every `OverrideRead(...)` call, by its field: the
+        # argument at the field's position, or the `reason=` keyword.
+        position = pi.OverrideRead._fields.index("reason")
+        calls = [
+            node for node in ast.walk(tree)
             if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "OverrideRead"
-            and len(node.args) == 3 and isinstance(node.args[2], ast.Constant) and isinstance(node.args[2].value, str)
+        ]
+        given = [
+            node.args[position] if len(node.args) > position
+            else next((keyword.value for keyword in node.keywords if keyword.arg == "reason"), None)
+            for node in calls
+        ]
+        assert calls and None not in given, "an OverrideRead call whose reason this census cannot find"
+        own = {
+            reason.value for reason in given
+            if isinstance(reason, ast.Constant) and isinstance(reason.value, str)
         }
         rule = ast.parse(inspect.getsource(database.pin_file_value))
         handed = {
@@ -239,14 +252,14 @@ class TestOverrideContract:
 
 def _repo(path: Path, origin: str) -> Path:
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True, env=git_env_without_location())
     subprocess.run(
-        ["git", "-C", str(path), "remote", "add", "origin", origin], check=True
+        ["git", "-C", str(path), "remote", "add", "origin", origin], check=True, env=git_env_without_location()
     )
     subprocess.run(
         ["git", "-C", str(path), "-c", "user.email=a@b", "-c", "user.name=a",
          "commit", "-q", "--allow-empty", "-m", "init"],
-        check=True,
+        check=True, env=git_env_without_location(),
     )
     return path
 
@@ -254,7 +267,7 @@ def _repo(path: Path, origin: str) -> Path:
 def _common(root: Path) -> Path:
     out = subprocess.run(
         ["git", "-C", str(root), "rev-parse", "--git-common-dir"],
-        capture_output=True, text=True, check=True,
+        capture_output=True, text=True, check=True, env=git_env_without_location(),
     ).stdout.strip()
     path = Path(out)
     return (path if path.is_absolute() else root / path).resolve()
@@ -308,7 +321,7 @@ class TestRedirectedCheckouts:
         checkout = tmp_path / "checkout"
         subprocess.run(
             ["git", "init", "-q", f"--separate-git-dir={store}", str(checkout)],
-            check=True,
+            check=True, env=git_env_without_location(),
         )
         assert pi._gitfile_redirect_detail(checkout) is not None
 
@@ -320,12 +333,12 @@ class TestRedirectedCheckouts:
         checkout = tmp_path / "checkout"
         subprocess.run(
             ["git", "init", "-q", f"--separate-git-dir={store}", str(checkout)],
-            check=True,
+            check=True, env=git_env_without_location(),
         )
         subprocess.run(
             ["git", "-C", str(checkout), "remote", "add", "origin",
              "https://github.com/owner/sep"],
-            check=True,
+            check=True, env=git_env_without_location(),
         )
         assert pi.detect_id_for_root(checkout, store.resolve()).project_id is None
         (store / "pact-project-id").write_text(
@@ -342,7 +355,7 @@ class TestRedirectedCheckouts:
         worktree = tmp_path / "wt"
         subprocess.run(
             ["git", "-C", str(repo), "worktree", "add", "-q", str(worktree), "-b", "wt"],
-            check=True,
+            check=True, env=git_env_without_location(),
         )
         assert _worktree_redirect(worktree, _common(repo)) is False
 
@@ -353,7 +366,7 @@ class TestRedirectedCheckouts:
         subprocess.run(
             ["git", "-C", str(repo), "worktree", "add", "-q",
              str(tmp_path / "wt"), "-b", "wt2"],
-            check=True,
+            check=True, env=git_env_without_location(),
         )
         admin = next((repo / ".git" / "worktrees").iterdir())
         forged = tmp_path / "forged"
@@ -580,7 +593,8 @@ class TestTheGateDoesNotRaiseOnAReadPath:
 
 
 # ---------------------------------------------------------------------------
-# GIT_DISCOVERY_ACROSS_FILESYSTEM must parse like git, not like Python
+# GIT_DISCOVERY_ACROSS_FILESYSTEM must parse like git, not like Python, and
+# a value git refuses reads as true (fail closed)
 # ---------------------------------------------------------------------------
 
 class TestGitEnvBoolMatchesGit:
@@ -602,7 +616,13 @@ class TestGitEnvBoolMatchesGit:
         ],
     )
     def test_boolean_values(self, value, expected, monkeypatch):
-        """Catches Python truthiness: bool("0") is True, git reads FALSE."""
+        """Every value git reads as a boolean is read as git reads it, which
+        catches Python truthiness: bool("0") is True, git reads FALSE. THE
+        ONE DIFFERENCE FROM GIT: a value git refuses as a boolean ("maybe",
+        " true") is read as TRUE here, where git exits with an error. True
+        makes the walk cross a filesystem boundary, and every git question
+        it leads to then fails, so the directory declines rather than
+        reading as holding no repository (the end-to-end arm below)."""
         from scripts.project_identity import _git_env_bool
 
         monkeypatch.setenv("PACT_PROBE_BOOL", value)
@@ -706,7 +726,7 @@ class TestSubmoduleAdminRedirect:
         subprocess.run(
             ["git", "-C", str(superrepo), "-c", "protocol.file.allow=always",
              "submodule", "add", str(src), "submod"],
-            check=True, capture_output=True,
+            check=True, capture_output=True, env=git_env_without_location(),
         )
         return superrepo, superrepo / "submod", superrepo / ".git" / "modules" / "submod"
 
@@ -726,12 +746,12 @@ class TestSubmoduleAdminRedirect:
         checkout = tmp_path / "sep"
         subprocess.run(
             ["git", "init", "-q", f"--separate-git-dir={store}", str(checkout)],
-            check=True,
+            check=True, env=git_env_without_location(),
         )
         subprocess.run(
             ["git", "-C", str(checkout), "remote", "add", "origin",
              "https://github.com/owner/sep"],
-            check=True,
+            check=True, env=git_env_without_location(),
         )
         assert pi._gitfile_redirect_detail(checkout) is None
         identity = pi.detect_id_for_root(checkout, store.resolve())
@@ -839,7 +859,7 @@ def _forged_shapes(tmp_path):
     subprocess.run(
         ["git", "-C", str(victim), "worktree", "add", "-q",
          str(tmp_path / "victim-wt"), "-b", "wt"],
-        check=True,
+        check=True, env=git_env_without_location(),
     )
     admin_worktree = next((victim / ".git" / "worktrees").iterdir())
 
@@ -848,12 +868,12 @@ def _forged_shapes(tmp_path):
     subprocess.run(
         ["git", "-C", str(superrepo), "-c", "protocol.file.allow=always",
          "submodule", "add", str(src), "submod"],
-        check=True, capture_output=True,
+        check=True, capture_output=True, env=git_env_without_location(),
     )
     subprocess.run(
         ["git", "-C", str(superrepo / "submod"), "remote", "set-url",
          "origin", VICTIM_URL],
-        check=True,
+        check=True, env=git_env_without_location(),
     )
     admin_modules = superrepo / ".git" / "modules" / "submod"
 
@@ -941,7 +961,7 @@ class TestGenuineLayoutsStillResolve:
         worktree = tmp_path / "wt"
         subprocess.run(
             ["git", "-C", str(victim), "worktree", "add", "-q", str(worktree), "-b", "wt"],
-            check=True,
+            check=True, env=git_env_without_location(),
         )
         identity = pi.detect_id_for_root(worktree, _common(victim))
         assert identity.project_id == "github.com/owner/repo"
@@ -952,12 +972,12 @@ class TestGenuineLayoutsStillResolve:
         subprocess.run(
             ["git", "-C", str(superrepo), "-c", "protocol.file.allow=always",
              "submodule", "add", str(src), "submod"],
-            check=True, capture_output=True,
+            check=True, capture_output=True, env=git_env_without_location(),
         )
         subprocess.run(
             ["git", "-C", str(superrepo / "submod"), "remote", "set-url",
              "origin", "https://github.com/owner/subsrc"],
-            check=True,
+            check=True, env=git_env_without_location(),
         )
         checkout = superrepo / "submod"
         admin = superrepo / ".git" / "modules" / "submod"
@@ -1135,7 +1155,7 @@ class TestForgedSubmoduleAdminEndToEnd:
         subprocess.run(
             ["git", "-C", str(sup), "-c", "protocol.file.allow=always",
              "submodule", "add", str(victim), "submod"],
-            check=True, capture_output=True,
+            check=True, capture_output=True, env=git_env_without_location(),
         )
         admin = sup / ".git" / "modules" / "submod"
         forged = tmp_path / "forged-sub"
@@ -1147,7 +1167,7 @@ class TestForgedSubmoduleAdminEndToEnd:
         subprocess.run(
             ["git", "-C", str(sup / "submod"), "remote", "set-url", "origin",
              "https://github.com/victim/secret-lib"],
-            check=True,
+            check=True, env=git_env_without_location(),
         )
 
         monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
@@ -1689,18 +1709,20 @@ def _git_reading_of_a_subsection_form(folder: Path, form: str):
     both sides of it. No form here needs a newer git; one that did would
     skip by version."""
     repo = folder / "proj"
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, env=git_env_without_location())
     git_dir = (repo / ".git").resolve()
     config = git_dir / "config"
     config.write_bytes(config.read_bytes() + _QUOTED_SUBSECTION_FORMS[form].encode())
+    # `-z`: a key holds its subsection as written, spaces included, so the
+    # names are split on NUL, never on whitespace.
     listed = subprocess.run(
-        ["git", "config", "--file", str(config), "--list", "--name-only"],
-        capture_output=True, text=True,
+        ["git", "config", "--file", str(config), "--list", "--name-only", "-z"],
+        capture_output=True, text=True, env=git_env_without_location(),
     )
     if listed.returncode != 0:
         return git_dir, config, None
     return git_dir, config, any(
-        name.split(".")[0] in ("include", "includeif") for name in listed.stdout.split()
+        name.split(".")[0] in ("include", "includeif") for name in listed.stdout.split("\0")
     )
 
 

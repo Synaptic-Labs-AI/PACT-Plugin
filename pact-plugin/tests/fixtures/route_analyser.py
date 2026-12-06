@@ -70,6 +70,65 @@ def _env_anchors() -> tuple:
 _ENV_MAPPINGS, _ENV_FUNCTIONS = _env_anchors()
 
 
+@functools.lru_cache(maxsize=None)
+def _own_bindings(function) -> frozenset:
+    """The names `function`'s own scope binds other than by an import: its
+    parameters, and each name its body assigns, deletes, loops over, catches,
+    takes from a `with`, captures in a `match`, or defines as a nested
+    `def` or class, less the names it declares `nonlocal` and the names it
+    or a def nested in it declares `global` (a read in that nested def is
+    the module's name). The body of a nested def, lambda or class and the
+    targets of a comprehension bind in their own scopes and are not read,
+    but a walrus inside a comprehension binds here. An import is left out:
+    the module's one alias table reads it. A pass opening
+    (`_pass_openings`) is read as it is built: the parameters of its
+    function and the statements of its block, not what the function binds
+    outside that block, so such a name is read as the module's."""
+    import ast
+
+    args = function.args
+    bound = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg) if arg}
+    outer = {name for node in ast.walk(function) if isinstance(node, ast.Global) for name in node.names}
+    pending = list(function.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            bound.update(sub.target.id for sub in ast.walk(node) if isinstance(sub, ast.NamedExpr))
+        elif not isinstance(node, ast.Lambda):
+            if isinstance(node, ast.Nonlocal):
+                outer.update(node.names)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                bound.add(node.id)
+            elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+                bound.add(node.name)
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                bound.add(node.rest)
+            pending.extend(ast.iter_child_nodes(node))
+    return frozenset(bound - outer)
+
+
+def _both_definitions(first, later):
+    """One def holding two definitions of a name: the statements of both in
+    order, every decorator, and the parameters of the one that takes more
+    (the later one when they take as many). It starts on the first one's
+    line and ends on the later one's."""
+    import ast
+
+    def taken(node):
+        return len(node.args.posonlyargs + node.args.args + node.args.kwonlyargs)
+
+    made = type(later)(
+        name=later.name, args=(later if taken(later) >= taken(first) else first).args,
+        decorator_list=first.decorator_list + later.decorator_list, returns=None, type_params=[],
+        body=first.body + later.body,
+    )
+    ast.copy_location(made, first)
+    made.end_lineno, made.end_col_offset = later.end_lineno, later.end_col_offset
+    return made
+
+
 def _script_module(name: str) -> str:
     """`name` with the `scripts.` package prefix taken off when it names a
     memory script: the scripts import one another both relatively
@@ -238,7 +297,10 @@ class _DetectionGraph:
             module level, in a class body at any depth (`Outer.Inner.m`),
             and in the blocks of a compound statement of either (`if`,
             `try`, `with`, a loop, `match`). A plain later `def` replaces
-            an earlier one, as it does when the module runs; a name a
+            an earlier one, as it does when the module runs, unless either
+            carries a decorator: a decorator can keep the earlier one in
+            use (a property's getter beside its setter, an overload), so
+            the name then holds both (`_both_definitions`). A name a
             compound statement defines again keeps its first definition
             and the others are listed in `redefined`."""
             for node in statements:
@@ -248,6 +310,8 @@ class _DetectionGraph:
                         self.conditional[module].add(prefix + node.name)
                     if conditional and key in self.defs:
                         self.redefined.setdefault(key, []).append(node.lineno)
+                    elif key in self.defs and (node.decorator_list or self.defs[key].decorator_list):
+                        self.defs[key] = _both_definitions(self.defs[key], node)
                     else:
                         self.defs[key] = node
                 elif isinstance(node, ast.ClassDef):
@@ -460,14 +524,38 @@ class _DetectionGraph:
             self._method_index, self._method_index_size = index, len(self.defs)
         return self._method_index.get((module, method), [])
 
-    def refers_to(self, func, module: str):
+    def hidden_by_a_local(self, func, function) -> bool:
+        """Whether `func` is a bare name `function` binds in its own scope
+        (`_own_bindings`), so it is that local and not the module's function
+        or import of the name. False with no `function`; for the code a
+        module runs at import (`_import_time_code`), whose names are the
+        module's own; and for an attribute (`store.read`), whose base is read
+        through the module's names as before: a local often holds the module
+        it imports lazily (`memory_api = _memory_api()`), which that read
+        gets right."""
+        import ast
+
+        return (function is not None and function.name != "<import>"
+                and isinstance(func, ast.Name) and func.id in _own_bindings(function))
+
+    def refers_to(self, func, module: str, function=None):
         """The (module, def) the expression `func` names, as `target`. A
         method on `self` or `cls` is named only when one class of the
-        module defines it."""
+        module defines it. Given the `function` the expression stands in, a
+        name that function binds as a local (`hidden_by_a_local`) names
+        nothing here: a parameter called `pre_change_name` is not the
+        module's function of that name. The readers of a name USED AS A VALUE
+        pass it (`references`, `_env_from_call_sites`). With no `function`
+        the module's name is taken, as it is for a name bound only in a
+        nested def or lambda; a CALL is read that way everywhere (`target`
+        passes none), which `_traced_sources`' NOT COVERED paragraph states
+        with its reason."""
         import ast
 
         from fixtures.identity_git import qualified_name
 
+        if self.hidden_by_a_local(func, function):
+            return None
         if isinstance(func, ast.Name):
             if (module, func.id) in self.defs:
                 return module, func.id
@@ -1124,7 +1212,9 @@ class _DetectionGraph:
         """Yield (expression, (module, def)) for each call into a project
         function inside `node`, and for each project function used as a
         value there (passed, stored or returned), which is counted as a call
-        because the scan cannot see where the value is called."""
+        because the scan cannot see where the value is called. A name the
+        function binds as a local is that local, not a project function used
+        as a value (`refers_to`)."""
         import ast
 
         callees, bases = set(), set()
@@ -1143,7 +1233,7 @@ class _DetectionGraph:
                 isinstance(sub, (ast.Name, ast.Attribute)) and isinstance(sub.ctx, ast.Load)
                 and id(sub) not in callees and id(sub) not in bases
             ):
-                found = self.refers_to(sub, module)
+                found = self.refers_to(sub, module, function)
                 if found is not None:
                     yield sub, found
 
@@ -2066,7 +2156,9 @@ def route_inputs() -> dict:
     WHERE A FUNCTION IS DEFINED: one a module defines at module level, in a
     class body at any depth, or in the block of a compound statement of
     either (`if`, `try`, a loop, `with`, `match`) is read when called
-    (`_DetectionGraph.load`). When a compound statement defines a name
+    (`_DetectionGraph.load`). A name a module or class body defines again
+    with a decorator on either definition (a property's getter and setter)
+    is read as both. When a compound statement defines a name
     again, the first definition is the one read and each other is
     `("call", "<definition not read ...>")` at its line; so is a name both
     defined under a condition and imported from a project module. A key
@@ -2076,7 +2168,10 @@ def route_inputs() -> dict:
     untyped receiver ...>")` (`_env_from_call_sites`).
 
     NOT COVERED: a function defined inside another function and reached by
-    a name outside it (a `def` under `global`), and a call of a nested
+    a name outside it (a `def` under `global`); a call of a local that
+    shares its name with a function or import of the module, read as a call
+    of that function (`_traced_sources`' NOT COVERED paragraph has the
+    reason), where the same name used as a value is read as the local; and a call of a nested
     class's method through anything but its spelled path
     (`Outer.Inner.m()`) or `self`; a conditional definition's owning class
     is not typed (`_owner_class` reads a class body's own statements); a
@@ -2319,12 +2414,13 @@ def _env_from_call_sites(graph, scanned, parameter_keys: dict) -> list:
     methods = {name.rpartition(".")[2]: (owner, name) for owner, name in parameter_keys if "." in name}
     for key, scope in scanned:
         constants = graph.constants[key[0]]
+        function = scope if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
         callees = {id(node.func) for node in ast.walk(scope) if isinstance(node, ast.Call)}
         for node in ast.walk(scope):
             if isinstance(node, (ast.Name, ast.Attribute)) and id(node) not in callees and isinstance(
-                    node.ctx, ast.Load) and graph.refers_to(node, key[0]) in parameter_keys:
+                    node.ctx, ast.Load) and graph.refers_to(node, key[0], function) in parameter_keys:
                 # `map(reader, [...])`: the keys are whatever the receiver passes.
-                loose.append((graph.refers_to(node, key[0]), "used as a value", f"{key[0]}.py:{node.lineno}"))
+                loose.append((graph.refers_to(node, key[0], function), "used as a value", f"{key[0]}.py:{node.lineno}"))
             if not isinstance(node, ast.Call):
                 continue
             target = graph.target(node, key[0])
@@ -2854,7 +2950,7 @@ def _traced_sources(graph, starts, unresolved=None, parents=None, barriers=froze
     - each module-level name it reads that is not a function or class:
       every module-level binding, and every write into it in the loaded
       modules (`_module_values`).
-    The trace covers exactly the forms listed above. Each of these places it
+    The trace covers the forms listed above. Each of these places it
     meets and cannot follow is appended to `unresolved` as (site, why, start
     index), and the pin fails on it: a call of a project
     object that is not a function, a call of a computed callee, a callable a
@@ -2867,14 +2963,18 @@ def _traced_sources(graph, starts, unresolved=None, parents=None, barriers=froze
     callable an attribute holds as a call's result (`self.fn = make()`, then
     `self.fn()`) is not followed to what that call returns, since the values
     the attribute listing gives a name include what a method of that name
-    returns, which is data, not a callee; and a local that shares its name
-    with an import made inside another function of the module (`getter =
-    helper` where `other()` does `from m import safe as getter`) is read
-    through the module's one alias table, as that import, not through its own
-    binding. Reading the local instead (a scope-aware table) also follows a
-    callable unpacked from a call's tuple (`is_canonical_id, _ =
+    returns, which is data, not a callee; and a local that is CALLED and
+    shares its name with a function of the module (`getter = helper` beside
+    a module-level `def getter`), or with an import made inside another
+    function of the module (`getter = helper` where `other()` does `from m
+    import safe as getter`), is read as that function or import, through
+    the module's own names and its one alias table, not through its own
+    binding. Reading the called local instead (a scope-aware table) also
+    follows a callable unpacked from a call's tuple (`is_canonical_id, _ =
     _server_identity_impl()` in project_identity) into both of the tuple's
-    functions, which adds flows the store-work census cannot resolve. A
+    functions, which adds flows the store-work census cannot resolve
+    (measured: 97 of them, and the trace ran ten times as long). A local
+    USED AS A VALUE is read as the local (`_DetectionGraph.refers_to`). A
     class attribute's default (`class Config: root = read_row()`, read as
     `Config.root`) is not followed to the expression the class body binds,
     and is not listed unresolved either. A crossing found while tracing a
@@ -3268,10 +3368,10 @@ def _imported_callable(graph, module: str, function, name: str):
     """[(module, def, def key)] for a name an import inside `function` binds
     to a project function; [] for one bound to a standard-library or
     third-party name; None when it names a project object that is not a
-    function. A relative import is resolved against `module`'s dotted name
-    less `level` parts, as for a plain module; a package's `__init__`
-    (named by the package) therefore resolves one level higher than Python
-    does, and an import that climbs past the top answers None."""
+    function. A relative import is resolved against `module`'s package, as
+    `load` reads it: a package's `__init__` (named by the package) is the
+    package itself, and a plain module's package is its dotted name less the
+    last part. An import that climbs past the top answers None."""
     import ast
 
     for node in ast.walk(function):
@@ -3285,12 +3385,14 @@ def _imported_callable(graph, module: str, function, name: str):
                 return [] if graph._path(alias.name) is None else None
             base = node.module or ""
             if node.level:
-                parts = module.split(".")
-                if node.level >= len(parts):
-                    # Above the module's package: `load` lists such an
-                    # import as unresolved, and so does this read.
+                path = graph._path(module)
+                package = module.split(".")
+                if path is None or path.name != "__init__.py":
+                    package = package[:-1]
+                if node.level > len(package):
+                    # Above the top package: nothing this read can follow.
                     return None
-                stem = ".".join(parts[:len(parts) - node.level])
+                stem = ".".join(package[:len(package) - (node.level - 1)])
                 base = f"{stem}.{base}".strip(".") if base else stem
             source = _script_module(base)
             if graph._path(source) is None:

@@ -523,6 +523,15 @@ def checkout_roots(recorded: Any = None) -> List[str]:
     # --separate-git-dir=<folder>/.git` makes it, shares that git dir, so it
     # carries the worktrees git lists for it; a hand-written `.git` file of
     # that shape reads the same and is listed adversarial-only.
+    #
+    # THE MEMORY STORE DECLINES THAT SHAPE AND THE BACKLOG TAKES IT, ON
+    # PURPOSE. A memory bucket holds one repository's rows, so the store
+    # binds none for a `.git` file git does not list as that repository's
+    # worktree. The backlog file holds no memory rows, only the project's
+    # to-do items, and its key is the folder holding the git dir whatever
+    # the checkout: the folder and the checkout whose git dir it names are
+    # one project to the backlog, as git's own `--separate-git-dir` makes
+    # them.
     memory_api = _memory_api()
     # ONE LISTING PER LOOKUP: read here and handed to the root's redirect
     # check, which a linked worktree runs on the same `--git-dir` listing.

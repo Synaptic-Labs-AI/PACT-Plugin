@@ -11,10 +11,6 @@ the Python it names as it is (it changes only the other one's answer), so
 on that Python the arm runs the interpreter's own resolve and the other arm
 runs a replica. The 3.13 replica was compared with CPython 3.13.18 on a
 path with a link before the loop: both give `os.path.realpath`'s answer.
-Used by the loop-site
-tests (test_hook_symlink_loop_sites.py, test_loop_safe_identity_sites.py,
-test_store_loop_safe_names.py, test_identity_resolver.py,
-test_backlog_store_resolved_loop.py) and by test_identity_suite_guards.py.
 Direct-import helpers, not pytest fixtures.
 """
 

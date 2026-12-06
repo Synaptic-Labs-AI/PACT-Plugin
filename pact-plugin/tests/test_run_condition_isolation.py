@@ -298,6 +298,18 @@ def test_the_embedding_markers_are_confined_to_this_test(tmp_path_factory):
     assert embedding_marker("s").parent == memory_init._MARKER_DIR
 
 
+def test_each_test_gets_a_marker_directory_of_its_own(tmp_path_factory):
+    """The marker directory is a new empty folder for this test, inside the
+    one `markers` folder of the run's base temp directory. RED WHEN the
+    tests share one marker directory, so a marker one test writes is the
+    "already attempted" the next one reads."""
+    from scripts import memory_init
+
+    mine = memory_init._MARKER_DIR
+    assert mine.parent == tmp_path_factory.getbasetemp() / "markers"
+    assert mine.is_dir() and list(mine.iterdir()) == []
+
+
 def _summary_counts(output):
     """pytest's final summary as {outcome: count}, such as {"passed": 2,
     "error": 1, "warning": 1}; the plural keys errors and warnings read as

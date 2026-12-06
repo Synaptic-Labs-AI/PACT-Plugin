@@ -447,6 +447,8 @@ from pathlib import Path
 import pytest
 
 from fixtures.tracked_files import tracked_files as _tracked_files
+from helpers import logging_git_wrapper as _git_wrapper
+from helpers import repeated_questions as _repeated
 from shared import backlog
 from shared import backlog_store
 
@@ -2480,8 +2482,10 @@ def test_a_folder_naming_another_folders_git_dir_carries_its_worktrees(tmp_path,
     `.git` is the git dir listed first. That is the shape `git init
     --separate-git-dir=<other>/.git <folder>` makes, so the folder shares
     the git dir and carries the listed worktree; a hand-written `.git` file
-    of that shape reads the same (adversarial-only). The control shows git
-    lists the worktree.
+    of that shape reads the same (adversarial-only). The memory store
+    declines this shape; why the backlog takes it is written where
+    `shared.backlog` reads the listing. The control shows git lists the
+    worktree.
 
     Real repos, real git."""
     other = _repo(tmp_path / "other")
@@ -2537,40 +2541,12 @@ def test_save_carries_the_separate_git_dir_checkout_it_read(tmp_path, monkeypatc
     assert set(json.loads(path.read_text())["roots"]) == {str(main), str(wt)}
 
 
-def _git_wrapper(log: Path, real_git: str, before_exec: str = "") -> str:
-    """The text of a `git` that appends each command it runs to `log` as its
-    question, one line each: the resolved directory git runs in (the working
-    directory with each leading `-C` applied, each resolved physically as git
-    does, so a `..` after a symlink leaves the link's target), a tab, and the rest of its
-    arguments joined by spaces. It then runs `before_exec`, where `$question`
-    holds that line, and then `real_git`. Two commands are one question
-    exactly when both parts are equal."""
-    return (
-        "#!/bin/sh\n"
-        "question=$(where=$(pwd -P)\n"
-        "  while [ $# -ge 2 ] && [ \"$1\" = -C ]; do\n"
-        "    case \"$2\" in /*) next=$2 ;; *) next=$where/$2 ;; esac\n"
-        "    where=$(cd -P \"$next\" 2>/dev/null && pwd -P || printf '%s' \"$next\")\n"
-        "    shift 2\n"
-        "  done\n"
-        "  printf '%s\\t%s' \"$where\" \"$*\")\n"
-        f'printf \'%s\\n\' "$question" >> "{log}"\n'
-        f"{before_exec}"
-        f'exec "{real_git}" "$@"\n'
-    )
-
-
 def _git_questions(log: Path) -> list:
     """The questions `_git_wrapper` logged, in order, each a (directory,
     arguments) pair; an absent log holds none."""
     if not log.exists():
         return []
     return [tuple(line.split("\t", 1)) for line in log.read_text(encoding="utf-8").splitlines()]
-
-
-def _repeated(questions: list) -> list:
-    """The questions asked more than once."""
-    return sorted({q for q in questions if questions.count(q) > 1})
 
 
 def _logging_git(tmp_path, monkeypatch) -> Path:
@@ -3310,7 +3286,9 @@ def test_every_root_guard_arm_has_its_written_out_cause():
     assert set(_HONEST_REFUSAL_ARM) == set(_HONEST_REFUSALS)
 
 
-@pytest.mark.parametrize("row", _guard_cause_rows(), ids=lambda row: f"{row[0]}:{row[1]}")
+# Over the written-out rows, so collecting this module does not load the
+# memory skill; the test above holds them to the code's own table.
+@pytest.mark.parametrize("row", list(_ROOT_CHECK_CAUSE), ids=lambda row: f"{row[0]}:{row[1]}")
 def test_both_root_guard_readers_take_the_same_arm_for_every_cause(tmp_path, monkeypatch, row):
     """For every arm the root guard can take (each redirect cause in the
     code's own table, a broken marker, no working tree, and a shape where

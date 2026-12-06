@@ -323,25 +323,26 @@ def test_the_file_reader_never_answers_where_read_origin_declines(tmp_path, arra
 
 
 # pin, the id it is read as, and the id GitHub's https remote for the same
-# host and port gets (None where GitHub serves no https there). Written out
+# host and port gets (None where GitHub serves no https there, which is
+# every port but 443). Written out
 # per row, not asked of the resolver's own "is this endpoint served" rule.
 @pytest.mark.parametrize("pin, expected, https_remote", [
     ("github.com/Acme/Widget", "github.com/acme/widget", "github.com/acme/widget"),
     ("www.github.com/Acme/Widget", "github.com/acme/widget", "github.com/acme/widget"),
-    ("github.com:8443/Acme/Caf%C3%A9", "github.com:8443/acme/caf%C3%A9", "github.com:8443/acme/caf%C3%A9"),
+    ("github.com:8443/Acme/Caf%C3%A9", "github.com:8443/acme/caf%C3%A9", None),
     # A port some scheme takes as its default is dropped (an id holds no
     # scheme), and a port-less ssh.github.com is github.com.
     ("github.com:443/Acme/Widget", "github.com/acme/widget", "github.com/acme/widget"),
     ("github.com:22/Acme/Widget", "github.com/acme/widget", None),
     ("ssh.github.com:443/Acme/Widget", "github.com/acme/widget", None),
     ("ssh.github.com/Acme/Widget", "github.com/acme/widget", None),
-    ("ssh.github.com:2222/Acme/Widget", "ssh.github.com:2222/Acme/Widget", "ssh.github.com:2222/Acme/Widget"),
-    ("www.github.com:8443/Acme/Widget", "www.github.com:8443/Acme/Widget", "www.github.com:8443/Acme/Widget"),
+    ("ssh.github.com:2222/Acme/Widget", "ssh.github.com:2222/Acme/Widget", None),
+    ("www.github.com:8443/Acme/Widget", "www.github.com:8443/Acme/Widget", None),
     ("gitlab.com/Acme/Widget", "gitlab.com/Acme/Widget", "gitlab.com/Acme/Widget"),
     # A host is case-insensitive in a pin as in a remote.
     ("GitHub.com/Acme/Widget", "github.com/acme/widget", "github.com/acme/widget"),
     ("WWW.GitHub.com/Acme/Widget", "github.com/acme/widget", "github.com/acme/widget"),
-    ("GITHUB.COM:8443/Acme/Widget", "github.com:8443/acme/widget", "github.com:8443/acme/widget"),
+    ("GITHUB.COM:8443/Acme/Widget", "github.com:8443/acme/widget", None),
     ("GitLab.com/Acme/Widget", "gitlab.com/Acme/Widget", "gitlab.com/Acme/Widget"),
 ])
 def test_a_pin_takes_githubs_spelling_rules(pin, expected, https_remote):
@@ -349,9 +350,11 @@ def test_a_pin_takes_githubs_spelling_rules(pin, expected, https_remote):
     would be (a ported github.com path is lower-cased too); a ported www or
     another host is kept as written. The resolver and the sibling check share
     this rule. Where GitHub serves https on the pin's host and port, the
-    https remote gets the pin's id; where it serves none (port 22, and
-    ssh.github.com on 443) the remote gets no id and the pin's rule stands
-    alone. RED WHEN a pin and its https remote name two buckets."""
+    https remote gets the pin's id; where it serves none (any port but 443,
+    and ssh.github.com on 443) the remote gets no id and the pin's rule
+    stands alone, so a pin written with such a port keeps its id. RED WHEN a
+    pin and its https remote name two buckets, or a GitHub host's remote on a
+    port GitHub does not serve gets an id."""
     from scripts import project_identity as pi
     from scripts.database import pin_file_value
 
@@ -407,29 +410,45 @@ def test_an_escaped_github_pin_is_the_id_its_remote_gives(pin):
 
 
 @pytest.mark.parametrize("pin", [
-    "github.com:8443/O/%41b",
-    "github.com:8443/O/R%2Dx",
-    "github.com:8443/o/Caf%C3%A9",
-    "www.github.com:8443/O/%41b",
     "h.example/o/%41b",
     "h.example:8443/%7Euser/r",
     # Lower-case hex of an unreserved character, decoded as a remote's is.
     "h.example/o/r%6a",
     "h.example/o/r%2e",
-    "github.com:8443/O/R%2dx",
     "github.com/O/R%2dx",
 ])
 def test_an_escaped_ported_or_other_host_pin_is_the_id_its_remote_gives(pin):
     """Every pin's path escapes take the remote's own spelling
     (`database.canonical_escape`): an escaped unreserved character is
-    decoded, any other escape is upper-cased. RED WHEN a ported github.com or
-    another host's pin keeps an escape its remote decodes."""
+    decoded, any other escape is upper-cased. RED WHEN another host's pin,
+    ported or not, keeps an escape its remote decodes."""
     from scripts import project_identity as pi
     from scripts.database import pin_file_value
 
     remote = pi.normalize_remote_url("https://" + pin)
     assert remote is not None, pin
     assert pin_file_value((pin + "\n").encode()) == (remote, None)
+
+
+@pytest.mark.parametrize("pin, expected", [
+    ("github.com:8443/O/%41b", "github.com:8443/o/ab"),
+    ("github.com:8443/O/R%2Dx", "github.com:8443/o/r-x"),
+    ("github.com:8443/O/R%2dx", "github.com:8443/o/r-x"),
+    ("github.com:8443/o/Caf%C3%A9", "github.com:8443/o/caf%C3%A9"),
+    ("www.github.com:8443/O/%41b", "www.github.com:8443/O/Ab"),
+])
+def test_an_escaped_pin_on_a_port_github_does_not_serve_takes_the_same_escape_spelling(pin, expected):
+    """A GitHub host's remote on a port GitHub does not serve gets no id, so
+    these pins have no remote to agree with: the expected id is written out.
+    The pin's escapes still take one spelling (an escaped unreserved
+    character decoded, any other escape upper-cased), and a ported github.com
+    path is still lower-cased. RED WHEN such a pin keeps an escape another
+    pin decodes, or its remote gets an id."""
+    from scripts import project_identity as pi
+    from scripts.database import pin_file_value
+
+    assert pi.normalize_remote_url("https://" + pin) is None, pin
+    assert pin_file_value((pin + "\n").encode()) == (expected, None)
 
 
 def test_the_remote_and_the_pin_share_one_unreserved_set():
@@ -566,15 +585,30 @@ def test_a_pasted_dot_git_pin_is_the_checkouts_id_with_no_detail(tmp_path, monke
 
 
 @pytest.mark.parametrize("url, pin", [
-    ("https://github.com:8443/O/N", "github.com:8443/O/N"),
-    ("https://github.com:8443/O", "github.com:8443/O"),
-    ("https://www.github.com:8443/O/N", "www.github.com:8443/O/N"),
     ("https://github.com:443/O/N", "github.com:443/O/N"),
     ("ssh://git@ssh.github.com:443/O/N", "ssh.github.com:443/O/N"),
-    ("ssh://git@ssh.github.com:2222/O/N", "ssh.github.com:2222/O/N"),
 ])
 def test_a_ported_pin_copied_from_its_url_names_the_remotes_id(url, pin):
     _pin_copied_from_url_names_its_remotes_id(url, pin)
+
+
+@pytest.mark.parametrize("url, pin, pinned", [
+    ("https://github.com:8443/O/N", "github.com:8443/O/N", "github.com:8443/o/n"),
+    ("https://github.com:8443/O", "github.com:8443/O", "github.com:8443/o"),
+    ("https://www.github.com:8443/O/N", "www.github.com:8443/O/N", "www.github.com:8443/O/N"),
+    ("ssh://git@ssh.github.com:2222/O/N", "ssh.github.com:2222/O/N", "ssh.github.com:2222/O/N"),
+])
+def test_a_remote_on_a_port_github_does_not_serve_declines_while_its_pin_keeps_the_port(url, pin, pinned):
+    """No scheme takes 8443 or 2222 as its default and GitHub serves nothing
+    there, so the remote declines rather than bind a bucket split from
+    github.com's. A pin names an id, not a transport: the pin copied from
+    that url keeps its port and names the id written here. RED WHEN the
+    remote gets an id, or the pin loses its own."""
+    from scripts import project_identity as pi
+    from scripts.database import pin_file_value
+
+    assert pi.normalize_remote_url(url) is None
+    assert pin_file_value((pin + "\n").encode()) == (pinned, None)
 
 
 @pytest.mark.parametrize("url, pin", [
