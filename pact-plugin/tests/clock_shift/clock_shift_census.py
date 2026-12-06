@@ -99,12 +99,84 @@ def _audit(event, args):
         _record("the census could not inspect a launch: %r" % (exc,))
 
 
+def _capture_process_interpreter():
+    """The process interpreter's absolute path, captured once at import.
+
+    A process started through a relative PATH entry spells sys.executable
+    relatively; resolving it at import, before any chdir, is the same doctrine
+    the interpreter blocks use. A non-string or empty sys.executable yields
+    None rather than an import-time crash. A BARE name yields None too: it has
+    no directory component, so ``realpath("")`` would resolve to the working
+    directory and fabricate ``<cwd>/<name>`` -- the input the canonical block
+    refuses. Such a launch stays classifiable by the name-prefix clause and
+    by spelling equality with ``sys.executable``. A relative spelling whose
+    resolved path does not exist (for example whose directory was removed)
+    yields None too. The spelling-equality clause in
+    ``_same_file_as_process_interpreter`` is separate and unchanged: a launch
+    spelling equal to ``sys.executable`` is still accepted by spelling.
+    """
+    executable = sys.executable  # guard-allow-raw-binding
+    if not isinstance(executable, str) or not executable:
+        return None
+    if not os.path.dirname(executable):
+        return None
+    if "\x00" in executable:
+        return None
+    if os.path.isabs(executable):
+        return executable
+    try:
+        resolved = os.path.join(  # guard-allow-raw-binding
+            os.path.realpath(os.path.dirname(executable)),
+            os.path.basename(executable),
+        )
+    except (OSError, ValueError, TypeError):
+        return None
+    return resolved if os.path.exists(resolved) else None
+
+
+_PROCESS_INTERPRETER = _capture_process_interpreter()
+
+
+def _same_file_as_process_interpreter(word, cwd=None):
+    """True when `word` names the process interpreter's physical file.
+
+    Physical identity, not spelling: a renamed or non-standard interpreter
+    name matches no basename prefix, and a relative process spelling defeats
+    string equality. A NON-absolute word is resolved against `cwd`, the
+    launch's working directory from the audit event, because the census
+    process may be running somewhere else; an absolute word is compared as
+    written. The comparison against the import-time capture does not depend
+    on a later chdir of this process. A non-string, missing or unstattable
+    word is not an interpreter; no exception escapes.
+    """
+    if not isinstance(word, str) or not word:
+        return False
+    executable = sys.executable  # guard-allow-raw-binding
+    if isinstance(executable, str) and word == executable:
+        return True
+    if _PROCESS_INTERPRETER is None:
+        return False
+    candidate = word
+    if not os.path.isabs(candidate) and cwd:
+        candidate = os.path.join(os.fsdecode(cwd), candidate)
+    if candidate == _PROCESS_INTERPRETER:
+        return True
+    try:
+        return os.path.samefile(candidate, _PROCESS_INTERPRETER)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def _check(executable, argv, cwd, env):
     current = os.environ.get("PYTEST_CURRENT_TEST", "")
     argv = [os.fsdecode(a) for a in ([argv] if isinstance(argv, (str, bytes)) else (argv or []))]
     names = [os.fsdecode(executable)] if executable else []
     names += argv[:1]
-    is_python = any(os.path.basename(n).startswith("python") or n == sys.executable for n in names)
+    is_python = any(
+        os.path.basename(n).startswith("python")
+        or _same_file_as_process_interpreter(n, cwd)
+        for n in names
+    )
     if not (is_python or any(os.path.basename(n) in _SHELLS for n in names)):
         return
     explicit = env is not None and env is not os.environ

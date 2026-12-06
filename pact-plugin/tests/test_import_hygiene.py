@@ -52,12 +52,12 @@ import io
 import os
 import re
 import subprocess
-import sys
 import tokenize
 import uuid
 from pathlib import Path
 
 import pytest
+from helpers import CHILD_PYTHON
 
 PLUGIN_ROOT = Path(__file__).parent.parent
 
@@ -409,7 +409,7 @@ class TestProbeNameMatchingIsAnchored:
         The precondition is DIAGNOSTIC, not anti-vacuity: a live pid would
         fail this arm's own assertion anyway. Do not weaken it to a skip.
         """
-        done = subprocess.Popen([sys.executable, "-c", ""])
+        done = subprocess.Popen([CHILD_PYTHON, "-c", ""])
         done.wait()
         with pytest.raises(ProcessLookupError):
             os.kill(done.pid, 0)

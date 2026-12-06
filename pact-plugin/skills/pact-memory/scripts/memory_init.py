@@ -32,6 +32,56 @@ import sys
 import threading
 from pathlib import Path
 
+# Mirror of the canonical interpreter-resolution block in
+# pact-plugin/tests/helpers.py; correct it there first.
+# The interpreter that launched this process, made absolute ONCE. Captured at
+# import: a call-time resolution
+# would resolve a relative sys.executable (relative PATH entry) against
+# whatever directory a chdir'ing caller left behind. An already-absolute
+# spelling passes through BYTE-IDENTICALLY; a relative one resolves its
+# DIRECTORY physically with os.path.realpath and keeps the basename, so the
+# interpreter NAME is preserved. Physical resolution is required, not
+# cosmetic: the kernel follows a symlink before `..`, so a lexical abspath
+# would name a file that does not exist when `..` crosses one. The environment
+# is not always preserved: a directory-symlink PATH entry resolves physically
+# into the venv, so the child may enter the venv environment even though the
+# parent did not.
+#
+# A broken sys.executable does NOT raise here: an embedded-CPython host can
+# have an empty or non-string value and still import the memory stack. The
+# refusal is LAZY, at the install site, so reads and writes keep working when
+# no pip child would ever run.
+# A bare name (`os.path.dirname` empty) is refused too: it would name
+# `<cwd>/<name>`, and a value containing NUL is refused whatever its
+# spelling: an ABSOLUTE NUL passes os.path.isabs and would be stored, then
+# raise at launch. A relative spelling that passes the component check but
+# resolves to a path that does not exist (for example whose directory was
+# removed) leaves the capture None, refused at the install site, and a
+# genuine OSError from the resolution itself is caught the same way; a NUL
+# never reaches either because the component check refuses it first.
+try:
+    _resolved_python: str | None = (
+        None
+        if (not isinstance(sys.executable, str) or not sys.executable
+            or not os.path.dirname(sys.executable)
+            or "\x00" in sys.executable)
+        else (
+            sys.executable
+            if os.path.isabs(sys.executable)
+            else os.path.join(
+                os.path.realpath(os.path.dirname(sys.executable)),
+                os.path.basename(sys.executable),
+            )
+        )
+    )
+    if (_resolved_python is not None
+            and not os.path.isabs(sys.executable)
+            and not os.path.exists(_resolved_python)):
+        _resolved_python = None
+    _ABSOLUTE_PYTHON = _resolved_python
+except (OSError, ValueError, TypeError):
+    _ABSOLUTE_PYTHON = None
+
 # Configure logging
 logger = logging.getLogger(__name__)
 
@@ -50,6 +100,15 @@ _initialized = False
 # being carried correctly at every hop below this one. Session-scoped, mirroring
 # `_initialized`, because the catch-up itself runs at most once per session.
 _last_catchup_result: "dict | None" = None
+
+# The full outcome of this session's initialization, kept for a STATUS READER
+# for the same reason as `_last_catchup_result`: `_ensure_ready()` discards
+# `ensure_memory_ready()`'s return value, and the dependency refusal in
+# particular is deliberately silent on stderr and carries nothing in `failed`,
+# so without this channel a host that cannot install is invisible. Written
+# once on the real initialization path; the fast-path return does NOT overwrite
+# it, or a second call in the same session would erase the recorded refusal.
+_last_ready_result: "dict | None" = None
 
 
 # Values of `CI` that mean "NOT running under CI" even though the variable is
@@ -78,7 +137,11 @@ def check_and_install_dependencies() -> dict:
     Check for pact-memory dependencies and auto-install if missing.
 
     Returns:
-        dict with status, installed, and failed packages
+        dict with status, installed, and failed packages. A host that needs an
+        install but whose ``sys.executable`` has no absolute form gets
+        ``{'status': 'error', 'installed': [], 'failed': [], 'error': ...}``:
+        the refusal is programmatic only, because the ``failed`` channel is
+        logged to stderr and would break the CLI's structured-JSON contract.
     """
     packages = [
         ('pysqlite3', 'pysqlite3'),  # CRITICAL: enables SQLite extension loading
@@ -142,11 +205,30 @@ def check_and_install_dependencies() -> dict:
         return {'status': 'skipped_ci', 'installed': [], 'failed': [],
                 'skipped': list(missing)}
 
+    # Lazy refusal: only a host that actually needs an install and cannot
+    # name an absolute interpreter is refused; importing the module and
+    # reading/writing memory stay possible without one.
+    if _ABSOLUTE_PYTHON is None:
+        return {
+            'status': 'error',
+            'installed': [],
+            # The refusal stays OUT of the failed channel: ensure_memory_ready
+            # logs that channel to stderr ("Failed to install: ..."), and this
+            # module's stderr stays quiet -- the CI-drift branch above is
+            # silent for the same measured reason. `status` and `error` carry
+            # the refusal to programmatic callers; `failed` stays empty, as on
+            # the branch that attempted nothing.
+            'failed': [],
+            'error': (
+                "cannot install memory dependencies: sys.executable is "
+                f"{sys.executable!r}, which has no absolute form"),
+        }
+
     # Attempt installation
     for pkg in missing:
         try:
             result = subprocess.run(
-                [sys.executable, '-m', 'pip', 'install', '-q', pkg],
+                [_ABSOLUTE_PYTHON, '-m', 'pip', 'install', '-q', pkg],
                 capture_output=True,
                 timeout=60
             )
@@ -531,6 +613,11 @@ def ensure_memory_ready() -> dict:
         # of one per early return.
         global _last_catchup_result
         _last_catchup_result = embedding_result
+        # The one write site for `get_memory_init_status()`: `result` carries
+        # `deps` (including the interpreter refusal), `migration` and
+        # `embedding`. The fast-path return above is deliberately outside it.
+        global _last_ready_result
+        _last_ready_result = result
 
         if embedding_result.get("message") and embedding_result.get("status") == "ok":
             logger.info(f"Embedding catch-up: {embedding_result['message']}")
@@ -558,20 +645,46 @@ def get_embedding_catchup_status() -> "dict | None":
     return _last_catchup_result
 
 
+def get_memory_init_status() -> "dict | None":
+    """This session's initialization outcome, for a status reader.
+
+    None means initialization has not run in this process yet. Otherwise the
+    dict `ensure_memory_ready()` returned: `deps` carries the dependency
+    install result, `migration` the embedding migration, and `embedding` the
+    catch-up. A host that needs an install but cannot name an absolute
+    interpreter reports ``deps.status == 'error'`` with the reason in
+    ``deps.error`` and an EMPTY ``deps.failed`` list -- nothing was attempted,
+    and the module keeps its stderr quiet.
+
+    READ ``deps.status``, NOT ONLY THE LISTS. The refusal deliberately
+    occupies neither ``installed`` nor ``failed``, so an empty pair is
+    consistent with success AND with the refusal; the status is what tells
+    them apart. This accessor is the production channel that `_ensure_ready()`
+    discarding the return value left missing.
+    """
+    return _last_ready_result
+
+
 def reset_initialization() -> None:
     """
     Reset the in-memory initialization state.
 
     Useful for testing or when forcing re-initialization.
 
-    This resets the in-memory flag ONLY. It deliberately does not delete the
-    embedding marker: the marker path is shared with any real session running
-    on the same machine, so deleting it here would reach outside the caller.
-    Call clear_embedding_marker() when the marker itself needs removing.
+    This resets the in-memory flag AND clears the outcomes the status readers
+    expose (`get_memory_init_status()` and `get_embedding_catchup_status()`),
+    so a status read after the reset returns None until the next
+    initialization -- a forced re-run must not leave the previous cycle's
+    result readable. It deliberately does not delete the embedding marker:
+    the marker path is shared with any real session running on the same
+    machine, so deleting it here would reach outside the caller. Call
+    clear_embedding_marker() when the marker itself needs removing.
     """
-    global _initialized
+    global _initialized, _last_ready_result, _last_catchup_result
     with _init_lock:
         _initialized = False
+        _last_ready_result = None
+        _last_catchup_result = None
 
 
 def clear_embedding_marker() -> None:

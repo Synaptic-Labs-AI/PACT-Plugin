@@ -22,8 +22,8 @@ deliverable-present, and at this layer neither may block the turn end.
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
+from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).resolve().parent.parent / "hooks"
 HOOK = HOOKS_DIR / "stop_background_gate.py"
@@ -106,7 +106,7 @@ class World:
         env["CLAUDE_CONFIG_DIR"] = str(self.config)
         env["CLAUDE_PROJECT_DIR"] = str(self.project)
         return subprocess.run(
-            [sys.executable, str(HOOK)],
+            [CHILD_PYTHON, str(HOOK)],
             input=json.dumps(frame), capture_output=True, text=True,
             env=env, timeout=60, check=False,
         )

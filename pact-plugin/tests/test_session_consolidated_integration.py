@@ -49,6 +49,7 @@ from unittest.mock import patch
 
 import pytest
 from clock_shift.clock_shift_env import carry_clock_shift
+from helpers import CHILD_PYTHON
 
 # Absolute path to session_journal.py for subprocess-level bash tests. Computed
 # here so the bash-template tests (TestPauseBashConditionalEmission,
@@ -682,7 +683,7 @@ class TestMergedPrRealHook:
 
     def _journal(self, sd, env, event_type, payload):
         result = subprocess.run(
-            [sys.executable, _SESSION_JOURNAL_PY, "write", "--type", event_type,
+            [CHILD_PYTHON, _SESSION_JOURNAL_PY, "write", "--type", event_type,
              "--session-dir", str(sd), "--stdin"],
             input=json.dumps(payload), capture_output=True, text=True, env=env,
             timeout=30, check=False,
@@ -691,7 +692,7 @@ class TestMergedPrRealHook:
 
     def _session_end_warning(self, sd, env):
         result = subprocess.run(
-            [sys.executable, str(_PACT_PLUGIN_DIR / "hooks" / "session_end.py")],
+            [CHILD_PYTHON, str(_PACT_PLUGIN_DIR / "hooks" / "session_end.py")],
             input=json.dumps({"hook_event_name": "SessionEnd", "session_id": self.SID,
                               "cwd": self.PROJECT, "reason": "exit"}),
             capture_output=True, text=True, env=env, timeout=60, check=False,

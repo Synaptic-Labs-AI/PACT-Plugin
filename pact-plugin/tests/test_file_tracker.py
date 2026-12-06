@@ -19,6 +19,7 @@ import sys
 from unittest.mock import patch
 
 import pytest
+from helpers import CHILD_PYTHON
 
 
 class TestFileTracker:
@@ -408,7 +409,6 @@ class TestFileTrackerInASeparateProcess:
         """One PostToolUse Edit through the real hook process; returns additionalContext."""
         import os
         import subprocess
-        import sys
         from pathlib import Path
 
         hook = Path(__file__).resolve().parents[1] / "hooks" / "file_tracker.py"
@@ -419,7 +419,7 @@ class TestFileTrackerInASeparateProcess:
         frame = {"hook_event_name": "PostToolUse", "session_id": session_id,
                  "agent_type": "pact-backend-coder", "tool_name": "Edit",
                  "tool_input": {"file_path": file_path}}
-        proc = subprocess.run([sys.executable, str(hook)], input=json.dumps(frame),
+        proc = subprocess.run([CHILD_PYTHON, str(hook)], input=json.dumps(frame),
                               capture_output=True, text=True, timeout=30, env=env)
         assert proc.returncode == 0, proc.stderr
         out = json.loads(proc.stdout or "{}")

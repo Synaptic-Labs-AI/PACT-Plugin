@@ -27,12 +27,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-from helpers import make_claude_md_with_pins, make_pin_entry
+from helpers import make_claude_md_with_pins, make_pin_entry, CHILD_PYTHON
 from shared import project_scope
 from shared.project_scope import (
     ROOT_CAUSE_HOME_UNKNOWN,
@@ -164,7 +163,7 @@ def test_a_lead_session_start_leaves_the_global_file_alone(world):
         {"session_id": SESSION_ID, "source": "startup", "agent_type": LEAD}
     )
     result = subprocess.run(
-        [sys.executable, str(_HOOK)], input=stdin, cwd=str(world.anchor),
+        [CHILD_PYTHON, str(_HOOK)], input=stdin, cwd=str(world.anchor),
         env=world.env(), capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stderr[-500:]
@@ -183,7 +182,7 @@ def test_a_lead_session_start_leaves_the_global_file_alone(world):
 
 def test_the_cli_names_the_cause(world):
     result = subprocess.run(
-        [sys.executable, str(_CLI), "project-file"], cwd=str(world.anchor),
+        [CHILD_PYTHON, str(_CLI), "project-file"], cwd=str(world.anchor),
         env=world.env(), capture_output=True, text=True, timeout=120,
     )
     assert result.returncode == 3, result.stderr[-500:]
@@ -346,7 +345,7 @@ class _SplitProfile:
             {"session_id": SESSION_ID, "source": "startup", "agent_type": LEAD}
         )
         result = subprocess.run(
-            [sys.executable, str(_HOOK)], input=stdin, cwd=str(self.anchor),
+            [CHILD_PYTHON, str(_HOOK)], input=stdin, cwd=str(self.anchor),
             env=env, capture_output=True, text=True, timeout=60,
         )
         assert result.returncode == 0, result.stderr[-500:]

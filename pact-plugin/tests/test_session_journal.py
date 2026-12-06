@@ -116,7 +116,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "hooks"))
 
 # Module-level for the arc-scoping / read-contract fixtures (#972 — #963/#966).
 from shared.session_journal import make_event  # noqa: E402
-from helpers import doc_at  # noqa: E402
+from helpers import doc_at, CHILD_PYTHON  # noqa: E402
 
 
 # Module-level worker for multi-process concurrency tests.
@@ -1003,7 +1003,7 @@ class TestReadLastEventExcludeScope:
         )
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "read-last",
+                CHILD_PYTHON, _SJ_SCRIPT, "read-last",
                 "--session-dir", str(session_dir),
                 "--type", "variety_assessed",
                 "--exclude-scope", "dispatch",
@@ -1024,7 +1024,7 @@ class TestReadLastEventExcludeScope:
         )
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "read-last",
+                CHILD_PYTHON, _SJ_SCRIPT, "read-last",
                 "--session-dir", str(session_dir),
                 "--type", "variety_assessed",
             ],
@@ -3074,7 +3074,7 @@ class TestCLI:
         """44. write subcommand creates event and exits 0."""
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "test_event",
                 "--session-dir", session_dir,
                 "--data", '{"key": "value"}',
@@ -3102,7 +3102,7 @@ class TestCLI:
         )
 
         result = subprocess.run(
-            [sys.executable, _SJ_SCRIPT, "read", "--session-dir", session_dir],
+            [CHILD_PYTHON, _SJ_SCRIPT, "read", "--session-dir", session_dir],
             capture_output=True, text=True,
             env={**os.environ, "HOME": str(journal_home)},
         )
@@ -3122,7 +3122,7 @@ class TestCLI:
 
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "read",
+                CHILD_PYTHON, _SJ_SCRIPT, "read",
                 "--session-dir", session_dir, "--type", "b",
             ],
             capture_output=True, text=True,
@@ -3143,7 +3143,7 @@ class TestCLI:
 
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "read-last",
+                CHILD_PYTHON, _SJ_SCRIPT, "read-last",
                 "--session-dir", session_dir, "--type", "x",
             ],
             capture_output=True, text=True,
@@ -3157,7 +3157,7 @@ class TestCLI:
         """47. write with invalid --data JSON exits 1."""
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "test_event",
                 "--session-dir", session_dir,
                 "--data", "not-json",
@@ -3171,7 +3171,7 @@ class TestCLI:
     def test_write_missing_type_exits_nonzero(self, journal_home):
         """48. write with missing --type exits non-zero."""
         result = subprocess.run(
-            [sys.executable, _SJ_SCRIPT, "write", "--session-dir", "t"],
+            [CHILD_PYTHON, _SJ_SCRIPT, "write", "--session-dir", "t"],
             capture_output=True, text=True,
             env={**os.environ, "HOME": str(journal_home)},
         )
@@ -3186,7 +3186,7 @@ class TestCLI:
 
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "read-last",
+                CHILD_PYTHON, _SJ_SCRIPT, "read-last",
                 "--session-dir", session_dir, "--type", "nonexistent",
             ],
             capture_output=True, text=True,
@@ -3199,7 +3199,7 @@ class TestCLI:
         """50. write with non-dict --data (array) exits 1 with error."""
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--session-dir", session_dir, "--type", "test",
                 "--data", "[1,2,3]",
             ],
@@ -3219,7 +3219,7 @@ class TestCLI:
         """
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "test_event",
                 "--session-dir", session_dir,
                 "--data", '{"v": true}',
@@ -3252,7 +3252,7 @@ class TestCLI:
         """
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "phase_transition",
                 "--session-dir", session_dir,
                 "--data", '{"status": "started"}',
@@ -3288,7 +3288,7 @@ class TestCLI:
         # is created there. `tmp_path` is the ideal scratch directory.
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "test_event",
                 "--session-dir", "",
                 "--data", "{}",
@@ -3314,7 +3314,7 @@ class TestCLI:
         """
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "   ",  # Whitespace-only
                 "--session-dir", session_dir,
                 "--data", "{}",
@@ -3359,7 +3359,7 @@ class TestCLI:
         }
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "commit",
                 "--session-dir", session_dir,
                 "--stdin",
@@ -3405,7 +3405,7 @@ class TestCLI:
         }
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "session_refreshed",
                 "--session-dir", session_dir,
                 "--stdin",
@@ -3420,7 +3420,7 @@ class TestCLI:
         # the consumption write binds to.
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "read-last",
+                CHILD_PYTHON, _SJ_SCRIPT, "read-last",
                 "--type", "session_refreshed",
                 "--session-dir", session_dir,
             ],
@@ -3438,7 +3438,7 @@ class TestCLI:
         # Consumption write bound to the surfaced ts (bootstrap's shape).
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "session_refresh_consumed",
                 "--session-dir", session_dir,
                 "--stdin",
@@ -3451,7 +3451,7 @@ class TestCLI:
 
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "read-last",
+                CHILD_PYTHON, _SJ_SCRIPT, "read-last",
                 "--type", "session_refresh_consumed",
                 "--session-dir", session_dir,
             ],
@@ -3471,7 +3471,7 @@ class TestCLI:
         present, optionals absent."""
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "session_refreshed",
                 "--session-dir", session_dir,
                 "--stdin",
@@ -3502,7 +3502,7 @@ class TestCLI:
         """
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "test_event",
                 "--session-dir", session_dir,
                 "--data", '{"k": "v"}',
@@ -3533,7 +3533,7 @@ class TestCLI:
         """
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "test_event",
                 "--session-dir", session_dir,
                 "--stdin",
@@ -3920,7 +3920,7 @@ class TestValidateEventSchemaPerType:
         """
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "phase_transition",
                 "--session-dir", session_dir,
                 "--data", '{"status": "started"}',  # missing `phase`
@@ -4097,7 +4097,7 @@ class TestValidateEventSchemaPerType:
         """
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "phase_transition",
                 "--session-dir", session_dir,
                 "--data", '{"phase": 42, "status": "started"}',
@@ -4125,7 +4125,7 @@ class TestValidateEventSchemaPerType:
         """
         result = subprocess.run(
             [
-                sys.executable, _SJ_SCRIPT, "write",
+                CHILD_PYTHON, _SJ_SCRIPT, "write",
                 "--type", "phase_transition",
                 "--session-dir", session_dir,
                 "--data", '{"phase": "", "status": "started"}',
@@ -5632,7 +5632,7 @@ class TestReadJsonArrayParseContract:
 
         result = subprocess.run(
             [
-                sys.executable,
+                CHILD_PYTHON,
                 _SJ_SCRIPT,
                 "read",
                 "--session-dir",
@@ -5678,7 +5678,7 @@ class TestReadJsonArrayParseContract:
 
         result = subprocess.run(
             [
-                sys.executable,
+                CHILD_PYTHON,
                 _SJ_SCRIPT,
                 "read",
                 "--session-dir",
@@ -5780,7 +5780,7 @@ class TestVerifyLastCLI:
     @staticmethod
     def _run(spec, *args, raw=False):
         return subprocess.run(
-            [sys.executable, _SJ_SCRIPT, *args],
+            [CHILD_PYTHON, _SJ_SCRIPT, *args],
             input=spec if raw else json.dumps(spec),
             capture_output=True,
             text=True,
@@ -6110,7 +6110,7 @@ class TestJournalTeachExamples:
 
     def test_top_level_help_lists_every_example_line(self):
         result = subprocess.run(
-            [sys.executable, _SJ_SCRIPT, "--help"],
+            [CHILD_PYTHON, _SJ_SCRIPT, "--help"],
             capture_output=True, text=True,
         )
         assert result.returncode == 0
@@ -6120,7 +6120,7 @@ class TestJournalTeachExamples:
     def test_every_subcommand_help_carries_its_own_example(self):
         for verb, line in self._EXAMPLES.items():
             result = subprocess.run(
-                [sys.executable, _SJ_SCRIPT, verb, "--help"],
+                [CHILD_PYTHON, _SJ_SCRIPT, verb, "--help"],
                 capture_output=True, text=True,
             )
             assert result.returncode == 0, verb
@@ -6128,7 +6128,7 @@ class TestJournalTeachExamples:
 
     def test_verify_last_example_ignores_hostile_pythonpath(self, tmp_path):
         help_result = subprocess.run(
-            [sys.executable, _SJ_SCRIPT, "verify-last", "--help"],
+            [CHILD_PYTHON, _SJ_SCRIPT, "verify-last", "--help"],
             capture_output=True,
             text=True,
             timeout=15,
@@ -6190,7 +6190,7 @@ class TestJournalTeachExamples:
 
     def test_write_missing_flags_exits_2_with_example(self):
         result = subprocess.run(
-            [sys.executable, _SJ_SCRIPT, "write"],
+            [CHILD_PYTHON, _SJ_SCRIPT, "write"],
             capture_output=True, text=True,
         )
         assert result.returncode == 2
@@ -6201,7 +6201,7 @@ class TestJournalTeachExamples:
 
     def test_bare_invocation_is_usage_error_with_one_example(self):
         result = subprocess.run(
-            [sys.executable, _SJ_SCRIPT],
+            [CHILD_PYTHON, _SJ_SCRIPT],
             capture_output=True, text=True,
         )
         assert result.returncode == 2
@@ -6211,7 +6211,7 @@ class TestJournalTeachExamples:
 
     def test_unknown_top_level_flag_is_usage_error_with_one_example(self):
         result = subprocess.run(
-            [sys.executable, _SJ_SCRIPT, "--nope"],
+            [CHILD_PYTHON, _SJ_SCRIPT, "--nope"],
             capture_output=True, text=True,
         )
         assert result.returncode == 2

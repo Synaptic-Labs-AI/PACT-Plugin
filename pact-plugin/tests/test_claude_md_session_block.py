@@ -36,7 +36,7 @@ from shared.claude_md_manager import (
 from shared.claude_md_markers import State, parse
 from shared.session_resume import _session_block_text, update_session_info
 from shared.stale_session import detect_stale_session_block, recorded_session_id
-from helpers import doc_at  # noqa: E402
+from helpers import doc_at, CHILD_PYTHON  # noqa: E402
 
 SID = "0123abcd-0000-4000-8000-00000000000a"
 OLD_SID = "fedc4321-1111-4000-8000-00000000000b"
@@ -429,6 +429,6 @@ def test_importing_the_shared_package_does_not_load_the_finder():
         "print(before, 'shared.claude_md_markers' in sys.modules)\n"
     )
     hooks = pathlib.Path(session_resume.__file__).resolve().parents[1]
-    result = subprocess.run([sys.executable, "-c", probe], cwd=hooks,
+    result = subprocess.run([CHILD_PYTHON, "-c", probe], cwd=hooks,
                             capture_output=True, text=True, check=True)
     assert result.stdout.split() == ["False", "True"]

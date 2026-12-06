@@ -19,10 +19,10 @@ import importlib.util
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from helpers import CHILD_PYTHON
 
 ROOT = Path(__file__).resolve().parents[2]
 VERIFIER = ROOT / "scripts" / "verify_full_run.py"
@@ -102,7 +102,7 @@ def _run(record_path=None, collection_path=None, env_overrides=None,
     for name in _IDENTITY_ENV:
         env.pop(name, None)
     env.update(env_overrides or {})
-    argv = [sys.executable, str(VERIFIER)]
+    argv = [CHILD_PYTHON, str(VERIFIER)]
     if record_path is not None:
         argv += ["--record", str(record_path)]
     if collection_path is not None:

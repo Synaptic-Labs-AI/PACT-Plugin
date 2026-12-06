@@ -17,7 +17,6 @@ import re
 import shutil
 import stat
 import subprocess
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -32,6 +31,7 @@ from fixtures.role_frames import (
     captured_compaction_teammate_sessionstart,
 )
 from shared import compaction_owner as co
+from helpers import CHILD_PYTHON
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 STAGED = datetime(2026, 9, 14, 1, 24, 47, tzinfo=timezone.utc)
@@ -289,7 +289,7 @@ def test_a_fifo_pending_is_parked_unread_without_stalling(tree):
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_")}
     env.update(PYTHONPATH=str(HOOKS), CLAUDE_CONFIG_DIR=str(root), HOME=str(root.parent))
     try:
-        proc = subprocess.run([sys.executable, "-c", _PARK_CHILD, str(tree.session)],
+        proc = subprocess.run([CHILD_PYTHON, "-c", _PARK_CHILD, str(tree.session)],
                               capture_output=True, text=True, timeout=15, env=env)
     except subprocess.TimeoutExpired:
         pytest.fail("settle blocked opening a FIFO pending")
@@ -1148,7 +1148,7 @@ def test_a_fifo_candidate_is_never_opened(tree):
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_")}
     env.update(PYTHONPATH=str(HOOKS), CLAUDE_CONFIG_DIR=str(root), HOME=str(root.parent))
     try:
-        proc = subprocess.run([sys.executable, "-c", _FIFO_CHILD, str(tree.session)],
+        proc = subprocess.run([CHILD_PYTHON, "-c", _FIFO_CHILD, str(tree.session)],
                               capture_output=True, text=True, timeout=15, env=env)
     except subprocess.TimeoutExpired:
         pytest.fail("settle blocked opening a FIFO candidate")
@@ -1205,7 +1205,7 @@ def test_a_compaction_attributed_missing_its_verdict_is_refused_on_stderr(tmp_pa
 
     assert not append_event(make_event("compaction_attributed", basis="content", latency_s=8.5), session_dir=str(tmp_path))
     proc = subprocess.run(
-        [sys.executable, str(HOOKS / "shared" / "session_journal.py"), "write", "--type", "compaction_attributed",
+        [CHILD_PYTHON, str(HOOKS / "shared" / "session_journal.py"), "write", "--type", "compaction_attributed",
          "--session-dir", str(tmp_path), "--data", json.dumps({"basis": "content", "latency_s": 8.5})],
         capture_output=True, text=True, timeout=30,
     )

@@ -10,8 +10,8 @@ fast lane's always-run guard modules (scripts/fast_suite_selection.py).
 import os
 import pwd
 import subprocess
-import sys
 from pathlib import Path
+from helpers import CHILD_PYTHON
 
 _PLUGIN = Path(__file__).resolve().parent.parent
 _HOOKS = _PLUGIN / "hooks"
@@ -44,7 +44,7 @@ def _outside_real_home(path: str) -> bool:
 def test_a_child_process_resolves_its_home_and_config_root_outside_the_real_home():
     env = dict(os.environ, PYTHONPATH=str(_HOOKS))
     out = subprocess.run(
-        [sys.executable, "-c", _CHILD], env=env,
+        [CHILD_PYTHON, "-c", _CHILD], env=env,
         capture_output=True, text=True, timeout=60, check=True,
     ).stdout.splitlines()
     assert out[0] == "None", out

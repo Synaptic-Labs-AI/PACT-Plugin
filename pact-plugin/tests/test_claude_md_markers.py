@@ -17,7 +17,6 @@ import ast
 import json
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -35,6 +34,7 @@ from shared.claude_md_manager import (
     SESSION_START_MARKER,
 )
 from shared.claude_md_markers import Cause, Kind, State, parse
+from helpers import CHILD_PYTHON
 
 _CORPUS = Path(__file__).parent / "fixtures" / "claude_md_corpus"
 
@@ -923,7 +923,7 @@ def test_importing_the_finder_does_not_load_dataclasses():
         "spec.loader.exec_module(module)\n"
         "print(before, 'dataclasses' in sys.modules)\n"
     )
-    result = subprocess.run([sys.executable, "-I", "-c", probe],
+    result = subprocess.run([CHILD_PYTHON, "-I", "-c", probe],
                             capture_output=True, text=True, check=True)
     assert result.stdout.split() == ["False", "False"]
 

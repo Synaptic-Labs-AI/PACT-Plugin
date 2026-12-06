@@ -13,7 +13,6 @@ import os
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 import types
 from pathlib import Path
@@ -21,6 +20,7 @@ from pathlib import Path
 import pytest
 
 import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds scripts/ to sys.path
+from helpers import CHILD_PYTHON
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "review_scratch.py"
 
@@ -255,7 +255,7 @@ def test_cli_subprocess_roundtrip(tmp_path):
     root = tmp_path / "pact-review-cli"
     result = subprocess.run(
         [
-            sys.executable,
+            CHILD_PYTHON,
             str(SCRIPT),
             "begin",
             "--root",
@@ -278,7 +278,7 @@ def test_cli_subprocess_roundtrip(tmp_path):
     assert payload["scratch_dir"] == payload["round_dir"] == str(root / "r01")
 
     usage = subprocess.run(
-        [sys.executable, str(SCRIPT), "begin", "--root", str(root)],
+        [CHILD_PYTHON, str(SCRIPT), "begin", "--root", str(root)],
         capture_output=True,
         text=True,
         check=False,
@@ -1254,7 +1254,7 @@ def test_fifo_marker_is_refused_without_blocking(tmp_path):
     os.mkfifo(root / ".pact-review-session")
     result = subprocess.run(
         [
-            sys.executable,
+            CHILD_PYTHON,
             str(SCRIPT),
             "prune",
             "--root",
@@ -1627,7 +1627,7 @@ def test_tmpdir_warning_names_the_bench_budget(tmp_path, capsys, monkeypatch):
 
 def test_cli_help_and_usage_errors_teach_examples():
     helped = subprocess.run(
-        [sys.executable, str(SCRIPT), "--help"],
+        [CHILD_PYTHON, str(SCRIPT), "--help"],
         capture_output=True,
         text=True,
         check=False,
@@ -1639,7 +1639,7 @@ def test_cli_help_and_usage_errors_teach_examples():
     assert " prune " in helped.stdout
 
     wrong = subprocess.run(
-        [sys.executable, str(SCRIPT), "begin", "--session", "test", "--label", "r1"],
+        [CHILD_PYTHON, str(SCRIPT), "begin", "--session", "test", "--label", "r1"],
         capture_output=True,
         text=True,
         check=False,

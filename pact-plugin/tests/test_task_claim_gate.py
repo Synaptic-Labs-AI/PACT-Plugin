@@ -49,6 +49,7 @@ sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
 import task_claim_gate as gate  # noqa: E402
 import role_frames  # noqa: E402  — committed real-frame fixtures (§12.3 fidelity)
 from clock_shift.clock_shift_env import carry_clock_shift
+from helpers import CHILD_PYTHON
 
 TEAM = "test-team"
 LEAD_QUALIFIED = "PACT:pact-orchestrator"      # is_lead True (qualified spelling)
@@ -694,7 +695,7 @@ def test_T10_subprocess_malformed_stdin_exits_zero_no_traceback(tmp_path):
         "CLAUDE_CONFIG_DIR": str(tmp_path / ".claude"),
     }
     proc = subprocess.run(
-        [sys.executable, str(_HOOK_PATH)],
+        [CHILD_PYTHON, str(_HOOK_PATH)],
         input="{not json",
         text=True, capture_output=True, env=carry_clock_shift(env), timeout=30,
     )
@@ -1146,7 +1147,7 @@ def test_subprocess_full_evaluate_path_exits_zero_no_traceback(tmp_path):
     frame = {"tool_name": "Edit", "session_id": TMUX_SID,
              "agent_type": DEVOPS, "team_name": TEAM}
     proc = subprocess.run(
-        [sys.executable, str(_HOOK_PATH)],
+        [CHILD_PYTHON, str(_HOOK_PATH)],
         input=json.dumps(frame),
         text=True, capture_output=True, env=carry_clock_shift(env), timeout=30,
     )

@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from ci_full_run_record import OWNER_ENV
-from helpers import env_without_pytest_vars
+from helpers import CHILD_PYTHON, env_without_pytest_vars
 
 ROOT = Path(__file__).resolve().parents[2]
 _SELECTOR_SPEC = importlib.util.spec_from_file_location(
@@ -68,6 +68,7 @@ GUARD_FILES = (
     "tests/test_memory_store_isolation.py",
     "skills/pact-handoff-harvest/test_skill_loading_harvest.py",
     "skills/pact-agent-teams/test_skill_loading_agent_teams.py",
+    "tests/test_absolute_interpreter_launches.py",
 )
 SELECTION_MACHINERY = (
     "scripts/fast_suite_selection.py",
@@ -159,24 +160,15 @@ def _discovered(plugin):
     )
 
 
-def _interpreter():
-    """The interpreter as an absolute path, however this process spells it.
-
-    A process found through a relative PATH entry spells ``sys.executable``
-    ``../.venv/bin/python3``, and a child it starts by that path spells the
-    same file ``<cwd>/../.venv/bin/python3``. The rig starts every child by
-    the absolute path, so the child spells it as the rig records it.
-    """
-    return os.path.abspath(sys.executable)
-
-
 def _command(selection, cwd, mode, **options):
     """``build_argv`` with the interpreter as an absolute path.
 
     The verifier is a child process and recomputes both commands with its
-    own ``sys.executable``. The rig starts every child by the absolute path
-    and records that path, so the recorded command and the recomputed one
-    agree in their first word however this process was started.
+    own ``sys.executable``. The rig normally starts the child by the absolute
+    path; the ``path-entry`` mode starts it by a bare name through a relative
+    PATH entry, leaving the child's ``sys.executable`` relative. The recorded
+    artifact is abspath'd either way, so its first word is a stable absolute
+    spelling the verifier's identity transform can reconcile.
     """
     argv = build_argv(selection, cwd, mode, **options)
     return [os.path.abspath(argv[0]), *argv[1:]]
@@ -284,9 +276,25 @@ def _artifacts(root, plugin, manifest, *, summary_line=None,
 
 
 def _run(summary_path, canary_path, base_sha, root, manifest,
-         run_record=None, env_updates=None):
+         run_record=None, env_updates=None, interpreter_spelling="absolute",
+         timeout=120):
+    program = CHILD_PYTHON
+    run_options = {}
+    path_entry = None
+    if interpreter_spelling == "path-entry":
+        plugin_root = Path(__file__).resolve().parents[1]
+        relative_bin = os.path.relpath(
+            os.path.dirname(CHILD_PYTHON), start=str(plugin_root))
+        # Found through a RELATIVE PATH entry: the only launch spelling that
+        # leaves the child's sys.executable relative.
+        program = os.path.basename(CHILD_PYTHON)
+        path_entry = relative_bin
+        run_options = {"cwd": str(plugin_root)}
+    elif interpreter_spelling != "absolute":
+        raise ValueError(
+            f"unknown interpreter spelling {interpreter_spelling!r}")
     command = [
-        _interpreter(), str(VERIFIER),
+        program, str(VERIFIER),
         "--summary", str(summary_path),
         "--canary", str(canary_path),
         "--repo-root", str(root),
@@ -313,10 +321,13 @@ def _run(summary_path, canary_path, base_sha, root, manifest,
         env.pop(name, None)
     env["GITHUB_RUN_ID"] = "test-run"
     env["GITHUB_RUN_ATTEMPT"] = "1"
+    if path_entry is not None:
+        env["PATH"] = path_entry + os.pathsep + env.get("PATH", "")
     if env_updates:
         env.update(env_updates)
     return subprocess.run(
-        command, capture_output=True, text=True, env=env, timeout=120)
+        command, capture_output=True, text=True, env=env, timeout=timeout,
+        **run_options)  # guard-allow-relative-program
 
 
 def test_the_valid_baseline_is_green(tmp_path, rig):
@@ -334,32 +345,29 @@ def test_the_valid_baseline_is_green(tmp_path, rig):
     assert "VERIFY-OK" in proc.stdout
 
 
-@pytest.mark.parametrize("spelling", ["climbing", "relative"])
 @pytest.mark.parametrize("builder", ["artifacts", "from_selection"])
 @pytest.mark.parametrize("verifier_run", ["child", "in_process"])
-def test_the_rig_survives_how_the_interpreter_is_spelled(
-        tmp_path, rig, monkeypatch, capsys, spelling, builder, verifier_run):
-    """The recorded commands and the verifier's recomputed ones name the
-    interpreter alike, however this process spells it.
+def test_the_rig_records_and_verifies_a_climbing_spelling(
+        tmp_path, rig, monkeypatch, capsys, builder, verifier_run):
+    """A recorded climbing spelling verifies against the independently built one.
 
-    Two spellings of one interpreter disagree between a process and the child
-    it starts: an absolute path that climbs with ``..``, which the child
-    reports without the ``..``, and a relative path, which the child reports
-    joined to its working directory. Left as spelled, the rig recorded one and
-    the verifier recomputed the other, and every arm that starts from a valid
-    pair refused it. Both artifact builders record commands, and the verifier
-    runs as a child and in this process.
+    Both artifact builders record commands with a call-time
+    ``os.path.abspath`` of this process's ``sys.executable`` (via
+    ``build_argv``), not the import-time ``CHILD_PYTHON``; the verifier runs
+    as a child and in this process, and its identity transform reconciles the
+    recorded and recomputed spellings.
+    After building the artifacts, this arm replaces the RECORDED argv[0] in
+    both documents with an absolute climbing spelling
+    (``<dir>/../<dirbasename>/<name>``) written after the builder runs, so
+    ``_command``'s abspath cannot erase it. The verifier's identity transform
+    must accept that recorded spelling; with the transform disabled the raw
+    comparison fails. The two dedicated tests still pin the normalization as a
+    pair: ``test_a_command_spelling_difference_is_not_a_mismatch`` fails when
+    the expected (recomputed) side is left relative;
+    ``test_an_absolute_unnormalized_recorded_spelling_is_not_a_mismatch``
+    fails when exactly one side is normalized; together they require both
+    sides normalized.
     """
-    executable = Path(sys.executable)
-    if spelling == "climbing":
-        other = str(executable.parent / ".." / executable.parent.name / executable.name)
-    else:
-        # With a leading "./", so that it differs from sys.executable even in
-        # a process that was itself found through a relative PATH entry.
-        other = os.path.join(os.curdir, os.path.relpath(executable))
-        assert not os.path.isabs(other)
-    assert other != sys.executable
-    monkeypatch.setattr(sys, "executable", other)
     root, plugin, manifest = rig
     if builder == "artifacts":
         summary, canary, base_sha = _artifacts(root, plugin, manifest)
@@ -368,6 +376,15 @@ def test_the_rig_survives_how_the_interpreter_is_spelled(
         selection, _, _ = select_for_change(root, load_manifest(manifest), base_sha)
         summary, canary = _artifacts_from_selection(
             root, plugin, manifest, selection, base_sha)
+    executable_dir = os.path.dirname(CHILD_PYTHON)
+    climbing = os.path.join(
+        executable_dir, os.pardir, os.path.basename(executable_dir),
+        os.path.basename(CHILD_PYTHON))
+    assert os.path.isabs(climbing)
+    assert os.pardir in Path(climbing).parts
+    assert os.path.abspath(climbing) == os.path.abspath(CHILD_PYTHON)
+    _mutate(canary, lambda d: d["canary"]["command"].__setitem__(0, climbing))
+    _mutate(summary, lambda d: d["run"]["command"].__setitem__(0, climbing))
     if verifier_run == "child":
         proc = _run(summary, canary, base_sha, root, manifest, env_updates={
             "GITHUB_ACTIONS": "true", "GITHUB_SHA": base_sha})
@@ -725,7 +742,7 @@ def test_the_runner_canary_rejects_a_deselected_summary(tmp_path, rig):
     env = env_without_pytest_vars()
     env.pop(OWNER_ENV, None)
     proc = subprocess.run(
-        [_interpreter(), str(runner), "--collect-only",
+        [CHILD_PYTHON, str(runner), "--collect-only",
          "--base-sha", base_sha, "--repo-root", str(root),
          "--manifest", str(manifest), "--summary", str(summary),
          "--canary", str(summary.with_name(".fast-suite-canary.json"))],
@@ -812,12 +829,651 @@ def test_run_command_and_outcome_mutations_are_refused(
 
 
 def test_a_canary_command_mutation_is_refused(tmp_path, rig):
+    """A drift in a LATER argv element names that index and value.
+
+    Appending ``-q`` leaves argv[0] equal on both sides, so an argv[0]-only
+    message would print two identical interpreter paths and point the operator
+    at the wrong argument. The valid control first proves the pair verifies
+    before the mutation, so the appended element is the only difference.
+    """
     root, plugin, manifest = rig
     summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    valid = _run(summary, canary, base_sha, root, manifest)
+    assert valid.returncode == 0, valid.stderr
+    command_length = len(
+        json.loads(canary.read_text(encoding="utf-8"))["canary"]["command"])
     _mutate(canary, lambda d: d["canary"]["command"].append("-q"))
     proc = _run(summary, canary, base_sha, root, manifest)
     assert proc.returncode == 1
     assert "CANARY-COMMAND-MISMATCH" in proc.stderr
+    assert f"argv[{command_length}]" in proc.stderr, proc.stderr
+    assert "-q" in proc.stderr, proc.stderr
+    assert "recorded canary argv[0]" not in proc.stderr, proc.stderr
+
+
+@pytest.mark.parametrize("artifact,target,condition", [
+    ("canary", ("canary", "command"), "CANARY-COMMAND-MISMATCH"),
+    ("run", ("run", "command"), "RUN-COMMAND-MISMATCH"),
+])
+def test_an_empty_command_list_is_named_not_a_traceback(
+        tmp_path, rig, artifact, target, condition):
+    """A truncated or hand-edited artifact carrying ``command: []`` must reach
+    the named refusal. Without the non-empty shape check the normalization
+    indexes element 0 first and the verifier dies with a raw IndexError that
+    main's (VerificationFailure, RunFailure) handler never sees, so callers
+    keying on the VERIFY-FAILURE prefix get nothing."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    _mutate(canary if artifact == "canary" else summary, _set(target, []))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 1
+    assert f"VERIFY-FAILURE {condition}" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+
+
+@pytest.mark.parametrize("artifact,key,label,condition", [
+    ("canary", "canary", "canary", "CANARY-COMMAND-MISMATCH"),
+    ("run", "run", "run", "RUN-COMMAND-MISMATCH"),
+])
+def test_a_recorded_relative_argv0_is_refused(
+        tmp_path, rig, artifact, key, label, condition):
+    """A recorded relative argv[0] would be resolved against the verifier's
+    cwd, not the runner's (children run with cwd=plugin_root). The runner
+    never records one, so a relative value means a stale or edited artifact."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    _mutate(
+        canary if artifact == "canary" else summary,
+        lambda d: d[key]["command"].__setitem__(0, "python3"),
+    )
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 1
+    assert f"VERIFY-FAILURE {condition}" in proc.stderr, proc.stderr
+    assert f"recorded {label} argv[0] is relative" in proc.stderr, proc.stderr
+    assert "stale or edited" in proc.stderr, proc.stderr
+
+
+def test_a_command_spelling_difference_is_not_a_mismatch(tmp_path, rig):
+    """Same program, different spelling: the runner records the absolute path
+    it captured at import, while the verifier's own sys.executable may be the
+    relative spelling the process was started by. The tripwire must compare
+    program identity, not spelling."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    # Non-vacuity: the launch below is the only spelling mode that leaves the
+    # child's sys.executable relative. Measure that premise with the same
+    # recipe _run uses, so a platform that reports an absolute spelling here
+    # fails this arm instead of silently testing nothing.
+    plugin_root = Path(__file__).resolve().parents[1]
+    relative_bin = os.path.relpath(
+        os.path.dirname(CHILD_PYTHON), start=str(plugin_root))
+    probe_env = os.environ.copy()
+    probe_env["PATH"] = relative_bin + os.pathsep + probe_env.get("PATH", "")
+    probe = subprocess.run(
+        [os.path.basename(CHILD_PYTHON), "-c",  # guard-allow-relative-program
+         "import sys; print(sys.executable)"],
+        cwd=str(plugin_root), capture_output=True, text=True, timeout=120,
+        env=probe_env)
+    assert probe.returncode == 0, probe.stderr
+    spelling = probe.stdout.strip()
+    assert not os.path.isabs(spelling), (
+        "the verifier child's sys.executable would be absolute under this "
+        "launch, so this arm measured nothing: " + spelling)
+    proc = _run(summary, canary, base_sha, root, manifest,
+                interpreter_spelling="path-entry")
+    assert proc.returncode == 0, proc.stderr
+    assert "VERIFY-OK" in proc.stdout
+
+
+def test_a_chdir_after_import_cannot_change_the_expected_identity(
+        tmp_path, rig, monkeypatch, capsys):
+    """The expected interpreter is captured at import, not resolved at call time.
+
+    A process started through a relative PATH entry spells ``sys.executable``
+    relative to its START directory. ``build_argv`` returns that raw spelling,
+    and the verifier used to resolve it inside ``_require_commands``: an
+    in-process ``main()`` call after a chdir therefore named the wrong
+    directory and refused a valid pair. This arm replaces ``sys.executable``
+    with a MADE-UP relative spelling that names nothing from any directory
+    (a relpath of the real interpreter can climb to ``/`` and name it from a
+    shallow target), chdirs elsewhere, and asserts the valid pair still
+    verifies. The discriminator is not path resolution: the old code
+    resolved that call-time spelling, so its expected identity was absent,
+    while the new code never reads it. Red before the import-time capture
+    (CANARY-COMMAND-MISMATCH), green after.
+    """
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    relative = os.path.join(os.curdir, "no-such-interpreter-dir", "python3")
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    # Non-vacuity: from the chdir target the spelling must name no existing
+    # file, or the call-time resolution this arm exercises could land on the
+    # same interpreter by accident and the arm would measure nothing.
+    misplaced = os.path.join(str(target), relative)
+    assert not os.path.exists(misplaced), (
+        "the made-up spelling resolves from the chdir target, so this arm "
+        f"would not measure call-time resolution: {misplaced}")
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("BASE_SHA", raising=False)
+    monkeypatch.setattr(sys, "executable", relative)
+    monkeypatch.chdir(target)
+    rc = verifier.main([
+        "--summary", str(summary), "--canary", str(canary),
+        "--repo-root", str(root), "--manifest", str(manifest),
+        "--base-sha", base_sha,
+        "--run-record", str(root / ".full-run-record.json")])
+    captured = capsys.readouterr()
+    assert rc == 0, captured.out + captured.err
+    assert "VERIFY-OK" in captured.out
+
+
+def test_a_recorded_directory_alias_of_the_interpreter_is_not_a_mismatch(
+        tmp_path, rig):
+    """The recorded side may reach the interpreter's directory through a
+    symlink. Directory identity unifies the alias with the real directory,
+    so the pair must verify."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    link = tmp_path / "venv-link"
+    os.symlink(os.path.dirname(CHILD_PYTHON), link)
+    recording = os.path.join(str(link), os.path.basename(CHILD_PYTHON))
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, recording))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, recording))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 0, proc.stderr
+    assert "VERIFY-OK" in proc.stdout
+
+
+def test_a_symlink_crossing_parent_spelling_is_not_a_mismatch(tmp_path, rig):
+    """A recorded spelling whose `..` crosses a symlink must resolve
+    physically. A lexical abspath cancels `link/..` and names a different
+    directory, so the identity helper must not abspath first."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    cwd = tmp_path / "cwd"
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "deep").mkdir(parents=True)
+    cwd.mkdir()
+    os.symlink(elsewhere / "deep", cwd / "link")
+    os.symlink(os.path.dirname(CHILD_PYTHON), elsewhere / "bin")
+    recording = os.path.join(
+        str(cwd), "link", os.pardir, "bin", os.path.basename(CHILD_PYTHON))
+    lexical_dir = os.path.dirname(os.path.abspath(recording))
+    physical_dir = os.path.realpath(os.path.dirname(recording))
+    assert lexical_dir != physical_dir, (
+        "the lexical and physical directories agree, so this arm measured "
+        "nothing: " + lexical_dir)
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, recording))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, recording))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 0, proc.stderr
+    assert "VERIFY-OK" in proc.stdout
+
+
+def test_a_different_program_in_the_interpreter_directory_is_refused(
+        tmp_path, rig):
+    """The directory alone is not the identity: a different basename in the
+    same physical directory is a different program and must be refused."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    link = tmp_path / "bin-link"
+    interpreter_dir = os.path.dirname(CHILD_PYTHON)
+    os.symlink(interpreter_dir, link)
+    recording = None
+    for candidate in ("pytest", "pip", "pip3"):
+        path = os.path.join(interpreter_dir, candidate)
+        if not os.path.isfile(path) or os.path.samefile(path, CHILD_PYTHON):
+            continue
+        recording = os.path.join(str(link), candidate)
+        break
+    if recording is None:
+        pytest.skip(
+            "no console program (pytest/pip/pip3) exists as a regular file "
+            f"beside the interpreter at {interpreter_dir!r}, so this arm "
+            "cannot prove a different existing program on this layout")
+    assert os.path.realpath(os.path.dirname(recording)) == os.path.realpath(
+        interpreter_dir)
+    assert os.path.realpath(recording) != os.path.realpath(CHILD_PYTHON)
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, recording))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, recording))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 1
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
+
+
+def _identity_module():
+    identity_spec = importlib.util.spec_from_file_location(
+        "_pact_fast_verifier_identity", ROOT / "scripts" / "verify_fast_summary.py")
+    identity_module = importlib.util.module_from_spec(identity_spec)
+    sys.modules[identity_spec.name] = identity_module
+    try:
+        identity_spec.loader.exec_module(identity_module)
+    except BaseException:
+        sys.modules.pop(identity_spec.name, None)
+        raise
+    return identity_module
+
+
+def test_two_names_for_the_same_file_are_one_identity(tmp_path):
+    """The content component is physical: a venv's ``python`` -> ``python3``
+    names one file in one directory, so the pair of names is one identity.
+    The basename-shaped identity refused this pair."""
+    identity_module = _identity_module()
+    real = os.path.realpath(CHILD_PYTHON)
+    digest = hashlib.sha256(Path(real).read_bytes()).hexdigest()
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    os.symlink(real, bindir / "python3")
+    os.symlink("python3", bindir / "python")
+    python3_identity = identity_module._interpreter_identity(
+        str(bindir / "python3"))
+    python_identity = identity_module._interpreter_identity(
+        str(bindir / "python"))
+    assert python3_identity == python_identity
+    assert python3_identity == (os.path.realpath(str(bindir)), digest)
+
+
+def test_interpreter_identity_is_the_directory_and_content(tmp_path):
+    """Copies, symlinks and hardlinks of the same bytes in one directory are
+    one identity; a changed byte is a different program; a missing path is a
+    mismatch (None content), never a traceback."""
+    identity_module = _identity_module()
+    source = tmp_path / "source"
+    source.write_bytes(b"interpreter bytes")
+    copy = tmp_path / "copy"
+    copy.write_bytes(source.read_bytes())
+    changed = tmp_path / "changed"
+    changed.write_bytes(b"interpreter bytez")
+    source_identity = identity_module._interpreter_identity(str(source))
+    assert source_identity == identity_module._interpreter_identity(str(copy))
+    assert source_identity != identity_module._interpreter_identity(str(changed))
+    alias = tmp_path / "link"
+    os.symlink(source, alias)
+    hard = tmp_path / "hard"
+    os.link(source, hard)
+    assert source_identity == identity_module._interpreter_identity(str(alias))
+    assert source_identity == identity_module._interpreter_identity(str(hard))
+    missing = tmp_path / "missing"
+    missing_identity = identity_module._interpreter_identity(str(missing))
+    assert missing_identity[0] == os.path.realpath(str(tmp_path))
+    assert missing_identity[1] is None
+    assert missing_identity != source_identity
+
+
+def test_absent_file_identity_never_compares_equal(tmp_path):
+    """Two different missing names in one directory have the same directory
+    and no file identity, so their tuples compare equal; the comparison rule
+    refuses every pair with an unevidenced side."""
+    identity_module = _identity_module()
+    directory = tmp_path / "d"
+    directory.mkdir()
+    first = identity_module._interpreter_identity(str(directory / "python3"))
+    second = identity_module._interpreter_identity(
+        str(directory / "not-the-interpreter"))
+    assert first == second
+    assert not identity_module._identity_is_evidenced(first)
+    assert not identity_module._identity_is_evidenced(second)
+    assert identity_module._identity_is_evidenced(
+        identity_module._interpreter_identity(CHILD_PYTHON))
+
+
+def test_an_execute_only_interpreter_keeps_an_identity(tmp_path):
+    """An execute-only (mode 0111) interpreter is valid for execve but cannot
+    be read, so the content hash cannot be taken. The stat fallback must
+    supply an identity: without it the None sentinel refused a valid artifact
+    pair. The premise is measured first, and the arm skips only where the
+    premise cannot hold (root reads regardless of mode)."""
+    identity_module = _identity_module()
+    source = tmp_path / "execute-only"
+    source.write_bytes(b"execute-only interpreter bytes")
+    source.chmod(0o111)
+    try:
+        with open(source, "rb"):
+            pass
+    except PermissionError:
+        pass
+    else:
+        pytest.skip("the file is readable despite mode 0111 (CAP_DAC_OVERRIDE, "
+                    "an ACL or a permissive mount), so the unreadable premise "
+                    "cannot hold and the arm would measure nothing")
+    identity = identity_module._interpreter_identity(str(source))
+    assert identity[1] is not None
+    assert identity[1].startswith("stat:")
+    alias = tmp_path / "link"
+    os.symlink(source, alias)
+    hard = tmp_path / "hard"
+    os.link(source, hard)
+    assert identity_module._interpreter_identity(str(alias)) == identity
+    assert identity_module._interpreter_identity(str(hard)) == identity
+    missing = identity_module._interpreter_identity(str(tmp_path / "missing"))
+    assert missing[1] is None
+
+
+def test_a_file_alias_in_a_different_directory_is_refused(tmp_path, rig):
+    """A file symlink alone must not unify the interpreters: the directory
+    (the environment) is the identity. The recorded path is a symlink to the
+    same file in another directory, so a file-realpath comparison would have
+    accepted it; the premise assertions prove this arm discriminates."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    other_dir = tmp_path / "other-dir"
+    other_dir.mkdir()
+    link = other_dir / os.path.basename(CHILD_PYTHON)
+    os.symlink(CHILD_PYTHON, link)
+    expected_dir = os.path.realpath(
+        os.path.dirname(os.path.abspath(CHILD_PYTHON)))
+    assert os.path.realpath(str(link)) == os.path.realpath(CHILD_PYTHON)
+    assert os.path.realpath(str(other_dir)) != expected_dir
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, str(link)))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, str(link)))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 1
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
+
+
+def test_a_genuinely_different_program_is_still_refused(tmp_path, rig):
+    """The spelling allowance must not become an accept-anything: a recorded
+    argv[0] naming a different program still fails the comparison."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, "/bin/sh"))
+    proc = _run(summary, canary, base_sha, root, manifest,
+                interpreter_spelling="path-entry")
+    assert proc.returncode == 1
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr
+
+
+def test_an_absolute_unnormalized_recorded_spelling_is_not_a_mismatch(
+        tmp_path, rig):
+    """The RECORDED side carries the climbing spelling, the expected side the
+    clean absolute one.
+
+    The runner can record an ABSOLUTE but UNNORMALIZED argv[0]: launched by a
+    relative argv[0] containing a slash, CPython reports the start cwd
+    prefixed to it with its `..` components intact. This arm MEASURES that
+    spelling from such a launch and writes it into both artifacts, then runs
+    the verifier by its normal absolute interpreter, so the recorded side is
+    the climbing spelling and the recomputed side is ``CHILD_PYTHON``. The two
+    sides differ as strings; only the identity transform can unify them, and
+    deleting it reddens this arm."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    plugin_root = Path(__file__).resolve().parents[1]
+    # Step out to the plugin root's parent first, so the spelling ALWAYS
+    # carries `..`: a relpath from the plugin root is clean when the
+    # interpreter sits under pact-plugin/, and the child would then report a
+    # normalized absolute path and this premise would red in a valid layout.
+    relative_bin = os.path.join(
+        os.pardir,
+        os.path.relpath(
+            os.path.dirname(CHILD_PYTHON), start=str(plugin_root.parent)))
+    program = os.path.join(relative_bin, os.path.basename(CHILD_PYTHON))
+
+    # MEASURE the spelling the child reports rather than assuming the prefix.
+    probe = subprocess.run(
+        [program, "-c", "import sys; print(sys.executable)"],  # guard-allow-relative-program
+        cwd=str(plugin_root), capture_output=True, text=True, timeout=120)
+    assert probe.returncode == 0, probe.stderr
+    recorded = probe.stdout.strip()
+    assert os.path.isabs(recorded)
+    assert os.path.normpath(recorded) != recorded, (
+        "the child's spelling was normalized, so this arm measures nothing: "
+        + recorded)
+
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, recorded))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, recorded))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 0, proc.stderr
+    assert "VERIFY-OK" in proc.stdout
+
+
+def test_a_malformed_recorded_path_fails_named_not_with_a_traceback(
+        tmp_path, rig):
+    """A recorded argv[0] with an embedded NUL passes ``isabs`` but raises
+    ValueError inside ``os.path.realpath``. The verifier must turn it into a
+    named VERIFY-FAILURE, never exit with a traceback."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    malformed = "/bad\u0000path"
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, malformed))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, malformed))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 1, proc.stderr
+    assert "VERIFY-FAILURE" in proc.stderr, proc.stderr
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+
+
+def test_an_unstattable_recorded_argv0_is_refused(tmp_path, rig):
+    """A recorded argv[0] with no file identity is refused as absent
+    evidence, never compared as a zero."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    missing = str(tmp_path / "missing-python")
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, missing))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, missing))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 1, proc.stderr
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
+    assert "absent evidence" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+
+
+def test_a_recorded_fifo_is_refused_without_being_opened(tmp_path, rig):
+    """A recorded FIFO would block an unconditional ``open``. The non-regular
+    sentinel must make it a named mismatch, and the short subprocess timeout
+    proves the verifier does not wait on the pipe."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    fifo = tmp_path / "interpreter-fifo"
+    os.mkfifo(fifo)
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, str(fifo)))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, str(fifo)))
+    proc = _run(summary, canary, base_sha, root, manifest, timeout=30)
+    assert proc.returncode == 1, proc.stderr
+    assert "VERIFY-FAILURE" in proc.stderr, proc.stderr
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+
+
+def test_a_large_regular_file_is_identified_by_stat_not_read(tmp_path, monkeypatch):
+    """Above the hash cap the identity is stat-based: the file is never opened,
+    so a multi-gigabyte recorded path cannot exhaust memory."""
+    identity_module = _identity_module()
+    big = tmp_path / "large-interpreter"
+    with big.open("wb") as handle:
+        handle.truncate(65 * 1024 * 1024)
+    real_open = open
+    opened = []
+
+    def guarded_open(path, *args, **kwargs):
+        if os.path.realpath(path) == os.path.realpath(str(big)):
+            opened.append(str(path))
+            raise AssertionError("the above-cap file was opened")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", guarded_open)
+    identity = identity_module._content_identity(str(big))
+    assert opened == [], opened
+    assert identity is not None
+    assert identity.startswith("stat:"), identity
+
+
+def test_the_hash_read_stops_at_the_byte_cap(tmp_path, monkeypatch):
+    """The cap bounds the bytes READ, not only the reported size: a file that
+    reports st_size 0 and streams data must be identified by stat, with the
+    read stopped once the running total passes 64 MiB."""
+    identity_module = _identity_module()
+    streaming = tmp_path / "streaming-interpreter"
+    streaming.write_bytes(b"")
+    real_stat = os.stat
+    real_open = open
+    read_total = {"bytes": 0}
+
+    class _StatResult:
+        pass
+
+    def fake_stat(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        if os.path.realpath(path) != os.path.realpath(str(streaming)):
+            return result
+        fake = _StatResult()
+        fake.st_mode = result.st_mode
+        fake.st_dev = result.st_dev
+        fake.st_ino = result.st_ino
+        fake.st_size = 0
+        fake.st_mtime_ns = result.st_mtime_ns
+        return fake
+
+    class _EndlessStream:
+        def read(self, size=-1):
+            if size is None or size < 0:
+                size = 65536
+            read_total["bytes"] += size
+            if read_total["bytes"] > 4 * 64 * 1024 * 1024:
+                raise AssertionError("the read did not stop at the cap")
+            return b"\0" * size
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_open(path, *args, **kwargs):
+        if os.path.realpath(path) == os.path.realpath(str(streaming)):
+            return _EndlessStream()
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(identity_module.os, "stat", fake_stat)
+    monkeypatch.setattr("builtins.open", fake_open)
+    identity = identity_module._content_identity(str(streaming))
+    assert identity is not None
+    assert identity.startswith("stat:"), identity
+    assert read_total["bytes"] > 64 * 1024 * 1024, read_total
+    assert read_total["bytes"] <= 64 * 1024 * 1024 + 65536, read_total
+
+
+def test_a_recorded_large_file_is_refused_as_a_named_mismatch_within_the_timeout(
+        tmp_path, rig):
+    """A recorded argv[0] naming a large regular file must produce a named
+    mismatch, not a MemoryError traceback, within a short timeout. This arm
+    runs the verifier as a subprocess and cannot observe its ``open`` calls;
+    the in-process arm ``test_a_large_regular_file_is_identified_by_stat_not_read``
+    pins the zero-read property on the same identity code path."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    big = tmp_path / "large-interpreter"
+    with big.open("wb") as handle:
+        handle.truncate(65 * 1024 * 1024)
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, str(big)))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, str(big)))
+    proc = _run(summary, canary, base_sha, root, manifest, timeout=30)
+    assert proc.returncode == 1, proc.stderr
+    assert "VERIFY-FAILURE" in proc.stderr, proc.stderr
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+
+
+def test_content_identity_of_a_non_string_is_none():
+    """``_content_identity`` documents "no input raises": its
+    ``isinstance(executable, str)`` guard returns None for a non-string value
+    before any realpath or stat call, so the malformed input never reaches
+    the filesystem."""
+    identity_module = _identity_module()
+    assert identity_module._content_identity(123) is None
+
+
+@pytest.mark.parametrize("value", ["", b"/bin/sh"], ids=["empty", "bytes"])
+def test_content_identity_of_a_malformed_path_is_none(value):
+    """An empty value would resolve to the cwd and a bytes value to a bytes
+    directory; both are malformed for this str-path contract."""
+    identity_module = _identity_module()
+    assert identity_module._content_identity(value) is None
+
+
+@pytest.mark.parametrize("value", [123, "", "python3"],
+                         ids=["non-string", "empty", "bare-name"])
+def test_interpreter_identity_of_a_malformed_path_is_the_malformed_pair(value):
+    """``_interpreter_identity`` documents a no-raise sentinel: the
+    ``isinstance`` guard refuses a non-string before any ``os.path.dirname``
+    call, an empty value would name the cwd, and a bare name has no directory
+    part to resolve; all map to the documented ``("<malformed>", None)``
+    pair."""
+    identity_module = _identity_module()
+    assert identity_module._interpreter_identity(value) == ("<malformed>", None)
+
+
+def test_interpreter_identity_of_a_raising_realpath_is_the_malformed_pair(
+        monkeypatch):
+    """The ``except (OSError, ValueError, TypeError)`` tuple is live: a str
+    path whose resolution raises is refused as the malformed pair rather than
+    escaping. This is the arm that pins the TypeError catch; the parameterized
+    arm above pins the isinstance guard, which returns before the try."""
+    identity_module = _identity_module()
+
+    def raise_type_error(path):
+        raise TypeError("boom")
+
+    monkeypatch.setattr(
+        identity_module.os.path, "realpath", raise_type_error)
+    assert identity_module._interpreter_identity("/tmp/x") == (
+        "<malformed>", None)
+
+
+def test_absolute_and_slash_relative_paths_keep_identities(
+        tmp_path, monkeypatch):
+    """Only values with no directory part are malformed; a real path keeps
+    its directory identity and its file identity in either spelling."""
+    identity_module = _identity_module()
+    binary = tmp_path / "bin" / "python3"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    for value in (str(binary), os.path.join("bin", "python3")):
+        directory, file_identity = identity_module._interpreter_identity(value)
+        assert directory == os.path.realpath(str(tmp_path / "bin"))
+        assert file_identity is not None
+
+
+def test_a_recorded_non_string_argv0_is_refused_named_not_with_a_traceback(
+        tmp_path, rig):
+    """A JSON argv[0] need not be a string. ``_require_commands`` refuses a
+    non-string command element before any identity call, so this arm pins the
+    named-failure contract; the parameterized ``_interpreter_identity`` arm
+    pins the isinstance guard, and the raising-realpath arm pins the TypeError
+    catch that identity callers rely on."""
+    root, plugin, manifest = rig
+    summary, canary, base_sha = _artifacts(root, plugin, manifest)
+    _mutate(canary,
+            lambda d: d["canary"]["command"].__setitem__(0, 123))
+    _mutate(summary,
+            lambda d: d["run"]["command"].__setitem__(0, 123))
+    proc = _run(summary, canary, base_sha, root, manifest)
+    assert proc.returncode == 1, proc.stderr
+    assert "VERIFY-FAILURE" in proc.stderr, proc.stderr
+    assert "CANARY-COMMAND-MISMATCH" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
 
 
 @pytest.mark.parametrize("mutation", [
@@ -931,7 +1587,7 @@ def test_the_run_record_option_is_required(tmp_path, rig):
     root, plugin, manifest = rig
     summary, canary, base_sha = _artifacts(root, plugin, manifest)
     proc = subprocess.run(
-        [_interpreter(), str(VERIFIER), "--summary", str(summary),
+        [CHILD_PYTHON, str(VERIFIER), "--summary", str(summary),
          "--canary", str(canary), "--repo-root", str(root),
          "--manifest", str(manifest), "--base-sha", base_sha],
         capture_output=True, text=True, timeout=60)
@@ -952,7 +1608,7 @@ def _run_canary(root, manifest, summary, base_sha, env=None):
         env = env_without_pytest_vars()
         env.pop("PACT_FULL_RUN_RECORD_OWNER", None)
     return subprocess.run(
-        [_interpreter(), str(runner), "--collect-only",
+        [CHILD_PYTHON, str(runner), "--collect-only",
          "--base-sha", base_sha, "--repo-root", str(root),
          "--manifest", str(manifest), "--summary", str(summary),
          "--canary", str(summary.with_name(".fast-suite-canary.json"))],
@@ -1088,7 +1744,7 @@ def test_the_runner_captures_the_first_collected_header_only(tmp_path, rig):
     env = env_without_pytest_vars()
     env.pop(OWNER_ENV, None)
     proc = subprocess.run(
-        [_interpreter(), str(runner), "--base-sha", base_sha,
+        [CHILD_PYTHON, str(runner), "--base-sha", base_sha,
          "--repo-root", str(root), "--manifest", str(manifest),
          "--summary", str(summary),
          "--canary", str(summary.with_name(".fast-suite-canary.json"))],
@@ -1123,7 +1779,7 @@ def test_the_runner_refuses_to_write_without_a_collected_header(tmp_path, rig):
     env = env_without_pytest_vars()
     env.pop(OWNER_ENV, None)
     proc = subprocess.run(
-        [_interpreter(), str(runner), "--base-sha", base_sha,
+        [CHILD_PYTHON, str(runner), "--base-sha", base_sha,
          "--repo-root", str(root), "--manifest", str(manifest),
          "--summary", str(summary),
          "--canary", str(summary.with_name(".fast-suite-canary.json"))],
@@ -1742,9 +2398,11 @@ def _verify_in_process(root, manifest, summary, canary, base_sha,
     # artifacts: locally it is absent, in CI it is present and true.
     for name in ("GITHUB_ACTIONS", "BASE_SHA"):
         monkeypatch.delenv(name, raising=False)
-    # The verifier recomputes the commands with sys.executable. The artifacts
-    # record the absolute path, which is what a child started by it spells.
-    monkeypatch.setattr(sys, "executable", _interpreter())
+    # The expected interpreter is the verifier's IMPORT-TIME capture
+    # (`_VERIFIER_PYTHON`), not this process's spelling at call time, so
+    # there is nothing to monkeypatch here. The artifacts record the absolute
+    # CHILD_PYTHON path, which is the value that capture names when the
+    # verifier is loaded in this process.
     monkeypatch.setattr(
         verifier, "select_for_change",
         lambda repo_root, manifest_path, base: (selection, None, None))
@@ -1935,7 +2593,7 @@ def test_the_artifact_paths_have_no_environment_default(tmp_path, rig):
     env = os.environ.copy()
     env["GITHUB_WORKSPACE"] = str(tmp_path)
     proc = subprocess.run(
-        [_interpreter(), str(VERIFIER), "--repo-root", str(root),
+        [CHILD_PYTHON, str(VERIFIER), "--repo-root", str(root),
          "--manifest", str(manifest), "--base-sha", "0" * 40],
         capture_output=True, text=True, env=env, timeout=60)
     assert proc.returncode == 2, proc.stdout + proc.stderr

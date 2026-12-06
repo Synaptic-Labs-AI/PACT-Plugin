@@ -47,7 +47,6 @@ import io
 import json
 import os
 import subprocess
-import sys
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -56,6 +55,7 @@ import pytest
 
 from tests.test_resumption_marker_mirror import AGENT_BODY, HOOK, marker_event_type
 from tests.test_session_init import _with_lead_role
+from helpers import CHILD_PYTHON
 
 READER = str(Path(__file__).parent.parent / "hooks" / "shared" / "session_journal.py")
 # The secretary is told to resolve its session directory with this subcommand
@@ -141,7 +141,7 @@ def _documented_read_dir(write_dir, home):
     """
     context_file = str(Path(write_dir) / "pact-session-context.json")
     result = subprocess.run(
-        [sys.executable, RESOLVER, "resolve-session-dir",
+        [CHILD_PYTHON, RESOLVER, "resolve-session-dir",
          "--context-file", context_file],
         capture_output=True, text=True,
         env={**os.environ, "HOME": str(home)},
@@ -165,7 +165,7 @@ def _read_last(session_dir, event_type, home):
     """
     result = subprocess.run(
         [
-            sys.executable, READER, _VERB,
+            CHILD_PYTHON, READER, _VERB,
             _DIR_FLAG, session_dir,
             _TYPE_FLAG, event_type,
         ],

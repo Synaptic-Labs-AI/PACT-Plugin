@@ -30,13 +30,13 @@ first-action imperative runs, which no in-process test otherwise covers.
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 from shared import session_registry
 from shared.session_registry import register, resolve
+from helpers import CHILD_PYTHON
 
 _REGISTRY_MODULE = Path(session_registry.__file__)
 
@@ -297,7 +297,7 @@ class TestRegisterCliRoundTrip:
         env["HOME"] = str(home)
         env["CLAUDE_CODE_SESSION_ID"] = session_id
         return subprocess.run(
-            [sys.executable, str(_REGISTRY_MODULE), "register", "--name", name_at_team],
+            [CHILD_PYTHON, str(_REGISTRY_MODULE), "register", "--name", name_at_team],
             capture_output=True, text=True, env=env, cwd=str(cwd), timeout=30,
         )
 
@@ -342,7 +342,7 @@ class TestRegisterCliRoundTrip:
         env["HOME"] = str(registry_env.home)
         env.pop("CLAUDE_CODE_SESSION_ID", None)
         proc = subprocess.run(
-            [sys.executable, str(_REGISTRY_MODULE), "register", "--name", "devops@pact-cli"],
+            [CHILD_PYTHON, str(_REGISTRY_MODULE), "register", "--name", "devops@pact-cli"],
             capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=30,
         )
         assert proc.returncode == 0, f"stderr=\n{proc.stderr}"

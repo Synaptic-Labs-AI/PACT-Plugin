@@ -64,7 +64,7 @@ import pytest
 
 from shared import BOOTSTRAP_MARKER_NAME
 from shared.marker_schema import MARKER_SCHEMA_VERSION
-from helpers import doc_at  # noqa: E402
+from helpers import doc_at, CHILD_PYTHON  # noqa: E402
 from fixtures.tracked_files import tracked_files as _tracked_files
 
 
@@ -1229,7 +1229,7 @@ class TestSubprocessIntegration:
         env["CLAUDE_PROJECT_DIR"] = f"/tmp/{slug}"
 
         result = subprocess.run(
-            [sys.executable, str(hook_path)],
+            [CHILD_PYTHON, str(hook_path)],
             input=stdin_payload,
             capture_output=True,
             text=True,
@@ -1568,7 +1568,7 @@ class TestSubprocessSelfHeal:
         env["CLAUDE_PLUGIN_ROOT"] = str(plugin_root)
 
         result = subprocess.run(
-            [sys.executable, str(hook_path)],
+            [CHILD_PYTHON, str(hook_path)],
             input=stdin_payload,
             capture_output=True,
             text=True,
@@ -1643,7 +1643,7 @@ class TestSubprocessSelfHeal:
         env["CLAUDE_PLUGIN_ROOT"] = str(plugin_root)
 
         result = subprocess.run(
-            [sys.executable, str(hook_path)],
+            [CHILD_PYTHON, str(hook_path)],
             input=stdin_payload,
             capture_output=True,
             text=True,
@@ -1721,7 +1721,7 @@ class TestConcurrentTwoHealerRace:
         # them and silently test the sequential case instead).
         procs = [
             subprocess.Popen(
-                [sys.executable, str(path)],
+                [CHILD_PYTHON, str(path)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -2386,7 +2386,7 @@ class TestPostToolUseSubprocessIntegration:
         env["CLAUDE_PROJECT_DIR"] = f"/tmp/{slug}"
 
         result = subprocess.run(
-            [sys.executable, str(hook_path)],
+            [CHILD_PYTHON, str(hook_path)],
             input=stdin_payload,
             capture_output=True,
             text=True,

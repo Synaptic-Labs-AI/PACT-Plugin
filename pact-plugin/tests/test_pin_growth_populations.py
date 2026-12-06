@@ -23,7 +23,6 @@ import collections
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -35,6 +34,7 @@ from fixtures.pin_growth import harness as H
 from fixtures.pin_growth import replay
 from fixtures.pin_growth import rows as R
 from fixtures.pin_growth.fixed_row_flips import OLD_VERDICT
+from helpers import CHILD_PYTHON
 
 TESTS = Path(__file__).resolve().parent
 FULL = bool(os.environ.get("CI"))
@@ -330,7 +330,7 @@ def _digests_in_subprocess(hash_seed):
             "from fixtures.pin_growth.generators import determinism_digests; "
             "print(json.dumps(determinism_digests()))")
     env = {**os.environ, "PYTHONHASHSEED": str(hash_seed), "PYTHONDONTWRITEBYTECODE": "1"}
-    out = subprocess.run([sys.executable, "-c", code, str(TESTS)], capture_output=True, text=True,
+    out = subprocess.run([CHILD_PYTHON, "-c", code, str(TESTS)], capture_output=True, text=True,
                          env=env, cwd=str(TESTS), timeout=600)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)

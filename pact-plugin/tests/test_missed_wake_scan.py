@@ -47,6 +47,7 @@ from fixtures.role_frames import (  # noqa: E402
     captured_plain_userpromptsubmit,
     captured_teammate_sessionstart,
 )
+from helpers import CHILD_PYTHON
 
 LEAD_AGENT_TYPE = "PACT:pact-orchestrator"
 TEAMMATE_AGENT_TYPE = "pact-test-engineer"
@@ -1084,7 +1085,6 @@ class TestCompactionClausePrefix:
         runs in a child process, where the broken module is seen at import."""
         import os
         import subprocess
-        import sys
         from pathlib import Path
 
         child = (
@@ -1100,7 +1100,7 @@ class TestCompactionClausePrefix:
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_")}
         env.update(PYTHONPATH=str(Path(mw.__file__).resolve().parent), HOME=str(tmp_path),
                    CLAUDE_CONFIG_DIR=str(tmp_path / ".claude"))
-        proc = subprocess.run([sys.executable, "-c", child, json.dumps(frame), json.dumps(_task())],
+        proc = subprocess.run([CHILD_PYTHON, "-c", child, json.dumps(frame), json.dumps(_task())],
                               capture_output=True, text=True, timeout=60, env=env)
         assert proc.returncode == 0, proc.stderr
         surface = json.loads(proc.stdout)

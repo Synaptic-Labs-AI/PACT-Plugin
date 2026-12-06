@@ -140,6 +140,7 @@ from pathlib import Path
 import pytest
 
 from fixtures.tracked_files import tracked_files as _tracked_files
+from helpers import CHILD_PYTHON
 
 
 def _tracked_python_files(directory: Path) -> list[Path]:
@@ -3041,7 +3042,6 @@ class TestMissingContextFileIsSilent:
 
     def test_track_files_on_a_plain_bash_frame_writes_no_stderr(self, tmp_path):
         import subprocess
-        import sys
 
         hook = Path(__file__).resolve().parent.parent / "hooks" / "track_files.py"
         project = tmp_path / "project"
@@ -3054,7 +3054,7 @@ class TestMissingContextFileIsSilent:
                  "cwd": str(project), "tool_name": "Bash",
                  "tool_input": {"command": "true"}, "tool_response": {}}
 
-        result = subprocess.run([sys.executable, str(hook)], input=json.dumps(frame),
+        result = subprocess.run([CHILD_PYTHON, str(hook)], input=json.dumps(frame),
                                 capture_output=True, text=True, env=env, cwd=project, timeout=600)
 
         assert result.returncode == 0, result.stderr

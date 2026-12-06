@@ -69,8 +69,19 @@ refused whether or not it does:
   `-m coverage run ...` forms. An interpreter is a word named `python`, `pypy`,
   `ipython`, `graalpy` or `pyston`, each optionally with a version and one letter
   (`python3`, `python3.12`, `python3.12t`, `pythonw`, `pypy3.10`, `ipython3`),
-  the Windows launcher `py` or `pyw`, any of these with `.exe`, or
-  sys.executable. Its short and long options before `-m` are stepped over,
+  the Windows launcher `py` or `pyw`, any of these with `.exe`, or a word
+  that resolves to the same physical file as the process interpreter (the
+  absolute path captured at import is accepted even under a relative
+  `sys.executable` spelling, and a symlink or hardlink name for that file is
+  accepted). This same-file check runs before the NAME clause, so a
+  byte-identical copy whose basename matches an interpreter name is still
+  accepted by the NAME clause -- the same-file check did not recognise it. Program identity, not environment identity, is the
+  census's classification criterion: a same-file symlink in another directory
+  computes a different `sys.prefix` from its location (a symlink to the venv
+  python placed in /tmp runs with sys.prefix=/usr), and environment
+  equivalence is `verify_fast_summary`'s separate boundary. Its short and
+  long options
+  before `-m` are stepped over,
   including the values of `-W`, `-X` and `--check-hash-based-pycs`, and the
   launcher's `-3`, `-3.12`, `-3.12-arm64` and `-V:<tag>` (`-V:3.12`,
   `-V:Anaconda3/3.12`), each read as one option whose letters are not options.
@@ -221,8 +232,12 @@ not performed (blind spot 9):
 
 On a pytest child that is not deterministic, or that starts through a program
 the census does not read, the census records a line naming PYTEST_CURRENT_TEST,
-the argv, the cwd (`unavailable` when the process's own cwd has been deleted;
-the census resolves no path against it), the family that decided the refusal
+the argv, the cwd (the launch cwd carried from the audit event, or the
+process's own working directory when the event carries none; `unavailable`
+when that directory cannot be read; a non-absolute interpreter word is
+resolved against this same directory, so an unreadable or deleted path
+leaves it unproven and the launch falls back to the wrapper refusal), the
+family that decided the refusal
 (`(family [module])`, or `(family [shell], then [module])` for a command in a
 shell's -c text; the first family to match, in the order [wrapper], then
 [program], [coverage], [module] and [script], then [mention]), for a [wrapper]
@@ -316,6 +331,7 @@ Blind spots, examples of launches outside the census:
     their full names, so `coverage run --mod pytest.__main__` and `coverage run
     --sour src -m pytest` are accepted.
 """
+import contextvars
 import os
 import re
 import shlex
@@ -326,7 +342,8 @@ import pytest
 REMEDY = 'add "-p", "no:randomly" to the child argv'
 # The major.minor versions whose plugin loading the census replays.
 REPLAYED_VERSIONS = {"pytest": "9.2", "pytest-randomly": "5.1"}
-WRAPPER_REMEDY = ("launch pytest directly, as in sys.executable -m pytest -p no:randomly, "
+WRAPPER_REMEDY = ("launch pytest by the absolute interpreter path captured at import, "
+                  "as in helpers.CHILD_PYTHON -m pytest -p no:randomly, "
                   "or teach the census this program")
 WORKEROUTPUT_KEY = "child_pytest_census_misses"
 AUTOLOAD_ENV = "PYTEST_DISABLE_PLUGIN_AUTOLOAD"
@@ -475,8 +492,14 @@ def _audit(event, args):
         line = _miss(argv, cwd, env)
     except Exception as exc:  # a census fault must not break the launch it watches
         # Fail closed only where the launch could be a pytest child; a malformed
-        # launch of anything else is the launcher's own error to raise.
-        if _names_pytest(argv):
+        # launch of anything else is the launcher's own error to raise. The
+        # fallback judgment sees the launch cwd too.
+        token = _LAUNCH_CWD.set(cwd)
+        try:
+            names_pytest = _names_pytest(argv)
+        finally:
+            _LAUNCH_CWD.reset(token)
+        if names_pytest:
             _record("%s: child pytest census could not inspect a pytest launch [%s]: %r" % (
                 _current_test(), _shown(argv), exc))
         return
@@ -558,7 +581,21 @@ def _names_pytest(argv):
 
 
 def _miss(argv, cwd, env):
-    """Return the refusal line for a non-deterministic pytest child, else None."""
+    """Return the refusal line for a non-deterministic pytest child, else None.
+
+    The launch cwd is carried in ``_LAUNCH_CWD`` for the nested judgment, so a
+    relative program word resolves against the child's cwd rather than this
+    process's working directory.
+    """
+    token = _LAUNCH_CWD.set(cwd)
+    try:
+        return _miss_for_launch(argv, cwd, env)
+    finally:
+        _LAUNCH_CWD.reset(token)
+
+
+def _miss_for_launch(argv, cwd, env):
+    """The judgment body of ``_miss``; runs with ``_LAUNCH_CWD`` set."""
     environment = (dict(os.environ) if env is None
                    else {os.fsdecode(k): os.fsdecode(v) for k, v in env.items()})
     if isinstance(argv, (str, bytes)):
@@ -592,10 +629,12 @@ def _family_label(family, in_shell):
 
 
 def _where(cwd):
-    """The directory a refusal line names. The census judges a launch by its
-    words and resolves no path against this directory, so a cwd that cannot be
-    read (deleted under the process) changes only what the line shows, and the
-    launch is still judged and refused."""
+    """The directory a refusal line names: the launch cwd carried from the
+    audit event, or the process's own working directory when the event
+    carries none (`unavailable` when it cannot be read). A non-absolute
+    interpreter word is resolved against this same directory, so an
+    unreadable or deleted path leaves the word unproven and a relative
+    interpreter word falls back to the wrapper refusal."""
     if cwd is not None:
         return os.fsdecode(cwd)
     try:
@@ -1078,7 +1117,86 @@ def _is_pytest_script(word):
     return bool(_PYTEST_PROGRAM.match(_command_name(word))) or parts[-2:] == ["pytest", "__main__.py"]
 
 
+def _capture_process_interpreter():
+    """The process interpreter's absolute path, captured once at import.
+
+    The census loads at session start, before fixtures chdir, so a relative
+    sys.executable (a relative PATH entry) resolves against the start
+    directory here. An embedded or copied rig with a non-string or empty
+    sys.executable yields None rather than an import-time crash. A BARE name
+    yields None too: it has no directory component, so ``realpath("")`` would
+    resolve to the working directory and fabricate ``<cwd>/<name>`` -- the
+    input the canonical block refuses. A relative spelling whose resolved
+    path does not exist (for example whose directory was removed) yields None
+    too. The spelling-equality clause in ``_same_file_as_process_interpreter``
+    is separate and unchanged: a launch spelling equal to ``sys.executable``
+    is still accepted by spelling.
+    """
+    executable = sys.executable  # guard-allow-raw-binding
+    if not isinstance(executable, str) or not executable:
+        return None
+    if not os.path.dirname(executable):
+        return None
+    if "\x00" in executable:
+        return None
+    if os.path.isabs(executable):
+        return executable
+    try:
+        resolved = os.path.join(  # guard-allow-raw-binding
+            os.path.realpath(os.path.dirname(executable)),
+            os.path.basename(executable),
+        )
+    except (OSError, ValueError, TypeError):
+        return None
+    return resolved if os.path.exists(resolved) else None
+
+
+_PROCESS_INTERPRETER = _capture_process_interpreter()
+
+# The launch's working directory, carried for the nested judgment (`_miss`
+# sets it for the duration of one audit event). Its default is None, so a
+# direct call resolves a relative word exactly as before.
+_LAUNCH_CWD = contextvars.ContextVar("pact_census_launch_cwd", default=None)
+
+
+def _same_file_as_process_interpreter(word):
+    """True when `word` names the process interpreter's physical file.
+
+    Physical identity, not spelling: a process started through a relative
+    PATH entry spells sys.executable relatively while the captured absolute
+    constant names the same file, and a symlink or hardlink name matches no
+    name regex. A NON-absolute word is resolved against the launch's working
+    directory carried in ``_LAUNCH_CWD`` (the audit event's cwd), because this
+    process may be running somewhere else; an absolute word is compared as
+    written. The spelling-equality clauses are separate and unchanged. The
+    comparison against the import-time capture does not depend on a later
+    chdir. A non-string, missing or unstattable word is not an interpreter;
+    no exception escapes.
+    """
+    if not isinstance(word, str) or not word:
+        return False
+    executable = sys.executable  # guard-allow-raw-binding
+    if isinstance(executable, str) and word == executable:
+        return True
+    if _PROCESS_INTERPRETER is None:
+        return False
+    candidate = word
+    launch_cwd = _LAUNCH_CWD.get()
+    if not os.path.isabs(candidate) and launch_cwd:
+        candidate = os.path.join(os.fsdecode(launch_cwd), candidate)
+    if candidate == _PROCESS_INTERPRETER:
+        return True
+    try:
+        return os.path.samefile(candidate, _PROCESS_INTERPRETER)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def _is_interpreter(word):
+    if not isinstance(word, str):
+        return False
+    if _same_file_as_process_interpreter(word):
+        return True
     name = _command_name(word)
     return bool(_INTERPRETER.match(name)) or name in _LAUNCHERS or word == sys.executable
 
