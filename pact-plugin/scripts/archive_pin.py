@@ -27,8 +27,9 @@ PreToolUse hook. This script measures; it does not decide.
     and the working directory is not a substitute. That is a broken
     interpreter, not a pin verdict. Every invocation that produces a verdict
     exits 0 with the JSON on stdout; a non-zero exit means no verdict was
-    produced (an argparse usage error or the import-time interpreter
-    refusal) and is treated as UNEVALUABLE.
+    produced -- an argparse usage error and the import-time interpreter
+    refusal are examples, not an exhaustive list -- and is treated as
+    UNEVALUABLE.
     The COMMAND refuses, in prose, on the reported verdict.
 
 That split is why a fail-open here does not become a fail-open DECISION. A

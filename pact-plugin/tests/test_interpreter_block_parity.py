@@ -57,8 +57,8 @@ ATTRIBUTES = {
 }
 
 
-CENSUS_SKIP = {".git", ".venv", "node_modules", "docs", "build", "dist",
-               "__pycache__"}
+CENSUS_SKIP = {".git", ".venv", ".worktrees", "node_modules", "docs",
+               "build", "dist", "__pycache__"}
 CENSUS_NAMES = {"_ABSOLUTE_PYTHON", "CHILD_PYTHON", "_PROCESS_INTERPRETER"}
 
 
@@ -145,6 +145,24 @@ def test_the_parity_set_names_every_mirror() -> None:
         f"{sorted(str(path) for path in discovered - registered)}; "
         "registered paths not found by the formula census: "
         f"{sorted(str(path) for path in registered - discovered)}")
+
+
+def test_the_census_ignores_worktree_copies(
+        tmp_path: Path, monkeypatch) -> None:
+    """A sibling worktree holds a second copy of every mirror under
+    ``.worktrees/<branch>``; the census walks REPO_ROOT, so that directory
+    must be skipped or the registered set stops matching when the primary
+    checkout is scanned."""
+    root = tmp_path / "repo"
+    mirror = root / "pact-plugin" / "tests" / "helpers.py"
+    mirror.parent.mkdir(parents=True)
+    mirror.write_text("CHILD_PYTHON = _resolved_python\n", encoding="utf-8")
+    nested = (root / ".worktrees" / "other" / "pact-plugin" / "tests"
+              / "helpers.py")
+    nested.parent.mkdir(parents=True)
+    nested.write_text("CHILD_PYTHON = _resolved_python\n", encoding="utf-8")
+    monkeypatch.setitem(globals(), "REPO_ROOT", root)
+    assert _mirror_files_by_formula() == {mirror.resolve()}
 
 
 def _probe_source() -> str:
