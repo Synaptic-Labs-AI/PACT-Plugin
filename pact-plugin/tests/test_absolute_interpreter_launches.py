@@ -1531,12 +1531,19 @@ def _attribute_write_target(target: ast.AST, names: set[str]) -> bool:
             and target.value.args[0].id in names)
 
 
-def _dynamic_global_target(target: ast.AST) -> bool:
-    """A write through ``globals()[...]``: it can bind any name."""
-    return (isinstance(target, ast.Subscript)
-            and isinstance(target.value, ast.Call)
-            and isinstance(target.value.func, ast.Name)
-            and target.value.func.id == "globals")
+def _dynamic_namespace_target(target: ast.AST) -> bool:
+    """A write through ``globals()``, ``locals()`` or no-argument ``vars()``
+    subscripting: at module scope all three name the module namespace and can
+    bind any name. ``vars(obj)`` names another object's namespace and is not
+    modelled."""
+    return (
+        isinstance(target, ast.Subscript)
+        and isinstance(target.value, ast.Call)
+        and isinstance(target.value.func, ast.Name)
+        and target.value.func.id in {"globals", "locals", "vars"}
+        and not target.value.args
+        and not target.value.keywords
+    )
 
 
 def _setattr_write(node: ast.AST, names: set[str]) -> bool:
@@ -1645,8 +1652,8 @@ def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
                     forms.append("unpacking")
                 if _attribute_write_target(target, attribute_names):
                     forms.append("attribute write")
-                if _dynamic_global_target(target):
-                    forms.append("dynamic global write")
+                if _dynamic_namespace_target(target):
+                    forms.append("dynamic namespace write")
         elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
             target = node.target
             if isinstance(target, ast.Name) and target.id == name:
@@ -1654,8 +1661,8 @@ def _other_binding_forms(tree: ast.AST, name: str) -> list[str]:
                     forms.append("augassign")
             elif _attribute_write_target(target, attribute_names):
                 forms.append("attribute write")
-            if _dynamic_global_target(target):
-                forms.append("dynamic global write")
+            if _dynamic_namespace_target(target):
+                forms.append("dynamic namespace write")
         elif isinstance(node, ast.Call):
             if _setattr_write(node, attribute_names):
                 forms.append("setattr write")
@@ -3487,6 +3494,41 @@ def _violations_in_file(
                     )
                 )
 
+    # A dynamic namespace write can bind any name, so the VALUE is judged at
+    # the write: ``globals()['PY'] = sys.executable`` carries the raw
+    # spelling even when the name is never launched from this file, and the
+    # write itself can be imported by another file.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            targets: list[ast.AST] = list(node.targets)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            targets = [node.target]
+        else:
+            continue
+        value = getattr(node, "value", None)
+        if value is None:
+            continue
+        if not any(_dynamic_namespace_target(target) for target in targets):
+            continue
+        for raw_node in _disallowed_raw(
+            value,
+            sys_modules,
+            sys_executables,
+            parents,
+            node,
+            child_python_raw=child_python_raw,
+            helpers_raw=helpers_raw,
+        ):
+            found.append(
+                Violation(
+                    path,
+                    raw_node.lineno,
+                    "alias",
+                    f"{ast.unparse(node)}",
+                    ((raw_node.lineno, raw_node.col_offset),),
+                )
+            )
+
     # A raw interpreter binding is refused at its own definition. A binding
     # shared through an import reaches a file that carries no scan token, so
     # no launch in the defining file is needed for the hazard. A binding the
@@ -4002,6 +4044,39 @@ _SEEDED = {
         "from helpers import CHILD_PYTHON\n"
         "globals()['CHILD_PYTHON'] = sys.executable\n"
         "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+        2,
+    ),
+    "dynamic_locals_write": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "locals()['CHILD_PYTHON'] = 'git'\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "dynamic_vars_write": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "vars()['CHILD_PYTHON'] = 'git'\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n",
+        "alias",
+    ),
+    "dynamic_global_raw_name": (
+        "import subprocess, sys\n"
+        "globals()['PY'] = sys.executable\n"
+        "subprocess.run([PY, 'x.py'])\n",
+        "alias",
+    ),
+    "dynamic_locals_raw_name": (
+        "import subprocess, sys\n"
+        "locals()['PY'] = sys.executable\n"
+        "subprocess.run([PY, 'x.py'])\n",
+        "alias",
+    ),
+    "dynamic_vars_raw_name": (
+        "import subprocess, sys\n"
+        "vars()['PY'] = sys.executable\n"
+        "subprocess.run([PY, 'x.py'])\n",
         "alias",
     ),
     "delegation": (
@@ -5034,6 +5109,15 @@ _LEGITIMATE = {
         "from helpers import CHILD_PYTHON\n"
         "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
     ),
+    "dynamic_vars_argument_clean": (
+        "import subprocess\n"
+        "from helpers import CHILD_PYTHON\n"
+        "class Box:\n"
+        "    pass\n"
+        "box = Box()\n"
+        "vars(box)['CHILD_PYTHON'] = 'git'\n"
+        "subprocess.run([CHILD_PYTHON, 'x.py'])\n"
+    ),
     "delegation_clean": (
         "from helpers import CHILD_PYTHON\n"
         "backlog._run_capture([CHILD_PYTHON, '-c', 'pass'])\n"
@@ -5454,6 +5538,7 @@ _SANCTIONED_RAW_BINDINGS = [
     "tests/test_child_python_constant.py: bindir = os.path.basename(real_dir)",
     "tests/test_child_python_constant.py: original = sys.executable",
     "tests/test_child_python_constant.py: original = sys.executable",
+    "tests/test_child_python_constant.py: original_executable = sys.executable",
     "tests/test_child_python_constant.py: physical = os.path.join(os.path.realpath(real_dir), os.path.basename(real))",
     "tests/test_child_python_constant.py: real = os.path.abspath(original)",
     "tests/test_child_python_constant.py: real = os.path.abspath(sys.executable)",

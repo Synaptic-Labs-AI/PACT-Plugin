@@ -57,7 +57,7 @@
       "extra_reads": []
     },
     "tests/helpers.py": {
-      "sha256": "7a71e923f664cbe4be0cb44ebf806cfa219b7aed4a85e475218a3f9716965f71",
+      "sha256": "75544cd1361e15f9e3c5eb9556fc9698a44a01486751afd8e2e2376623df9391",
       "reason": "The four flagged sites operate on caller-supplied paths. point_resolver_at sets CLAUDE_PROJECT_DIR and chdirs to the project_dir every caller passes (tmp_path); doc_at reads CLAUDE_PROJECT_DIR as its base and resolves the project document under it; doc_for stats the explicit CLAUDE.md path the caller names. No fixed path is read and no checkout file is touched.",
       "extra_reads": []
     },

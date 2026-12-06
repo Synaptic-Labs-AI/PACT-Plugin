@@ -2853,6 +2853,41 @@ class TestChildPythonIsAnInterpreter:
         sites = _classify(core, tmp_path, source)
         assert any("unproven argv" in site for site in sites), sites
 
+    @pytest.mark.parametrize("namespace", ["locals", "vars"])
+    def test_a_dynamic_namespace_write_stays_unproven(
+            self, core, tmp_path, namespace):
+        """At module scope `locals()` and no-argument `vars()` name the same
+        namespace as `globals()`, so the file-wide proof must refuse the
+        bare spelling there too."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            f"{namespace}()['CHILD_PYTHON'] = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert any("unproven argv" in site for site in sites), sites
+
+    def test_a_vars_call_with_an_argument_is_not_the_module_namespace(
+            self, core, tmp_path):
+        """`vars(obj)` names another object's namespace, so the module-scope
+        binding form does not apply and the imported constant stays proven."""
+        source = (
+            "import subprocess\n"
+            "from helpers import CHILD_PYTHON\n"
+            "class Box:\n"
+            "    pass\n"
+            "box = Box()\n"
+            "vars(box)['CHILD_PYTHON'] = 'git'\n"
+            "def test_x():\n"
+            "    subprocess.run([CHILD_PYTHON, '--version'])\n")
+        sites = _classify(
+            core, tmp_path, source,
+            extra={"tests/helpers.py": "CHILD_PYTHON = '/usr/bin/python3'\n"})
+        assert sites == (), sites
+
     def test_a_bare_name_assignment_is_not_an_attribute_write(
             self, core, tmp_path):
         """The clean twin: binding the attribute to a bare name writes no

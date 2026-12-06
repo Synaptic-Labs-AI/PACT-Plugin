@@ -259,15 +259,14 @@ def test_the_relative_branch_resolves_the_physical_directory(
 ], ids=["fast-suite", "full-collection"])
 def test_a_broken_executable_is_refused_at_import(
         script: Path, label: str, broken: str | None) -> None:
-    """A sys.executable with no absolute form, or one that passes the
-    component check but cannot be resolved (a NUL), is refused when the
-    script is imported, before it can build a child argv from the working
-    directory.
+    """A sys.executable with no absolute form, including a NUL-containing
+    one, is refused when the script is imported, before it can build a child
+    argv from the working directory; the component check refuses the NUL
+    before realpath, and the wrapped resolution covers a genuine OSError.
 
     The refusal is an import-time raise, so its traceback is expected; this
     arm asserts the named message and the script's own path, not the absence
-    of a traceback. The NUL value would otherwise escape as a bare ValueError
-    from os.path.realpath, so the type is pinned too.
+    of a traceback, and pins the documented refusal type.
     """
     code = (
         "import importlib.util\n"

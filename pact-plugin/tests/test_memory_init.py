@@ -3967,8 +3967,8 @@ def test_the_constant_is_none_for_a_bare_name_executable_in_a_child():
 
 
 def test_the_constant_is_none_for_a_nul_executable_without_raising_in_a_child():
-    """A RELATIVE NUL makes os.path.realpath raise ValueError; the lazy
-    capture must still import and yield None."""
+    """A relative NUL is refused by the component check before realpath; the
+    lazy capture must still import and yield None."""
     proc = _memory_child(
         "import sys\n"
         "sys.executable = 'a\\x00b/bin/python3'\n"

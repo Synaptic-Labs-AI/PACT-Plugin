@@ -77,11 +77,12 @@ try:
         )
     )
 except (OSError, ValueError, TypeError) as exc:
-    # A value that passes the component check but cannot be resolved (an
-    # embedded NUL raises ValueError in realpath) is still a refusal, never
-    # a bare exception from the resolution call. The cause is embedded in
-    # the message and the chain is suppressed, so the documented refusal is
-    # the only exception rendered.
+    # A value that passes the component check but cannot be resolved (for
+    # example a relative spelling whose directory was removed) is still a
+    # refusal, never a bare exception from the resolution call. A NUL never
+    # reaches here: the component check refuses it first. The cause is
+    # embedded in the message and the chain is suppressed, so the documented
+    # refusal is the only exception rendered.
     raise RuntimeError(
         "helpers.CHILD_PYTHON needs a sys.executable that resolves to a "
         f"filesystem path; got {sys.executable!r} ({exc})."

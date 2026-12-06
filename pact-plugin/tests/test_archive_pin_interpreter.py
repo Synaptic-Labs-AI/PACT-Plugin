@@ -177,9 +177,9 @@ def test_bare_name_executable_is_refused_at_import() -> None:
 
 
 def test_nul_executable_is_refused_with_the_documented_type() -> None:
-    """A RELATIVE NUL makes os.path.realpath raise ValueError; the wrapped
-    resolution must surface the documented refusal instead of a bare
-    ValueError."""
+    """A relative NUL is refused by the component check before realpath; the
+    import must surface the documented refusal instead of a bare ValueError.
+    The wrapped resolution itself covers a genuine OSError."""
     code = (
         "import sys\n"
         "sys.executable = 'a\\x00b/bin/python3'\n"

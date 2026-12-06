@@ -3103,12 +3103,19 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             and func.value.value.id in names
         )
 
-    def _globals_write(target: ast.AST) -> bool:
-        """A write through ``globals()[...]``: it can bind any name."""
-        return (isinstance(target, ast.Subscript)
-                and isinstance(target.value, ast.Call)
-                and isinstance(target.value.func, ast.Name)
-                and target.value.func.id == "globals")
+    def _dynamic_namespace_write(target: ast.AST) -> bool:
+        """A write through ``globals()``, ``locals()`` or no-argument
+        ``vars()`` subscripting: at module scope all three name the module
+        namespace and can bind any name. ``vars(obj)`` names another
+        object's namespace and is not modelled."""
+        return (
+            isinstance(target, ast.Subscript)
+            and isinstance(target.value, ast.Call)
+            and isinstance(target.value.func, ast.Name)
+            and target.value.func.id in {"globals", "locals", "vars"}
+            and not target.value.args
+            and not target.value.keywords
+        )
 
     def _file_wide_rebinding_uncached(name: str) -> bool:
         """True when ``name`` is rebound anywhere in the file.
@@ -3120,8 +3127,9 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
         ``X.setattr(name, '<constant>', ...)`` and
         ``name.__dict__.update(...)`` call spellings, and a write through any
         same-file alias bound by ``import <name> as <alias>`` reaches the
-        same object. A ``globals()[...]`` write counts as well: the proofs
-        read attribute spellings, and these writes change what they supply.
+        same object. A ``globals()``, ``locals()`` or no-argument ``vars()``
+        subscript write counts as well: the proofs read attribute spellings,
+        and these writes change what they supply.
         """
         write_names = {name} | module_aliases(name)
         for node in ast.walk(tree):
@@ -3131,13 +3139,13 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
             elif isinstance(node, ast.Assign):
                 if any(name in bound_names(target)
                        or _attribute_write(target, write_names)
-                       or _globals_write(target)
+                       or _dynamic_namespace_write(target)
                        for target in node.targets):
                     return True
             elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
                 if (name in bound_names(node.target)
                         or _attribute_write(node.target, write_names)
-                        or _globals_write(node.target)):
+                        or _dynamic_namespace_write(node.target)):
                     return True
             elif isinstance(node, ast.NamedExpr):
                 if name in bound_names(node.target):
@@ -3233,7 +3241,7 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                     return False
             elif isinstance(node, ast.Assign):
                 for target in node.targets:
-                    if _globals_write(target):
+                    if _dynamic_namespace_write(target):
                         return False
                     if name not in bound_names(target):
                         continue
@@ -3244,7 +3252,7 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                         return False
                     bound = True
             elif isinstance(node, ast.AnnAssign):
-                if _globals_write(node.target):
+                if _dynamic_namespace_write(node.target):
                     return False
                 if name in bound_names(node.target):
                     if (not isinstance(node.target, ast.Name)
@@ -3254,7 +3262,7 @@ def _confinement_reasons(tree: ast.Module, rel: str, roots: list[Path],
                         return False
                     bound = True
             elif isinstance(node, ast.AugAssign):
-                if _globals_write(node.target):
+                if _dynamic_namespace_write(node.target):
                     return False
                 if name in bound_names(node.target):
                     return False

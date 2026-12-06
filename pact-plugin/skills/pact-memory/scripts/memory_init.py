@@ -55,9 +55,9 @@ from pathlib import Path
 # `<cwd>/<name>`, and a value containing NUL is refused whatever its
 # spelling: an ABSOLUTE NUL passes os.path.isabs and would be stored, then
 # raise at launch. A value that passes the component check but cannot be
-# resolved (a NUL in the relative branch raises ValueError in realpath) is
-# refused too, rather than escaping as a bare exception from the resolution
-# call.
+# resolved (for example a relative spelling whose directory was removed)
+# leaves the capture None, refused at the install site; a NUL never reaches
+# it because the component check refuses it first.
 try:
     _ABSOLUTE_PYTHON: str | None = (
         None

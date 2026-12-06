@@ -65,8 +65,9 @@ from pathlib import Path
 # `<cwd>/<name>`, and a value containing NUL is refused whatever its
 # spelling: an ABSOLUTE NUL passes os.path.isabs and would be stored, then
 # raise at launch. A value that passes the component check but cannot be
-# resolved (a NUL in the relative branch raises ValueError in realpath) is
-# refused by the wrapped resolution below.
+# resolved (for example a relative spelling whose directory was removed)
+# is refused by the wrapped resolution below; a NUL never reaches it
+# because the component check refuses it first.
 if (not isinstance(sys.executable, str) or not sys.executable
         or not os.path.dirname(sys.executable)
         or "\x00" in sys.executable):
