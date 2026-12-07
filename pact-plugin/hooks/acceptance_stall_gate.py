@@ -134,7 +134,7 @@ _SIGNAL_KEYS_PAST_FULL = 3 * _MAX_SIGNAL_TASKS
 _MAX_DENIAL_MESSAGES = 4
 # How much of the end of the transcript is searched for a call's message.
 _TRANSCRIPT_TAIL_BYTES = 4 * 1024 * 1024
-_TOP_LEVEL_TOOL_USE_ID = re.compile(r"toolu_[A-Za-z0-9]{8,80}")
+_TOP_LEVEL_TOOL_USE_ID = re.compile(r"toolu_[A-Za-z0-9_]{8,80}")
 # Wrappers, never counted and never denied: each tool call made inside one
 # fires its own frame and is judged there, the harness adds Poll calls the lead
 # did not choose, and a lead that reaches every tool through a wrapper could

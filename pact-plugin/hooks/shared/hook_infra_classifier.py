@@ -191,6 +191,18 @@ L3_CANDIDATE_HOOKS: frozenset[str] = frozenset({
 
 # ─── Transitive helper import closure (authoritative SSOT data) ─────────────
 
+# The acceptance-stall gate's closure, named once so its launcher entry
+# cannot drift from it.
+_ACCEPTANCE_STALL_CLOSURE = frozenset({
+    "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
+    "subagent_meta",  # background_work's module-level edge
+    "background_launch", "background_work", "constants", "intentional_wait",
+    "pact_context", "paths", "session_journal", "session_registry",
+    "session_state", "state_file", "task_utils", "teachback_schema",
+    "variety_scorer", "actor_identity", "cloud_roster", "wait_target",
+})
+
+
 # Per-seam-hook FULL-TRANSITIVE helper import closure: for each seam hook, the
 # set of helper modules (top-level hooks/ helpers AND hooks/shared/ helpers,
 # EXCLUDING the seam hooks themselves) it reaches via the import graph. Derived
@@ -481,24 +493,10 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "actor_identity", "cloud_roster",  # cloud roster (#1670): intentional_wait's owner fallback
         "wait_target",  # the tier-3 arm-command builder (lazy import)
     }),
-    "acceptance_stall_gate": frozenset({
-        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
-        "subagent_meta",  # background_work's module-level edge
-        "background_launch", "background_work", "constants", "intentional_wait",
-        "pact_context", "paths", "session_journal", "session_registry",
-        "session_state", "state_file", "task_utils", "teachback_schema",
-        "variety_scorer", "actor_identity", "cloud_roster", "wait_target",
-    }),
     # The launcher imports the gate and nothing else, so it reaches what the
     # gate reaches.
-    "acceptance_stall_launcher": frozenset({
-        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
-        "subagent_meta",  # background_work's module-level edge
-        "background_launch", "background_work", "constants", "intentional_wait",
-        "pact_context", "paths", "session_journal", "session_registry",
-        "session_state", "state_file", "task_utils", "teachback_schema",
-        "variety_scorer", "actor_identity", "cloud_roster", "wait_target",
-    }),
+    "acceptance_stall_gate": _ACCEPTANCE_STALL_CLOSURE,
+    "acceptance_stall_launcher": _ACCEPTANCE_STALL_CLOSURE,
     "pin_caps_gate": frozenset({
         "subagent_meta",  # background_work's module-level edge
         "background_launch", "background_work", "claude_md_drift", "claude_md_manager",

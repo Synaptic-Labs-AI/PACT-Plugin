@@ -3020,11 +3020,12 @@ def test_recorded_gate_is_kept_only_while_its_file_is_there_and_unreadable(
     assert gate._with_kept(frame, TEAM, pending[1:], gone) == pending[1:]
 
 
-@pytest.mark.parametrize("shape", ["oversized", "symlink"])
+@pytest.mark.parametrize("shape", ["oversized", "symlink", "dirlink"])
 def test_kept_gate_read_refuses_an_oversized_or_swapped_state_file(seam, monkeypatch, shape):
     """The kept-gate read is bounded and confined like every other state read:
-    a state file past the bound, or one behind a symlink, keeps nothing and
-    the call goes on with the pending set the walk read."""
+    a state file past the bound, one behind a symlink, or one in a state
+    directory that is a symlink keeps nothing and the call goes on with the
+    pending set the walk read."""
     import acceptance_stall_gate as gate
 
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(seam.config))
@@ -3040,11 +3041,17 @@ def test_kept_gate_read_refuses_an_oversized_or_swapped_state_file(seam, monkeyp
     if shape == "oversized":
         state["pad"] = "x" * gate._STATE_READ_MAX_BYTES
         seam.state_path.write_text(json.dumps(state), encoding="utf-8")
-    else:
+    elif shape == "symlink":
         elsewhere = seam.root / "elsewhere.json"
         elsewhere.write_text(json.dumps(state), encoding="utf-8")
         seam.state_path.unlink()
         seam.state_path.symlink_to(elsewhere)
+    else:
+        state_dir = seam.state_path.parent
+        elsewhere = seam.root / "elsewhere_dir"
+        state_dir.rename(elsewhere)
+        state_dir.symlink_to(elsewhere, target_is_directory=True)
+        assert seam.state_path.exists()
     assert gate._with_kept(frame, TEAM, pending[1:], torn) == pending[1:]
 
 
@@ -4305,6 +4312,39 @@ def test_later_message_after_the_warning_denials_ends_the_turn_at_five(seam):
     for tool_use_id in first:
         seam.invoke(extra={"tool_use_id": tool_use_id, "transcript_path": str(path)})
     assert seam.count() == 4
+    _terminal(
+        seam.invoke(extra={"tool_use_id": second[0], "transcript_path": str(path)}),
+        ended=True,
+    )
+
+
+def test_a_wrapper_id_is_never_placed_even_when_the_transcript_names_it(seam):
+    import acceptance_stall_gate as gate
+
+    wrapper = "repl_a1c58601-bb71-4866-bfef-f070c87fe898"
+    path = _transcript(seam, [("msg_A", [wrapper])])
+    assert gate.assistant_message(
+        {"tool_use_id": wrapper, "transcript_path": str(path)}
+    ) is None
+
+
+@pytest.mark.parametrize("prefix", ["bdrk_01", "vrtx_01"], ids=["bedrock", "vertex"])
+def test_bedrock_and_vertex_ids_place_a_batch_in_its_message(seam, prefix):
+    """Bedrock and Vertex ids carry an underscore after toolu_; they are placed
+    in their message like any other, so a batch of one message is denied
+    without ending the turn."""
+    import acceptance_stall_gate as gate
+
+    first, second = _ids(prefix, 6), _ids(prefix + "b", 1)
+    path = _transcript(seam, [("msg_A", first), ("msg_B", second)])
+    assert gate.assistant_message(
+        {"tool_use_id": first[0], "transcript_path": str(path)}
+    ) == "msg_A"
+    shapes = [
+        _shape(seam.invoke(extra={"tool_use_id": tool_use_id, "transcript_path": str(path)}))
+        for tool_use_id in first
+    ]
+    assert shapes == ["allow", "allow"] + ["deny"] * 4
     _terminal(
         seam.invoke(extra={"tool_use_id": second[0], "transcript_path": str(path)}),
         ended=True,

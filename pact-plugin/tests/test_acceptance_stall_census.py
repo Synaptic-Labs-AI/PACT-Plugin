@@ -787,7 +787,17 @@ FIXED_PINS = {
     ("RB", "call is not told the stop;"): "a0d5b92678e1d3ab",
     ("CL", "whose HANDOFF has not arrived"): "302024c43631d83e",
     ("CL", "fails when either list and the gate"): "c8e7c9216a607cc5",
+    ("CL", "ids Bedrock and Vertex give"): "f9439f89fbcc4eaa",
 }
+
+
+def test_byte_bounds_the_changelog_names_are_the_gates():
+    """The pinned CHANGELOG sentences name these bounds; a new value needs a
+    new sentence."""
+    import acceptance_stall_gate as gate
+
+    assert gate._STATE_READ_MAX_BYTES == 1 << 20
+    assert gate._TRANSCRIPT_TAIL_BYTES == 4 << 20
 
 
 def test_fixed_sentences_are_as_pinned():
