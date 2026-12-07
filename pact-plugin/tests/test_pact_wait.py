@@ -1808,11 +1808,12 @@ def test_different_identities_remain_independent_while_one_is_held(
 ):
     _lock_world(tmp_path, monkeypatch)
     tasks = tmp_path / "tasks"
-    _write_task(tasks, "team-a", "8", _handoff_task("other task"))
-    _write_task(tasks, "team-b", "7", _handoff_task("other team"))
-    _write_task(tasks, "team-a", "7", {
-        "metadata": {"teachback_submit": {"understanding": "other predicate"}}
-    })
+    # Contenders are undelivered, so only a lock refusal could end them before
+    # their deadline: a key that drops the team, task or predicate makes one of
+    # them a DUPLICATE (5) instead of an expiry (3).
+    _write_task(tasks, "team-a", "8", {"metadata": {}})
+    _write_task(tasks, "team-b", "7", {"metadata": {}})
+    _write_task(tasks, "team-a", "7", {"metadata": {}})
     held = ("team-a", "7", "handoff")
     entered = threading.Event()
     release = threading.Event()
@@ -1852,7 +1853,8 @@ def test_different_identities_remain_independent_while_one_is_held(
         ):
             assert pact_wait.wait_for_deliverable(
                 team, task, predicate, 1, tasks_base_dir=str(tasks)
-            ) == pact_wait.EXIT_FIRED, (team, task, predicate)
+            ) == pact_wait.EXIT_EXPIRED, (team, task, predicate)
+            assert "DUPLICATE" not in capsys.readouterr().err, (team, task, predicate)
     finally:
         release.set()
         first.join(timeout=60)

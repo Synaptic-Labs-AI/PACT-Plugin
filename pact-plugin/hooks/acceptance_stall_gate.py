@@ -899,6 +899,13 @@ def _stall_for(current: object, team: str, signature: str, owners: dict | None) 
     return new
 
 
+def prompt_resets(stall: dict, prompt: str | None) -> bool:
+    """True when prompt is a new prompt for this record: the next counted
+    call starts the count again, and a stop the record holds is not in force.
+    A prompt that cannot be told, or a record that never saw one, keeps it."""
+    return bool(prompt) and stall.get("prompt") is not None and stall["prompt"] != prompt
+
+
 def advance_stall(
     current: object,
     *,
@@ -919,7 +926,7 @@ def advance_stall(
     that cannot be told keeps it.
     """
     current = _stall_for(current, team, signature, owners)
-    if prompt and current.get("prompt") is not None and current["prompt"] != prompt:
+    if prompt_resets(current, prompt):
         current = _new_stall(team, signature, current.get("owners"))
     new = dict(current)
     if prompt is not None:
@@ -1570,13 +1577,16 @@ def _advance_persisted(
 
 
 def _wrapper_call(
-    frame: dict, team: str, pending: list[PendingTeachback]
+    frame: dict, team: str, pending: list[PendingTeachback], prompt=lambda: None
 ) -> tuple[str, bool]:
     """What a wrapper call is told, and whether it was told so before: "stopped"
     while the stop is in force, "undecided" from the third wrapper call under
     one pending set, else "". The full notice of each kind is given once per
     pending set; the tally records which kind was given. It feeds only this
-    notice, never the stop."""
+    notice, never the stop. prompt gives the newest prompt the user typed, as
+    for a counted call; it is read only for a stop that records a prompt, and
+    after a new one the stop is not in force, as the next counted call starts
+    the count again."""
     signature = _signature(pending)
 
     def apply(data: dict, section: dict, agent_key: str):
@@ -1587,7 +1597,11 @@ def _wrapper_call(
         if not isinstance(count, int) or isinstance(count, bool) or count < 0:
             count = 0
         stall = section.get("acceptance_stall")
-        if _current_stall(stall, team, signature) and stall["stopped"]:
+        if (
+            _current_stall(stall, team, signature)
+            and stall["stopped"]
+            and not (stall.get("prompt") is not None and prompt_resets(stall, prompt()))
+        ):
             kind = "stopped"
         elif count >= _SILENT_WRAPPER_CALLS:
             kind = "undecided"
@@ -1629,7 +1643,8 @@ def _stop_account(pending: list[PendingTeachback]) -> str:
     return (
         f"{_MAX_NON_RESOLUTION - 1} non-resolution calls were "
         "already allowed while these valid teachbacks await acceptance, and "
-        "every further one is denied until the pending set changes. "
+        "every further one is denied until the pending set changes or the "
+        "user types a new prompt. "
         + _pending_account(pending)
         + " Only calls to these tools are counted: "
         + ", ".join(_COUNTED_TOOL_NAMES[:-1])
@@ -1686,8 +1701,14 @@ def wrapper_reminder(pending: list[PendingTeachback], stopped: bool) -> str:
         "PACT acceptance-stall: this wrapper call is allowed and not counted"
         + (", and the stop is in force" if stopped else "")
         + f". Still pending: {named}. The full notice was given on an earlier "
-        "wrapper call and shows again when the pending set changes"
-        + ("." if stopped else " or the stop takes effect.")
+        "wrapper call"
+        + (
+            "; the stop holds until the pending set changes or the user types "
+            "a new prompt."
+            if stopped
+            else " and shows again when the pending set changes or the stop "
+            "takes effect."
+        )
     )
 
 
@@ -1914,7 +1935,11 @@ def main() -> int:
             snapshot,
         )
         if wrapper:
-            told, repeat = _wrapper_call(frame, team, pending) if pending else ("", False)
+            told, repeat = (
+                _wrapper_call(frame, team, pending, prompt=lambda: user_prompt(frame))
+                if pending
+                else ("", False)
+            )
             if repeat:
                 _allow_with_context(wrapper_reminder(pending, told == "stopped"))
             elif told:

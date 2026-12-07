@@ -271,7 +271,9 @@ _FILLER_STATE_MAX_AGE_DAYS = 30
 
 # TTL for an unheld watcher lock. A watcher holds its lock for the whole watch
 # and a held lock is never reaped, so an unheld one belongs to a watch that has
-# ended; it is kept one day for a reader who runs the holder-wait command late.
+# ended. The day counts from when a watcher last took the lock (taking it
+# rewrites the holder record and so the mtime), not from when the watch ended:
+# a lock whose watch ran over a day can be removed as soon as that watch ends.
 _WATCHER_LOCK_MAX_AGE_DAYS = 1
 _FILLER_STATE_DIRNAME = "pact-filler-state"
 

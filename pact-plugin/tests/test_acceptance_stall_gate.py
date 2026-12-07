@@ -50,7 +50,7 @@ LEAD_TYPE = "PACT:pact-orchestrator"
 ACCOUNT = (
     "2 non-resolution calls were already allowed while these valid "
     "teachbacks await acceptance, and every further one is denied until the "
-    "pending set changes. "
+    "pending set changes or the user types a new prompt. "
     "Pending: "
 )
 # The third and fourth counted calls: denied, and the turn goes on.
@@ -1232,8 +1232,8 @@ def _reminder(*numbers: int, stopped: bool) -> str:
         return (
             "PACT acceptance-stall: this wrapper call is allowed and not counted, "
             f"and the stop is in force. Still pending: {named}. The full notice was "
-            "given on an earlier wrapper call and shows again when the pending set "
-            "changes."
+            "given on an earlier wrapper call; the stop holds until the pending set "
+            "changes or the user types a new prompt."
         )
     return (
         "PACT acceptance-stall: this wrapper call is allowed and not counted. "
@@ -1463,7 +1463,8 @@ def test_stop_text_matches_behaviour_on_the_trip_and_on_later_calls(seam):
     assert _terminal(seam.invoke()) == ending
     assert seam.stall() == json.loads(stopped)[LEAD_TYPE]["acceptance_stall"]
     # "Accept or reject ... and send its paired wake, or delete the task", and
-    # "every further one is denied until the pending set changes".
+    # "every further one is denied until the pending set changes or the user
+    # types a new prompt".
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
     _allow(seam.invoke("SendMessage", seam.wake_input("coder-1")))
     assert _terminal(seam.invoke()) == ending  # the store does not show it yet
@@ -4595,6 +4596,60 @@ def test_a_new_prompt_clears_the_denials_the_batch_rule_reads(seam):
         for tool_use_id in second
     ]
     assert shapes == ["allow", "allow"] + ["deny"] * 6
+
+
+def _wrapper(seam: Seam, path: Path, tool_name: str = "REPL"):
+    return seam.invoke(tool_name, {"code": "x"}, extra={"transcript_path": str(path)})
+
+
+@pytest.mark.parametrize("line", [_prompt_line("p-2"), _queued_line("q-1")], ids=["typed", "queued"])
+def test_a_wrapper_call_after_a_new_prompt_is_not_told_the_stop(seam, line):
+    """A new prompt starts the count again on the next counted call, so the
+    wrapper call before it is not told that the stop is in force: the
+    wrapper tally decides, as with no stop."""
+    path = _write_transcript(seam, [_prompt_line("p-1")])
+    assert _calls(seam, path, 5) == FIVE
+    assert _context(_wrapper(seam, path)).startswith(WRAPPER_STOPPED_PREFIX)
+    _append(path, line)
+    _allow(_wrapper(seam, path))
+    _allow(_wrapper(seam, path, "Poll"))
+    assert _context(_wrapper(seam, path)).startswith(WRAPPER_UNDECIDED_PREFIX)
+    assert _calls(seam, path, 1) == ["allow"]
+
+
+def test_a_wrapper_call_under_the_same_prompt_is_told_the_stop(seam):
+    path = _write_transcript(seam, [_prompt_line("p-1")])
+    assert _calls(seam, path, 5) == FIVE
+    assert _context(_wrapper(seam, path)).startswith(WRAPPER_STOPPED_PREFIX)
+    _append(path, json.dumps({"type": "assistant", "uuid": "a-1"}))
+    assert _context(_wrapper(seam, path)) == _reminder(1, 2, 3, 4, 5, stopped=True)
+    assert _context(seam.invoke("Poll", {})) == _reminder(1, 2, 3, 4, 5, stopped=True)
+    assert _calls(seam, path, 1) == ["end"]
+
+
+_TRANSCRIPT_FIXTURE = Path(__file__).parent / "fixtures" / "acceptance_stall_transcript.jsonl"
+
+
+def test_the_transcript_reader_reads_the_real_line_shapes(tmp_path):
+    """An anonymised excerpt with the field names and nesting of a Claude Code
+    session transcript: a typed prompt, an assistant tool_use, its
+    tool_result, a prompt queued while the turn ran, and a second tool_use."""
+    import acceptance_stall_gate as gate
+
+    full = {"transcript_path": str(_TRANSCRIPT_FIXTURE)}
+    assert gate.user_prompt(full) == "queued-uuid-1"
+    head = tmp_path / "head.jsonl"
+    head.write_text(
+        "".join(_TRANSCRIPT_FIXTURE.read_text(encoding="utf-8").splitlines(True)[:3]),
+        encoding="utf-8",
+    )
+    assert gate.user_prompt({"transcript_path": str(head)}) == "prompt-uuid-1"
+    for tool_use_id, message in (
+        ("toolu_PLACEHOLDER0001", "msg_placeholder_1"),
+        ("toolu_PLACEHOLDER0002", "msg_placeholder_2"),
+    ):
+        assert gate.assistant_message(dict(full, tool_use_id=tool_use_id)) == message
+    assert gate.assistant_message(dict(full, tool_use_id="toolu_PLACEHOLDER0009")) is None
 
 
 def test_assistant_message_is_read_only_from_a_regular_file(seam):

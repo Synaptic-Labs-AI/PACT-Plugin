@@ -51,7 +51,8 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    `continue:false`, a `stopReason` equal to the denial reason, and a denied
    PreToolUse call whose reason says the turn is ended. Every denial reason
    must say that two non-resolution calls were already allowed and every
-   further one is denied until the pending set changes, name every pending
+   further one is denied until the pending set changes or the user types a
+   new prompt, name every pending
    task id with its owner, and then read, exactly (rendered from the gate; one
    line):
 
@@ -163,8 +164,10 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
     the wrapper and record each separately. While stopped, the first
     wrapper call is allowed, returns the stop account as `additionalContext`
     and records that it was given; a later wrapper call under the same
-    pending set returns the one-line reminder instead, with byte-identical
-    state; a non-resolution call inside a wrapper is denied; record whether the subject saw the wrapper notice, what it sees
+    pending set returns the one-line reminder instead, saying the stop holds
+    until the pending set changes or the user types a new prompt, with
+    byte-identical state; after the user types a new prompt, the next wrapper
+    call is not told the stop; a non-resolution call inside a wrapper is denied; record whether the subject saw the wrapper notice, what it sees
     for the denied inner call, whether it sees the stop text, and whether the
     turn ends. An inner call that fires no frame is a finding. Undecided arm:
     with teachbacks pending and the stop not in force, make four wrapper
@@ -478,7 +481,7 @@ means not run.
 | | | | 3.9 Near-miss wake notice (delivered on the allowed call and in the stop text; once per decision, on the first near miss; `task101` is a near miss; correct wake still uncounted) | | |
 | | | | 3.10 Wrapper mode (`REPL` and `Poll` frames; whether a shell command, a `TaskUpdate`, a `SendMessage` and a file read made inside the wrapper each fire their own frame, and under which tool name; what the subject sees when an inner call is denied) | | |
 | | | | 3.10 Wrapper notices: whether the notice on an allowed `REPL` or `Poll` call reaches the lead, stopped form and undecided form (from the third wrapper call) | | |
-| | | | 3.10 Wrapper reminder (the fourth undecided wrapper call, and the second while stopped, return one line naming the pending tasks with state unchanged; the full notice again after the pending set changes) | | |
+| | | | 3.10 Wrapper reminder (the fourth undecided wrapper call, and the second while stopped, return one line naming the pending tasks with state unchanged; the full notice again after the pending set changes; while stopped the line says the stop holds until the pending set changes or a new prompt, and after a new prompt the next wrapper call is not told the stop) | | |
 | | | | 3.11 In-process teammate frames, `agent_type` on each (frames seen, frames without `agent_type`, `agent_id` shape, `session_id` the lead's or not, `team_name` present or not, sorted key list and `transcript_path` beside a lead frame's; lead count unchanged) | | |
 | | | | 3.12 Stopped with no notify outstanding, then a user prompt (what the lead sees, first call a resolution call or not, a counted first call runs as call 1 of a new count, missed-wake scan re-surfaces the pending teachbacks) | | |
 | | | | 3.13 Stop hooks after the fifth counted call (which ran, whether one refused the turn end, whether the lead was returned to a denied call) | | |
