@@ -103,6 +103,16 @@ def test_an_unsearchable_directory_is_a_fault_where_path_exists_answers_false(tm
     assert memory_api._store_present(tmp_path / "absent" / "memory.db") is False
 
 
+def test_a_store_under_a_regular_file_has_no_schema_and_is_no_fault(tmp_path):
+    """A store path whose parent is a regular file names no store (ENOTDIR),
+    as `Path.exists` answered before presence was judged by the OS error:
+    the schema check answers False and raises nothing. RED WHEN ENOTDIR is
+    read as a fault and the check raises StoreFaultError."""
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("x")
+    assert memory_api._store_schema_present(str(blocker / "memory.db")) is False
+
+
 def test_delete_removes_the_memory_when_the_vector_module_is_absent(tmp_path):
     store = tmp_path / "store" / "memory.db"
     store.parent.mkdir()

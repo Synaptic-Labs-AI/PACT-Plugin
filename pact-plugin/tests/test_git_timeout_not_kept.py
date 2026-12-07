@@ -82,3 +82,20 @@ def test_a_timeout_under_a_kept_question_is_not_kept_either(tmp_path, monkeypatc
         second = project_identity.detection_answer(outer, lambda: memory_api._git_rev_parse(str(repo), "--show-toplevel"))
     assert first is None, first  # control: the inner ask timed out
     assert second is not None, (second, ran)
+
+
+def test_a_git_dir_timeout_under_a_kept_question_is_not_kept(tmp_path, monkeypatch):
+    """`git_dir_answer` runs under the pass's kept identity question
+    (`detect_id_for_root` reaches it through the submodule check), so its
+    timeout must reach the enclosing ask too. RED WHEN `git_dir_answer`
+    returns None on a timeout without noting it, and the outer memo keeps
+    that None for the rest of the pass."""
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "proj")
+    ran = _first_ask_times_out(monkeypatch)
+    outer = ("probe git dir", str(repo))
+    with memory_api.detection_pass():
+        first = project_identity.detection_answer(outer, lambda: project_identity.git_dir_answer(str(repo)))
+        second = project_identity.detection_answer(outer, lambda: project_identity.git_dir_answer(str(repo)))
+    assert first is None, first  # control: the inner ask timed out
+    assert second is not None, (second, ran)
