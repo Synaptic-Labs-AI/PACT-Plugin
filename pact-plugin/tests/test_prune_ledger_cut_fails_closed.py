@@ -312,6 +312,59 @@ def test_a_gated_bucket_with_no_unattributed_row_states_its_count_once(tmp_path,
     assert "note: " not in captured.err, captured.err
 
 
+@pytest.mark.parametrize("sessionless", [False, True], ids=["ledger cause only", "both causes"])
+def test_the_rekey_note_names_the_cut_ledger_for_a_session_found_nowhere(tmp_path, monkeypatch, capfd, sessionless):
+    """An applied move of a gated bucket whose only memory came from a session
+    found nowhere while a ledger is cut: its note (quiet read, so the rekey
+    prints it) and its `warnings` entry give the cut ledger as the cause, not
+    "no recorded session"; a memory with no session id beside it keeps that
+    clause, and each count names its own cause. RED WHEN the note calls the
+    ledger's memories sessionless."""
+    assert_outside_repository(tmp_path)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    _fresh_scope_state()
+    repo = make_repo(tmp_path / "proj", remote=REMOTE)
+    monkeypatch.chdir(repo)
+    _seed(tmp_path / "store.db", "proj", session_id="lost-session", memory_id="lost0001", path="src/lost.py")
+    if sessionless:
+        with db_connection(tmp_path / "store.db") as conn:
+            conn.execute(
+                "INSERT INTO memories (id, context, project_id, session_id, created_at, updated_at) "
+                "VALUES ('nosess01', 'c', 'proj', NULL, ?, ?)",
+                (datetime.now(timezone.utc).isoformat(),) * 2,
+            )
+            conn.commit()
+    other = tmp_path / "other"
+    other.mkdir()
+    context = seed_session_evidence(
+        _config_root(tmp_path), other, "unrelated-session",
+        started_at=datetime.now(timezone.utc).isoformat(),
+    )
+    _pad_past_the_tail(_reap(context))
+    _fresh_scope_state()
+    with pytest.raises(SystemExit) as exit_info:
+        main([
+            "project-id", "rekey", "--from=proj", f"--to={OWN}", "--from-another-repository", "--apply",
+            "--db-path", str(tmp_path / "store.db"),
+        ])
+    captured = capfd.readouterr()
+    assert exit_info.value.code == 0, captured
+    ledger = (
+        "came from sessions found in no session record while a prune ledger is "
+        "longer than the part read or has lost lines, so they may have been "
+        "recorded at another folder; this rekey moved them with the bucket."
+    )
+    note = (
+        "1 of the memories in --from=proj came from no recorded session, so a "
+        "different checkout with the same folder name may have written them; 1 " + ledger
+        if sessionless
+        else "1 of the memories in --from=proj " + ledger
+    )
+    assert f"note: {note}" in captured.err, captured.err
+    assert note in json.loads(captured.out)["result"]["warnings"], captured.out
+    assert captured.err.count("no recorded session") == int(sessionless), captured.err
+
+
 @pytest.mark.parametrize("shape", ["regular", "symlink", "directory"])
 def test_a_ledger_that_is_not_a_regular_file_counts_as_cut(tmp_path, monkeypatch, shape):
     """The reader refuses a ledger that is not a regular file and reads

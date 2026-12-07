@@ -2457,28 +2457,38 @@ def _project_id_rekey(args, db_path) -> NoReturn:
     # their file rows or their recorded session, so the bucket-wide count of
     # memories no session wrote says nothing about what it moved: no note.
     # A session a cut prune ledger may have dropped is found in no record
-    # either, so it counts here too.
-    unattributed = (
-        (state.get("sessions") or {}).get("unattributed", 0)
-        + (state.get("sessions") or {}).get("past_ledger_tail", 0)
-        if legacy_verdict is not None and not noop and placed_split is None
-        else 0
-    )
+    # either; it is counted apart, because its cause is the cut ledger.
+    noted = legacy_verdict is not None and not noop and placed_split is None
+    unattributed = (state.get("sessions") or {}).get("unattributed", 0) if noted else 0
+    past_tail = (state.get("sessions") or {}).get("past_ledger_tail", 0) if noted else 0
     unattributed_note = None
-    if unattributed and not counters.get("from_bucket_empty"):
+    if (unattributed or past_tail) and not counters.get("from_bucket_empty"):
         # A MOVE OF ROWS NO RECORDED SESSION WROTE IS IN `warnings` ON EVERY
         # RUN, a plan included, and SAID EXACTLY ONCE on stderr: the read's
         # disclosure is quiet during --apply, so the rekey prints it then; a
         # dry run prints it only when its read did not.
+        of_bucket = f"of the memories in {shlex.quote('--from=' + from_id)} "
         unattributed_note = (
-            f"{unattributed} of the memories in "
-            f"{shlex.quote('--from=' + from_id)} "
-            "came from no recorded session"
-            # Only an unproven bucket's rows lack every sign of this owner.
+            (
+                f"{unattributed} {of_bucket}"
+                + "came from no recorded session"
+                # Only an unproven bucket's rows lack every sign of this owner.
+                + (
+                    ", so a different checkout with the same folder name may "
+                    "have written them"
+                    if legacy_verdict == "unproven"
+                    else ""
+                )
+                if unattributed
+                else ""
+            )
+            + ("; " if unattributed and past_tail else "")
             + (
-                ", so a different checkout with the same folder name may "
-                "have written them"
-                if legacy_verdict == "unproven"
+                f"{past_tail} {'' if unattributed else of_bucket}came from "
+                "sessions found in no session record while a prune ledger is "
+                "longer than the part read or has lost lines, so they may have "
+                "been recorded at another folder"
+                if past_tail
                 else ""
             )
             + "; this rekey "

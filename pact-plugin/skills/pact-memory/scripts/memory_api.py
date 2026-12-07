@@ -736,7 +736,8 @@ def _legacy_session_census(
     rows as no rival's.
 
     WHAT THIS CANNOT TELL APART: a row whose writing session has no record
-    anywhere (no session id, or a session older than session records). Such
+    anywhere (no session id, or, while no ledger is cut, a named session older
+    than session records). Such
     a row reads like this repository's own once another of the bucket's
     sessions counts here. A NAMED SESSION FOUND NOWHERE WHILE A LEDGER IS
     CUT (longer than the part read, or marked as having lost lines) may
