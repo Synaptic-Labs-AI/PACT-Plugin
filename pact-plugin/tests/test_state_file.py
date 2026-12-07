@@ -937,6 +937,42 @@ def test_held_lock_refuses_a_containment_escape(tmp_path):
     assert list(outside.iterdir()) == []
 
 
+@pytest.mark.parametrize("create", [True, False])
+def test_held_lock_refuses_a_parent_swapped_for_a_symlink_after_the_check(
+    tmp_path, monkeypatch, create
+):
+    """The parent directory turns into a symlink out of the root between
+    the containment check and the open: the lock is refused, and nothing is
+    created or locked outside the root."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "watcher.lock").write_text("outside", encoding="utf-8")
+    root = tmp_path / "root"
+    parent = root / "state"
+    parent.mkdir(parents=True)
+    if not create:
+        (parent / "watcher.lock").write_text("inside", encoding="utf-8")
+    real_resolve = state_file._resolve
+    checked = []
+
+    def swap_after_check(path, root_dir):
+        # Every check answers as the first did, before the swap, so only the
+        # open itself can notice the symlink.
+        if not checked:
+            checked.append(real_resolve(path, root_dir))
+            (parent / "watcher.lock").unlink(missing_ok=True)
+            parent.rmdir()
+            parent.symlink_to(outside, target_is_directory=True)
+        return checked[0]
+
+    monkeypatch.setattr(state_file, "_resolve", swap_after_check)
+    with pytest.raises(OSError):
+        with state_file.hold_lock_nonblocking(parent / "watcher.lock", root, create=create):
+            pass
+    assert sorted(p.name for p in outside.iterdir()) == ["watcher.lock"]
+    assert (outside / "watcher.lock").read_text(encoding="utf-8") == "outside"
+
+
 def test_held_lock_nested_escape_writes_no_directory_outside_root(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()

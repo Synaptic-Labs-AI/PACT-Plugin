@@ -418,20 +418,23 @@ def _record_holder(lock_fd: int, until: float | None = None) -> None:
     if until is not None:
         fields["until"] = math.ceil(until)
     record = json.dumps(fields).encode("ascii")
+    # New bytes first, then the cut: a concurrent reader never sees an empty file.
     with suppress(OSError):
-        os.ftruncate(lock_fd, 0)
         os.pwrite(lock_fd, record, 0)
+        os.ftruncate(lock_fd, len(record))
 
 
 def _holder_record(path) -> dict:
     """The holder record in a lock file, or {} when it cannot be read as a
-    JSON object."""
+    JSON object. Bytes after the first object are ignored: they are the tail
+    of a longer earlier record, left until the new holder cuts the file."""
     try:
         fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
-            record = json.loads(os.read(fd, _HOLDER_RECORD_MAX_BYTES))
+            text = os.read(fd, _HOLDER_RECORD_MAX_BYTES).decode("utf-8")
         finally:
             os.close(fd)
+        record = json.JSONDecoder().raw_decode(text)[0]
     except (OSError, ValueError, RecursionError):
         return {}
     return record if isinstance(record, dict) else {}
@@ -592,6 +595,33 @@ def wait_for_deliverable(
                 team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
             )
             covered_text = "unknown" if covered is None else str(covered)
+            try:
+                holder_wait = wait_target.holder_wait_command(
+                    path, _holder_wait_seconds(path)
+                )
+            except ValueError:
+                holder_wait = None
+            if holder_wait is None:
+                what_to_do = (
+                    f"No holder-wait command could be built for lock {str(path)!r}. "
+                    "An in-process teammate SETs intentional_wait with "
+                    "expected_resolver naming the lead, tells the team-lead by "
+                    "SendMessage that the target is already watched, and ends "
+                    "its turn. A lead or a separate-process teammate re-arms "
+                    "once that watcher has ended."
+                )
+            else:
+                what_to_do = (
+                    "An in-process teammate does not run "
+                    "the command below: it SETs intentional_wait with "
+                    "expected_resolver naming the lead, tells the team-lead by "
+                    "SendMessage that the target is already watched, and ends "
+                    "its turn. A lead or a separate-process teammate runs the "
+                    "command below as one tracked background task (it returns "
+                    "when that watcher exits or its deadline passes), ends its "
+                    "turn, and re-arms when it completes:\n"
+                    f"{holder_wait}"
+                )
             print(
                 f"pact-wait DUPLICATE: task {sanitized} (raw team {team_name}, "
                 f"predicate '{predicate_name}', covered_revision={covered_text}) "
@@ -599,15 +629,7 @@ def wait_for_deliverable(
                 "no polling started here and that watcher's deadline is "
                 "unchanged. Its exit notifies only the agent that armed it: "
                 "if you armed it, do not arm another; if you did not, its "
-                "exit will not wake you. An in-process teammate does not run "
-                "the command below: it SETs intentional_wait with "
-                "expected_resolver naming the lead, tells the team-lead by "
-                "SendMessage that the target is already watched, and ends "
-                "its turn. A lead or a separate-process teammate runs the "
-                "command below as one tracked background task (it returns "
-                "when that watcher exits or its deadline passes), ends its "
-                "turn, and re-arms when it completes:\n"
-                f"{wait_target.holder_wait_command(path, _holder_wait_seconds(path))}",
+                f"exit will not wake you. {what_to_do}",
                 file=sys.stderr,
             )
             return EXIT_DUPLICATE

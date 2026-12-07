@@ -2031,6 +2031,37 @@ def test_duplicate_tells_an_in_process_teammate_not_to_run_the_wait(
     assert wait_target.is_holder_wait_command(diagnostic.rstrip("\n").rsplit("\n", 1)[-1])
 
 
+def test_duplicate_without_a_buildable_holder_wait_still_exits_5(
+    tmp_path, monkeypatch, capsys
+):
+    """When the holder-wait builder refuses, the DUPLICATE line is still
+    printed and the exit is still 5; it names the lock path and tells the
+    reader to re-arm after the running watcher has ended."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError("refused")
+
+    monkeypatch.setattr(pact_wait.wait_target, "holder_wait_command", refuse)
+    with pact_wait._hold_watcher_lock(path, config):
+        assert pact_wait.wait_for_deliverable(
+            "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
+        ) == pact_wait.EXIT_DUPLICATE
+    diagnostic = capsys.readouterr().err
+    flat = " ".join(diagnostic.split())
+    assert "pact-wait DUPLICATE" in flat
+    assert f"No holder-wait command could be built for lock {str(path)!r}." in flat
+    assert (
+        "A lead or a separate-process teammate re-arms once that watcher has ended."
+    ) in flat
+    assert "command below" not in flat
+    assert not wait_target.is_holder_wait_command(diagnostic.rstrip("\n").rsplit("\n", 1)[-1])
+
+
 def test_a_rearm_on_a_delivered_target_fires_while_another_watcher_holds_it(
     tmp_path, monkeypatch, capsys
 ):
@@ -2300,24 +2331,66 @@ def test_a_watch_records_its_end_in_the_holder_record(tmp_path, monkeypatch):
 def test_holder_wait_returns_at_its_bound_while_the_lock_is_still_held(
     tmp_path, monkeypatch
 ):
-    """Run through a shell, the holder wait returns once its bound passes
-    even though the watcher lock is still held."""
+    """Run through a shell, the holder wait exits 0 once its bound passes
+    even though the watcher lock is still held, and exits 0 at once when
+    the holder lets go before its bound."""
     config, tasks_base = _lock_world(tmp_path, monkeypatch)
     path = pact_wait._watcher_lock_path(
         "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
     )
+
+    def shell(seconds):
+        return wait_target.holder_wait_command(path, seconds).replace(
+            "python3", shlex.quote(CHILD_PYTHON), 1
+        )
+
     with pact_wait._hold_watcher_lock(path, config):
-        command = wait_target.holder_wait_command(path, 1)
         started = time.monotonic()
         waiter = subprocess.run(
-            command.replace("python3", shlex.quote(CHILD_PYTHON), 1),
-            shell=True, capture_output=True, text=True, timeout=60,
+            shell(1), shell=True, capture_output=True, text=True, timeout=60,
         )
         assert time.monotonic() - started < 30
-        assert waiter.returncode != 0
+        assert waiter.returncode == 0, waiter.stderr
         with pytest.raises(state_file.AlreadyLocked):
             with state_file.hold_lock_nonblocking(path, config):
                 pass
+        released = subprocess.Popen(
+            shell(3600), shell=True, stderr=subprocess.PIPE, text=True,
+        )
+        with pytest.raises(subprocess.TimeoutExpired):
+            released.wait(timeout=1.5)
+    try:
+        assert released.wait(timeout=30) == 0, released.stderr.read()
+    finally:
+        if released.poll() is None:
+            released.terminate()
+            released.communicate(timeout=60)
+
+
+def test_holder_record_is_never_empty_while_it_is_rewritten(tmp_path, monkeypatch):
+    """A new holder writes its record over the old one and then cuts the
+    file to its length, so a reader at any step reads a whole record."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    with pact_wait._hold_watcher_lock(path, config, time.time() + 600):
+        pass
+    seen = []
+    for name in ("pwrite", "ftruncate"):
+        real = getattr(os, name)
+
+        def reading_first(*args, _real=real, _name=name):
+            seen.append((_name, pact_wait._holder_record(path)))
+            return _real(*args)
+
+        monkeypatch.setattr(pact_wait.os, name, reading_first)
+    with pact_wait._hold_watcher_lock(path, config):
+        pass
+    monkeypatch.undo()
+    assert [name for name, _ in seen] == ["pwrite", "ftruncate"]
+    assert all(record.get("pid") == os.getpid() for _, record in seen), seen
+    assert set(json.loads(path.read_text(encoding="utf-8"))) == {"pid", "locked_at"}
 
 
 def test_holder_record_that_cannot_be_written_does_not_stop_the_watch(

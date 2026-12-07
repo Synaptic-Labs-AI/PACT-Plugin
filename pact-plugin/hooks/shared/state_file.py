@@ -252,7 +252,9 @@ def hold_lock_nonblocking(
 ) -> Iterator[int]:
     """Hold one contained stable-file lock, yielding its descriptor.
 
-    Containment is resolved before any directory is created. With
+    Containment is resolved before any directory is created, and the file is
+    opened through open_contained_directory's walk, so a directory swapped
+    for a symlink after the check is refused rather than followed. With
     ``create=False``, a missing file or directory is an error, never created.
     """
     path = Path(path)
@@ -260,7 +262,11 @@ def hold_lock_nonblocking(
     if create:
         target.parent.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
     flags = _LOCK_FLAGS if create else _LOCK_FLAGS & ~os.O_CREAT
-    lock_fd = os.open(str(target), flags, FILE_MODE)
+    dir_fd = open_contained_directory(path, root)
+    try:
+        lock_fd = os.open(path.name, flags, FILE_MODE, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
     try:
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

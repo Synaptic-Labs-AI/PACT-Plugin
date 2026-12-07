@@ -416,10 +416,10 @@ def is_wait_watcher_command(command: Any) -> bool:
 # --- the holder wait: one builder, one classifier ---------------------------
 
 # Blocks until the lock on the named file is released or the given number
-# of seconds passes, then returns.
+# of seconds passes, then exits 0 either way.
 _HOLDER_WAIT_CODE = (
-    "import fcntl,signal,sys;signal.alarm(int(sys.argv[2]));"
-    "fcntl.flock(open(sys.argv[1]),fcntl.LOCK_SH)"
+    "import fcntl,os,signal,sys;signal.signal(signal.SIGALRM,lambda*_:os._exit(0));"
+    "signal.alarm(int(sys.argv[2]));fcntl.flock(open(sys.argv[1]),fcntl.LOCK_SH)"
 )
 HOLDER_WAIT_MAX_SECONDS = 86400
 _HOLDER_WAIT_SHAPE = re.compile(

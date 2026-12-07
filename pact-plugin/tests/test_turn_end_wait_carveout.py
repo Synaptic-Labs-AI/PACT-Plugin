@@ -369,6 +369,9 @@ def _holder_wait_near_misses():
         "bound-expansion": emitted.rsplit(" ", 1)[0] + " $((3600))",
         "bound-huge": emitted.rsplit(" ", 1)[0] + " " + "9" * 5000,
         "code-without-alarm": emitted.replace("signal.alarm(int(sys.argv[2]));", "", 1),
+        "code-without-handler": emitted.replace(
+            "signal.signal(signal.SIGALRM,lambda*_:os._exit(0));", "", 1
+        ),
     }
 
 
@@ -385,6 +388,16 @@ def test_holder_wait_bound_spans_one_second_to_one_day():
     for seconds in (0, -1, 86401, True, "60", 1.5):
         with pytest.raises(ValueError):
             holder_wait_command(_LOCK, seconds)
+
+
+@pytest.mark.parametrize("seconds", [0, -1, 86401, True, False, "60", 1.5])
+def test_holder_wait_builder_refuses_a_bound_by_its_own_range_check(seconds):
+    """The builder's own type and range check refuses each bad bound, with
+    its own message, before the classifier backstop is reached."""
+    from shared.wait_target import holder_wait_command
+
+    with pytest.raises(ValueError, match="holder wait bound out of range"):
+        holder_wait_command(_LOCK, seconds)
 
 
 def test_holder_wait_builder_refuses_a_value_it_cannot_emit_safely():
