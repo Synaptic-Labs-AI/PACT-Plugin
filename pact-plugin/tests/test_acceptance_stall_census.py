@@ -768,7 +768,7 @@ FIXED_PINS = {
     ("OR", "A `LOCK UNAVAILABLE` line means"): "f5b67bc5901a5758",
     ("SK", "A `LOCK UNAVAILABLE` line means"): "f5b67bc5901a5758",
     ("CL", "a `git` read is counted only when the call itself asks for a program"): "d10d1c52ce4c6d01",
-    ("CL", "The count persists across turns until the user types a new prompt"): "13ed349731d34a15",
+    ("CL", "The count persists across turns until the user types a new prompt"): "0a7b63352d87f2a9",
     ("OR", "already covers exits 5 with `DUPLICATE`"): "c6c73b6083052f04",
     ("OR", "An already-delivered target exits 0 immediately"): "40d6fe5e892455b8",
     ("SK", "A `DUPLICATE` exit (exit code 5) means"): "a6ea9e927adb1e2d",
@@ -783,6 +783,8 @@ FIXED_PINS = {
     ("RB", "An already-present deliverable exits 0 immediately"): "3a41f9364737753d",
     ("RB", "must say that two non-resolution calls were already allowed"): "25fa604dd327878e",
     ("RB", "call is not told the stop;"): "a0d5b92678e1d3ab",
+    ("CL", "whose HANDOFF has not arrived"): "302024c43631d83e",
+    ("CL", "fails when either list and the gate"): "c8e7c9216a607cc5",
 }
 
 
@@ -2110,3 +2112,103 @@ def test_untyped_frame_resolves_no_team_without_a_sessions_directory(tmp_path, m
     assert may_resolve_a_team(frame) is False
     (tmp_path / "pact-sessions").mkdir()
     assert may_resolve_a_team(frame) is False
+
+
+# The free git and gh forms are written out twice: in short form in the
+# orchestrator and in full in the completion-authority protocol. Each list is
+# read from its sentence and compared, both ways, with the gate's own tables,
+# so a form the gate gains or drops, or one a file gains or drops, fails here.
+def _spans(text: str) -> list:
+    return re.findall(r"`([^`]+)`", text)
+
+
+def _git_forms(document: str, phrase: str) -> str:
+    text = DOCS[document].read_text(encoding="utf-8")
+    return _sentence(text, phrase)
+
+
+_GH_API_OPTIONS = {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"}
+# gh api options that change no method and send no body: each stays a read.
+_GH_API_READ_OPTIONS = (
+    "--jq .x", "-q .x", "-H Accept:x", "--header Accept:x", "--paginate",
+    "--slurp", "-i", "--include", "--silent", "--cache 1h", "--hostname h",
+    "-t {{.x}}", "--template {{.x}}", "-p p", "--preview p", "--verbose",
+)
+
+
+def _gh_api_clause(sentence: str) -> set:
+    clause = sentence[sentence.index("`gh api` with none of"):]
+    return set(_spans(clause.split(";")[0])) - {"gh api"}
+
+
+def test_free_git_and_gh_forms_in_the_protocol_match_the_gate():
+    import acceptance_stall_gate as gate
+
+    git = _git_forms("CA", "The `git` reads are").split(";")
+    verbs, prefixes = git[0].split("also after")
+    assert set(_spans(verbs)) - {"git"} == set(gate._GIT_READS)
+    assert set(_spans(prefixes)) == {"-C <dir>", "--no-pager"}
+    assert _spans(git[1]) == ["worktree list", "stash list"]
+    assert _spans(git[2])[0] == "config"
+    assert set(_spans(git[2])[1:]) == set(gate._GIT_CONFIG_READS)
+    listing = git[3]
+    assert _spans(listing.split("(")[0]) == sorted(gate._GIT_LIST_FLAGS, key=["branch", "remote", "tag"].index)
+    named = _spans(listing.split("(", 1)[1])
+    assert named[0] == "branch"
+    branch = []
+    for span in named[1:]:
+        if span.split()[0] in ("remote", "tag"):
+            break
+        branch.append(span)
+    assert set(branch) == set(gate._GIT_LIST_FLAGS["branch"])
+    others = [span.split() for span in named[1 + len(branch):]]
+    for verb in ("remote", "tag"):
+        assert {words[1] for words in others if words[0] == verb} == set(gate._GIT_LIST_FLAGS[verb])
+
+    gh = _git_forms("CA", "The `gh` reads are")
+    pairs = {tuple(span.split()) for span in _spans(gh.split("`gh api`")[0]) if span != "gh"}
+    assert pairs == {(group, verb) for group, verbs in gate._GH_READS.items() for verb in verbs}
+    assert _gh_api_clause(gh) == _GH_API_OPTIONS
+
+
+def test_free_git_and_gh_forms_in_the_orchestrator_match_the_gate():
+    """The orchestrator names each free subcommand in short form: every
+    name it gives is a read the gate makes free, and every subcommand the
+    gate makes free is named; the per-flag detail is the protocol's."""
+    import acceptance_stall_gate as gate
+
+    sentence = _git_forms("OR", "The free `git` forms are")
+    git_part, gh_part = sentence.split("the free `gh` forms are")
+    git = _spans(git_part)
+    assert {span.split()[0] for span in git if not span.startswith("-")} - {"git"} == (
+        set(gate._GIT_READS) | set(gate._GIT_LIST_FLAGS) | {"worktree", "stash", "config"}
+    )
+    config = [span for span in git if span.startswith("config") or span.startswith("--")]
+    assert {span.split()[-1] for span in config} <= set(gate._GIT_CONFIG_READS)
+    for span in git:
+        if " " in span or span in gate._GIT_READS or span in gate._GIT_LIST_FLAGS:
+            assert gate.read_only_command(f"git {span}"), span
+
+    listed = gh_part.split("`gh api`")[0]
+    spans = _spans(listed)
+    groups = [span for span in spans if span in gate._GH_READS]
+    verbs = [span for span in spans if " " not in span and span not in gate._GH_READS]
+    pairs = {tuple(span.split()) for span in spans if " " in span}
+    pairs |= {(group, verb) for group in groups for verb in verbs}
+    assert pairs == {(group, verb) for group, names in gate._GH_READS.items() for verb in names}
+    assert _gh_api_clause(gh_part) == _GH_API_OPTIONS
+
+
+@pytest.mark.parametrize("option", sorted(_GH_API_OPTIONS))
+def test_each_gh_api_option_the_lead_files_name_is_counted(option):
+    from acceptance_stall_gate import read_only_command
+
+    assert read_only_command("gh api repos/o/r") is True
+    assert read_only_command(f"gh api repos/o/r {option} x") is False
+
+
+@pytest.mark.parametrize("option", _GH_API_READ_OPTIONS)
+def test_a_gh_api_option_the_lead_files_do_not_name_stays_a_read(option):
+    from acceptance_stall_gate import read_only_command
+
+    assert read_only_command(f"gh api repos/o/r {option}") is True

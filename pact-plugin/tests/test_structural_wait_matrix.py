@@ -280,6 +280,58 @@ def test_wiring_with_an_added_missing_blocker_does_not_arm(
     assert arms == []
 
 
+def _complete_blocker(tmp_path, monkeypatch, pact_context, held, extra_blocker=False):
+    """The lead completes blocker X; work task W, in progress, lists X (and
+    with `extra_blocker` a still-open Y) in blockedBy. Returns the arm
+    advisories the completion emits."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    pact_context(team_name="test-team", session_id="test-session")
+    _seed_task(tmp_path, "test-team", "X", subject="blocker", status="completed",
+               owner="backend-coder", blocks=["W"])
+    if extra_blocker:
+        _seed_task(tmp_path, "test-team", "Y", subject="other blocker",
+                   status="pending", owner="backend-coder", blocks=["W"])
+    _seed_task(tmp_path, "test-team", "W", subject="implement hook core",
+               status="in_progress", owner="backend-coder",
+               blockedBy=["X", "Y"] if extra_blocker else ["X"], **held)
+    monkeypatch.setattr(tlg, "is_pact_specialist_owner", lambda *_a, **_k: True)
+    payload = {
+        "tool_name": "TaskUpdate",
+        "tool_input": {"taskId": "X", "status": "completed"},
+        "tool_response": {"task": {"id": "X", "blocks": ["W"]}},
+    }
+    return [msg for rule, msg in tlg.evaluate_lifecycle(payload) if rule == "wait_arm_supply"]
+
+
+def test_a_completed_blocker_re_arms_the_held_handoff_watch(
+    tmp_path, monkeypatch, pact_context
+):
+    """A blocker added mid-work ends the HANDOFF watch (exit 4); completing
+    that blocker tells the lead to arm it again for the held task."""
+    arms = _complete_blocker(tmp_path, monkeypatch, pact_context, {"metadata": {}})
+    assert len(arms) == 1, arms
+    assert "--task W" in arms[0] and "--predicate handoff" in arms[0], arms[0]
+
+
+def test_a_held_task_with_another_open_blocker_is_not_re_armed(
+    tmp_path, monkeypatch, pact_context
+):
+    arms = _complete_blocker(
+        tmp_path, monkeypatch, pact_context, {"metadata": {}}, extra_blocker=True
+    )
+    assert arms == []
+
+
+def test_a_held_task_that_already_delivered_is_not_re_armed(
+    tmp_path, monkeypatch, pact_context
+):
+    """The HANDOFF landed while the task was blocked: nothing is left to
+    watch, so the completion emits no arm line for it."""
+    held = {"metadata": {"handoff": {"produced": "p", "decisions": "d"}}}
+    arms = _complete_blocker(tmp_path, monkeypatch, pact_context, held)
+    assert arms == []
+
+
 def test_dispatch_shape_emits_a_live_predicate(tmp_path, monkeypatch, pact_context):
     """End-to-end at the teachback-gate dispatch shape: the pending-only
     branch's `teachback_submit` literal is registry-coupled too."""

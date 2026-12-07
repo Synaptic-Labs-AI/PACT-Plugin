@@ -1774,7 +1774,8 @@ def arm_candidates(
     with an owner: the task itself, TEACHBACK-READY for a teachback gate,
     else HANDOFF-READY. E3 a completion of X: every task X blocks (from the
     response record, the disk record, and a store scan for blockedBy naming
-    X), TEACHBACK-READY or else HANDOFF-READY with X counted as done. E4 a rejection in this write's
+    X), TEACHBACK-READY or else HANDOFF-READY with X counted as done and its
+    HANDOFF not yet present. E4 a rejection in this write's
     metadata: the written task, live only, predicate by rejection kind.
     Adding a blocker (addBlockedBy alone) can only make a task not ready;
     an addBlockedBy carried by an E1 or E2 write counts as open for it.
@@ -1874,9 +1875,12 @@ def arm_candidates(
                 claimed=True,
             ):
                 add(dependent, "teachback_submit", "blocker completed")
-            elif ready(
+            elif not handoff_present(
+                read_task_json(dependent, store_team, base_fallback=False)
+            ) and ready(
                 _handoff_ready, dependent, store_team, done, member_team=member_team
             ):
+                # A HANDOFF written while the task was blocked leaves nothing to watch.
                 add(dependent, "handoff", "blocker completed")
 
     metadata = tool_input.get("metadata")

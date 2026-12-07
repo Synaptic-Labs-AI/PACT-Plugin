@@ -1828,6 +1828,8 @@ def test_agent_id_presence_does_not_decide_the_role(seam):
     _allow(seam.invoke(role="plain"))
     state = json.loads(seam.state_path.read_text(encoding="utf-8"))
     assert state[""]["acceptance_stall"]["count"] == 2
+    # The in-process teammate id shape: the frame is still the lead's.
+    _terminal(seam.invoke(role="plain", extra={"agent_id": "acoder-1-0123456789abcdef"}))
 
 
 def test_local_lead_spellings_match_the_shared_set():
@@ -4497,6 +4499,57 @@ def test_a_line_that_is_not_a_typed_prompt_keeps_the_count(seam, line):
     assert seam.stall()["prompt"] == "p-1"
 
 
+def _bare_line(uuid: str, **extra) -> str:
+    """A typed prompt in a transcript that records no origin on any line."""
+    entry = {"type": "user", "uuid": uuid, "message": {"role": "user", "content": "do the next thing"}}
+    entry.update(extra)
+    return json.dumps(entry)
+
+
+def test_an_origin_less_typed_prompt_starts_the_count_again(seam):
+    path = _write_transcript(seam, [_bare_line("o-1")])
+    assert _calls(seam, path, 5) == FIVE
+    assert seam.stall()["prompt"] == "o-1"
+    _append(path, _bare_line("o-2"))
+    assert _calls(seam, path, 1) == ["allow"]
+    assert (seam.count(), seam.stall()["prompt"]) == (1, "o-2")
+
+
+def test_origin_less_text_in_a_transcript_that_records_origins_keeps_the_count(seam):
+    """The end read records an origin (here only a task notification's), so
+    a user line without one is not read as a prompt."""
+    path = _write_transcript(seam, [_NOT_A_PROMPT["task notification"]])
+    assert _calls(seam, path, 5) == FIVE
+    _append(path, _bare_line("o-1"))
+    assert _calls(seam, path, 1) == ["end"]
+    assert seam.stall()["prompt"] == ""
+
+
+_NOT_AN_ORIGIN_LESS_PROMPT = {
+    "teammate message": _NOT_A_PROMPT["teammate message"],
+    "teammate message after space": _bare_line("m-1", message={"content": " <teammate-message>x</teammate-message>"}),
+    "other session message": _NOT_A_PROMPT["other session message"],
+    "command output": _NOT_A_PROMPT["command output"],
+    "compaction summary": _NOT_A_PROMPT["compaction summary"],
+    "tool result": json.dumps({"type": "user", "uuid": "m-2", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "toolu_x", "content": "ok"}]}}),
+    "tool result with text": _bare_line("m-3", toolUseResult={"stdout": "ok"}),
+    "hook context": _bare_line("m-4", isMeta=True),
+    "sidechain prompt": _bare_line("m-5", isSidechain=True),
+    "prompt with no uuid": _bare_line(""),
+    "assistant text": _bare_line("m-6", type="assistant"),
+}
+
+
+@pytest.mark.parametrize("line", list(_NOT_AN_ORIGIN_LESS_PROMPT.values()), ids=list(_NOT_AN_ORIGIN_LESS_PROMPT))
+def test_an_origin_less_line_that_is_not_a_typed_prompt_keeps_the_count(seam, line):
+    path = _write_transcript(seam, [_bare_line("o-1")])
+    assert _calls(seam, path, 5) == FIVE
+    _append(path, line)
+    assert _calls(seam, path, 1) == ["end"]
+    assert seam.stall()["prompt"] == "o-1"
+
+
 def test_no_usable_transcript_path_gives_no_prompt():
     import acceptance_stall_gate as gate
 
@@ -4614,6 +4667,19 @@ def test_a_wrapper_call_after_a_new_prompt_is_not_told_the_stop(seam, line):
     _allow(_wrapper(seam, path))
     _allow(_wrapper(seam, path, "Poll"))
     assert _context(_wrapper(seam, path)).startswith(WRAPPER_UNDECIDED_PREFIX)
+    assert _calls(seam, path, 1) == ["allow"]
+
+
+@pytest.mark.parametrize("line", [_prompt_line("p-1"), _queued_line("q-1")], ids=["typed", "queued"])
+def test_a_wrapper_call_after_a_prompt_first_seen_under_a_stop_is_not_told_the_stop(seam, line):
+    """The stop recorded "" (no prompt in the end read), so the first prompt
+    seen after it is new: the wrapper call is not told the stop."""
+    path = _write_transcript(seam, [json.dumps({"type": "assistant", "uuid": "a-1"})])
+    assert _calls(seam, path, 5) == FIVE
+    assert seam.stall()["prompt"] == ""
+    assert _context(_wrapper(seam, path)).startswith(WRAPPER_STOPPED_PREFIX)
+    _append(path, line)
+    _allow(_wrapper(seam, path))
     assert _calls(seam, path, 1) == ["allow"]
 
 

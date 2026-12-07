@@ -1435,6 +1435,9 @@ def _entries_carrying(tail: bytes, needle: bytes):
             yield entry
 
 
+_OTHER_SESSION_PREFIX = "Another Claude session sent a message"
+
+
 def user_prompt(frame: dict) -> str | None:
     """The uuid of the newest prompt the user typed, read from the end of the
     transcript; "" when the end that was read holds none, and None when the
@@ -1442,7 +1445,9 @@ def user_prompt(frame: dict) -> str | None:
     or a prompt queued while the turn ran (an attachment line whose
     queued_command, in prompt mode, has a human origin): teammate messages,
     task notifications, hook context, tool results and compaction summaries
-    carry no such origin, and a line that cannot be read is skipped. The end
+    carry no such origin, and a line that cannot be read is skipped. When no
+    line of the end read carries an origin at all, a user line of plain text
+    counts (see _origin_less_prompt). The end
     read only moves forward, so a prompt first seen after a read that held
     none was typed after that read."""
     tail = _transcript_tail(frame)
@@ -1468,7 +1473,32 @@ def user_prompt(frame: dict) -> str | None:
             and entry["uuid"]
         ):
             return entry["uuid"]
+    if b'"origin"' not in tail:
+        # A transcript that records no origin on any line: a user line with
+        # text of its own counts, unless its shape is that of injected text.
+        for entry in _entries_carrying(tail, b'"user"'):
+            if _origin_less_prompt(entry):
+                return entry["uuid"]
     return ""
+
+
+def _origin_less_prompt(entry: dict) -> bool:
+    """A user line that carries no origin and reads as text the user typed:
+    not hook context, a sidechain, a compaction summary or a tool result, and
+    not text that opens with a tag or names another session."""
+    body = entry.get("message")
+    content = body.get("content") if isinstance(body, dict) else None
+    return (
+        entry.get("type") == "user"
+        and not entry.get("isMeta")
+        and not entry.get("isSidechain")
+        and not entry.get("isCompactSummary")
+        and "toolUseResult" not in entry
+        and isinstance(content, str)
+        and not content.lstrip().startswith(("<", _OTHER_SESSION_PREFIX))
+        and isinstance(entry.get("uuid"), str)
+        and bool(entry["uuid"])
+    )
 
 
 def assistant_message(frame: dict) -> str | None:
