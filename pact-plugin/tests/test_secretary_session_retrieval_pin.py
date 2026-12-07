@@ -7,12 +7,12 @@ Summary: pins the `### Host Session-Retrieval (When Available)` subsection to
          hit is a session/event pointer cited by session/event id, not a
          memory; a failed or unavailable search is reported as a search that
          could not be completed, never as an absence; pins whole operative
-         sentences -- the backstop, the stale/thin obligation and the
-         capability definition -- so the operative middle cannot change while
-         a fragment survives; pins each disclosure and no-tool surface by
-         slice, not only by a total count; and pins paragraph boundaries so an
-         appended exception sentence cannot weaken a rule it leaves textually
-         intact.
+         sentences -- the backstop, the stale/thin obligation, the capability
+         definition and the read-only instruction -- so the operative middle
+         cannot change while a fragment survives; pins each disclosure and
+         no-tool surface by slice with its own end boundary, not only by a
+         total count; and pins paragraph boundaries so an appended exception
+         sentence cannot weaken a rule it leaves textually intact.
 Used by: the suite. No module-level sys.path.insert -- path setup is
          conftest-owned; see tests/test_path_setup_pin.py.
 
@@ -46,10 +46,11 @@ binders put the middle inside the unit, and each has a deletion arm.
 
 PER-SURFACE, NOT A TOTAL. A total count stays green when a sentence moves from
 one surface to another. The disclosure and no-tool populations are therefore
-pinned per surface: each named surface is a unique anchor, its slice runs to
-the next anchor, and the sentence must occur once inside that slice. Each
-surface also has a deletion arm, so removing or moving one occurrence reds the
-surface that lost it.
+pinned per surface: each named surface has a unique anchor and its own end
+marker (the next numbered step, heading or section), the sentence must occur
+once inside that slice, and each surface has a deletion arm. A slice that ran
+only to the next surface's anchor would still contain a sentence moved into
+any intervening section; the per-surface end marker is what refuses that move.
 
 PARAGRAPH BOUNDARIES. The backstop sentence and its terminal clause must end
 their paragraph (the next content is a heading). The no-copy guard must be
@@ -58,13 +59,14 @@ sentence, and the stale/thin sentence by the addition sentence. An exception
 sentence appended after any of them reds even when the rule's own text is
 intact.
 
-NORMALISATION. Backticks are stripped, every em dash collapses to a space
-independently of the whitespace around it, and whitespace runs collapse, so a
-re-wrap at the dash or an inline-code change passes while a re-word fails.
-The em-dash rule is load-bearing for the failure clause: its live form is
-"could not be completed -- never as an absence of evidence", and the inversion
-"could not be completed -- as an absence of evidence" must remain
-distinguishable after normalisation. A spaced-only rule left "completed --\n
+NORMALISATION. Backticks are stripped; every em dash, en dash and the double
+hyphen "--" collapses to a space independently of the whitespace around it;
+and whitespace runs collapse. A re-wrap at a dash, a different dash spelling,
+or an inline-code change therefore passes while a re-word fails. The dash rule
+is load-bearing for the failure clause: its live form is "could not be
+completed -- never as an absence of evidence", and the inversion "could not be
+completed -- as an absence of evidence" must remain distinguishable after
+normalisation. A spaced-only rule left "completed --\n
 never" un-normalised and reddened the failure clause with no word changed.
 
 COUNTER-TEST BY REVERT (the in-module arms are the same mutations applied in
@@ -167,8 +169,10 @@ CLAUSES = (
 
 
 def _normalise(text: str) -> str:
-    """Strip backticks, collapse every em dash to a space, collapse runs."""
-    return " ".join(text.replace("`", "").replace("—", " ").split())
+    """Strip backticks, collapse em/en dashes and -- to a space, collapse runs."""
+    for dash in ("—", "–", "--"):
+        text = text.replace(dash, " ")
+    return " ".join(text.replace("`", "").split())
 
 
 def _text() -> str:
@@ -338,7 +342,7 @@ CALL_SITES = (
     ("handoff-multiple-missing",
      "Before alerting, check host session retrieval for the missing HANDOFFs"),
     ("task-file-gone",
-     "then check host session retrieval (see **Host Session-Retrieval**) before reporting the gap"),
+     "Report the gap only if neither the journal nor host session retrieval"),
     ("autonomy-critical-recovery",
      "No relevant memories found for critical recovery after checking host session retrieval"),
     ("autonomy-handoff-majority",
@@ -365,19 +369,27 @@ CALL_SITES = (
 # sentence and another gains it.
 DISCLOSURE = "When this agent has no session-retrieval tool, say so with the answer."
 
-# Surface anchors in document order. Each anchor is unique; a slice runs from
-# its own anchor to the next one, and the last runs to the end boundary.
+# Surface entries are (name, anchor, end marker), in document order. Each
+# anchor and end marker is unique. A slice runs from its anchor to its OWN end
+# marker -- the next numbered step, heading or section -- not to the next
+# surface's anchor, so a sentence moved into any intervening section leaves
+# the slice even while the whole-file total is unchanged.
 DISCLOSURE_SURFACES = (
     ("session-briefing",
-     "If no memories are found, check host session retrieval first"),
+     "If no memories are found, check host session retrieval first",
+     "6. **Self-complete the briefing task**"),
     ("specialist-queries",
-     "Before responding with a no-result or thin answer, check your own tool list for a host session-retrieval tool"),
+     "Before responding with a no-result or thin answer, check your own tool list for a host session-retrieval tool",
+     "**Boundaries**"),
     ("s4-fallback",
-     "If no patterns found, check host session retrieval for calibration evidence first"),
+     "If no patterns found, check host session retrieval for calibration evidence first",
+     "### Host Session-Retrieval (When Available)"),
     ("unknown-topic-row",
-     "| Specialist query about unknown topic |"),
+     "| Specialist query about unknown topic |",
+     "# WORKING MEMORY SYNC"),
     ("specialist-response-format",
-     "A hit from host session retrieval is cited in the same shape"),
+     "A hit from host session retrieval is cited in the same shape",
+     "# AUTONOMY CHARTER"),
 )
 # The population IS the surface list: a count cannot be bumped without the
 # surface that carries it.
@@ -385,17 +397,19 @@ EXPECTED_DISCLOSURES = len(DISCLOSURE_SURFACES)
 
 NO_TOOL_SURFACES = (
     ("session-briefing",
-     "If no memories are found, check host session retrieval first"),
+     "If no memories are found, check host session retrieval first",
+     "6. **Self-complete the briefing task**"),
     ("s4-fallback",
-     "If no patterns found, check host session retrieval for calibration evidence first"),
+     "If no patterns found, check host session retrieval for calibration evidence first",
+     "### Host Session-Retrieval (When Available)"),
     ("unknown-topic-row",
-     "| Specialist query about unknown topic |"),
+     "| Specialist query about unknown topic |",
+     "# WORKING MEMORY SYNC"),
     ("specialist-response-format",
-     "{If no results: check host session retrieval first"),
+     "{If no results: check host session retrieval first",
+     "# AUTONOMY CHARTER"),
 )
 EXPECTED_NO_TOOL_BRANCHES = len(NO_TOOL_SURFACES)
-
-SURFACES_END = "# AUTONOMY CHARTER"
 
 
 def _call_site_problems(normalised: str) -> list[tuple[str, str, str]]:
@@ -407,54 +421,52 @@ def _call_site_problems(normalised: str) -> list[tuple[str, str, str]]:
     ]
 
 
-def _surface_slices(normalised: str, surfaces, end_boundary: str):
-    """(name, start, end, slice) per surface, anchors unique and in order.
+def _surface_slices(normalised: str, surfaces):
+    """(name, start, end, slice) per surface, ending at its own boundary.
 
-    A slice runs from its own unique anchor to the next surface's anchor; the
-    last runs to `end_boundary`. Per-surface presence is what refuses a move:
-    a total count is unchanged when the sentence moves from one surface to
-    another, while the slices that lost and gained it both disagree.
+    The anchor and the end marker must each be unique, and the end marker must
+    follow the anchor. Ending at the surface's own boundary is what refuses a
+    move into an intervening section: an anchor-to-next-anchor slice would
+    still contain the sentence there.
     """
-    starts = []
-    for name, anchor in surfaces:
+    slices = []
+    for name, anchor, end_marker in surfaces:
         found = normalised.count(anchor)
         assert found == 1, (
             f"surface anchor for {name!r} occurs {found} times, expected "
             "exactly 1; the slice would not bind"
         )
-        starts.append(normalised.find(anchor))
-    assert starts == sorted(starts), "surface anchors are not in document order"
-    slices = []
-    for index, (name, _anchor) in enumerate(surfaces):
-        start = starts[index]
-        if index + 1 < len(starts):
-            end = starts[index + 1]
-        else:
-            end = normalised.find(end_boundary, start)
-            assert end != -1, f"lost the end boundary {end_boundary!r}"
+        found_end = normalised.count(end_marker)
+        assert found_end == 1, (
+            f"end marker for {name!r} occurs {found_end} times, expected "
+            "exactly 1; the slice would not bind"
+        )
+        start = normalised.find(anchor)
+        end = normalised.find(end_marker, start)
+        assert end != -1, f"lost the end marker {end_marker!r} for {name!r}"
         assert end > start, f"surface {name!r} slice is empty"
         slices.append((name, start, end, normalised[start:end]))
     return slices
 
 
 def _surface_problems(
-        normalised: str, surfaces, end_boundary: str, sentence: str,
+        normalised: str, surfaces, sentence: str,
 ) -> list[tuple[str, str, int]]:
     """(name, kind, found) for every surface whose slice does not hold one."""
     return [
         (name, "count", slice_text.count(sentence))
         for name, _start, _end, slice_text
-        in _surface_slices(normalised, surfaces, end_boundary)
+        in _surface_slices(normalised, surfaces)
         if slice_text.count(sentence) != 1
     ]
 
 
 def _without_one_in_surface(
-        normalised: str, surfaces, end_boundary: str, sentence: str, name: str,
+        normalised: str, surfaces, sentence: str, name: str,
 ) -> str:
     """Delete the sentence from one surface's slice, leaving the rest intact."""
     for surface_name, start, end, slice_text in _surface_slices(
-            normalised, surfaces, end_boundary):
+            normalised, surfaces):
         if surface_name != name:
             continue
         assert slice_text.count(sentence) == 1, (
@@ -513,7 +525,7 @@ def test_the_disclosure_sentence_total_is_five():
 
 def test_the_disclosure_sentence_occurs_on_every_expected_surface():
     problems = _surface_problems(
-        _normalised_file(), DISCLOSURE_SURFACES, SURFACES_END, DISCLOSURE)
+        _normalised_file(), DISCLOSURE_SURFACES, DISCLOSURE)
     assert problems == [], (
         f"{SECRETARY.name}: disclosure surface(s) not holding exactly one "
         f"copy: {problems}. A total count stays green when the sentence moves "
@@ -522,18 +534,18 @@ def test_the_disclosure_sentence_occurs_on_every_expected_surface():
 
 
 @pytest.mark.parametrize(
-    "name", [name for name, _ in DISCLOSURE_SURFACES],
-    ids=[name for name, _ in DISCLOSURE_SURFACES],
+    "name", [name for name, _anchor, _end in DISCLOSURE_SURFACES],
+    ids=[name for name, _anchor, _end in DISCLOSURE_SURFACES],
 )
 def test_disclosure_deletion_arm_each_surface_is_detected(name):
     """DELETION ARM: remove the sentence from one surface's slice and that
     surface must report zero copies even though the whole-file total falls."""
     normalised = _normalised_file()
     deleted = _without_one_in_surface(
-        normalised, DISCLOSURE_SURFACES, SURFACES_END, DISCLOSURE, name)
+        normalised, DISCLOSURE_SURFACES, DISCLOSURE, name)
     named = [
         p for p in _surface_problems(
-            deleted, DISCLOSURE_SURFACES, SURFACES_END, DISCLOSURE)
+            deleted, DISCLOSURE_SURFACES, DISCLOSURE)
         if p[0] == name
     ]
     assert named and named[0][1] == "count" and named[0][2] == 0, (
@@ -561,7 +573,7 @@ def test_the_no_tool_branch_total_is_four():
 
 def test_the_no_tool_branch_occurs_on_every_expected_surface():
     problems = _surface_problems(
-        _normalised_file(), NO_TOOL_SURFACES, SURFACES_END, NO_TOOL_BRANCH)
+        _normalised_file(), NO_TOOL_SURFACES, NO_TOOL_BRANCH)
     assert problems == [], (
         f"{SECRETARY.name}: no-tool surface(s) not holding exactly one copy: "
         f"{problems}. A surface that loses the branch leaves the agent "
@@ -570,18 +582,18 @@ def test_the_no_tool_branch_occurs_on_every_expected_surface():
 
 
 @pytest.mark.parametrize(
-    "name", [name for name, _ in NO_TOOL_SURFACES],
-    ids=[name for name, _ in NO_TOOL_SURFACES],
+    "name", [name for name, _anchor, _end in NO_TOOL_SURFACES],
+    ids=[name for name, _anchor, _end in NO_TOOL_SURFACES],
 )
 def test_no_tool_branch_deletion_arm_each_surface_is_detected(name):
     """DELETION ARM: remove the branch from one surface's slice and that
     surface must report zero copies even though the whole-file total falls."""
     normalised = _normalised_file()
     deleted = _without_one_in_surface(
-        normalised, NO_TOOL_SURFACES, SURFACES_END, NO_TOOL_BRANCH, name)
+        normalised, NO_TOOL_SURFACES, NO_TOOL_BRANCH, name)
     named = [
         p for p in _surface_problems(
-            deleted, NO_TOOL_SURFACES, SURFACES_END, NO_TOOL_BRANCH)
+            deleted, NO_TOOL_SURFACES, NO_TOOL_BRANCH)
         if p[0] == name
     ]
     assert named and named[0][1] == "count" and named[0][2] == 0, (
@@ -719,6 +731,7 @@ WHOLE_SENTENCES = (
     ("backstop", BACKSTOP_SENTENCE),
     ("stale-thin", STALE_THIN_SENTENCE),
     ("capability-definition", CAPABILITY_SENTENCE),
+    ("read-only", "Use those tools read-only."),
 )
 
 

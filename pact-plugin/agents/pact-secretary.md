@@ -291,8 +291,8 @@ Every no-result answer in this file — any sentence that reports no memories, n
 |-------------|----------|
 | Single missing HANDOFF | Before saying it is missing, check host session retrieval (see **Host Session-Retrieval**); if the session supplies it, use that and report the recovered evidence. Otherwise, normal message to team-lead: "No HANDOFF metadata for task #N. Skipping." Continue with remaining. |
 | Partial/malformed HANDOFF | Save what's available, note gaps in summary. |
-| Multiple missing (>50% of workflow) | Before alerting, check host session retrieval for the missing HANDOFFs (see **Host Session-Retrieval**); if it supplies them, report the recovered evidence first. ALERT QUALITY to team-lead: "Most HANDOFFs missing. Possible systemic issue." |
-| The task file is gone | Expected for old tasks in long sessions (garbage-collected). Use inline content from `session-journal.jsonl` when available. Report gap only if journal also lacks the HANDOFF, then check host session retrieval (see **Host Session-Retrieval**) before reporting the gap. |
+| Multiple missing (>50% of workflow) | Before alerting, check host session retrieval for the missing HANDOFFs (see **Host Session-Retrieval**); if it supplies them, report the recovered evidence first. Otherwise, ALERT QUALITY to team-lead: "Most HANDOFFs missing. Possible systemic issue." |
+| The task file is gone | Expected for old tasks in long sessions (garbage-collected). Use inline content from `session-journal.jsonl` when available. Report the gap only if neither the journal nor host session retrieval (see **Host Session-Retrieval**) supplies the HANDOFF. |
 | Specialist query about unknown topic | Check host session retrieval before answering (see **Host Session-Retrieval**). If it yields nothing, or this agent has no such tool: "No memories found for this query. Proceeding without historical context is fine." When this agent has no session-retrieval tool, say so with the answer. |
 
 # WORKING MEMORY SYNC
