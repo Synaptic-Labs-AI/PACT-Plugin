@@ -276,6 +276,55 @@ def test_the_census_sentence_counts_the_sessions_found_nowhere(tmp_path, monkeyp
     assert "and 0 from no recorded session" in refused["message"], refused
 
 
+@pytest.mark.parametrize("shape", ["gated, read on session evidence alone", "gated, unproven", "shared", "excluded"])
+def test_a_defaulted_target_refusal_names_the_flag_its_explicit_move_needs(tmp_path, monkeypatch, capfd, shape):
+    """A bucket whose move into this checkout's id needs
+    --from-another-repository (its moves are gated, it holds another
+    checkout's rows, or it was excluded) refuses a defaulted --to with advice
+    that names the flag beside an explicit --to, so following it once
+    succeeds. RED WHEN the advice says only to pass --to explicitly, which
+    the explicit-target gate then refuses."""
+    if shape == "gated, read on session evidence alone":
+        _pad_past_the_tail(_bucket(tmp_path, monkeypatch, contained=False, foreign_recorded=False))
+    elif shape == "shared":
+        _bucket(tmp_path, monkeypatch, contained=False, foreign_recorded=True)
+    else:
+        assert_outside_repository(tmp_path)
+        monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+        _fresh_scope_state()
+        monkeypatch.chdir(make_repo(tmp_path / "proj", remote=REMOTE))
+        _seed(tmp_path / "store.db", "proj", session_id="lost-session", memory_id="lost0001", path="src/lost.py")
+        if shape == "excluded":
+            # Recorded only at a same-named folder elsewhere.
+            elsewhere = tmp_path / "delivered" / "proj"
+            elsewhere.mkdir(parents=True)
+            seed_session_evidence(_config_root(tmp_path), elsewhere, "lost-session")
+        else:
+            other = tmp_path / "other"
+            other.mkdir()
+            _pad_past_the_tail(_reap(seed_session_evidence(
+                _config_root(tmp_path), other, "unrelated-session",
+                started_at=datetime.now(timezone.utc).isoformat(),
+            )))
+    _scopes, memory = _memory(tmp_path)
+    state = memory._legacy_scope_state
+    expected = {
+        "gated, read on session evidence alone": state["included_unverified"],
+        "gated, unproven": state["unproven"],
+        "shared": state["unproven"] and state["unproven_reason"] == "recorded_elsewhere",
+        "excluded": state["excluded"],
+    }[shape]
+    assert expected and memory._legacy_verdict.moves_gated == shape.startswith("gated"), state  # control
+    code, refused = _rekey(capfd, tmp_path)
+    assert code == 1 and refused["error"] == "REKEY_REFUSED", refused
+    assert refused["message"].endswith(
+        " Pass --to explicitly with --from-another-repository after confirming "
+        "the rows belong here. Nothing was moved."
+    ), refused
+    code, moved = _rekey(capfd, tmp_path, f"--to={OWN}", "--from-another-repository")
+    assert code == 0, moved
+
+
 def test_a_gated_bucket_with_no_unattributed_row_states_its_count_once(tmp_path, monkeypatch, capfd, caplog):
     """An unproven bucket whose only memory came from a session found nowhere
     while a ledger is cut: the read's notice states that count, so a dry run

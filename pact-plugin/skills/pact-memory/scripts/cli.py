@@ -1895,6 +1895,16 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             else "unproven" if state.get("unproven")
             else "unverified"
         )
+    # THE EXPLICIT-TARGET GATE below refuses to move the legacy bucket into
+    # this checkout's id without --from-another-repository in these cases, so
+    # a defaulted-target refusal names the flag in exactly these.
+    shared_legacy = (
+        legacy_verdict == "unproven" and state.get("unproven_reason") in SHARED_BUCKET_REASONS
+    )
+    gated_legacy = legacy_verdict is not None and getattr(
+        getattr(memory, "_legacy_verdict", None), "moves_gated", False
+    )
+    legacy_needs_flag = shared_legacy or legacy_verdict == "excluded" or gated_legacy
     if target_defaulted:
         if not to_id or not is_canonical(to_id):
             # No canonical identity resolves, so there is no defensible target:
@@ -2046,6 +2056,13 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 if sessions is not None
                 else ""
             )
+            next_step = (
+                " Pass --to explicitly with --from-another-repository after "
+                "confirming the rows belong here. Nothing was moved."
+                if legacy_needs_flag
+                else " Pass --to explicitly after confirming the rows belong "
+                "here. Nothing was moved."
+            )
             if cause is None:
                 # READ HERE, BUT NOT PLACED WHOLE: admitted on session evidence
                 # alone (`included_unverified`; only a `verified` bucket takes
@@ -2056,9 +2073,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                     escape_for_envelope(
                         f"--from={from_id!r} is read here on session evidence "
                         "alone: no file row places it here, so a defaulted --to "
-                        f"cannot claim the whole bucket.{census} "
-                        "Pass --to explicitly after confirming the rows belong "
-                        "here. Nothing was moved."
+                        f"cannot claim the whole bucket.{census}{next_step}"
                     ),
                 )
             reading = (
@@ -2068,9 +2083,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 "REKEY_REFUSED",
                 escape_for_envelope(
                     f"--from={from_id!r} {reading}: {cause}, so it is not "
-                    f"read here and a defaulted --to cannot claim it.{census} "
-                    "Pass --to explicitly after confirming the rows belong "
-                    "here. Nothing was moved."
+                    f"read here and a defaulted --to cannot claim it.{census}{next_step}"
                 ),
             )
 
@@ -2114,7 +2127,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         and from_as_id != own_id
     ):
         candidate = state.get("candidate")
-        if legacy_verdict == "unproven" and state.get("unproven_reason") in SHARED_BUCKET_REASONS:
+        if shared_legacy:
             foreign_source = (
                 "holds rows placed in another checkout too ("
                 + _unproven_cause(
@@ -2129,9 +2142,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             foreign_source = (
                 "was excluded for this checkout (" + _excluded_cause(state, from_id) + ")"
             )
-        elif legacy_verdict is not None and getattr(
-            getattr(memory, "_legacy_verdict", None), "moves_gated", False
-        ):
+        elif gated_legacy:
             # NOTHING PROVES THESE ROWS FOREIGN, nothing proves them this
             # checkout's: the move waits for the user's approval.
             maybe_foreign = True
