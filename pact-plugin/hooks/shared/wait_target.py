@@ -47,7 +47,7 @@ Public surface:
   the ONE builder of the watcher arm command every emitter uses.
 - is_wait_watcher_command(command) — the ONE classifier of a running
   watcher's command text; it accepts every form arm_command emits.
-- holder_wait_command(lock_path), is_holder_wait_command(command) — the
+- holder_wait_command(lock_path, seconds), is_holder_wait_command(command) — the
   builder and the classifier of the command a DUPLICATE line gives a reader
   who did not arm the running watcher.
 - wait_identity(input_data) — the ONE source of an arm command's store
@@ -415,31 +415,60 @@ def is_wait_watcher_command(command: Any) -> bool:
 
 # --- the holder wait: one builder, one classifier ---------------------------
 
-# Blocks until the lock on the named file is released, then returns.
-_HOLDER_WAIT_CODE = "import fcntl,sys;fcntl.flock(open(sys.argv[1]),fcntl.LOCK_SH)"
+# Blocks until the lock on the named file is released or the given number
+# of seconds passes, then returns.
+_HOLDER_WAIT_CODE = (
+    "import fcntl,signal,sys;signal.alarm(int(sys.argv[2]));"
+    "fcntl.flock(open(sys.argv[1]),fcntl.LOCK_SH)"
+)
+HOLDER_WAIT_MAX_SECONDS = 86400
 _HOLDER_WAIT_SHAPE = re.compile(
     _LEAD_IN + _PYTHON
-    + rf"-c[ \t]+(?P<code>{_WORD})[ \t]+(?P<lock>{_WORD})"
+    + rf"-c[ \t]+(?P<code>{_WORD})[ \t]+(?P<lock>{_WORD})[ \t]+(?P<bound>{_WORD})"
     + _LEAD_OUT,
     re.ASCII,
 )
+_HOLDER_WAIT_BOUND = re.compile(r"[1-9][0-9]{0,4}\Z", re.ASCII)
 _WATCHER_LOCK_NAME = re.compile(r"wait-[0-9a-f]{64}\.lock\Z")
+_HOLDER_WAIT_PATH_MAX_BYTES = 4096
 
 
-def holder_wait_command(lock_path: object) -> str:
-    """A command that returns when the watcher holding `lock_path` exits.
+def holder_wait_command(lock_path: object, seconds: int) -> str:
+    """A command that returns when the watcher holding `lock_path` exits,
+    or after `seconds` (1 to HOLDER_WAIT_MAX_SECONDS), whichever is first.
     Run as a tracked background task it gives its launcher the wake the
     holder's own exit gives only to the agent that armed the holder. It
     waits on the held lock itself, so it works when the holder's pid
-    cannot be read."""
-    return f"python3 -c {_arg(_HOLDER_WAIT_CODE)} {_arg(lock_path)}"
+    cannot be read; the bound stops it following a later watcher that
+    takes the lock after the holder exits.
+
+    Raises ValueError rather than emit a command is_holder_wait_command
+    would not accept: a bound that is not an int in range, a lock path
+    longer than _HOLDER_WAIT_PATH_MAX_BYTES or holding a control character,
+    or one that is not a watcher lock file in a shell-inert word."""
+    if (
+        not isinstance(seconds, int)
+        or isinstance(seconds, bool)
+        or not 1 <= seconds <= HOLDER_WAIT_MAX_SECONDS
+    ):
+        raise ValueError(f"holder wait bound out of range: {seconds!r}")
+    path = str(lock_path)
+    if len(path.encode("utf-8", "surrogateescape")) > _HOLDER_WAIT_PATH_MAX_BYTES:
+        raise ValueError("holder wait lock path too long")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in path):
+        raise ValueError(f"holder wait lock path holds a control character: {path!r}")
+    command = f"python3 -c {_arg(_HOLDER_WAIT_CODE)} {_arg(path)} {seconds}"
+    if not is_holder_wait_command(command):
+        raise ValueError(f"holder wait lock path not a watcher lock: {path!r}")
+    return command
 
 
 def is_holder_wait_command(command: Any) -> bool:
     """True iff `command` IS the holder wait holder_wait_command builds:
-    python3 running exactly that code on one watcher lock file, each of the
-    two values one shell-inert word, inside the same wrapper the watcher
-    shape admits and nothing else."""
+    python3 running exactly that code on one watcher lock file with a
+    decimal bound of 1 to HOLDER_WAIT_MAX_SECONDS seconds, each of the three
+    values one shell-inert word, inside the same wrapper the watcher shape
+    admits and nothing else."""
     if not isinstance(command, str):
         return False
     match = _HOLDER_WAIT_SHAPE.match(command)
@@ -449,10 +478,13 @@ def is_holder_wait_command(command: Any) -> bool:
         code, lock = shlex.split(match.group("code")), shlex.split(match.group("lock"))
     except ValueError:
         return False
+    bound = match.group("bound")
     return (
         code == [_HOLDER_WAIT_CODE]
         and len(lock) == 1
         and _WATCHER_LOCK_NAME.match(os.path.basename(lock[0])) is not None
+        and _HOLDER_WAIT_BOUND.match(bound) is not None
+        and int(bound) <= HOLDER_WAIT_MAX_SECONDS
     )
 
 

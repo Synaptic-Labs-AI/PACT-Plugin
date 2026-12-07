@@ -22,6 +22,8 @@ import json
 import os
 import subprocess
 from pathlib import Path
+
+import pytest
 from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).resolve().parent.parent / "hooks"
@@ -280,11 +282,11 @@ def test_in_process_teammate_watcher_still_counts(tmp_path, monkeypatch):
 _LOCK = "/home/u/.claude/pact-filler-state/wait-" + "ab" * 32 + ".lock"
 
 
-def _holder_wait(lock_path=_LOCK):
+def _holder_wait(lock_path=_LOCK, seconds=3600):
     """The command pact_wait prints, built by the shared builder itself."""
     from shared.wait_target import holder_wait_command
 
-    return holder_wait_command(lock_path)
+    return holder_wait_command(lock_path, seconds)
 
 
 def test_holder_wait_does_not_block_lead_or_separate_process_teammate(tmp_path):
@@ -346,8 +348,8 @@ def _holder_wait_near_misses():
         "composed-and": emitted + " && true",
         "redirect": emitted + " > /tmp/x",
         "extra-argument": emitted + " extra",
-        "not-a-watcher-lock": _holder_wait("/home/u/.claude/pact-filler-state/other.lock"),
-        "short-digest": _holder_wait("/home/u/wait-abcd.lock"),
+        "not-a-watcher-lock": emitted.replace("wait-" + "ab" * 32 + ".lock", "other.lock"),
+        "short-digest": emitted.replace("ab" * 32, "abcd"),
         "expansion-in-path": emitted.replace("/home/u", '"$(id)"'),
         "newline-then-command": emitted + "\ntrue",
         "other-interpreter": emitted.replace("python3", "/usr/bin/env python3", 1),
@@ -356,8 +358,55 @@ def _holder_wait_near_misses():
         "cd-then-composed": "cd /repo && true; " + emitted,
         "redirect-other": emitted + " 2>/tmp/x",
         "tab-inside-the-code": emitted.replace("import fcntl", "import\tfcntl"),
-        "no-lock-argument": emitted.rsplit(" ", 1)[0],
+        "no-bound": emitted.rsplit(" ", 1)[0],
+        "no-lock-argument": emitted.replace(" " + _LOCK, "", 1),
+        "bound-zero": emitted.rsplit(" ", 1)[0] + " 0",
+        "bound-over-a-day": emitted.rsplit(" ", 1)[0] + " 86401",
+        "bound-leading-zero": emitted.rsplit(" ", 1)[0] + " 03600",
+        "bound-signed": emitted.rsplit(" ", 1)[0] + " +3600",
+        "bound-fraction": emitted.rsplit(" ", 1)[0] + " 3600.5",
+        "bound-quoted": emitted.rsplit(" ", 1)[0] + " '3600'",
+        "bound-expansion": emitted.rsplit(" ", 1)[0] + " $((3600))",
+        "bound-huge": emitted.rsplit(" ", 1)[0] + " " + "9" * 5000,
+        "code-without-alarm": emitted.replace("signal.alarm(int(sys.argv[2]));", "", 1),
     }
+
+
+def test_holder_wait_bound_spans_one_second_to_one_day():
+    """The builder takes a bound of 1 to 86400 seconds, the classifier
+    accepts exactly what it builds at each end, and the builder refuses a
+    bound outside that range rather than print one the gate would count."""
+    from shared.wait_target import holder_wait_command, is_holder_wait_command
+
+    for seconds in (1, 86400):
+        command = holder_wait_command(_LOCK, seconds)
+        assert command.endswith(f" {seconds}")
+        assert is_holder_wait_command(command), seconds
+    for seconds in (0, -1, 86401, True, "60", 1.5):
+        with pytest.raises(ValueError):
+            holder_wait_command(_LOCK, seconds)
+
+
+def test_holder_wait_builder_refuses_a_value_it_cannot_emit_safely():
+    """The builder refuses, rather than prints, a lock path that is over
+    4096 bytes, holds a control character, or is not a watcher lock file; a
+    path of exactly 4096 bytes is built and classified."""
+    from shared.wait_target import holder_wait_command, is_holder_wait_command
+
+    name = "/wait-" + "ab" * 32 + ".lock"
+    longest = "/" + "d" * (4096 - len(name) - 1) + name
+    assert len(longest.encode()) == 4096
+    assert is_holder_wait_command(holder_wait_command(longest, 60))
+    for lock_path in (
+        "/" + "d" * (4097 - len(name) - 1) + name,
+        "/home/u/.claude/pact-filler-state/other.lock",
+        "/home/u/wait-abcd.lock",
+        "/home/u/pact-filler-state" + name + "/",
+        "/home/u/new\nline" + name,
+        "/home/u/nul\x00" + name,
+    ):
+        with pytest.raises(ValueError):
+            holder_wait_command(lock_path, 60)
 
 
 def test_holder_wait_near_misses_still_block_the_lead(tmp_path):

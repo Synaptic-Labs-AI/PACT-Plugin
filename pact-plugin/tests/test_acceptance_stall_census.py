@@ -802,7 +802,7 @@ FIXED_PINS = {
     ("CL", "--git-completion-helper-all` prints for these commands"): "5c445886fba65c7e",
     ("CL", "`git remote` alone, `git branch` and `tag` listing"): "93c992f48d7fc340",
     ("CL", "prints for a `gh` read is in a table"): "0d0bafebd8dc30ea",
-    ("CL", "The claim gate decides each blocker through the same shared check"): "06baf30a2f7ff34e",
+    ("CL", "The claim gate decides each blocker through the same shared check"): "8e930eefbcd1bc53",
     ("CL", "A teachback on a task the lead owns"): "94468ce9a0b27354",
     ("CL", "or row in a teammate registry of at most 1 MiB"): "bbc0fced2dbdd030",
 }

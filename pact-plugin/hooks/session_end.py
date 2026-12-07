@@ -1388,8 +1388,10 @@ def cleanup_old_filler_state(
 
     Returns:
         (reaped, skipped) — `reaped` counts attempted unlinks,
-        `skipped` counts live watcher locks and regular files whose lock,
-        identity, or age probe failed.
+        `skipped` counts live watcher locks, watcher-lock names that are no
+        regular file (a directory or a symlink, also one found so under
+        the lock), and regular files whose lock, identity, or age probe
+        failed.
     """
     if state_base_dir is None:
         state_base_dir = os.path.join(
@@ -1406,11 +1408,15 @@ def cleanup_old_filler_state(
         for entry in base.iterdir():
             # Skip symlinks (live or dangling) — same lstat-first
             # discipline as cleanup_old_teams; see its comment.
-            if entry.is_symlink():
+            is_watcher_lock = (
+                entry.name.startswith("wait-") and entry.name.endswith(".lock")
+            )
+            if entry.is_symlink() or not entry.is_file():
+                # A watcher lock name that is no regular file is left alone
+                # and counted; any other such entry is left alone silently.
+                skipped += is_watcher_lock
                 continue
-            if not entry.is_file():
-                continue
-            if entry.name.startswith("wait-") and entry.name.endswith(".lock"):
+            if is_watcher_lock:
                 try:
                     unlocked_age_days = (
                         time.time() - entry.stat(follow_symlinks=False).st_mtime
@@ -1425,6 +1431,7 @@ def cleanup_old_filler_state(
                         if not stat.S_ISREG(locked.st_mode) or not stat.S_ISREG(
                             current.st_mode
                         ):
+                            skipped += 1
                             continue
                         if (locked.st_dev, locked.st_ino) != (
                             current.st_dev,

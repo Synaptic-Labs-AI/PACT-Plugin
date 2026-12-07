@@ -1022,15 +1022,17 @@ def test_outlet_checks_bite_on_bad_tables():
 
 
 # Every hook decides whether a blocker is closed through the one shared check,
-# shared/task_utils.open_blocker_ids. The census flags, in each function of a
-# hooks module and at module level, a comparison that reads .get("status") or
+# shared/task_utils.open_blocker_ids. In each function of a hooks module and at
+# module level the census flags: a comparison that reads .get("status") or
 # ["status"] on a value reached from a blockedBy or addBlockedBy constant
-# (through assignments, for loops and comprehensions in that function), or
-# that names a variable assigned from such a read there; and a call, with such
-# a value as an argument, to a function of any hooks module that compares a
-# parameter's status in either way. It does not follow a value through a
-# function's return, through an attribute or container another function sets,
-# or into a helper that is reached only through another helper.
+# (through assignments, for loops and comprehensions in that scope); a
+# comparison that names a local assigned from such a read there; and a call
+# that passes such a value to a function of any hooks module that compares a
+# parameter's status in either way, called by its name, through a module
+# attribute (module.name) or under an import alias (from m import name as
+# other). It does not follow a value through a function's return,
+# through an attribute or container another function sets, or into a helper
+# reached only through another helper.
 _BLOCKER_KEYS = {"blockedBy", "addBlockedBy"}
 _SHARED_BLOCKER_CHECKS = {("shared/task_utils.py", "open_blocker_ids")}
 
@@ -1055,6 +1057,25 @@ def _status_read_owner(node):
     return None
 
 
+def _called_name(func) -> str | None:
+    """The function name a call names: f(...) or module.f(...)."""
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def _import_aliases(tree) -> dict:
+    """Each name a from-import binds under `as`, mapped to the name it
+    imports."""
+    return {
+        alias.asname: alias.name
+        for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+        for alias in node.names if alias.asname
+    }
+
+
 def _stored_names(target) -> set:
     return {
         n.id for n in ast.walk(target)
@@ -1062,11 +1083,14 @@ def _stored_names(target) -> set:
     }
 
 
-def _blocker_status_compares(scope, seeds=frozenset(), helpers=frozenset()) -> list:
+def _blocker_status_compares(
+    scope, seeds=frozenset(), helpers=frozenset(), aliases=None,
+) -> list:
     """The line of each comparison in scope that reads the status of a value
     reached from a blockedBy or addBlockedBy value, or from a name in seeds,
     or names a variable holding such a status; and of each call to a name in
-    helpers that passes such a value."""
+    helpers, or to an alias in aliases of one, that passes such a value."""
+    aliases = aliases or {}
     flows = []
     for node in ast.walk(scope):
         if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
@@ -1104,8 +1128,8 @@ def _blocker_status_compares(scope, seeds=frozenset(), helpers=frozenset()) -> l
     for node in ast.walk(scope):
         if isinstance(node, ast.Compare) and (reads_status(node) or _names(node) & statuses):
             lines.add(node.lineno)
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id in helpers
+        elif (isinstance(node, ast.Call)
+                and aliases.get(_called_name(node.func), _called_name(node.func)) in helpers
                 and any(reached(arg) for arg in [*node.args, *(k.value for k in node.keywords)])):
             lines.add(node.lineno)
     return sorted(lines)
@@ -1142,8 +1166,9 @@ def _blocker_checks_under(hooks: Path) -> dict:
             (node.name, node) for node in ast.walk(tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         ]
+        aliases = _import_aliases(tree)
         for name, scope in scopes:
-            lines = _blocker_status_compares(scope, helpers=helpers)
+            lines = _blocker_status_compares(scope, helpers=helpers, aliases=aliases)
             if lines:
                 found[(relative, name)] = lines
     return found
@@ -1158,9 +1183,9 @@ def test_every_hook_decides_a_blocker_through_the_shared_check():
 
 def _census_of(source: str) -> dict:
     tree = ast.parse(source)
-    helpers = _status_helpers([tree])
+    helpers, aliases = _status_helpers([tree]), _import_aliases(tree)
     return {
-        node.name: _blocker_status_compares(node, helpers=helpers)
+        node.name: _blocker_status_compares(node, helpers=helpers, aliases=aliases)
         for node in tree.body
         if isinstance(node, ast.FunctionDef)
     }
@@ -1239,9 +1264,30 @@ def test_the_blocker_census_follows_a_helper_into_another_module(tmp_path):
         "LEFT = [closed(blocker=t) for t in TASKS['addBlockedBy']]\n",
         encoding="utf-8",
     )
+    (hooks / "other.py").write_text(
+        "from shared import closed as rules\n"
+        "\n"
+        "def unblocked(task, lookup):\n"
+        "    return all(rules.closed(blocker=lookup(bid)) for bid in task['blockedBy'])\n",
+        encoding="utf-8",
+    )
+    (hooks / "aliased.py").write_text(
+        "from shared.closed import closed as done\n"
+        "import shared.closed as rules\n"
+        "\n"
+        "def unblocked(task, lookup):\n"
+        "    return all(done(lookup(bid)) for bid in task['blockedBy'])\n"
+        "\n"
+        "def unblocked_too(task, lookup):\n"
+        "    return all(rules.closed(blocker=lookup(bid)) for bid in task['blockedBy'])\n",
+        encoding="utf-8",
+    )
     assert _blocker_checks_under(hooks) == {
         ("gate.py", "unblocked"): [4],
         ("gate.py", "<module>"): [6],
+        ("other.py", "unblocked"): [4],
+        ("aliased.py", "unblocked"): [5],
+        ("aliased.py", "unblocked_too"): [8],
     }
 
 

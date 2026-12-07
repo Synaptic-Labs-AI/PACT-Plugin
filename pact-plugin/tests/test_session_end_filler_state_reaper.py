@@ -89,6 +89,22 @@ def test_unexpected_entries_are_skipped_silently(tmp_path):
     assert outside.exists()
 
 
+def test_a_watcher_lock_name_that_is_no_regular_file_counts_as_skipped(tmp_path):
+    """A directory or a symlink at a watcher-lock name is left alone and
+    counted as skipped, stale or not."""
+    root = tmp_path / "pact-filler-state"
+    outside = _touch(tmp_path / "outside", "target", age_days=40)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "wait-dir.lock").mkdir()
+    (root / "wait-link.lock").symlink_to(outside)
+    (root / "wait-dangling.lock").symlink_to(tmp_path / "missing")
+    reaped, skipped = cleanup_old_filler_state(state_base_dir=str(root))
+    assert (reaped, skipped) == (0, 3)
+    assert (root / "wait-dir.lock").is_dir()
+    assert (root / "wait-link.lock").is_symlink() and outside.exists()
+    assert (root / "wait-dangling.lock").is_symlink()
+
+
 def test_missing_root_is_a_noop(tmp_path):
     assert cleanup_old_filler_state(
         state_base_dir=str(tmp_path / "nothing-here")
@@ -175,6 +191,30 @@ def test_replaced_watcher_lock_identity_is_not_unlinked(tmp_path, monkeypatch):
     assert cleanup_old_filler_state(state_base_dir=str(root)) == (0, 1)
     assert stale.exists()
     assert stale.stat().st_mtime > time.time() - 2 * 86400
+
+
+def test_lock_file_no_longer_regular_under_the_lock_counts_as_skipped(
+    tmp_path, monkeypatch
+):
+    """The lock file's name turns into a symlink between the reaper's age
+    probe and its lock: the entry is left alone and counted as skipped."""
+    root = tmp_path / "pact-filler-state"
+    stale = _touch(root, "wait-swapped.lock", age_days=40)
+    target = _touch(tmp_path / "elsewhere", "target", age_days=40)
+    original = state_file.hold_lock_nonblocking
+
+    @contextmanager
+    def symlink_after_lock(path, base, **kwargs):
+        with original(path, base, **kwargs) as lock_fd:
+            path.unlink()
+            path.symlink_to(target)
+            yield lock_fd
+
+    monkeypatch.setattr(
+        session_end.state_file, "hold_lock_nonblocking", symlink_after_lock
+    )
+    assert cleanup_old_filler_state(state_base_dir=str(root)) == (0, 1)
+    assert stale.is_symlink() and target.exists()
 
 
 def _spy_on_lock(monkeypatch):

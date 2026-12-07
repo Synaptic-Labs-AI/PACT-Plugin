@@ -1110,8 +1110,9 @@ def test_exempt_and_unclaimed_gates_are_not_pending(seam, monkeypatch):
     "owner", ["team-lead", "main", f"team-lead@{TEAM}", f"main@{TEAM}", " team-lead "]
 )
 def test_a_teachback_the_lead_owns_never_starts_a_stall(seam, owner):
-    """A teachback task the lead owns is not pending: its accept, its delete
-    and a rejection on it are not counted, and no other call is either."""
+    """With no teammate teachback pending, a teachback task the lead owns
+    starts no stall: it is not pending itself, so its accept, its delete, a
+    rejection on it and every other call leave the count at zero."""
     for path in seam.tasks_dir.glob("10*.json"):
         path.unlink()
     seam.write_task({
@@ -1131,6 +1132,64 @@ def test_a_teachback_the_lead_owns_never_starts_a_stall(seam, owner):
     _allow(seam.invoke("TaskUpdate", seam.reject_input("109")))
     _allow(seam.invoke("TaskUpdate", seam.accept_input("109")))
     _allow(seam.invoke("TaskUpdate", seam.delete_input("109")))
+    assert seam.count() == 0
+
+
+@pytest.mark.parametrize("decision", ["reject", "accept", "delete"])
+@pytest.mark.parametrize("owner", ["team-lead", f"main@{TEAM}"])
+def test_the_lead_deciding_its_own_teachback_counts_while_teammates_wait(
+    seam, owner, decision
+):
+    """While teammate teachbacks are pending, the lead's accept, rejection
+    and delete on a teachback it owns are counted, as any TaskUpdate on a
+    task the lead owns is, and leave no wake credit."""
+    seam.write_task({
+        "id": "109",
+        "subject": "team-lead: TEACHBACK for own work",
+        "status": "in_progress",
+        "owner": owner,
+        "metadata": {"teachback_submit": _submission()},
+    })
+    _allow(seam.invoke("TaskUpdate", getattr(seam, f"{decision}_input")("109")))
+    assert seam.count() == 1
+    assert "109" not in seam.section().get("acceptance_wakes", {})
+
+
+@pytest.mark.parametrize("target", ["name", "agent-id"])
+@pytest.mark.parametrize("lead", [f"team-lead@{TEAM}", f"main@{TEAM}"])
+def test_stopping_the_lead_is_no_free_teammate_stop(seam, lead, target):
+    """With teammate teachbacks pending and no stop in force, a TaskStop
+    aimed at the lead, by name@team or by its agent id, is counted."""
+    config = seam.config / "teams" / TEAM / "config.json"
+    value = json.loads(config.read_text(encoding="utf-8"))
+    value["members"].append({"name": lead, "agentId": "lead-agent-id"})
+    _write_json(config, value)
+    task_id = lead if target == "name" else "lead-agent-id"
+    _allow(seam.invoke("TaskStop", {"task_id": task_id}))
+    assert seam.count() == 1
+
+
+@pytest.mark.parametrize("owner", ["main-coder", "team-lead-2", "team-leader", f"team-leader@{TEAM}"])
+def test_a_teammate_named_like_the_lead_is_still_a_teammate(seam, owner):
+    """A name that only starts with team-lead or main is a teammate's: its
+    teachback is pending, the lead's accept on it is a decision with a wake
+    credit, and stopping it is a free teammate stop."""
+    seam.write_task({
+        "id": "110",
+        "subject": "teammate: TEACHBACK",
+        "status": "in_progress",
+        "owner": owner,
+        "metadata": {"teachback_submit": _submission()},
+    })
+    import acceptance_stall_gate
+
+    assert "110" in [
+        entry.task_id for entry in acceptance_stall_gate.pending_teachbacks(
+            TEAM, TEAM, tasks_base_dir=str(seam.config / "tasks")
+        )
+    ]
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("110")))
+    assert "110" in seam.section()["acceptance_wakes"]
     assert seam.count() == 0
 
 
@@ -2556,6 +2615,10 @@ def test_authority_call_repeated_after_it_landed_is_an_ordinary_call(
         {"taskId": "301", "metadata": {"note": "x"}},
         {"taskId": "302", "status": "completed"},
         {"taskId": "303", "status": "completed"},
+        {"taskId": "304", "status": "completed"},
+        {"taskId": "304", "metadata": {"note": "x"}},
+        {"taskId": "305", "status": "completed"},
+        {"taskId": "305", "metadata": {"note": "x"}},
         {"taskId": "999", "status": "completed"},
         {"status": "completed"},
     ],
@@ -2563,14 +2626,18 @@ def test_authority_call_repeated_after_it_landed_is_an_ordinary_call(
         "claim", "back-to-pending", "delete-a-work-task", "reassign", "rename",
         "add-blocker", "empty-metadata", "metadata-not-an-object",
         "lead-owned-complete", "lead-owned-note", "main-owned", "unowned",
-        "no-such-task", "no-task-id",
+        "lead-at-team-complete", "lead-at-team-note", "main-at-team-complete",
+        "main-at-team-note", "no-such-task", "no-task-id",
     ],
 )
 def test_task_updates_outside_completion_authority_stay_contained(seam, tool_input):
     """Only a completion, a rejection or another metadata write on a task a
     TEAMMATE owns is the lead's completion-authority work."""
     _work_delivered(seam)
-    for task_id, owner in (("301", "team-lead"), ("302", "main"), ("303", "")):
+    for task_id, owner in (
+        ("301", "team-lead"), ("302", "main"), ("303", ""),
+        ("304", f"team-lead@{TEAM}"), ("305", f"main@{TEAM}"),
+    ):
         seam.write_task({
             "id": task_id, "subject": "feature task", "status": "in_progress",
             "owner": owner, "metadata": {"handoff": dict(_HANDOFF)},
@@ -3015,11 +3082,15 @@ def test_teachback_task_whose_owner_is_not_text_is_not_pending(seam):
 def test_teammate_record_is_only_a_task_a_teammate_owns():
     from acceptance_stall_gate import _teammate_record
 
-    for owner in (7, None, "", "  ", "team-lead", " main "):
+    for owner in (7, None, "", "  ", "team-lead", " main ", f"team-lead@{TEAM}", " main@x "):
         assert _teammate_record({"id": "1", "owner": owner}) is None
     assert _teammate_record({"id": "5", "owner": "coder-5", "metadata": ["handoff"]}) == (
         "coder-5", 1, None, {}
     )
+    # Only the exact names are the lead: a teammate whose name starts with
+    # one of them is still a teammate.
+    for owner in ("main-coder", "team-lead-2", f"main-coder@{TEAM}", f"team-leader@{TEAM}"):
+        assert _teammate_record({"id": "7", "owner": owner}) == (owner, 1, None, {})
     assert _teammate_record({
         "id": 6, "owner": "coder-6", "status": "in_progress",
         "metadata": {"handoff": {"produced": "x"}, "revision_number": 2},
@@ -3104,6 +3175,36 @@ def test_team_member_whose_name_is_not_text_is_no_owner(seam):
     _write_json(config, value)
     _allow(seam.invoke("TaskStop", {"task_id": "odd-id"}))
     assert seam.stall()["count"] == 1
+
+
+@pytest.mark.parametrize("lead", [f"team-lead@{TEAM}", f"main@{TEAM}"])
+def test_the_lead_as_name_at_team_is_no_teammate(seam, lead):
+    """The lead under name@team owns no teammate task and is no teammate to
+    stop or HALT: its own TaskUpdate is no decision, leaves no wake credit and
+    is no free metadata write, and a stop or HALT sent to it is counted."""
+    seam.write_task({
+        "id": "304", "subject": "feature task", "status": "in_progress",
+        "owner": lead, "metadata": {"handoff": dict(_HANDOFF)},
+    })
+    _allow(seam.invoke("TaskUpdate", {"taskId": "304", "status": "completed"}))
+    assert "304" not in seam.section().get("acceptance_wakes", {})
+    assert seam.stall()["count"] == 1
+    _allow(seam.invoke("TaskUpdate", {"taskId": "304", "metadata": {"note": "x"}}))
+    assert seam.stall()["count"] == 2
+    config = seam.config / "teams" / TEAM / "config.json"
+    value = json.loads(config.read_text(encoding="utf-8"))
+    value["members"].append({"name": lead, "agentId": "lead-agent-id"})
+    _write_json(config, value)
+    for tool_name, tool_input in (
+        ("SendMessage", {"to": lead, "message": "HALT: stop", "summary": "HALT: stop"}),
+        ("SendMessage", {
+            "to": lead.replace(TEAM, "other-team"), "message": "HALT: stop", "summary": "HALT: stop",
+        }),
+        ("SendMessage", {"to": lead, "message": {"type": "shutdown_request"}}),
+        ("TaskStop", {"task_id": lead}),
+    ):
+        seam.seed_stopped()
+        _terminal(seam.invoke(tool_name, tool_input))
 
 
 def test_identical_wake_is_free_three_times_then_counted(seam):

@@ -63,8 +63,8 @@ With neither variable set the keys carry no launcher and any second watcher
 is refused. A session and the in-process agents it runs share one
 environment, hence one key: a DUPLICATE does not say which of them armed the
 running watcher, so its line gives a reader who did not arm it a command
-that returns when that watcher exits, to run as its own background wait
-before re-arming.
+that returns when that watcher exits or its deadline passes, to run as its
+own background wait before re-arming.
 
 What the two locks cover, for one launcher: a second watcher for the same task
 and predicate armed through the same team-directory path, including after that directory
@@ -402,27 +402,30 @@ def _names_locked_file(lock_fd: int, path) -> bool:
     )
 
 
-def _record_holder(lock_fd: int) -> None:
-    """Write this process's pid and the UTC time it took the lock into the
-    lock file, replacing any earlier holder's record. The write also renews
+def _record_holder(lock_fd: int, until: float | None = None) -> None:
+    """Write this process's pid, the UTC time it took the lock and, when
+    given, the epoch second its watch ends (`until`) into the lock file,
+    replacing any earlier holder's record. The write also renews
     the file's mtime, so the age the TTL reaper reads counts from the last
     acquisition. Diagnostic only: a failed write leaves the held lock, the
     only exclusion authority, untouched."""
-    record = json.dumps({
+    fields = {
         "pid": os.getpid(),
         "locked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(
             timespec="seconds"
         ),
-    }).encode("ascii")
+    }
+    if until is not None:
+        fields["until"] = math.ceil(until)
+    record = json.dumps(fields).encode("ascii")
     with suppress(OSError):
         os.ftruncate(lock_fd, 0)
         os.pwrite(lock_fd, record, 0)
 
 
-def _holder_text(path) -> str:
-    """The holder record of a lock another process holds, for the DUPLICATE
-    line. Only an integer pid and a timestamp-shaped string are echoed;
-    anything else reads as unknown."""
+def _holder_record(path) -> dict:
+    """The holder record in a lock file, or {} when it cannot be read as a
+    JSON object."""
     try:
         fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
@@ -430,9 +433,17 @@ def _holder_text(path) -> str:
         finally:
             os.close(fd)
     except (OSError, ValueError, RecursionError):
-        return "holder unknown"
-    pid = record.get("pid") if isinstance(record, dict) else None
-    locked_at = record.get("locked_at") if isinstance(record, dict) else None
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _holder_text(path) -> str:
+    """The holder record of a lock another process holds, for the DUPLICATE
+    line. Only an integer pid and a timestamp-shaped string are echoed;
+    anything else reads as unknown."""
+    record = _holder_record(path)
+    pid = record.get("pid")
+    locked_at = record.get("locked_at")
     if (
         not isinstance(pid, int)
         or isinstance(pid, bool)
@@ -441,6 +452,17 @@ def _holder_text(path) -> str:
     ):
         return "holder unknown"
     return f"holder pid {pid}, lock taken {locked_at}"
+
+
+def _holder_wait_seconds(path) -> int:
+    """The bound of the holder wait a DUPLICATE line prints: the seconds
+    left of the holder's watch, from its record, at least 1; the longest
+    deadline a watch may have when the record gives no end."""
+    until = _holder_record(path).get("until")
+    if not isinstance(until, int) or isinstance(until, bool):
+        return wait_target.HOLDER_WAIT_MAX_SECONDS
+    left = math.ceil(until - time.time())
+    return min(max(left, 1), wait_target.HOLDER_WAIT_MAX_SECONDS)
 
 
 def _held_exclusively(path) -> bool:
@@ -460,8 +482,9 @@ def _held_exclusively(path) -> bool:
     return False
 
 
-def _take_watcher_lock(path, root) -> ExitStack:
-    """Take one watcher lock and return the stack that releases it.
+def _take_watcher_lock(path, root, until: float | None = None) -> ExitStack:
+    """Take one watcher lock and return the stack that releases it. `until`
+    is the epoch time the watch ends, written to the holder record.
 
     A lock found held is tried again after _CONTENDED_RETRY_PAUSE_SECONDS:
     once when it is held exclusively (a watcher, or the reaper for an
@@ -479,7 +502,7 @@ def _take_watcher_lock(path, root) -> ExitStack:
                 state_file.hold_lock_nonblocking(path, root)
             )
             if _names_locked_file(lock_fd, path):
-                _record_holder(lock_fd)
+                _record_holder(lock_fd, until)
                 return held
         except state_file.AlreadyLocked:
             if _held_exclusively(path):
@@ -504,10 +527,10 @@ def _take_watcher_lock(path, root) -> ExitStack:
 
 
 @contextmanager
-def _hold_watcher_lock(path, root):
+def _hold_watcher_lock(path, root, until: float | None = None):
     """Hold one watcher lock for the life of the watch, yielding `path`.
     Raises as _take_watcher_lock does, before the body runs."""
-    with _take_watcher_lock(path, root):
+    with _take_watcher_lock(path, root, until):
         yield path
 
 
@@ -537,6 +560,7 @@ def wait_for_deliverable(
     A lock that cannot be created or opened costs duplicate protection, never
     the wait: the fault is reported once on stderr and polling proceeds."""
     deadline_at = time.monotonic() + deadline
+    until = time.time() + deadline
     sanitized = sanitize_task_id(task_id) if isinstance(task_id, str) else ""
     valid_shape = (
         predicate_name in wait_target.PREDICATES
@@ -556,7 +580,7 @@ def wait_for_deliverable(
             for path in _watcher_lock_paths(
                 team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
             ):
-                stack.enter_context(_hold_watcher_lock(path, root))
+                stack.enter_context(_hold_watcher_lock(path, root, until))
                 held.append(path)
         # AlreadyLocked is itself an OSError: it must be matched first.
         except state_file.AlreadyLocked:
@@ -581,9 +605,9 @@ def wait_for_deliverable(
                 "SendMessage that the target is already watched, and ends "
                 "its turn. A lead or a separate-process teammate runs the "
                 "command below as one tracked background task (it returns "
-                "when that watcher exits), ends its turn, and re-arms when "
-                "it completes:\n"
-                f"{wait_target.holder_wait_command(path)}",
+                "when that watcher exits or its deadline passes), ends its "
+                "turn, and re-arms when it completes:\n"
+                f"{wait_target.holder_wait_command(path, _holder_wait_seconds(path))}",
                 file=sys.stderr,
             )
             return EXIT_DUPLICATE

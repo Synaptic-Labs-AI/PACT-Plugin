@@ -1113,12 +1113,19 @@ def pending_teachbacks(
     return _pending_among(snapshot.tasks.values(), member_team)
 
 
+def _is_lead_address(name: str) -> bool:
+    """True for the lead's address (team-lead or main), bare or as name@team."""
+    from shared import pact_context
+
+    return name.strip().partition("@")[0] in pact_context.LEAD_ADDRESSES
+
+
 def _pending_among(tasks, member_team: str) -> list[PendingTeachback]:
     """The teammates' valid teachback submissions awaiting the lead. A task
     the lead owns (team-lead or main, also as name@team) is left out: the
     lead's decisions on it are no teammate decisions, so it never starts a
     stall."""
-    from shared import intentional_wait, pact_context, task_utils, wait_target
+    from shared import intentional_wait, task_utils, wait_target
     from shared.teachback_schema import validate_teachback_submit
 
     pending = []
@@ -1129,7 +1136,7 @@ def _pending_among(tasks, member_team: str) -> list[PendingTeachback]:
             or not task_utils.is_teachback_subject(task.get("subject"))
             or not isinstance(owner, str)
             or not owner.strip()
-            or owner.strip().partition("@")[0] in pact_context.LEAD_ADDRESSES
+            or _is_lead_address(owner)
             or intentional_wait.is_teachback_exempt(owner, member_team)
             or not wait_target.teachback_submit_present(task)
         ):
@@ -1170,13 +1177,13 @@ def _rejection_current(rejection: object, revision: int) -> bool:
 
 def _teammate_record(task: dict) -> TaskRecord | None:
     """The task as a teammate's task, or None when the lead or nobody owns it."""
-    from shared import pact_context, wait_target
+    from shared import wait_target
 
     owner = task.get("owner")
     if (
         not isinstance(owner, str)
         or not owner.strip()
-        or owner.strip() in pact_context.LEAD_ADDRESSES
+        or _is_lead_address(owner)
     ):
         return None
     metadata = task.get("metadata")
@@ -1307,7 +1314,7 @@ def stopped_teammate(
         member
         for member in pact_context.iter_team_members(team)
         if isinstance(member.get("name"), str)
-        and member["name"].strip() not in pact_context.LEAD_ADDRESSES
+        and not _is_lead_address(member["name"])
     ]
     names = {member["name"].strip() for member in members}
     names.update(entry.owner.strip() for entry in pending)
@@ -2430,14 +2437,12 @@ def _free(frame: dict, team: str, pending, snapshot, tool_name, tool_input) -> b
     teammate = stopped_teammate(name, snapshot, pending, team)
     if teammate:
         return once(["halt", teammate])
-    from shared import pact_context
-
     # A HALT must reach whoever it is for, also a recipient this hook cannot
     # name as a teammate (a broadcast, a member not yet listed): free once
     # each, up to a fixed number per pending set. The lead is no recipient.
     return (
         bool(name)
-        and name not in pact_context.LEAD_ADDRESSES
+        and not _is_lead_address(name)
         and once(["halt-other", name], group_limit=_MAX_OTHER_HALTS)
     )
 

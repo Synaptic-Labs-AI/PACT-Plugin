@@ -1963,10 +1963,10 @@ def test_lock_fault_after_the_path_lock_says_path_protection_remains(
     taken, released = [], []
 
     @contextmanager
-    def hold(path, root):
+    def hold(path, root, until=None):
         if taken:
             raise OSError("directory lock refused")
-        with real_hold(path, root):
+        with real_hold(path, root, until):
             taken.append(path)
             try:
                 yield path
@@ -2025,8 +2025,8 @@ def test_duplicate_tells_an_in_process_teammate_not_to_run_the_wait(
         "tells the team-lead by SendMessage that the target is already "
         "watched, and ends its turn. A lead or a separate-process teammate "
         "runs the command below as one tracked background task (it returns "
-        "when that watcher exits), ends its turn, and re-arms when it "
-        "completes:"
+        "when that watcher exits or its deadline passes), ends its turn, and "
+        "re-arms when it completes:"
     ) in flat
     assert wait_target.is_holder_wait_command(diagnostic.rstrip("\n").rsplit("\n", 1)[-1])
 
@@ -2239,6 +2239,85 @@ def test_holder_record_replaces_a_longer_earlier_record(tmp_path, monkeypatch):
         assert set(json.loads(path.read_text(encoding="utf-8"))) == {
             "pid", "locked_at",
         }
+
+
+def _duplicate_bound(tasks_base, capsys) -> int:
+    """The bound, in seconds, of the holder wait a DUPLICATE line prints."""
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
+    ) == pact_wait.EXIT_DUPLICATE
+    command = capsys.readouterr().err.rstrip("\n").rsplit("\n", 1)[-1]
+    assert wait_target.is_holder_wait_command(command), command
+    return int(shlex.split(command)[-1])
+
+
+def test_duplicate_holder_wait_is_bounded_by_the_holders_deadline(
+    tmp_path, monkeypatch, capsys
+):
+    """A watcher records when its watch ends; the holder wait a DUPLICATE
+    prints is bounded by what is left of it, so it cannot go on to follow a
+    later watcher that takes the lock. A record with no end, or an end that
+    cannot be used, bounds it at one day; an end already past, at 1 second."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    with pact_wait._hold_watcher_lock(path, config, time.time() + 600):
+        assert 595 <= _duplicate_bound(tasks_base, capsys) <= 601
+    for until, bound in (
+        (None, 86400), (time.time() - 60, 1), (time.time() + 10**6, 86400),
+    ):
+        with pact_wait._hold_watcher_lock(path, config, until):
+            assert _duplicate_bound(tasks_base, capsys) == bound, until
+    for record in ({"until": "soon"}, {"until": True}, {"until": 10**200}):
+        with pact_wait._hold_watcher_lock(path, config):
+            path.write_text(json.dumps(record), encoding="utf-8")
+            assert _duplicate_bound(tasks_base, capsys) == 86400, record
+
+
+def test_a_watch_records_its_end_in_the_holder_record(tmp_path, monkeypatch):
+    """wait_for_deliverable writes the epoch second its deadline ends."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    seen = []
+
+    def read_record_instead_of_polling(*_args, **_kwargs):
+        seen.append(json.loads(path.read_text(encoding="utf-8")))
+        return pact_wait.EXIT_FIRED
+
+    monkeypatch.setattr(pact_wait, "_poll_deliverable", read_record_instead_of_polling)
+    before = time.time()
+    pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 120, tasks_base_dir=str(tasks_base)
+    )
+    assert before + 120 <= seen[0]["until"] <= time.time() + 121
+
+
+def test_holder_wait_returns_at_its_bound_while_the_lock_is_still_held(
+    tmp_path, monkeypatch
+):
+    """Run through a shell, the holder wait returns once its bound passes
+    even though the watcher lock is still held."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    with pact_wait._hold_watcher_lock(path, config):
+        command = wait_target.holder_wait_command(path, 1)
+        started = time.monotonic()
+        waiter = subprocess.run(
+            command.replace("python3", shlex.quote(CHILD_PYTHON), 1),
+            shell=True, capture_output=True, text=True, timeout=60,
+        )
+        assert time.monotonic() - started < 30
+        assert waiter.returncode != 0
+        with pytest.raises(state_file.AlreadyLocked):
+            with state_file.hold_lock_nonblocking(path, config):
+                pass
 
 
 def test_holder_record_that_cannot_be_written_does_not_stop_the_watch(
