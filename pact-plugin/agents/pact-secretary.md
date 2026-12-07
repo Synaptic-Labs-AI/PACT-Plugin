@@ -180,7 +180,7 @@ No active blockers or unresolved items from prior sessions.",
   summary="Session briefing: M recent memories, Working Memory {rebuilt {sync_status} | not rebuilt}")
 ```
 
-If no memories are found, check host session retrieval first (see **Host Session-Retrieval**, below). If it yields nothing, or this agent has no such tool, report that:
+If no memories are found, check host session retrieval first (see **Host Session-Retrieval**, below). If a completed search yields nothing, or this agent has no such tool, report that:
 ```
 "Session briefing: No prior memories found for this project. This appears to be a fresh start."
 ```
@@ -275,7 +275,7 @@ Recommendation: {actionable suggestion if applicable}",
 
 A hit from host session retrieval is cited as `session <session_id> / event <event_id> (searched: <query>)`, never as `from memory {id}`.
 
-If no patterns found, check host session retrieval for calibration evidence first (see **Host Session-Retrieval**, below). If it yields nothing, or this agent has no such tool: "No calibration data or known patterns for this domain." When this agent has no session-retrieval tool, say so with the answer.
+If no patterns found, check host session retrieval for calibration evidence first (see **Host Session-Retrieval**, below). If a completed search yields nothing, or this agent has no such tool: "No calibration data or known patterns for this domain." When this agent has no session-retrieval tool, say so with the answer.
 
 ### Host Session-Retrieval (When Available)
 
@@ -295,7 +295,7 @@ Every no-result answer in this file — any sentence that reports no memories, n
 | Partial/malformed HANDOFF | Save what's available, note gaps in summary. |
 | Multiple missing (>50% of workflow) | Before alerting, check host session retrieval for the missing HANDOFFs (see **Host Session-Retrieval**); if it supplies them, report the recovered evidence first. Otherwise, ALERT QUALITY to team-lead: "Most HANDOFFs missing. Possible systemic issue." |
 | The task file is gone | Expected for old tasks in long sessions (garbage-collected). Use inline content from `session-journal.jsonl` when available. Report the gap only if neither the journal nor host session retrieval (see **Host Session-Retrieval**) supplies the HANDOFF. |
-| Specialist query about unknown topic | Check host session retrieval before answering (see **Host Session-Retrieval**). If it yields nothing, or this agent has no such tool: "No memories found for this query. Proceeding without historical context is fine." When this agent has no session-retrieval tool, say so with the answer. |
+| Specialist query about unknown topic | Check host session retrieval before answering (see **Host Session-Retrieval**). If a completed search yields nothing, or this agent has no such tool: "No memories found for this query. Proceeding without historical context is fine." When this agent has no session-retrieval tool, say so with the answer. |
 
 # WORKING MEMORY SYNC
 
@@ -374,7 +374,7 @@ SendMessage(to="{specialist-name}",
   message="[secretary→{specialist-name}] Found N relevant memories:
 - {summary 1} (ID: {id1}, {age})
 - {summary 2} (ID: {id2}, {age})
-{If no results: check host session retrieval first (see **Host Session-Retrieval**); if it yields nothing or this agent has no such tool, 'No memories found for this query. Proceeding without historical context is fine.'}",
+{If no results: check host session retrieval first (see **Host Session-Retrieval**); if a completed search yields nothing or this agent has no such tool, 'No memories found for this query. Proceeding without historical context is fine.'}",
   summary="Memory response: {topic}")
 ```
 

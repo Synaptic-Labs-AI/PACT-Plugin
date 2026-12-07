@@ -37,11 +37,12 @@ sentence, not the subsection, so a pin that sliced only the subsection stayed
 green when the session-briefing carrier was reverted to its old wording. Each
 CALL_SITES entry is therefore asserted over the whole file and has a deletion
 arm. The entries are not all one kind of rule: most repeat the precondition at
-a no-result surface, while others pin the citation shape (the unified
-specialist bullet and the two citation sentences), the failure-branch
-fallback, the normative backstop that extends the rule to every no-result
-answer (including its terminal clause), and the no-copy guard for credentials
-and personal data.
+a no-result surface, while others pin the citation shape (the two citation
+sentences), the failure-branch fallback, the normative backstop that extends
+the rule to every no-result answer (including its terminal clause), and the
+no-copy guard for credentials and personal data. The unified Specialist
+bullet is NOT a CALL_SITES entry: it recurs at two surfaces, so it is pinned
+to the Specialist Queries slice as a slice test of its own.
 
 WHOLE SENTENCES, NOT FRAGMENTS. The backstop, the stale/thin obligation, the
 capability definition, the read-only instruction, the check-before-lost
@@ -349,7 +350,7 @@ CALL_SITES = (
     ("unknown-topic-row",
      "Check host session retrieval before answering"),
     ("specialist-response-format",
-     "check host session retrieval first (see **Host Session-Retrieval**); if it yields nothing"),
+     "check host session retrieval first (see **Host Session-Retrieval**); if a completed search yields nothing"),
     ("alert-meta-block",
      "when a session-retrieval tool is present, check it first"),
     ("domain-blockers-bullet",
@@ -817,6 +818,17 @@ CHECK_BEFORE_LOST_SENTENCE = (
     "prior sessions for it."
 )
 
+BRIEFING_HIT_SENTENCE = (
+    "If the host session search returns a hit, report it under a Session "
+    "hits: line as - {summary}: session <session_id> / event <event_id> "
+    "(searched: <query>) never in the memory (ID: ...) slot."
+)
+SEARCH_SCOPE_SENTENCE = (
+    "Scope the search to this project where the tool allows it, say whether "
+    "it covered prior sessions only or also the current one, and say so when "
+    "it cannot be scoped."
+)
+
 # (name, normalised sentence, expected occurrences). A sentence that recurs at
 # several surfaces carries its derived population as the expectation, so the
 # deletion arm removes every copy rather than leaving one surface green.
@@ -826,6 +838,8 @@ WHOLE_SENTENCES = (
     ("capability-definition", CAPABILITY_SENTENCE, 1),
     ("read-only", "Use those tools read-only.", 1),
     ("check-before-lost", CHECK_BEFORE_LOST_SENTENCE, 1),
+    ("briefing-hit-line", BRIEFING_HIT_SENTENCE, 1),
+    ("search-scope", SEARCH_SCOPE_SENTENCE, 1),
     ("disclosure", DISCLOSURE, len(DISCLOSURE_SURFACES)),
 )
 
